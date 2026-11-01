@@ -398,9 +398,6 @@ pub(crate) struct WindowState {
     /// What the window's renderer holds of the programs its nodes paint
     /// with.
     pub(crate) shaders: shaders::InstalledShaders,
-    /// The instant of the window's first submitted frame, which the clock
-    /// its brushes read counts from.
-    pub(crate) clock_origin: Option<viso_runtime::Instant>,
     /// Whether the frame last uploaded draws a brush reading the clock, which
     /// keeps the window drawing frames, as an animation does.
     pub(crate) draws_clock: bool,

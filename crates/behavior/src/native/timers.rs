@@ -16,6 +16,12 @@ pub(crate) use thread::sleep_on_thread;
 pub trait Timers {
     /// Work that finishes once `duration` has passed.
     fn sleep(&mut self, duration: Duration) -> Pin<Box<dyn Future<Output = ()>>>;
+
+    /// How long the host's clock has run: the `time` its brushes read, when
+    /// it keeps one.
+    fn elapsed(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Work that finishes once `duration` has passed, on the host's

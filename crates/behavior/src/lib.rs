@@ -30,8 +30,9 @@
 //! - the timer thread `viso::time::sleep` falls back to when the host installs
 //!   no [`native::Timers`], and [`native::sleep`]; without it the native needs
 //!   the host's timers;
-//! - the monotonic clock behind `viso::time::Stopwatch`; without it starting
-//!   one fails;
+//! - the monotonic clock behind `viso::time::Stopwatch`, and behind
+//!   `viso::time::now` when the host keeps no clock; without it starting a
+//!   stopwatch fails and `now` needs the host's;
 //! - [`game::DirStore`], the directory persistence backend;
 //! - [`game::AudioHost`] and its [`game::AudioLink`], with
 //!   [`game::Scheduler::attach_audio`]; without them `send_audio` is false;

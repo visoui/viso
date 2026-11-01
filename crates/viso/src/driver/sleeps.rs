@@ -14,10 +14,12 @@ use std::time::Duration;
 use viso_behavior::native::Timers;
 use viso_runtime::Instant;
 
-/// The sleeps of a driver's views, and the instant of its last frame.
+/// The sleeps of a driver's views, the instant of its last frame, and the
+/// first: the clock brushes and `viso::time::now` read starts there.
 #[derive(Default)]
 pub(crate) struct Sleeps {
     now: Cell<Option<Instant>>,
+    origin: Cell<Option<Instant>>,
     alarms: RefCell<Vec<Weak<Alarm>>>,
 }
 
@@ -38,6 +40,9 @@ impl Sleeps {
     /// Rings every sleep due by `now`, the frame's instant, waking its task.
     pub(crate) fn ring(&self, now: Instant) {
         self.now.set(Some(now));
+        if self.origin.get().is_none() {
+            self.origin.set(Some(now));
+        }
         let mut alarms = self.alarms.borrow_mut();
         if alarms.is_empty() {
             return;
@@ -57,6 +62,13 @@ impl Sleeps {
         });
     }
 
+    /// How long the clock has run at `now`, from the first frame it rang.
+    pub(crate) fn clock(&self, now: Instant) -> Duration {
+        let origin = self.origin.get().unwrap_or(now);
+        self.origin.set(Some(origin));
+        now.saturating_duration_since(origin)
+    }
+
     /// The instant the soonest sleep is due, if one waits.
     pub(crate) fn earliest(&self) -> Option<Instant> {
         self.alarms
@@ -72,6 +84,11 @@ impl Sleeps {
 struct Handle(Rc<Sleeps>);
 
 impl Timers for Handle {
+    fn elapsed(&self) -> Option<Duration> {
+        let now = self.0.now.get()?;
+        Some(self.0.clock(now))
+    }
+
     fn sleep(&mut self, duration: Duration) -> Pin<Box<dyn Future<Output = ()>>> {
         let now = self.0.now.get().unwrap_or_else(Instant::now);
         let alarm = Rc::new(Alarm {
@@ -134,6 +151,25 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1);
         assert!(sleep.as_mut().poll(&mut cx).is_ready());
         assert_eq!(sleeps.earliest(), None, "nothing keeps the loop waiting");
+    }
+
+    #[test]
+    fn the_views_read_the_clock_brushes_read() {
+        let sleeps = Rc::new(Sleeps::default());
+        let start = Instant::now();
+        sleeps.ring(start);
+        let timers = (sleeps.maker())();
+        assert_eq!(
+            timers.elapsed(),
+            Some(Duration::ZERO),
+            "it starts at the first frame"
+        );
+        sleeps.ring(start + Duration::from_millis(1500));
+        assert_eq!(timers.elapsed(), Some(Duration::from_millis(1500)));
+        assert_eq!(
+            sleeps.clock(start + Duration::from_millis(1500)),
+            Duration::from_millis(1500)
+        );
     }
 
     #[test]

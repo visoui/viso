@@ -136,7 +136,6 @@ impl WindowState {
             devices_replaced: 0,
             paint_whole: false,
             shaders: shaders::InstalledShaders::default(),
-            clock_origin: None,
             draws_clock: false,
             text: None,
             text_scratch: Vec::new(),

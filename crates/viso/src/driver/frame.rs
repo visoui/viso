@@ -1976,12 +1976,11 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     let scale = ws.dpi.max(1.0);
                     if let Some(gpu) = &mut ws.gpu {
                         // The clock brushes read: this frame's instant, from the
-                        // window's first frame, so a headless clock stays
-                        // deterministic and a reload keeps it running.
-                        let now = cx.frame_now();
-                        let origin = *ws.clock_origin.get_or_insert(now);
-                        gpu.renderer
-                            .set_time(now.saturating_duration_since(origin).as_secs_f32());
+                        // app's first frame, so a headless clock stays
+                        // deterministic, a reload keeps it running, and
+                        // `viso::time::now` reads the same.
+                        let clock = self.sleeps.clock(cx.frame_now());
+                        gpu.renderer.set_time(clock.as_secs_f32());
                         let (w, h) = gpu.size;
                         let viewport = [w as f32 / scale, h as f32 / scale];
                         // One-shot proof the first frame reached the GPU, gated on

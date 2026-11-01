@@ -218,12 +218,37 @@ pub static TIME: NativeLibrary = NativeLibrary {
                 Ok(())
             })
         }),
+        crate::native!(action "now" |cx| -> f64 { now(cx) }),
     ],
     types: &[NativeType::new("Stopwatch", &STOPWATCH_METHODS)],
     traits: &[],
     derives: &[],
     widgets: &[],
 };
+
+/// The seconds the host's clock has run, which a brush reads as `time`;
+/// without one, the seconds since the process first read it.
+#[cfg(feature = "std")]
+fn now(cx: &mut NativeCx<'_>) -> Result<f64, NativeError> {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let host = cx
+        .service::<Box<dyn Timers>>()
+        .ok()
+        .and_then(|timers| timers.elapsed());
+    let elapsed = host.unwrap_or_else(|| ORIGIN.get_or_init(std::time::Instant::now).elapsed());
+    Ok(elapsed.as_secs_f64())
+}
+
+/// The seconds the host's clock has run: without `std` only a host can
+/// tell.
+#[cfg(not(feature = "std"))]
+fn now(cx: &mut NativeCx<'_>) -> Result<f64, NativeError> {
+    let timers = cx.service::<Box<dyn Timers>>()?;
+    timers
+        .elapsed()
+        .map(|elapsed| elapsed.as_secs_f64())
+        .ok_or_else(|| NativeError::new("the host keeps no clock for `viso::time::now`"))
+}
 
 /// Work that finishes once `duration` has passed, on the host's [`Timers`],
 /// else on the process's timer thread.

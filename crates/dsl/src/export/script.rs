@@ -1507,6 +1507,7 @@ fn native(path: &str, a: &[String]) -> Option<String> {
             .then(|| format!("$.m.{name}({})", a.join(", ")));
     }
     Some(match path {
+        "viso::time::now" => "(performance.now() / 1000)".to_owned(),
         "viso::text::upper" => format!("{}.toUpperCase()", arg(0)),
         "viso::text::lower" => format!("{}.toLowerCase()", arg(0)),
         "viso::text::trim" => format!("{}.trim()", arg(0)),
