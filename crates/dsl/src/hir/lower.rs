@@ -2177,6 +2177,7 @@ impl ModuleScope {
     /// Walks every declaration once (with the interner, to intern names and query the
     /// table), recording the module's member names and declaration spans here and each
     /// declaration's facts, fields, variants, signature and inputs into `decls`.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         cu: &CompilationUnit,
         table: &SymbolTable,

@@ -1590,7 +1590,8 @@ impl<'a> ViewWalk<'a> {
             ));
             return None;
         };
-        self.declared_named(&[name.clone()], name, range, scope, bound)
+        let segments = [name.clone()];
+        self.declared_named(&segments, name, range, scope, bound)
     }
 
     /// A body binding of the node's primary property, which is written

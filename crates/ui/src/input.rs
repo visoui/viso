@@ -1800,8 +1800,7 @@ impl KeyRouter {
             return taken;
         }
         store.shortcuts_for(root, ev.modifiers, chain);
-        for i in 0..chain.len() {
-            let shortcut = chain[i];
+        for &shortcut in chain.iter() {
             if key_dispatch(store, states, bindings, edits, shortcut, &ev).stop {
                 return true;
             }

@@ -63,7 +63,10 @@ fn frame(scale: f32, scene: impl Component) -> (usize, Vec<u8>) {
     renderer.upload(&mut gpu, &primitives);
     renderer.submit(&mut gpu, surface, [0.0, 0.0, 0.0, 1.0], [W, H]);
     let px = gpu.read_pixels_bgra8(surface);
-    (pw as usize, px.chunks_exact(4).map(|p| p[0]).collect())
+    (
+        pw as usize,
+        px.as_chunks::<4>().0.iter().map(|p| p[0]).collect(),
+    )
 }
 
 fn cells() -> impl Component {
