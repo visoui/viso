@@ -12,7 +12,7 @@ use viso::ui::{
 };
 
 viso::component! {
-    Range {
+    RangePicker {
         state range: U32 = 0;
         view {
             Column {
@@ -61,7 +61,7 @@ impl Mounted {
                 &mut text_edits,
                 &mut projectors,
             );
-            Range::build(&mut cx).1.id()
+            RangePicker::build(&mut cx).1.id()
         };
         store.layout(root, SURFACE, &mut Vec::new());
         Self {
