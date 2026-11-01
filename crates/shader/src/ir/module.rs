@@ -1733,20 +1733,21 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const QUAD_FRAGMENT_BODY: &str = "\
 float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
 float d = box_sdf(in.local, in.center, in.half_size, k);
 
-// Device-pixel-aware coverage: linear ramp over ~1 physical pixel.
+// Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
-float fill_cov = clamp(-d * aa, 0.0, 1.0);
+float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied.
 float fa = in.color.a * fill_cov;
@@ -1754,7 +1755,7 @@ float4 src = float4(in.color.rgb * fa, fa);
 
 // Border over fill (both premultiplied source-over).
 if (in.border_width > 0.0) {
-    float bcov = clamp(-(abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
+    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
     if (bcov > 0.0) {
         float ba = in.border_color.a * bcov;
         float4 bsrc = float4(in.border_color.rgb * ba, ba);
@@ -1818,19 +1819,20 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const ANALYTIC_RRECT_FRAGMENT_BODY: &str = "\
 float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
 
-// Device-pixel-aware coverage: linear ramp over ~1 physical pixel.
+// Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
-float fill_cov = clamp(-d * aa, 0.0, 1.0);
+float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied.
 float fa = in.color.a * fill_cov;
@@ -1838,7 +1840,7 @@ float4 src = float4(in.color.rgb * fa, fa);
 
 // Border over fill (both premultiplied source-over).
 if (in.border_width > 0.0) {
-    float bcov = clamp(-(abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
+    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
     if (bcov > 0.0) {
         float ba = in.border_color.a * bcov;
         float4 bsrc = float4(in.border_color.rgb * ba, ba);
@@ -1943,10 +1945,10 @@ static inline float erf_approx(float x) {
     return s * y;
 }
 
-// Device-pixel coverage factor: SDF units per screen pixel, inverted, so the
-// sharp fallback ramp spans ~1 physical pixel at any scale.
+// Device pixels one unit of the sampling position spans, so the sharp fallback
+// ramp spans one device pixel, centred on the edge, at any scale.
 static inline float shadow_aa(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const ANALYTIC_SHADOW_FRAGMENT_BODY: &str = "\
@@ -1967,10 +1969,10 @@ if (in.inner != 0u) {
     if (in.sigma > 0.01) {
         outside = 0.5 * (1.0 + erf_approx(dh / (1.4142135 * in.sigma)));
     } else {
-        outside = 1.0 - clamp(-dh * aa, 0.0, 1.0);
+        outside = 1.0 - clamp(0.5 - dh * aa, 0.0, 1.0);
     }
     float db = shadow_sdf(in.shape, in.local - in.center, in.half_size, in.radius);
-    cov = outside * clamp(-db * aa, 0.0, 1.0);
+    cov = outside * clamp(0.5 - db * aa, 0.0, 1.0);
 } else {
     // An outer drop shadow fills the silhouette grown by the spread and fades
     // outward: 1 - Phi(d/sigma) = 0.5*(1 - erf(d/(sqrt2*sigma))), or a
@@ -1980,7 +1982,7 @@ if (in.inner != 0u) {
     if (in.sigma > 0.01) {
         cov = 0.5 * (1.0 - erf_approx(d / (1.4142135 * in.sigma)));
     } else {
-        cov = clamp(-d * aa, 0.0, 1.0);
+        cov = clamp(0.5 - d * aa, 0.0, 1.0);
     }
 }
 cov = clamp(cov, 0.0, 1.0);
@@ -2035,19 +2037,20 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
     return (length(n) - 1.0) * min(radii.x, radii.y);
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const ANALYTIC_ELLIPSE_FRAGMENT_BODY: &str = "\
 float d = ellipse_sdf(in.local, in.center, in.half_size);
 
-// Device-pixel-aware coverage: linear ramp over ~1 physical pixel.
+// Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
-float fill_cov = clamp(-d * aa, 0.0, 1.0);
+float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied.
 float fa = in.color.a * fill_cov;
@@ -2055,7 +2058,7 @@ float4 src = float4(in.color.rgb * fa, fa);
 
 // Border over fill (both premultiplied source-over).
 if (in.border_width > 0.0) {
-    float bcov = clamp(-(abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
+    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
     if (bcov > 0.0) {
         float ba = in.border_color.a * bcov;
         float4 bsrc = float4(in.border_color.rgb * ba, ba);
@@ -2113,19 +2116,20 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const ANALYTIC_CAPSULE_FRAGMENT_BODY: &str = "\
 float d = capsule_sdf(in.local, in.center, in.half_size);
 
-// Device-pixel-aware coverage: linear ramp over ~1 physical pixel.
+// Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
-float fill_cov = clamp(-d * aa, 0.0, 1.0);
+float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied.
 float fa = in.color.a * fill_cov;
@@ -2133,7 +2137,7 @@ float4 src = float4(in.color.rgb * fa, fa);
 
 // Border over fill (both premultiplied source-over).
 if (in.border_width > 0.0) {
-    float bcov = clamp(-(abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
+    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
     if (bcov > 0.0) {
         float ba = in.border_color.a * bcov;
         float4 bsrc = float4(in.border_color.rgb * ba, ba);
@@ -2223,11 +2227,12 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
     return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const ANALYTIC_LINE_FRAGMENT_BODY: &str = "\
@@ -2241,9 +2246,9 @@ if (in.cap == 2u) {
     d = capped_segment_sdf(in.local, in.seg_a, in.seg_b, in.half_width, cap_ext);
 }
 
-// Device-pixel-aware coverage: linear ramp over ~1 physical pixel.
+// Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
-float fill_cov = clamp(-d * aa, 0.0, 1.0);
+float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied.
 float fa = in.color.a * fill_cov;
@@ -2251,7 +2256,7 @@ float4 src = float4(in.color.rgb * fa, fa);
 
 // Border over fill (both premultiplied source-over).
 if (in.border_width > 0.0) {
-    float bcov = clamp(-(abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
+    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
     if (bcov > 0.0) {
         float ba = in.border_color.a * bcov;
         float4 bsrc = float4(in.border_color.rgb * ba, ba);
@@ -2306,10 +2311,10 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const IMAGE_FRAGMENT_BODY: &str = "\
@@ -2326,7 +2331,7 @@ float4 r = in.mask_radius;
 float cov = 1.0;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
     float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
-    cov = clamp(-d * aa, 0.0, 1.0);
+    cov = clamp(0.5 - d * aa, 0.0, 1.0);
 }
 return texel * (t * cov);";
 
@@ -2564,10 +2569,10 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
 // The polynomial smooth minimum of `a` and `b`, blending within `k`.
@@ -2741,7 +2746,7 @@ if (in.tone.z > 0.0) {
 }
 
 // Material mask: the panel's own rounded rect, antialiased over one device pixel.
-float cov = clamp(-d * aa_factor(p), 0.0, 1.0);
+float cov = clamp(0.5 - d * aa_factor(p), 0.0, 1.0);
 
 float oa = dst.a * cov * in.tone.w;
 return float4(dst.rgb * oa, oa);";
@@ -3933,11 +3938,12 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device-pixel coverage factor: how many SDF units span one screen pixel at the
-// current sampling position, inverted. Coverage ramps over ~1 device pixel
-// regardless of scale, so the AA width tracks the physical grid.
+// Device pixels one unit of the sampling position spans: the root mean square
+// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
+// over one device pixel centred on the edge: the part of a pixel the shape
+// holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.0 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }";
 
 const GRADIENT_FRAGMENT_BODY: &str = "\
@@ -3948,13 +3954,13 @@ float2 half_ext = (in.rect_max - in.rect_min) * 0.5;
 float2 q = abs(in.local - center) - half_ext;
 float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0);
 float aa = aa_factor(in.local);
-float cov = clamp(-d * aa, 0.0, 1.0);
+float cov = clamp(0.5 - d * aa, 0.0, 1.0);
 // A rounded mask (a rounded box's background) covers what lies inside it,
 // antialiased over one device pixel; without one every sample is in.
 float4 r = in.mask_radius;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
     float md = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
-    cov = cov * clamp(-md * aa, 0.0, 1.0);
+    cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
 }
 
 // Gradient color at this sample: raw parameter → extend wrap → LUT sample or

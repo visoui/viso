@@ -878,7 +878,7 @@ impl Walk<'_> {
     fn own(&mut self, node: NodeId, record: &Record) -> Option<(u32, u32)> {
         let store = self.store;
         let shift = self.painted(record.slot())?;
-        let world = store.bounds(node).translate(shift);
+        let world = store.snap_box(store.bounds(node).translate(shift));
         let (own, len) = (record.own as usize, record.len() as usize);
         // Glass that melts is drawn among the group's own drawables from its
         // children's boxes: the group, or a glass child melting into it,

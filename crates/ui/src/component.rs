@@ -1819,6 +1819,27 @@ impl NodeStore {
         }
     }
 
+    /// The box a node paints at `world`: each edge rounded to the device
+    /// pixel grid on its own, so boxes sharing an edge share a pixel boundary
+    /// and no pixel is split between them. An extent that would round to
+    /// nothing keeps its exact edges, so a box thinner than a pixel still
+    /// draws.
+    #[inline]
+    pub fn snap_box(&self, world: Rect) -> Rect {
+        let scale = self.device_scale();
+        let axis = |at: f32, len: f32| {
+            let (lo, hi) = ((at * scale).round(), ((at + len) * scale).round());
+            if hi > lo {
+                (lo / scale, (hi - lo) / scale)
+            } else {
+                (at, len)
+            }
+        };
+        let (x, w) = axis(world.x, world.w);
+        let (y, h) = axis(world.y, world.h);
+        Rect { x, y, w, h }
+    }
+
     /// Device pixels per logical point — the length environment's scale
     /// factor; displacements snap to this grid.
     #[inline]

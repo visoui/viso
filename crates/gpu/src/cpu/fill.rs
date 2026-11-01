@@ -339,11 +339,12 @@ impl Cx<'_> {
         self.scale * self.place.stretch()
     }
 
-    /// The analytic AA factor: units of the sample position per pixel step,
-    /// inverted, as a fragment's `aa_factor` evaluates it.
+    /// The analytic AA factor: device pixels per unit of the sample position,
+    /// as a fragment's `aa_factor` evaluates it. An edge's coverage ramps over
+    /// one device pixel centred on it, `0.5 - d * aa`.
     #[inline]
     fn aa(&self) -> f32 {
-        AA * self.pixels()
+        self.pixels()
     }
 
     /// Whether the textured quad `[pos, pos + size)` covers sample `p`: always
@@ -611,7 +612,7 @@ pub(super) fn draw(
                 }
                 // The mask's AA ramp is the shader's `aa_factor`.
                 let cov = if masked {
-                    (-rrect_sdf(p, center, half, radius) * ramp).clamp(0.0, 1.0)
+                    (0.5 - rrect_sdf(p, center, half, radius) * ramp).clamp(0.0, 1.0)
                 } else {
                     1.0
                 };
@@ -734,11 +735,6 @@ impl Ink {
 /// and restates (pinned by `MTSDF_MSL`, which bakes the same literal).
 const MTSDF_DISTANCE_RANGE: f32 = 4.0;
 
-/// The device-pixel AA factor every analytic fragment computes at unit scale:
-/// one pixel step is one unit of the sample position, so
-/// `1 / length((1, 0), (0, 1))`.
-const AA: f32 = std::f32::consts::FRAC_1_SQRT_2;
-
 /// Runs `f` at the center of every pixel of `clip` (mapped back through the
 /// place) and
 /// composites the rows.
@@ -777,11 +773,11 @@ impl Paint {
     #[inline]
     fn at(&self, d: f32) -> [f32; 4] {
         let f = self.fill;
-        let cov = (-d * self.aa).clamp(0.0, 1.0);
+        let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
         let fa = f[3] * cov;
         let mut src = [f[0] * fa, f[1] * fa, f[2] * fa, fa];
         if self.border_width > 0.0 {
-            let bcov = (-(d.abs() - self.border_width * 0.5) * self.aa).clamp(0.0, 1.0);
+            let bcov = (0.5 - (d.abs() - self.border_width * 0.5) * self.aa).clamp(0.0, 1.0);
             if bcov > 0.0 {
                 let b = self.border;
                 let ba = b[3] * bcov;
@@ -893,16 +889,16 @@ fn analytic_shadow(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) 
             let outside = if sigma > 0.01 {
                 0.5 * (1.0 + erf_approx(dh / (1.4142135 * sigma)))
             } else {
-                1.0 - (-dh * aa).clamp(0.0, 1.0)
+                1.0 - (0.5 - dh * aa).clamp(0.0, 1.0)
             };
             let db = shadow_sdf(shape, [at[0] - center[0], at[1] - center[1]], half, radii);
-            outside * (-db * aa).clamp(0.0, 1.0)
+            outside * (0.5 - db * aa).clamp(0.0, 1.0)
         } else {
             let d = shadow_sdf(shape, p, grown, radii);
             if sigma > 0.01 {
                 0.5 * (1.0 - erf_approx(d / (1.4142135 * sigma)))
             } else {
-                (-d * aa).clamp(0.0, 1.0)
+                (0.5 - d * aa).clamp(0.0, 1.0)
             }
         }
         .clamp(0.0, 1.0);
@@ -1014,7 +1010,7 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         let p = [at[0] - center[0], at[1] - center[1]];
         // The AA ramp is the shader's `aa_factor`.
         let d = sdf(p);
-        let cov = (-d * ramp).clamp(0.0, 1.0);
+        let cov = (0.5 - d * ramp).clamp(0.0, 1.0);
         if cov <= 0.0 {
             return [0.0; 4];
         }
@@ -1215,9 +1211,9 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             ];
             let m = [q[0].max(0.0), q[1].max(0.0)];
             let d = (m[0] * m[0] + m[1] * m[1]).sqrt() + q[0].max(q[1]).min(0.0);
-            let mut cov = (-d * aa).clamp(0.0, 1.0);
+            let mut cov = (0.5 - d * aa).clamp(0.0, 1.0);
             if masked {
-                cov *= (-rrect_sdf(p, mask_center, mask_half, radius) * aa).clamp(0.0, 1.0);
+                cov *= (0.5 - rrect_sdf(p, mask_center, mask_half, radius) * aa).clamp(0.0, 1.0);
             }
             if cov <= 0.0 {
                 *px = [0.0; 4];

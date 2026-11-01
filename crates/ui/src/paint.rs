@@ -352,7 +352,7 @@ fn paint_subtree<S: PaintSpans>(
         out.push(Primitive::Transform(TransformSlot(slot)));
     }
 
-    let world = store.bounds(root).translate(space.snapped);
+    let world = store.snap_box(store.bounds(root).translate(space.snapped));
     // A glass box's surface lies under everything the node draws and outside
     // its fade, which would drop the blur: it fades by its own opacity.
     let glass = store.drawn_glass(root).filter(|_| !store.melts(root));
@@ -494,7 +494,7 @@ fn paint_melted(
         .filter(|&c| !store.hidden(c) && store.opacity(c) > 0.0)
         .filter_map(|c| {
             let (glass, amount) = store.drawn_glass(c)?;
-            let world = store.bounds(c).translate(space.snapped);
+            let world = store.snap_box(store.bounds(c).translate(space.snapped));
             let radius = corner_radius(&store.style(c), world);
             Some((c, glass, amount, world, radius))
         })
