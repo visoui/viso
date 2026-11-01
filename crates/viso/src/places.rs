@@ -235,11 +235,14 @@ impl Places {
         }
     }
 
-    /// Stores the places that settled by `now`.
+    /// Stores the places that settled by `now`; with no store they settle
+    /// all the same, so none keeps the loop waiting.
     pub(crate) fn store_due(&mut self, now: Instant) {
-        let Some(mut store) = store() else { return };
         for kept in &mut self.kept {
             kept.settle(now, false);
+        }
+        let Some(mut store) = store() else { return };
+        for kept in &mut self.kept {
             kept.store(&mut store);
         }
     }

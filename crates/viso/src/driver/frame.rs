@@ -922,6 +922,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         let now = cx.frame_now();
         // A sleep that came due wakes its task, which frames its window.
         self.sleeps.ring(now);
+        // Window places that came to rest are stored now, frame or not.
+        if self.places.deadline().is_some_and(|at| at <= now) {
+            self.places.store_due(now);
+        }
         // A decoded asset frames the windows that show assets.
         let decoded = self.assets.receive();
         let played = self.assets.playback.receive();
@@ -934,6 +938,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 .chain(ws.animation_due)
                 .chain(ws.video_step.due)
                 .chain(ws.text_due)
+                .chain(ws.lost_gpu.map(|l| l.due))
                 .any(|at| at <= now);
             let asset_due =
                 (decoded && !ws.store.assets().is_empty()) || (played && !ws.players.is_empty());
@@ -1006,6 +1011,17 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         // event being handled, as a browser requires.
         ws.push_pointer_lock(cx);
         ws.push_cursor(cx);
+        // What the input changed draws with the next frame: a write waiting
+        // to flush, a node it marked dirty, an edit or an effect it queued. A
+        // move over nothing that reacts asks for none.
+        if ws.states.has_pending() {
+            cx.request_state_flush(window);
+        } else if ws.store.any_dirty()
+            || ws.store.has_edit_requests()
+            || ws.store.has_pending_effects()
+        {
+            cx.request_redraw(window);
+        }
     }
 
     fn on_pointer_lock(&mut self, window: WindowId, locked: bool) {

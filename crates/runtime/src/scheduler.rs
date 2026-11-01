@@ -309,6 +309,22 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
         }
         flow
     }
+
+    /// A poll that brought no frame leaves its reasons for the next beat;
+    /// until one comes the loop blocks, but only until the driver's earliest
+    /// deadline, so a timer or a sleeping task armed before it still fires.
+    fn idle(&mut self) -> ControlFlow {
+        if self.launched && self.open_windows == 0 {
+            return ControlFlow::Exit;
+        }
+        if self.suspended {
+            return ControlFlow::Wait;
+        }
+        match self.driver.next_timer_deadline() {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        }
+    }
 }
 
 /// The window an input event is routed to, `None` for any other event.
@@ -857,6 +873,21 @@ mod tests {
             ControlFlow::Wait,
             "with nothing pending and no timer, the loop blocks with no deadline"
         );
+    }
+
+    #[test]
+    fn a_poll_that_found_nothing_still_waits_for_the_timer() {
+        // Input asks for a poll; with no frame to show for it, the pump falls
+        // back to blocking, and the timer armed before must still bound that.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut sched = idle_scheduler(false, Some(deadline));
+        assert_eq!(
+            sched.state.idle(),
+            ControlFlow::WaitUntil(deadline),
+            "an empty poll blocks only until the earliest timer is due"
+        );
+        let mut sched = idle_scheduler(false, None);
+        assert_eq!(sched.state.idle(), ControlFlow::Wait);
     }
 
     #[test]

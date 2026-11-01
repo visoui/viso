@@ -865,9 +865,9 @@ impl PlatformApp for MacApp {
                             break;
                         }
                     }
-                    // Timed out on a poll with nothing pending and no animation:
-                    // drop to blocking on the next turn.
-                    _ if !block => flow = ControlFlow::Wait,
+                    // Timed out on a poll with nothing pending: block on the
+                    // next turn, until whatever the handler still waits for.
+                    _ if !block => flow = handler.idle(),
                     _ => {}
                 }
             }
