@@ -3643,11 +3643,59 @@ impl NodeStore {
         if matches!(content, Content::Text { .. }) {
             classes |= DirtyClass::SEMANTICS;
         }
+        let classes = self.replacing(id, &content, classes);
         let mut content = content;
         self.arriving(id, &mut content);
         self.leave_content(id);
         self.content_payload[self.arena.slot(id)] = Some(Box::new(content));
         self.mark_dirty(id, classes);
+    }
+
+    /// What replacing `id`'s content with `content` dirties, of `classes`:
+    /// nothing when the content is the same, and only paint when it is a text
+    /// run laid out as the one it replaces (the same extents, baseline and
+    /// wrap) that draws differently, as a recolored run does. The same glyphs
+    /// keep the run's accessible name.
+    fn replacing(&self, id: NodeId, content: &Content, classes: DirtyClass) -> DirtyClass {
+        let Some(held) = self.content_payload(id) else {
+            return classes;
+        };
+        if held == content {
+            return DirtyClass::EMPTY;
+        }
+        match (held, content) {
+            (
+                Content::Text {
+                    glyphs: g0,
+                    color_glyphs: c0,
+                    natural: n0,
+                    baseline: b0,
+                    shaped_at_width: w0,
+                    width_use: u0,
+                    min_content: lo0,
+                    max_content: hi0,
+                    ..
+                },
+                Content::Text {
+                    glyphs: g1,
+                    color_glyphs: c1,
+                    natural: n1,
+                    baseline: b1,
+                    shaped_at_width: w1,
+                    width_use: u1,
+                    min_content: lo1,
+                    max_content: hi1,
+                    ..
+                },
+            ) if (n0, b0, w0, u0, lo0, hi0) == (n1, b1, w1, u1, lo1, hi1) => {
+                if g0 == g1 && c0 == c1 {
+                    DirtyClass::PAINT
+                } else {
+                    DirtyClass::PAINT | (classes & DirtyClass::SEMANTICS)
+                }
+            }
+            _ => classes,
+        }
     }
 
     /// Paint `id`'s box with `program` and `params`, its parameters encoded as
@@ -4423,13 +4471,15 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
+        let classes = self.replacing(
+            id,
+            &content,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
         self.arriving(id, &mut content);
         self.leave_content(id);
         self.content_payload[self.arena.slot(id)] = Some(Box::new(content));
-        self.mark_dirty(
-            id,
-            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
-        );
+        self.mark_dirty(id, classes);
     }
 
     /// Replace a node's content with one that only draws differently: the
@@ -9398,6 +9448,47 @@ mod tests {
         let mut want = vec![a, b];
         want.sort_by_key(|r| r.index());
         assert_eq!(roots, want);
+    }
+
+    #[test]
+    fn text_that_lays_out_the_same_repaints_without_measuring() {
+        let mut store = NodeStore::new();
+        let (root, label) = {
+            let mut cx = BuildCx::new(&mut store);
+            let mut label = None;
+            let root = cx
+                .flex(FlexStyle::default(), |cx| label = Some(cx.leaf(LABEL).id()))
+                .id();
+            (root, label.unwrap())
+        };
+        store.set_content_payload(label, label_text(4));
+        let mut scratch = Vec::new();
+        store.layout(root, surface(400.0, 300.0), &mut scratch);
+        store.clear_dirty();
+
+        store.set_reflowed_content(label, label_text(4));
+        assert_eq!(store.dirty(label), DirtyClass::EMPTY, "the same run");
+
+        let mut recolored = label_text(4);
+        if let Content::Text { color, .. } = &mut recolored {
+            *color = GREEN;
+        }
+        store.set_content_payload(label, recolored);
+        assert_eq!(
+            store.dirty(label),
+            DirtyClass::PAINT,
+            "only its color moved"
+        );
+        assert_eq!(store.dirty(root), DirtyClass::EMPTY, "nothing bubbles");
+        store.clear_dirty();
+
+        store.set_content_payload(label, label_text(5));
+        assert!(
+            store
+                .dirty(label)
+                .contains(DirtyClass::MEASURE | DirtyClass::SEMANTICS),
+            "a longer run measures again"
+        );
     }
 
     /// A label's shaped text: `n` glyphs, on one to three lines.

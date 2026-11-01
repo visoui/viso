@@ -2,7 +2,9 @@
 //!
 //! `counter` is a label and a button that increments the count it shows;
 //! `list` adds a 10 000-row virtual list under them, which the headless
-//! scenario scrolls. The scene is the first argument (`counter` when none).
+//! scenario scrolls. `work` is the scene `cargo xtask check-work` counts the
+//! work of: the label, a button that changes only its color, a text input
+//! and the list. The scene is the first argument (`counter` when none).
 //!
 //! The heap is counted ([`viso::alloc::Counting`]). With
 //! `VISO_FOOTPRINT_CONTROL` set, a thread reads commands on stdin while the
@@ -33,12 +35,14 @@ const LIST_HEIGHT: f32 = 460.0;
 enum Scene {
     Counter,
     List,
+    Work,
 }
 
 impl Scene {
     fn from_args() -> Scene {
         match std::env::args().nth(1).as_deref() {
             Some("list") => Scene::List,
+            Some("work") => Scene::Work,
             _ => Scene::Counter,
         }
     }
@@ -48,6 +52,9 @@ impl Scene {
         match self {
             Scene::Counter => (420.0, 220.0),
             Scene::List => (420.0, 600.0),
+            // Room for the text input above the list, which a shorter window
+            // would shrink the controls over.
+            Scene::Work => (420.0, 720.0),
         }
     }
 }
@@ -82,8 +89,12 @@ impl Application for Footprint {
                 ..Default::default()
             },
             move |cx| {
-                viso::view!("counter.vs")(cx);
-                if scene == Scene::List {
+                if scene == Scene::Work {
+                    viso::view!("work.vs")(cx);
+                } else {
+                    viso::view!("counter.vs")(cx);
+                }
+                if scene != Scene::Counter {
                     virtual_list(VirtualListViewStyle {
                         axis: Axis::Column,
                         size: Sizing::fixed(420.0, LIST_HEIGHT),

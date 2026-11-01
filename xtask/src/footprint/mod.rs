@@ -57,6 +57,9 @@ mod board;
 mod build;
 mod headless;
 mod window;
+mod work;
+
+pub(crate) use work::check_work;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

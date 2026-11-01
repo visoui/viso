@@ -190,7 +190,7 @@ fn play(
 }
 
 /// The frames from the first that dispatched input on: the scenario's.
-fn from_first_input(frames: Vec<FrameSample>) -> Vec<FrameSample> {
+pub(super) fn from_first_input(frames: Vec<FrameSample>) -> Vec<FrameSample> {
     let first = frames
         .iter()
         .position(|f| f.span(Span::Input).is_some())

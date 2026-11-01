@@ -1514,18 +1514,19 @@ mod tests {
     fn every_change_splices_into_what_a_whole_paint_emits() {
         const SEEDS: u64 = 16;
         const FRAMES: u32 = 400;
-        let (mut spliced, mut patched) = (0, 0);
+        let (mut spliced, mut patched, mut idle) = (0, 0, 0);
         for seed in 0..SEEDS {
-            let (s, p) = changes(seed, FRAMES);
+            let (s, p, i) = changes(seed, FRAMES);
             spliced += s;
             patched += p;
+            idle += i;
             BLIND.set(true);
             changes(seed, FRAMES);
             BLIND.set(false);
         }
         // The rest start or stop a fade, or move a transform root or an
-        // overlay in or out.
-        let whole = SEEDS as u32 * FRAMES - spliced - patched;
+        // overlay in or out; a frame that set what was there paints nothing.
+        let whole = SEEDS as u32 * FRAMES - spliced - patched - idle;
         assert!(
             spliced > 3000 && patched > 2000 && whole < 1000,
             "{spliced} spliced, {patched} patched, {whole} whole"
@@ -1588,7 +1589,7 @@ mod tests {
 
     /// Run `frames` frames of random changes from `seed` over a page,
     /// checking each; returns how many spliced and how many patched.
-    fn changes(seed: u64, frames: u32) -> (u32, u32) {
+    fn changes(seed: u64, frames: u32) -> (u32, u32, u32) {
         let mut store = NodeStore::new();
         let (root, parents, mut cards) = page(&mut store, 12);
         let mut out = Vec::new();
@@ -1599,6 +1600,7 @@ mod tests {
         let mut rng = Lcg(seed);
         let mut spliced = 0;
         let mut patched = 0;
+        let mut idle = 0;
         let mut scratch = Vec::new();
         let mut effects = crate::reactive::EffectStore::default();
         for step in 0..frames {
@@ -1650,10 +1652,11 @@ mod tests {
             match frame(&mut store, root, &mut out) {
                 Painted::Spliced(_) => spliced += 1,
                 Painted::Patched(_) => patched += 1,
-                _ => {}
+                Painted::Nothing => idle += 1,
+                Painted::Whole(_) => {}
             }
         }
-        (spliced, patched)
+        (spliced, patched, idle)
     }
 
     #[test]

@@ -161,6 +161,16 @@ jobs:
       - name: Frame tax
         run: cargo xtask check-frame-tax
 
+  # The work a frame does, counted rather than timed: the reference app's
+  # scenarios played headless, every count summed and held to the baseline.
+  work:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Work counts
+        run: cargo xtask check-work
+
   # `viso run ios|android|web-gpu` end to end: boot, install,
   # connect, a `.vs` patch, a Rust warm restart with state restored, Ctrl-C.
   # Each test creates its own simulator or emulator profile and deletes it.
