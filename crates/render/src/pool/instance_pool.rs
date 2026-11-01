@@ -1,11 +1,13 @@
-//! A persistent, grow-only device buffer with per-slot dirty upload.
+//! A persistent device buffer with per-slot dirty upload.
 //!
 //! One pool backs one instance family that shares a pipeline and stride (the
 //! quad / image / glyph instance streams, and the mesh vertex / index streams).
 //! The buffer is created once and lives for the renderer's lifetime; it grows
 //! only when a frame's instance count first exceeds every previous frame's, and
 //! growth retires the old buffer through the backend's deferred-destruction path rather
-//! than leaking it.
+//! than leaking it. It gives memory back only after a long quiet spell: a
+//! buffer above [`SHRINK_FLOOR`] bytes that [`SHRINK_AFTER`] syncs in a row
+//! filled less than a quarter of is traded for one twice their peak.
 //!
 //! # Why a shadow diff
 //!
@@ -46,6 +48,13 @@ use viso_gpu::{BufferDesc, BufferId, BufferUsage, GpuBackend};
 
 use super::coalescer::{Range, Runs};
 
+/// Syncs in a row a buffer must stay under a quarter full before it shrinks.
+pub const SHRINK_AFTER: u32 = 600;
+
+/// Buffers this size or smaller never shrink: the churn would cost more than
+/// the bytes.
+pub const SHRINK_FLOOR: usize = 256 << 10;
+
 /// A long-lived device buffer for one instance family, uploaded per changed
 /// slot against a CPU shadow.
 ///
@@ -79,6 +88,10 @@ pub struct InstancePool<T> {
     /// counter read by [`last_upload_bytes`](Self::last_upload_bytes) into
     /// `FrameStats::gpu_upload_bytes`; it never allocates.
     last_upload_bytes: usize,
+    /// Syncs in a row that filled less than a quarter of the buffer.
+    quiet: u32,
+    /// The most slots any of those syncs used.
+    quiet_peak: usize,
 }
 
 impl<T: Copy + 'static> InstancePool<T> {
@@ -96,6 +109,8 @@ impl<T: Copy + 'static> InstancePool<T> {
             usage: usage | BufferUsage::CPU_WRITE,
             label,
             last_upload_bytes: 0,
+            quiet: 0,
+            quiet_peak: 0,
         }
     }
 
@@ -161,6 +176,9 @@ impl<T: Copy + 'static> InstancePool<T> {
     /// one contiguous [`write_buffer`](viso_gpu::GpuBackend::write_buffer) —
     /// runs separated by a short clean gap merge into one, wider gaps split.
     pub fn sync<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize {
+        if self.quiet_for(instances.len()) {
+            self.shrink(backend);
+        }
         if instances.is_empty() {
             // Nothing to draw this frame. The device buffer and shadow are
             // retained (no shrink); the renderer simply draws no slots. Truncate
@@ -267,6 +285,36 @@ impl<T: Copy + 'static> InstancePool<T> {
         1
     }
 
+    /// Counts a sync of `len` slots towards a shrink; whether the buffer has
+    /// now stayed under a quarter full for [`SHRINK_AFTER`] syncs.
+    #[inline]
+    fn quiet_for(&mut self, len: usize) -> bool {
+        if len * 4 >= self.capacity || self.capacity * Self::STRIDE <= SHRINK_FLOOR {
+            self.quiet = 0;
+            self.quiet_peak = 0;
+            return false;
+        }
+        self.quiet += 1;
+        self.quiet_peak = self.quiet_peak.max(len);
+        self.quiet >= SHRINK_AFTER
+    }
+
+    /// Trades the buffer for one twice the quiet spell's peak, or none when
+    /// the spell drew nothing. The next upload fills it whole.
+    #[cold]
+    fn shrink<B: GpuBackend>(&mut self, backend: &mut B) {
+        let peak = self.quiet_peak;
+        self.quiet = 0;
+        self.quiet_peak = 0;
+        if peak == 0 {
+            self.release(backend);
+            self.shadow = Vec::new();
+            return;
+        }
+        self.grow(backend, peak * 2);
+        self.shadow.shrink_to(self.capacity);
+    }
+
     /// Destroy the device buffer through the backend's deferred-destruction
     /// path and forget every slot, leaving the pool as [`new`](Self::new) made
     /// it.
@@ -277,13 +325,16 @@ impl<T: Copy + 'static> InstancePool<T> {
         self.capacity = 0;
         self.shadow.clear();
         self.last_upload_bytes = 0;
+        self.quiet = 0;
+        self.quiet_peak = 0;
     }
 
-    /// Grow the device buffer to hold at least `needed` elements, retiring the
-    /// old buffer through the backend's deferred-destruction path.
+    /// Replace the device buffer with one of at least `needed` elements,
+    /// retiring the old buffer through the backend's deferred-destruction path.
     ///
     /// Cold path only (a frame whose instance count first exceeds the high-water
-    /// mark). Capacity rounds up to a power of two so growth is amortized.
+    /// mark, or a shrink). Capacity rounds up to a power of two so growth is
+    /// amortized.
     #[cold]
     fn grow<B: GpuBackend>(&mut self, backend: &mut B, needed: usize) {
         let new_cap = needed.next_power_of_two();

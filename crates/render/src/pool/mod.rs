@@ -20,4 +20,4 @@ mod coalescer;
 mod instance_pool;
 
 pub use coalescer::{GAP_THRESHOLD, Range, Runs, coalesce};
-pub use instance_pool::InstancePool;
+pub use instance_pool::{InstancePool, SHRINK_AFTER, SHRINK_FLOOR};

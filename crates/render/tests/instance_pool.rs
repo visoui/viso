@@ -16,11 +16,13 @@
 //! - two separated changed slots issue two runs, adjacent ones coalesce to one;
 //! - emptying the frame draws nothing and leaves no live slots;
 //! - exceeding capacity grows once (buffer_count +1, a new buffer identity,
-//!   the old buffer retired) and forces a single full upload.
+//!   the old buffer retired) and forces a single full upload;
+//! - a large buffer left under a quarter full for long enough shrinks to twice
+//!   its use, and a small one never does.
 
 use viso_gpu::{BufferUsage, CpuRaster};
 use viso_render::QuadInstance;
-use viso_render::pool::InstancePool;
+use viso_render::pool::{InstancePool, SHRINK_AFTER, SHRINK_FLOOR};
 
 /// A quad instance whose bytes are fully determined by `tag`, so two instances
 /// with different tags always compare unequal (a repaint) and equal tags never
@@ -197,4 +199,85 @@ fn u32_index_stream_diffs_like_instances() {
     changed[4] = 5;
     assert_eq!(pool.sync(&mut gpu, &changed), 1);
     assert_eq!(pool.len(), 6);
+}
+
+/// A buffer above the floor that stays under a quarter full for
+/// `SHRINK_AFTER` syncs is traded for one twice the spell's peak, filled
+/// whole; a sync at a quarter or more starts the count again.
+#[test]
+fn a_long_quiet_buffer_shrinks_to_twice_its_use() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let stride = size_of::<QuadInstance>();
+    let big: Vec<QuadInstance> = (0..2 * SHRINK_FLOOR / stride)
+        .map(|i| quad(i as f32))
+        .collect();
+    pool.sync(&mut gpu, &big);
+    let large = pool.capacity();
+    let small: Vec<QuadInstance> = (0..100).map(|i| quad(i as f32)).collect();
+    let few = &small[..60];
+
+    for _ in 0..SHRINK_AFTER - 1 {
+        pool.sync(&mut gpu, few);
+    }
+    pool.sync(&mut gpu, &big[..large / 4]);
+    for _ in 0..SHRINK_AFTER - 1 {
+        pool.sync(&mut gpu, if pool.len() == 60 { &small } else { few });
+    }
+    assert_eq!(
+        pool.capacity(),
+        large,
+        "a quarter-full sync restarted the count"
+    );
+
+    let buffer = pool.buffer();
+    assert_eq!(
+        pool.sync(&mut gpu, few),
+        1,
+        "the new buffer is filled whole"
+    );
+    assert_eq!(
+        pool.capacity(),
+        256,
+        "twice the peak of 100, to a power of two"
+    );
+    assert_ne!(pool.buffer(), buffer);
+    assert_eq!(pool.sync(&mut gpu, few), 0);
+}
+
+/// A buffer at the floor or under it keeps its size however little it holds.
+#[test]
+fn a_small_buffer_never_shrinks() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let stride = size_of::<QuadInstance>();
+    let at_floor = (SHRINK_FLOOR / stride + 1).next_power_of_two() / 2;
+    let full: Vec<QuadInstance> = (0..at_floor).map(|i| quad(i as f32)).collect();
+    pool.sync(&mut gpu, &full);
+    let capacity = pool.capacity();
+    for _ in 0..SHRINK_AFTER * 2 {
+        pool.sync(&mut gpu, &full[..1]);
+    }
+    assert_eq!(pool.capacity(), capacity);
+}
+
+/// A large buffer that draws nothing for the whole spell is given back.
+#[test]
+fn a_long_empty_buffer_is_given_back() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let stride = size_of::<QuadInstance>();
+    let big: Vec<QuadInstance> = (0..2 * SHRINK_FLOOR / stride)
+        .map(|i| quad(i as f32))
+        .collect();
+    pool.sync(&mut gpu, &big);
+    for _ in 0..SHRINK_AFTER {
+        pool.sync(&mut gpu, &[]);
+    }
+    assert_eq!(pool.buffer(), None);
+    assert_eq!(pool.capacity(), 0);
+    assert_eq!(pool.sync(&mut gpu, &big[..3]), 1);
 }
