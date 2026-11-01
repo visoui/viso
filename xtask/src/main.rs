@@ -19,6 +19,7 @@ mod imports;
 mod mcu;
 mod profiles;
 mod targets;
+mod thread_scope;
 mod worktree;
 
 use std::collections::BTreeMap;
@@ -678,6 +679,11 @@ fn check_deps() -> ExitCode {
     match imports::scan(&root, NEVER) {
         Ok(found) => violations.extend(found.into_iter().map(|f| format!("FORBIDDEN IMPORT: {f}"))),
         Err(why) => violations.push(format!("import scan: {why}")),
+    }
+    let dirs: Vec<&str> = allowed.values().map(|entry| entry.dir).collect();
+    match thread_scope::check(&root, &dirs) {
+        Ok(found) => violations.extend(found),
+        Err(why) => violations.push(format!("thread-local scan: {why}")),
     }
 
     if violations.is_empty() {

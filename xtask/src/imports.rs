@@ -337,7 +337,7 @@ fn resolve(module: &[String], segments: &[String]) -> Option<String> {
 }
 
 /// Whether `attrs` mark test code: `#[cfg(test)]` or `#[test]`.
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if attr.path().is_ident("test") {
             return true;
