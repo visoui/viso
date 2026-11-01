@@ -33,8 +33,8 @@ mod tests {
 
     use viso::__test_support::{DrivenApp, drive_scripted_frames};
     use viso::platform::{
-        KeyCode, Modifiers, PointerButtons, PointerPhase, RawEvent, RawKey, RawPointer, RawText,
-        WindowId,
+        Appearance, KeyCode, Modifiers, PointerButtons, PointerPhase, RawEvent, RawKey, RawPointer,
+        RawText, WindowId,
     };
     use viso::ui::{NodeId, NodeStore};
     use viso_image::snapshot::{Image, compare};
@@ -210,12 +210,19 @@ mod tests {
 
     #[test]
     fn a_recipe_of_ones_own_is_checked_saved_and_opened() {
-        // A window tall enough to show the whole form.
-        let mut script = vec![RawEvent::Resized {
-            window: WIN,
-            width: 2200,
-            height: 3200,
-        }];
+        // A window tall enough to show the whole form; with motion reduced,
+        // so the form opens without a slide to draw.
+        let mut script = vec![
+            RawEvent::AppearanceChanged(Appearance {
+                reduce_motion: true,
+                ..Appearance::default()
+            }),
+            RawEvent::Resized {
+                window: WIN,
+                width: 1100,
+                height: 2000,
+            },
+        ];
         script.extend(settle());
         then_click(&mut script, "New recipe");
         then_click(&mut script, "Save recipe");
