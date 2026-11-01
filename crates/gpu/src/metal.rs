@@ -20,6 +20,7 @@
 //! Blend is premultiplied source-over (`src One`, `dst OneMinusSourceAlpha`,
 //! op `Add`), matching the headless raster.
 
+use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use std::sync::Arc;
@@ -67,6 +68,8 @@ struct MetalBuffer {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// Allocated size in bytes.
     len: usize,
+    /// The latest epoch a draw read it in: a write waits for that frame.
+    read_at: Cell<u64>,
 }
 
 /// A GPU texture: the `MTLTexture` plus its format (to compute the row stride
@@ -289,6 +292,10 @@ pub struct MetalBackend {
     /// never adds to this. A test snapshots it after prewarm and asserts a paint
     /// leaves it unchanged — the "no runtime shader compilation" contract.
     library_compiles: Arc<AtomicU64>,
+    /// The last command buffer committed for each epoch the GPU may not have
+    /// finished, oldest first: what a write into a buffer an unfinished
+    /// frame reads waits on.
+    committed: Vec<(u64, Retained<ProtocolObject<dyn MTLCommandBuffer>>)>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
@@ -376,6 +383,7 @@ impl MetalBackend {
             surface_textures: Vec::new(),
             let_go: Vec::new(),
             library_compiles: Arc::new(AtomicU64::new(0)),
+            committed: Vec::new(),
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
                 slots: Default::default(),
@@ -391,6 +399,34 @@ impl MetalBackend {
         self.buffers
             .get(id.into())
             .expect("buffer handle does not resolve")
+    }
+
+    /// [`buffer`](Self::buffer) for a draw of the current frame to read.
+    fn bound(&self, id: BufferId) -> &MetalBuffer {
+        let buffer = self.buffer(id);
+        buffer.read_at.set(self.current_epoch.0);
+        buffer
+    }
+
+    /// Note `cmd`, just committed, as the latest of the current frame's.
+    fn committed(&mut self, cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        let epoch = self.current_epoch.0;
+        let done = self.completed.load(Ordering::Acquire);
+        self.committed.retain(|(at, _)| *at > done && *at != epoch);
+        self.committed.push((epoch, cmd));
+    }
+
+    /// Wait until the GPU has finished the frame of `epoch`, when it may not
+    /// have: a frame still in flight reads the buffers it bound.
+    fn finish(&self, epoch: u64) {
+        // Strictly below: work committed before the first frame opened shares
+        // epoch 0 with "nothing finished yet".
+        if epoch < self.completed.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some((_, cmd)) = self.committed.iter().find(|(at, _)| *at == epoch) {
+            cmd.waitUntilCompleted();
+        }
     }
 
     /// Lets go of the IOSurfaces no frame in flight samples any more.
@@ -648,7 +684,13 @@ impl GpuBackend for MetalBackend {
             .device
             .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
             .expect("failed to allocate a Metal buffer");
-        self.buffers.insert(MetalBuffer { buffer, len }).into()
+        self.buffers
+            .insert(MetalBuffer {
+                buffer,
+                len,
+                read_at: Cell::new(0),
+            })
+            .into()
     }
 
     fn create_texture(&mut self, desc: &TextureDesc) -> TextureId {
@@ -926,6 +968,9 @@ impl GpuBackend for MetalBackend {
     }
 
     fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
+        // The buffer is written where it lies, so a frame the GPU has not
+        // finished must not be reading it.
+        self.finish(self.buffer(id).read_at.get());
         let buf = self.buffer(id);
         assert!(
             offset + bytes.len() <= buf.len,
@@ -1132,7 +1177,7 @@ impl GpuBackend for MetalBackend {
         let lost = Arc::clone(&self.lost);
         let s = self.surface_mut(frame.surface);
         if let Some(drawable) = s.current.take() {
-            autoreleasepool(|_| {
+            let cmd = autoreleasepool(|_| {
                 let cmd = self
                     .queue
                     .commandBuffer()
@@ -1167,7 +1212,9 @@ impl GpuBackend for MetalBackend {
                 }
                 cmd.presentDrawable(ProtocolObject::from_ref(&*drawable));
                 cmd.commit();
+                cmd
             });
+            self.committed(cmd);
         }
     }
 
@@ -1372,6 +1419,7 @@ impl MetalBackend {
             }
         }
         cmd.commit();
+        self.committed(cmd);
     }
 
     /// Encode one draw command: set the optional scissor rect, bind pipeline,
@@ -1459,7 +1507,7 @@ impl MetalBackend {
                         sampler_index += 1;
                     }
                     Binding::Uniform(bid) => {
-                        let b = self.buffer(*bid);
+                        let b = self.bound(*bid);
                         // SAFETY: `b.buffer` is a live buffer; `uniform_index` is
                         // the uniform block of a program drawn with no inline
                         // uniforms, or of an instanced mesh.
@@ -1498,7 +1546,7 @@ impl MetalBackend {
 
                 // Per-instance data at buffer index 1 (both stages), offset into
                 // the persistent instance buffer.
-                let inst = self.buffer(c.instance_buffer);
+                let inst = self.bound(c.instance_buffer);
                 // SAFETY: the offset is within the allocated buffer (renderer
                 // guarantees `instance_offset + count*stride <= len`); index 1
                 // matches the MSL.
@@ -1550,7 +1598,7 @@ impl MetalBackend {
 
                 // Real per-vertex geometry at vertex buffer index 0; the MSL
                 // reads `verts[vertex_id]` from `[[buffer(0)]]`.
-                let vtx = self.buffer(vertex_buffer);
+                let vtx = self.bound(vertex_buffer);
                 // SAFETY: buffer id is valid; index 0 matches the mesh MSL.
                 unsafe {
                     encoder.setVertexBuffer_offset_atIndex(Some(&vtx.buffer), 0, 0);
@@ -1559,7 +1607,7 @@ impl MetalBackend {
                 // One indexed triangle-list draw over this segment's index range.
                 // `indexBufferOffset` is in bytes; each index is `index_format`
                 // wide (2 for U16, 4 for U32).
-                let idx = self.buffer(index_buffer);
+                let idx = self.bound(index_buffer);
                 let (index_type, elem) = match index_format {
                     IndexFormat::U16 => (MTLIndexType::UInt16, 2usize),
                     IndexFormat::U32 => (MTLIndexType::UInt32, 4usize),
@@ -1597,8 +1645,8 @@ impl MetalBackend {
                         encoder.setFragmentBytes_length_atIndex(ptr, uniforms.len(), 2);
                     }
                 }
-                let vtx = self.buffer(vertex_buffer);
-                let inst = self.buffer(c.instance_buffer);
+                let vtx = self.bound(vertex_buffer);
+                let inst = self.bound(c.instance_buffer);
                 // SAFETY: both buffers are live; indices 0 and 1 are the
                 // vertices and instances the scene MSL reads, and the instance
                 // offset is inside the buffer (the renderer sizes it).
@@ -1610,7 +1658,7 @@ impl MetalBackend {
                         1,
                     );
                 }
-                let idx = self.buffer(index_buffer);
+                let idx = self.bound(index_buffer);
                 let index_type = match index_format {
                     IndexFormat::U16 => MTLIndexType::UInt16,
                     IndexFormat::U32 => MTLIndexType::UInt32,
