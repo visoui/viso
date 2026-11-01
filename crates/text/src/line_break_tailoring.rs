@@ -194,6 +194,32 @@ impl LineBreakTailoring {
 
     /// The prohibitions and added breaks this policy applies over the
     /// provider's.
+    /// How many distinct policies there are: [`Self::index`] is below it.
+    pub(crate) const COUNT: usize = 4 * 3 * 5;
+
+    /// A dense index of this policy, below [`Self::COUNT`].
+    pub(crate) fn index(self) -> usize {
+        let strictness = match self.strictness {
+            LineBreakStrictness::Loose => 0,
+            LineBreakStrictness::Normal => 1,
+            LineBreakStrictness::Strict => 2,
+            LineBreakStrictness::Anywhere => 3,
+        };
+        let word_break = match self.word_break {
+            WordBreak::Normal => 0,
+            WordBreak::BreakAll => 1,
+            WordBreak::KeepAll => 2,
+        };
+        let locale = match self.locale {
+            LineBreakLocale::Other => 0,
+            LineBreakLocale::ZhHans => 1,
+            LineBreakLocale::ZhHant => 2,
+            LineBreakLocale::Ja => 3,
+            LineBreakLocale::Ko => 4,
+        };
+        (strictness * 3 + word_break) * 5 + locale
+    }
+
     pub(crate) fn kinsoku(self) -> Kinsoku {
         /// The interpunct joining a transliterated name.
         const INTERPUNCT: &[char] = &['\u{00B7}'];

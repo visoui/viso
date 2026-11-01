@@ -41,12 +41,13 @@ use icu_locale_core::LanguageIdentifier;
 use icu_properties::props::LineBreak;
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
+use std::sync::OnceLock;
 // The constructors return the borrowed, `'static` form backed by baked data;
 // `LineSegmenter` itself is only the constructor namespace here.
 
 use unicode_script::{Script, UnicodeScript};
 
-use crate::line_break_tailoring::{Kinsoku, LineBreakTailoring};
+use crate::line_break_tailoring::{Kinsoku, LineBreakStrictness, LineBreakTailoring, WordBreak};
 use crate::text_position::TextOffset;
 
 /// The class of a line-break opportunity.
@@ -68,8 +69,11 @@ pub enum BreakOpportunity {
 /// so one analyzer serves an entire document.
 pub struct LineBreaker {
     segmenter: LineSegmenterBorrowed<'static>,
-    line_break: CodePointMapData<LineBreak>,
+    line_break: CodePointMapDataBorrowed<'static, LineBreak>,
     kinsoku: Kinsoku,
+    /// Whether text of ASCII letters, digits and spaces breaks by rule: the
+    /// policy neither breaks inside words nor anywhere.
+    by_rule: bool,
 }
 
 impl std::fmt::Debug for LineBreaker {
@@ -109,8 +113,10 @@ impl LineBreaker {
     pub fn with_tailoring(tailoring: LineBreakTailoring) -> Self {
         Self {
             segmenter: segmenter(tailoring),
-            line_break: CodePointMapData::<LineBreak>::new().static_to_owned(),
+            line_break: CodePointMapData::<LineBreak>::new(),
             kinsoku: tailoring.kinsoku(),
+            by_rule: tailoring.word_break != WordBreak::BreakAll
+                && tailoring.strictness != LineBreakStrictness::Anywhere,
         }
     }
 
@@ -128,17 +134,21 @@ impl LineBreaker {
         &'a self,
         text: &'a str,
     ) -> impl Iterator<Item = (TextOffset, BreakOpportunity)> + 'a {
-        let map = self.line_break.as_borrowed();
+        let map = self.line_break;
         let kinsoku = self.kinsoku;
         // The provider emits a leading 0 for the text start; it is not a break
         // opportunity, so drop it.
-        let mut provided = self
-            .segmenter
-            .segment_str(text)
-            .filter(|&offset| offset != 0)
-            .peekable();
+        let mut provided = (!(self.by_rule && breaks_by_rule(text))).then(|| {
+            self.segmenter
+                .segment_str(text)
+                .filter(|&offset| offset != 0)
+                .peekable()
+        });
         let mut cursor = 0;
         std::iter::from_fn(move || {
+            let Some(provided) = provided.as_mut() else {
+                return next_rule_break(text, &mut cursor);
+            };
             loop {
                 let next = *provided.peek()?;
                 if kinsoku.quotes
@@ -177,6 +187,35 @@ impl LineBreaker {
         from: TextOffset,
     ) -> Option<(TextOffset, BreakOpportunity)> {
         self.break_opportunities(text).find(|&(at, _)| at > from)
+    }
+}
+
+/// Whether `text` holds only ASCII letters, digits and spaces, whose breaks
+/// UAX #14 fixes outright: after each run of spaces (LB18), at the end (LB3),
+/// and nowhere else (LB7 keeps a space with what precedes it; LB23 and LB28
+/// keep letters and digits together).
+fn breaks_by_rule(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+}
+
+/// The break after `cursor` in text [`breaks_by_rule`] accepts, moving
+/// `cursor` to it.
+fn next_rule_break(text: &str, cursor: &mut usize) -> Option<(TextOffset, BreakOpportunity)> {
+    let bytes = text.as_bytes();
+    if *cursor >= bytes.len() {
+        return None;
+    }
+    let after_spaces =
+        (*cursor + 1..bytes.len()).find(|&at| bytes[at - 1] == b' ' && bytes[at] != b' ');
+    match after_spaces {
+        Some(at) => {
+            *cursor = at;
+            Some((TextOffset(at), BreakOpportunity::Allowed))
+        }
+        None => {
+            *cursor = bytes.len();
+            Some((TextOffset(bytes.len()), BreakOpportunity::Mandatory))
+        }
     }
 }
 
@@ -300,13 +339,22 @@ fn follows_closing(class: LineBreak) -> bool {
     )
 }
 
-#[cfg(feature = "complex-line-break")]
+/// The segmenter for `tailoring`, built the first time any thread asks for
+/// it and shared from then on: building one looks its rules and models up in
+/// the baked data, which costs more than breaking a short paragraph.
 fn segmenter(tailoring: LineBreakTailoring) -> LineSegmenterBorrowed<'static> {
+    static BUILT: [OnceLock<LineSegmenterBorrowed<'static>>; LineBreakTailoring::COUNT] =
+        [const { OnceLock::new() }; LineBreakTailoring::COUNT];
+    *BUILT[tailoring.index()].get_or_init(|| build_segmenter(tailoring))
+}
+
+#[cfg(feature = "complex-line-break")]
+fn build_segmenter(tailoring: LineBreakTailoring) -> LineSegmenterBorrowed<'static> {
     LineSegmenter::new_auto(tailoring.to_icu_options())
 }
 
 #[cfg(not(feature = "complex-line-break"))]
-fn segmenter(tailoring: LineBreakTailoring) -> LineSegmenterBorrowed<'static> {
+fn build_segmenter(tailoring: LineBreakTailoring) -> LineSegmenterBorrowed<'static> {
     LineSegmenter::new_for_non_complex_scripts(tailoring.to_icu_options())
 }
 
@@ -642,6 +690,88 @@ mod tailoring_tests {
             out.push(c);
         }
         out
+    }
+
+    /// Text of letters, digits and spaces breaks by rule exactly where the
+    /// provider breaks it, under every policy that takes the rule.
+    #[test]
+    fn letters_digits_and_spaces_break_where_the_provider_does() {
+        const ALPHABET: &[u8] = b"aZ09  ";
+        let mut seed = 0x2545_f491_u32;
+        let mut texts: Vec<String> = vec![String::new(), " ".into(), "   ".into(), "123".into()];
+        for _ in 0..4000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let len = (seed % 12) as usize;
+            texts.push(
+                (0..len)
+                    .map(|i| ALPHABET[((seed >> (i % 24)) as usize + i) % ALPHABET.len()] as char)
+                    .collect(),
+            );
+        }
+        for strictness in [
+            LineBreakStrictness::Loose,
+            LineBreakStrictness::Normal,
+            LineBreakStrictness::Strict,
+        ] {
+            for word_break in [WordBreak::Normal, WordBreak::KeepAll] {
+                for locale in [
+                    LineBreakLocale::Other,
+                    LineBreakLocale::Ja,
+                    LineBreakLocale::Ko,
+                ] {
+                    let tailoring = LineBreakTailoring {
+                        strictness,
+                        word_break,
+                        locale,
+                    };
+                    let breaker = LineBreaker::with_tailoring(tailoring);
+                    let mut by_provider = LineBreaker::with_tailoring(tailoring);
+                    by_provider.by_rule = false;
+                    for text in &texts {
+                        let ruled: Vec<_> = breaker.break_opportunities(text).collect();
+                        let provided: Vec<_> = by_provider.break_opportunities(text).collect();
+                        assert_eq!(ruled, provided, "{text:?} under {tailoring:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every policy has a slot of its own in the shared segmenter table, and
+    /// the segmenter it is served breaks as one built for it afresh would.
+    #[test]
+    fn each_policy_is_served_the_segmenter_built_for_it() {
+        let mut seen = [false; LineBreakTailoring::COUNT];
+        for strictness in [
+            LineBreakStrictness::Loose,
+            LineBreakStrictness::Normal,
+            LineBreakStrictness::Strict,
+            LineBreakStrictness::Anywhere,
+        ] {
+            for word_break in [WordBreak::Normal, WordBreak::BreakAll, WordBreak::KeepAll] {
+                for locale in [
+                    LineBreakLocale::Other,
+                    LineBreakLocale::ZhHans,
+                    LineBreakLocale::ZhHant,
+                    LineBreakLocale::Ja,
+                    LineBreakLocale::Ko,
+                ] {
+                    let tailoring = LineBreakTailoring {
+                        strictness,
+                        word_break,
+                        locale,
+                    };
+                    assert!(!std::mem::replace(&mut seen[tailoring.index()], true));
+                    let shared: Vec<usize> = segmenter(tailoring).segment_str(CJK_SAMPLE).collect();
+                    let fresh: Vec<usize> =
+                        build_segmenter(tailoring).segment_str(CJK_SAMPLE).collect();
+                    assert_eq!(shared, fresh, "{tailoring:?}");
+                }
+            }
+        }
+        assert!(seen.iter().all(|&s| s));
     }
 
     /// Each tag resolves to its own locale; `ja` and both Chinese take the

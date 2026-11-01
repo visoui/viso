@@ -42,12 +42,33 @@
 //! defines the retained layout the caret/selection/hit-test readers are written
 //! against and the single-line construction they exercise.
 
+use std::cell::RefCell;
+
 use crate::bidi::{BaseDirection, BidiInfo, BidiLevel};
 use crate::line_break::{BreakOpportunity, LineBreaker};
 use crate::line_break_tailoring::LineBreakTailoring;
 use crate::segment::Segmenter;
 use crate::shaping::{Direction, ShapedGlyph, ShapedRun};
 use crate::text_position::{CaretAffinity, GlyphId, TextOffset, TextPosition};
+
+/// A stretch of text no line breaks inside: where it ends, where its glyphs
+/// end before its trailing spaces, and how wide those glyphs are.
+#[derive(Debug)]
+struct Stretch {
+    end: usize,
+    kept: usize,
+    width: f32,
+}
+
+/// The vectors a layout works in: the text's break opportunities and its
+/// unbreakable stretches. Whoever lays paragraphs out keeps one and lends it
+/// to each paragraph it lays out ([`Paragraph::swap_scratch`]), so a layout
+/// does not allocate them anew.
+#[derive(Debug, Default)]
+pub struct LineScratch {
+    breaks: Vec<(TextOffset, BreakOpportunity)>,
+    stretches: Vec<Stretch>,
+}
 
 /// A caret stop within a run: a legal grapheme boundary paired with the inline
 /// coordinate it sits at, in the run's own visual space.
@@ -739,6 +760,8 @@ pub struct Paragraph {
     /// number of runs actually (re)shaped, which the steady-state contract test
     /// asserts is zero.
     shape_calls: u64,
+    /// The vectors its layouts work in, lent by whoever lays it out.
+    scratch: RefCell<LineScratch>,
 }
 
 /// A shaping callback: shape a source substring in a resolved direction and
@@ -824,6 +847,7 @@ impl Paragraph {
             dirty_delta: 0,
             dirty_to: None,
             shape_calls: 0,
+            scratch: RefCell::default(),
         }
     }
 
@@ -862,6 +886,14 @@ impl Paragraph {
         }
     }
 
+    /// Hand the laid-out lines over and keep none: the next layout lays the
+    /// whole text out again, which for a paragraph of a line or two costs what
+    /// reflowing its edit would.
+    pub fn take_lines(&mut self) -> Vec<LineLayout> {
+        self.key = None;
+        std::mem::take(&mut self.lines)
+    }
+
     /// The laid-out lines from the last [`Self::layout`], top to bottom.
     pub fn lines(&self) -> &[LineLayout] {
         &self.lines
@@ -889,18 +921,21 @@ impl Paragraph {
     pub fn min_content_width(&self) -> f32 {
         let text = &self.text;
         let breaker = LineBreaker::with_tailoring(self.tailoring);
-        // Each stretch ends at a break opportunity, the last at the text's end.
-        let ends: Vec<usize> = breaker
-            .break_opportunities(text)
-            .map(|(o, _)| o.0)
-            .collect();
-        let mut kept = Vec::with_capacity(ends.len());
+        let mut scratch = self.scratch.borrow_mut();
+        let stretches = &mut scratch.stretches;
+        stretches.clear();
+        // Each stretch ends at a break opportunity, the last at the text's end,
+        // and holds the glyphs before its trailing spaces.
         let mut start = 0;
-        for &end in &ends {
-            kept.push(start + text[start..end].trim_end().len());
-            start = end;
-        }
-        let mut widths = vec![0.0f32; ends.len()];
+        stretches.extend(breaker.break_opportunities(text).map(|(end, _)| {
+            let kept = start + text[start..end.0].trim_end().len();
+            start = end.0;
+            Stretch {
+                end: end.0,
+                kept,
+                width: 0.0,
+            }
+        }));
         for run in self.lines.iter().flat_map(|line| &line.runs) {
             let (from, to) = run.logical_range;
             if from >= to {
@@ -908,13 +943,23 @@ impl Paragraph {
             }
             for glyph in &run.glyphs {
                 let at = glyph.cluster.from_run(from).0;
-                let stretch = ends.partition_point(|&end| end <= at);
-                if stretch < widths.len() && at < kept[stretch] {
-                    widths[stretch] += glyph.x_advance;
+                let stretch = stretches.partition_point(|s| s.end <= at);
+                if let Some(stretch) = stretches.get_mut(stretch)
+                    && at < stretch.kept
+                {
+                    stretch.width += glyph.x_advance;
                 }
             }
         }
-        widths.into_iter().fold(0.0, f32::max)
+        stretches
+            .iter()
+            .fold(0.0f32, |widest, s| widest.max(s.width))
+    }
+
+    /// Trade the vectors this paragraph's layouts work in for `scratch`: lend
+    /// it before laying out, and take it back after by calling this again.
+    pub fn swap_scratch(&mut self, scratch: &mut LineScratch) {
+        std::mem::swap(self.scratch.get_mut(), scratch);
     }
 
     /// Total shape invocations over this paragraph's life — the count of runs
@@ -1118,9 +1163,26 @@ impl Paragraph {
         }
 
         let breaker = LineBreaker::with_tailoring(self.tailoring);
-        let breaks: Vec<(TextOffset, BreakOpportunity)> =
-            breaker.break_opportunities(text).collect();
+        let mut scratch = self.scratch.borrow_mut();
+        let breaks = &mut scratch.breaks;
+        breaks.clear();
+        breaks.extend(breaker.break_opportunities(text));
+        self.fit_lines(&bidi, width, from, stop_floor, old_tail, breaks, shape)
+    }
 
+    /// [`Self::compute_lines`] once the text's breaks are known.
+    #[allow(clippy::too_many_arguments)]
+    fn fit_lines(
+        &self,
+        bidi: &BidiInfo,
+        width: f32,
+        from: TextOffset,
+        stop_floor: TextOffset,
+        old_tail: &[LineLayout],
+        breaks: &[(TextOffset, BreakOpportunity)],
+        shape: &mut ShapeFn<'_>,
+    ) -> (Vec<LineLayout>, u64) {
+        let text = &self.text;
         // One memo for the whole pass: `fit_line` measures each break candidate and
         // `build_line` builds the winner from the same substrings, so a run is
         // shaped once and reused across every fit probe and the final build.
@@ -1130,9 +1192,8 @@ impl Paragraph {
         let mut line_start = from;
 
         while line_start.0 < text.len() {
-            let (line_end, _mandatory) =
-                self.fit_line(&bidi, line_start, width, &breaks, &mut cache);
-            let line = self.build_line(&bidi, (line_start, line_end), &mut cache);
+            let (line_end, _mandatory) = self.fit_line(bidi, line_start, width, breaks, &mut cache);
+            let line = self.build_line(bidi, (line_start, line_end), &mut cache);
 
             // Stable-stop: if this line matches the old layout's line at the same
             // start, the rest of the old tail is unaffected — splice it back and
@@ -1155,7 +1216,7 @@ impl Paragraph {
             out.push(line);
         }
 
-        out.extend(trailing_empty_line(text, &bidi));
+        out.extend(trailing_empty_line(text, bidi));
         (out, cache.misses)
     }
 
@@ -1640,6 +1701,30 @@ mod tests {
         let mut shape2 = fixture_shaper();
         let full_lines = full.layout_full(width, &mut shape2);
         assert!(lines_eq(incremental.lines(), &full_lines));
+    }
+
+    /// Lines handed over leave none behind, and the next layout, edit or not,
+    /// lays the whole text out as a fresh paragraph would; a lent scratch
+    /// comes back holding what the layout grew it to.
+    #[test]
+    fn taken_lines_lay_out_anew() {
+        let width = measured_width("sample ") + 0.01;
+        let mut shape = fixture_shaper();
+        let mut scratch = LineScratch::default();
+        let mut p = Paragraph::new("sample paragraph text", BaseDirection::LeftToRight, 0);
+        p.swap_scratch(&mut scratch);
+        p.layout(width, &mut shape);
+        let first = p.take_lines();
+        p.swap_scratch(&mut scratch);
+        assert!(p.lines().is_empty());
+        assert!(scratch.breaks.capacity() > 0, "the scratch keeps its room");
+        assert!(p.layout(width, &mut shape), "nothing retained to reuse");
+        assert!(lines_eq(p.lines(), &first));
+        p.take_lines();
+        p.edit((TextOffset(0), TextOffset(6)), "simple");
+        p.layout(width, &mut shape);
+        let mut fresh = Paragraph::new("simple paragraph text", BaseDirection::LeftToRight, 0);
+        assert!(lines_eq(p.lines(), &fresh.layout_full(width, &mut shape)));
     }
 
     #[test]

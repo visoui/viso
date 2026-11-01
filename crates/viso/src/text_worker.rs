@@ -25,7 +25,9 @@ use std::time::Duration;
 
 use viso_text::fallback::{FallbackPlanKey, FallbackStyle, FontFallback};
 use viso_text::inspect::{self, BudgetState, CacheKey, MissLedger};
-use viso_text::paragraph::{LineLayout, Paragraph, ShapedSegment, ShapedSpan, StyleRun};
+use viso_text::paragraph::{
+    LineLayout, LineScratch, Paragraph, ShapedSegment, ShapedSpan, StyleRun,
+};
 #[cfg(feature = "rasterizer")]
 use viso_text::rasterize_coverage_at;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
@@ -210,6 +212,10 @@ pub(crate) struct ContentWidths {
     pub(crate) min: f32,
     pub(crate) max: f32,
 }
+
+/// The longest paragraph, in bytes, whose lines move to the owner instead of
+/// being copied; any paragraph of one line moves too.
+const SHORT_PARAGRAPH_BYTES: usize = 256;
 
 #[derive(Debug)]
 pub(crate) struct LayoutDone {
@@ -517,6 +523,8 @@ pub(crate) struct WorkerState {
     shaper: Shaper,
     spans: SpanCache,
     paragraphs: HashMap<u64, Paragraph>,
+    /// The vectors each layout works in, lent to the paragraph it lays out.
+    scratch: LineScratch,
     routes: HashMap<FallbackPlanKey, Vec<FontFaceId>>,
     assigned: HashMap<ClusterKey, FontFaceId>,
     /// Glyphs whose coverage went back with a layout, so the next layout
@@ -551,6 +559,7 @@ impl WorkerState {
             shaper: Shaper::new(),
             spans: SpanCache::with_budget(span_budget_bytes),
             paragraphs: HashMap::new(),
+            scratch: LineScratch::default(),
             routes: HashMap::new(),
             assigned: HashMap::new(),
             sent: HashSet::new(),
@@ -684,6 +693,7 @@ impl WorkerState {
         paragraph.set_styles(rich.as_ref().map_or(&[][..], |rich| &rich.runs[..]));
         self.needs.clear();
         self.shaped = 0;
+        paragraph.swap_scratch(&mut self.scratch);
         let own = FaceStyle {
             face: job.base,
             fallback: job.style,
@@ -701,13 +711,21 @@ impl WorkerState {
             span
         };
         let relaid = paragraph.layout(job.width_em, &mut shape);
-        let lines = paragraph
-            .limited(job.limit, &mut shape)
-            .unwrap_or_else(|| paragraph.lines().to_vec());
         let content_em = ContentWidths {
             min: paragraph.min_content_width(),
             max: paragraph.max_content_width(),
         };
+        let limited = paragraph.limited(job.limit, &mut shape);
+        paragraph.swap_scratch(&mut self.scratch);
+        // A short paragraph lays out anew as cheaply as it reflows, so its
+        // lines go to the owner rather than a copy of them.
+        let lines = limited.unwrap_or_else(|| {
+            if paragraph.text().len() <= SHORT_PARAGRAPH_BYTES || paragraph.lines().len() <= 1 {
+                paragraph.take_lines()
+            } else {
+                paragraph.lines().to_vec()
+            }
+        });
         let mut glyphs = Vec::new();
         // A layout that still needs a face is laid out again once it has one;
         // its placeholder glyphs never draw.
