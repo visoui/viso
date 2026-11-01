@@ -1,6 +1,7 @@
 // Kitchen timers: each counts down a second at a time as a task of the
-// page, drawn as a ring of its own brush that reads the clock between
-// ticks, so the ring sweeps smoothly while the numbers step.
+// page, drawn as a ring of its own brush that steps with the numbers. Only
+// a timer that ran out reads the clock, for the glow that calls for it: a
+// running one draws a frame a second, not one a display beat.
 
 import viso::i18n::tr
 import viso::time
@@ -8,28 +9,30 @@ import viso::math::Vec2F32
 import model::{KitchenTimer, clock_text}
 import kit::{Field, NumberWell, Card, PageHeader, EmptyState}
 
-// A ring of `tint` round the box, `done` of it lit, sweeping on from the
-// tick at `since` toward the next second while `running`, and holding
-// there should that tick be late; a soft glow pulses once it reaches zero.
+// A ring of `tint` round the box, `done` of it lit.
 shader TimerRing {
     instance tint: ColorLinear
     instance done: F32
-    instance pace: F32
-    instance running: F32
-    instance since: F32
 
     fragment () -> ColorLinear {
         let p = uv - Vec2F32(0.5, 0.5)
         let r = length(p) * 2.0
         let band = smoothstep(0.80, 0.82, r) * (1.0 - smoothstep(0.96, 0.98, r))
         let angle = atan2(p.x, -p.y) / 6.2831855 + 0.5
-        let lit = done + pace * clamp(time - since, 0.0, 1.0) * running
-        let on = 1.0 - step(lit, angle)
+        let on = 1.0 - step(done, angle)
         let track = 0.12
-        let k = band * (track + (1.0 - track) * on)
-        let finished = step(0.999, done)
-        let glow = finished * (0.5 + 0.5 * sin(time * 6.0)) * (1.0 - smoothstep(0.0, 0.8, r)) * 0.25
-        let a = clamp(k + glow, 0.0, 1.0)
+        let a = band * (track + (1.0 - track) * on)
+        return ColorLinear(tint.r * a, tint.g * a, tint.b * a, a)
+    }
+}
+
+// A soft glow of `tint` pulsing inside the ring of a timer that ran out.
+shader TimerGlow {
+    instance tint: ColorLinear
+
+    fragment () -> ColorLinear {
+        let r = length(uv - Vec2F32(0.5, 0.5)) * 2.0
+        let a = (0.5 + 0.5 * sin(time * 6.0)) * (1.0 - smoothstep(0.0, 0.8, r)) * 0.25
         return ColorLinear(tint.r * a, tint.g * a, tint.b * a, a)
     }
 }
@@ -37,7 +40,6 @@ shader TimerRing {
 // One timer: its ring and time left, and what can be done with it.
 component TimerCard {
     input timer: KitchenTimer
-    input since: F64
     event paused(id: I64)
     event resumed(id: I64)
     event reset(id: I64)
@@ -64,9 +66,13 @@ component TimerCard {
                         shader: TimerRing {
                             tint: if finished { #e0603f } else { #3f8fd6 }
                             done: fraction
-                            pace: if timer.total <= 0 { 0.0 } else { 1.0 / (timer.total as F32) }
-                            running: if timer.running && !finished { 1.0 } else { 0.0 }
-                            since: since as F32
+                        }
+                    }
+                    if finished {
+                        ShaderView {
+                            width: fill
+                            height: fill
+                            shader: TimerGlow { tint: #e0603f }
                         }
                     }
                     Text(clock_text(timer.left)) {
@@ -167,8 +173,6 @@ export component Timers {
     event removed(id: I64)
 
     computed running: I64 = count_running(timers)
-    // When the clock last ticked, on the clock the rings read.
-    state ticked_at: F64 = 0.0
 
     task second() -> I64 {
         await time::sleep(1s)
@@ -179,7 +183,6 @@ export component Timers {
         start second() as clock {
             policy = [TaskPolicy::drop_new]
             success (n) {
-                ticked_at = time::now()
                 emit ticked()
                 if running > 0 { tick() }
             }
@@ -187,15 +190,7 @@ export component Timers {
     }
 
     effect clock when (running) {
-        transaction {
-            if running > 0 {
-                // A clock not ticking starts its first second now; one that
-                // is keeps its phase, which the rings sweep by.
-                let now = time::now()
-                if now - untracked(ticked_at) > 1.5 { ticked_at = now }
-                tick()
-            }
-        }
+        transaction { if running > 0 { tick() } }
     }
 
     view {
@@ -225,7 +220,6 @@ export component Timers {
                         for timer in timers key timer.id {
                             TimerCard {
                                 timer: timer
-                                since: ticked_at
                                 on paused({ id }) { emit paused(id) }
                                 on resumed({ id }) { emit resumed(id) }
                                 on reset({ id }) { emit reset(id) }
