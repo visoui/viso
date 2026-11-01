@@ -3336,19 +3336,32 @@ impl Renderer {
                     if let Some(entry) = self.layer_stack.last() {
                         self.layers[entry.record as usize].end = prim_index as u32;
                     }
-                    if let Some(entry) = self.layer_stack.pop()
-                        && let PassTarget::Offscreen(idx) = entry.target
-                    {
-                        // Sizing the pass to its tight content ROI, claim the
-                        // texture, and repatch its children's origin to the ROI
-                        // top-left — all deferred to here because the content
-                        // union isn't known until the subtree is walked.
-                        let surface = self.surface_rect();
-                        self.finalize_offscreen(idx, &entry, surface);
-                        // Composite the finished offscreen texture back into the
-                        // parent target as a textured quad at the ROI world rect,
-                        // tinted by the layer opacity.
-                        self.close_offscreen(idx);
+                    if let Some(entry) = self.layer_stack.pop() {
+                        match self.layers[entry.record as usize].drawn {
+                            LayerDrawn::Offscreen(idx) => {
+                                // Sizing the pass to its tight content ROI, claim
+                                // the texture, and repatch its children's origin
+                                // to the ROI top-left — all deferred to here
+                                // because the content union isn't known until the
+                                // subtree is walked.
+                                let surface = self.surface_rect();
+                                self.finalize_offscreen(idx, &entry, surface);
+                                // Composite the finished offscreen texture back
+                                // into the parent target as a textured quad at the
+                                // ROI world rect, tinted by the layer opacity.
+                                self.close_offscreen(idx);
+                            }
+                            // A clip drawn in its parent's pass owns no target:
+                            // what it drew, as far as its clip lets it, is the
+                            // content of the offscreen layer around it.
+                            LayerDrawn::InPass | LayerDrawn::Folded => {
+                                if let Some(parent) = self.layer_stack.last_mut() {
+                                    parent.content_union = parent
+                                        .content_union
+                                        .accumulate(entry.content_union.intersect(entry.clip));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -7212,6 +7225,48 @@ mod tests {
         assert_eq!(inst.rect_pos, [10.0, 10.0]);
         assert_eq!(inst.rect_size, [10.0, 10.0]);
         assert_eq!(inst.color, [1.0, 1.0, 1.0, 0.5]);
+    }
+
+    /// A plain clip nested in a translucent layer draws into that layer's pass
+    /// and owns no target: closing it neither re-declares the pass nor
+    /// composites the layer into itself, and what it drew still sizes the
+    /// layer's target.
+    #[test]
+    fn an_in_pass_clip_inside_an_offscreen_layer_owns_no_pass() {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([64.0, 64.0], 1.0);
+        r.upload(
+            &mut gpu,
+            &[
+                layer_opacity(0.0, 0.0, 64.0, 64.0, 0.5),
+                quad(10.0, 10.0),
+                quad_sized(12.0, 12.0, 4.0, 4.0),
+                layer(20.0, 20.0, 20.0, 20.0),
+                quad_sized(20.0, 20.0, 30.0, 30.0),
+                Primitive::LayerEnd,
+                Primitive::LayerEnd,
+            ],
+        );
+
+        // One pass, sized to the outer quad and the clipped inner one.
+        assert_eq!(r.offscreen_passes.len(), 1);
+        assert_eq!(r.offscreen_passes[0].used, [30, 30]);
+        assert_eq!(
+            r.graph.passes().len(),
+            2,
+            "the layer's pass and the surface"
+        );
+        // Its one composite lands on the surface, none inside its own pass.
+        let composites = r
+            .segments
+            .iter()
+            .filter(|s| matches!(s.kind, SegmentKind::Image { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(composites.len(), 1);
+        assert_eq!(composites[0].target, PassTarget::Main);
     }
 
     /// A small panel inside a large-but-onscreen clip sizes its offscreen target
