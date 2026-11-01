@@ -787,7 +787,7 @@ impl PlatformApp for WinApp {
             match turn {
                 Turn::Done => {}
                 Turn::Quit => break,
-                Turn::Idle => flow = handler.idle(),
+                Turn::Idle => flow = handler.idle(self),
                 Turn::Due => {
                     flow = deliver(self, handler, &queue, RawEvent::Wakeup);
                     if flow == ControlFlow::Exit {

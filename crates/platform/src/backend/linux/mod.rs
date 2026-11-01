@@ -545,7 +545,7 @@ pub(crate) fn run<D: Display>(
         }
         match flow {
             ControlFlow::Exit => break,
-            ControlFlow::Poll => flow = handler.idle(),
+            ControlFlow::Poll => flow = handler.idle(app),
             ControlFlow::Wait => {
                 if !display.borrow_mut().wait(wakes.fd(), None) {
                     break;

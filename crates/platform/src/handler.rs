@@ -23,9 +23,11 @@ pub trait AppHandler {
     fn handle(&mut self, app: &mut dyn PlatformApp, event: RawEvent) -> ControlFlow;
 
     /// How the pump should proceed once a [`ControlFlow::Poll`] it was given
-    /// found nothing to deliver: no frame came of it, so whatever the handler
-    /// still waits for — a timer's deadline — decides how long to block.
-    fn idle(&mut self) -> ControlFlow {
+    /// found nothing to deliver against `app`: what the handler still waits
+    /// for — a frame it asks a beat of, a timer's deadline — decides how long
+    /// to block.
+    fn idle(&mut self, app: &mut dyn PlatformApp) -> ControlFlow {
+        let _ = app;
         ControlFlow::Wait
     }
 }

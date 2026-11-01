@@ -62,6 +62,9 @@ struct Loop<D: FrameDriver, C: FrameClock> {
     gamepads: Vec<GamepadEvent>,
     /// The buttons each pointer holding any was last seen with.
     held: Vec<(WindowId, PointerId, u8)>,
+    /// The open window the loop last heard of, whose beat a reason left
+    /// pending asks for.
+    heard: Option<WindowId>,
 }
 
 impl<D: FrameDriver> Scheduler<D, WallClock> {
@@ -88,6 +91,7 @@ impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> {
                 last_frame: None,
                 gamepads: Vec::new(),
                 held: Vec::new(),
+                heard: None,
             },
         }
     }
@@ -303,6 +307,13 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
 impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
     fn handle(&mut self, app: &mut dyn PlatformApp, event: RawEvent) -> ControlFlow {
         let input = input_window(&event);
+        match &event {
+            RawEvent::WindowClosed { window } if self.heard == Some(*window) => self.heard = None,
+            RawEvent::RedrawRequested { window }
+            | RawEvent::Resized { window, .. }
+            | RawEvent::WindowFocused { window, .. } => self.heard = Some(*window),
+            _ => self.heard = input.or(self.heard),
+        }
         let flow = self.dispatch(app, event);
         if let Some(window) = input {
             self.after_input(app, window);
@@ -310,15 +321,23 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
         flow
     }
 
-    /// A poll that brought no frame leaves its reasons for the next beat;
-    /// until one comes the loop blocks, but only until the driver's earliest
-    /// deadline, so a timer or a sleeping task armed before it still fires.
-    fn idle(&mut self) -> ControlFlow {
+    /// A poll that brought no frame leaves its reasons pending: they ask a
+    /// beat of a window, since frames only run on beats and nothing else may
+    /// have asked one. The loop then blocks until the beat comes, or the
+    /// driver's earliest deadline, so a timer or a sleeping task armed before
+    /// still fires.
+    fn idle(&mut self, app: &mut dyn PlatformApp) -> ControlFlow {
         if self.launched && self.open_windows == 0 {
             return ControlFlow::Exit;
         }
         if self.suspended {
             return ControlFlow::Wait;
+        }
+        // Any open window's beat runs the frame every window draws in.
+        if !self.reasons.is_idle()
+            && let Some(window) = self.heard
+        {
+            app.request_redraw(window);
         }
         match self.driver.next_timer_deadline() {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
@@ -395,6 +414,7 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                 if created > 0 {
                     self.reasons.add(RedrawReason::FirstFrame);
                     if let Some(window) = first {
+                        self.heard = Some(window);
                         app.request_redraw(window);
                     }
                 }
@@ -882,12 +902,12 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut sched = idle_scheduler(false, Some(deadline));
         assert_eq!(
-            sched.state.idle(),
+            sched.state.idle(sched.app.as_mut()),
             ControlFlow::WaitUntil(deadline),
             "an empty poll blocks only until the earliest timer is due"
         );
         let mut sched = idle_scheduler(false, None);
-        assert_eq!(sched.state.idle(), ControlFlow::Wait);
+        assert_eq!(sched.state.idle(sched.app.as_mut()), ControlFlow::Wait);
     }
 
     #[test]

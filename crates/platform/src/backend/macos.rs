@@ -125,17 +125,21 @@ struct PumpQueue {
 }
 
 impl PumpQueue {
-    /// The next synthetic event: a pending wake first, then redraw beats,
-    /// then the delegate/view queue. A wake goes ahead of the beats so a
-    /// window that draws every beat cannot hold off what the wake delivers.
+    /// The next synthetic event: a pending wake first, then the
+    /// delegate/view queue, then redraw beats. A window that draws every beat
+    /// asks for the next as it draws this one, so a beat is always queued: the
+    /// wake and the input go ahead of it, or they would never be delivered,
+    /// and the frame it runs then shows them.
     fn pop(&mut self) -> Option<RawEvent> {
         if self.woken.swap(false, Ordering::AcqRel) {
             return Some(RawEvent::Wakeup);
         }
-        if let Some(w) = self.redraws.pop_front() {
-            return Some(RawEvent::RedrawRequested { window: w });
+        if let Some(event) = self.events.pop_front() {
+            return Some(event);
         }
-        self.events.pop_front()
+        self.redraws
+            .pop_front()
+            .map(|window| RawEvent::RedrawRequested { window })
     }
 
     /// [`pop`](Self::pop) for one drive: a wake only if none came yet, and a
@@ -867,7 +871,7 @@ impl PlatformApp for MacApp {
                     }
                     // Timed out on a poll with nothing pending: block on the
                     // next turn, until whatever the handler still waits for.
-                    _ if !block => flow = handler.idle(),
+                    _ if !block => flow = handler.idle(self),
                     _ => {}
                 }
             }
@@ -883,7 +887,11 @@ impl PlatformApp for MacApp {
     }
 
     fn request_redraw(&mut self, window: WindowId) {
-        self.shared.borrow_mut().redraws.push_back(window);
+        // One beat a window: asked again before it came, it is the same beat.
+        let mut shared = self.shared.borrow_mut();
+        if !shared.redraws.contains(&window) {
+            shared.redraws.push_back(window);
+        }
     }
 
     fn loop_waker(&self) -> LoopWaker {
@@ -3937,6 +3945,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn queued_input_goes_ahead_of_a_beat() {
+        let mut q = PumpQueue::default();
+        q.redraws.push_back(WindowId(1));
+        q.events.push_back(RawEvent::WindowFocused {
+            window: WindowId(1),
+            focused: true,
+        });
+        // An animating window's next beat is always queued; what came in
+        // meanwhile must not wait behind it.
+        assert!(matches!(q.pop(), Some(RawEvent::WindowFocused { .. })));
+        assert!(matches!(q.pop(), Some(RawEvent::RedrawRequested { .. })));
+        assert!(q.pop().is_none());
+    }
+
     fn is_redraw(event: &RawEvent, window: WindowId) -> bool {
         matches!(event, RawEvent::RedrawRequested { window: w } if *w == window)
     }
@@ -3960,8 +3983,8 @@ mod tests {
         // borrowed during it.
         unsafe { drain_and_drive(drive, &shared) };
 
-        // Redraw is converted and delivered ahead of the plain event, matching
-        // `next_synthetic`'s ordering; nothing is left queued.
+        // A drive draws first, so a live resize shows the new size before
+        // what was queued; nothing is left queued.
         assert_eq!(handler.seen.len(), 2);
         assert!(is_redraw(&handler.seen[0], WindowId(7)));
         assert!(matches!(handler.seen[1], RawEvent::Wakeup));
