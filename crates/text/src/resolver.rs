@@ -69,6 +69,23 @@ struct FaceEntry {
     variations: Variations,
     /// An application face, whose instances [`FontResolver::instance`] makes.
     app: bool,
+    /// Its placement and identity metrics, read once its bytes are in.
+    metrics: Option<FaceMetrics>,
+}
+
+impl FaceEntry {
+    fn new(bytes: Option<Arc<[u8]>>, index: u32, variations: Variations, app: bool) -> Self {
+        let metrics = bytes
+            .as_deref()
+            .and_then(|sfnt| inspect_instance(sfnt, index, &variations));
+        Self {
+            bytes,
+            index,
+            variations,
+            app,
+            metrics,
+        }
+    }
 }
 
 /// A registered face's bytes, collection index and instance: everything a
@@ -226,18 +243,18 @@ impl FontResolver {
             if let Some(bytes) = bytes {
                 let slot = &mut self.faces[id.0 as usize];
                 if slot.bytes.is_none() {
-                    slot.bytes = Some(bytes);
+                    *slot = FaceEntry::new(Some(bytes), slot.index, slot.variations, slot.app);
                 }
             }
             return id;
         }
         let id = FontFaceId(self.faces.len() as u32);
-        self.faces.push(FaceEntry {
+        self.faces.push(FaceEntry::new(
             bytes,
             index,
             variations,
-            app: matches!(key, FaceKey::App { .. }),
-        });
+            matches!(key, FaceKey::App { .. }),
+        ));
         self.interned.insert(key, id);
         id
     }
@@ -289,12 +306,8 @@ impl FontResolver {
             face
         } else {
             let id = FontFaceId(self.faces.len() as u32);
-            self.faces.push(FaceEntry {
-                bytes: Some(bytes),
-                index,
-                variations,
-                app: false,
-            });
+            self.faces
+                .push(FaceEntry::new(Some(bytes), index, variations, false));
             id
         };
         self.instances.insert(key, instance);
@@ -333,15 +346,11 @@ impl FontResolver {
             .map_or(Variations::DEFAULT, |f| f.variations)
     }
 
-    /// Parse and return the placement/identity metrics for a registered face.
-    ///
-    /// A load-time accessor like [`face_bytes`](Self::face_bytes), not a
-    /// steady-state path: it parses the sfnt each call so the consumer never
-    /// links a font parser. Returns `None` for an unknown id, an app face whose
-    /// asset is not yet loaded, or bytes that do not parse.
-    pub fn face_metrics(&self, id: FontFaceId) -> Option<FaceMetrics> {
-        let (bytes, index) = self.face_bytes(id)?;
-        inspect_instance(bytes, index, &self.face_variations(id))
+    /// The placement/identity metrics of a registered face, read from its
+    /// sfnt once when its bytes arrived. `None` for an unknown id, an app face
+    /// whose asset is not yet loaded, or bytes that do not parse.
+    pub fn face_metrics(&self, id: FontFaceId) -> Option<&FaceMetrics> {
+        self.faces.get(id.0 as usize)?.metrics.as_ref()
     }
 
     /// Rebind the faces of the application asset `asset`, whose bytes were
@@ -376,6 +385,7 @@ impl FontResolver {
     pub fn release(&mut self, id: FontFaceId) {
         if let Some(face) = self.faces.get_mut(id.0 as usize) {
             face.bytes = None;
+            face.metrics = None;
         }
     }
 

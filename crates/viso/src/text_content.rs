@@ -379,8 +379,8 @@ fn run_x(run: &VisualRun, at: TextOffset) -> f32 {
 }
 
 /// How one style of a text sits on its lines, in logical pixels.
-struct Look {
-    metrics: viso_text::FaceMetrics,
+struct Look<'a> {
+    metrics: &'a viso_text::FaceMetrics,
     /// The size it draws at.
     size: f32,
     /// How far its baseline sits above the line's.
@@ -1270,38 +1270,46 @@ impl TextShaper {
         let size = placing.font_size;
         let rich = target.rich.as_deref();
         let own = target.own();
-        let looks: Vec<Look> = (0..=rich.map_or(0, |rich| rich.styles.len()))
-            .map(|at| {
-                let style = RichShape::style(rich, own, at as u16);
-                let metrics = self
-                    .resolver
-                    .face_metrics(style.face)
-                    .unwrap_or_else(default_metrics);
-                let size = size * style.scale;
-                let ascent = metrics.ascender_em * size;
-                let descent = -metrics.descender_em * size;
-                let (top, bottom) = match placing.line_height {
-                    Some(height) if height.is_finite() => {
-                        let half = (height.max(0.0) - ascent - descent) / 2.0;
-                        (ascent + half, descent + half)
-                    }
-                    _ => {
-                        let height = metrics.line_height_em.max(1.0) * size;
-                        (ascent, height - ascent)
-                    }
-                };
-                let raise = style.raise * placing.font_size;
-                Look {
-                    metrics,
-                    size,
-                    raise,
-                    top: top + raise,
-                    bottom: bottom - raise,
-                    bucket: bucket(placing.font_size * placing.dpi, style.scale),
+        let look_of = |at: u16| {
+            let style = RichShape::style(rich, own, at);
+            let metrics = self
+                .resolver
+                .face_metrics(style.face)
+                .unwrap_or(&DEFAULT_METRICS);
+            let size = size * style.scale;
+            let ascent = metrics.ascender_em * size;
+            let descent = -metrics.descender_em * size;
+            let (top, bottom) = match placing.line_height {
+                Some(height) if height.is_finite() => {
+                    let half = (height.max(0.0) - ascent - descent) / 2.0;
+                    (ascent + half, descent + half)
                 }
-            })
-            .collect();
-        let look = |style: u16| looks.get(usize::from(style)).unwrap_or(&looks[0]);
+                _ => {
+                    let height = metrics.line_height_em.max(1.0) * size;
+                    (ascent, height - ascent)
+                }
+            };
+            let raise = style.raise * placing.font_size;
+            Look {
+                metrics,
+                size,
+                raise,
+                top: top + raise,
+                bottom: bottom - raise,
+                bucket: bucket(placing.font_size * placing.dpi, style.scale),
+            }
+        };
+        // Plain text has its own style alone; rich text one more per style.
+        let own_look = look_of(0);
+        let styled: Vec<Look> = rich.map_or_else(Vec::new, |rich| {
+            (1..=rich.styles.len())
+                .map(|at| look_of(at as u16))
+                .collect()
+        });
+        let look = |style: u16| match usize::from(style) {
+            0 => &own_look,
+            at => styled.get(at - 1).unwrap_or(&own_look),
+        };
         let paint = placing.paint.as_deref().unwrap_or(&[]);
         let widest = lines.iter().fold(0.0f32, |w, line| w.max(line.width)) * size;
         let room = placing.width.unwrap_or(widest);
@@ -1328,7 +1336,7 @@ impl TextShaper {
             };
             offsets.push(offset);
             let (above, below) = if line.runs.is_empty() {
-                (looks[0].top, looks[0].bottom)
+                (own_look.top, own_look.bottom)
             } else {
                 line.runs.iter().fold((f32::MIN, f32::MIN), |(a, b), run| {
                     let look = look(run.style);
@@ -1456,7 +1464,7 @@ impl TextShaper {
             natural: Vec2 { x: widest, y },
             min_content: content_em.min * size,
             max_content: content_em.max * size,
-            baseline: first_baseline.unwrap_or(looks[0].top),
+            baseline: first_baseline.unwrap_or(own_look.top),
             rows,
             offsets,
             fills,
@@ -2543,10 +2551,10 @@ impl TextShaper {
 
     fn register_color_face(&self, face: FontFaceId) {
         if let Some(metrics) = self.resolver.face_metrics(face)
-            && let Some(name) = metrics.postscript_name
+            && let Some(name) = &metrics.postscript_name
         {
             self.color_raster
-                .register_face(face, &name, metrics.glyph_count);
+                .register_face(face, name, metrics.glyph_count);
         }
     }
 
@@ -2873,18 +2881,17 @@ fn line_limit(style: &TextStyle, soft_wrap: bool, width: Option<f32>) -> LineLim
     }
 }
 
-fn default_metrics() -> viso_text::FaceMetrics {
-    viso_text::FaceMetrics {
-        ascender_em: 0.8,
-        descender_em: -0.2,
-        line_height_em: 1.2,
-        underline_em: (-0.1, 0.06),
-        strikeout_em: (0.3, 0.06),
-        units_per_em: 1000,
-        glyph_count: 0,
-        postscript_name: None,
-    }
-}
+/// What a face that has not loaded, or does not parse, places text by.
+static DEFAULT_METRICS: viso_text::FaceMetrics = viso_text::FaceMetrics {
+    ascender_em: 0.8,
+    descender_em: -0.2,
+    line_height_em: 1.2,
+    underline_em: (-0.1, 0.06),
+    strikeout_em: (0.3, 0.06),
+    units_per_em: 1000,
+    glyph_count: 0,
+    postscript_name: None,
+};
 
 fn push_once(slots: &mut Vec<ParagraphSlot>, slot: ParagraphSlot) {
     if !slots.contains(&slot) {
