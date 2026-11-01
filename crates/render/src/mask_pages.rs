@@ -39,6 +39,9 @@ pub struct MaskPages {
     /// the cache repacked and slot origins may have moved, so every resolving
     /// mask must be re-blitted next frame regardless of cache-hit status.
     needs_full_reblit: bool,
+    /// Textures of pages given back, for the owner to release with what it
+    /// cached for them.
+    released: Vec<TextureId>,
 }
 
 impl MaskPages {
@@ -47,7 +50,8 @@ impl MaskPages {
 
     /// Match the textures to the cache's page `edges`: a page that is new or
     /// changed size gets a cleared texture, one the cache released gives its
-    /// texture back. A no-op while the page list holds still.
+    /// texture back to [`take_released`](Self::take_released). A no-op while
+    /// the page list holds still.
     pub fn sync<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -57,7 +61,7 @@ impl MaskPages {
         for (index, edge) in edges.enumerate() {
             match self.pages.get(index) {
                 Some(&(_, have)) if have == edge => continue,
-                Some(&(texture, _)) => backend.destroy_texture(texture),
+                Some(&(texture, _)) => self.released.push(texture),
                 None => {}
             }
             let texture = cleared_page(backend, edge);
@@ -68,11 +72,16 @@ impl MaskPages {
             self.pending
                 .retain(|(slot, _)| usize::from(slot.page) != index);
         }
-        for (texture, _) in self.pages.drain(count.min(self.pages.len())..) {
-            backend.destroy_texture(texture);
-        }
+        let gone = self.pages.drain(count.min(self.pages.len())..);
+        self.released.extend(gone.map(|(texture, _)| texture));
         self.pending
             .retain(|(slot, _)| usize::from(slot.page) < count);
+    }
+
+    /// The textures of the pages [`sync`](Self::sync) gave back since the last
+    /// call; whoever takes them destroys them.
+    pub fn take_released(&mut self) -> Vec<TextureId> {
+        std::mem::take(&mut self.released)
     }
 
     /// Page `page`'s texture. Panics for a page [`sync`](Self::sync) has not
@@ -194,6 +203,18 @@ mod tests {
         pages.sync(&mut backend, [16].into_iter());
         assert_eq!(pages.bytes(), 16 * 16);
         assert!(pages.contains(first));
+        assert_eq!(
+            pages.take_released().len(),
+            1,
+            "the dropped page is given back"
+        );
+        pages.sync(&mut backend, [64].into_iter());
+        assert_eq!(
+            pages.take_released(),
+            vec![first],
+            "so is one that changed size"
+        );
+        assert!(pages.take_released().is_empty());
     }
 
     /// A queued bitmap is written once, and only into a slot that fits.

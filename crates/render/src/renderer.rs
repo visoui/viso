@@ -2523,6 +2523,15 @@ impl Renderer {
         self.gradient_lut.format()
     }
 
+    /// Match the mask pages to the cache's, releasing each page it gave back
+    /// together with every binding cached for it.
+    fn sync_mask_pages<B: GpuBackend>(&mut self, backend: &mut B) {
+        self.mask_pages.sync(backend, self.mask_cache.page_edges());
+        for texture in self.mask_pages.take_released() {
+            self.release_texture(backend, texture);
+        }
+    }
+
     /// Get (or lazily create) the bind group pairing `texture` with `sampler`.
     /// Cached across frames keyed by both, so a repeated (texture, sampler) pair
     /// reuses its bind group (no per-frame allocation in steady state); the same
@@ -2653,7 +2662,7 @@ impl Renderer {
             // fill within the active scissor.
             return false;
         };
-        self.mask_pages.sync(backend, self.mask_cache.page_edges());
+        self.sync_mask_pages(backend);
 
         // Rasterize on a cold build, a key change, or after a repack moved slot
         // origins (the whole page must be re-blitted regardless of cache-hit).
@@ -2754,7 +2763,7 @@ impl Renderer {
         let Some(res) = self.mask_cache.resolve(&request) else {
             return false;
         };
-        self.mask_pages.sync(backend, self.mask_cache.page_edges());
+        self.sync_mask_pages(backend);
 
         if res.rasterized || self.mask_pages.needs_full_reblit() {
             let cov = rasterize_path_coverage(
@@ -2853,6 +2862,16 @@ impl Renderer {
         self.graph.begin_frame();
         self.transient.begin_frame();
         self.scene.begin_frame();
+        // Reclaim the masks the last walk left unreferenced before this one
+        // resolves any: a repack moves the survivors' slots and may give back
+        // pages, and nothing is recorded yet that could still sample them. A
+        // repack has every mask this walk resolves blitted again where it now
+        // lies.
+        let repacked = self.mask_cache.end_frame();
+        self.mask_pages.set_needs_full_reblit(repacked);
+        if repacked {
+            self.sync_mask_pages(backend);
+        }
         self.mask_cache.begin_frame();
         self.mask_builds_this_frame = 0;
         self.culled_this_frame = 0;
@@ -3399,16 +3418,9 @@ impl Renderer {
         // retained stores hold exactly this frame's primitives.
         self.scene.finish_frame();
 
-        // Reclaim masks this frame no longer references. A repack moves surviving
-        // slot origins, so a `true` return forces every resolving mask to re-blit
-        // next frame regardless of cache-hit status (eviction is a cold event; a
-        // steady scene evicts nothing and this stays `false`), and gives back the
-        // pages it emptied.
-        let repacked = self.mask_cache.end_frame();
-        self.mask_pages.set_needs_full_reblit(repacked);
-        if repacked {
-            self.mask_pages.sync(backend, self.mask_cache.page_edges());
-        }
+        // Every mask the walk drew was blitted where it lies; a patch until the
+        // next walk re-blits only what it builds.
+        self.mask_pages.set_needs_full_reblit(false);
 
         // Realize this frame's backdrop captures ahead of the
         // surface pass that consumes them. They can only be recorded here: a
@@ -6452,6 +6464,62 @@ mod tests {
                 .iter()
                 .any(|s| matches!(s.kind, SegmentKind::GlyphRun { .. })),
             "an oversize fill lowers as a masked draw"
+        );
+    }
+
+    /// A mask the cache repacks onto another page keeps drawing from a page
+    /// that still exists: the masks the last walk dropped are reclaimed before
+    /// the next walk resolves any, so no draw it records samples a page given
+    /// back.
+    #[test]
+    fn a_repack_never_leaves_a_draw_on_a_released_page() {
+        use crate::primitive::Point as P;
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        let s = 300.0;
+        let big = Primitive::Path(Box::new(crate::primitive::Path {
+            cmds: vec![
+                PathCmd::MoveTo(P::new(0.0, 0.0)),
+                PathCmd::LineTo(P::new(16.0 * s, 8.0 * s)),
+                PathCmd::LineTo(P::new(0.0, 16.0 * s)),
+                PathCmd::LineTo(P::new(6.0 * s, 8.0 * s)),
+                PathCmd::Close,
+            ],
+            fill: Some(Rgba::new(0.2, 0.4, 0.6, 1.0)),
+            stroke: None,
+            shadow: None,
+        }));
+        // The big fill takes a page whole, so the small one opens another.
+        r.upload(&mut gpu, &[big, solid_path(4.0, 4.0)]);
+        assert_eq!(r.mask_cache.page_edges().len(), 2);
+        // Then only the small one is drawn, frame after frame: once the big
+        // one is dropped, it moves to the first page and the second goes.
+        for _ in 0..3 {
+            r.upload(&mut gpu, &[solid_path(4.0, 4.0)]);
+            for seg in &r.segments {
+                let SegmentKind::GlyphRun { bind_group } = seg.kind else {
+                    continue;
+                };
+                let texture = r
+                    .texture_bindings
+                    .iter()
+                    .find(|tb| tb.bind_group == bind_group)
+                    .map(|tb| tb.texture)
+                    .expect("a glyph draw binds a cached texture");
+                assert!(
+                    r.mask_pages.contains(texture),
+                    "the draw samples a live page"
+                );
+            }
+        }
+        assert_eq!(r.mask_cache.page_edges().len(), 1);
+        assert!(
+            r.texture_bindings
+                .iter()
+                .all(|tb| r.mask_pages.contains(tb.texture)),
+            "no binding outlives its page"
         );
     }
 
