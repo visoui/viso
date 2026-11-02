@@ -153,18 +153,25 @@ export component Notice {
 
     view {
         Row {
-            width: fill
+            width: Sizing::fit
+            max_width: 480dp
             gap: 12dp
             align: Align::center
             padding: EdgeInsets { start: 16dp, end: 8dp, top: 8dp, bottom: 8dp }
             corner_radius: 12dp
             background: theme.colors.foreground
             semantics.live: polite
-            Text(message) { width: fill; color: theme.colors.background }
+            Text(message) { color: theme.colors.background }
             if action_label != "" {
-                Button(action_label) { on click { emit acted() } }
+                Button(action_label) {
+                    color: theme.colors.background
+                    on click { emit acted() }
+                }
             }
-            Button(tr("common.dismiss")) { on click { emit dismissed() } }
+            Button(tr("common.dismiss")) {
+                color: theme.colors.background
+                on click { emit dismissed() }
+            }
         }
     }
 }

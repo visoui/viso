@@ -173,6 +173,25 @@ mod tests {
         assert!(shows(&drive(&script), "16 recipes"), "the page takes clicks again");
     }
 
+    #[test]
+    fn a_notice_shows_at_the_top_for_three_seconds() {
+        let mut script = settle();
+        then_click(&mut script, "Shakshuka");
+        then_click(&mut script, "Plan it");
+        let notice = "Planned for Friday's dinner";
+        let app = drive(&script);
+        assert!(shows(&app, notice), "it shows");
+        assert!(center_of(&app, notice).1 < 120.0, "at the top");
+        for _ in 0..4 {
+            script.extend(settle());
+        }
+        assert!(shows(&drive(&script), notice), "for a while");
+        for _ in 0..3 {
+            script.extend(settle());
+        }
+        assert!(!shows(&drive(&script), notice), "then it goes");
+    }
+
     /// A press and release of `code` with `modifiers` held, and frames for
     /// what it opens to settle.
     fn key(code: KeyCode, modifiers: Modifiers) -> Vec<RawEvent> {

@@ -120,9 +120,20 @@ export component Larder {
     computed left: I64 = left_to_buy(shopping)
     computed running: I64 = running_timers(timers)
 
+    // A notice shows for three seconds.
+    task linger() -> I64 {
+        await time::sleep(3s)
+        0
+    }
+
+    // Shows `message`; a later notice shows its own three seconds.
     action show(message: String) {
         notice = message
         showing = true
+        start linger() as lingering {
+            policy = [TaskPolicy::keep_latest]
+            success (_v) { showing = false }
+        }
     }
 
     action keep(recipe: Recipe) {
@@ -398,9 +409,17 @@ export component Larder {
             }
             Toast {
                 open: showing
-                Notice {
-                    message: notice
-                    on dismissed { showing = false }
+                content_align: Alignment2D::top
+                SafeArea {
+                    width: Sizing::fit
+                    Column {
+                        width: Sizing::fit
+                        padding: 12dp
+                        Notice {
+                            message: notice
+                            on dismissed { showing = false }
+                        }
+                    }
                 }
             }
         }
