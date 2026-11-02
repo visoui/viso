@@ -17,7 +17,9 @@
 //! has no face yet, the worker reports it as a need; the main thread resolves
 //! it, hands the face over, and lays the paragraph out again.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle, ThreadId};
@@ -36,6 +38,8 @@ use viso_text::{
     GlyphImageKind, GlyphKey, LineBreakTailoring, LineLimit, MtsdfGenerator, MtsdfGlyph,
     MtsdfRequest, Segmenter, ShapedGlyph, ShapedRun, Shaper, TextOffset,
 };
+
+use crate::slot_map::SlotMap;
 
 /// Longest source substring the cross-paragraph span cache keeps. Labels,
 /// button titles and short wrapped lines repeat across nodes and rebuilds;
@@ -260,7 +264,7 @@ pub(crate) enum FromWorker {
     Flushed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SpanKey {
     face: FontFaceId,
     /// Fallback faces are chosen to match it.
@@ -274,12 +278,89 @@ struct SpanKey {
 
 impl SpanKey {
     fn cache_key(&self) -> CacheKey {
+        self.parts().cache_key()
+    }
+}
+
+/// A [`SpanKey`] as borrowed parts: what a lookup builds instead of the key,
+/// so a hit allocates nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SpanKeyRef<'a> {
+    face: FontFaceId,
+    style: FallbackStyle,
+    direction: Direction,
+    locale: &'a str,
+    text: &'a str,
+}
+
+impl SpanKeyRef<'_> {
+    fn owned(self) -> SpanKey {
+        SpanKey {
+            face: self.face,
+            style: self.style,
+            direction: self.direction,
+            locale: self.locale.to_owned(),
+            text: self.text.to_owned(),
+        }
+    }
+
+    fn cache_key(self) -> CacheKey {
         CacheKey::Shaping {
             face: self.face,
             direction: self.direction,
-            locale: self.locale.clone(),
-            text: self.text.clone(),
+            locale: self.locale.to_owned(),
+            text: self.text.to_owned(),
         }
+    }
+}
+
+/// What a span cache looks its keys up by: an owned key and a borrowed one
+/// hash and compare as their parts.
+trait SpanKeyParts {
+    fn parts(&self) -> SpanKeyRef<'_>;
+}
+
+impl SpanKeyParts for SpanKey {
+    fn parts(&self) -> SpanKeyRef<'_> {
+        SpanKeyRef {
+            face: self.face,
+            style: self.style,
+            direction: self.direction,
+            locale: &self.locale,
+            text: &self.text,
+        }
+    }
+}
+
+impl SpanKeyParts for SpanKeyRef<'_> {
+    fn parts(&self) -> SpanKeyRef<'_> {
+        *self
+    }
+}
+
+impl Hash for dyn SpanKeyParts + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn SpanKeyParts + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn SpanKeyParts + '_ {}
+
+impl Hash for SpanKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn SpanKeyParts + 'a> for SpanKey {
+    fn borrow(&self) -> &(dyn SpanKeyParts + 'a) {
+        self
     }
 }
 
@@ -342,8 +423,8 @@ impl SpanStats {
 /// back into the live generation on its next hit.
 #[derive(Debug)]
 struct SpanCache {
-    live: HashMap<SpanKey, ShapedSpan>,
-    previous: HashMap<SpanKey, ShapedSpan>,
+    live: SlotMap<SpanKey, ShapedSpan>,
+    previous: SlotMap<SpanKey, ShapedSpan>,
     live_bytes: u64,
     previous_bytes: u64,
     budget_bytes: u64,
@@ -359,8 +440,8 @@ struct SpanCache {
 impl SpanCache {
     fn with_budget(budget_bytes: u64) -> Self {
         Self {
-            live: HashMap::new(),
-            previous: HashMap::new(),
+            live: SlotMap::default(),
+            previous: SlotMap::default(),
             live_bytes: 0,
             previous_bytes: 0,
             budget_bytes,
@@ -372,12 +453,13 @@ impl SpanCache {
         }
     }
 
-    fn get(&mut self, key: &SpanKey) -> Option<ShapedSpan> {
-        if let Some(span) = self.live.get(key) {
+    fn get(&mut self, key: SpanKeyRef<'_>) -> Option<ShapedSpan> {
+        let parts: &dyn SpanKeyParts = &key;
+        if let Some(span) = self.live.get(parts) {
             self.hits += 1;
             return Some(span.clone());
         }
-        let Some(span) = self.previous.remove(key) else {
+        let Some((owned, span)) = self.previous.remove_entry(parts) else {
             self.misses += 1;
             if inspect::ENABLED {
                 let budget = BudgetState {
@@ -391,8 +473,8 @@ impl SpanCache {
             return None;
         };
         self.hits += 1;
-        self.previous_bytes -= span_bytes(key, &span);
-        self.insert(key.clone(), span.clone());
+        self.previous_bytes -= span_bytes(&owned, &span);
+        self.insert(owned, span.clone());
         Some(span)
     }
 
@@ -872,14 +954,14 @@ impl WorkerState {
         text: &str,
         direction: Direction,
     ) -> ShapedSpan {
-        let key = (text.len() <= SPAN_CACHE_TEXT).then(|| SpanKey {
+        let key = (text.len() <= SPAN_CACHE_TEXT).then_some(SpanKeyRef {
             face: base,
             style: self.style,
             direction,
-            locale: locale.to_owned(),
-            text: text.to_owned(),
+            locale,
+            text,
         });
-        if let Some(span) = key.as_ref().and_then(|key| self.spans.get(key)) {
+        if let Some(span) = key.and_then(|key| self.spans.get(key)) {
             return span;
         }
         self.shaped += 1;
@@ -889,7 +971,7 @@ impl WorkerState {
             Some(_) => self.shape_clusters(base, locale, text, direction),
         };
         if covered && let Some(key) = key {
-            self.spans.insert(key, span.clone());
+            self.spans.insert(key.owned(), span.clone());
         }
         span
     }
@@ -926,16 +1008,21 @@ impl WorkerState {
                 groups.push((face, pair[0], pair[1]));
             }
         }
-        let mut span = ShapedSpan::default();
+        let mut segments = Vec::with_capacity(groups.len());
         for (face, start, end) in groups {
             if let Some(run) = self.shape_face(face, &text[start..end], direction) {
-                span.segments.push(ShapedSegment {
+                segments.push(ShapedSegment {
                     start: start as u32,
                     run,
                 });
             }
         }
-        (span, covered)
+        (
+            ShapedSpan {
+                segments: segments.into(),
+            },
+            covered,
+        )
     }
 
     /// The face `cluster` draws with: the base face when it covers it, the

@@ -283,7 +283,7 @@ fn shape(text: &str, _direction: Direction, _style: u16) -> ShapedSpan {
         })
         .collect();
     ShapedSpan {
-        segments: vec![ShapedSegment {
+        segments: [ShapedSegment {
             start: 0,
             run: ShapedRun {
                 face: FontFaceId(0),
@@ -292,7 +292,8 @@ fn shape(text: &str, _direction: Direction, _style: u16) -> ShapedSpan {
                 text_len: text.len() as u32,
                 ligature_carets: Vec::new(),
             },
-        }],
+        }]
+        .into(),
     }
 }
 

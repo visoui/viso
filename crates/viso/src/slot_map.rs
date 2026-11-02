@@ -1,7 +1,8 @@
 //! Maps keyed by node slots: a node id, a paragraph slot, a worker job
-//! number. The keys are small integers the framework hands out, so they hash
-//! by one multiply per word rather than by SipHash, which defends against
-//! keys an attacker picks and costs more than the lookup it serves.
+//! number, or the short text a span of the app's own was shaped from. The
+//! keys are the framework's and the app's, so they hash by one multiply per
+//! word rather than by SipHash, which defends against keys an attacker picks
+//! and costs more than the lookup it serves.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};

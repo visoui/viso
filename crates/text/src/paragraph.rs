@@ -370,11 +370,12 @@ pub fn line_index_at(lines: &[LineLayout], position: TextPosition) -> usize {
 ///
 /// This is what a [`ShapeFn`] returns. Segments are in logical order and
 /// together cover the run's source substring; a run one face covers entirely is
-/// a single segment.
+/// a single segment. The segments are shared: a span a cache hands out again
+/// costs a count, not a copy of its glyphs.
 #[derive(Debug, Clone, Default)]
 pub struct ShapedSpan {
     /// The single-face segments in logical order.
-    pub segments: Vec<ShapedSegment>,
+    pub segments: std::sync::Arc<[ShapedSegment]>,
 }
 
 /// One single-face piece of a [`ShapedSpan`].
@@ -395,7 +396,7 @@ impl ShapedSpan {
 
     /// Measure the span in an em `factor` times its own ([`ShapedRun::scale`]).
     pub fn scale(&mut self, factor: f32) {
-        for segment in &mut self.segments {
+        for segment in std::sync::Arc::make_mut(&mut self.segments) {
             segment.run.scale(factor);
         }
     }
@@ -404,7 +405,7 @@ impl ShapedSpan {
 impl From<ShapedRun> for ShapedSpan {
     fn from(run: ShapedRun) -> Self {
         Self {
-            segments: vec![ShapedSegment { start: 0, run }],
+            segments: [ShapedSegment { start: 0, run }].into(),
         }
     }
 }
@@ -794,15 +795,56 @@ pub type ShapeFn<'a> = dyn FnMut(&str, Direction, u16) -> ShapedSpan + 'a;
 /// paragraph exposes, which is what proves a steady-state frame shapes nothing.
 struct ShapeCache<'f, 's> {
     shape: &'f mut ShapeFn<'s>,
-    runs: std::collections::HashMap<(u32, u32, Direction, u16), ShapedSpan>,
+    runs: std::collections::HashMap<
+        (u32, u32, Direction, u16),
+        ShapedSpan,
+        std::hash::BuildHasherDefault<RunHasher>,
+    >,
     misses: u64,
+}
+
+/// Hashes a shaped run's key, a few small integers, by one multiply a word:
+/// the paragraph's own offsets need no defence against chosen keys.
+#[derive(Default)]
+struct RunHasher(u64);
+
+impl std::hash::Hasher for RunHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u16(&mut self, v: u16) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 impl<'f, 's> ShapeCache<'f, 's> {
     fn new(shape: &'f mut ShapeFn<'s>) -> Self {
         Self {
             shape,
-            runs: std::collections::HashMap::new(),
+            runs: Default::default(),
             misses: 0,
         }
     }
@@ -813,16 +855,13 @@ impl<'f, 's> ShapeCache<'f, 's> {
     fn shape(&mut self, text: &str, piece: &ShapingRun) -> &ShapedSpan {
         let (range, direction) = ((piece.run.start, piece.run.end), piece.run.direction);
         let key = (range.0.0 as u32, range.1.0 as u32, direction, piece.style);
-        // `entry` would borrow `self.runs` across the miss closure that also needs
-        // `self.shape`/`self.misses`; split the lookup so the miss path is a plain
-        // insert with no overlapping borrow.
-        if !self.runs.contains_key(&key) {
-            let sub = &text[range.0.0..range.1.0];
-            let run = (self.shape)(sub, direction, piece.style);
-            self.misses += 1;
-            self.runs.insert(key, run);
-        }
-        &self.runs[&key]
+        // Split borrows: the miss closure needs the shaper and the counter
+        // while the entry holds the map.
+        let (shape, misses) = (&mut self.shape, &mut self.misses);
+        self.runs.entry(key).or_insert_with(|| {
+            *misses += 1;
+            shape(&text[range.0.0..range.1.0], direction, piece.style)
+        })
     }
 }
 
@@ -2075,7 +2114,9 @@ mod tests {
                     run,
                 });
             }
-            ShapedSpan { segments }
+            ShapedSpan {
+                segments: segments.into(),
+            }
         };
         let text = "\u{05D0}\u{05D1}\u{05D2}";
         let mut p = Paragraph::new(text, BaseDirection::RightToLeft, 0);

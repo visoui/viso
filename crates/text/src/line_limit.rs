@@ -192,7 +192,7 @@ mod tests {
             })
             .collect();
         ShapedSpan {
-            segments: vec![ShapedSegment {
+            segments: [ShapedSegment {
                 start: 0,
                 run: ShapedRun {
                     face: crate::FontFaceId(1),
@@ -201,7 +201,8 @@ mod tests {
                     text_len: text.len() as u32,
                     ligature_carets: Vec::new(),
                 },
-            }],
+            }]
+            .into(),
         }
     }
 
