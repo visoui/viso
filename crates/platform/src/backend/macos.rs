@@ -57,8 +57,8 @@ use objc2_app_kit::{
     NSPasteboardTypeURL, NSPreferredScrollerStyleDidChangeNotification, NSScreen, NSScroller,
     NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -1460,6 +1460,27 @@ define_class!(
                     .and_then(|o| o.downcast::<NSWindow>().ok())
                 {
                     self.report_features(&nswin);
+                }
+            }));
+        }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn window_did_change_occlusion_state(&self, notification: &NSNotification) {
+            let ivars = self.ivars();
+            let window = ivars.window;
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(nswin) = notification
+                    .object()
+                    .and_then(|o| o.downcast::<NSWindow>().ok())
+                {
+                    let visible = nswin
+                        .occlusionState()
+                        .contains(NSWindowOcclusionState::Visible);
+                    ivars
+                        .shared
+                        .borrow_mut()
+                        .events
+                        .push_back(RawEvent::WindowVisible { window, visible });
                 }
             }));
         }

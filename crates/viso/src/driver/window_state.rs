@@ -74,6 +74,7 @@ impl WindowState {
             draggable_cache: Vec::new(),
             chrome: WindowChrome::Native,
             see_through: false,
+            hidden: false,
             caption: None,
             access: None,
             safe_area_root: None,

@@ -1042,6 +1042,23 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         }
     }
 
+    fn on_window_visible(&mut self, window: WindowId, visible: bool) {
+        let Some(ws) = self.window_mut(window) else {
+            return;
+        };
+        let shown = visible && ws.hidden;
+        ws.hidden = !visible;
+        if shown {
+            // The surface shows whatever was last drawn into it.
+            if let Some(gpu) = &mut ws.gpu {
+                gpu.renderer.damage_all();
+            }
+            if let Some(root) = ws.root {
+                ws.store.mark_dirty(root, DirtyClass::PAINT);
+            }
+        }
+    }
+
     fn on_window_focus(&mut self, window: WindowId, focused: bool) {
         #[cfg(any(feature = "hot-reload", feature = "headless"))]
         if let Some(recorder) = &mut self.recorder {
@@ -2092,13 +2109,15 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         }
                         #[cfg(feature = "headless")]
                         crate::__test_support::FRAME_PROBE.with(|probe| {
-                            if let Ok(mut probe) = probe.try_borrow_mut()
+                            if !ws.hidden
+                                && let Ok(mut probe) = probe.try_borrow_mut()
                                 && let Some(probe) = probe.as_mut()
                             {
                                 probe(&gpu.renderer.frame_stats(), ws.uploaded);
                             }
                         });
-                        if let Some(surface) = gpu.surface {
+                        // A window no one can see is not drawn.
+                        if let Some(surface) = gpu.surface.filter(|_| !ws.hidden) {
                             #[cfg(any(feature = "hot-reload", feature = "headless"))]
                             let before = gpu.renderer.damage_stats();
                             // The window shows the theme's background under

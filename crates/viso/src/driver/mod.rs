@@ -233,6 +233,9 @@ pub(crate) struct WindowState {
     /// The compositor shows a system material behind the window: frames clear
     /// to transparent over it instead of the theme's background.
     pub(crate) see_through: bool,
+    /// None of the window can be seen: its frames run but draw nothing, and
+    /// the first frame it shows again draws whole.
+    pub(crate) hidden: bool,
     /// The root node of this window's self-drawn caption bar, captured when the
     /// tree was built (`None` for a native-chrome window that draws no caption).
     /// Held so a fullscreen transition can hide the caption in place — on macOS

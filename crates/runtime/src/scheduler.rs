@@ -600,6 +600,13 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                 self.driver.on_window_focus(window, focused);
                 self.reasons.add(RedrawReason::InputDirty);
             }
+            RawEvent::WindowVisible { window, visible } => {
+                self.driver.on_window_visible(window, visible);
+                // What changed while it was hidden is drawn as it shows.
+                if visible {
+                    self.reasons.add(RedrawReason::InputDirty);
+                }
+            }
             RawEvent::AppearanceChanged(appearance) => {
                 self.driver.on_appearance(appearance);
                 self.reasons.add(RedrawReason::InputDirty);

@@ -124,6 +124,9 @@ pub trait FrameDriver {
     /// Default no-op.
     fn on_window_focus(&mut self, _window: WindowId, _focused: bool) {}
 
+    /// `window` became visible (`true`) or wholly hidden (`false`).
+    fn on_window_visible(&mut self, _window: WindowId, _visible: bool) {}
+
     /// The system appearance (light/dark, contrast, motion) changed. Default
     /// no-op.
     fn on_appearance(&mut self, _appearance: Appearance) {}

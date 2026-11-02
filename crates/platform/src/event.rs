@@ -947,6 +947,11 @@ pub enum RawEvent {
     /// The window became (`true`) or stopped being (`false`) the target of
     /// keyboard input.
     WindowFocused { window: WindowId, focused: bool },
+    /// Some of the window can be seen (`true`), or none of it (`false`):
+    /// covered by other windows, minimized, on another space. A hidden
+    /// window's frames still run; only drawing them is left out. A window
+    /// starts visible, and a backend that cannot tell never sends this.
+    WindowVisible { window: WindowId, visible: bool },
     /// The system appearance changed (light/dark, contrast, motion). The
     /// current value is also readable from
     /// [`PlatformApp::appearance`](crate::PlatformApp::appearance).
