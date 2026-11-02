@@ -1765,6 +1765,17 @@ pub(crate) fn wrap_root_in_safe_area(
 }
 
 impl WindowState {
+    /// Lays the app's covering layers (a modal, a sheet, a toast) over its
+    /// body, under the caption and menu bar the window draws, which it keeps
+    /// in reach.
+    pub(crate) fn ground_layers(&mut self) {
+        let body = self
+            .caption
+            .and(self.root)
+            .and_then(|root| self.store.arena().children(root).last());
+        self.store.set_layer_ground(body);
+    }
+
     /// Pad the safe-area root by the reported insets; the bottom edge clears
     /// whichever is taller, the home indicator or the on-screen keyboard.
     pub(crate) fn apply_safe_area(&mut self) {

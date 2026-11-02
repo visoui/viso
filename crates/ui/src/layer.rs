@@ -38,6 +38,9 @@ pub(crate) struct Layers {
     laying: Option<u32>,
     /// The surface the layers were last laid out in.
     surface: Option<Rect>,
+    /// The node whose box a layer that covers lays out over in place of the
+    /// surface: the window's content, under its chrome.
+    ground: Option<NodeId>,
     /// The focus traps the layers hold, the innermost last.
     traps: Vec<Trap>,
     /// The layers a press outside dismisses.
@@ -57,6 +60,7 @@ impl Layers {
         self.nodes.clear();
         self.laying = None;
         self.surface = None;
+        self.ground = None;
         self.traps.clear();
         self.light.clear();
     }
@@ -133,6 +137,32 @@ impl NodeStore {
         self.layers.nodes = layers;
     }
 
+    /// Lays layers that cover over `ground`'s box rather than the whole
+    /// surface: a window's content, under the chrome it draws, so a toast
+    /// at the top sits below its caption. An anchored layer still lays out
+    /// over the surface. `None` for the surface.
+    pub fn set_layer_ground(&mut self, ground: Option<NodeId>) {
+        if self.layers.ground != ground {
+            self.layers.ground = ground;
+            self.layers.surface = None;
+        }
+    }
+
+    /// The box a covering layer lays out over within `surface`.
+    fn ground(&self, surface: Rect) -> Rect {
+        match self.layers.ground {
+            Some(ground) if self.arena().is_live(ground) && !self.hidden(ground) => {
+                let laid = self.bounds(ground);
+                if laid.w > 0.0 && laid.h > 0.0 {
+                    laid
+                } else {
+                    surface
+                }
+            }
+            _ => surface,
+        }
+    }
+
     /// Lays out the layer `layer` over `surface`.
     pub(crate) fn lay_layer(&mut self, layer: NodeId, surface: Rect, scratch: &mut Vec<u32>) {
         let index = layer.index();
@@ -140,14 +170,21 @@ impl NodeStore {
         scratch.clear();
         layout::measure(self, index, scratch);
         let anchored = self.anchored_box(index, surface);
+        // A node shown full screen covers the chrome too.
+        let full = self.covers_surface(index);
+        let ground = if anchored.is_some() || full {
+            surface
+        } else {
+            self.ground(surface)
+        };
         let bounds = match anchored {
             Some((_, laid)) => laid,
-            None if self.covers_surface(index) => surface,
-            None => layout::root_box(self, index, surface),
+            None if full => surface,
+            None => layout::root_box(self, index, ground),
         };
         let within = Vec2 {
-            x: surface.w,
-            y: surface.h,
+            x: ground.w,
+            y: ground.h,
         };
         scratch.clear();
         layout::layout_on(self, index, bounds, Basis::DEFINITE, within, scratch);
@@ -434,6 +471,41 @@ mod tests {
         store.layout(root, SURFACE, &mut Vec::new());
         assert_eq!(store.bounds(layer).w, 100.0, "back in the panel's flow");
         let _ = panel;
+    }
+
+    #[test]
+    fn a_covering_layer_lays_out_over_its_ground_under_the_chrome() {
+        let mut store = NodeStore::new();
+        let (mut body, mut layer) = (None, None);
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            let column = FlexStyle {
+                axis: Axis::Column,
+                size: Sizing::fill(),
+                ..FlexStyle::default()
+            };
+            cx.flex(column, |cx| {
+                cx.leaf(LeafStyle {
+                    size: Sizing::fixed(100.0, 40.0),
+                    ..LeafStyle::default()
+                });
+                body = Some(
+                    cx.flex(column, |cx| {
+                        layer = Some(cx.flex(column, |_| {}).id());
+                    })
+                    .id(),
+                );
+            })
+            .id()
+        };
+        let (body, layer) = (body.unwrap(), layer.unwrap());
+        store.set_layer(layer, true);
+        store.layout(root, SURFACE, &mut Vec::new());
+        assert_eq!(store.bounds(layer), SURFACE, "no ground: the surface");
+        store.set_layer_ground(Some(body));
+        store.layout(root, SURFACE, &mut Vec::new());
+        assert_eq!(store.bounds(body).y, 40.0);
+        assert_eq!(store.bounds(layer), store.bounds(body), "under the bar");
     }
 
     #[test]

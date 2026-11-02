@@ -153,6 +153,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             },
         );
         ws.caption = caption_cell.get();
+        ws.ground_layers();
         if !framed {
             ws.safe_area_root = ws.root;
         }
@@ -1721,6 +1722,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             },
                         );
                         ws.caption = caption_cell.get();
+                        ws.ground_layers();
                         if !framed {
                             ws.safe_area_root = ws.root;
                         }
