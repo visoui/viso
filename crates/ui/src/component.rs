@@ -768,6 +768,10 @@ pub struct NodeStore {
     /// made and since its or a descendant's size inputs last changed; one bit
     /// a node. See [`unsettle`](Self::unsettle).
     settled: SlotBits,
+    /// By slot, whether this frame's layout already redid the node's size
+    /// and place, and nothing marked it since: a relayout later in the frame
+    /// redoes only what was marked after.
+    laid: SlotBits,
     /// Warm: by slot, whether the node may show only some of its children —
     /// it has been folded or paged — so a child of any other parent is in
     /// layout without asking the folds and pages. One bit a node.
@@ -1161,6 +1165,7 @@ impl NodeStore {
         store.dirty_lists.reserve_slots(n);
         store.redo_flag.reserve_exact(n);
         store.settled = SlotBits::with_capacity(n);
+        store.laid = SlotBits::with_capacity(n);
         store.painting.get_mut().index.reserve_slots(n);
         store
     }
@@ -1196,6 +1201,7 @@ impl NodeStore {
         node_columns!(self.clear());
         self.flow_extents.clear();
         self.settled.clear();
+        self.laid.clear();
         self.themed.clear();
         self.theme_refs.clear();
         self.row_lane.clear();
@@ -1351,6 +1357,7 @@ impl NodeStore {
         let warm = warm
             + log
             + self.settled.held_bytes()
+            + self.laid.held_bytes()
             + self.choosers.held_bytes()
             + self.row_lane.held_bytes()
             + boxed_bytes(&self.grid_tracks)
@@ -5860,6 +5867,9 @@ impl NodeStore {
         if class.intersects(DirtyClass::MEASURE) {
             self.unsettle(id.index());
         }
+        if class.intersects(DirtyClass::MEASURE | DirtyClass::LAYOUT) {
+            self.laid.set(id.index() as usize, false);
+        }
 
         let bubbling = class & DirtyClass::BUBBLING;
         if bubbling.is_empty() {
@@ -5890,6 +5900,9 @@ impl NodeStore {
             let before = *slot;
             *slot |= add;
             self.dirty_lists.note(parent.index(), add);
+            if add.intersects(DirtyClass::MEASURE) {
+                self.laid.set(parent.index() as usize, false);
+            }
             // If this ancestor already carried everything we add and MEASURE is
             // no longer rising, higher ancestors were reached on a prior mark.
             if *slot == before && !measure_alive {
@@ -5925,6 +5938,7 @@ impl NodeStore {
     #[inline]
     pub fn clear_dirty(&mut self) {
         self.dirty_lists.clear(&mut self.dirty);
+        self.laid.clear();
         self.clear_paint_logs();
         self.rewraps = 0;
     }
@@ -6248,6 +6262,7 @@ impl NodeStore {
         self.style[i] = style;
         self.measured[i] = Measured::default();
         self.settled.set(i, false);
+        self.laid.set(i, false);
         self.choosers.set(i, false);
         self.folds.forget(i as u32);
         self.paged.forget(i as u32);
@@ -6550,9 +6565,12 @@ impl NodeStore {
                 // A node carrying both enters once, as MEASURE.
                 if !d.intersects(class)
                     || (class == DirtyClass::LAYOUT && d.intersects(DirtyClass::MEASURE))
+                    || self.laid.get(index as usize)
                 {
                     continue;
                 }
+                // Every candidate is redone, as a root or under one.
+                self.laid.set(index as usize, true);
                 let Some(id) = self.arena.live_id(index) else {
                     continue;
                 };
@@ -7407,13 +7425,16 @@ impl LayoutTree for NodeStore {
         }
     }
 
-    fn flow_laid(&mut self, index: u32, extent: f32) {
-        // Its lines are measured at the extent it is laid out in, so any
-        // other extent measures them again.
+    fn flow_laid(&mut self, index: u32, extent: f32, rewraps: bool) {
+        // Its lines are measured at the extent it is laid out in; another
+        // extent measures them again when they break into another thickness.
         match self.flow_extents.binary_search_by_key(&index, |e| e.0) {
             Ok(at) if self.flow_extents[at].1 == extent => return,
             Ok(at) => self.flow_extents[at].1 = extent,
             Err(at) => self.flow_extents.insert(at, (index, extent)),
+        }
+        if !rewraps {
+            return;
         }
         if let Some(id) = self.arena.live_id(index) {
             self.mark_dirty(id, DirtyClass::MEASURE);
@@ -9844,6 +9865,58 @@ mod tests {
             assert_eq!(store.bounds(below).y, height);
             store.clear_dirty();
         }
+    }
+
+    #[test]
+    fn a_flow_whose_lines_keep_their_breaks_lays_out_once() {
+        let (mut store, root, flow, _, _) = flow_scene(gapped(), &TAGS);
+        store.layout(root, surface(100.0, 200.0), &mut Vec::new());
+        store.clear_dirty();
+        let resize = |store: &mut NodeStore, width: f32| {
+            store.set_fixed_size(
+                root,
+                Sizing {
+                    width: Length::Fixed(width),
+                    height: Length::Fixed(200.0),
+                },
+            );
+            let laid = store.relayout_dirty(
+                root,
+                surface(width, 200.0),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            store.clear_dirty();
+            laid.1
+        };
+        let once = store.subtree_len(root);
+        assert_eq!(resize(&mut store, 95.0), once, "two lines still");
+        assert_eq!(store.bounds(flow).h, 35.0);
+        assert!(resize(&mut store, 45.0) > once, "new breaks measure again");
+        assert_eq!(store.bounds(flow).h, 65.0);
+    }
+
+    #[test]
+    fn a_second_relayout_in_a_frame_redoes_only_what_was_marked_after_the_first() {
+        let (mut store, root, _, kids, _) = flow_scene(gapped(), &TAGS);
+        let (mut scratch, mut roots) = (Vec::new(), Vec::new());
+        store.layout(root, surface(100.0, 200.0), &mut scratch);
+        store.clear_dirty();
+        store.mark_dirty(root, DirtyClass::LAYOUT);
+        assert!(
+            store
+                .relayout_dirty(root, surface(100.0, 200.0), &mut scratch, &mut roots)
+                .1
+                > 0
+        );
+        assert_eq!(
+            store.relayout_dirty(root, surface(100.0, 200.0), &mut scratch, &mut roots),
+            (0, 0),
+            "nothing marked since"
+        );
+        store.mark_dirty(kids[0], DirtyClass::LAYOUT);
+        store.relayout_dirty(root, surface(100.0, 200.0), &mut scratch, &mut roots);
+        assert_eq!(roots, [kids[0]], "a node marked since redoes alone");
     }
 
     #[test]

@@ -468,11 +468,12 @@ pub trait LayoutTree {
         let _ = index;
         f32::NAN
     }
-    /// Record that flow container `index` was laid out in a main-axis
-    /// content extent `extent`. A pure data write: the tree decides whether
-    /// the container measures again at it. Keeps nothing by default.
-    fn flow_laid(&mut self, index: u32, extent: f32) {
-        let _ = (index, extent);
+    /// Record that flow container `index` was laid out in a new main-axis
+    /// content extent `extent`, its lines breaking there into another
+    /// thickness than in the last when `rewraps`: the container measures
+    /// again then. Keeps nothing by default.
+    fn flow_laid(&mut self, index: u32, extent: f32, rewraps: bool) {
+        let _ = (index, extent, rewraps);
     }
 }
 
@@ -730,10 +731,9 @@ fn measure_from<const KEEP: bool>(
             let extent = tree.flow_extent(root);
             let cross = cross_of(axis);
             let (mut main_sum, mut cross_max, mut min_w) = (0.0f32, 0.0f32, 0.0f32);
-            let (mut shown, mut lines, mut line_main, mut line_cross) = (0usize, 0.0f32, 0.0, 0.0);
-            let mut line_count = 0usize;
-            for i in 0..child_count {
-                let child = scratch[start + i];
+            let mut shown = 0usize;
+            let children = &scratch[start..start + child_count];
+            for &child in children {
                 if tree.hidden(child) {
                     continue;
                 }
@@ -743,33 +743,11 @@ fn measure_from<const KEEP: bool>(
                 cross_max = cross_max.max(m.on(cross) + margin.cross(axis));
                 min_w = min_w.max(m.min_w + margin.main(Axis::Row));
                 shown += 1;
-                if extent.is_nan() {
-                    continue;
-                }
-                // The lines break as layout breaks them in that extent.
-                let item = flow_item(
-                    tree,
-                    child,
-                    axis,
-                    (extent, true),
-                    (f32::NAN, false),
-                    INDEFINITE,
-                    false,
-                );
-                let (main, across) = (item.outer(axis), item.cross + item.margin.cross(axis));
-                if line_count > 0 && line_main + gap + main > extent + LINE_SLACK {
-                    lines += line_cross + line_gap;
-                    (line_main, line_cross) = (main, across);
-                } else {
-                    line_main += if line_count > 0 { gap + main } else { main };
-                    line_cross = line_cross.max(across);
-                }
-                line_count += 1;
             }
             let thick = if extent.is_nan() {
                 cross_max
             } else {
-                lines + line_cross
+                flow_lines(tree, children, axis, (gap, line_gap), extent)
             };
             let content = axis_pack_vec(
                 axis,
@@ -1622,10 +1600,19 @@ fn layout_flow(
     let cross = cross_of(axis);
     let extent = rect_len(bounds, axis) - padding.main(axis);
     let across = rect_len(bounds, cross) - padding.cross(axis);
-    tree.flow_laid(root, extent);
     let start = scratch.len();
     tree.children(root, scratch);
     let child_count = scratch.len() - start;
+    // In a new extent its lines measure again only when they break into
+    // another thickness: one that keeps its lines keeps its size.
+    let was = tree.flow_extent(root);
+    if was != extent {
+        let children = &scratch[start..start + child_count];
+        let rewraps = was.is_nan()
+            || flow_lines(tree, children, axis, (gap, line_gap), was)
+                != flow_lines(tree, children, axis, (gap, line_gap), extent);
+        tree.flow_laid(root, extent, rewraps);
+    }
     let inner = content_within(bounds, padding, basis);
     let main_room = (extent, basis.on(axis));
     let cross_room = (across, basis.on(cross));
@@ -1722,6 +1709,44 @@ fn layout_flow(
         first = last;
     }
     scratch.truncate(start);
+}
+
+/// How thick flow `children` stack across `axis` as their lines break in a
+/// main-axis `extent`, `gaps` apart along and across their lines: what the
+/// flow measures to across.
+fn flow_lines(
+    tree: &mut impl LayoutTree,
+    children: &[u32],
+    axis: Axis,
+    (gap, line_gap): (f32, f32),
+    extent: f32,
+) -> f32 {
+    let (mut lines, mut line_main, mut line_cross) = (0.0f32, 0.0f32, 0.0f32);
+    let mut line_count = 0usize;
+    for &child in children {
+        if tree.hidden(child) {
+            continue;
+        }
+        let item = flow_item(
+            tree,
+            child,
+            axis,
+            (extent, true),
+            (f32::NAN, false),
+            INDEFINITE,
+            false,
+        );
+        let (main, across) = (item.outer(axis), item.cross + item.margin.cross(axis));
+        if line_count > 0 && line_main + gap + main > extent + LINE_SLACK {
+            lines += line_cross + line_gap;
+            (line_main, line_cross) = (main, across);
+        } else {
+            line_main += if line_count > 0 { gap + main } else { main };
+            line_cross = line_cross.max(across);
+        }
+        line_count += 1;
+    }
+    lines + line_cross
 }
 
 /// The margin `rules` keep in a content box `within`.
