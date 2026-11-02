@@ -20,7 +20,7 @@
 //! Blend is premultiplied source-over (`src One`, `dst OneMinusSourceAlpha`,
 //! op `Add`), matching the headless raster.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use std::sync::Arc;
@@ -296,6 +296,9 @@ pub struct MetalBackend {
     /// finished, oldest first: what a write into a buffer an unfinished
     /// frame reads waits on.
     committed: Vec<(u64, Retained<ProtocolObject<dyn MTLCommandBuffer>>)>,
+    /// The command buffer the current frame's passes encode into, committed
+    /// with its present: one submission a frame rather than one a pass.
+    open: RefCell<Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
@@ -384,6 +387,7 @@ impl MetalBackend {
             let_go: Vec::new(),
             library_compiles: Arc::new(AtomicU64::new(0)),
             committed: Vec::new(),
+            open: RefCell::new(None),
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
                 slots: Default::default(),
@@ -418,14 +422,62 @@ impl MetalBackend {
 
     /// Wait until the GPU has finished the frame of `epoch`, when it may not
     /// have: a frame still in flight reads the buffers it bound.
-    fn finish(&self, epoch: u64) {
+    fn finish(&mut self, epoch: u64) {
         // Strictly below: work committed before the first frame opened shares
         // epoch 0 with "nothing finished yet".
         if epoch < self.completed.load(Ordering::Acquire) {
             return;
         }
+        if epoch == self.current_epoch.0 {
+            self.submit_open();
+        }
         if let Some((_, cmd)) = self.committed.iter().find(|(at, _)| *at == epoch) {
             cmd.waitUntilCompleted();
+        }
+    }
+
+    /// The command buffer the current frame encodes into, opened on first use.
+    fn frame_cmd(&self) -> Retained<ProtocolObject<dyn MTLCommandBuffer>> {
+        let mut open = self.open.borrow_mut();
+        if let Some(cmd) = &*open {
+            return cmd.clone();
+        }
+        let cmd = self
+            .queue
+            .commandBuffer()
+            .expect("failed to create a command buffer");
+        if self.clock.on.load(Ordering::Relaxed) {
+            let clock = Arc::clone(&self.clock);
+            let epoch = self.current_epoch.0;
+            let handler = RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                // SAFETY: Metal hands the handler the command buffer it
+                // completed, live for the call.
+                let cb = unsafe { cb.as_ref() };
+                let nanos = |seconds: f64| (seconds * 1e9) as u64;
+                let (start, end) = (nanos(cb.GPUStartTime()), nanos(cb.GPUEndTime()));
+                let slot = clock.slot(epoch);
+                if end > start && slot.epoch.load(Ordering::Acquire) == epoch {
+                    slot.start.fetch_min(start, Ordering::Relaxed);
+                    slot.end.fetch_max(end, Ordering::Release);
+                }
+            });
+            // SAFETY: as for the present handler: a valid block of the
+            // handler's signature, copied by Metal and invoked at most once;
+            // it captures only an `Arc` of atomics, which is `Send`.
+            unsafe {
+                cmd.addCompletedHandler(RcBlock::as_ptr(&handler));
+            }
+        }
+        *open = Some(cmd.clone());
+        cmd
+    }
+
+    /// Commit the frame's open command buffer, when its passes have not
+    /// gone with a present.
+    fn submit_open(&mut self) {
+        if let Some(cmd) = self.open.get_mut().take() {
+            cmd.commit();
+            self.committed(cmd);
         }
     }
 
@@ -1129,6 +1181,8 @@ impl GpuBackend for MetalBackend {
         if self.is_lost() {
             return None;
         }
+        // Passes encoded since the last present belong to the epoch closing.
+        self.submit_open();
         // Free slots parked by frames the GPU has since finished. (Reclamation is
         // gated by the completion fence, not the epoch, so it is safe to do before
         // knowing whether this acquire succeeds.)
@@ -1175,13 +1229,15 @@ impl GpuBackend for MetalBackend {
         let epoch = self.current_epoch.0;
         let completed = Arc::clone(&self.completed);
         let lost = Arc::clone(&self.lost);
+        let open = self.open.get_mut().take();
         let s = self.surface_mut(frame.surface);
         if let Some(drawable) = s.current.take() {
             let cmd = autoreleasepool(|_| {
-                let cmd = self
-                    .queue
-                    .commandBuffer()
-                    .expect("failed to create a command buffer for present");
+                let cmd = open.unwrap_or_else(|| {
+                    self.queue
+                        .commandBuffer()
+                        .expect("failed to create a command buffer for present")
+                });
                 // Raise the shared completion counter to this frame's epoch when
                 // the GPU finishes it, and note a device removed under it. The
                 // block runs on a Metal-owned background thread, so it may only
@@ -1223,6 +1279,7 @@ impl GpuBackend for MetalBackend {
     }
 
     fn abandon_frame(&mut self, surface: SurfaceId) {
+        self.submit_open();
         // Drop any drawable held between `begin_frame` and `present`: the present
         // that would have signalled its epoch will never run, so it must not be
         // returned to the compositor.
@@ -1297,9 +1354,13 @@ impl MetalBackend {
         let h = tex.texture.height();
         let bpr = tex.format.row_bytes(w as u32);
 
-        // Serial-queue barrier: an empty command buffer completes only after all
-        // earlier command buffers on this queue have, so the offscreen render is
-        // guaranteed done when this returns.
+        // The passes still open go first, then a serial-queue barrier: an
+        // empty command buffer completes only after all earlier command
+        // buffers on this queue have, so the offscreen render is guaranteed
+        // done when this returns.
+        if let Some(cmd) = self.open.borrow_mut().take() {
+            cmd.commit();
+        }
         let barrier = self
             .queue
             .commandBuffer()
@@ -1326,7 +1387,7 @@ impl MetalBackend {
         out
     }
 
-    /// Encode one render pass into a command buffer and commit it. The color
+    /// Encode one render pass into the frame's command buffer. The color
     /// attachment is either the surface's drawable (main pass) or an offscreen
     /// texture (a translucent Layer's render-to-texture target); the viewport is
     /// sized to whichever is bound. A drawable target is kept alive by
@@ -1374,10 +1435,7 @@ impl MetalBackend {
             attach.setStoreAction(MTLStoreAction::DontCare);
         }
 
-        let cmd = self
-            .queue
-            .commandBuffer()
-            .expect("failed to create a command buffer");
+        let cmd = self.frame_cmd();
         let encoder = cmd
             .renderCommandEncoderWithDescriptor(&rpd)
             .expect("failed to create a render command encoder");
@@ -1396,30 +1454,6 @@ impl MetalBackend {
         }
 
         encoder.endEncoding();
-        if self.clock.on.load(Ordering::Relaxed) {
-            let clock = Arc::clone(&self.clock);
-            let epoch = self.current_epoch.0;
-            let handler = RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-                // SAFETY: Metal hands the handler the command buffer it
-                // completed, live for the call.
-                let cb = unsafe { cb.as_ref() };
-                let nanos = |seconds: f64| (seconds * 1e9) as u64;
-                let (start, end) = (nanos(cb.GPUStartTime()), nanos(cb.GPUEndTime()));
-                let slot = clock.slot(epoch);
-                if end > start && slot.epoch.load(Ordering::Acquire) == epoch {
-                    slot.start.fetch_min(start, Ordering::Relaxed);
-                    slot.end.fetch_max(end, Ordering::Release);
-                }
-            });
-            // SAFETY: as for the present handler: a valid block of the
-            // handler's signature, copied by Metal and invoked at most once;
-            // it captures only an `Arc` of atomics, which is `Send`.
-            unsafe {
-                cmd.addCompletedHandler(RcBlock::as_ptr(&handler));
-            }
-        }
-        cmd.commit();
-        self.committed(cmd);
     }
 
     /// Encode one draw command: set the optional scissor rect, bind pipeline,
