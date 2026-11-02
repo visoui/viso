@@ -56,12 +56,8 @@ pub enum Priority {
 }
 
 impl Priority {
-    /// Whether this is the speculative prewarm class. Prewarm is the work that
-    /// yields under pressure, so this is the class [`TextWork::take_next`] skips
-    /// while pressured (it stays queued for when pressure clears).
-    fn is_prewarm(self) -> bool {
-        matches!(self, Priority::BackgroundPrewarm)
-    }
+    /// How many classes there are.
+    const COUNT: usize = Priority::CriticalVisible as usize + 1;
 }
 
 /// What a job asks a worker to produce. This crate describes the work; the
@@ -212,9 +208,10 @@ pub struct MainThreadEditStep {
 /// pool; this owns the pending queue, the prewarm budget, and the drain policy.
 #[derive(Debug, Default)]
 pub struct TextWork {
-    /// Pending jobs. Kept unordered here; [`Self::next`] selects by priority so
-    /// submission order never lets low-priority work jump the queue.
-    pending: VecDeque<TextJob>,
+    /// Pending jobs, one queue per [`Priority`] in submission order;
+    /// [`Self::take_next`] drains the most urgent class first, so submission
+    /// order never lets low-priority work jump the queue.
+    pending: [VecDeque<TextJob>; Priority::COUNT],
     /// The prewarm speculation budget and hit-rate governor.
     budget: PrewarmBudget,
     /// Whether the system is under memory/worker pressure. While set, prewarm
@@ -226,7 +223,7 @@ impl TextWork {
     /// A scheduler with an explicit prewarm budget.
     pub fn with_budget(budget: PrewarmBudget) -> Self {
         Self {
-            pending: VecDeque::new(),
+            pending: Default::default(),
             budget,
             under_pressure: false,
         }
@@ -235,7 +232,7 @@ impl TextWork {
     /// Submit a job for a worker to run off the main thread. Non-prewarm jobs are
     /// always accepted; the main thread does zero shaping regardless.
     pub fn submit(&mut self, job: TextJob) {
-        self.pending.push_back(job);
+        self.pending[job.priority as usize].push_back(job);
     }
 
     /// Submit prewarm jobs under budget: admit predicted-next work up to the
@@ -265,7 +262,7 @@ impl TextWork {
             }
             bytes += cost;
             admitted += 1;
-            self.pending.push_back(TextJob {
+            self.pending[Priority::BackgroundPrewarm as usize].push_back(TextJob {
                 priority: Priority::BackgroundPrewarm,
                 kind,
             });
@@ -276,7 +273,7 @@ impl TextWork {
     /// Enter or leave memory/worker pressure. Under pressure, prewarm admission
     /// is refused and already-queued prewarm jobs are deprioritized behind all
     /// visible and interactive work (they already sit at the lowest-but-one
-    /// class, so [`Self::next`] naturally drains them last).
+    /// class, so [`Self::take_next`] naturally drains them last).
     pub fn set_pressure(&mut self, under_pressure: bool) {
         self.under_pressure = under_pressure;
     }
@@ -286,24 +283,22 @@ impl TextWork {
     /// remain queued for when pressure clears. Returns `None` when nothing is
     /// runnable.
     pub fn take_next(&mut self) -> Option<TextJob> {
-        // Select the max-priority runnable job. Under pressure, a prewarm job is
-        // not runnable (it yields to visible work) but stays queued.
-        let mut best: Option<usize> = None;
-        for (i, job) in self.pending.iter().enumerate() {
-            if self.under_pressure && job.priority.is_prewarm() {
-                continue;
-            }
-            match best {
-                Some(b) if self.pending[b].priority >= job.priority => {}
-                _ => best = Some(i),
-            }
-        }
-        best.map(|i| self.pending.remove(i).expect("index in range"))
+        // The oldest job of the most urgent class. Under pressure, a prewarm
+        // job is not runnable (it yields to visible work) but stays queued.
+        let skip = self
+            .under_pressure
+            .then_some(Priority::BackgroundPrewarm as usize);
+        self.pending
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .filter(|&(class, _)| Some(class) != skip)
+            .find_map(|(_, queue)| queue.pop_front())
     }
 
     /// The number of pending jobs, for tests and counters.
     pub fn pending_len(&self) -> usize {
-        self.pending.len()
+        self.pending.iter().map(VecDeque::len).sum()
     }
 
     /// The prewarm budget/governor, for inspection and outcome recording.
@@ -527,14 +522,5 @@ mod tests {
             }
         }
         assert_eq!(interactive, miss_count, "one worker dispatch per miss");
-    }
-
-    #[test]
-    fn only_background_prewarm_is_the_prewarm_class() {
-        assert!(Priority::BackgroundPrewarm.is_prewarm());
-        assert!(!Priority::CriticalVisible.is_prewarm());
-        assert!(!Priority::NearViewport.is_prewarm());
-        assert!(!Priority::InteractiveEdit.is_prewarm());
-        assert!(!Priority::CatalogPreview.is_prewarm());
     }
 }

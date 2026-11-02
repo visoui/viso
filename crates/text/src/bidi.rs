@@ -144,6 +144,8 @@ pub struct BidiInfo {
     /// level) is a per-line rule, applied on demand in line queries.
     levels: Vec<Level>,
     /// Per-byte bidi classes, retained so rule L1 can be applied per line.
+    /// Empty when every level is 0 under a left-to-right base, where L1 has
+    /// nothing to reset.
     original_classes: Vec<unicode_bidi::BidiClass>,
     /// Paragraph boundaries and base levels, in logical order.
     paragraphs: Vec<Paragraph>,
@@ -159,6 +161,32 @@ impl BidiInfo {
     /// base direction (first-strong for [`BaseDirection::Auto`]) and every
     /// character's level, and retains the result for level and reorder queries.
     pub fn resolve(text: &str, base: BaseDirection) -> Self {
+        // ASCII has no right-to-left letter and no embedding control, so one
+        // paragraph of it under a left-to-right or first-strong base resolves
+        // to level 0 throughout.
+        let one_ascii_paragraph = !text.is_empty()
+            && text.is_ascii()
+            && !text
+                .bytes()
+                .any(|b| matches!(b, b'\n' | b'\r' | 0x1c..=0x1e));
+        if one_ascii_paragraph && matches!(base, BaseDirection::Auto | BaseDirection::LeftToRight) {
+            return Self {
+                text: text.to_owned(),
+                levels: vec![Level::ltr(); text.len()],
+                original_classes: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    start: TextOffset(0),
+                    end: TextOffset(text.len()),
+                    base_level: BidiLevel(0),
+                }],
+                has_rtl: false,
+            };
+        }
+        Self::resolve_full(text, base)
+    }
+
+    /// [`Self::resolve`] by the full algorithm.
+    fn resolve_full(text: &str, base: BaseDirection) -> Self {
         let info = UnicodeBidiInfo::new(text, base.default_level());
         let mut has_rtl = info.has_rtl();
         let mut levels = info.levels;
@@ -262,6 +290,9 @@ impl BidiInfo {
         // Clone only the line's slice (line-sized, not document-sized), then apply
         // rule L1 in place over it. The class slice and text slice are borrowed.
         let mut levels = self.levels[lo..hi].to_vec();
+        if self.original_classes.is_empty() {
+            return levels;
+        }
         reorder_line_levels_l1(
             &self.original_classes[lo..hi],
             &mut levels,
@@ -424,6 +455,49 @@ fn reorder_line_levels_l1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_resolves_as_the_full_algorithm_does() {
+        let texts = [
+            "Count: 12",
+            "1234",
+            "a b  ",
+            "  \t lead and trail \t ",
+            "(a)[b]{c} <d>",
+            "1+2=3, 4.5% $6 #7",
+            "x\u{7f}y\u{1}z",
+            "-12 / 3",
+        ];
+        for text in texts {
+            for base in [BaseDirection::Auto, BaseDirection::LeftToRight] {
+                let fast = BidiInfo::resolve(text, base);
+                let full = BidiInfo::resolve_full(text, base);
+                assert!(
+                    fast.original_classes.is_empty(),
+                    "{text:?} took the fast path"
+                );
+                assert_eq!(fast.levels, full.levels, "{text:?}");
+                assert_eq!(fast.paragraphs, full.paragraphs, "{text:?}");
+                assert_eq!(fast.has_rtl, full.has_rtl, "{text:?}");
+                let n = text.len();
+                for (a, b) in [(0, n), (0, n / 2), (n / 3, n), (1, n - 1)] {
+                    let (a, b) = (TextOffset(a), TextOffset(b));
+                    assert_eq!(fast.line_levels(a, b), full.line_levels(a, b), "{text:?}");
+                    assert_eq!(fast.visual_order(a, b), full.visual_order(a, b), "{text:?}");
+                }
+            }
+        }
+        assert!(
+            !BidiInfo::resolve("a\nb", BaseDirection::Auto)
+                .original_classes
+                .is_empty()
+        );
+        assert!(
+            !BidiInfo::resolve("12", BaseDirection::AutoRightToLeft)
+                .original_classes
+                .is_empty()
+        );
+    }
 
     /// One parsed `BidiCharacterTest.txt` case: the source text, the base
     /// direction input, the expected resolved paragraph level, the expected

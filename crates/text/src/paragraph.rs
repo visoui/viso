@@ -242,32 +242,35 @@ impl LineLayout {
     ) -> Self {
         let logical_runs = shaping_runs(bidi, styles, range.0, range.1);
 
-        // Visual (left-to-right) order of the line's source offsets under rule
-        // L2. A run's visual position is the visual position of its logical
-        // start; ordering runs by that key reproduces the reordered run
-        // sequence without re-running the reorder per run.
-        let visual = bidi.visual_order(range.0, range.1);
-        let mut visual_rank = std::collections::HashMap::with_capacity(visual.len());
-        for (rank, off) in visual.iter().enumerate() {
-            visual_rank.insert(*off, rank);
-        }
-
         // Pair each logical direction run with its shaped span (same order as
         // `direction_runs_in`) and sort into visual order.
-        // A piece of an RTL run starts at its right edge, so the later
-        // pieces of the run rank, and draw, further left.
         let mut ordered: Vec<(usize, &ShapingRun, Option<&ShapedSpan>)> = logical_runs
             .iter()
             .enumerate()
-            .map(|(i, piece)| {
-                let rank = visual_rank
-                    .get(&piece.run.start)
+            .map(|(i, piece)| (i, piece, shaped.get(i)))
+            .collect();
+        // With no right-to-left level and a left-to-right paragraph every
+        // level stays even under rule L1, and rule L2 then keeps logical order.
+        if bidi.has_rtl() || bidi.base_rtl_at(range.0) {
+            // Visual (left-to-right) order of the line's source offsets under
+            // rule L2. A run's visual position is the visual position of its
+            // logical start; ordering runs by that key reproduces the reordered
+            // run sequence without re-running the reorder per run. A piece of
+            // an RTL run starts at its right edge, so the later pieces of the
+            // run rank, and draw, further left.
+            let visual = bidi.visual_order(range.0, range.1);
+            let mut visual_rank = std::collections::HashMap::with_capacity(visual.len());
+            for (rank, off) in visual.iter().enumerate() {
+                visual_rank.insert(*off, rank);
+            }
+            for entry in &mut ordered {
+                entry.0 = visual_rank
+                    .get(&entry.1.run.start)
                     .copied()
                     .unwrap_or(usize::MAX);
-                (rank, piece, shaped.get(i))
-            })
-            .collect();
-        ordered.sort_by_key(|(rank, _, _)| *rank);
+            }
+            ordered.sort_by_key(|(rank, _, _)| *rank);
+        }
 
         let mut runs = Vec::with_capacity(ordered.len());
         let mut cursor_x = 0.0f32;
