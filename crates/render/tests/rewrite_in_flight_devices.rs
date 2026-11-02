@@ -50,7 +50,7 @@ fn a_frame_keeps_the_instances_the_next_one_rewrites() {
     let cpu = RedThenBlue.draw(&mut CpuRaster::new());
     assert_eq!(&cpu[..4], &[0, 0, 255, 255], "red, as BGRA");
     for (device, px) in on_devices(&RedThenBlue) {
-        let blue = px.chunks_exact(4).filter(|p| p[0] > 128).count();
+        let blue = px.as_chunks::<4>().0.iter().filter(|p| p[0] > 128).count();
         assert_eq!(
             blue, 0,
             "{device} drew the first frame with the second's instances"

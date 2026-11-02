@@ -93,7 +93,7 @@ fn an_sdr_surface_keeps_its_intermediates_at_eight_bits() {
     let (_gpu, _s, r) = renderer(TextureFormat::Bgra8Unorm, ColorSpace::Srgb);
 
     assert_eq!(r.color_domain(), ColorDomain::Sdr);
-    assert_eq!(r.intermediate_format(), TextureFormat::Bgra8Unorm);
+    assert_eq!(r.intermediate_format(), TextureFormat::Bgra8UnormSrgb);
     assert!(
         !r.intermediate_format().is_extended_range(),
         "an SDR target must not be given extended-range intermediates"
@@ -110,7 +110,7 @@ fn a_wide_gamut_surface_is_wider_in_space_not_in_range() {
 
     assert_eq!(r.color_domain(), ColorDomain::WideGamut);
     assert_ne!(r.color_domain(), ColorDomain::Sdr, "P3 is its own domain");
-    assert_eq!(r.intermediate_format(), TextureFormat::Bgra8Unorm);
+    assert_eq!(r.intermediate_format(), TextureFormat::Bgra8UnormSrgb);
     assert!(!r.color_domain().requires_extended_range());
 }
 
@@ -166,7 +166,8 @@ fn the_intermediate_format_follows_the_surface_not_the_domain() {
     assert_eq!(r.intermediate_format(), TextureFormat::Rgba16Float);
 }
 
-/// Whatever the surface reports, the intermediates match it. Stated as one
+/// Whatever the surface reports, the intermediates match the attachment drawn
+/// into: the surface, or its sRGB format when it cannot encode. Stated as one
 /// invariant over every target this build can describe, so a new format cannot be
 /// added with an intermediate plan that silently disagrees with its attachment.
 #[test]
@@ -184,8 +185,8 @@ fn the_intermediates_always_match_the_attachment() {
         let (_gpu, _s, r) = renderer(format, space);
         assert_eq!(
             r.intermediate_format(),
-            format,
-            "{format:?} in {space:?} must keep its own format for intermediates"
+            r.target_format(),
+            "{format:?} in {space:?} must keep its attachment's format for intermediates"
         );
         assert!(r.intermediate_format().is_color());
     }

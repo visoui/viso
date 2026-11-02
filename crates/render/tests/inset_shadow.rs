@@ -54,11 +54,13 @@ fn a_sharp_inset_shadow_is_a_line_along_the_edge_it_falls_from() {
     let red = column([0.0, 2.0], 0.0, 0.0, 32);
     let grey = red[24];
     assert!(grey > 100, "the middle keeps the box: {red:?}");
-    // The box's edge row is half covered, as its fill is; the hole's edge
-    // ramps over a pixel.
-    assert!(red[9] < 10, "two rows of shadow at the top: {red:?}");
-    assert!(red[10] < grey, "its edge ramps: {red:?}");
-    assert_eq!(red[11], grey, "then the box: {red:?}");
+    // The box and the hole both have their edges on the pixel grid, so each
+    // row is all shadow or none.
+    assert!(
+        red[8] < 10 && red[9] < 10,
+        "two rows of shadow at the top: {red:?}"
+    );
+    assert_eq!(red[10], grey, "then the box: {red:?}");
     assert_eq!(red[38], grey, "nothing at the bottom: {red:?}");
     assert_eq!(red[4], 255, "nothing outside the box: {red:?}");
 }
