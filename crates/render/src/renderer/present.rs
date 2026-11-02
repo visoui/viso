@@ -1014,7 +1014,7 @@ impl Renderer {
                 geometry: Geometry::Generated { count: 1 },
                 instance_buffer: buffer,
                 instance_offset: i * QUAD_STRIDE,
-                uniforms: view_uniforms(viewport, Affine2::IDENTITY),
+                uniforms: view_uniforms(viewport, Affine2::IDENTITY, [None; 2]),
                 scissor: Some(cut),
             });
             for c in surface {

@@ -29,6 +29,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -40,6 +44,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -80,6 +85,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
     out.border_color = float4(inst.border_color);
+    out.clip_at = at;
     return out;
 }
 
@@ -101,7 +107,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
     float d = box_sdf(in.local, in.center, in.half_size, k);
 
@@ -122,7 +154,7 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
             src = bsrc + src * (1.0 - ba);
         }
     }
-    return src;
+    return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -148,6 +180,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -158,6 +194,7 @@ struct VOut {
     float2 mask_center;
     float2 mask_half;
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
+    float2 clip_at;        // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -193,6 +230,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
     out.mask_half = float2(inst.mask_size) * 0.5;
     out.mask_radius = float4(inst.mask_radius);
+    out.clip_at = at;
     return out;
 }
 
@@ -215,7 +253,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
                               sampler samp [[sampler(0)]]) {
     // Texel is premultiplied linear (Viso texture convention). Scale it by the
@@ -233,7 +297,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
         cov = clamp(0.5 - d * aa, 0.0, 1.0);
     }
-    return texel * (t * cov);
+    return texel * (t * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));
 }
 "##;
 
@@ -260,12 +324,17 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
     float4 position [[position]];
     float2 uv;
     float4 color;
+    float2 clip_at;    // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -297,6 +366,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.position = float4(ndc, 0.0, 1.0);
     out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
     out.color = float4(inst.color);
+    out.clip_at = at;
     return out;
 }
 
@@ -313,14 +383,40 @@ static inline float ink_coverage(float cov, float3 ink) {
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
 }
 
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
                               sampler samp [[sampler(0)]]) {
     // Single-channel A8 coverage sampled directly: the atlas texel's red channel
     // is exact per-pixel coverage. Modulate the run color by it, premultiplied.
     float cov = ink_coverage(tex.sample(samp, in.uv).r, in.color.rgb);
     float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a);
+    return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -349,12 +445,17 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
     float4 position [[position]];
     float2 uv;
     float4 color;
+    float2 clip_at;    // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -386,6 +487,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.position = float4(ndc, 0.0, 1.0);
     out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
     out.color = float4(inst.color);
+    out.clip_at = at;
     return out;
 }
 
@@ -402,7 +504,33 @@ static inline float ink_coverage(float cov, float3 ink) {
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
 }
 
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
                               sampler samp [[sampler(0)]]) {
     // The median of the three channels reconstructs the glyph's edge, including a
@@ -423,7 +551,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float px_range = distance_range / max(per_px, 1e-6);
     float cov = ink_coverage(clamp((sd - 0.5) * px_range + 0.5, 0.0, 1.0), in.color.rgb);
     float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a);
+    return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -444,12 +572,17 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
     float4 position [[position]];
     float4 color;
     float edge;
+    float2 clip_at;    // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -471,13 +604,40 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.position = float4(ndc, 0.0, 1.0);
     out.color = float4(v.color);
     out.edge = v.edge;
+    out.clip_at = at;
     return out;
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(1)]]) {
     float cov = clamp(in.edge, 0.0, 1.0);
     float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a);
+    return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -506,6 +666,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -517,6 +681,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -557,6 +722,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
     out.border_color = float4(inst.border_color);
+    out.clip_at = at;
     return out;
 }
 
@@ -585,7 +751,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
@@ -605,7 +797,7 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
             src = bsrc + src * (1.0 - ba);
         }
     }
-    return src;
+    return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -628,6 +820,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -638,6 +834,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -677,6 +874,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
     out.border_color = float4(inst.border_color);
+    out.clip_at = at;
     return out;
 }
 
@@ -697,7 +895,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     float d = ellipse_sdf(in.local, in.center, in.half_size);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
@@ -717,7 +941,7 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
             src = bsrc + src * (1.0 - ba);
         }
     }
-    return src;
+    return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -742,6 +966,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -752,6 +980,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -791,6 +1020,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
     out.border_color = float4(inst.border_color);
+    out.clip_at = at;
     return out;
 }
 
@@ -814,7 +1044,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     float d = capsule_sdf(in.local, in.center, in.half_size);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
@@ -834,7 +1090,7 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
             src = bsrc + src * (1.0 - ba);
         }
     }
-    return src;
+    return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -866,6 +1122,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -880,6 +1140,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -913,9 +1174,10 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     float2 nrm = float2(-dir.y, dir.x);
 
     // Square/round caps extend the geometry by a half-width past each end; butt
-    // caps do not. Pad by 1px each side (along and across) for the AA ramp.
+    // caps do not. Pad each side (along and across) by the half of the border that
+    // lies outside the edge, and 1px for the AA ramp.
     float cap_ext = inst.cap == 0u ? 0.0 : hw;
-    float pad = 1.0;
+    float pad = 1.0 + inst.border_width * 0.5;
     float2 endpoint = p0 + dir * (ts.x * len);
     float along = ts.x < 0.5 ? -(cap_ext + pad) : (cap_ext + pad);
     float2 pixel = endpoint + dir * along + nrm * (ts.y * (hw + pad));
@@ -938,6 +1200,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.color = float4(inst.color);
     out.border_width = inst.border_width;
     out.border_color = float4(inst.border_color);
+    out.clip_at = at;
     return out;
 }
 
@@ -974,7 +1237,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     // Round cap (cap==2) is the bare segment SDF; butt (0) and square (1) are the
     // box along the segment, flush or reaching a half-width past each end.
     float d;
@@ -1002,7 +1291,7 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
             src = bsrc + src * (1.0 - ba);
         }
     }
-    return src;
+    return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -1039,6 +1328,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -1057,6 +1350,7 @@ struct VOut {
     float2 mask_center;
     float2 mask_half;
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
+    float2 clip_at;        // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -1104,6 +1398,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
     out.mask_half = float2(inst.mask_size) * 0.5;
     out.mask_radius = float4(inst.mask_radius);
+    out.clip_at = at;
     return out;
 }
 
@@ -1161,7 +1456,33 @@ static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
                               sampler samp [[sampler(0)]]) {
     // Rectangle coverage: signed distance to the axis-aligned box (negative inside),
@@ -1184,13 +1505,13 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // inline 2-stop lerp. Both the LUT texel and the inline colors are premultiplied
     // linear, so the resolved color is already premultiplied.
     float t = gradient_t(in.kind, in.local, in.g0, in.g1);
-    float u = gradient_extend(in.extend, t);
+    float at = gradient_extend(in.extend, t);
     float4 grad = in.use_lut != 0u
-        ? tex.sample(samp, float2(u, in.lut_v))
-        : mix(in.color0, in.color1, u);
+        ? tex.sample(samp, float2(at, in.lut_v))
+        : mix(in.color0, in.color1, at);
 
     // Modulate the premultiplied gradient color by the edge coverage.
-    return grad * cov;
+    return grad * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
 }
 "##;
 
@@ -1219,6 +1540,10 @@ struct Uniforms {
     packed_float2 shift;
     packed_float2 axis_x;
     packed_float2 axis_y;
+    packed_float4 clip_rect;
+    packed_float4 clip_radii;
+    packed_float4 outer_rect;
+    packed_float4 outer_radii;
 };
 
 struct VOut {
@@ -1233,6 +1558,7 @@ struct VOut {
     uint shape [[flat]];          // 0=rounded box 1=ellipse 2=capsule
     uint inner [[flat]];          // 0=outer drop shadow 1=inner shadow
     float4 color;
+    float2 clip_at;      // where it draws in its target, for its clip
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -1279,6 +1605,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.shape = inst.shape;
     out.inner = inst.inner;
     out.color = float4(inst.color);
+    out.clip_at = at;
     return out;
 }
 
@@ -1340,7 +1667,33 @@ static inline float shadow_aa(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
 }
 
-fragment float4 fragment_main(VOut in [[stage_in]]) {
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}
+
+fragment float4 fragment_main(VOut in [[stage_in]],
+                              constant Uniforms& u [[buffer(0)]]) {
     // Sample in rect-centered space, shifted opposite the shadow offset so the
     // silhouette lands at +offset on screen.
     float2 p = in.local - in.center - in.offset;
@@ -1378,6 +1731,6 @@ fragment float4 fragment_main(VOut in [[stage_in]]) {
 
     // Premultiplied source-over.
     float fa = in.color.a * cov;
-    return float4(in.color.rgb * fa, fa);
+    return float4(in.color.rgb * fa, fa) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;

@@ -2191,8 +2191,10 @@ pub enum Primitive {
     /// Same placement rule as [`Primitive::ColorEffect`]: valid only in the
     /// marker run immediately after [`Primitive::Layer`], ignored anywhere
     /// else, the last one in the run winning. Sharp corners clip by scissor as
-    /// a plain layer does; any rounded corner renders the layer offscreen and
-    /// composites it through the rounded mask.
+    /// a plain layer does. A rounded layer that asks for nothing else, two
+    /// deep at most in a pass, is drawn in its parent's pass with every draw
+    /// under it covering only what the rounded box keeps; otherwise it renders
+    /// offscreen and composites through the rounded mask.
     ClipCorners(Corners),
     /// Draw the layer just opened offscreen, whatever else it asks for, so
     /// what composites into it — an erasing layer's cut — lands on its own

@@ -703,10 +703,7 @@ mod tests {
             mergeable: true,
         };
         let b = BatchItem {
-            space: Space {
-                slot: 0,
-                chain: a.space.chain,
-            },
+            space: Space { slot: 0, ..a.space },
             ..a
         };
         assert!(joins(&a, &a));
@@ -798,7 +795,7 @@ mod tests {
         let mut runs = cards(2);
         runs[1].item.space = Space {
             slot: 3,
-            chain: Space::STATIC.chain,
+            ..Space::STATIC
         };
         assert_eq!(planned(&runs).0.len(), 4);
     }

@@ -21,7 +21,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::fill::{self, Cx, Place, PxRect, Rows, Triangle, to_pixels};
+use super::fill::{self, Cx, Place, PxRect, RoundClip, Rows, Triangle, to_pixels};
 use super::pixels::{Fmt, Px};
 use super::pool::Pool;
 use super::sample::View;
@@ -293,6 +293,20 @@ fn uniform_place(cmd: &DrawCommand) -> Place {
     }
 }
 
+/// The rounded clips a built-in's inline uniforms keep its draw to, after the
+/// place: the innermost's box and corner radii, then the one around it's;
+/// none when the draw carries no rounded clip, `scale` target pixels a unit.
+fn uniform_clip(cmd: &DrawCommand, scale: f32) -> Option<RoundClip> {
+    let bytes = cmd.uniforms.as_bytes();
+    if bytes.len() < 96 {
+        return None;
+    }
+    let at = |i: usize| f32::from_ne_bytes(bytes[i..i + 4].try_into().expect("four bytes"));
+    let quad = |i: usize| [at(i), at(i + 4), at(i + 8), at(i + 12)];
+    let clips = [(quad(32), quad(48)), (quad(64), quad(80))];
+    (clips[0].0[2] > 0.0 || clips[1].0[2] > 0.0).then_some(RoundClip { clips, scale })
+}
+
 /// The pipeline `cmd` draws with.
 fn pipeline<'a>(res: &'a Resources, cmd: &DrawCommand) -> &'a Pipeline {
     res.pipelines
@@ -374,6 +388,7 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
                         pos: [p0, p1, p2],
                         color: [c0, c1, c2],
                         edge: [e0, e1, e2],
+                        clip: uniform_clip(cmd, scale),
                     };
                     let rect = to_pixels(triangle.bounds(), w, h).and_then(|r| intersect(r, clip));
                     if let Some(rect) = rect {
@@ -602,6 +617,7 @@ fn draw<P: Px>(
                         unplace,
                         scale,
                         layer: None,
+                        clip: uniform_clip(cmd, scale),
                     };
                     return fill::draw(pipe.builtin, &cx, &inst, rows, clip);
                 }
@@ -620,6 +636,7 @@ fn draw<P: Px>(
                 unplace,
                 scale,
                 layer: Some((layer.texture, view)),
+                clip: uniform_clip(cmd, scale),
             };
             fill::draw(pipe.builtin, &cx, &inst, rows, clip);
         }

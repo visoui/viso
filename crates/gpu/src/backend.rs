@@ -102,7 +102,7 @@ impl RenderPass {
 /// borrow. The backends read [`Self::as_bytes`] and hand it to Metal's
 /// `setVertexBytes`/`setFragmentBytes` (headless ignores it), preserving the
 /// arbitrary-length inline-byte uniform semantics — capped at [`Self::MAX`] bytes,
-/// which comfortably fits the built-ins' viewport uniform.
+/// which fits the built-ins' view uniform: viewport, place and two rounded clips.
 #[derive(Debug, Clone, Copy)]
 pub struct InlineUniforms {
     bytes: [u8; Self::MAX],
@@ -111,7 +111,7 @@ pub struct InlineUniforms {
 
 impl InlineUniforms {
     /// Maximum inline uniform payload in bytes.
-    pub const MAX: usize = 32;
+    pub const MAX: usize = 96;
 
     /// Empty uniforms (no inline bytes bound).
     pub const EMPTY: Self = Self {

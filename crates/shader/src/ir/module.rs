@@ -275,12 +275,53 @@ impl ShaderIr {
 /// zoom or spin moves retained instances without rewriting them: its
 /// translation `shift` and the images `axis_x` and `axis_y` of the unit axes.
 /// The identity (`shift` zero, unit axes) for a draw outside any moved root.
+/// Then the rounded clips the draw keeps to, where they are now in the target:
+/// the innermost's box `clip_rect` (x, y, width, height) and corner radii
+/// `clip_radii` (left-top, right-top, right-bottom, left-bottom), and the one
+/// around it as `outer_rect` and `outer_radii`; a box of no width for no
+/// rounded clip.
 pub const VIEW_UNIFORMS: &[IrField] = &[
     IrField::new("viewport", IrType::F32X2),
     IrField::new("shift", IrType::F32X2),
     IrField::new("axis_x", IrType::F32X2),
     IrField::new("axis_y", IrType::F32X2),
+    IrField::new("clip_rect", IrType::F32X4),
+    IrField::new("clip_radii", IrType::F32X4),
+    IrField::new("outer_rect", IrType::F32X4),
+    IrField::new("outer_radii", IrType::F32X4),
 ];
+
+/// The helper every built-in that draws in a target's own space keeps its
+/// rounded clip with: how much of a sample at `p` the clip keeps.
+macro_rules! clip_helper {
+    () => {
+        "\
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
+// no width keeps all of it. The radius convention is the Quad's.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    float2 d = p - (rect.xy + half_ext);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float2 q = abs(d) - (half_ext - k);
+    float2 mx = max(q, float2(0.0));
+    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
+    return clamp(0.5 - sd * aa, 0.0, 1.0);
+}
+
+// How much of a sample at `p` both rounded clips keep, antialiased over one
+// device pixel.
+static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+}"
+    };
+}
 
 // The four built-in field contracts. These constructors are the *only* place a
 // built-in primitive's per-instance/per-vertex field list, uniform members,
@@ -321,6 +362,12 @@ pub fn quad_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Quad,
@@ -362,6 +409,12 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
+        ),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
         ),
     ];
     ShaderIr {
@@ -688,6 +741,12 @@ pub fn glyphrun_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::GlyphRun,
@@ -725,6 +784,12 @@ pub fn mtsdf_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Mtsdf,
@@ -755,6 +820,12 @@ pub fn mesh_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("edge", IrType::F32, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Mesh,
@@ -766,7 +837,7 @@ pub fn mesh_ir() -> ShaderIr {
         texture_count: 0,
         bindings: None,
         vertex_body: MESH_VERTEX_BODY,
-        helpers: "",
+        helpers: MESH_HELPERS,
         fragment_body: MESH_FRAGMENT_BODY,
     }
 }
@@ -812,6 +883,12 @@ pub fn analytic_rrect_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticRRect,
@@ -895,6 +972,12 @@ pub fn analytic_shadow_ir() -> ShaderIr {
             "0=outer drop shadow 1=inner shadow",
         ),
         Varying::new("color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticShadow,
@@ -942,6 +1025,12 @@ pub fn analytic_ellipse_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticEllipse,
@@ -991,6 +1080,12 @@ pub fn analytic_capsule_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticCapsule,
@@ -1044,6 +1139,12 @@ pub fn analytic_line_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticLine,
@@ -1121,6 +1222,12 @@ pub fn gradient_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
+        ),
+        Varying::new(
+            "clip_at",
+            IrType::F32X2,
+            "",
+            "where it draws in its target, for its clip",
         ),
     ];
     ShaderIr {
@@ -1720,9 +1827,11 @@ out.radius = inst.radius;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
+out.clip_at = at;
 return out;";
 
-const QUAD_HELPERS: &str = "\
+const QUAD_HELPERS: &str = concat!(
+    "\
 // Signed distance to a rounded box (IQ), negative inside. `k` is the doubled,
 // clamped corner radius.
 // `half_ext` is the box's half-extents. (Do not name it `half` — that is a
@@ -1739,7 +1848,10 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const QUAD_FRAGMENT_BODY: &str = "\
 float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
@@ -1762,7 +1874,7 @@ if (in.border_width > 0.0) {
         src = bsrc + src * (1.0 - ba);
     }
 }
-return src;";
+return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_RRECT_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -1799,9 +1911,11 @@ out.radius = float4(inst.radius);
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
+out.clip_at = at;
 return out;";
 
-const ANALYTIC_RRECT_HELPERS: &str = "\
+const ANALYTIC_RRECT_HELPERS: &str = concat!(
+    "\
 // Signed distance to a rounded box with an independent radius per corner
 // (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
 // inside. The active corner's radius is selected by the sample's quadrant, then
@@ -1825,7 +1939,10 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const ANALYTIC_RRECT_FRAGMENT_BODY: &str = "\
 float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
@@ -1847,7 +1964,7 @@ if (in.border_width > 0.0) {
         src = bsrc + src * (1.0 - ba);
     }
 }
-return src;";
+return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_SHADOW_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -1890,9 +2007,11 @@ out.spread = inst.spread;
 out.shape = inst.shape;
 out.inner = inst.inner;
 out.color = float4(inst.color);
+out.clip_at = at;
 return out;";
 
-const ANALYTIC_SHADOW_HELPERS: &str = "\
+const ANALYTIC_SHADOW_HELPERS: &str = concat!(
+    "\
 // Signed distance to a rounded box, negative inside. `radii` is per corner
 // (left-top, right-top, right-bottom, left-bottom); the sample's quadrant picks
 // the active radius, clamped so it never exceeds the smaller full extent.
@@ -1949,7 +2068,10 @@ static inline float erf_approx(float x) {
 // ramp spans one device pixel, centred on the edge, at any scale.
 static inline float shadow_aa(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const ANALYTIC_SHADOW_FRAGMENT_BODY: &str = "\
 // Sample in rect-centered space, shifted opposite the shadow offset so the
@@ -1989,7 +2111,7 @@ cov = clamp(cov, 0.0, 1.0);
 
 // Premultiplied source-over.
 float fa = in.color.a * cov;
-return float4(in.color.rgb * fa, fa);";
+return float4(in.color.rgb * fa, fa) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_ELLIPSE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2025,9 +2147,11 @@ out.center = pos + size * 0.5;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
+out.clip_at = at;
 return out;";
 
-const ANALYTIC_ELLIPSE_HELPERS: &str = "\
+const ANALYTIC_ELLIPSE_HELPERS: &str = concat!(
+    "\
 // Signed distance to an axis-aligned ellipse, negative inside. The point is
 // normalized by the per-axis radii and offset by the unit circle, then scaled
 // back by the smaller radius to approximate pixel-space distance for the AA
@@ -2043,7 +2167,10 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const ANALYTIC_ELLIPSE_FRAGMENT_BODY: &str = "\
 float d = ellipse_sdf(in.local, in.center, in.half_size);
@@ -2065,7 +2192,7 @@ if (in.border_width > 0.0) {
         src = bsrc + src * (1.0 - ba);
     }
 }
-return src;";
+return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_CAPSULE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2101,9 +2228,11 @@ out.center = pos + size * 0.5;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
+out.clip_at = at;
 return out;";
 
-const ANALYTIC_CAPSULE_HELPERS: &str = "\
+const ANALYTIC_CAPSULE_HELPERS: &str = concat!(
+    "\
 // Signed distance to a capsule (stadium), negative inside. The corner radius is
 // the smaller half-extent, so the short axis rounds into a semicircle and the
 // long axis stays straight — a pill. This is the rounded-box SDF with the radius
@@ -2122,7 +2251,10 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const ANALYTIC_CAPSULE_FRAGMENT_BODY: &str = "\
 float d = capsule_sdf(in.local, in.center, in.half_size);
@@ -2144,7 +2276,7 @@ if (in.border_width > 0.0) {
         src = bsrc + src * (1.0 - ba);
     }
 }
-return src;";
+return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_LINE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2174,9 +2306,10 @@ float2 dir = len > 0.0 ? delta / len : float2(1.0, 0.0);
 float2 nrm = float2(-dir.y, dir.x);
 
 // Square/round caps extend the geometry by a half-width past each end; butt
-// caps do not. Pad by 1px each side (along and across) for the AA ramp.
+// caps do not. Pad each side (along and across) by the half of the border that
+// lies outside the edge, and 1px for the AA ramp.
 float cap_ext = inst.cap == 0u ? 0.0 : hw;
-float pad = 1.0;
+float pad = 1.0 + inst.border_width * 0.5;
 float2 endpoint = p0 + dir * (ts.x * len);
 float along = ts.x < 0.5 ? -(cap_ext + pad) : (cap_ext + pad);
 float2 pixel = endpoint + dir * along + nrm * (ts.y * (hw + pad));
@@ -2199,9 +2332,11 @@ out.miter_limit = inst.miter_limit;
 out.color = float4(inst.color);
 out.border_width = inst.border_width;
 out.border_color = float4(inst.border_color);
+out.clip_at = at;
 return out;";
 
-const ANALYTIC_LINE_HELPERS: &str = "\
+const ANALYTIC_LINE_HELPERS: &str = concat!(
+    "\
 // Signed distance to a line segment of half-width `hw` (IQ): project the sample
 // onto the segment (clamped to its endpoints), then take the distance to that
 // nearest point minus the half-width. Negative inside. This alone yields round
@@ -2233,7 +2368,10 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const ANALYTIC_LINE_FRAGMENT_BODY: &str = "\
 // Round cap (cap==2) is the bare segment SDF; butt (0) and square (1) are the
@@ -2263,7 +2401,7 @@ if (in.border_width > 0.0) {
         src = bsrc + src * (1.0 - ba);
     }
 }
-return src;";
+return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const IMAGE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2295,9 +2433,11 @@ out.local = pixel;
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
+out.clip_at = at;
 return out;";
 
-const IMAGE_HELPERS: &str = "\
+const IMAGE_HELPERS: &str = concat!(
+    "\
 // Signed distance to a rounded box with an independent radius per corner
 // (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
 // inside; the radius convention is the Quad's.
@@ -2315,7 +2455,10 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const IMAGE_FRAGMENT_BODY: &str = "\
 // Texel is premultiplied linear (Viso texture convention). Scale it by the
@@ -2333,7 +2476,7 @@ if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
     float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
     cov = clamp(0.5 - d * aa, 0.0, 1.0);
 }
-return texel * (t * cov);";
+return texel * (t * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));";
 
 const BLUR_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2948,9 +3091,11 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
+out.clip_at = at;
 return out;";
 
-const INK_HELPERS: &str = "\
+const INK_HELPERS: &str = concat!(
+    "\
 // An sRGB-encoded value in linear light.
 static inline float srgb_decode(float v) {
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
@@ -2962,14 +3107,17 @@ static inline float srgb_decode(float v) {
 static inline float ink_coverage(float cov, float3 ink) {
     float l = clamp(dot(ink, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const GLYPHRUN_FRAGMENT_BODY: &str = "\
 // Single-channel A8 coverage sampled directly: the atlas texel's red channel
 // is exact per-pixel coverage. Modulate the run color by it, premultiplied.
 float cov = ink_coverage(tex.sample(samp, in.uv).r, in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a);";
+return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const MTSDF_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2997,6 +3145,7 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
+out.clip_at = at;
 return out;";
 
 const MTSDF_FRAGMENT_BODY: &str = "\
@@ -3018,7 +3167,9 @@ float per_px = 0.5 * (length(dfdx(in.uv) * texels) + length(dfdy(in.uv) * texels
 float px_range = distance_range / max(per_px, 1e-6);
 float cov = ink_coverage(clamp((sd - 0.5) * px_range + 0.5, 0.0, 1.0), in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a);";
+return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+
+const MESH_HELPERS: &str = clip_helper!();
 
 const MESH_VERTEX_BODY: &str = "\
 VertexIn v = verts[vid];
@@ -3037,12 +3188,13 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.color = float4(v.color);
 out.edge = v.edge;
+out.clip_at = at;
 return out;";
 
 const MESH_FRAGMENT_BODY: &str = "\
 float cov = clamp(in.edge, 0.0, 1.0);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a);";
+return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 /// The opening of a mesh's vertex body: its vertex and instance, and the
 /// vertex's position, normal and tangent in the mesh's space.
@@ -3889,9 +4041,11 @@ out.color1 = float4(inst.color1);
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
+out.clip_at = at;
 return out;";
 
-const GRADIENT_HELPERS: &str = "\
+const GRADIENT_HELPERS: &str = concat!(
+    "\
 // The raw gradient parameter for each geometry, before extend wrapping.
 // linear: project the sample onto the p0→p1 axis, normalized to [0,1] at the
 // endpoints. radial: distance from the center p0 over the radius (g1.x). sweep:
@@ -3944,7 +4098,10 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
     return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
-}";
+}",
+    "\n\n",
+    clip_helper!()
+);
 
 const GRADIENT_FRAGMENT_BODY: &str = "\
 // Rectangle coverage: signed distance to the axis-aligned box (negative inside),
@@ -3967,10 +4124,10 @@ if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
 // inline 2-stop lerp. Both the LUT texel and the inline colors are premultiplied
 // linear, so the resolved color is already premultiplied.
 float t = gradient_t(in.kind, in.local, in.g0, in.g1);
-float u = gradient_extend(in.extend, t);
+float at = gradient_extend(in.extend, t);
 float4 grad = in.use_lut != 0u
-    ? tex.sample(samp, float2(u, in.lut_v))
-    : mix(in.color0, in.color1, u);
+    ? tex.sample(samp, float2(at, in.lut_v))
+    : mix(in.color0, in.color1, at);
 
 // Modulate the premultiplied gradient color by the edge coverage.
-return grad * cov;";
+return grad * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));";

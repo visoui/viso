@@ -297,3 +297,77 @@ fn an_extruded_line_keeps_its_width_as_its_root_zooms_and_turns() {
     let frame = draw(&mut gpu, surface, &mut r);
     assert_eq!(red_runs(&frame, 32, 24), (32, 4));
 }
+
+/// A card with rounded corners in transform root 0 at `(8, 8 + dy)`, and a
+/// rounded viewport around it whose corners stay put.
+fn rounded(dy: f32, root: bool) -> Vec<Primitive> {
+    let mut out = vec![
+        clip(rect(0.0, 0.0, 64.0, 64.0)),
+        Primitive::ClipCorners(viso_render::Corners::uniform(12.0)),
+    ];
+    if root {
+        out.push(Primitive::Transform(TransformSlot(0)));
+    }
+    out.push(quad(
+        rect(0.0, dy, 64.0, 64.0),
+        Rgba::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    out.push(clip(rect(8.0, 8.0 + dy, 48.0, 32.0)));
+    out.push(Primitive::ClipCorners(viso_render::Corners::uniform(8.0)));
+    out.push(quad(
+        rect(0.0, dy, 64.0, 64.0),
+        Rgba::new(1.0, 0.0, 0.0, 1.0),
+    ));
+    out.push(Primitive::LayerEnd);
+    if root {
+        out.push(Primitive::TransformEnd);
+    }
+    out.push(Primitive::LayerEnd);
+    out
+}
+
+#[test]
+fn rounded_clips_move_with_their_root_and_upload_nothing() {
+    let (mut gpu, surface, mut moved) = renderer();
+    moved.upload_with_transforms(&mut gpu, &rounded(0.0, true), &[Affine2::IDENTITY]);
+    let still = draw(&mut gpu, surface, &mut moved);
+    assert_eq!(moved.frame_stats().offscreen_passes, 0, "drawn in the pass");
+    assert!(red(&still, 32, 24), "the card's inside is drawn");
+    assert!(!red(&still, 9, 9), "and its corner is cut");
+    let px = |f: &[u8], x: u32, y: u32| f[((y * W + x) * 4) as usize];
+    assert!(px(&still, 1, 1) < 30, "the viewport's corner is cut");
+    assert!(px(&still, 1, 32) > 200, "and its edge is not");
+
+    assert_eq!(
+        moved.set_transforms(&[Affine2::translate(0.0, 12.0)]),
+        TransformUpdate::Moved
+    );
+    let shifted = draw(&mut gpu, surface, &mut moved);
+    let (mut gpu2, surface2, mut fresh) = renderer();
+    fresh.upload(&mut gpu2, &rounded(12.0, false));
+    assert_eq!(shifted, draw(&mut gpu2, surface2, &mut fresh));
+    assert!(!red(&shifted, 9, 21), "the card's corner moved with it");
+}
+
+#[test]
+fn a_rounded_clip_in_the_pass_draws_what_its_offscreen_layer_draws() {
+    let (mut gpu, surface, mut r) = renderer();
+    r.upload(&mut gpu, &rounded(0.0, false));
+    let in_pass = draw(&mut gpu, surface, &mut r);
+    // All but invisibly translucent: each rounded clip takes a layer of its own.
+    let mut layered = rounded(0.0, false);
+    for prim in &mut layered {
+        if let Primitive::Layer(layer) = prim {
+            layer.opacity = 0.9999;
+        }
+    }
+    r.upload(&mut gpu, &layered);
+    let offscreen = draw(&mut gpu, surface, &mut r);
+    assert_eq!(r.frame_stats().offscreen_passes, 2);
+    let worst = in_pass
+        .iter()
+        .zip(&offscreen)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(worst <= Some(2), "off by {worst:?}");
+}

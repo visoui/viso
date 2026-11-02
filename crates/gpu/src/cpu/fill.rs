@@ -323,6 +323,35 @@ pub(super) struct Cx<'a> {
     /// Target pixels per unit of the draw's coordinates.
     pub scale: f32,
     pub layer: Option<(TextureId, View<'a>)>,
+    /// The rounded clips the draw keeps to.
+    pub clip: Option<RoundClip>,
+}
+
+/// The rounded clips a draw keeps to, in target units: each one's box
+/// `[x, y, w, h]` (no width for none) and corner radii in the Quad's
+/// convention, innermost first, `scale` target pixels a unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RoundClip {
+    pub clips: [([f32; 4], [f32; 4]); 2],
+    pub scale: f32,
+}
+
+impl RoundClip {
+    /// How much of the sample at target pixel position `px` the clips keep,
+    /// antialiased over one pixel, as a fragment's `clip_cover` evaluates it.
+    #[inline]
+    pub(super) fn cover(&self, px: [f32; 2]) -> f32 {
+        let p = [px[0] / self.scale, px[1] / self.scale];
+        let keep = |(rect, radii): &([f32; 4], [f32; 4])| {
+            if rect[2] <= 0.0 {
+                return 1.0;
+            }
+            let half = [rect[2] * 0.5, rect[3] * 0.5];
+            let center = [rect[0] + half[0], rect[1] + half[1]];
+            (0.5 - rrect_sdf(p, center, half, *radii) * self.scale).clamp(0.0, 1.0)
+        };
+        keep(&self.clips[0]).min(keep(&self.clips[1]))
+    }
 }
 
 impl Cx<'_> {
@@ -744,7 +773,12 @@ fn shade(cx: &Cx<'_>, out: &mut dyn Rows, clip: PxRect, mut f: impl FnMut([f32; 
     let n = (clip[2] - clip[0]) as usize;
     for y in clip[1]..clip[3] {
         for (k, px) in row[..n].iter_mut().enumerate() {
-            *px = f(cx.at(clip[0] + k as u32, y));
+            let x = clip[0] + k as u32;
+            *px = f(cx.at(x, y));
+            if let Some(round) = &cx.clip {
+                let keep = round.cover([x as f32 + 0.5, y as f32 + 0.5]);
+                *px = px.map(|c| c * keep);
+            }
         }
         out.blend(y, clip[0], &row[..n]);
     }
@@ -1237,6 +1271,8 @@ pub(super) struct Triangle {
     pub pos: [[f32; 2]; 3],
     pub color: [[f32; 4]; 3],
     pub edge: [f32; 3],
+    /// The rounded clips its draw keeps to.
+    pub clip: Option<RoundClip>,
 }
 
 impl Triangle {
@@ -1283,7 +1319,10 @@ impl Triangle {
                 if !(inside(w0, owns[0]) && inside(w1, owns[1]) && inside(w2, owns[2])) {
                     continue;
                 }
-                let cov = (w0 * e0 + w1 * e1 + w2 * e2).clamp(0.0, 1.0);
+                let mut cov = (w0 * e0 + w1 * e1 + w2 * e2).clamp(0.0, 1.0);
+                if let Some(round) = &self.clip {
+                    cov *= round.cover(p);
+                }
                 if cov <= 0.0 {
                     continue;
                 }

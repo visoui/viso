@@ -471,13 +471,13 @@ fn a_slot_past_the_key_or_a_wide_uniform_block_is_refused() {
     assert_eq!(err, viso_render::ProgramError::Slot(ProgramSlot(past)));
     // One block past what a draw carries inline.
     let wide = BrushLayout {
-        uniform_size: 48,
+        uniform_size: 112,
         ..layout
     };
     assert!(matches!(
         f.renderer
             .install_program(&mut f.gpu, ProgramSlot(0), "Fill", &cpu, wide),
-        Err(viso_render::ProgramError::Uniforms { size: 48 })
+        Err(viso_render::ProgramError::Uniforms { size: 112 })
     ));
     assert_eq!(f.renderer.frame_stats().programs, 0);
 }
@@ -713,7 +713,7 @@ fn a_brush_reading_the_clock_redraws_as_it_moves_and_uploads_nothing() {
     f.renderer
         .submit(&mut f.gpu, f.surface, WHITE, [W as f32, H as f32]);
     let damage = f.renderer.damage_stats().damage_px;
-    assert!(damage >= 100 && damage < 400, "{damage}");
+    assert!((100..400).contains(&damage), "{damage}");
     // Half the light, sRGB 188.
     assert!((red(&f) - 188).abs() <= 1, "{}", red(&f));
     assert_eq!(f.pixel(24, 6), bgra(GREEN));

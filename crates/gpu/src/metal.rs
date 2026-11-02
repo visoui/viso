@@ -1618,8 +1618,8 @@ impl MetalBackend {
             } => {
                 // The mesh vertex buffer occupies vertex buffer index 0, so the
                 // inline uniforms move to index 1 (the mesh MSL binds uniforms at
-                // `[[buffer(1)]]`). Only the vertex stage reads the mesh vertices;
-                // the fragment stage needs no per-vertex buffer.
+                // `[[buffer(1)]]`), for the fragment stage too, which reads the
+                // clip from them. Only the vertex stage reads the mesh vertices.
                 let uniforms = c.uniforms.as_bytes();
                 if !uniforms.is_empty() {
                     let ptr = NonNull::new(uniforms.as_ptr() as *mut c_void).unwrap();
@@ -1627,6 +1627,7 @@ impl MetalBackend {
                     // the duration of the call; Metal copies them immediately.
                     unsafe {
                         encoder.setVertexBytes_length_atIndex(ptr, uniforms.len(), 1);
+                        encoder.setFragmentBytes_length_atIndex(ptr, uniforms.len(), 1);
                     }
                 }
 

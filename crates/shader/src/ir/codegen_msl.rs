@@ -255,6 +255,13 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
         out.push_str(") {\n");
     } else if ir.texture_count >= 1 {
         out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
+        if reads_uniforms(ir.fragment_body) {
+            let _ = writeln!(
+                out,
+                "                              constant Uniforms& u [[buffer({})]],",
+                ir.vertex_source.uniform_buffer_index()
+            );
+        }
         out.push_str("                              texture2d<float> tex [[texture(0)]],\n");
         if ir.texture_count >= 2 {
             out.push_str(
@@ -262,7 +269,7 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
             );
         }
         out.push_str("                              sampler samp [[sampler(0)]]) {\n");
-    } else if ir.vertex_source.uniform_buffer() {
+    } else if ir.vertex_source.uniform_buffer() || reads_uniforms(ir.fragment_body) {
         out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
         let _ = writeln!(
             out,
@@ -274,6 +281,16 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
     }
     push_body(out, ir.fragment_body);
     out.push_str("}\n");
+}
+
+/// Whether a fragment body reads the uniform block `u`.
+fn reads_uniforms(body: &str) -> bool {
+    body.match_indices("u.").any(|(at, _)| {
+        !body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    })
 }
 
 /// Splice a verbatim body fragment into an entry point: each non-empty line is

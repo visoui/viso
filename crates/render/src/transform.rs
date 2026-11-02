@@ -22,6 +22,11 @@
 //! a clip opened inside a turned root composites through an offscreen layer
 //! instead, and a root whose scissored clips would turn needs a repaint.
 //!
+//! A rounded clip that keeps to its pass is recorded beside the links: its box
+//! and corners as painted, with the root it was opened in and the rounded clip
+//! around it, so it moves by that root's place and every draw under it covers
+//! only what both boxes keep. A pass keeps two rounded clips deep.
+//!
 //! Content whose pixels are not a pure function of its own instances moved by a
 //! place — an offscreen layer (its region of interest was cut against the
 //! surface and its clip), a backdrop or material (they sample what is behind),
@@ -40,6 +45,8 @@ use crate::primitive::Rect;
 pub(crate) const NO_SLOT: u32 = u32::MAX;
 /// No moving clip.
 pub(crate) const NO_CHAIN: u32 = u32::MAX;
+/// No rounded clip.
+pub(crate) const NO_ROUND: u32 = u32::MAX;
 
 /// What an emit moves with: its innermost open transform root, and the chain of
 /// moving clips constraining it.
@@ -49,6 +56,8 @@ pub struct Space {
     pub slot: u32,
     /// The moving clip chain, or `NO_CHAIN`.
     pub chain: u32,
+    /// The rounded clip its draws cover only the inside of, or `NO_ROUND`.
+    pub round: u32,
 }
 
 impl Space {
@@ -56,8 +65,24 @@ impl Space {
     pub const STATIC: Space = Space {
         slot: NO_SLOT,
         chain: NO_CHAIN,
+        round: NO_ROUND,
     };
 }
+
+/// A rounded clip draws keep to in their pass: its box and corner radii as
+/// painted, in the pass's space, the root it was opened in, and the rounded
+/// clip around it in the same pass or `NO_ROUND`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RoundLink {
+    parent: u32,
+    slot: u32,
+    rect: Rect,
+    radii: [f32; 4],
+}
+
+/// A rounded clip's interning key: its parent, its root and the bits of its
+/// box and radii.
+type RoundKey = (u32, u32, [u32; 4], [u32; 4]);
 
 /// What [`Renderer::set_transforms`](crate::Renderer::set_transforms) did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +124,8 @@ pub(crate) struct Transforms {
     open: Vec<u32>,
     links: Vec<ClipLink>,
     interned: HashMap<LinkKey, u32>,
+    rounds: Vec<RoundLink>,
+    rounds_interned: HashMap<RoundKey, u32>,
     /// Each root's place when the uploaded primitives were ingested.
     baked: Vec<Affine2>,
     /// Each root's place now.
@@ -123,6 +150,8 @@ impl Transforms {
         self.open.clear();
         self.links.clear();
         self.interned.clear();
+        self.rounds.clear();
+        self.rounds_interned.clear();
         self.baked.clear();
         self.baked.extend_from_slice(places);
         self.current.clear();
@@ -225,12 +254,71 @@ impl Transforms {
         chain
     }
 
-    /// The space an emit at this point of the stream belongs to.
-    pub(crate) fn space(&self, chain: u32) -> Space {
+    /// Whether a rounded clip can open inside rounded clip `parent` in the
+    /// same pass: one with none around it, or none.
+    pub(crate) fn can_open_round(&self, parent: u32) -> bool {
+        self.rounds
+            .get(parent as usize)
+            .is_none_or(|link| link.parent == NO_ROUND)
+    }
+
+    /// The rounded clip of box `rect` (in its pass's space) with corner
+    /// `radii`, opened inside rounded clip `parent` in the innermost open
+    /// root. Interned, so siblings under equal clips share one and their
+    /// draws still batch.
+    pub(crate) fn open_round(&mut self, parent: u32, rect: Rect, radii: [f32; 4]) -> u32 {
+        debug_assert!(self.can_open_round(parent));
+        let slot = self.slot();
+        let key = (parent, slot, rect_bits(rect), radii.map(f32::to_bits));
+        if let Some(&round) = self.rounds_interned.get(&key) {
+            return round;
+        }
+        let round = self.rounds.len() as u32;
+        self.rounds.push(RoundLink {
+            parent,
+            slot,
+            rect,
+            radii,
+        });
+        self.rounds_interned.insert(key, round);
+        round
+    }
+
+    /// The space an emit at this point of the stream belongs to, under the
+    /// moving clip `chain` and the rounded clip `round`.
+    pub(crate) fn space(&self, chain: u32, round: u32) -> Space {
         Space {
             slot: self.slot(),
             chain,
+            round,
         }
+    }
+
+    /// The rounded clips draws in `space` keep to, innermost first: each
+    /// one's box where its root's place puts it now when `moves`, else as
+    /// painted, and its radii.
+    pub(crate) fn rounds(&self, space: Space, moves: bool) -> [Option<(Rect, [f32; 4])>; 2] {
+        let at = |round: u32| {
+            let link = self.rounds.get(round as usize)?;
+            let t = if moves && self.displaced {
+                self.place(link.slot).translation()
+            } else {
+                Default::default()
+            };
+            let rect = Rect {
+                x: link.rect.x + t.x,
+                y: link.rect.y + t.y,
+                ..link.rect
+            };
+            Some((link, rect))
+        };
+        let Some((inner, rect)) = at(space.round) else {
+            return [None; 2];
+        };
+        [
+            Some((rect, inner.radii)),
+            at(inner.parent).map(|(outer, rect)| (rect, outer.radii)),
+        ]
     }
 
     /// Take the roots' places now.
@@ -347,7 +435,7 @@ mod tests {
         let viewport = Some(rect(0.0, 0.0, 100.0, 100.0));
         t.push(0, false);
         let chain = t.open_clip(NO_CHAIN, viewport, rect(0.0, 50.0, 100.0, 80.0));
-        let space = t.space(chain);
+        let space = t.space(chain, NO_ROUND);
         t.pop();
         t.finish_frame(false);
         assert_eq!(t.set(&[at(0.0, -30.0)]), TransformUpdate::Moved);

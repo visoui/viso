@@ -1,8 +1,8 @@
 //! The CPU raster as a production backend: a layer composited from
 //! tiles draws the pixels a whole offscreen target would, in a fraction of
 //! the memory; a panel without alpha still composites groups; a rounded clip
-//! cuts its group's corners; a 2D accelerator's fills land where the
-//! raster's would.
+//! cuts its group's corners; a group is as large as the curved fills it
+//! holds; a 2D accelerator's fills land where the raster's would.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use viso_gpu::cpu::{Blitter, Fill, FillPixels};
 use viso_gpu::{ColorSpace, CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureFormat};
 use viso_render::{
-    AnalyticEllipse, Border, ColorEffect, Corners, LayerClip, Primitive, Quad, Rect, Renderer, Rgba,
+    AnalyticEllipse, Border, ColorEffect, Corners, LayerClip, PathCmd, Point, Primitive, Quad,
+    Rect, Renderer, Rgba,
 };
 
 const W: u32 = 200;
@@ -174,9 +175,54 @@ fn a_rounded_clip_cuts_its_groups_corners() {
             );
         }
         // On the arc, coverage blends the group over what is under it.
-        let arc = at(46, 36);
+        let arc = at(46, 35);
         assert!(arc[0] > clear[0] && arc[0] < 255, "defer {defer}: {arc:?}");
     }
+}
+
+/// A disc of radius `r` about `(cx, cy)` as a curved path: a fill the
+/// coverage lane draws.
+fn disc(cx: f32, cy: f32, r: f32) -> Primitive {
+    let k = r * 0.552_284_8;
+    let p = |x: f32, y: f32| Point {
+        x: cx + x,
+        y: cy + y,
+    };
+    Primitive::Path(Box::new(viso_render::Path {
+        cmds: vec![
+            PathCmd::MoveTo(p(r, 0.0)),
+            PathCmd::CubicTo(p(r, k), p(k, r), p(0.0, r)),
+            PathCmd::CubicTo(p(-k, r), p(-r, k), p(-r, 0.0)),
+            PathCmd::CubicTo(p(-r, -k), p(-k, -r), p(0.0, -r)),
+            PathCmd::CubicTo(p(k, -r), p(r, -k), p(r, 0.0)),
+            PathCmd::Close,
+        ],
+        fill: Some(Rgba::new(1.0, 1.0, 1.0, 1.0)),
+        stroke: None,
+        shadow: None,
+    }))
+}
+
+#[test]
+fn a_group_is_as_large_as_the_curved_fills_it_holds() {
+    // A translucent group holding a small square and a disc around it.
+    let scene = [
+        layer(rect(0.0, 0.0, W as f32, H as f32), 0.5, 0.0),
+        quad(
+            rect(95.0, 70.0, 10.0, 10.0),
+            Rgba::new(1.0, 1.0, 1.0, 1.0),
+            0.0,
+        ),
+        disc(100.0, 75.0, 40.0),
+        Primitive::LayerEnd,
+    ];
+    let mut kit = Kit::new(raster(0, false), TextureFormat::Bgra8Unorm);
+    let pixels = kit.draw(&scene);
+    let at = |x: u32, y: u32| pixels[((y * W + x) * 4) as usize];
+    let clear = at(0, 0);
+    assert!(at(100, 75) > clear, "the middle is drawn");
+    assert!(at(70, 75) > clear, "and so is the disc past the square");
+    assert!(at(100, 40) > clear);
 }
 
 #[test]

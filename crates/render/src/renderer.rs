@@ -51,7 +51,7 @@ use crate::raster_mask::{path_bounds, rasterize_path_coverage};
 use crate::scene::ingest::Instance;
 use crate::scene::store::{ClipFillRule, StoreRef, glyph_instances};
 use crate::scene::{EmitContext, PaintEntry, Scene};
-use crate::transform::{NO_CHAIN, Space, TransformUpdate, Transforms};
+use crate::transform::{NO_CHAIN, NO_ROUND, Space, TransformUpdate, Transforms};
 use crate::transient::{TargetDesc, TargetId, TargetUsage, TransientTargets};
 use viso_math::InterpolationSpace;
 
@@ -529,6 +529,32 @@ struct SubtreeFacts {
     analytic_shadow: bool,
 }
 
+/// Whether every draw under the layer at `layer_index` can keep to a rounded
+/// clip in its pass: none is a user program, a scene, a material, a color
+/// effect, a blend, or a blur, whose shaders or composites do not apply it.
+fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize) -> bool {
+    let mut depth = 0u32;
+    for prim in &primitives[layer_index + 1..] {
+        match prim {
+            Primitive::LayerEnd if depth == 0 => return true,
+            Primitive::LayerEnd => depth -= 1,
+            Primitive::Layer(layer) => {
+                if layer.blur_sigma > BLUR_MIN_SIGMA || layer.backdrop_sigma > BLUR_MIN_SIGMA {
+                    return false;
+                }
+                depth += 1;
+            }
+            Primitive::Shader(_)
+            | Primitive::Scene(_)
+            | Primitive::Frosted(_)
+            | Primitive::ColorEffect(_)
+            | Primitive::Blend(_) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Look ahead over the layer opened at `layer_index` and gather the facts the
 /// Effect Planner needs about its content.
 ///
@@ -743,6 +769,9 @@ struct LayerEntry {
     /// The moving clip chain content under this layer follows, or `NO_CHAIN`
     /// when its clip moves with no transform root.
     chain: u32,
+    /// The innermost rounded clip content under this layer keeps to in its
+    /// pass, its own or its parent's in the same pass, or `NO_ROUND`.
+    round: u32,
     /// Its entry in [`Renderer::layers`].
     record: u32,
 }
@@ -2980,15 +3009,17 @@ impl Renderer {
                     // across pure translations; a stroked path or a degenerate fill
                     // keeps that lane too. A backend that fills by scanline
                     // rather than by triangle sends every solid fill to the mask.
-                    if let Some(fill) = path.fill
-                        && path.stroke.is_none()
-                        && (self.coverage_paths || !path_is_convex(&path.cmds))
-                        && self.mask_solid_fill(backend, path, fill, ctx)
-                    {
-                        continue;
+                    // Either way what it records still sizes the offscreen
+                    // layer around it.
+                    let masked = path.fill.is_some_and(|fill| {
+                        path.stroke.is_none()
+                            && (self.coverage_paths || !path_is_convex(&path.cmds))
+                            && self.mask_solid_fill(backend, path, fill, ctx)
+                    });
+                    if !masked {
+                        self.scene
+                            .ingest_path(path, ctx, crate::scene::bounds::Bounds::default());
                     }
-                    self.scene
-                        .ingest_path(path, ctx, crate::scene::bounds::Bounds::default());
                 }
                 Primitive::Shader(draw) => {
                     // A slot holding no program for these parameters paints
@@ -3217,6 +3248,22 @@ impl Renderer {
                             analytic_shadow: false,
                         }
                     };
+                    // A rounded clip that asks for nothing else keeps to its
+                    // pass: every draw under it covers only what its box
+                    // keeps, so it needs no layer of its own and moves with
+                    // its root. Two rounded clips deep in a pass, and only
+                    // over draws whose shaders apply it.
+                    let round = mask.filter(|_| {
+                        layer.opacity >= 1.0
+                            && layer.blur_sigma <= BLUR_MIN_SIGMA
+                            && !shared_backdrop
+                            && blend == Blend::SrcOver
+                            && color_effects == 0
+                            && !isolated
+                            && !self.transforms.turned()
+                            && self.transforms.can_open_round(self.active_round())
+                            && keeps_to_a_round_clip(primitives, prim_index)
+                    });
                     let request = LayerRequest {
                         opacity: layer.opacity,
                         overlap: facts.overlap,
@@ -3231,7 +3278,8 @@ impl Renderer {
                         analytic_shadow: facts.analytic_shadow,
                         shared_backdrop,
                         // A clip in a turned root is no scissor.
-                        complex_mask: mask.is_some() || self.transforms.turned(),
+                        complex_mask: (mask.is_some() && round.is_none())
+                            || self.transforms.turned(),
                         isolated,
                         ..LayerRequest::default()
                     };
@@ -3267,6 +3315,18 @@ impl Renderer {
                         // to be composited back unchanged. A plain in-pass scissor
                         // clip instead, inheriting the parent's target and origin.
                         self.transforms.scissor();
+                        let round = match round {
+                            Some(mask) => {
+                                let rect = Rect {
+                                    x: mask.rect.x - origin[0],
+                                    y: mask.rect.y - origin[1],
+                                    ..mask.rect
+                                };
+                                let radii = mask.radius.normalized(rect.w, rect.h).to_array();
+                                self.transforms.open_round(self.active_round(), rect, radii)
+                            }
+                            None => self.active_round(),
+                        };
                         self.layer_stack.push(LayerEntry {
                             clip: world_clip,
                             target,
@@ -3278,6 +3338,7 @@ impl Renderer {
                             color_len: 0,
                             fold_opacity: child_fold,
                             chain,
+                            round,
                             record,
                         });
                     } else {
@@ -3333,6 +3394,9 @@ impl Renderer {
                             // `1.0` whenever a layer is reached at all.
                             fold_opacity: child_fold,
                             chain,
+                            // Its own pass, which no rounded clip of the
+                            // parent's reaches: its composite keeps to that.
+                            round: NO_ROUND,
                             record,
                         });
                     }
@@ -4897,6 +4961,14 @@ impl Renderer {
             .map_or(NO_CHAIN, |entry| entry.chain)
     }
 
+    /// The innermost rounded clip whatever is drawn right now keeps to in its
+    /// pass.
+    fn active_round(&self) -> u32 {
+        self.layer_stack
+            .last()
+            .map_or(NO_ROUND, |entry| entry.round)
+    }
+
     /// The context whatever is drawn right now is lowered under: the active
     /// clip, target and origin, the space it follows, and the group opacity
     /// folded into it.
@@ -4912,7 +4984,9 @@ impl Renderer {
                 PassTarget::Capture(_) => None,
             },
             origin,
-            space: self.transforms.space(self.active_chain()),
+            space: self
+                .transforms
+                .space(self.active_chain(), self.active_round()),
             fold: self.active_fold(),
         }
     }
@@ -5314,7 +5388,8 @@ impl Renderer {
     /// the ROI top-left origin. Called from `LayerEnd` before
     /// [`close_offscreen`](Self::close_offscreen).
     ///
-    /// The ROI is `content_union ∩ clip ∩ surface`: never the full clip (a small
+    /// The ROI is `content_union ∩ clip ∩ surface`, the content grown by a
+    /// blur's reach: never the full clip (a small
     /// panel in a huge clip stays small) nor the full surface. An empty subtree
     /// (or a clip that excludes all content) clamps to a 1×1 target; the composite
     /// then draws a degenerate quad.
@@ -5338,7 +5413,16 @@ impl Renderer {
         } else {
             surface.transform_bounds(&place.inverse())
         };
-        let roi = self.snap(entry.content_union.intersect(entry.clip).intersect(seen));
+        // A blurred layer spreads its content by the blur's reach, which its
+        // target must hold or the blur clamps to an edge that is still opaque.
+        let content = if entry.blur_sigma > BLUR_MIN_SIGMA {
+            entry
+                .content_union
+                .inflate((BLUR_RADIUS_SIGMAS * entry.blur_sigma).ceil())
+        } else {
+            entry.content_union
+        };
+        let roi = self.snap(content.intersect(entry.clip).intersect(seen));
         let [width, height] = self.texels(roi);
 
         let slot = self.graph.next_slot();
@@ -5661,7 +5745,9 @@ impl Renderer {
                 clip: None,
                 offscreen: parent.offscreen,
                 origin: parent.origin,
-                space: self.transforms.space(self.active_chain()),
+                space: self
+                    .transforms
+                    .space(self.active_chain(), self.active_round()),
                 fold: 1.0,
             },
             bounds,
@@ -5778,7 +5864,7 @@ impl Renderer {
                 PassWork::BackdropCapture(i) => self.backdrop_captures[i as usize].viewport,
                 PassWork::Surface => viewport,
             };
-            let uniforms = view_uniforms(vp, Affine2::IDENTITY);
+            let uniforms = view_uniforms(vp, Affine2::IDENTITY, [None; 2]);
             let first_command = commands.len() as u32;
             for work in works {
                 match *work {
@@ -5935,7 +6021,10 @@ impl Renderer {
             PassTarget::Capture(_) => (place, seg.clip),
             PassTarget::Main => (place, self.transforms.clip(seg.space, seg.clip)),
         };
-        let uniforms = view_uniforms(viewport, place);
+        // A rounded clip in an offscreen pass stays where its pass drew it; on
+        // the surface, and in a capture of it, it moves with its root.
+        let moves = !matches!(seg.target, PassTarget::Offscreen(_));
+        let uniforms = view_uniforms(viewport, place, self.transforms.rounds(seg.space, moves));
         let scissor = clip.map(|c| clip_to_scissor(c, viewport, self.scale));
         match seg.kind {
             SegmentKind::Quad => DrawCommand {
@@ -6189,8 +6278,16 @@ fn physical_size(viewport: [f32; 2], scale: f32) -> [u32; 2] {
 
 /// The inline uniform block every built-in reads: the target `viewport`
 /// `[width, height]`, then the `place` its draw goes to — its translation
-/// (`shift`), then the images of the x and y axes (`axis_x`, `axis_y`).
-fn view_uniforms(viewport: [f32; 2], place: Affine2) -> InlineUniforms {
+/// (`shift`), then the images of the x and y axes (`axis_x`, `axis_y`) —
+/// then the rounded clips it keeps to, innermost first, each one's box and
+/// corner radii, or a box of no width for none.
+pub(crate) fn view_uniforms(
+    viewport: [f32; 2],
+    place: Affine2,
+    rounds: [Option<(Rect, [f32; 4])>; 2],
+) -> InlineUniforms {
+    let [(rect, radii), (outer, outer_radii)] =
+        rounds.map(|round| round.unwrap_or((Rect::ZERO, [0.0; 4])));
     let words = [
         viewport[0],
         viewport[1],
@@ -6200,8 +6297,24 @@ fn view_uniforms(viewport: [f32; 2], place: Affine2) -> InlineUniforms {
         place.b,
         place.c,
         place.d,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radii[0],
+        radii[1],
+        radii[2],
+        radii[3],
+        outer.x,
+        outer.y,
+        outer.w,
+        outer.h,
+        outer_radii[0],
+        outer_radii[1],
+        outer_radii[2],
+        outer_radii[3],
     ];
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 96];
     for (i, v) in words.into_iter().enumerate() {
         bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
     }

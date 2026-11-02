@@ -504,9 +504,7 @@ impl Cx<'_> {
             (Stage::Vertex, "vid") => Some((Global::Vid, Ty::Scalar(Scalar::U32))),
             (Stage::Vertex, "iid") if instances => Some((Global::Iid, Ty::Scalar(Scalar::U32))),
             (Stage::Vertex, "u") => Some((Global::Uniforms, Ty::Struct(StructName::Uniforms))),
-            (Stage::Fragment, "u") if source.uniform_buffer() => {
-                Some((Global::Uniforms, Ty::Struct(StructName::Uniforms)))
-            }
+            (Stage::Fragment, "u") => Some((Global::Uniforms, Ty::Struct(StructName::Uniforms))),
             (Stage::Vertex, "instances") if instances => Some((Global::Instances, Ty::AttrBuffer)),
             (Stage::Vertex, "verts") if verts => Some((Global::Verts, Ty::AttrBuffer)),
             (Stage::Fragment, "in") => Some((Global::In, Ty::Struct(StructName::VOut))),
