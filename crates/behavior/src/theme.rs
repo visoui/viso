@@ -52,7 +52,7 @@ pub const LIGHT: [u32; 14] = [
     0xffff_ffff, // on_primary
     0x2f5c_d6ff, // primary_hover
     0x8a4f_ffff, // accent
-    0x6b72_80ff, // muted
+    0x6970_7eff, // muted
     0xd0d5_ddff, // outline
     0xd93a_3aff, // error
     0xffff_ffff, // on_error
@@ -67,7 +67,7 @@ pub const DARK: [u32; 14] = [
     0x2a2d_33ff, // surface
     0xe6e8_ebff, // on_surface
     0x82b3_edff, // primary
-    0xfcfc_ffff, // on_primary
+    0x0e24_40ff, // on_primary
     0x91bf_f6ff, // primary_hover
     0xb391_ffff, // accent
     0x9aa1_acff, // muted

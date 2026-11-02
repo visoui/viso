@@ -225,7 +225,7 @@ pub const LIGHT: [u32; 14] = [
     0xffff_ffff, // on_primary
     0x2f5c_d6ff, // primary_hover
     0x8a4f_ffff, // accent
-    0x6b72_80ff, // muted
+    0x6970_7eff, // muted
     0xd0d5_ddff, // outline
     0xd93a_3aff, // error
     0xffff_ffff, // on_error
@@ -240,7 +240,7 @@ pub const DARK: [u32; 14] = [
     0x2a2d_33ff, // surface
     0xe6e8_ebff, // on_surface
     0x82b3_edff, // primary
-    0xfcfc_ffff, // on_primary
+    0x0e24_40ff, // on_primary
     0x91bf_f6ff, // primary_hover
     0xb391_ffff, // accent
     0x9aa1_acff, // muted
@@ -254,6 +254,44 @@ pub const DARK: [u32; 14] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG contrast of two `0xRRGGBBAA` colors.
+    fn contrast(a: u32, b: u32) -> f32 {
+        let luminance = |c: u32| {
+            let [r, g, b] = [24, 16, 8].map(|shift| {
+                let v = ((c >> shift) & 0xff) as f32 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Text in either default theme reads at WCAG AA: 4.5 to 1 against
+    /// what it sits on, muted text included.
+    #[test]
+    fn the_default_themes_text_reads_against_its_ground() {
+        use ColorToken::*;
+        let pairs = [
+            (Background, Foreground),
+            (Surface, OnSurface),
+            (Primary, OnPrimary),
+            (Error, OnError),
+            (Background, Muted),
+            (Surface, Muted),
+        ];
+        for (name, palette) in [("light", LIGHT), ("dark", DARK)] {
+            for (ground, ink) in pairs {
+                let ratio = contrast(palette[ground as usize], palette[ink as usize]);
+                assert!(ratio >= 4.5, "{name} {ink:?} on {ground:?}: {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn a_token_survives_as_a_color_and_resolves_with_its_alpha() {

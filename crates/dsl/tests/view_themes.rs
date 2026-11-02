@@ -20,7 +20,7 @@ const CLEAN: [&str; 0] = [];
 /// The default theme's palette, as `ColorPalette` fields.
 const PALETTE: &str = "background: #ffffff, foreground: #1b1f24, surface: #f5f6f8, \
      on_surface: #1b1f24, primary: #3b6cf0, on_primary: #ffffff, primary_hover: #2f5cd6, \
-     accent: #8a4fff, muted: #6b7280, outline: #d0d5dd, error: #d93a3a, on_error: #ffffff, \
+     accent: #8a4fff, muted: #69707e, outline: #d0d5dd, error: #d93a3a, on_error: #ffffff, \
      focus_ring: #3b6cf099, scrim: #00000066";
 
 /// The default theme's shadows, as `ElevationScale` fields.
