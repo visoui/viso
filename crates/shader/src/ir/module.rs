@@ -1861,18 +1861,14 @@ float d = box_sdf(in.local, in.center, in.half_size, k);
 float aa = aa_factor(in.local);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
-// Fill, premultiplied.
-float fa = in.color.a * fill_cov;
-float4 src = float4(in.color.rgb * fa, fa);
-
-// Border over fill (both premultiplied source-over).
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
-    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
-    if (bcov > 0.0) {
-        float ba = in.border_color.a * bcov;
-        float4 bsrc = float4(in.border_color.rgb * ba, ba);
-        src = bsrc + src * (1.0 - ba);
-    }
+    float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
+    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
@@ -1951,18 +1947,14 @@ float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
 float aa = aa_factor(in.local);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
-// Fill, premultiplied.
-float fa = in.color.a * fill_cov;
-float4 src = float4(in.color.rgb * fa, fa);
-
-// Border over fill (both premultiplied source-over).
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
-    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
-    if (bcov > 0.0) {
-        float ba = in.border_color.a * bcov;
-        float4 bsrc = float4(in.border_color.rgb * ba, ba);
-        src = bsrc + src * (1.0 - ba);
-    }
+    float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
+    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
@@ -2179,18 +2171,14 @@ float d = ellipse_sdf(in.local, in.center, in.half_size);
 float aa = aa_factor(in.local);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
-// Fill, premultiplied.
-float fa = in.color.a * fill_cov;
-float4 src = float4(in.color.rgb * fa, fa);
-
-// Border over fill (both premultiplied source-over).
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
-    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
-    if (bcov > 0.0) {
-        float ba = in.border_color.a * bcov;
-        float4 bsrc = float4(in.border_color.rgb * ba, ba);
-        src = bsrc + src * (1.0 - ba);
-    }
+    float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
+    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
@@ -2263,18 +2251,14 @@ float d = capsule_sdf(in.local, in.center, in.half_size);
 float aa = aa_factor(in.local);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
-// Fill, premultiplied.
-float fa = in.color.a * fill_cov;
-float4 src = float4(in.color.rgb * fa, fa);
-
-// Border over fill (both premultiplied source-over).
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
-    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
-    if (bcov > 0.0) {
-        float ba = in.border_color.a * bcov;
-        float4 bsrc = float4(in.border_color.rgb * ba, ba);
-        src = bsrc + src * (1.0 - ba);
-    }
+    float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
+    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
@@ -2306,10 +2290,10 @@ float2 dir = len > 0.0 ? delta / len : float2(1.0, 0.0);
 float2 nrm = float2(-dir.y, dir.x);
 
 // Square/round caps extend the geometry by a half-width past each end; butt
-// caps do not. Pad each side (along and across) by the half of the border that
-// lies outside the edge, and 1px for the AA ramp.
+// caps do not. Pad each side (along and across) by 1px for the AA ramp; the
+// border lies inside the edge.
 float cap_ext = inst.cap == 0u ? 0.0 : hw;
-float pad = 1.0 + inst.border_width * 0.5;
+float pad = 1.0;
 float2 endpoint = p0 + dir * (ts.x * len);
 float along = ts.x < 0.5 ? -(cap_ext + pad) : (cap_ext + pad);
 float2 pixel = endpoint + dir * along + nrm * (ts.y * (hw + pad));
@@ -2388,18 +2372,14 @@ if (in.cap == 2u) {
 float aa = aa_factor(in.local);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
-// Fill, premultiplied.
-float fa = in.color.a * fill_cov;
-float4 src = float4(in.color.rgb * fa, fa);
-
-// Border over fill (both premultiplied source-over).
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
-    float bcov = clamp(0.5 - (abs(d) - in.border_width * 0.5) * aa, 0.0, 1.0);
-    if (bcov > 0.0) {
-        float ba = in.border_color.a * bcov;
-        float4 bsrc = float4(in.border_color.rgb * ba, ba);
-        src = bsrc + src * (1.0 - ba);
-    }
+    float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
+    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 

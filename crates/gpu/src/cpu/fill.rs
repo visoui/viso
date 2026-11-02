@@ -802,29 +802,22 @@ impl Paint {
         }
     }
 
-    /// The premultiplied color at signed distance `d`: the fill's coverage
-    /// ramp, then the border band over it.
+    /// The premultiplied color at signed distance `d`: a band the border's
+    /// width inside the edge takes the border over the fill, the rest the fill.
     #[inline]
     fn at(&self, d: f32) -> [f32; 4] {
         let f = self.fill;
         let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
-        let fa = f[3] * cov;
-        let mut src = [f[0] * fa, f[1] * fa, f[2] * fa, fa];
-        if self.border_width > 0.0 {
-            let bcov = (0.5 - (d.abs() - self.border_width * 0.5) * self.aa).clamp(0.0, 1.0);
-            if bcov > 0.0 {
-                let b = self.border;
-                let ba = b[3] * bcov;
-                let inv = 1.0 - ba;
-                src = [
-                    b[0] * ba + src[0] * inv,
-                    b[1] * ba + src[1] * inv,
-                    b[2] * ba + src[2] * inv,
-                    ba + src[3] * inv,
-                ];
-            }
+        let fill = [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]];
+        if self.border_width <= 0.0 {
+            return fill.map(|c| c * cov);
         }
-        src
+        let inner = (0.5 - (d + self.border_width) * self.aa).clamp(0.0, 1.0);
+        let band = cov - inner;
+        let b = self.border;
+        let inv = 1.0 - b[3];
+        let border = [b[0] * b[3], b[1] * b[3], b[2] * b[3], b[3]];
+        std::array::from_fn(|i| fill[i] * inner + (border[i] + fill[i] * inv) * band)
     }
 }
 
