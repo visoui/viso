@@ -214,6 +214,8 @@ export component Planner {
                     width: fill
                     padding: 20dp
                     gap: 12dp
+                    background: theme.colors.surface
+                    corner_radius: 16dp
                     Text(tr(day_key(day))) { color: theme.colors.muted }
                     Picker {
                         recipes: recipes

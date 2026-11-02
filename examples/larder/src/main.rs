@@ -144,6 +144,35 @@ mod tests {
         assert!(shows(&app, "16 recipes"), "back on the list");
     }
 
+    #[test]
+    fn a_planned_meal_opens_its_recipe() {
+        let mut script = settle();
+        then_click(&mut script, "Week");
+        then_click(&mut script, "Open");
+        let app = drive(&script);
+        assert!(shows(&app, "Ingredients") && shows(&app, "Method"));
+
+    }
+
+    #[test]
+    fn the_meal_sheet_draws_and_a_click_beside_it_closes_it() {
+        let mut script = settle();
+        then_click(&mut script, "Week");
+        then_click(&mut script, "Plan a meal");
+        let app = drive(&script);
+        assert!(shows(&app, "Choose a Breakfast recipe"), "the sheet opened");
+        if let Some(dir) = std::env::var_os("LARDER_SHOTS") {
+            let (w, h, bgra) = app.pixels().expect("the window has a surface");
+            let path = std::path::Path::new(&dir).join("sheet.png");
+            std::fs::write(path, Image::from_bgra8(w, h, &bgra).to_png()).unwrap();
+        }
+        script.extend(click((600.0, 60.0)));
+        let app = drive(&script);
+        assert!(!shows(&app, "Choose a Breakfast recipe"), "the sheet closed");
+        then_click(&mut script, "Recipes");
+        assert!(shows(&drive(&script), "16 recipes"), "the page takes clicks again");
+    }
+
     /// A press and release of `code` with `modifiers` held, and frames for
     /// what it opens to settle.
     fn key(code: KeyCode, modifiers: Modifiers) -> Vec<RawEvent> {
