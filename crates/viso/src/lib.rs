@@ -62,6 +62,7 @@ mod scenario;
 pub mod services;
 mod shaders;
 pub mod shell;
+mod slot_map;
 pub mod system_fonts;
 mod text_content;
 mod text_harness;

@@ -629,7 +629,7 @@ pub(crate) struct TextShaper {
     primary_queries: u64,
     next_asset: u32,
     /// Every mounted text node, pruned with the tree.
-    slots: HashMap<ParagraphSlot, TextSlot>,
+    slots: crate::slot_map::SlotMap<ParagraphSlot, TextSlot>,
     /// Slots whose target changed since the last dispatch.
     pending: Vec<ParagraphSlot>,
     /// Slots holding the layout they drew before the one committed this
@@ -758,7 +758,7 @@ impl TextShaper {
             family: FontFamily::SystemUi,
             primary_queries: 0,
             next_asset: 0,
-            slots: HashMap::new(),
+            slots: Default::default(),
             pending: Vec::new(),
             priors: Vec::new(),
             worker: TextWorker::spawn(budgets.shaping_cache_bytes, crate::footprint::workers() > 0),

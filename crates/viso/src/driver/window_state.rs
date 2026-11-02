@@ -139,7 +139,7 @@ impl WindowState {
             draws_clock: false,
             text: None,
             text_scratch: Vec::new(),
-            text_sources: std::collections::HashMap::new(),
+            text_sources: Default::default(),
             text_updated: Vec::new(),
             text_turned: Vec::new(),
             text_turned_runs: Vec::new(),
