@@ -18,13 +18,15 @@
 //! (`CTFontCopyTable`), and rebuilds a valid sfnt container. Two constraints
 //! keep this path bounded:
 //!
-//!   - **Skip color-bitmap tables** (`sbix`, `CBDT`, `CBLC`, `COLR`, `CPAL`).
+//!   - **Skip color-bitmap and `hvgl` tables** (`sbix`, `CBDT`, `CBLC`, `COLR`, `CPAL`).
 //!     AppleColorEmoji's `sbix` table is ~179 MB, and even copied ttf-parser
 //!     could not decode its private image format; instead the emoji face is
 //!     marked [`is_color_emoji`](viso_text::FontFace::is_color_emoji) and its
 //!     color glyphs are rasterized on demand by [`CoreTextColorRaster`] — handing
 //!     the stripped glyph back to CoreText, keyed on the face's PostScript name.
-//!     So copying the strike would be pure waste.
+//!     So copying the strike would be pure waste. Apple's private `hvgl`
+//!     outlines (PingFang's are ~59 MB) are skipped the same way: their
+//!     coverage comes from CoreText too.
 //!   - **Drop variable-font tables** (`gvar`, `fvar`, ...) when a `glyf` table is
 //!     present and the face draws at its default instance, which needs none
 //!     of them; a face of another style keeps them, and its outlines and
@@ -862,11 +864,13 @@ mod imp {
         Some(name.to_string())
     }
 
-    /// Color-bitmap tables we never copy: they are huge (Apple's `sbix` is
-    /// ~179 MB) and ttf-parser cannot decode Apple's private strike format
-    /// anyway. The emoji face is flagged [`is_color_emoji`] and its color glyphs
-    /// are rasterized on demand by [`CoreTextColorRaster`], which hands the glyph
-    /// back to CoreText keyed on the face's PostScript name.
+    /// Tables we never copy: color bitmaps and Apple's private `hvgl`
+    /// outlines. They are huge (AppleColorEmoji's `sbix` is ~179 MB,
+    /// PingFang's `hvgl` ~59 MB of its 60) and ttf-parser decodes neither.
+    /// The emoji face is flagged [`is_color_emoji`] and its color glyphs, like
+    /// an `hvgl` face's coverage, are rasterized on demand by
+    /// [`CoreTextColorRaster`], which hands the glyph back to CoreText keyed on
+    /// the face's PostScript name.
     ///
     /// [`is_color_emoji`]: viso_text::FontFace::is_color_emoji
     /// [`CoreTextColorRaster`]: super::CoreTextColorRaster
@@ -876,6 +880,7 @@ mod imp {
         tag(b"CBLC"),
         tag(b"COLR"),
         tag(b"CPAL"),
+        tag(b"hvgl"),
     ];
 
     /// Variable-font tables dropped from a `glyf` face at its default instance,
@@ -1044,6 +1049,16 @@ mod imp {
                 lang: String::new(),
                 sample: String::new(),
             }
+        }
+
+        #[test]
+        fn a_cjk_fallback_carries_no_outlines_coretext_draws() {
+            let mut q = query(None, FontRole::Ui, 400);
+            q.sample = "中".into();
+            let face = load_system_font(&q).expect("a face covering Han");
+            let parsed = ttf_parser::RawFace::parse(&face.bytes, 0).expect("an sfnt");
+            assert!(parsed.table(ttf_parser::Tag::from_bytes(b"cmap")).is_some());
+            assert!(parsed.table(ttf_parser::Tag::from_bytes(b"hvgl")).is_none());
         }
 
         #[test]
