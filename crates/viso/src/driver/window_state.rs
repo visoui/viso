@@ -477,6 +477,8 @@ impl WindowState {
     /// changed what it now reads, so `on_change` observes typing, deletion,
     /// paste, and cut through one path. Runs right after an input sample is
     /// routed, so state a change handler writes flushes in the same frame.
+    /// A field composing with an input method says nothing until the
+    /// composition is committed or dropped: its preedit is not yet its text.
     pub(crate) fn settle_text_edits(&mut self) {
         let geometry = self
             .text
@@ -489,6 +491,9 @@ impl WindowState {
             let Some(buffer) = self.text_edits.get(node) else {
                 continue;
             };
+            if buffer.composition().is_active() {
+                continue;
+            }
             self.edited_text.clear();
             self.edited_text.push_str(&buffer.text);
             KeyRouter::route_text_change(

@@ -21,6 +21,8 @@ const WIN: WindowId = WindowId(1);
 thread_local! {
     /// Whether the field masks its text.
     static SECURE: Cell<bool> = const { Cell::new(false) };
+    /// What the field's `on_change` heard, in order.
+    static HEARD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A field seeded with "say teh" at the top of the window.
@@ -49,6 +51,7 @@ impl Application for FieldApp {
                 text_input("Name")
                     .value("say teh")
                     .secure(SECURE.with(Cell::get))
+                    .on_change(|_, text| HEARD.with(|h| h.borrow_mut().push(text.to_owned())))
                     .size(Sizing::fixed(160.0, 30.0))
                     .build(cx);
             },
@@ -263,4 +266,32 @@ fn a_recorded_composition_replays_its_clauses() {
     assert_eq!(read, tape);
     let app = drive_tape::<FieldApp>(read);
     assert_two_clauses(app.focused_underlines().unwrap_or_default());
+}
+
+#[test]
+fn a_composition_changes_the_field_only_once_it_is_committed() {
+    HEARD.with(|h| h.borrow_mut().clear());
+    let mut events = focused();
+    events.extend([preedit("n", 1), redraw(), preedit("ni'h", 4), redraw()]);
+    let app = drive_scripted::<FieldApp>(events.clone(), STEP);
+    assert_eq!(app.focused_text(), Some("say tehni'h"), "the preedit shows");
+    assert!(HEARD.with(|h| h.borrow().is_empty()), "but is no change");
+    events.extend([commit("你好"), redraw()]);
+    HEARD.with(|h| h.borrow_mut().clear());
+    drive_scripted::<FieldApp>(events, STEP);
+    assert_eq!(HEARD.with(|h| h.borrow().clone()), ["say teh你好"]);
+}
+
+#[test]
+fn a_dropped_composition_changes_nothing_it_did_not_change() {
+    HEARD.with(|h| h.borrow_mut().clear());
+    let mut events = focused();
+    events.extend([preedit("ni", 2), redraw(), preedit("", 0), redraw()]);
+    let app = drive_scripted::<FieldApp>(events, STEP);
+    assert_eq!(app.focused_text(), Some("say teh"));
+    assert!(
+        HEARD.with(|h| h.borrow().iter().all(|t| t == "say teh")),
+        "{:?}",
+        HEARD.with(|h| h.borrow().clone())
+    );
 }
