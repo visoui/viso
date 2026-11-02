@@ -2103,8 +2103,18 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                                 (Count::Primitives, u64::from(stats.visible_primitives)),
                                 (Count::DrawCalls, stats.draw_calls as u64),
                                 (Count::Batches, stats.batches as u64),
+                                (Count::PipelineSwitches, u64::from(stats.pipeline_switches)),
                                 (Count::Instances, stats.instances as u64),
-                                (Count::UploadBytes, stats.gpu_upload_bytes as u64),
+                                // The renderer's count is of the last upload: a
+                                // frame that uploaded nothing uploaded no bytes.
+                                (
+                                    Count::UploadBytes,
+                                    if ws.uploaded {
+                                        stats.gpu_upload_bytes as u64
+                                    } else {
+                                        0
+                                    },
+                                ),
                             ] {
                                 self.profiler.count(count, value);
                             }

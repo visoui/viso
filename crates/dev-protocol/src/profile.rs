@@ -142,6 +142,8 @@ pub enum Count {
     DrawCalls,
     /// Batches the primitives merged into.
     Batches,
+    /// Times the pipeline changed between two adjacent draw commands.
+    PipelineSwitches,
     /// Instances drawn.
     Instances,
     /// Bytes uploaded to the GPU.
@@ -174,7 +176,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 
     /// Every count, in the order metrics list them.
     pub const ALL: [Count; Count::COUNT] = [
@@ -189,6 +191,7 @@ impl Count {
         Count::Primitives,
         Count::DrawCalls,
         Count::Batches,
+        Count::PipelineSwitches,
         Count::Instances,
         Count::UploadBytes,
         Count::DamagePx,
@@ -218,6 +221,7 @@ impl Count {
             Count::Primitives => "primitives",
             Count::DrawCalls => "draw_calls",
             Count::Batches => "batches",
+            Count::PipelineSwitches => "pipeline_switches",
             Count::Instances => "instances",
             Count::UploadBytes => "upload_bytes",
             Count::DamagePx => "damage_px",

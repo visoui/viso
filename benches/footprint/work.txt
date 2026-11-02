@@ -19,7 +19,7 @@ click primitives 640
 click reactive_evals 10
 click resource_loads 0
 click shaped_runs 10
-click upload_bytes 28128
+click upload_bytes 13728
 tint batches 40
 tint damage_px 7250
 tint damage_rects 10
@@ -59,7 +59,7 @@ type primitives 100
 type reactive_evals 0
 type resource_loads 0
 type shaped_runs 1
-type upload_bytes 13544
+type upload_bytes 13432
 scroll batches 251
 scroll damage_px 468096
 scroll damage_rects 30
@@ -79,4 +79,4 @@ scroll primitives 1645
 scroll reactive_evals 0
 scroll resource_loads 0
 scroll shaped_runs 30
-scroll upload_bytes 380184
+scroll upload_bytes 380128
