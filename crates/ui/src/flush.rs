@@ -153,8 +153,10 @@ pub fn settle_states(
         }
         rounds += 1;
         computeds.wake_computed(changed, states, store);
+        store.hold_turns();
         store.flush_state_transactions(changed, bindings);
         run_structure_hooks(store, states, bindings, effects, lists, changed);
+        store.start_held_turns();
         projectors.wake(changed, states, store);
         projectors.adopt(states, store);
         // The effects the commit mounted queue first, then those it woke;

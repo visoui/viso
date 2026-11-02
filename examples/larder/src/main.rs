@@ -63,14 +63,19 @@ mod tests {
         (0..32).flat_map(|_| [RawEvent::Wakeup, redraw()]).collect()
     }
 
-    /// A click at `at`, and frames for what it opens to settle.
-    fn click(at: (f32, f32)) -> Vec<RawEvent> {
-        let mut out = vec![
+    /// A click at `at`.
+    fn press(at: (f32, f32)) -> [RawEvent; 4] {
+        [
             mouse(at, PointerButtons::NONE, PointerPhase::Moved),
             mouse(at, PointerButtons::PRIMARY, PointerPhase::Down),
             redraw(),
             mouse(at, PointerButtons::PRIMARY, PointerPhase::Up),
-        ];
+        ]
+    }
+
+    /// A click at `at`, and frames for what it opens to settle.
+    fn click(at: (f32, f32)) -> Vec<RawEvent> {
+        let mut out = press(at).to_vec();
         out.extend(settle());
         out
     }
@@ -142,6 +147,27 @@ mod tests {
         then_click(&mut script, "All recipes");
         let app = drive(&script);
         assert!(shows(&app, "16 recipes"), "back on the list");
+    }
+
+    #[test]
+    fn a_recipe_slides_in_over_the_list_it_leaves() {
+        let mut script = settle();
+        let at = center_of(&drive(&script), "Shakshuka");
+        script.extend(press(at));
+        let offset = |app: &DrivenApp<super::Larder>| {
+            let store = app.store();
+            let method = find(store, app.root().expect("mounted"), "Method").expect("the recipe");
+            store.world_transform(method).e
+        };
+        // Four frames after the click: the beats a run gets once its script
+        // is spent.
+        let turning = drive_scripted_frames::<super::Larder>(script.clone(), STEP, 4);
+        assert!(turning.store().is_transitioning());
+        assert!(offset(&turning) > 100.0, "the recipe is on its way in");
+        assert!(shows(&turning, "16 recipes"), "the list shows beside it");
+        let landed = drive(&script);
+        assert_eq!(offset(&landed), 0.0, "and lands");
+        assert!(!shows(&landed, "16 recipes"));
     }
 
     #[test]

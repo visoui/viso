@@ -46,6 +46,22 @@ pub(crate) struct Paged {
     flight: Option<(NodeId, NodeId, Timing)>,
     /// The heroes a flight hides while the ones they left fly.
     holds: Vec<NodeId>,
+    /// Whether a turn asked for now waits for the structure being built
+    /// with it ([`NodeStore::hold_turns`]).
+    holding: bool,
+    /// The turns waiting, a stack each.
+    held: Vec<HeldTurn>,
+}
+
+/// A turn asked for while turns are held: the stack, the page node it
+/// leaves, the index it showed and the one it goes to.
+#[derive(Debug)]
+struct HeldTurn {
+    stack: NodeId,
+    from: Option<NodeId>,
+    was: Option<usize>,
+    page: Option<usize>,
+    transition: PageTransition,
 }
 
 impl Paged {
@@ -54,6 +70,7 @@ impl Paged {
         self.heroes.clear();
         self.flight = None;
         self.holds.clear();
+        self.held.clear();
     }
 
     /// Forgets the slot `index`, freed or reused.
@@ -210,13 +227,71 @@ impl NodeStore {
             );
             return;
         };
+        if self.paged.holding
+            && let Some(held) = self.paged.held.iter_mut().find(|h| h.stack == stack)
+        {
+            held.page = page;
+            held.transition = transition;
+            return;
+        }
         let was = self.paged.stacks[at].1;
         if was == page {
             return;
         }
         let from = was.and_then(|i| self.page_at(stack, i));
+        if self.paged.holding {
+            self.paged.held.push(HeldTurn {
+                stack,
+                from,
+                was,
+                page,
+                transition,
+            });
+            return;
+        }
         let back = matches!((was, page), (Some(a), Some(b)) if b < a);
         self.turn_page(at, from, page, back, transition);
+    }
+
+    /// Holds the turns [`set_page`](Self::set_page) is asked for until
+    /// [`start_held_turns`](Self::start_held_turns): a stack told its page
+    /// in the same round as the structure that builds that page turns to
+    /// the page built, not to the node it replaces.
+    pub(crate) fn hold_turns(&mut self) {
+        self.paged.holding = true;
+    }
+
+    /// Starts the turns held since [`hold_turns`](Self::hold_turns), each
+    /// from the page it left, if that page is still the stack's, to the
+    /// child now at the index asked for.
+    pub(crate) fn start_held_turns(&mut self) {
+        self.paged.holding = false;
+        if self.paged.held.is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut self.paged.held);
+        for turn in held {
+            let stack = turn.stack;
+            if !self.arena().is_live(stack) {
+                continue;
+            }
+            let Some(at) = self.paged.stacks.iter().position(|&(n, _)| n == stack) else {
+                continue;
+            };
+            let from = turn.from.filter(|&from| {
+                self.arena().is_live(from) && self.arena().parent(from) == Some(stack)
+            });
+            let to = turn.page.and_then(|i| self.page_at(stack, i));
+            if from == to {
+                self.paged.stacks[at].1 = turn.page;
+                if let Some(page) = to {
+                    self.shown_changed(page);
+                }
+                continue;
+            }
+            let back = matches!((turn.was, turn.page), (Some(a), Some(b)) if b < a);
+            self.turn_page(at, from, turn.page, back, turn.transition);
+        }
     }
 
     /// Shows the child of paged stack `stack` at `page`, turning from page
@@ -835,6 +910,24 @@ mod tests {
         assert_eq!(store.translate(a).x, 0.0, "no slide");
         store.tick_transitions(ms(100));
         assert!(store.opacity(b) < 1.0, "a fade still runs");
+    }
+
+    #[test]
+    fn a_held_turn_moves_the_page_built_in_its_round() {
+        let (mut store, root, [_, b, c]) = stack();
+        store.hold_turns();
+        store.set_page(root, Some(1), PageTransition::Slide);
+        assert_eq!(store.shown_page(root), Some(0), "held");
+        // The structure of the round puts a new page where `b` stood.
+        let (mut effects, mut scratch) = (crate::EffectStore::default(), Vec::new());
+        store.free_tree(b, &mut effects, &mut scratch);
+        let fresh = store.alloc_leaf(Sizing::fill());
+        store.arena_insert_before(root, fresh, Some(c));
+        store.start_held_turns();
+        assert_eq!(store.shown_page(root), Some(1));
+        assert_eq!(store.translate(fresh).x, 400.0, "the page built slides in");
+        store.tick_transitions(ms(100));
+        assert!(store.translate(fresh).x < 400.0);
     }
 
     #[test]
