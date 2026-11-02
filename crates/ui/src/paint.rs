@@ -543,6 +543,14 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
     for &shadow in shadows.iter().filter(|s| !s.inset) {
         paint_shadow(shadow, world, radius, out);
     }
+    if let Some(backing) = store.page_backing(node) {
+        out.push(Primitive::Quad(Quad {
+            rect: world,
+            color: backing,
+            radius,
+            border: Border::NONE,
+        }));
+    }
     let layers = store.background_layers(node);
     if layers.is_empty() {
         if style.is_visible() {

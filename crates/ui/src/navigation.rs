@@ -31,6 +31,8 @@ use crate::component::NodeStore;
 use crate::dirty::DirtyClass;
 use crate::layout::Vec2;
 use crate::node::{NodeId, NodeIndex};
+use crate::theme::ColorToken;
+use viso_render::Rgba;
 
 /// The paged stacks, each with the index of the child it shows, and the
 /// shared elements. Cold and small: a handful of navigation stacks at most.
@@ -533,6 +535,35 @@ impl NodeStore {
         page != Some(at) && !self.leaving.iter().any(|p| p.index() == index.get())
     }
 
+    /// What `page` lays under itself while its stack turns: the color the
+    /// stack stands on — its nearest ancestor's opaque fill, else the
+    /// theme's background — so the page on top covers the one beneath as an
+    /// opaque page would. `None` at rest, for a node that is no turning
+    /// stack's page, and for a page whose own fill is opaque.
+    pub(crate) fn page_backing(&self, page: NodeId) -> Option<Rgba> {
+        if self.leaving.is_empty() || self.paged.stacks.is_empty() {
+            return None;
+        }
+        let stack = self.arena().parent(page)?;
+        self.paged.at(stack.node_index())?;
+        let turning = self
+            .leaving
+            .iter()
+            .any(|&p| self.arena().parent(p) == Some(stack));
+        if !turning || self.style(page).fill.a >= 1.0 {
+            return None;
+        }
+        let mut at = Some(stack);
+        while let Some(node) = at {
+            let fill = self.style(node).fill;
+            if fill.a >= 1.0 {
+                return Some(fill);
+            }
+            at = self.arena().parent(node);
+        }
+        Some(self.palette().get(ColorToken::Background))
+    }
+
     /// Whether `page` is leaving its stack: it takes no pointer.
     #[inline]
     pub(crate) fn is_leaving(&self, page: NodeId) -> bool {
@@ -716,6 +747,32 @@ mod tests {
         assert!(
             store.take_animation_ends().is_empty(),
             "a page's moves are no animations its watchers hear"
+        );
+    }
+
+    #[test]
+    fn a_turning_stack_lays_what_it_stands_on_under_its_pages() {
+        let (mut store, root, [a, b, _]) = stack();
+        let ground = store.palette().get(ColorToken::Background);
+        assert_eq!(store.page_backing(a), None, "at rest, nothing");
+        store.set_page(root, Some(1), PageTransition::Slide);
+        assert_eq!(store.page_backing(b), Some(ground), "the page arriving");
+        assert_eq!(store.page_backing(a), Some(ground), "the page it covers");
+        assert_eq!(store.page_backing(root), None, "the stack itself");
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        store.set_fill(root, red);
+        assert_eq!(store.page_backing(b), Some(red), "the stack's own fill");
+        store.set_fill(b, red);
+        assert_eq!(store.page_backing(b), None, "an opaque page covers alone");
+        store.set_fill(b, Rgba::TRANSPARENT);
+        store.clear_dirty();
+        for _ in 0..200 {
+            store.tick_transitions(ms(16));
+        }
+        assert_eq!(store.page_backing(b), None, "at rest again");
+        assert!(
+            store.dirty(b).contains(DirtyClass::PAINT),
+            "and painted again without it"
         );
     }
 

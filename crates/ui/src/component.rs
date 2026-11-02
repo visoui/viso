@@ -5460,6 +5460,14 @@ impl NodeStore {
             if self.arena.is_live(page) {
                 self.shown_changed(page);
             }
+            // The page that stays lays nothing under itself once at rest.
+            if let Some(stack) = self.arena.parent(page)
+                && let Some(shown) = self
+                    .shown_page(stack)
+                    .and_then(|i| self.arena.children(stack).nth(i))
+            {
+                self.mark_dirty(shown, DirtyClass::PAINT);
+            }
         }
         self.queue_end(ended, finished);
     }
