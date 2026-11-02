@@ -570,6 +570,11 @@ pub fn route_contact(
         store.release_press(pointer);
         store.lift_swipes(pointer);
     }
+    // A capture lasts the press it was taken in: the lift ends it, whether or
+    // not its holder let go.
+    if lifted {
+        store.set_capture(pointer, None);
+    }
     if ended {
         store.contacts_mut().end(pointer);
     }
@@ -3360,6 +3365,60 @@ mod tests {
         assert_eq!(store.hovered(), None);
         assert_eq!(*log.borrow(), vec![(0, PointerPhase::Move)]);
         let _ = b;
+    }
+
+    #[test]
+    fn a_capture_ends_with_the_lift_its_holder_never_released() {
+        // A node that takes the pointer on its press and never lets go, as a
+        // dialog's scrim that closes on the press does.
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            let h = cx.leaf(LeafStyle {
+                size: Sizing::fixed(10.0, 10.0),
+                ..Default::default()
+            });
+            let node = h.id();
+            cx.on_pointer(h, move |ev| {
+                if ev.pointer().is_some_and(|p| p.phase == PointerPhase::Down) {
+                    ev.capture_pointer(node);
+                }
+            });
+            cx.root().unwrap()
+        };
+        let surface = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        };
+        store.layout(root, surface, &mut Vec::new());
+        let mut chain = Vec::new();
+        route_pointer(
+            &mut store,
+            &mut states,
+            &bindings,
+            root,
+            down(5.0, 5.0),
+            &mut chain,
+        );
+        assert_eq!(
+            store.capture_of(PointerId::MOUSE),
+            Some(root),
+            "the press took it"
+        );
+        let up = PointerEvent {
+            phase: PointerPhase::Up,
+            ..down(5.0, 5.0)
+        };
+        route_pointer(&mut store, &mut states, &bindings, root, up, &mut chain);
+        assert_eq!(
+            store.capture_of(PointerId::MOUSE),
+            None,
+            "the lift ended it"
+        );
     }
 
     #[test]
