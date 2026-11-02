@@ -1082,6 +1082,9 @@ pub struct NodeStore {
     control_parts: Vec<(u32, Rc<dyn Any>)>,
     /// Where the focus was before it last moved, until the move is told.
     focus_from: Option<Option<NodeId>>,
+    /// Whether a pointer handler asked for the focus since it was last read,
+    /// even to where it already is.
+    focus_asked: bool,
     /// Cold: the nodes whose lengths read the environment (`px`, `sp`, `em`),
     /// re-folded into `layout` when it changes. Empty in a tree of plain `dp`
     /// and `%` lengths.
@@ -1234,6 +1237,7 @@ impl NodeStore {
         painting.index.clear();
         self.focused = None;
         self.focus_from = None;
+        self.focus_asked = false;
         self.contacts.clear();
         self.hovered = None;
         self.interaction_states.clear();
@@ -5652,6 +5656,16 @@ impl NodeStore {
     pub fn take_focus_move(&mut self) -> Option<(Option<NodeId>, Option<NodeId>)> {
         let from = self.focus_from.take()?;
         (from != self.focused).then_some((from, self.focused))
+    }
+
+    /// Notes that a pointer handler asked for the focus.
+    pub(crate) fn ask_focus(&mut self) {
+        self.focus_asked = true;
+    }
+
+    /// Whether a pointer handler asked for the focus since the last call.
+    pub(crate) fn take_focus_ask(&mut self) -> bool {
+        std::mem::take(&mut self.focus_asked)
     }
 
     /// Set the focus slot. Focusing `Some(id)` is live-guarded — a stale handle

@@ -629,6 +629,10 @@ fn route_sample(
                 if ev.phase == PointerPhase::Move {
                     sync_hover(store, states, bindings, None, pointer, ev);
                 }
+                if blurs_on_press(contact, ev) {
+                    store.take_focus_ask();
+                    blur_unasked(store, None);
+                }
                 chain.clear();
                 return false;
             };
@@ -671,13 +675,49 @@ fn route_sample(
         PointerPhase::Move | PointerPhase::Up => store.follow_press(pointer, ev.x, ev.y),
         _ => {}
     }
-    if inert {
-        chain.clear();
-        return false;
+    let blurs = blurs_on_press(contact, ev);
+    if blurs {
+        store.take_focus_ask();
     }
-    dispatch_chain(store, root, target, chain, |s, n, hop| {
-        pointer_dispatch(s, states, bindings, n, hop, pointer, Some(ev))
-    })
+    let ran = if inert {
+        chain.clear();
+        false
+    } else {
+        dispatch_chain(store, root, target, chain, |s, n, hop| {
+            pointer_dispatch(s, states, bindings, n, hop, pointer, Some(ev))
+        })
+    };
+    if blurs {
+        blur_unasked(store, Some(target));
+    }
+    ran
+}
+
+/// A mouse press takes the focus from where it lands outside, as a click on
+/// a window's background does. A finger's does not: it may only scroll.
+fn blurs_on_press(contact: PointerContact, ev: &PointerEvent) -> bool {
+    !contact.direct
+        && ev.phase == PointerPhase::Down
+        && ev.buttons.contains(PointerButtons::PRIMARY)
+}
+
+/// Takes the focus from a node the press at `target` did not land in, unless
+/// a handler on its way asked for the focus.
+fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>) {
+    if store.take_focus_ask() {
+        return;
+    }
+    let Some(focused) = store.focused() else {
+        return;
+    };
+    let mut at = target;
+    while let Some(id) = at {
+        if id == focused {
+            return;
+        }
+        at = store.parent(id);
+    }
+    apply_focus(store, Some(focused), None, false);
 }
 
 /// A pinch started with `fingers`: it captures both, each one's press is
@@ -1483,6 +1523,7 @@ fn apply_pointer_side_effects(
     // on a text field or button focuses it. Applied the same deferred way as the
     // key route's, so the focus-ring/semantics invalidation is shared.
     if let Some(target) = focus {
+        store.ask_focus();
         apply_focus(store, store.focused(), target, false);
     }
     // A focus-scope request installs or releases the focus trap (an opening or
@@ -4236,6 +4277,102 @@ mod tests {
         assert!(ran);
         assert_eq!(store.focused(), Some(root));
         assert!(store.dirty(root).contains(DirtyClass::PAINT));
+    }
+
+    #[test]
+    fn a_mouse_press_outside_the_focused_node_takes_its_focus() {
+        // A field, a plain box, and a label that focuses the field, in a row
+        // narrower than the window.
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let mut field = None;
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(
+                FlexStyle {
+                    axis: Axis::Row,
+                    ..Default::default()
+                },
+                |cx| {
+                    let f = cx.leaf(LeafStyle {
+                        size: Sizing::fixed(10.0, 10.0),
+                        ..Default::default()
+                    });
+                    let id = f.id();
+                    field = Some(id);
+                    cx.on_pointer(f, move |cx: &mut EventCx<'_>| cx.request_focus(id));
+                    cx.focusable(f, true);
+                    cx.leaf(LeafStyle {
+                        size: Sizing::fixed(10.0, 10.0),
+                        ..Default::default()
+                    });
+                    let label = cx.leaf(LeafStyle {
+                        size: Sizing::fixed(10.0, 10.0),
+                        ..Default::default()
+                    });
+                    cx.on_pointer(label, move |cx: &mut EventCx<'_>| {
+                        if cx.pointer().is_some_and(|p| p.phase == PointerPhase::Down) {
+                            cx.request_focus(id);
+                        }
+                    });
+                },
+            );
+            cx.root().unwrap()
+        };
+        let field = field.unwrap();
+        let mut scratch = Vec::new();
+        store.layout(
+            root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 30.0,
+                h: 10.0,
+            },
+            &mut scratch,
+        );
+        let mut chain = Vec::new();
+        let mut press = |store: &mut NodeStore, contact: PointerContact, x: f32, y: f32| {
+            route_contact(
+                store,
+                &mut states,
+                &bindings,
+                root,
+                contact,
+                down(x, y),
+                &mut chain,
+            );
+            let mut up = down(x, y);
+            up.phase = PointerPhase::Up;
+            route_contact(store, &mut states, &bindings, root, contact, up, &mut chain);
+        };
+        let mouse = PointerContact::MOUSE;
+
+        press(&mut store, mouse, 5.0, 5.0);
+        assert_eq!(store.focused(), Some(field));
+        press(&mut store, mouse, 5.0, 5.0);
+        assert_eq!(
+            store.focused(),
+            Some(field),
+            "a press in the field keeps it"
+        );
+        press(&mut store, mouse, 25.0, 5.0);
+        assert_eq!(store.focused(), Some(field), "the label asks for the field");
+        press(&mut store, mouse, 15.0, 5.0);
+        assert_eq!(store.focused(), None, "a press on the plain box blurs");
+
+        press(&mut store, mouse, 5.0, 5.0);
+        press(&mut store, mouse, 50.0, 50.0);
+        assert_eq!(store.focused(), None, "a press past every node blurs");
+
+        press(&mut store, mouse, 5.0, 5.0);
+        let finger = PointerContact {
+            id: PointerId(7),
+            direct: true,
+        };
+        press(&mut store, finger, 15.0, 5.0);
+        assert_eq!(store.focused(), Some(field), "a finger may only scroll");
     }
 
     #[test]
