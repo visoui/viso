@@ -811,6 +811,7 @@ impl PlatformApp for MacApp {
             // on NSApplication.
             let nsapp = self.app.clone();
             queue.borrow_mut().drive = Some(Drive::new(self, handler));
+            IN_TURN.set(true);
             let got_event = autoreleasepool(|_| {
                 let until = match flow {
                     // After a beat: only what is already queued.
@@ -848,6 +849,7 @@ impl PlatformApp for MacApp {
                     None => false,
                 }
             });
+            IN_TURN.set(false);
             queue.borrow_mut().drive = None;
             let driven = queue.borrow_mut().driven.take();
             if let Some(driven) = driven {
@@ -903,7 +905,12 @@ impl PlatformApp for MacApp {
         let woken = self.shared.borrow().woken.clone();
         LoopWaker::new(move || {
             woken.store(true, Ordering::Release);
-            post_to_main(kick);
+            // On the main thread between AppKit turns the pump reads the flag
+            // before it next blocks: posting would only buy an empty turn.
+            let between_turns = MainThreadMarker::new().is_some() && !IN_TURN.get();
+            if !between_turns {
+                post_to_main(kick);
+            }
         })
     }
 
@@ -1785,6 +1792,12 @@ extern "C" fn titlebar_hit_test(this: *mut AnyObject, _sel: Sel, point: NSPoint)
         }
         core::ptr::null_mut()
     }
+}
+
+thread_local! {
+    /// Whether the pump is inside an AppKit turn (`nextEventMatchingMask:` and
+    /// `sendEvent:`), where only a posted event makes it return.
+    static IN_TURN: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
