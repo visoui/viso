@@ -361,6 +361,11 @@ mod color {
         let ctx =
             unsafe { CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, None, ALPHA_ONLY) }?;
 
+        // CoreText smooths fonts in a fresh context, which in grayscale grows
+        // every stem: off, the glyph keeps the weight its outline has, as the
+        // faces drawn from their own outlines do.
+        CGContext::set_allows_font_smoothing(Some(&ctx), false);
+        CGContext::set_should_smooth_fonts(Some(&ctx), false);
         // Draw the glyph fully opaque so each alpha byte is its ink coverage.
         CGContext::set_gray_fill_color(Some(&ctx), 1.0, 1.0);
         let pos = CGPoint {
@@ -509,6 +514,56 @@ mod color {
                 "a scanned color emoji glyph must read back with an opaque pixel \
                  (got max alpha {best_alpha}); a tight-stride readback yields \
                  transparent/garbage rows"
+            );
+        }
+
+        #[test]
+        fn a_cascaded_cjk_glyph_keeps_its_outline_s_weight() {
+            // SAFETY: CoreText FFI; returns a retained font.
+            let base = unsafe {
+                CTFont::new_ui_font_for_language(
+                    objc2_core_text::CTFontUIFontType::System,
+                    32.0,
+                    None,
+                )
+            }
+            .expect("the system font");
+            let sample = objc2_core_foundation::CFString::from_str("中");
+            let range = objc2_core_foundation::CFRange {
+                location: 0,
+                length: 1,
+            };
+            // SAFETY: CoreText FFI; the sample outlives the call.
+            let font = unsafe { base.for_string(&sample, range) };
+            let mut glyph = 0u16;
+            let ch = '中' as u16;
+            // SAFETY: CoreText FFI. Single-element character and glyph buffers.
+            assert!(unsafe {
+                font.glyphs_for_characters(NonNull::from(&ch), NonNull::from(&mut glyph), 1)
+            });
+            let ink = |cov: &[u8]| cov.iter().map(|&v| u32::from(v)).sum::<u32>();
+            let drawn = rasterize_coverage_glyph(&font, glyph).expect("a coverage glyph");
+
+            // The same glyph drawn into a context left to smooth it.
+            let (w, h) = (drawn.width as usize, drawn.height as usize);
+            // SAFETY: CoreGraphics FFI, as in `rasterize_coverage_glyph`.
+            let ctx = unsafe {
+                CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, None, ALPHA_ONLY)
+            }
+            .unwrap();
+            CGContext::set_gray_fill_color(Some(&ctx), 1.0, 1.0);
+            let pos = CGPoint {
+                x: -f64::from(drawn.left) as CGFloat,
+                y: (h as f64 - f64::from(drawn.top)) as CGFloat,
+            };
+            // SAFETY: CoreText FFI. Single-element buffers, count 1.
+            unsafe { font.draw_glyphs(NonNull::from(&glyph), NonNull::from(&pos), 1, &ctx) };
+            let smoothed = read_back_alpha(&ctx, w, h).unwrap();
+
+            let (thin, thick) = (ink(&drawn.coverage), ink(&smoothed));
+            assert!(
+                thin * 10 < thick * 9,
+                "smoothing grows the stems ({thick}); the glyph must not ({thin})"
             );
         }
     }
