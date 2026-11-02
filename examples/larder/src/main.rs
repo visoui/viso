@@ -151,7 +151,6 @@ mod tests {
         then_click(&mut script, "Open");
         let app = drive(&script);
         assert!(shows(&app, "Ingredients") && shows(&app, "Method"));
-
     }
 
     #[test]
@@ -168,9 +167,15 @@ mod tests {
         }
         script.extend(click((600.0, 60.0)));
         let app = drive(&script);
-        assert!(!shows(&app, "Choose a Breakfast recipe"), "the sheet closed");
+        assert!(
+            !shows(&app, "Choose a Breakfast recipe"),
+            "the sheet closed"
+        );
         then_click(&mut script, "Recipes");
-        assert!(shows(&drive(&script), "16 recipes"), "the page takes clicks again");
+        assert!(
+            shows(&drive(&script), "16 recipes"),
+            "the page takes clicks again"
+        );
     }
 
     #[test]
@@ -314,6 +319,14 @@ mod tests {
         assert!(
             shows(&drive(&script), "No timers yet"),
             "the tab bar switches pages"
+        );
+        then_click(&mut script, "Week");
+        then_click(&mut script, "Wed");
+        then_click(&mut script, "Open");
+        let app = drive(&script);
+        assert!(
+            shows(&app, "Thai green curry") && shows(&app, "Method"),
+            "the day picked opens its planned meal"
         );
     }
 
