@@ -2105,9 +2105,15 @@ impl FieldExpr {
         support::child(&self.syntax)
     }
 
-    /// The accessed field name.
+    /// The accessed field name, or a tuple element's index (`1` in `a.1`).
     pub fn field(&self) -> Option<SyntaxToken> {
-        support::name_token(&self.syntax)
+        support::name_token(&self.syntax).or_else(|| {
+            self.syntax
+                .children_with_tokens()
+                .into_iter()
+                .filter_map(|e| e.as_token().cloned())
+                .find(|t| t.kind() == SyntaxKind::IntLiteral)
+        })
     }
 }
 
