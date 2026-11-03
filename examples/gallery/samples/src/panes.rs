@@ -52,7 +52,7 @@ impl SplitterSample {
             (
                 Axis::Row,
                 ("Sidebar", "Drag the bar"),
-                ("Content", "It keeps 35% of the room"),
+                ("Content", "It takes the rest of the room"),
             )
         };
         let split = splitter("Panes")

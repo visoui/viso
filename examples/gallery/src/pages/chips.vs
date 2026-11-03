@@ -1,7 +1,7 @@
 // Chips: filters that select, entries that remove, and actions.
 
 import gallery::Route
-import kit::{Page, Sample, Readout, Note, Field, Filled}
+import kit::{Page, Sample, Readout, Note, Field, Filled, Outlined}
 
 fn cuisines() -> List<String> {
     ["Italian", "Japanese", "Mexican", "Indian", "Thai", "Greek", "Vegan"]
@@ -50,7 +50,7 @@ export component ChipsPage {
                 Row {
                     gap: 8dp
                     Readout { label: "Filters"; value: picked_text }
-                    Button("Clear") { enabled: !picked.is_empty(); on click { picked = [] } }
+                    Button("Clear") { styles: [Outlined]; enabled: !picked.is_empty(); on click { picked = [] } }
                 }
             }
             Sample {

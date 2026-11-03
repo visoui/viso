@@ -238,8 +238,9 @@ fn every_page_opens(pages: &[(&str, &str)], prefix: &str, w: u32, h: u32) {
 #[test]
 fn zz_one() {
     let pages = std::env::var("PAGE").unwrap_or_else(|_| "buttons".into());
+    let tall = std::env::var("TALL").map_or(860, |t| t.parse().unwrap());
     for page in pages.split(',') {
-        for (w, h, tag) in [(1180, 760, "wide"), (420, 860, "narrow")] {
+        for (w, h, tag) in [(1180, 760, "wide"), (420, tall, "narrow")] {
             let app = drive(&opened(page, w, h));
             shoot(&app, &format!("{tag}-{page}"));
         }

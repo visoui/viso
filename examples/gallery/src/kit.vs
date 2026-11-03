@@ -311,3 +311,35 @@ export fn percent(v: F64) -> String {
     let n = round(v * 100.0) as I64
     "{n}%"
 }
+
+// A tinted block with a label: the boxes the layout samples arrange.
+export component Block {
+    input label: String
+    input hue: I64 = 0
+    input fills: Bool = false
+
+    view {
+        Stack {
+            width: if fills { Sizing::fill } else { Sizing::fit }
+            min_width: 44dp
+            min_height: 36dp
+            padding: EdgeInsets { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
+            content_align: Alignment2D::center
+            corner_radius: 8dp
+            background: tint(hue)
+            Text(label) { font_size: 13sp; font_weight: FontWeight::semibold; color: #ffffff }
+        }
+    }
+}
+
+// One of six tints, by `hue`.
+export fn tint(hue: I64) -> Color {
+    match hue % 6 {
+        0 => #3b6cf0
+        1 => #7048e8
+        2 => #0ca678
+        3 => #f08c00
+        4 => #e64980
+        _ => #1098ad
+    }
+}
