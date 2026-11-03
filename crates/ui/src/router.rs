@@ -143,6 +143,18 @@ impl<R: Clone + PartialEq + 'static> Navigator<R> {
         self.navigate(cx, RouteEdit::Reset(route));
     }
 
+    /// The stack this navigator drives, shared, for a host that hands it to
+    /// code built under its router view — a page's compiled view, which
+    /// navigates through it; `None` before its router view builds, or once
+    /// it is gone.
+    pub fn share(self, cx: &(impl Controls + ?Sized)) -> Option<SharedRoutes<R>> {
+        let parts = cx.control::<NavigatorParts<R>>(self.id)?;
+        Some(SharedRoutes {
+            parts,
+            navigator: self,
+        })
+    }
+
     /// Applies `edit` and, when it changed the stack, raises the revision;
     /// whether it did.
     fn navigate(self, cx: &mut (impl StateWriter + ?Sized), edit: RouteEdit<R>) -> bool {
@@ -627,6 +639,22 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
             Some(parts) => parts.stack.borrow().clone(),
             None => vec![self.initial.clone()],
         };
+        // The navigator reaches its stack before the first pages build, so
+        // a page can take it as it builds.
+        let bound = match self.navigator {
+            Some(navigator) if cx.is_reactive() => {
+                let parts = match &self.parts {
+                    Some(parts) => Rc::clone(parts),
+                    None => Rc::new(NavigatorParts {
+                        stack: RefCell::new(routes.clone()),
+                        revision: cx.state(StateValue::Int(0)),
+                    }),
+                };
+                cx.bind_control(navigator.id, stack, Rc::clone(&parts));
+                Some((navigator, parts))
+            }
+            _ => None,
+        };
         for route in &routes {
             let page = cx.inside(root, |cx| router.mount(cx, route));
             router.pages.push((route.clone(), page));
@@ -635,21 +663,10 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
         cx.clip(root, true);
         cx.semantics(root, Semantics::role(Role::Navigation));
 
-        let Some(navigator) = self.navigator else {
+        let Some((navigator, parts)) = bound else {
             return;
-        };
-        if !cx.is_reactive() {
-            return;
-        }
-        let parts = match &self.parts {
-            Some(parts) => Rc::clone(parts),
-            None => Rc::new(NavigatorParts {
-                stack: RefCell::new(routes),
-                revision: cx.state(StateValue::Int(0)),
-            }),
         };
         let revision = parts.revision;
-        cx.bind_control(navigator.id, stack, Rc::clone(&parts));
 
         // The flush shows what the transaction's navigations left.
         let router = Rc::new(RefCell::new(router));
@@ -857,6 +874,44 @@ mod tests {
             let nav = self.nav;
             nav.current(&mut self.states)
         }
+    }
+
+    #[test]
+    fn the_first_page_reaches_its_navigator_as_it_builds() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let (mut bindings, mut lists, mut edits, mut projectors) = (
+            BindingTable::new(),
+            VirtualLists::new(),
+            TextEdits::new(),
+            SemanticProjector::new(),
+        );
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut edits,
+            &mut projectors,
+        );
+        let nav: Navigator<Route> = cx.handle();
+        let seen: Rc<RefCell<Vec<Option<(Route, usize)>>>> = Rc::default();
+        let saw = Rc::clone(&seen);
+        router_view(Route::Inbox, move |cx: &mut BuildCx<'_>, _: &Route| {
+            let shared = nav.share(cx);
+            saw.borrow_mut()
+                .push(shared.map(|s| (s.current().expect("a route"), s.depth())));
+            cx.leaf(LeafStyle::default());
+        })
+        .navigator(nav)
+        .build(&mut cx);
+        assert_eq!(*seen.borrow(), [Some((Route::Inbox, 1))]);
+        let shared = nav.share(&cx).expect("the stack outlives the build");
+        assert!(shared.edit(RouteEdit::Push(Route::Settings)));
+        assert_eq!(
+            nav.share(&cx).and_then(|s| s.current()),
+            Some(Route::Settings)
+        );
     }
 
     #[test]
