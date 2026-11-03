@@ -1,0 +1,21 @@
+[package]
+name = "viso-example-spectra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A showcase of what the renderer draws: a vector world that stays sharp
+# however far it is zoomed, shader art, thousands of moving shapes, glass
+# over light and type in motion. A sidebar of pages on a wide window, a tab
+# bar on a narrow one; every page is a live scene.
+[dependencies]
+viso = { workspace = true }
+viso-example-spectra-kit = { path = "kit" }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true
