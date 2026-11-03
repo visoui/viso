@@ -446,7 +446,8 @@ pub struct Draw {
 /// lands in. Returns how many runs joined a draw other than the last.
 ///
 /// A run extends the last draw when the two [`joins`] and its instances follow
-/// the draw's. Otherwise it walks back: past each draw of another pass, and
+/// the draw's, or precede them and the two cover regions apart, so the order
+/// they paint in within the draw changes no pixel. Otherwise it walks back: past each draw of another pass, and
 /// past each draw of its own pass that lies in its space and covers a known
 /// region apart from its own, until a draw it joins whose instances it
 /// follows. A draw it can neither pass nor join ends the walk, and the run
@@ -458,7 +459,7 @@ pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
     let mut moved = 0;
     for (i, run) in runs.iter().enumerate() {
         let at = match draws.last() {
-            Some(last) if extends(&last.run, run) => Some(draws.len() - 1),
+            Some(last) if grows(&last.run, run) => Some(draws.len() - 1),
             Some(_) if run.item.key.family() != BatchFamily::Program => {
                 let found = hoist(draws, run);
                 moved += u32::from(found.is_some());
@@ -469,6 +470,7 @@ pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
         match at {
             Some(d) => {
                 let draw = &mut draws[d].run;
+                draw.start = draw.start.min(run.start);
                 draw.count += run.count;
                 draw.cover = match (draw.cover, run.cover) {
                     (Some(a), Some(b)) => Some(a.union(b)),
@@ -489,9 +491,17 @@ pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
 }
 
 /// Whether `run` can grow `draw`: the two join and `run`'s instances begin
-/// where the draw's end.
-fn extends(draw: &Run, run: &Run) -> bool {
-    joins(&draw.item, &run.item) && draw.start + draw.count == run.start
+/// where the draw's end, or end where the draw's begin and the two touch
+/// regions apart. A splice lowers the runs it rewrites last to first, so
+/// their instances lie in the buffer in the reverse of paint order.
+fn grows(draw: &Run, run: &Run) -> bool {
+    joins(&draw.item, &run.item)
+        && (draw.start + draw.count == run.start
+            || (run.start + run.count == draw.start
+                && match (draw.touched(), run.touched()) {
+                    (Some(a), Some(b)) => !a.intersects(b),
+                    _ => false,
+                }))
 }
 
 /// The earlier draw `run` may join without changing a pixel, if any.
@@ -502,7 +512,7 @@ fn hoist(draws: &[Draw], run: &Run) -> Option<usize> {
         if !draw.same_pass(run) {
             continue;
         }
-        if extends(draw, run) {
+        if grows(draw, run) {
             return Some(d);
         }
         let apart = draw.item.space == run.item.space
@@ -826,6 +836,47 @@ mod tests {
         let (draws, _, moved) = planned(&runs);
         assert_eq!(moved, 0);
         assert_eq!(draws.len(), 4, "and the second label must follow its quad");
+    }
+
+    #[test]
+    fn labels_spliced_last_to_first_still_fold_into_one_draw() {
+        // A splice relowered every label, the last first: their instances lie
+        // in the buffer in the reverse of paint order.
+        let mut runs = cards(6);
+        for (i, r) in runs.iter_mut().skip(1).step_by(2).enumerate() {
+            r.start = 100 + (5 - i as u32) * 5;
+        }
+        let (draws, of, _) = planned(&runs);
+        assert_eq!(draws.len(), 2);
+        assert_eq!((draws[1].run.start, draws[1].run.count), (100, 30));
+        assert_eq!(of, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn a_run_joins_a_draw_from_the_front_only_apart_from_it() {
+        // The second label overlaps the first: drawn first within the draw,
+        // it would paint under it.
+        let mut runs = vec![
+            run(
+                BatchFamily::GlyphRun,
+                1,
+                5,
+                5,
+                Some(rect(0.0, 0.0, 50.0, 20.0)),
+            ),
+            run(
+                BatchFamily::GlyphRun,
+                1,
+                0,
+                5,
+                Some(rect(10.0, 10.0, 50.0, 20.0)),
+            ),
+        ];
+        assert_eq!(planned(&runs).0.len(), 2);
+        runs[1].cover = Some(rect(0.0, 30.0, 50.0, 20.0));
+        let (draws, ..) = planned(&runs);
+        assert_eq!(draws.len(), 1);
+        assert_eq!((draws[0].run.start, draws[0].run.count), (0, 10));
     }
 
     #[test]
