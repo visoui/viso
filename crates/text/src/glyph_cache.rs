@@ -174,6 +174,9 @@ struct Page {
     /// reclaiming it would repaint glyphs already handed out; CLOCK skips it
     /// unless the frame alone needs every page.
     busy_until: u64,
+    /// One past the epoch it was last noted in the frame's touched pages,
+    /// so a page many glyphs draw from is noted once.
+    noted: u64,
     /// Set by [`GlyphResidency::revoke`] when the pixel owner's packer could not
     /// fit a glyph this page's byte accounting said would fit. A sealed page
     /// accepts no further glyphs until it is reclaimed.
@@ -188,12 +191,27 @@ struct Page {
     bytes: usize,
 }
 
+/// Note `page` among the pages touched in frame `epoch`, once a frame.
+fn note(
+    touched: &mut HashSet<(GlyphImageKind, usize)>,
+    slot: &mut Page,
+    kind: GlyphImageKind,
+    page: usize,
+    epoch: u64,
+) {
+    if slot.noted != epoch + 1 {
+        slot.noted = epoch + 1;
+        touched.insert((kind, page));
+    }
+}
+
 impl Page {
     fn new(epoch: u64) -> Self {
         Self {
             last_used_epoch: epoch,
             referenced: false,
             busy_until: 0,
+            noted: 0,
             sealed: false,
             generation: 0,
             resident: Vec::new(),
@@ -621,11 +639,23 @@ impl GlyphResidency {
         if let Some(page) = pool.resident_page(&key) {
             pool.pages[page].referenced = true;
             pool.pages[page].busy_until = epoch + 1;
-            self.touched_this_frame.insert((pool_kind, page));
+            note(
+                &mut self.touched_this_frame,
+                &mut pool.pages[page],
+                pool_kind,
+                page,
+                epoch,
+            );
             return Admission::Cached { kind, page };
         }
         let (page, offset_bytes) = pool.admit(key, bitmap_bytes, epoch, reclaims);
-        self.touched_this_frame.insert((pool_kind, page));
+        note(
+            &mut self.touched_this_frame,
+            &mut pool.pages[page],
+            pool_kind,
+            page,
+            epoch,
+        );
         Admission::Admitted {
             kind,
             page,
@@ -686,12 +716,23 @@ impl GlyphResidency {
     /// age here.
     pub fn touch(&mut self, key: GlyphKey) {
         let epoch = self.epoch;
-        let pool = self.pool_mut(key.kind);
+        let pool = match key.kind {
+            GlyphImageKind::MaskA8 => &mut self.a8,
+            GlyphImageKind::ScalableMtsdf => &mut self.mtsdf,
+            GlyphImageKind::ColorRgba8 => &mut self.rgba,
+            GlyphImageKind::OutlineVector | GlyphImageKind::ColorVector => &mut self.vector,
+        };
         let pool_kind = pool.kind;
         if let Some(page) = pool.resident_page(&key) {
             pool.pages[page].referenced = true;
             pool.pages[page].busy_until = epoch + 1;
-            self.touched_this_frame.insert((pool_kind, page));
+            note(
+                &mut self.touched_this_frame,
+                &mut pool.pages[page],
+                pool_kind,
+                page,
+                epoch,
+            );
         }
     }
 
@@ -702,12 +743,17 @@ impl GlyphResidency {
     /// per-glyph-draw path costs no hash of a [`GlyphKey`].
     pub fn touch_page(&mut self, kind: GlyphImageKind, page: usize) {
         let epoch = self.epoch;
-        let pool = self.pool_mut(kind);
+        let pool = match kind {
+            GlyphImageKind::MaskA8 => &mut self.a8,
+            GlyphImageKind::ScalableMtsdf => &mut self.mtsdf,
+            GlyphImageKind::ColorRgba8 => &mut self.rgba,
+            GlyphImageKind::OutlineVector | GlyphImageKind::ColorVector => &mut self.vector,
+        };
         let pool_kind = pool.kind;
         if let Some(slot) = pool.pages.get_mut(page) {
             slot.referenced = true;
             slot.busy_until = epoch + 1;
-            self.touched_this_frame.insert((pool_kind, page));
+            note(&mut self.touched_this_frame, slot, pool_kind, page, epoch);
         }
     }
 

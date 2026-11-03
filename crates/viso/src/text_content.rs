@@ -688,7 +688,7 @@ pub(crate) struct TextShaper {
     /// Slots that draw, or are staged with, a glyph whose coverage was asked
     /// for, redrawn when a raster result arrives.
     raster_waiters: Vec<ParagraphSlot>,
-    fate: HashMap<GlyphKey, Fate>,
+    fate: crate::slot_map::SlotMap<GlyphKey, Fate>,
     /// The worker's shaping-cache counters, as of its last layout.
     span_stats: SpanStats,
     /// The worker's shaping-cache explanations, as of the last layout that
@@ -708,13 +708,13 @@ pub(crate) struct TextShaper {
     hot_faces: Vec<FontFaceId>,
     /// Scratch for draining face evictions; empty in steady state.
     evicted_faces: Vec<FontFaceId>,
-    coverage_uv: HashMap<GlyphKey, Placement>,
-    color_uv: HashMap<GlyphKey, Placement>,
+    coverage_uv: crate::slot_map::SlotMap<GlyphKey, Placement>,
+    color_uv: crate::slot_map::SlotMap<GlyphKey, Placement>,
     coverage_atlas: Option<GlyphAtlas>,
     color_atlas: Option<ColorAtlas>,
     /// The distance fields of runs drawn turned, and the plane they sit in,
     /// `field_size` texels on an edge.
-    field_uv: HashMap<GlyphKey, FieldPlacement>,
+    field_uv: crate::slot_map::SlotMap<GlyphKey, FieldPlacement>,
     mtsdf_atlas: Option<viso_render::MtsdfAtlas>,
     field_size: u32,
     /// Fields to ask of the worker at the next dispatch.
@@ -810,7 +810,7 @@ impl TextShaper {
             next_raster: 0,
             raster_wanted: Vec::new(),
             raster_waiters: Vec::new(),
-            fate: HashMap::new(),
+            fate: Default::default(),
             span_stats: SpanStats::empty(budgets.shaping_cache_bytes),
             span_ledger: MissLedger::default(),
             layout_coverage_parses: 0,
@@ -818,11 +818,11 @@ impl TextShaper {
             faces: FontCache::with_budget(budgets.face_cache_bytes),
             hot_faces: Vec::new(),
             evicted_faces: Vec::new(),
-            coverage_uv: HashMap::new(),
-            color_uv: HashMap::new(),
+            coverage_uv: Default::default(),
+            color_uv: Default::default(),
             coverage_atlas: None,
             color_atlas: None,
-            field_uv: HashMap::new(),
+            field_uv: Default::default(),
             mtsdf_atlas: None,
             field_size,
             fields_wanted: Vec::new(),

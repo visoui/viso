@@ -1,5 +1,6 @@
 //! Maps keyed by node slots: a node id, a paragraph slot, a worker job
-//! number, or the short text a span of the app's own was shaped from. The
+//! number, a glyph of a loaded face, or the short text a span of the app's
+//! own was shaped from. The
 //! keys are the framework's and the app's, so they hash by one multiply per
 //! word rather than by SipHash, which defends against keys an attacker picks
 //! and costs more than the lookup it serves.
