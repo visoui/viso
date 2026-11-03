@@ -564,6 +564,8 @@ pub(crate) struct Shown {
     /// Where in [`SHOWN_INPUTS`] the inputs an entry or an arm gives lie:
     /// every other value it shows is the default.
     inputs: Box<[u8]>,
+    /// The same, a bit each.
+    given: u128,
 }
 
 impl Shown {
@@ -588,11 +590,13 @@ impl Shown {
                         .iter()
                         .any(|arm| arm.target == Switched::Input(input))
             })
-            .collect();
+            .collect::<Box<[u8]>>();
+        let given = inputs.iter().fold(0u128, |mask, &at| mask | 1 << at);
         let mut shown = Shown {
             node,
             control,
             inputs,
+            given,
             interaction,
             scope: Scope::EMPTY,
             deps: Box::default(),
@@ -709,8 +713,9 @@ impl Shown {
             control,
             values: &shows,
             prior,
-            entries: &entries,
             first,
+            given: self.given,
+            reload,
         };
         let given = |at: usize| showing.given(at);
         // Whether the value at `at` shows: it is given, or it showed before.
@@ -1149,21 +1154,26 @@ struct Showing<'d> {
     values: &'d [Value; SHOWN],
     /// What it showed before, `None` before its first delivery.
     prior: Option<&'d [Value; SHOWN]>,
-    entries: &'d [Option<u32>; SHOWN],
     /// Whether the delivery shows every value anew.
     first: bool,
+    /// The values an entry or an arm gives, a bit each.
+    given: u128,
+    /// Whether `prior` is what the node a reload replaced showed.
+    reload: bool,
 }
 
 impl Showing<'_> {
     /// Whether the value at `at` is given, by an entry or an arm.
     fn given(&self, at: usize) -> bool {
-        let input = Switched::Input(SHOWN_INPUTS[at]);
-        self.entries[at].is_some() || self.control.arms.iter().any(|a| a.target == input)
+        self.given & 1 << at != 0
     }
 
-    /// Whether the value at `at` differs from the one shown before.
+    /// Whether the value at `at` differs from the one shown before. One no
+    /// entry or arm gives is the default both times, unless a reload
+    /// replaced the node that showed it.
     fn changed(&self, at: usize) -> bool {
-        self.prior.is_none_or(|prior| prior[at] != self.values[at])
+        self.prior
+            .is_none_or(|prior| (self.reload || self.given(at)) && prior[at] != self.values[at])
     }
 
     /// The first character of its `access_key`.
