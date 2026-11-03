@@ -75,6 +75,15 @@ struct MetalBuffer {
     read_at: Cell<u64>,
     /// Whether a draw or a staged copy ever used it.
     used: Cell<bool>,
+    /// The end of the bytes the frames not yet finished read or copy into:
+    /// a write past it changes nothing they see, and goes straight in.
+    reach: Cell<usize>,
+}
+
+/// The end of the bytes `count` instances of `stride` from `offset` span:
+/// the whole buffer for an unknown stride.
+fn instances_end(offset: usize, stride: Option<usize>, count: u32) -> usize {
+    stride.map_or(usize::MAX, |stride| offset + stride * count as usize)
 }
 
 /// A shared upload buffer the bytes of staged writes are copied out of.
@@ -159,6 +168,9 @@ struct MetalPipeline {
     /// Its depth test, for a pipeline drawn against a depth attachment.
     depth: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
     cull: CullMode,
+    /// The bytes per instance its draws read; `None` for a program, whose
+    /// draws are taken to read the whole instance buffer.
+    stride: Option<usize>,
 }
 
 /// A user program compiled off the render thread, ready to install.
@@ -444,12 +456,29 @@ impl MetalBackend {
             .expect("buffer handle does not resolve")
     }
 
-    /// [`buffer`](Self::buffer) for a draw of the current frame to read.
+    /// [`buffer`](Self::buffer) for a draw of the current frame to read
+    /// whole.
     fn bound(&self, id: BufferId) -> &MetalBuffer {
+        self.bound_to(id, usize::MAX)
+    }
+
+    /// [`bound`](Self::bound), the draw reading only the bytes before `end`.
+    fn bound_to(&self, id: BufferId, end: usize) -> &MetalBuffer {
         let buffer = self.buffer(id);
+        self.reach(buffer, end);
         buffer.read_at.set(self.current_epoch.0);
         buffer.used.set(true);
         buffer
+    }
+
+    /// Note the current frame reads or writes `buffer` up to `end`.
+    fn reach(&self, buffer: &MetalBuffer, end: usize) {
+        let end = end.min(buffer.len);
+        if buffer.read_at.get() < self.completed.load(Ordering::Acquire) {
+            buffer.reach.set(end);
+        } else {
+            buffer.reach.set(buffer.reach.get().max(end));
+        }
     }
 
     /// Copy `bytes` into a staging buffer and note the copy into buffer
@@ -503,6 +532,7 @@ impl MetalBackend {
         self.staging_at
             .set(Some((staging, (from + len).next_multiple_of(16))));
         let dst = self.buffer(id);
+        self.reach(dst, offset + len);
         dst.read_at.set(epoch);
         dst.used.set(true);
         let dst = dst.buffer.clone();
@@ -562,6 +592,7 @@ impl MetalBackend {
         for c in copies.drain(..) {
             self.staging[c.staging].epoch.set(epoch);
             if let Some(dst) = self.buffers.get(c.id.into()) {
+                self.reach(dst, c.to + c.len);
                 dst.read_at.set(epoch);
             }
             // SAFETY: both ranges lie within their buffers: the staged one by
@@ -894,6 +925,7 @@ impl GpuBackend for MetalBackend {
                 vertex_textures: program.vertex_textures,
                 depth: None,
                 cull: CullMode::None,
+                stride: None,
             })
             .into()
     }
@@ -911,6 +943,7 @@ impl GpuBackend for MetalBackend {
                 len,
                 read_at: Cell::new(0),
                 used: Cell::new(false),
+                reach: Cell::new(0),
             })
             .into()
     }
@@ -1142,6 +1175,7 @@ impl GpuBackend for MetalBackend {
                 vertex_textures: false,
                 depth,
                 cull: desc.cull,
+                stride: Some(layout.stride),
             })
             .into())
     }
@@ -1200,9 +1234,9 @@ impl GpuBackend for MetalBackend {
         );
         // A frame the GPU has not finished may read the buffer, or a staged
         // write may not yet be copied in: the bytes go after them, on the
-        // GPU. A blit copies whole words.
+        // GPU, unless past all they touch. A blit copies whole words.
         let read_at = buf.read_at.get();
-        if self.in_use(id) {
+        if offset < buf.reach.get() && self.in_use(id) {
             if (offset | bytes.len()).is_multiple_of(4) {
                 return self.stage(id, offset, bytes);
             }
@@ -1780,7 +1814,10 @@ impl MetalBackend {
 
                 // Per-instance data at buffer index 1 (both stages), offset into
                 // the persistent instance buffer.
-                let inst = self.bound(c.instance_buffer);
+                let inst = self.bound_to(
+                    c.instance_buffer,
+                    instances_end(c.instance_offset, pipeline.stride, count),
+                );
                 // SAFETY: the offset is within the allocated buffer (renderer
                 // guarantees `instance_offset + count*stride <= len`); index 1
                 // matches the MSL.
@@ -1842,12 +1879,12 @@ impl MetalBackend {
                 // One indexed triangle-list draw over this segment's index range.
                 // `indexBufferOffset` is in bytes; each index is `index_format`
                 // wide (2 for U16, 4 for U32).
-                let idx = self.bound(index_buffer);
                 let (index_type, elem) = match index_format {
                     IndexFormat::U16 => (MTLIndexType::UInt16, 2usize),
                     IndexFormat::U32 => (MTLIndexType::UInt32, 4usize),
                 };
                 let byte_offset = index_offset as usize * elem;
+                let idx = self.bound_to(index_buffer, byte_offset + index_count as usize * elem);
                 // SAFETY: `index_offset + index_count` indices of `index_format`
                 // width fit within the index buffer (renderer guarantees the
                 // buffer size); `index_type` matches the buffer's element width.
@@ -1881,7 +1918,10 @@ impl MetalBackend {
                     }
                 }
                 let vtx = self.bound(vertex_buffer);
-                let inst = self.bound(c.instance_buffer);
+                let inst = self.bound_to(
+                    c.instance_buffer,
+                    instances_end(c.instance_offset, pipeline.stride, count),
+                );
                 // SAFETY: both buffers are live; indices 0 and 1 are the
                 // vertices and instances the scene MSL reads, and the instance
                 // offset is inside the buffer (the renderer sizes it).
@@ -1893,12 +1933,15 @@ impl MetalBackend {
                         1,
                     );
                 }
-                let idx = self.bound(index_buffer);
                 let index_type = match index_format {
                     IndexFormat::U16 => MTLIndexType::UInt16,
                     IndexFormat::U32 => MTLIndexType::UInt32,
                 };
                 let byte_offset = index_offset as usize * index_format.size();
+                let idx = self.bound_to(
+                    index_buffer,
+                    byte_offset + index_count as usize * index_format.size(),
+                );
                 // SAFETY: the index range is inside the index buffer and of its
                 // element width, and the instance count is positive.
                 unsafe {
