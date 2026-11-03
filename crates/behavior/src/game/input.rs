@@ -253,6 +253,15 @@ impl InputBindings {
             || self.touches.iter().any(|b| b.1 == action)
     }
 
+    /// Whether `key` maps to an action or moves the move vector.
+    pub fn binds_key(&self, key: Key) -> bool {
+        self.keys.iter().any(|b| b.0 == key)
+            || self.move_axes.is_some_and(|m| {
+                let k = m.keys;
+                [k.up, k.left, k.down, k.right].contains(&key)
+            })
+    }
+
     /// The largest action index any binding names.
     pub fn max_action(&self) -> Option<Action> {
         let keys = self.keys.iter().map(|b| b.1);
@@ -389,6 +398,11 @@ impl InputLatch {
             TapeChange::Set(a, on) => self.held.put(a, on),
             TapeChange::Move(x, y) => self.fed = Some((x, y)),
         }
+    }
+
+    /// Whether the bindings use `key`.
+    pub(crate) fn binds_key(&self, key: Key) -> bool {
+        self.bindings.binds_key(key)
     }
 
     pub(crate) fn key(&mut self, key: Key, down: bool) {

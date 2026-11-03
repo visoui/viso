@@ -149,13 +149,50 @@ mod facade_loop {
     }
 
     fn key(pressed: bool) -> RawEvent {
+        press(KeyCode::Space, pressed)
+    }
+
+    fn press(code: KeyCode, pressed: bool) -> RawEvent {
         RawEvent::Key(RawKey {
             window: WindowId(1),
-            code: KeyCode::Space,
+            code,
             pressed,
             repeat: false,
             modifiers: Modifiers::default(),
         })
+    }
+
+    #[test]
+    fn a_key_the_game_does_not_bind_reaches_the_shortcuts() {
+        let step = Duration::from_secs_f64(1.0 / 60.0);
+        let app = viso::__test_support::drive_scripted_frames::<Game>(
+            vec![
+                key(true),
+                key(false),
+                RawEvent::RedrawRequested {
+                    window: WindowId(1),
+                },
+                RawEvent::RedrawRequested {
+                    window: WindowId(1),
+                },
+                press(KeyCode::P, true),
+                press(KeyCode::P, false),
+            ],
+            step,
+            12,
+        );
+        let root = ROOT.with(Cell::get).expect("built");
+        let session = game_session(app.store(), root).expect("the view runs its game");
+        let session = session.borrow();
+        assert_eq!(
+            session.state("Runner", "jumps"),
+            Some(Value::Int(1)),
+            "the game takes the jump's key"
+        );
+        assert!(
+            session.scheduler().clock().paused(),
+            "the shortcut took P and paused the game"
+        );
     }
 
     #[test]

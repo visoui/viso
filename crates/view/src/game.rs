@@ -729,12 +729,15 @@ impl FrameClient for GameClient {
         self.0.borrow_mut().raise(states);
     }
 
+    /// Hands `key` to the game, which takes it when its input map uses it;
+    /// one it does not is left for the app's shortcuts.
     fn key(&mut self, key: Key, pressed: bool) -> bool {
         let Some(key) = game_key(key) else {
             return false;
         };
-        self.0.borrow_mut().scheduler.key(key, pressed);
-        true
+        let scheduler = &mut self.0.borrow_mut().scheduler;
+        scheduler.key(key, pressed);
+        scheduler.binds_key(key)
     }
 
     fn release_input(&mut self) {
