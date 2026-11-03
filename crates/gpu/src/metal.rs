@@ -82,14 +82,15 @@ struct Staging {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     len: usize,
     /// The latest epoch whose copies read it.
-    epoch: u64,
+    epoch: Cell<u64>,
 }
 
 /// A staged write: `len` bytes from staging buffer `staging` at `from`, to
-/// be copied into `dst` at `to` before the next pass.
+/// be copied into buffer `id` at `to` before the next pass.
 struct StagedCopy {
     staging: usize,
     from: usize,
+    id: BufferId,
     dst: Retained<ProtocolObject<dyn MTLBuffer>>,
     to: usize,
     len: usize,
@@ -331,7 +332,7 @@ pub struct MetalBackend {
     /// Upload buffers for writes into buffers a frame in flight reads.
     staging: Vec<Staging>,
     /// The staging buffer the current writes fill, and how far.
-    staging_at: Option<(usize, usize)>,
+    staging_at: Cell<Option<(usize, usize)>>,
     /// The staged writes not yet encoded, in the order they were made.
     copies: RefCell<Vec<StagedCopy>>,
     /// The GPU time of the latest frames, while a profiler times them.
@@ -424,7 +425,7 @@ impl MetalBackend {
             committed: Vec::new(),
             open: RefCell::new(None),
             staging: Vec::new(),
-            staging_at: None,
+            staging_at: Cell::new(None),
             copies: RefCell::new(Vec::new()),
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
@@ -459,13 +460,14 @@ impl MetalBackend {
         let done = self.completed.load(Ordering::Acquire);
         let len = bytes.len();
         let fits = |s: &Staging, at: usize| at + len <= s.len;
-        let (staging, from) = match self.staging_at {
+        let (staging, from) = match self.staging_at.get() {
             Some((s, at)) if fits(&self.staging[s], at) => (s, at),
             _ => {
-                let free = self
-                    .staging
-                    .iter()
-                    .position(|s| s.epoch < done && fits(s, 0));
+                let copies = self.copies.get_mut();
+                let free = (0..self.staging.len()).find(|&s| {
+                    let st = &self.staging[s];
+                    st.epoch.get() < done && fits(st, 0) && !copies.iter().any(|c| c.staging == s)
+                });
                 let s = match free {
                     Some(s) => s,
                     None => {
@@ -480,7 +482,7 @@ impl MetalBackend {
                         self.staging.push(Staging {
                             buffer,
                             len: size,
-                            epoch: 0,
+                            epoch: Cell::new(0),
                         });
                         self.staging.len() - 1
                     }
@@ -488,8 +490,8 @@ impl MetalBackend {
                 (s, 0)
             }
         };
-        let st = &mut self.staging[staging];
-        st.epoch = epoch;
+        let st = &self.staging[staging];
+        st.epoch.set(epoch);
         // SAFETY: a shared-storage buffer's bytes are CPU-visible through
         // `contents()`; `from + len` lies within it (checked by `fits`), and
         // no frame reads this region: it was free, or past what this frame
@@ -498,7 +500,8 @@ impl MetalBackend {
             let base = st.buffer.contents().as_ptr() as *mut u8;
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(from), len);
         }
-        self.staging_at = Some((staging, (from + len).next_multiple_of(16)));
+        self.staging_at
+            .set(Some((staging, (from + len).next_multiple_of(16))));
         let dst = self.buffer(id);
         dst.read_at.set(epoch);
         dst.used.set(true);
@@ -506,10 +509,40 @@ impl MetalBackend {
         self.copies.get_mut().push(StagedCopy {
             staging,
             from,
+            id,
             dst,
             to: offset,
             len,
         });
+    }
+
+    /// Whether a write into buffer `id` now could change what the GPU reads:
+    /// a staged write into it is not copied in yet, a pass not committed
+    /// reads it, or the command buffer that last read it has not completed.
+    fn in_use(&self, id: BufferId) -> bool {
+        let buf = self.buffer(id);
+        if !buf.used.get() {
+            return false;
+        }
+        if self.copies.borrow().iter().any(|c| c.id == id) {
+            return true;
+        }
+        let at = buf.read_at.get();
+        if at < self.completed.load(Ordering::Acquire) {
+            return false;
+        }
+        if at == self.current_epoch.0 && self.open.borrow().is_some() {
+            return true;
+        }
+        self.committed
+            .iter()
+            .find(|(epoch, _)| *epoch == at)
+            .is_some_and(|(_, cmd)| {
+                !matches!(
+                    cmd.status(),
+                    MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+                )
+            })
     }
 
     /// Encode the staged writes into `cmd`, ahead of whatever it encodes
@@ -522,7 +555,15 @@ impl MetalBackend {
         let blit = cmd
             .blitCommandEncoder()
             .expect("failed to create a blit command encoder");
+        // The copies run in this frame: what they read and write is in use
+        // until it completes, and the next write stages afresh.
+        let epoch = self.current_epoch.0;
+        self.staging_at.set(None);
         for c in copies.drain(..) {
+            self.staging[c.staging].epoch.set(epoch);
+            if let Some(dst) = self.buffers.get(c.id.into()) {
+                dst.read_at.set(epoch);
+            }
             // SAFETY: both ranges lie within their buffers: the staged one by
             // `stage`, the destination by `write_buffer`'s range check.
             unsafe {
@@ -603,10 +644,6 @@ impl MetalBackend {
     /// Commit the frame's open command buffer, when its passes have not
     /// gone with a present.
     fn submit_open(&mut self) {
-        if !self.copies.get_mut().is_empty() {
-            self.frame_cmd();
-        }
-        self.staging_at = None;
         if let Some(cmd) = self.open.get_mut().take() {
             cmd.commit();
             self.committed(cmd);
@@ -1161,16 +1198,19 @@ impl GpuBackend for MetalBackend {
             bytes.len(),
             buf.len
         );
-        // A frame the GPU may not have finished may read the buffer, or a
-        // staged write may not yet be copied in: the bytes go after them, on
-        // the GPU. A blit copies whole words.
+        // A frame the GPU has not finished may read the buffer, or a staged
+        // write may not yet be copied in: the bytes go after them, on the
+        // GPU. A blit copies whole words.
         let read_at = buf.read_at.get();
-        let busy = buf.used.get() && read_at >= self.completed.load(Ordering::Acquire);
-        if busy {
+        if self.in_use(id) {
             if (offset | bytes.len()).is_multiple_of(4) {
                 return self.stage(id, offset, bytes);
             }
-            self.finish(read_at);
+            // Bytes a blit cannot copy wait for the GPU, after the copies.
+            if !self.copies.get_mut().is_empty() {
+                self.frame_cmd();
+            }
+            self.finish(self.buffer(id).read_at.get().max(read_at));
         }
         let buf = self.buffer(id);
         assert!(
@@ -1340,7 +1380,7 @@ impl GpuBackend for MetalBackend {
         // staging buffer no frame reads is let go.
         let done = self.completed.load(Ordering::Acquire);
         self.staging
-            .retain(|s| s.epoch >= done || s.len <= STAGING_KEEP);
+            .retain(|s| s.epoch.get() >= done || s.len <= STAGING_KEEP);
 
         let s = self.surface_mut(surface);
         // Acquire the next drawable; hold it for encode + present. A nil drawable
@@ -1386,7 +1426,6 @@ impl GpuBackend for MetalBackend {
         if !self.copies.get_mut().is_empty() {
             self.frame_cmd();
         }
-        self.staging_at = None;
         let open = self.open.get_mut().take();
         let s = self.surface_mut(frame.surface);
         if let Some(drawable) = s.current.take() {
