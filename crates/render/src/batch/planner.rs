@@ -38,7 +38,7 @@
 //! ([`BatchFamily::mergeable`]).
 
 use crate::primitive::Rect;
-use crate::transform::Space;
+use crate::transform::{NO_CHAIN, NO_SLOT, Space};
 use viso_gpu::BindGroupId;
 
 /// Which built-in pipeline family a primitive draws through — the coarsest
@@ -411,12 +411,16 @@ pub struct Run {
 }
 
 impl Run {
-    /// The region the run touches once its clip cuts it.
+    /// The region the run touches once its clip cuts it. A run a transform
+    /// root or a moving clip places has its cover where it was painted, and
+    /// the root has moved it since against a clip that stayed: the clip
+    /// cannot cut that cover.
     fn touched(&self) -> Option<Rect> {
         let cover = self.cover?;
+        let fixed = self.item.space.slot == NO_SLOT && self.item.space.chain == NO_CHAIN;
         Some(match self.item.clip {
-            Some(clip) => cover.intersect(clip),
-            None => cover,
+            Some(clip) if fixed => cover.intersect(clip),
+            _ => cover,
         })
     }
 
@@ -822,6 +826,47 @@ mod tests {
         let (draws, _, moved) = planned(&runs);
         assert_eq!(moved, 0);
         assert_eq!(draws.len(), 4, "and the second label must follow its quad");
+    }
+
+    #[test]
+    fn a_clip_cuts_no_draw_a_root_has_moved() {
+        // A row scrolled up into view: painted below the viewport's clip, it
+        // shows inside it now. Its label must stay over its avatar.
+        let moved = Space {
+            slot: 0,
+            ..Space::STATIC
+        };
+        let viewport = Some(rect(0.0, 0.0, 400.0, 300.0));
+        let mut runs = vec![
+            run(
+                BatchFamily::GlyphRun,
+                1,
+                0,
+                1,
+                Some(rect(10.0, 340.0, 40.0, 12.0)),
+            ),
+            run(
+                BatchFamily::Quad,
+                0,
+                0,
+                1,
+                Some(rect(0.0, 400.0, 40.0, 40.0)),
+            ),
+            run(
+                BatchFamily::GlyphRun,
+                1,
+                1,
+                1,
+                Some(rect(10.0, 410.0, 20.0, 20.0)),
+            ),
+        ];
+        for r in &mut runs {
+            r.item.space = moved;
+            r.item.clip = viewport;
+        }
+        let (draws, of, _) = planned(&runs);
+        assert_eq!(of, vec![0, 1, 2], "the avatar's initial draws after it");
+        assert_eq!(draws.len(), 3);
     }
 
     #[test]
