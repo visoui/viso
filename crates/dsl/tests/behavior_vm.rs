@@ -679,6 +679,7 @@ static CUSTOM: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[derive(Debug)]

@@ -1641,7 +1641,7 @@ struct Declarations {
     systems: HashSet<SymbolId>,
     /// Every system's `@query` function, in package order, which a view
     /// reads as `game.<name>()`.
-    queries: Vec<super::infer::game::GameQueryDecl>,
+    queries: Vec<super::infer::session::QueryDecl>,
     /// The root node of each component's view.
     roots: HashMap<SymbolId, ViewRoot>,
     /// Every enum deriving `InputAction`.
@@ -1813,7 +1813,7 @@ impl TypeEnv for ModuleEnv<'_> {
                 .or_else(|| self.inferred.borrow().get(id).cloned()),
             Resolution::Env => Some(Ty::named(environment())),
             Resolution::Theme => Some(Ty::named(theme_record())),
-            Resolution::Local(_) | Resolution::Native(_) | Resolution::Game => None,
+            Resolution::Local(_) | Resolution::Native(_) | Resolution::Session => None,
         }
     }
 
@@ -1836,11 +1836,14 @@ impl TypeEnv for ModuleEnv<'_> {
         self.decls.profile.messages.as_deref()
     }
 
-    fn runs_game(&self) -> bool {
-        !self.decls.systems.is_empty()
+    fn session(&self) -> Option<&'static viso_behavior::native::NativeSession> {
+        if self.decls.systems.is_empty() {
+            return None;
+        }
+        self.natives.sessions().next()
     }
 
-    fn game_queries(&self) -> &[super::infer::game::GameQueryDecl] {
+    fn system_queries(&self) -> &[super::infer::session::QueryDecl] {
         &self.decls.queries
     }
 
@@ -1890,7 +1893,7 @@ impl TypeEnv for ModuleEnv<'_> {
             | Resolution::Native(_)
             | Resolution::Env
             | Resolution::Theme
-            | Resolution::Game => None,
+            | Resolution::Session => None,
         }
     }
 
@@ -1991,7 +1994,7 @@ impl ReadEnv for ModuleEnv<'_> {
             | Resolution::Native(_)
             | Resolution::Env
             | Resolution::Theme
-            | Resolution::Game => None,
+            | Resolution::Session => None,
         }
     }
 }
@@ -2008,7 +2011,7 @@ impl EffectEnv for ModuleEnv<'_> {
             | Resolution::Native(_)
             | Resolution::Env
             | Resolution::Theme
-            | Resolution::Game => None,
+            | Resolution::Session => None,
         }
     }
 
@@ -2261,7 +2264,7 @@ impl ModuleScope {
                                 .signatures
                                 .get(&function)
                                 .map_or(Ty::Unknown, |(_, ret)| ret.clone());
-                            decls.queries.push(super::infer::game::GameQueryDecl {
+                            decls.queries.push(super::infer::session::QueryDecl {
                                 name: name_of(Some(name.clone())),
                                 system: name_of(c.name()),
                                 ret,

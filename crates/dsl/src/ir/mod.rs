@@ -167,7 +167,7 @@ impl LibraryUnit {
                 | Resolution::Native(_)
                 | Resolution::Env
                 | Resolution::Theme
-                | Resolution::Game => None,
+                | Resolution::Session => None,
             })
             .collect();
         LibraryUnit { heads }

@@ -29,7 +29,6 @@ pub(crate) mod asset;
 pub(crate) mod body;
 mod carry;
 mod event;
-pub(crate) mod game;
 mod generic;
 pub(crate) mod interpolation;
 mod lens;
@@ -40,6 +39,7 @@ pub(crate) mod pattern;
 pub(crate) mod promote;
 mod record;
 mod schema;
+pub(crate) mod session;
 mod shorthand;
 pub(crate) mod string;
 pub(crate) mod translate;
@@ -194,15 +194,16 @@ pub trait TypeEnv {
         None
     }
 
-    /// Whether the package declares a system: a view's `game` reads the
-    /// game its root runs.
-    fn runs_game(&self) -> bool {
-        false
+    /// The session a view's root runs, which its binding reads: the one the
+    /// library driving the package's systems declares, if the package
+    /// declares a system.
+    fn session(&self) -> Option<&'static viso_behavior::native::NativeSession> {
+        None
     }
 
-    /// The package's `@query` functions, which a view reads as
-    /// `game.<name>()`.
-    fn game_queries(&self) -> &[game::GameQueryDecl] {
+    /// The package's `@query` functions, which a view reads through its
+    /// session's binding, as `game.<name>()`.
+    fn system_queries(&self) -> &[session::QueryDecl] {
         &[]
     }
 
@@ -335,8 +336,8 @@ pub struct InferCx<'a> {
     types: HashMap<(TextRange, SyntaxKind), Ty>,
     /// Every call bound to a native function, keyed by the call's span.
     native_calls: HashMap<TextRange, NativeCall>,
-    /// Every call reading a game query, keyed by the call's span.
-    game_calls: HashMap<TextRange, viso_schema::view::GameQuery>,
+    /// Every call reading the session, keyed by the call's span.
+    session_calls: HashMap<TextRange, viso_schema::view::SessionRead>,
     /// The whole ticks each tick duration argument of a native call converts
     /// to, keyed by the argument's span.
     ticks: HashMap<TextRange, i64>,
@@ -377,7 +378,7 @@ impl<'a> InferCx<'a> {
             mutable: HashSet::new(),
             types: HashMap::new(),
             native_calls: HashMap::new(),
-            game_calls: HashMap::new(),
+            session_calls: HashMap::new(),
             ticks: HashMap::new(),
             tr_calls: HashMap::new(),
             targets: HashMap::new(),
@@ -648,7 +649,7 @@ impl<'a> InferCx<'a> {
                 self.const_param_ty(id).unwrap_or(Ty::Unknown)
             }
             Some(Resolution::Native(id)) => self.native_value(id, node.text_range()),
-            Some(Resolution::Game) => self.bare_game(node.text_range()),
+            Some(Resolution::Session) => self.bare_session(node.text_range()),
             Some(to) if segments.len() == 1 => self.resolution_ty(&to),
             Some(_) => Ty::Unknown,
             None => match builtin_variant(&segments) {
@@ -668,7 +669,7 @@ impl<'a> InferCx<'a> {
     pub(crate) fn resolution_ty(&self, to: &Resolution) -> Ty {
         match to {
             Resolution::Local(slot) => self.locals.get(slot).cloned().unwrap_or(Ty::Unknown),
-            Resolution::Symbol(_) | Resolution::Env | Resolution::Theme | Resolution::Game => {
+            Resolution::Symbol(_) | Resolution::Env | Resolution::Theme | Resolution::Session => {
                 self.env.resolution_ty(to).unwrap_or(Ty::Unknown)
             }
             Resolution::Native(_) => Ty::Unknown,
@@ -818,8 +819,9 @@ impl<'a> InferCx<'a> {
                     match callee.syntax().kind() {
                         SyntaxKind::PathExpr => {}
                         SyntaxKind::FieldExpr => {
-                            if let Some(name) = self.game_receiver(callee.syntax()) {
-                                return self.game_method_call(&name, &args, expected, node);
+                            if let Some((binding, name)) = self.session_receiver(callee.syntax()) {
+                                return self
+                                    .session_method_call(&binding, &name, &args, expected, node);
                             }
                             if let Some(recv) = first_child_expr(callee.syntax()) {
                                 return match self.infer_expr(&recv, None) {
@@ -2144,7 +2146,7 @@ mod tests {
                 | Resolution::Native(_)
                 | Resolution::Env
                 | Resolution::Theme
-                | Resolution::Game => None,
+                | Resolution::Session => None,
             }
         }
 
@@ -2155,7 +2157,7 @@ mod tests {
                 | Resolution::Native(_)
                 | Resolution::Env
                 | Resolution::Theme
-                | Resolution::Game => None,
+                | Resolution::Session => None,
             }
         }
     }

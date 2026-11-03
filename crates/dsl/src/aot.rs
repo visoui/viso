@@ -37,8 +37,8 @@ use viso_schema::{EdgeTerms, InsetTerms, LengthTerms, NodeLengths, StateValue};
 use viso_shader::program::PackedBrush;
 // The languages a package's shaders are built for.
 use viso_schema::view::{
-    ViewAsset, ViewControl, ViewEnv, ViewGame, ViewHandler, ViewNamed, ViewPackage, ViewShader,
-    ViewState,
+    ViewAsset, ViewControl, ViewEnv, ViewHandler, ViewNamed, ViewPackage, ViewSessionRead,
+    ViewShader, ViewState,
 };
 pub use viso_shader::program::ShaderLang;
 
@@ -315,10 +315,10 @@ pub fn emit_view_package(plan: &CandidatePlan) -> ViewPackage {
             })
         })
         .collect();
-    let game = view
-        .game
+    let session = view
+        .session
         .iter()
-        .map(|read| ViewGame {
+        .map(|read| ViewSessionRead {
             slot: read.slot,
             query: read.query.clone(),
         })
@@ -332,7 +332,7 @@ pub fn emit_view_package(plan: &CandidatePlan) -> ViewPackage {
         controls,
         regions: view.regions.clone(),
         env,
-        game,
+        session,
         named,
         assets: Vec::new(),
         shaders: Vec::new(),

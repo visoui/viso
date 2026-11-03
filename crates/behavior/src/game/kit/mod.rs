@@ -416,6 +416,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The Kit methods that cue a sound.

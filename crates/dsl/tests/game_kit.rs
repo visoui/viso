@@ -391,6 +391,7 @@ static GAUGE: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[test]

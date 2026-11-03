@@ -69,6 +69,7 @@ static API: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 const SOURCE: &str = r#"

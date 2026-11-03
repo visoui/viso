@@ -6,7 +6,7 @@
 use alloc::rc::Rc;
 use core::cell::Cell;
 
-use crate::native::NativeLibrary;
+use crate::native::{NativeLibrary, NativeSession, Param, SchemaTy};
 
 /// The pause a view asks of its game, shared by the view's VM and the
 /// session.
@@ -30,8 +30,9 @@ impl GameControl {
     }
 }
 
-/// The actions a view's `game` binding lowers to: without a [`GameControl`]
-/// (the view runs no game) they do nothing.
+/// The session a view reads as `game`: whether the game is paused, its tick,
+/// and the actions `pause` and `resume`, which without a [`GameControl`]
+/// (the view runs no game) do nothing.
 pub static SESSION: NativeLibrary = NativeLibrary {
     path: "viso::game::session",
     version: 1,
@@ -53,6 +54,20 @@ pub static SESSION: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: Some(NativeSession {
+        binding: "game",
+        reads: &[
+            Param {
+                name: "is_paused",
+                ty: SchemaTy::Bool,
+            },
+            Param {
+                name: "tick",
+                ty: SchemaTy::I64,
+            },
+        ],
+        actions: &["pause", "resume"],
+    }),
 };
 
 /// The path of the action `game.pause()` calls.

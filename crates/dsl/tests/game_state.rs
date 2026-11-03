@@ -49,6 +49,7 @@ static FX: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 fn natives() -> Arc<Natives> {

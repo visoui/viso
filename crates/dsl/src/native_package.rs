@@ -452,6 +452,7 @@ mod tests {
         traits: &[],
         derives: &[],
         widgets: &[],
+        session: None,
     };
 
     #[test]
@@ -506,6 +507,7 @@ mod tests {
         traits: &[],
         derives: &[],
         widgets: &[],
+        session: None,
     };
 
     /// `cargo metadata` for an app `app` declaring its own natives, with the

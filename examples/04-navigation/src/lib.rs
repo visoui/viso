@@ -42,6 +42,7 @@ static MAIL: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The app: the shell over the router view, the navigator kept for links.

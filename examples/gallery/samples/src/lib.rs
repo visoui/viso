@@ -132,6 +132,7 @@ pub static WIDGETS: &[WidgetImpl] = &[
 
 static SAMPLES: NativeLibrary = NativeLibrary {
     path: "samples",
+    session: None,
     version: 1,
     functions: &[],
     types: &[],

@@ -607,6 +607,7 @@ fn intern_library(
                 traits: &[],
                 derives: &[],
                 widgets: &[],
+                session: None,
             }))
         })
     })

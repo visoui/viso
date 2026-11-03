@@ -144,6 +144,7 @@ static GALLERY: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The app: the shell over the router, the navigator kept for links.

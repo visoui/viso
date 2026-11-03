@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::{
-    NativeDerive, NativeFunction, NativeId, NativeLibrary, NativeTrait, NativeType, NativeWidget,
-    standard,
+    NativeDerive, NativeFunction, NativeId, NativeLibrary, NativeSession, NativeTrait, NativeType,
+    NativeWidget, standard,
 };
 
 /// A registered native function or handle method.
@@ -292,6 +292,17 @@ impl Natives {
                 return Ok(());
             }
         }
+        if let Some(session) = &library.session
+            && let Some((other, _)) = self.session(session.binding)
+        {
+            return Err(conflict(
+                library.path,
+                format!(
+                    "`{}` and `{}` both declare the session a view reads as `{}`",
+                    other.path, library.path, session.binding
+                ),
+            ));
+        }
         let mut functions = Vec::new();
         let mut types = Vec::new();
         let mut variants = Vec::new();
@@ -545,6 +556,22 @@ impl Natives {
             Item::Variant(variant) => Some(*variant),
             Item::Function(_) | Item::Type(_) | Item::Trait(_) => None,
         }
+    }
+
+    /// The session a view reads through `binding`, and its library.
+    pub fn session(
+        &self,
+        binding: &str,
+    ) -> Option<(&'static NativeLibrary, &'static NativeSession)> {
+        self.libraries.iter().find_map(|l| {
+            let session = l.session.as_ref()?;
+            (session.binding == binding).then_some((*l, session))
+        })
+    }
+
+    /// Every library's session, in registration order.
+    pub fn sessions(&self) -> impl Iterator<Item = &'static NativeSession> + '_ {
+        self.libraries.iter().filter_map(|l| l.session.as_ref())
     }
 
     /// The derive `name`.

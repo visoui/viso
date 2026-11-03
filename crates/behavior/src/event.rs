@@ -74,6 +74,7 @@ pub static EVENT: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The library the methods of an event call.

@@ -37,7 +37,7 @@ use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::Natives;
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
-use viso_schema::view::GameQuery;
+use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
 use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
@@ -187,9 +187,32 @@ pub struct GameSession {
     control: GameControl,
 }
 
+/// A value every game has, which a view reads by its name in the session's
+/// schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standard {
+    /// `is_paused`.
+    Paused,
+    /// `tick`.
+    Tick,
+}
+
+impl Standard {
+    /// The value read by `name`.
+    fn named(name: &str) -> Option<Standard> {
+        match name {
+            "is_paused" => Some(Standard::Paused),
+            "tick" => Some(Standard::Tick),
+            _ => None,
+        }
+    }
+}
+
 /// A query the views of a session observe, and what it last returned.
 struct Observed {
-    query: GameQuery,
+    query: SessionRead,
+    /// The standard value it reads, resolved once.
+    standard: Option<Standard>,
     /// The system and the chunk a system's query runs, `None` for a standard
     /// query or one the running build does not declare.
     target: Option<(usize, u32)>,
@@ -323,16 +346,21 @@ impl GameSession {
     /// Observes `query` for a view read whose revision cell is `cell`: the
     /// session runs it from now on once a frame, and raises `cell` each time
     /// its value changes. The query runs at once the first time.
-    pub fn observe(&mut self, query: &GameQuery, cell: StateId) {
+    pub fn observe(&mut self, query: &SessionRead, cell: StateId) {
         let at = match self.observed.iter().position(|o| o.query == *query) {
             Some(at) => at,
             None => {
                 let target = self.target(query);
-                if target.is_none() && matches!(query, GameQuery::System { .. }) {
+                let standard = match query {
+                    SessionRead::Value(name) => Standard::named(name),
+                    SessionRead::System { .. } => None,
+                };
+                if target.is_none() && standard.is_none() {
                     queue_fault(format!("the game has no query {}", query_name(query)));
                 }
                 self.observed.push(Observed {
                     query: query.clone(),
+                    standard,
                     target,
                     value: Value::Nil,
                     revision: 0,
@@ -353,7 +381,7 @@ impl GameSession {
     }
 
     /// What `query` last returned, `None` when no view observes it.
-    pub fn query_value(&self, query: &GameQuery) -> Option<&Value> {
+    pub fn query_value(&self, query: &SessionRead) -> Option<&Value> {
         self.observed
             .iter()
             .find(|o| o.query == *query)
@@ -361,8 +389,8 @@ impl GameSession {
     }
 
     /// The system and chunk of `query` in the running build.
-    fn target(&self, query: &GameQuery) -> Option<(usize, u32)> {
-        let GameQuery::System { system, function } = query else {
+    fn target(&self, query: &SessionRead) -> Option<(usize, u32)> {
+        let SessionRead::System { system, function } = query else {
             return None;
         };
         let module = self.scheduler.vm().module();
@@ -380,13 +408,11 @@ impl GameSession {
     fn run_query(&mut self, at: usize) {
         let observed = &self.observed[at];
         let clock = self.scheduler.clock();
-        let value = match (&observed.query, observed.target) {
-            (GameQuery::Paused, _) => Ok(Value::bool(clock.paused())),
-            (GameQuery::Tick, _) => Ok(Value::Int(clock.tick() as i64)),
-            (GameQuery::System { .. }, Some((system, chunk))) => {
-                self.scheduler.query(system, chunk)
-            }
-            (GameQuery::System { .. }, None) => return,
+        let value = match (observed.standard, observed.target) {
+            (Some(Standard::Paused), _) => Ok(Value::bool(clock.paused())),
+            (Some(Standard::Tick), _) => Ok(Value::Int(clock.tick() as i64)),
+            (None, Some((system, chunk))) => self.scheduler.query(system, chunk),
+            (None, None) => return,
         };
         let observed = &mut self.observed[at];
         match value {
@@ -872,11 +898,10 @@ fn game_key(key: Key) -> Option<GameKey> {
 }
 
 /// How `query` is spelled in a view.
-fn query_name(query: &GameQuery) -> String {
+fn query_name(query: &SessionRead) -> String {
     match query {
-        GameQuery::Paused => "`game.is_paused()`".into(),
-        GameQuery::Tick => "`game.tick()`".into(),
-        GameQuery::System { system, function } => format!("`{system}.{function}`"),
+        SessionRead::Value(name) => format!("`game.{name}()`"),
+        SessionRead::System { system, function } => format!("`{system}.{function}`"),
     }
 }
 
@@ -964,8 +989,8 @@ pub fn mount_view_game(store: &mut NodeStore, host: &Rc<RefCell<crate::ViewHost>
 
 /// Links the game slots of an embedded view's host once its tree is built,
 /// then starts the game on `root` and lets the view read it: each read is a
-/// slot and its query, a tag (`0` paused, `1` tick, `2` a system's) with the
-/// system's and function's names.
+/// slot and its read, a tag (`0` a standard value, by its name, `1` a
+/// system's query, by the system's and function's names) and the names.
 #[doc(hidden)]
 pub fn __link_game(
     cx: &mut viso_ui::BuildCx<'_>,
@@ -975,12 +1000,11 @@ pub fn __link_game(
 ) {
     cx.structure(|cx| {
         if let Ok(mut view) = host.try_borrow_mut() {
-            for &(slot, tag, system, function) in reads {
+            for &(slot, tag, name, function) in reads {
                 let query = match tag {
-                    0 => GameQuery::Paused,
-                    1 => GameQuery::Tick,
-                    _ => GameQuery::System {
-                        system: system.into(),
+                    0 => SessionRead::Value(name.into()),
+                    _ => SessionRead::System {
+                        system: name.into(),
                         function: function.into(),
                     },
                 };

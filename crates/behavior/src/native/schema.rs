@@ -19,9 +19,9 @@ use viso_ende::{JsonValue, JsonWriter};
 
 use super::{
     DerivePayload, Determinism, HookDomain, NativeCx, NativeDerive, NativeError, NativeFunction,
-    NativeHook, NativeKind, NativeLibrary, NativeTrait, NativeType, NativeWidget, Natives,
-    Ownership, Param, SchemaTy, TARGET_PLATFORMS, ThreadDomain, VariantFields, WidgetEvent,
-    WidgetProperty,
+    NativeHook, NativeKind, NativeLibrary, NativeSession, NativeTrait, NativeType, NativeWidget,
+    Natives, Ownership, Param, SchemaTy, TARGET_PLATFORMS, ThreadDomain, VariantFields,
+    WidgetEvent, WidgetProperty,
 };
 use crate::value::Value;
 
@@ -65,6 +65,11 @@ pub fn write(libraries: &[&NativeLibrary]) -> Result<String, String> {
             write_derive(&mut head, d);
         }
         head.end_array();
+        head.name("session");
+        match &library.session {
+            Some(session) => write_session(&mut head, session),
+            None => head.null(),
+        }
         head.end_object();
         let head = head.into_string();
         out.push_str(if i == 0 { "\n    " } else { ",\n    " });
@@ -308,6 +313,22 @@ fn widget(widget: &NativeWidget) -> String {
     w.into_string()
 }
 
+/// A session: its binding, reads and actions.
+fn write_session(w: &mut JsonWriter, session: &NativeSession) {
+    w.begin_object();
+    w.name("binding");
+    w.string(session.binding);
+    w.name("reads");
+    params(w, session.reads);
+    w.name("actions");
+    w.begin_array();
+    for action in session.actions {
+        w.string(action);
+    }
+    w.end_array();
+    w.end_object();
+}
+
 /// A derive and its rules.
 fn write_derive(w: &mut JsonWriter, d: &NativeDerive) {
     w.begin_object();
@@ -481,6 +502,10 @@ fn parse(text: &str) -> Result<Vec<&'static NativeLibrary>, String> {
                     .map(read_widget)
                     .collect::<Result<Vec<_>, _>>()?,
             };
+            let session = match library.get("session") {
+                None | Some(JsonValue::Null) => None,
+                Some(session) => Some(read_session(session)?),
+            };
             Ok(&*Box::leak(Box::new(NativeLibrary {
                 path,
                 version: number(library, "version")?,
@@ -489,6 +514,7 @@ fn parse(text: &str) -> Result<Vec<&'static NativeLibrary>, String> {
                 traits: Box::leak(traits.into_boxed_slice()),
                 derives: Box::leak(derives.into_boxed_slice()),
                 widgets: Box::leak(widgets.into_boxed_slice()),
+                session,
             })))
         })
         .collect()
@@ -718,6 +744,18 @@ fn native_type(json: &JsonValue) -> Result<NativeType, String> {
     })
 }
 
+fn read_session(json: &JsonValue) -> Result<NativeSession, String> {
+    let actions = array(json, "actions")?
+        .iter()
+        .map(|a| a.as_str().map(leak).ok_or("a session action is not a name"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(NativeSession {
+        binding: leak(string(json, "binding")?),
+        reads: read_params(json, "reads")?,
+        actions: Box::leak(actions.into_boxed_slice()),
+    })
+}
+
 fn read_derive(json: &JsonValue) -> Result<NativeDerive, String> {
     let payload = match json.get("payload") {
         Some(p) if p.as_str() == Some("unit") => DerivePayload::Unit,
@@ -919,6 +957,7 @@ mod tests {
             .max_variants(8)
             .fallback("phone::Tag")],
         widgets: &[],
+        session: None,
     };
 
     #[test]
@@ -996,6 +1035,14 @@ mod tests {
             .properties(&[&GAUGE_PROPS])
             .events(&[&GAUGE_EVENTS])
             .interactive()],
+        session: Some(NativeSession {
+            binding: "dial",
+            reads: &[Param {
+                name: "turns",
+                ty: SchemaTy::I64,
+            }],
+            actions: &["reset"],
+        }),
     };
 
     #[test]
@@ -1005,6 +1052,7 @@ mod tests {
         assert_eq!(write(&back).unwrap(), text);
         assert_eq!(back[0].traits, DIALS.traits);
         assert_eq!(back[0].widgets, DIALS.widgets);
+        assert_eq!(back[0].session, DIALS.session);
         let natives = Natives::with(&back).unwrap();
         let gauge = natives.widget("Gauge").unwrap();
         assert_eq!(gauge.own_property("label"), Some(1));
@@ -1022,6 +1070,7 @@ mod tests {
             traits: &[],
             derives: &[],
             widgets: &[NativeWidget::new("Pile", super::super::WidgetNode::Stack)],
+            session: None,
         };
         let error = write(&[&STACKED]).unwrap_err();
         assert!(error.contains("`stacked::Pile`"), "{error}");
@@ -1037,6 +1086,7 @@ mod tests {
             traits: &[],
             derives: &[],
             widgets: &[],
+            session: None,
         };
         let error = write(&[&PHONE]).unwrap_err();
         assert!(

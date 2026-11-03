@@ -25,6 +25,7 @@ static GAUGE_EVENTS: [WidgetEvent; 4] = [
 
 static DIALS: NativeLibrary = NativeLibrary {
     path: "dials",
+    session: None,
     version: 1,
     functions: &[],
     types: &[],

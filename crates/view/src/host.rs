@@ -17,7 +17,7 @@ use viso_behavior::{
     Start, Text, Value, Vm,
 };
 use viso_ende::DecodeError;
-use viso_schema::view::GameQuery;
+use viso_schema::view::SessionRead;
 use viso_ui::adaptive::{AdaptiveEnv, AnchorId, EnvField};
 use viso_ui::context::UpdateCx;
 use viso_ui::resource::ResourceId;
@@ -188,7 +188,7 @@ enum Link {
 #[derive(Debug, Clone)]
 struct GameLink {
     slot: u32,
-    query: GameQuery,
+    query: SessionRead,
     cell: StateId,
     /// The revision the slot was last filled at.
     seen: Option<StateValue>,
@@ -877,7 +877,7 @@ impl ViewHost {
     /// Fills state slot `slot` with the game query `query`, refilled each
     /// time the session reports a new value. Returns `false`, linking
     /// nothing, for a slot out of range.
-    pub fn link_game(&mut self, slot: usize, query: GameQuery, states: &mut StateStore) -> bool {
+    pub fn link_game(&mut self, slot: usize, query: SessionRead, states: &mut StateStore) -> bool {
         if slot >= self.mirror.len() {
             return false;
         }

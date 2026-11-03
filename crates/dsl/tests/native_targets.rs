@@ -23,6 +23,7 @@ static HAPTICS: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 const BELL: &str = r#"

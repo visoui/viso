@@ -60,10 +60,12 @@ pub enum Resolution {
     Env,
     /// The `theme` a view reads, typed `Theme`: the other context binding.
     Theme,
-    /// The game a view's root runs, read only through the calls
-    /// `game.<query>()`, `game.is_paused()`, `game.tick()`, `game.pause()` and
-    /// `game.resume()`.
-    Game,
+    /// The session a view's root runs, read only through calls on the
+    /// binding a native library declares for it ([`NativeSession`]): `game`
+    /// for a game, as in `game.tick()`, `game.pause()` and `game.score()`.
+    ///
+    /// [`NativeSession`]: viso_behavior::native::NativeSession
+    Session,
 }
 
 impl Resolution {
@@ -73,7 +75,9 @@ impl Resolution {
         match self {
             Resolution::Symbol(id) => Some(Ty::named(id)),
             Resolution::Native(id) => Some(Ty::native(id)),
-            Resolution::Local(_) | Resolution::Env | Resolution::Theme | Resolution::Game => None,
+            Resolution::Local(_) | Resolution::Env | Resolution::Theme | Resolution::Session => {
+                None
+            }
         }
     }
 }
@@ -1214,7 +1218,6 @@ const ENV: &str = "env";
 const THEME: &str = "theme";
 
 /// The name of the game a view's root runs.
-const GAME: &str = "game";
 
 /// The code of a read of `env` or `theme` outside the View execution domain.
 const ENV_OUTSIDE_VIEW: &str = "E2111";
@@ -2515,17 +2518,19 @@ impl<'a> ModulePass<'a> {
                 ));
             }
             Resolution::Theme
-        } else if head.text() == GAME && self.native_base(name).is_none() {
+        } else if self.natives.session(&head.text()).is_some() && self.native_base(name).is_none() {
             if !self.in_view {
                 self.errors.push(Diagnostic::error(
                     ENV_OUTSIDE_VIEW,
                     head.text_range(),
-                    "`game` is read only in a view: its items, property bindings, \
-                     conditions and handlers"
-                        .to_string(),
+                    format!(
+                        "`{}` is read only in a view: its items, property bindings, \
+                         conditions and handlers",
+                        head.text()
+                    ),
                 ));
             }
-            Resolution::Game
+            Resolution::Session
         } else {
             // Possibly a native/schema name; not diagnosed at this layer.
             return false;

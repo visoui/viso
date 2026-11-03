@@ -22,7 +22,7 @@
 //! | assets    | assets | per asset a `u64` id, a `u32` length, four zero bytes, the bytes, padding to eight |
 //! | shaders   | shaders | per shader a `u32` length, four zero bytes, the packed brush, padding to eight |
 //! | named     | nodes | 8-byte records: `NodeRef` key, node |
-//! | game      | reads | a `u32` slot, then the encoded [`GameQuery`] |
+//! | session   | reads | a `u32` slot, then the encoded [`SessionRead`] |
 //!
 //! Fixed-width records are read in place; the bytes of an asset and of a
 //! shader start aligned, so a decoder reads them from mapped flash where they
@@ -72,8 +72,8 @@ pub struct ViewPackage {
     /// The static nodes the view's actions and handlers reach as a
     /// `NodeRef`, ascending by key.
     pub named: Vec<ViewNamed>,
-    /// The game queries the view reads.
-    pub game: Vec<ViewGame>,
+    /// What the view reads of the session its root runs.
+    pub session: Vec<ViewSessionRead>,
     /// The assets the view can show, ascending by resource.
     pub assets: Vec<ViewAsset>,
     /// The view's shader table: each shader its shader views paint with, in
@@ -119,14 +119,12 @@ pub struct ViewEnv {
     pub anchor: u32,
 }
 
-/// A query of the game a view's root runs: what a HUD reads of
-/// the game's state.
+/// What a view reads of the session its root runs, as a HUD reads its game.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum GameQuery {
-    /// Whether the game's clock is paused.
-    Paused,
-    /// The game's fixed tick.
-    Tick,
+pub enum SessionRead {
+    /// A value every session of its library has, by the name the library's
+    /// schema gives it (`tick`).
+    Value(Box<str>),
     /// A system's `@query` function, by the system's and the function's
     /// names.
     System {
@@ -135,16 +133,18 @@ pub enum GameQuery {
     },
 }
 
-/// The longest system or function name a [`GameQuery`] carries.
+/// The longest name a [`SessionRead`] carries.
 pub const MAX_QUERY_NAME: usize = 256;
 
-impl Encode for GameQuery {
+impl Encode for SessionRead {
     fn encode(&self, enc: &mut Encoder) {
         match self {
-            GameQuery::Paused => enc.write_u8(0),
-            GameQuery::Tick => enc.write_u8(1),
-            GameQuery::System { system, function } => {
-                enc.write_u8(2);
+            SessionRead::Value(name) => {
+                enc.write_u8(0);
+                enc.write_str(name);
+            }
+            SessionRead::System { system, function } => {
+                enc.write_u8(1);
                 enc.write_str(system);
                 enc.write_str(function);
             }
@@ -152,36 +152,36 @@ impl Encode for GameQuery {
     }
 }
 
-impl Decode for GameQuery {
+impl Decode for SessionRead {
     fn decode(dec: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         let offset = dec.position();
-        Ok(match dec.read_u8()? {
-            0 => GameQuery::Paused,
-            1 => GameQuery::Tick,
-            2 => {
-                let mut name = || {
-                    let offset = dec.position();
-                    let name = dec.read_str()?;
-                    if name.is_empty() || name.len() > MAX_QUERY_NAME {
-                        return Err(DecodeError::Malformed { offset });
-                    }
-                    Ok(Box::from(name))
-                };
+        let tag = dec.read_u8()?;
+        let mut name = || {
+            let offset = dec.position();
+            let name = dec.read_str()?;
+            if name.is_empty() || name.len() > MAX_QUERY_NAME {
+                return Err(DecodeError::Malformed { offset });
+            }
+            Ok(Box::from(name))
+        };
+        Ok(match tag {
+            0 => SessionRead::Value(name()?),
+            1 => {
                 let system = name()?;
                 let function = name()?;
-                GameQuery::System { system, function }
+                SessionRead::System { system, function }
             }
             _ => return Err(DecodeError::Malformed { offset }),
         })
     }
 }
 
-/// A game query a view reads, and the component's state slot holding its
+/// A session read a view makes, and the component's state slot holding its
 /// value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewGame {
+pub struct ViewSessionRead {
     pub slot: u32,
-    pub query: GameQuery,
+    pub query: SessionRead,
 }
 
 /// A static node of [`ViewPackage::ui`] its component reaches as a `NodeRef`.
@@ -244,7 +244,7 @@ const ENV: u32 = 7;
 const ASSETS: u32 = 8;
 const SHADERS: u32 = 9;
 const NAMED: u32 = 10;
-const GAME: u32 = 11;
+const SESSION: u32 = 11;
 const SECTIONS: u32 = 12;
 
 /// The bytes of a state, handler and env record.
@@ -413,7 +413,7 @@ pub struct ViewPackageView<'a> {
     assets: Section<'a>,
     shaders: Section<'a>,
     named: Section<'a>,
-    game: Section<'a>,
+    session: Section<'a>,
 }
 
 impl<'a> ViewPackageView<'a> {
@@ -479,7 +479,7 @@ impl<'a> ViewPackageView<'a> {
             assets: section(ASSETS),
             shaders: section(SHADERS),
             named: section(NAMED),
-            game: section(GAME),
+            session: section(SESSION),
         };
         let nodes = view.ui.node_count();
         let node = |index: u32| (index as usize) < nodes;
@@ -532,10 +532,10 @@ impl<'a> ViewPackageView<'a> {
             read_aligned(&mut dec)?;
         }
         dec.finish()?;
-        let mut dec = view.game.decoder();
-        for _ in 0..view.game.items {
+        let mut dec = view.session.decoder();
+        for _ in 0..view.session.items {
             dec.read_u32()?;
-            GameQuery::decode(&mut dec)?;
+            SessionRead::decode(&mut dec)?;
         }
         dec.finish()?;
         Ok((view, sections.end()))
@@ -567,17 +567,17 @@ impl<'a> ViewPackageView<'a> {
         records.map(|r| named_of(r))
     }
 
-    /// The game queries the view reads, each decoded as it is reached.
-    pub fn game(&self) -> impl ExactSizeIterator<Item = ViewGame> + 'a {
-        let mut dec = self.game.decoder();
-        (0..self.game.items).map(move |_| {
+    /// What the view reads of its session, each decoded as it is reached.
+    pub fn session(&self) -> impl ExactSizeIterator<Item = ViewSessionRead> + 'a {
+        let mut dec = self.session.decoder();
+        (0..self.session.items).map(move |_| {
             let mut read = || {
-                Ok::<_, DecodeError>(ViewGame {
+                Ok::<_, DecodeError>(ViewSessionRead {
                     slot: dec.read_u32()?,
-                    query: GameQuery::decode(&mut dec)?,
+                    query: SessionRead::decode(&mut dec)?,
                 })
             };
-            read().expect("the view validated every game read")
+            read().expect("the view validated every session read")
         })
     }
 
@@ -636,7 +636,7 @@ impl<'a> ViewPackageView<'a> {
             regions: self.regions(),
             env: self.env().collect(),
             named: self.named().collect(),
-            game: self.game().collect(),
+            session: self.session().collect(),
             assets: self
                 .assets()
                 .map(|(id, bytes)| ViewAsset {
@@ -723,11 +723,11 @@ impl ViewPackage {
             count(self.named.len())
         });
         sections.section(enc, |enc| {
-            for read in &self.game {
+            for read in &self.session {
                 enc.write_u32(read.slot);
                 read.query.encode(enc);
             }
-            count(self.game.len())
+            count(self.session.len())
         });
         sections.finish();
     }
@@ -829,17 +829,17 @@ mod tests {
                     node: 0,
                 },
             ],
-            game: vec![
-                ViewGame {
+            session: vec![
+                ViewSessionRead {
                     slot: 2,
-                    query: GameQuery::System {
+                    query: SessionRead::System {
                         system: "Rules".into(),
                         function: "score".into(),
                     },
                 },
-                ViewGame {
+                ViewSessionRead {
                     slot: 3,
-                    query: GameQuery::Paused,
+                    query: SessionRead::Value("is_paused".into()),
                 },
             ],
             assets: vec![

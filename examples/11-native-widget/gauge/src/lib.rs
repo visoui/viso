@@ -21,6 +21,7 @@ pub static WIDGETS: &[WidgetImpl] = &[WidgetImpl {
 
 static DIALS: NativeLibrary = NativeLibrary {
     path: "dials",
+    session: None,
     version: 1,
     functions: &[],
     types: &[],

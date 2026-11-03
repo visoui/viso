@@ -27,6 +27,7 @@ static TEST: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 static TEST_V2: NativeLibrary = NativeLibrary { version: 2, ..TEST };
@@ -43,6 +44,7 @@ static OTHER_UPPER: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 static TWICE: NativeLibrary = NativeLibrary {
@@ -56,6 +58,7 @@ static TWICE: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[test]
@@ -326,6 +329,7 @@ static ROW_AGAIN: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[NativeWidget::new("Row", WidgetNode::Leaf)],
+    session: None,
 };
 
 #[test]

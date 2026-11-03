@@ -196,7 +196,7 @@ impl Domains {
             for &(at, to) in inside {
                 match to {
                     Resolution::Symbol(s) => mentions.push((s, at)),
-                    Resolution::Env | Resolution::Theme | Resolution::Game => uses_env.push(at),
+                    Resolution::Env | Resolution::Theme | Resolution::Session => uses_env.push(at),
                     Resolution::Local(_) | Resolution::Native(_) => {}
                 }
             }

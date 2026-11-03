@@ -55,6 +55,7 @@ static SHOP: NativeLibrary = NativeLibrary {
         NativeDerive::unit("Order").plain(3),
     ],
     widgets: &[],
+    session: None,
 };
 
 fn natives() -> Arc<Natives> {

@@ -482,6 +482,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
         NativeDerive::unit(audio::AUDIO_EVENT_DERIVE).single(),
     ],
     widgets: &[],
+    session: None,
 };
 
 #[cfg(test)]

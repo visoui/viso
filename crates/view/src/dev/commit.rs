@@ -1257,7 +1257,7 @@ fn mount_behavior(
                 mirrored.link_env(read.slot as usize, read.field, anchor, rt.states);
             }
             mirrored.prune_env(rt.states);
-            for read in &package.game {
+            for read in &package.session {
                 mirrored.link_game(read.slot as usize, read.query.clone(), rt.states);
             }
             mirrored.prune_game(rt.states);

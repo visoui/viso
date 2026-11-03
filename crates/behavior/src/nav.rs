@@ -112,4 +112,5 @@ pub static NAV: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };

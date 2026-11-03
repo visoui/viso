@@ -128,6 +128,7 @@ static SHOUT: viso_behavior::native::NativeLibrary = viso_behavior::native::Nati
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[test]

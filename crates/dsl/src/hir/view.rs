@@ -177,7 +177,7 @@ pub(crate) fn check_view<'a>(
             | Resolution::Native(_)
             | Resolution::Env
             | Resolution::Theme
-            | Resolution::Game => None,
+            | Resolution::Session => None,
         })
         .collect();
     let mut walk = ViewWalk {
@@ -247,7 +247,7 @@ pub(crate) fn check_percent_flow(
                 | Resolution::Native(_)
                 | Resolution::Env
                 | Resolution::Theme
-                | Resolution::Game => None,
+                | Resolution::Session => None,
             })
             .collect()
     };

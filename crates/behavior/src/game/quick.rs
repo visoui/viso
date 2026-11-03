@@ -140,4 +140,5 @@ pub static QUICK: NativeLibrary = NativeLibrary {
     }],
     derives: &[],
     widgets: &[],
+    session: None,
 };

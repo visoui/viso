@@ -686,6 +686,25 @@ pub struct NativeTrait {
     pub hooks: &'static [NativeHook],
 }
 
+/// What a view reads of the session its root runs, and asks of it: a
+/// library driving a package's systems declares it, and a view reaches it
+/// through a binding, as in `game.tick()` and `game.pause()`.
+///
+/// Through the binding a view calls each of [`reads`](Self::reads) and each
+/// `@query fn` of the package's systems, all without arguments, and each of
+/// [`actions`](Self::actions). The session's host keeps the values a view
+/// reads current; an action is the library's function of that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NativeSession {
+    /// The name a view reads it by.
+    pub binding: &'static str,
+    /// The values every session has, each its name and type.
+    pub reads: &'static [Param],
+    /// The actions a view asks of it: functions of the library, by name,
+    /// taking no arguments.
+    pub actions: &'static [&'static str],
+}
+
 /// What the variants of an enum deriving a [`NativeDerive`] may carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DerivePayload {
@@ -774,6 +793,9 @@ pub struct NativeLibrary {
     pub derives: &'static [NativeDerive],
     /// Its widgets, which a view names by their bare type name.
     pub widgets: &'static [NativeWidget],
+    /// The session a view of a package whose systems it drives reads, if it
+    /// has one.
+    pub session: Option<NativeSession>,
 }
 
 /// A stable numeric identity of a native function, type, trait or trait hook:

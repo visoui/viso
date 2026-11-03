@@ -14,4 +14,5 @@ pub static WIDGETS: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: viso_schema::widgets::STANDARD,
+    session: None,
 };

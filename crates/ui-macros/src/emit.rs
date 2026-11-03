@@ -37,7 +37,7 @@ use viso_dsl::ir::ui_ir::{
     TrackSizing, UiItem, UiNode, UiTree,
 };
 use viso_dsl::resolve::SymbolId;
-use viso_dsl::view_behavior::{Control, GameQuery, Switched, ViewBehavior, When};
+use viso_dsl::view_behavior::{Control, SessionRead, Switched, ViewBehavior, When};
 
 /// Lowers a view's [`UiTree`] + [`BindingIr`] to the builder expression.
 ///
@@ -98,7 +98,7 @@ pub fn emit_view(
         next_static: 0,
         record_ids: regions.is_some()
             || behavior
-                .is_some_and(|b| !b.env.is_empty() || !b.named.is_empty() || !b.game.is_empty()),
+                .is_some_and(|b| !b.env.is_empty() || !b.named.is_empty() || !b.session.is_empty()),
         static_keys: Vec::new(),
         shown: Vec::new(),
         kinds,
@@ -125,13 +125,12 @@ pub fn emit_view(
         } else {
             quote! { ::viso::__private::viso_view::__link_env(cx, &__viso_host, &__viso_ids, &[#(#reads),*]); }
         };
-        let game = (!behavior.game.is_empty()).then(|| {
-            let reads = behavior.game.iter().map(|read| {
+        let game = (!behavior.session.is_empty()).then(|| {
+            let reads = behavior.session.iter().map(|read| {
                 let slot = read.slot as usize;
                 let (tag, system, function) = match &read.query {
-                    GameQuery::Paused => (0u8, "", ""),
-                    GameQuery::Tick => (1u8, "", ""),
-                    GameQuery::System { system, function } => (2u8, &**system, &**function),
+                    SessionRead::Value(name) => (0u8, &**name, ""),
+                    SessionRead::System { system, function } => (1u8, &**system, &**function),
                 };
                 quote! { (#slot, #tag, #system, #function) }
             });

@@ -33,6 +33,7 @@ static MAIL: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// A stack of route values.

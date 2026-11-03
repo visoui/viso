@@ -627,6 +627,7 @@ pub static I18N: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[cfg(test)]

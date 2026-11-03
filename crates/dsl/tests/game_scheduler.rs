@@ -352,6 +352,7 @@ static TWIN: NativeLibrary = NativeLibrary {
     ],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 #[test]

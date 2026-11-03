@@ -620,7 +620,7 @@ mod tests {
                 | Resolution::Native(_)
                 | Resolution::Env
                 | Resolution::Theme
-                | Resolution::Game => None,
+                | Resolution::Session => None,
             }
         }
 

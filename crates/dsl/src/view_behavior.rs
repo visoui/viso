@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use viso_behavior::{Budget, Module, Vm};
 use viso_schema::view::control::RustEntries;
-pub use viso_schema::view::{Control, ControlInput, GameQuery, LookArm, Switched, When};
+pub use viso_schema::view::{Control, ControlInput, LookArm, SessionRead, Switched, When};
 use viso_schema::view::{ControlKind, EventRoute, LayoutSlot, Route, ViewRegions};
 use viso_schema::{EnvField, StateValue};
 use viso_shader::program::BrushLayout;
@@ -75,8 +75,8 @@ pub struct ViewBehavior {
     controls: Vec<(NodeKey, Control)>,
     /// Each `env` field the view reads.
     pub env: Vec<EnvRead>,
-    /// Each game query the view reads.
-    pub game: Vec<GameRead>,
+    /// Each session read the view makes.
+    pub session: Vec<SessionReadSlot>,
     /// Each node its component's actions and handlers reach as a `NodeRef`,
     /// by ascending key: the static ones the view mounts with it, the ones
     /// regions mount carrying theirs in their templates.
@@ -126,13 +126,13 @@ pub struct EnvRead {
     pub anchor: NodeKey,
 }
 
-/// A game query a view reads.
+/// A session read a view makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameRead {
+pub struct SessionReadSlot {
     /// The component's state slot holding it.
     pub slot: u32,
     /// The query.
-    pub query: GameQuery,
+    pub query: SessionRead,
 }
 
 impl ViewBehavior {
@@ -490,10 +490,10 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
             })
         })
         .collect();
-    let game = layout
-        .game
+    let session = layout
+        .session
         .iter()
-        .map(|read| GameRead {
+        .map(|read| SessionReadSlot {
             slot: read.slot,
             query: read.query.clone(),
         })
@@ -537,7 +537,7 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
         routes,
         controls,
         env,
-        game,
+        session,
         named,
         shaders: shaders.into_iter().map(|(_, brush)| brush).collect(),
         islands,

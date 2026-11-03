@@ -260,7 +260,7 @@ fn mount<'a>(
             let anchor = node_ids.get(read.anchor as usize).copied().flatten();
             host.link_env(read.slot as usize, read.field, anchor, states);
         }
-        for read in view.game() {
+        for read in view.session() {
             host.link_game(read.slot as usize, read.query, states);
         }
     }

@@ -34,6 +34,7 @@
 //!     traits: &[],
 //!     derives: &[],
 //!     widgets: &[],
+//!     session: None,
 //! };
 //!
 //! #[test]
@@ -73,6 +74,7 @@
 //!     traits: &[],
 //!     derives: &[],
 //!     widgets: &[],
+//!     session: None,
 //! };
 //! ```
 //!

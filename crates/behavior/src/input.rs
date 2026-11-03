@@ -386,4 +386,5 @@ pub static INPUT: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[NativeDerive::unit(INPUT_ACTION_DERIVE)],
     widgets: &[],
+    session: None,
 };

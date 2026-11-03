@@ -94,6 +94,7 @@ pub static TEXT: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// `F64` math and the `F32` vectors. Every function is `cross_platform`:
@@ -166,6 +167,7 @@ pub static MATH: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// A running clock, the object behind a `viso::time::Stopwatch` handle.
@@ -231,6 +233,7 @@ pub static TIME: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The seconds the host's clock has run, which a brush reads as `time`;
@@ -323,6 +326,7 @@ pub static APPEARANCE: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 /// The clipboard, behind the `clipboard.read` and `clipboard.write`
@@ -346,4 +350,5 @@ pub static CLIPBOARD: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };

@@ -51,6 +51,7 @@ pub static WIDGETS: &[WidgetImpl] = &[
 
 static SPECTRA: NativeLibrary = NativeLibrary {
     path: "spectra",
+    session: None,
     version: 1,
     functions: &[],
     types: &[],

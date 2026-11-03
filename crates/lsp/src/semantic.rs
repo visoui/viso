@@ -214,7 +214,7 @@ fn resolved(
                 (TokenType::Namespace, DEFAULT_LIBRARY)
             }
         }
-        Resolution::Env | Resolution::Theme | Resolution::Game => {
+        Resolution::Env | Resolution::Theme | Resolution::Session => {
             (TokenType::Variable, READONLY | DEFAULT_LIBRARY)
         }
     }

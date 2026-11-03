@@ -52,6 +52,7 @@ static HOST: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[],
+    session: None,
 };
 
 fn host() -> Arc<Natives> {
