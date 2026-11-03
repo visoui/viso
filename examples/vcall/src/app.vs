@@ -6,11 +6,13 @@
 
 import viso::i18n::{tr, MessageKey}
 import viso::time
-import model::{Tab, Chat, Message, MessageKind, Person, Moment, ME, NOW, ordered, find_chat, find_person, chat_with, unread_total, messages_of, person_name}
+import model::{Tab, Chat, Message, MessageKind, Person, Moment, Comment, ME, NOW, ordered, find_chat, find_person, chat_with, unread_total, messages_of, person_name}
 import data::{people, chats, messages, moments, reply}
 import chats::{ChatList}
 import chat::{ChatPane}
 import contacts::{ContactList, ContactCard}
+import discover::{Place, DiscoverList, MomentsFeed, Elsewhere}
+import me::{MePage}
 import kit::{ACCENT, RAIL, ALERT, Placeholder}
 
 fn tabs() -> List<Tab> {
@@ -122,10 +124,14 @@ export component Vcall {
     state me = "林舟"
 
     state query = ""
+    state preview = true
     state opened: I64 = 3
     state chat_page: U32 = 0
     state contact: I64 = 1
     state contact_page: U32 = 0
+    state place: Place = Place::moments
+    state discover_page: U32 = 0
+    state liked: List<I64> = []
 
     state next_id = 1000
     state next_chat = 100
@@ -142,6 +148,7 @@ export component Vcall {
     computed at_root: Bool = match tab {
         Tab::chats => chat_page == 0
         Tab::contacts => contact_page == 0
+        Tab::discover => discover_page == 0
         _ => true
     }
 
@@ -196,6 +203,38 @@ export component Vcall {
 
     action call(id: I64, video: Bool) {
         show(tr("notice.calling", name: person_name(book, id)))
+    }
+
+    action go(to: Place) {
+        place = to
+        discover_page = 1
+    }
+
+    // The user's like on moment `id`, given or taken back.
+    action like(id: I64) {
+        if liked.contains(id) {
+            let mut out: List<I64> = []
+            for n in liked {
+                if n != id { out.push(n) }
+            }
+            liked = out
+        } else {
+            liked.push(id)
+        }
+    }
+
+    action comment(id: I64, text: String) {
+        let mut out: List<Moment> = []
+        for moment in feed {
+            if moment.id == id {
+                let mut comments = moment.comments
+                comments.push(Comment { author: me, text: text })
+                out.push(Moment { comments: comments, ..moment })
+            } else {
+                out.push(moment)
+            }
+        }
+        feed = out
     }
 
     action post(message: Message) {
@@ -287,6 +326,7 @@ export component Vcall {
                                             people: book
                                             selected: opened
                                             header: false
+                                            hidden: !preview
                                             bind query <=> query
                                             on opened({ id }) { open(id) }
                                             on writing { show(tr("notice.soon")) }
@@ -320,6 +360,7 @@ export component Vcall {
                                         chats: listed
                                         messages: log
                                         people: book
+                                        hidden: !preview
                                         bind query <=> query
                                         on opened({ id }) { open(id) }
                                         on writing { show(tr("notice.soon")) }
@@ -406,8 +447,73 @@ export component Vcall {
                                 }
                             }
                         }
-                        _ => {
-                            Placeholder { title: tr(tab_key(tab)) }
+                        Tab::discover => {
+                            if wide {
+                                Row {
+                                    width: fill
+                                    height: fill
+                                    Column {
+                                        width: 300dp
+                                        height: fill
+                                        DiscoverList {
+                                            header: false
+                                            on opened({ place }) { go(place) }
+                                        }
+                                    }
+                                    Column { width: 1dp; height: fill; background: theme.colors.outline }
+                                    if place == Place::moments {
+                                        MomentsFeed {
+                                            moments: feed
+                                            people: book
+                                            me: me
+                                            liked: liked
+                                            on toggled({ id }) { like(id) }
+                                            on commented({ id, text }) { comment(id, text) }
+                                        }
+                                    } else {
+                                        Elsewhere { place: place }
+                                    }
+                                }
+                            } else {
+                                NavigationStack {
+                                    width: fill
+                                    height: fill
+                                    bind current <=> discover_page
+                                    DiscoverList {
+                                        on opened({ place }) { go(place) }
+                                    }
+                                    if place == Place::moments {
+                                        MomentsFeed {
+                                            moments: feed
+                                            people: book
+                                            me: me
+                                            liked: liked
+                                            back: true
+                                            on backed { discover_page = 0 }
+                                            on toggled({ id }) { like(id) }
+                                            on commented({ id, text }) { comment(id, text) }
+                                        }
+                                    } else {
+                                        Elsewhere {
+                                            place: place
+                                            back: true
+                                            on backed { discover_page = 0 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Tab::me => {
+                            MePage {
+                                me: me
+                                vid: "linzhou"
+                                bind preview <=> preview
+                                on moments {
+                                    tab = Tab::discover
+                                    go(Place::moments)
+                                }
+                                on soon({ what }) { show(tr("notice.later", what: what)) }
+                            }
                         }
                     }
                 }

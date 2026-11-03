@@ -1,0 +1,210 @@
+// The user's own page: who they are, what they keep, and the settings —
+// alerts, previews, how the app looks and what window it reads as.
+
+import viso::i18n::{tr, MessageKey}
+import kit::{ACCENT, Divider, Group, ListRow, PaneHeader, Pressable}
+
+// A setting that is on or off, a switch at the row's end.
+component SwitchRow {
+    input icon: SvgAsset
+    input tile: Color
+    input title: String
+    input detail: String = ""
+    @bindable(changed)
+    input checked: Bool
+    event changed(value: Bool)
+
+    view {
+        Row {
+            width: fill
+            gap: 14dp
+            padding: EdgeInsets { start: 16dp, end: 14dp, top: 11dp, bottom: 11dp }
+            align: Align::center
+            Stack {
+                width: 30dp
+                height: 30dp
+                corner_radius: 8dp
+                background: tile
+                content_align: Alignment2D::center
+                Svg(icon) { width: 18dp; height: 18dp; tint: Option::Some(#ffffff) }
+            }
+            Column {
+                width: fill
+                gap: 2dp
+                Text(title) { font_size: 15sp }
+                if detail != "" {
+                    Text(detail) { width: fill; font_size: 12sp; color: theme.colors.muted; soft_wrap: true }
+                }
+            }
+            Toggle {
+                semantics.label: title
+                checked: checked
+                on changed({ value }) { emit changed(value) }
+            }
+        }
+    }
+}
+
+fn class_key(size: SizeClass) -> MessageKey {
+    match size {
+        SizeClass::Compact => "me.compact"
+        SizeClass::Medium => "me.medium"
+        SizeClass::Expanded => "me.expanded"
+    }
+}
+
+export component MePage {
+    input me: String
+    input vid: String
+    @bindable(preview_changed)
+    input preview: Bool = true
+    event preview_changed(value: Bool)
+    event moments()
+    event soon(what: String)
+
+    state alerts = true
+    state sound = true
+    state badge = true
+
+    // The app's look follows the system's: the theme a view reads tells
+    // which scheme it is in.
+    computed dark: Bool = theme.colors.background != #ffffff
+
+    view {
+        Scroll {
+            width: fill
+            height: fill
+            background: theme.colors.surface
+            Column {
+                width: fill
+                align: Align::center
+                Column {
+                    width: fill
+                    max_width: 640dp
+                    gap: 14dp
+                    padding: EdgeInsets { start: 12dp, end: 12dp, bottom: 24dp }
+                    PaneHeader { title: tr("me.title") }
+                    Row {
+                        styles: [Pressable]
+                        width: fill
+                        gap: 16dp
+                        padding: EdgeInsets { start: 18dp, end: 14dp, top: 18dp, bottom: 18dp }
+                        corner_radius: 12dp
+                        background: theme.colors.background
+                        align: Align::center
+                        focusable: true
+                        cursor: Cursor::pointer
+                        semantics.role: Role::button
+                        semantics.label: tr("me.profile")
+                        on click { emit soon(tr("me.profile")) }
+                        Avatar { name: me; width: 64dp; height: 64dp; corner_radius: 10dp; tint: Option::Some(ACCENT) }
+                        Column {
+                            width: fill
+                            gap: 6dp
+                            Text(me) { font_size: 21sp; font_weight: FontWeight::semibold }
+                            Text(tr("contacts.vid", vid: vid)) { font_size: 13sp; color: theme.colors.muted }
+                            Row {
+                                padding: EdgeInsets { start: 9dp, end: 9dp, top: 3dp, bottom: 3dp }
+                                corner_radius: 11dp
+                                border: Border { width: 1dp, color: theme.colors.outline }
+                                Text(tr("me.status")) { font_size: 12sp; color: theme.colors.muted }
+                            }
+                        }
+                        Svg(asset("icons/qr.svg")) { width: 18dp; height: 18dp; tint: Option::Some(theme.colors.muted) }
+                        Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                    }
+                    Group {
+                        ListRow {
+                            icon: asset("icons/star.svg")
+                            tile: #f2b33d
+                            title: tr("extra.favorite")
+                            on pressed { emit soon(tr("extra.favorite")) }
+                        }
+                        Divider { inset: 60dp }
+                        ListRow {
+                            icon: asset("icons/moments.svg")
+                            tile: #3b82d6
+                            title: tr("me.moments")
+                            on pressed { emit moments() }
+                        }
+                        Divider { inset: 60dp }
+                        ListRow {
+                            icon: asset("icons/sticker.svg")
+                            tile: #e8574a
+                            title: tr("me.stickers")
+                            on pressed { emit soon(tr("me.stickers")) }
+                        }
+                    }
+                    Group {
+                        title: tr("me.alerts_title")
+                        SwitchRow {
+                            icon: asset("icons/bell.svg")
+                            tile: #e8574a
+                            title: tr("me.alerts")
+                            detail: tr("me.alerts_detail")
+                            bind checked <=> alerts
+                        }
+                        Divider { inset: 60dp }
+                        SwitchRow {
+                            icon: asset("icons/speaker.svg")
+                            tile: #8a5cd6
+                            title: tr("me.sound")
+                            bind checked <=> sound
+                        }
+                        Divider { inset: 60dp }
+                        SwitchRow {
+                            icon: asset("icons/chats.svg")
+                            tile: ACCENT
+                            title: tr("me.preview")
+                            detail: tr("me.preview_detail")
+                            checked: preview
+                            on changed({ value }) { emit preview_changed(value) }
+                        }
+                    }
+                    Group {
+                        title: tr("me.general")
+                        ListRow {
+                            icon: asset("icons/moon.svg")
+                            tile: #4a5468
+                            title: tr("me.appearance")
+                            value: if dark { tr("me.dark") } else { tr("me.light") }
+                            chevron: false
+                        }
+                        Text(tr("me.appearance_detail")) {
+                            width: fill
+                            font_size: 12sp
+                            color: theme.colors.muted
+                            soft_wrap: true
+                            margin: EdgeInsets { start: 60dp, end: 16dp, bottom: 10dp }
+                        }
+                        Divider { inset: 60dp }
+                        ListRow {
+                            icon: asset("icons/globe.svg")
+                            tile: #3b82d6
+                            title: tr("me.language")
+                            value: tr("me.language_value")
+                            chevron: false
+                        }
+                        Divider { inset: 60dp }
+                        ListRow {
+                            icon: asset("icons/apps.svg")
+                            tile: #f39c3d
+                            title: tr("me.window")
+                            value: tr(class_key(env.size_class))
+                            chevron: false
+                        }
+                    }
+                    Group {
+                        ListRow {
+                            icon: asset("icons/settings.svg")
+                            tile: #69707e
+                            title: tr("me.about")
+                            value: tr("me.version", version: "0.1")
+                            chevron: false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

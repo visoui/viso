@@ -140,8 +140,8 @@ mod tests {
 
     /// With `VCALL_SHOTS` naming a directory, the app at each size class,
     /// light and dark, as PNGs there: one per scene, a scene being the
-    /// labels clicked from launch. `VCALL_SCENE` keeps only the scenes
-    /// whose name starts with it.
+    /// labels clicked from launch. `VCALL_SCENE`, a comma-separated list,
+    /// keeps only the scenes it names.
     #[test]
     fn screenshots() {
         let Some(dir) = std::env::var_os("VCALL_SHOTS") else {
@@ -163,7 +163,7 @@ mod tests {
             ("me", &["Me"]),
         ];
         for (scene, labels) in scenes {
-            if !scene.starts_with(only.as_str()) {
+            if !only.is_empty() && !only.split(',').any(|name| name == *scene) {
                 continue;
             }
             for (size, w, h) in [("wide", 1100, 720), ("medium", 720, 900), ("narrow", 400, 820)] {
