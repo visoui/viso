@@ -422,7 +422,7 @@ export component ZoomPage {
                 margin: 18dp
                 padding: 16dp
                 gap: 10dp
-                width: 300dp
+                width: 324dp
                 corner_radius: 18dp
                 // Solid rather than frosted: a backdrop would redraw the world
                 // under it every frame the zoom moves.

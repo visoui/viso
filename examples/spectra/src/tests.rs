@@ -3,7 +3,7 @@ use std::time::Duration;
 use viso::__test_support::{DrivenApp, drive_scripted_frames};
 use viso::platform::{Modifiers, PointerButtons, PointerPhase, RawEvent, RawPointer, WindowId};
 use viso::ui::{NodeId, NodeStore};
-use viso_image::snapshot::Image;
+use viso_image::snapshot::{Image, compare};
 
 const STEP: Duration = Duration::from_millis(16);
 const WIN: WindowId = WindowId(1);
@@ -150,6 +150,27 @@ fn the_world_zooms_ten_thousand_times_and_still_draws() {
     assert!(
         px[0] > 30 || px[2] > 30,
         "the poster draws at 10 000×: {px:?}"
+    );
+}
+
+/// The world at 1×, as `golden/zoom.png` holds it.
+#[test]
+fn the_world_at_rest_matches_its_golden() {
+    let app = drive(&settle());
+    let (w, h, bgra) = app.pixels().expect("a surface");
+    let image = Image::from_bgra8(w, h, &bgra);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/zoom.png");
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, image.to_png()).unwrap();
+        return;
+    }
+    let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
+        .expect("the golden decodes");
+    let comparison = compare(&golden, &image, 0.0);
+    assert!(
+        comparison.same_size && comparison.differing == 0,
+        "the frame departs from its golden: {comparison:?}"
     );
 }
 
