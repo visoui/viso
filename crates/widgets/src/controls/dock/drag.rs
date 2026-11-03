@@ -210,6 +210,7 @@ pub(super) fn wire_panel_drag(
     hint: viso_ui::NodeId,
     intents: &RedockIntents,
     zones: &SharedZones,
+    select: Option<super::DockHandle>,
 ) {
     let tab_id = tab.id();
     let intents = intents.clone();
@@ -242,10 +243,14 @@ pub(super) fn wire_panel_drag(
             }
             PointerPhase::Up => {
                 ev.set_hidden(hint, true);
-                if let Some((target, part)) = resolve_zone(&zones.borrow(), key, px, py) {
+                let over = resolve_zone(&zones.borrow(), key, px, py);
+                if let Some((target, part)) = over {
                     intents
                         .borrow_mut()
                         .push(RedockIntent::Dock { key, target, part });
+                } else if let Some(select) = select {
+                    // A release over no drop zone is a click: it selects the tab.
+                    select.select_tab(ev, key);
                 }
                 ev.release_pointer();
             }
@@ -590,7 +595,7 @@ mod tests {
                 });
                 hint_id = hint.id();
                 tab_id = tab.id();
-                wire_panel_drag(&mut cx, tab, dragged, hint_id, &intents, &zones);
+                wire_panel_drag(&mut cx, tab, dragged, hint_id, &intents, &zones, None);
             }
             // Seed the one drop zone the handler hit-tests against (the build walk's
             // ZoneRec, here for the target panel only).

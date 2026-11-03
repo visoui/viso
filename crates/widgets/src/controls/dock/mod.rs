@@ -89,6 +89,10 @@ pub use tree::{DockNode, DockTree, DropPart, Floating, PanelKey};
 /// rerunning the builder.
 pub type PanelContent = Box<dyn Fn(&mut BuildCx<'_>)>;
 
+/// The titles panels were given, keyed by panel: what a panel's tab shows and
+/// what it announces.
+pub(super) type Titles = HashMap<PanelKey, String>;
+
 /// The seam bar's fill — a neutral divider that reads against either pane, matching
 /// the standalone splitter's bar so a dock seam and a standalone splitter read alike.
 const SEAM_FILL: Rgba = ColorToken::Outline.rgba();
@@ -135,6 +139,9 @@ pub struct Dock {
     /// by the tree but absent here builds an empty group (a defensive default; a
     /// well-formed dock registers every key it names).
     contents: HashMap<PanelKey, PanelContent>,
+    /// Each panel's title, shown on its tab; a panel without one is named by
+    /// its key.
+    titles: Titles,
     style: DockStyle,
     /// The handle `build` binds, when the app minted one up front.
     handle: Option<DockHandle>,
@@ -147,6 +154,7 @@ pub fn dock(tree: DockTree) -> Dock {
     Dock {
         tree,
         contents: HashMap::new(),
+        titles: HashMap::new(),
         style: DockStyle::default(),
         handle: None,
     }
@@ -159,6 +167,19 @@ impl Dock {
     pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self {
         self.contents.insert(key, Box::new(content));
         self
+    }
+
+    /// Register the content builder for the panel with the given [`PanelKey`]
+    /// along with its `title`, which its tab shows and which names it to
+    /// assistive technology.
+    pub fn titled_panel(
+        mut self,
+        key: PanelKey,
+        title: impl Into<String>,
+        content: impl Fn(&mut BuildCx<'_>) + 'static,
+    ) -> Self {
+        self.titles.insert(key, title.into());
+        self.panel(key, content)
     }
 
     /// Replace the whole [`DockStyle`].
@@ -202,6 +223,11 @@ impl Component for Dock {
         // region so it paints above the docked tree; the build walk fills the seams
         // and zones as it recurses.
         let mut out = BuildOut::empty(cx);
+        // A tab selects its panel through the handle, so the dock binds one
+        // even when the app minted none.
+        let bound = self.handle.unwrap_or_else(|| cx.handle());
+        out.titles = Rc::new(self.titles.clone());
+        out.select = Some(bound);
 
         // The dock is a named landmark region wrapping the docked tree, so an
         // assistive technology can navigate to it. The docked region tree is
@@ -236,23 +262,22 @@ impl Component for Dock {
         // before a drag resolves against it.
         *out.zones_shared.borrow_mut() = out.zones.clone();
 
-        // If the app minted a handle, bind it now that the retained nodes,
+        // Bind the handle now that the retained nodes,
         // seams, zones, the drop-hint overlay, the intent queue, and the panel-node
         // map exist. The handle takes the dock's warm state forward: its own copy of
         // the tree (which the build walk has finished reading), the seams, the shared
         // drag channel (zones/hint/intents), and the shared panel-node map, so a
         // command or a drag drop edits the same arrangement the build authored.
-        if let Some(bound) = self.handle {
-            let parts = command::make_parts(
-                self.tree.clone(),
-                out.seams,
-                out.floats,
-                panels,
-                out.zones_shared,
-                out.hint,
-                out.intents,
-            );
-            cx.bind_control(bound.id(), region.id(), Rc::new(parts));
-        }
+        let parts = command::make_parts(
+            self.tree.clone(),
+            out.seams,
+            out.floats,
+            panels,
+            out.marks,
+            out.zones_shared,
+            out.hint,
+            out.intents,
+        );
+        cx.bind_control(bound.id(), region.id(), Rc::new(parts));
     }
 }

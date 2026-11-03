@@ -21,13 +21,13 @@ use std::rc::Rc;
 use viso_ui::ColorToken;
 
 use viso_ui::{
-    Align, BoxStyle, BuildCx, DirtyClass, FlexStyle, Inset, Justify, LeafStyle, Length, NodeId,
-    Sizing, StateValue,
+    Access, Align, BoxStyle, BuildCx, Component, DirtyClass, FlexStyle, Inset, Justify, Key,
+    LeafStyle, Length, NodeId, Sizing, StateValue,
 };
 
 use super::semantics;
 use super::tree::{DockNode, PanelKey};
-use super::{DockStyle, PanelContent};
+use super::{DockHandle, DockStyle, PanelContent, Titles};
 
 /// The default seam thickness on the split's main axis, matching the standalone
 /// splitter's default bar so a dock seam and a standalone splitter read alike.
@@ -135,12 +135,33 @@ pub(super) struct BuildOut {
     pub intents: RedockIntents,
     /// The shared zone registry the handlers hit-test; filled after the walk.
     pub zones_shared: SharedZones,
+    /// Each panel's title, which its tab shows; set before the walk.
+    pub titles: Rc<Titles>,
+    /// Each tabbed panel's selected-tab mark, shown on the selected tab only.
+    pub marks: PanelNodes,
+    /// The handle a tab selects its panel through; set before the walk. A tab
+    /// selects nothing without one.
+    pub select: Option<DockHandle>,
 }
 
 /// The drop-hint overlay's translucent tint — a faint highlight the drag toggles
 /// visible over the zone the pointer is over, the same shape the modal's scrim uses
 /// (an overlay leaf, hidden at build, shown by a deferred `set_hidden`).
 const HINT_TINT: viso_ui::Rgba = ColorToken::Primary.alpha(0.3);
+
+/// The selected tab's tint, laid over its chip.
+const MARK_TINT: viso_ui::Rgba = ColorToken::Primary.alpha(0.18);
+
+/// A tab title's font size.
+const TAB_TEXT: f32 = 12.0;
+
+/// The room around a tab's title.
+const TAB_PADDING: Inset = Inset {
+    left: 10.0,
+    top: 4.0,
+    right: 10.0,
+    bottom: 4.0,
+};
 
 impl BuildOut {
     /// Mint an empty walk record: no seams or zones yet, empty intent/zone queues,
@@ -175,6 +196,9 @@ impl BuildOut {
             floats: floats.id(),
             intents: Rc::new(RefCell::new(Vec::new())),
             zones_shared: Rc::new(RefCell::new(Vec::new())),
+            titles: Rc::default(),
+            marks: Rc::default(),
+            select: None,
         }
     }
 }
@@ -366,6 +390,9 @@ fn build_tabs(
     let target = keys.first().copied().unwrap_or(PanelKey(0));
 
     let show_strip = strip && keys.len() > 1;
+    let titles = Rc::clone(&out.titles);
+    let marks = Rc::clone(&out.marks);
+    let select = out.select;
 
     // Each tab leaf, paired with its panel key, so the drag-to-redock handlers can
     // be wired after the zone container's node id is known (a panel drag reports
@@ -402,16 +429,54 @@ fn build_tabs(
                         style: BoxStyle::NONE,
                     },
                     |cx| {
-                        for &key in keys {
-                            let tab = cx.leaf(LeafStyle {
-                                size: Sizing {
-                                    width: Length::Fit,
-                                    height: Length::Fit,
+                        for (i, &key) in keys.iter().enumerate() {
+                            let tab = cx.flex(
+                                FlexStyle {
+                                    axis: viso_ui::Axis::Row,
+                                    gap: 0.0,
+                                    padding: TAB_PADDING,
+                                    align: Align::Center,
+                                    justify: Justify::Center,
+                                    size: Sizing {
+                                        width: Length::Fit,
+                                        height: Length::Fit,
+                                    },
+                                    style: style.tab,
                                 },
-                                style: style.tab,
-                            });
+                                |cx| {
+                                    let title = semantics::panel_label(&titles, key);
+                                    Component::build(
+                                        &crate::label(title)
+                                            .font_size(TAB_TEXT)
+                                            .color(ColorToken::Foreground.rgba()),
+                                        cx,
+                                    );
+                                    let mark = cx.leaf(LeafStyle {
+                                        size: Sizing::fill(),
+                                        style: BoxStyle::solid(MARK_TINT)
+                                            .with_radius(style.tab.radius),
+                                    });
+                                    cx.set_overlay(mark, true);
+                                    cx.set_hidden(mark, i != selected);
+                                    marks.borrow_mut().insert(key, mark.id());
+                                },
+                            );
                             cx.focusable(tab, true);
-                            cx.semantics(tab, semantics::tab(contents, key));
+                            cx.semantics(tab, semantics::tab(&titles, key));
+                            if let Some(select) = select {
+                                cx.on_key(tab, move |ev| {
+                                    let pressed = ev.access() == Some(Access::Key)
+                                        || ev.key().is_some_and(|k| {
+                                            k.pressed
+                                                && !k.repeat
+                                                && matches!(k.key, Key::Enter | Key::Space)
+                                        });
+                                    if pressed {
+                                        ev.stop_propagation();
+                                        select.select_tab(ev, key);
+                                    }
+                                });
+                            }
                             tab_handles.push((key, tab));
                         }
                     },
@@ -450,7 +515,7 @@ fn build_tabs(
                             },
                         );
                         cx.set_hidden(panel, i != selected);
-                        cx.semantics(panel, semantics::panel(contents, key));
+                        cx.semantics(panel, semantics::panel(&titles, key));
                         map.insert(key, panel.id());
                     }
                 },
@@ -463,7 +528,7 @@ fn build_tabs(
     // lives in the `semantics` module (the a11y contract in one file).
     cx.semantics(
         container,
-        semantics::tab_group(contents, keys.first().copied(), show_strip),
+        semantics::tab_group(&titles, keys.first().copied(), show_strip),
     );
 
     out.zones.push(ZoneRec {
@@ -482,7 +547,15 @@ fn build_tabs(
     // over, resolved by the drag handler from the warm zone rects. The strip shows
     // no tabs when a group is lone, so a lone panel has nothing to grab.
     for (key, tab) in tab_handles {
-        super::drag::wire_panel_drag(cx, tab, key, out.hint, &out.intents, &out.zones_shared);
+        super::drag::wire_panel_drag(
+            cx,
+            tab,
+            key,
+            out.hint,
+            &out.intents,
+            &out.zones_shared,
+            select,
+        );
     }
 
     container
@@ -787,6 +860,66 @@ mod tests {
         assert!(rx.store.hidden(panes[0]), "panel 0 is unselected → hidden");
         assert!(!rx.store.hidden(panes[1]), "panel 1 is selected → shown");
         assert!(rx.store.hidden(panes[2]), "panel 2 is unselected → hidden");
+    }
+
+    /// Each tab shows its panel's title: the tab is a chip holding the title's
+    /// text, named by it, with room to be seen and pressed; only the selected
+    /// tab carries the selected mark.
+    #[test]
+    fn each_tab_shows_its_title() {
+        let (main, lib) = (PanelKey(0), PanelKey(1));
+        let fill = |cx: &mut BuildCx<'_>| {
+            cx.leaf(LeafStyle {
+                size: Sizing::fill(),
+                style: BoxStyle::NONE,
+            });
+        };
+        let d = dock(DockTree::new(DockNode::tabs(vec![main, lib])))
+            .titled_panel(main, "main.rs", fill)
+            .titled_panel(lib, "lib.rs", fill);
+        let mut rx = Reactive::new();
+        let root = rx.build(d);
+        rx.store.layout(
+            root,
+            viso_ui::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 400.0,
+                h: 300.0,
+            },
+            &mut Vec::new(),
+        );
+
+        let group = children(&rx.store, root)[0];
+        let strip = children(&rx.store, group)[0];
+        let tabs = children(&rx.store, strip);
+        for (tab, title, selected) in [(tabs[0], "main.rs", true), (tabs[1], "lib.rs", false)] {
+            let named = rx.store.semantics(tab).and_then(|s| s.label.clone());
+            assert_eq!(
+                named.as_deref(),
+                Some(title),
+                "the tab is named by its title"
+            );
+            let parts = children(&rx.store, tab);
+            assert!(
+                parts.iter().any(|&part| {
+                    !rx.store.is_overlay(part)
+                        && rx
+                            .store
+                            .semantics(part)
+                            .is_some_and(|s| s.label.as_deref() == Some(title))
+                }),
+                "the tab holds `{title}`'s text",
+            );
+            let mark = parts.iter().copied().find(|&p| rx.store.is_overlay(p));
+            assert_eq!(
+                mark.map(|m| !rx.store.hidden(m)),
+                Some(selected),
+                "only the selected tab is marked",
+            );
+            let r = rx.store.world(tab);
+            assert!(r.w > 0.0 && r.h > 0.0, "`{title}`'s tab takes room: {r:?}");
+        }
     }
 
     /// The a11y snapshot: every role and label the dock authors, pinned. A split of
