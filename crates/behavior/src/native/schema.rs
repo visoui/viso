@@ -309,6 +309,10 @@ fn widget(widget: &NativeWidget) -> String {
     w.end_array();
     w.name("interactive");
     w.bool(widget.interactive);
+    if widget.fills {
+        w.name("fills");
+        w.bool(true);
+    }
     w.end_object();
     w.into_string()
 }
@@ -584,10 +588,16 @@ fn read_widget(json: &JsonValue) -> Result<NativeWidget, String> {
     let widget = NativeWidget::rust(leak(string(json, "name")?))
         .properties(Box::leak(Box::new([properties])))
         .events(Box::leak(Box::new([events])));
-    Ok(if flag(json, "interactive")? {
+    let widget = if flag(json, "interactive")? {
         widget.interactive()
     } else {
         widget
+    };
+    // Absent in a schema written before widgets declared it.
+    Ok(match json.get("fills") {
+        Some(fills) if fills.as_bool() == Some(true) => widget.fills(),
+        Some(fills) if fills.as_bool().is_none() => return Err("`fills` is not a boolean".into()),
+        _ => widget,
     })
 }
 
@@ -1045,7 +1055,8 @@ mod tests {
         widgets: &[NativeWidget::rust("Gauge")
             .properties(&[&GAUGE_PROPS])
             .events(&[&GAUGE_EVENTS])
-            .interactive()],
+            .interactive()
+            .fills()],
         session: Some(NativeSession {
             binding: "dial",
             reads: &[Param {

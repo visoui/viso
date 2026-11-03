@@ -807,6 +807,7 @@ pub const STANDARD: &[NativeWidget] = &[
     .events(&[COLOR_EVENTS, STANDARD_EVENTS])
     .interactive(),
     layout("RouterView", COLUMN, &[ROUTER, LAYOUT, TRANSFORM, FOCUS])
+        .fills()
         .events(&[ROUTER_EVENTS, STANDARD_EVENTS]),
     layout(
         "Image",
@@ -863,6 +864,7 @@ pub const STANDARD: &[NativeWidget] = &[
         WidgetNode::Leaf,
         &[GAME_VIEWPORT, LAYOUT, TRANSFORM, FOCUS],
     )
+    .fills()
     .interactive(),
     layout("Tabs", ROW, &[SELECTED, LAYOUT, TRANSFORM, FOCUS])
         .events(&[SELECTED_EVENTS, STANDARD_EVENTS])

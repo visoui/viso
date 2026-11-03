@@ -259,6 +259,9 @@ pub struct NativeWidget {
     /// Whether it is a standard interactive widget, with its own role, name
     /// and keyboard path.
     pub interactive: bool,
+    /// Whether it has no intrinsic size, as a scene or a routed page has
+    /// none: an axis its view does not size fills.
+    pub fills: bool,
 }
 
 impl NativeWidget {
@@ -274,6 +277,7 @@ impl NativeWidget {
             slots: &[],
             migratable: MigratableState::NONE,
             interactive: false,
+            fills: false,
         }
     }
 
@@ -322,6 +326,13 @@ impl NativeWidget {
     /// A standard interactive widget.
     pub const fn interactive(mut self) -> Self {
         self.interactive = true;
+        self
+    }
+
+    /// A widget with no intrinsic size: an axis its view does not size
+    /// fills.
+    pub const fn fills(mut self) -> Self {
+        self.fills = true;
         self
     }
 

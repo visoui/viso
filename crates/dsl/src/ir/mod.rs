@@ -830,8 +830,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // Each axis a node does not size takes its type's default: the view's
         // root fills what holds it; a flex row, column or stack fits its
         // content; a wrap fills the width and fits the height; a grid,
-        // absolute container, scroll view or list fills. A scene or a routed
-        // page has no intrinsic size: a game viewport or router view fills. A progress indicator or spinner
+        // absolute container, scroll view or list fills. A widget with no
+        // intrinsic size, a scene or a routed page, fills. A progress indicator or spinner
         // measures to its natural size, a badge to its count's pill, a chip
         // to its caption with the room round it, a stepper to its 96 by 32
         // pill, a colour picker, combo box or search field to its parts; an
@@ -839,7 +839,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
         let fill = LengthIr::Fill { weight: 1.0 };
         let (width, height) = match type_name.as_str() {
             _ if root => (Some(fill), Some(fill)),
-            "GameViewport" | "RouterView" => (Some(fill), Some(fill)),
+            _ if widget.fills => (Some(fill), Some(fill)),
             "ProgressBar" | "ProgressRing" | "Spinner" | "Badge" | "Chip" | "Stepper"
             | "ColorPicker" | "ComboBox" | "SearchField" => {
                 (Some(LengthIr::Fit), Some(LengthIr::Fit))
