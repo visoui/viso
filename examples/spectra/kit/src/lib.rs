@@ -1,5 +1,7 @@
 //! The Rust widgets the Spectra showcase names.
 //!
+//! `Beat` reports a beat at the first frame and every so often after.
+//!
 //! `Swarm` keeps `count` shapes moving every frame, one of two ways. Rebuilt,
 //! each frame computes every shape's place and hands the renderer a new
 //! drawing of them all. Spun (`spin`), the shapes sit on rings drawn once,
@@ -23,25 +25,38 @@ use viso::ui::{
     NodeId, Repeat, Sizing, StackStyle, StateId, StateStore, StateValue, StructureCx, Vec2,
 };
 
-/// The package's native libraries: the swarm's schema.
-pub static NATIVES: &[&NativeLibrary] = &[&SWARM];
+mod beat;
+
+/// The package's native libraries: its widgets' schema.
+pub static NATIVES: &[&NativeLibrary] = &[&SPECTRA];
 
 /// The package's Rust widgets.
-pub static WIDGETS: &[WidgetImpl] = &[WidgetImpl {
-    name: "Swarm",
-    new: || Box::<Swarm>::default(),
-}];
+pub static WIDGETS: &[WidgetImpl] = &[
+    WidgetImpl {
+        name: "Swarm",
+        new: || Box::<Swarm>::default(),
+    },
+    WidgetImpl {
+        name: "Beat",
+        new: || Box::<beat::Beat>::default(),
+    },
+];
 
-static SWARM: NativeLibrary = NativeLibrary {
-    path: "swarm",
+static SPECTRA: NativeLibrary = NativeLibrary {
+    path: "spectra",
     version: 1,
     functions: &[],
     types: &[],
     traits: &[],
     derives: &[],
-    widgets: &[NativeWidget::rust("Swarm")
-        .properties(&[&PROPERTIES])
-        .events(&[&EVENTS])],
+    widgets: &[
+        NativeWidget::rust("Swarm")
+            .properties(&[&PROPERTIES])
+            .events(&[&EVENTS]),
+        NativeWidget::rust("Beat")
+            .properties(&[&beat::PROPERTIES])
+            .events(&[&beat::EVENTS]),
+    ],
 };
 
 /// Its own properties, by place.

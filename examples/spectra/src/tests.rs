@@ -195,8 +195,47 @@ fn the_glass_page_opens() {
 }
 
 #[test]
-fn the_type_page_opens() {
-    opens("Typography", "TypePage");
+fn the_type_page_opens_and_its_words_move() {
+    let app = opens("Typography", "Typography");
+    let root = app.root().unwrap();
+    for part in ["Letter ring", "Glyph", "Scripts", "In motion"] {
+        assert!(find(app.store(), root, part).is_some(), "{part}");
+    }
+    // The ring turns and the glyph breathes on their own, and each beat
+    // swings the words into their other pose.
+    let ring = find(app.store(), root, "Letter ring").unwrap();
+    let glyph = find(app.store(), root, "Glyph").unwrap();
+    let mut script = settle();
+    then_click(&mut script, "Typography", 4);
+    script.extend(frames(170));
+    let later = drive(&script);
+    shot(&later, "Typography later");
+    let (store, root2) = (later.store(), later.root().unwrap());
+    let ring2 = find(store, root2, "Letter ring").unwrap();
+    let glyph2 = find(store, root2, "Glyph").unwrap();
+    let turned = |store: &NodeStore, id: NodeId| {
+        let t = store.world_transform(id);
+        (t.b.atan2(t.a), (t.a * t.a + t.b * t.b).sqrt())
+    };
+    let (ring_then, _) = turned(app.store(), ring);
+    let (ring_now, _) = turned(store, ring2);
+    assert!(
+        (ring_now - ring_then).abs() > 0.2,
+        "the ring turns: {ring_then} to {ring_now}"
+    );
+    let (_, glyph_then) = turned(app.store(), glyph);
+    let (_, glyph_now) = turned(store, glyph2);
+    assert!(
+        (glyph_now - glyph_then).abs() > 0.02,
+        "the glyph breathes: {glyph_then} to {glyph_now}"
+    );
+    let words = find(store, root2, "In motion").unwrap();
+    // The beats swing them one way and back on a spring: somewhere off rest.
+    let (swing, size) = turned(store, words);
+    assert!(
+        swing.abs() + (size - 1.0).abs() > 0.01,
+        "the words swing: {swing} turned, {size} scaled"
+    );
 }
 
 /// How many pixels of the frame are bright and colored.

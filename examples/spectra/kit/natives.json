@@ -2,11 +2,12 @@
   "format": "viso-natives",
   "version": 1,
   "libraries": [
-    {"path":"swarm","version":1,"derives":[],
+    {"path":"spectra","version":1,"derives":[],
       "functions": [],
       "types": [],
       "widgets": [
-        {"name":"Swarm","properties":[{"name":"count","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"spin","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"measured","payload":"F32"},{"name":"built","payload":"F32"}],"interactive":false}
+        {"name":"Swarm","properties":[{"name":"count","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"spin","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"measured","payload":"F32"},{"name":"built","payload":"F32"}],"interactive":false},
+        {"name":"Beat","properties":[{"name":"every","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"beat","payload":"I64"}],"interactive":false}
       ]
     }
   ]
