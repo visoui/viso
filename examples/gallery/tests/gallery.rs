@@ -236,6 +236,17 @@ fn every_page_opens(pages: &[(&str, &str)], prefix: &str, w: u32, h: u32) {
 }
 
 #[test]
+fn zz_one() {
+    let pages = std::env::var("PAGE").unwrap_or_else(|_| "buttons".into());
+    for page in pages.split(',') {
+        for (w, h, tag) in [(1180, 760, "wide"), (420, 860, "narrow")] {
+            let app = drive(&opened(page, w, h));
+            shoot(&app, &format!("{tag}-{page}"));
+        }
+    }
+}
+
+#[test]
 fn every_page_is_listed() {
     assert_eq!(TITLES.len(), PAGES.len());
     for ((slug, _), (link, _)) in TITLES.iter().zip(PAGES) {

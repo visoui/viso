@@ -4,6 +4,7 @@
 
 import gallery::Route
 import catalog::{title, summary, category, category_title}
+import viso::math::{round}
 
 // A page's header: where it files, its title and what it shows.
 component PageHeader {
@@ -231,7 +232,7 @@ export style Tonal for Button {
         background: #3b6cf04c
     }
     when disabled {
-        background: theme.colors.background
+        background: #0000000d
         color: theme.colors.muted
     }
 }
@@ -295,4 +296,18 @@ export style NumberWell for NumberField {
     when focused {
         border: Border { width: 2dp, color: theme.colors.primary }
     }
+}
+
+// `v` with one decimal place: `0.3`, `-1.5`, `12.0`.
+export fn one_place(v: F64) -> String {
+    let tenths = round(v * 10.0) as I64
+    let sign = if tenths < 0 { "-" } else { "" }
+    let n = if tenths < 0 { 0 - tenths } else { tenths }
+    "{sign}{n / 10}.{n % 10}"
+}
+
+// `v`, a share of one, as a whole percentage: `30%`.
+export fn percent(v: F64) -> String {
+    let n = round(v * 100.0) as I64
+    "{n}%"
 }

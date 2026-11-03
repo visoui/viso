@@ -4,7 +4,29 @@
   "libraries": [
     {"path":"samples","version":1,"derives":[],
       "functions": [],
-      "types": []
+      "types": [],
+      "widgets": [
+        {"name":"CalendarSample","properties":[{"name":"value","ty":"String","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"week_numbers","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"value_changed","payload":"String"}],"interactive":false},
+        {"name":"DatePickerSample","properties":[{"name":"value","ty":"String","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"placeholder","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[{"name":"value_changed","payload":"String"}],"interactive":false},
+        {"name":"TimePickerSample","properties":[{"name":"value","ty":"String","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"seconds","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"value_changed","payload":"String"}],"interactive":false},
+        {"name":"SelectSample","properties":[{"name":"options","ty":"List<String>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"selected","ty":"I64","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"placeholder","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false},{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[{"name":"selected_changed","payload":"I64"}],"interactive":false},
+        {"name":"RangeSliderSample","properties":[{"name":"low","ty":"F64","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"high","ty":"F64","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"min","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"max","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"step","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"low_changed","payload":"F64"},{"name":"high_changed","payload":"F64"}],"interactive":false},
+        {"name":"MenuButtonSample","properties":[{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
+        {"name":"ContextMenuSample","properties":[],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
+        {"name":"MenuBarSample","properties":[],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
+        {"name":"PopoverSample","properties":[{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[],"interactive":false},
+        {"name":"TooltipSample","properties":[],"events":[],"interactive":false},
+        {"name":"SplitterSample","properties":[{"name":"vertical","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"moved","payload":"F64"}],"interactive":false},
+        {"name":"DockSample","properties":[],"events":[],"interactive":false},
+        {"name":"DataGridSample","properties":[{"name":"rows","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"selected_changed","payload":"I64"}],"interactive":false},
+        {"name":"FileTreeSample","properties":[{"name":"project","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
+        {"name":"MarkdownSample","properties":[{"name":"source","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
+        {"name":"HtmlSample","properties":[{"name":"source","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
+        {"name":"SkeletonSample","properties":[{"name":"loading","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
+        {"name":"AdaptiveSplitSample","properties":[],"events":[],"interactive":false},
+        {"name":"AdaptiveNavigationSample","properties":[],"events":[],"interactive":false},
+        {"name":"GlyphsSample","properties":[{"name":"size","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false}
+      ]
     }
   ]
 }
