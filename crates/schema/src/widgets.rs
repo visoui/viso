@@ -918,10 +918,14 @@ pub const STANDARD: &[NativeWidget] = &[
     .provides(&STACK_CHILD)
     .events(&[STANDARD_EVENTS])
     .slots(CHILDREN),
-    layout("RadioGroup", COLUMN, &[SELECTED, LAYOUT, TRANSFORM, FOCUS])
-        .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
-        .slots(CHILDREN)
-        .interactive(),
+    layout(
+        "RadioGroup",
+        COLUMN,
+        &[SELECTED, FLEX, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN)
+    .interactive(),
     layout(
         "SegmentedControl",
         ROW,

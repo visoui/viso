@@ -977,6 +977,35 @@ export component Sizes {
 }
 
 #[test]
+fn a_radio_group_spaces_its_options_by_its_gap() {
+    const RADIOS: &str = r#"
+export component Sizes {
+    state size: U32 = 0;
+    view {
+        Column {
+            RadioGroup {
+                gap: 12dp;
+                bind selected <=> size;
+                Text("Small") { width: 100dp; height: 20dp }
+                Text("Large") { width: 100dp; height: 20dp }
+            }
+        }
+    }
+}
+"#;
+    for rt in [Rt::reloaded(RADIOS), Rt::packaged(RADIOS)] {
+        let [group] = rt.children_of_root()[..] else {
+            panic!("a group");
+        };
+        let [small, large] = rt.children(group)[..] else {
+            panic!("two options");
+        };
+        let (small, large) = (rt.store.bounds(small), rt.store.bounds(large));
+        assert_eq!(large.y - (small.y + small.h), 12.0, "{small:?} {large:?}");
+    }
+}
+
+#[test]
 fn a_disclosure_s_caption_header_draws_a_chevron_that_turns_with_it() {
     const DISCLOSURE: &str = r#"
 export component Panel {
