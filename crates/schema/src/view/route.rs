@@ -130,11 +130,14 @@ pub enum EventRoute {
     /// A `KeyShortcut`'s `triggered`: a key no focused node took was its
     /// chord.
     Triggered = 43,
+    /// An `InteractiveViewer`'s `zoom_changed` (`ZoomChanged`): its content's
+    /// scale or pan moved in a frame.
+    ZoomChanged = 44,
 }
 
 impl EventRoute {
     /// Every route, by discriminant.
-    pub const ALL: [EventRoute; 44] = [
+    pub const ALL: [EventRoute; 45] = [
         EventRoute::Click,
         EventRoute::Tap,
         EventRoute::PointerDown,
@@ -179,6 +182,7 @@ impl EventRoute {
         EventRoute::FullscreenChanged,
         EventRoute::BackRequested,
         EventRoute::Triggered,
+        EventRoute::ZoomChanged,
     ];
 
     /// The route of standard DSL event `event`, `None` for an event the runtime
@@ -237,6 +241,7 @@ impl EventRoute {
             EventRoute::FullscreenChanged => "fullscreen_changed",
             EventRoute::BackRequested => "back_requested",
             EventRoute::Triggered => "triggered",
+            EventRoute::ZoomChanged => "zoom_changed",
         }
     }
 
@@ -287,6 +292,7 @@ impl EventRoute {
             EventRoute::FullscreenChanged => "FullscreenChanged",
             EventRoute::BackRequested => "BackRequested",
             EventRoute::Triggered => "Triggered",
+            EventRoute::ZoomChanged => "ZoomChanged",
         }
     }
 
@@ -356,6 +362,7 @@ impl EventRoute {
                 | EventRoute::Ended
                 | EventRoute::PlayingChanged
                 | EventRoute::FullscreenChanged
+                | EventRoute::ZoomChanged
         )
     }
 
@@ -405,6 +412,7 @@ pub const PAYLOAD_RECORDS: &[(&str, &[&str])] = &[
     ("Offset", &["x", "y"]),
     ("SizeDp", &["width", "height"]),
     ("ScrollChanged", &["offset", "viewport", "content"]),
+    ("ZoomChanged", &["scale", "pan"]),
     ("VisibleRange", &["first", "last", "count"]),
     ("AnimationEnd", &["target", "finished"]),
     ("LinkEvent", &["url"]),

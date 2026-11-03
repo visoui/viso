@@ -277,6 +277,13 @@ pub fn notice_payload(notice: &Notice) -> Option<(EventRoute, Value)> {
             (EventRoute::PlayingChanged, Value::Int(i64::from(playing)))
         }
         Notice::Fullscreen(on) => (EventRoute::FullscreenChanged, Value::Int(i64::from(on))),
+        Notice::Zoom { scale, pan } => (
+            EventRoute::ZoomChanged,
+            record([
+                Value::Float(f64::from(scale)),
+                record([mixed(pan.x), mixed(pan.y)]),
+            ]),
+        ),
         Notice::Size(_) => return None,
     })
 }

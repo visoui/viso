@@ -1,7 +1,7 @@
 //! Notices: what a node reports about itself once a frame has laid out, rather
-//! than from an input sample — a viewport's scroll, a virtual list's visible
-//! rows, the end of an animation it ran, the asset it shows loading, the
-//! video it plays moving on.
+//! than from an input sample — a viewport's scroll, a viewer's zoom, a virtual
+//! list's visible rows, the end of an animation it ran, the asset it shows
+//! loading, the video it plays moving on.
 //!
 //! A node that has a handler for one is watched: after the frame's layout,
 //! [`deliver_notices`] reads each watched node's state and, when it moved since
@@ -10,7 +10,8 @@
 //! frame that moved nothing calls no handler. What a handler writes is the
 //! next frame's transaction.
 //!
-//! A viewport's scroll is reported when it changes, not at mount; a list's
+//! A viewport's scroll and a viewer's zoom are reported when they change, not
+//! at mount; a list's
 //! visible rows from the first layout that shows the list. An animation's end
 //! reaches its own handler first, then its node's watcher, in the order the
 //! animations ended.
@@ -63,6 +64,9 @@ pub enum Notice {
     /// The node's laid-out size: at its first layout, and whenever it
     /// changes.
     Size(Vec2),
+    /// A viewer's content scale and its pan, the shift of its top-left
+    /// corner from where it was laid out ([`NodeStore::set_viewer`]).
+    Zoom { scale: f32, pan: Vec2 },
 }
 
 /// Which notices a watched node reports.
@@ -77,6 +81,7 @@ impl NoticeKinds {
     pub const VIDEO: Self = Self(16);
     pub const FULLSCREEN: Self = Self(32);
     pub const SIZE: Self = Self(64);
+    pub const ZOOM: Self = Self(128);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -117,6 +122,8 @@ struct Watch {
     fullscreen: Option<bool>,
     /// The size last delivered.
     size: Option<Vec2>,
+    /// The zoom last seen, `None` before the first layout.
+    zoom: Option<(f32, Vec2)>,
     /// Taken out while it runs.
     handler: Option<NoticeHandler>,
 }
@@ -167,6 +174,7 @@ impl NodeStore {
             video: None,
             fullscreen: None,
             size: None,
+            zoom: None,
             handler: Some(handler),
         });
     }
@@ -222,7 +230,7 @@ pub fn deliver_notices(
             store.notices_mut().watches.swap_remove(at);
             continue;
         }
-        let mut due: [Option<Notice>; 8] = [None; 8];
+        let mut due: [Option<Notice>; 9] = [None; 9];
         // The subject's state, as the node's own is read for a watch of it.
         let node = subject;
         if kinds.contains(NoticeKinds::SCROLL) && store.is_scroll(node) {
@@ -311,6 +319,16 @@ pub fn deliver_notices(
                 due[7] = Some(Notice::Size(now));
                 watch.size = Some(now);
             }
+        }
+        if kinds.contains(NoticeKinds::ZOOM)
+            && let (Some(scale), Some(pan)) = (store.viewer_scale(node), store.viewer_pan(node))
+        {
+            let now = (scale, pan);
+            let watch = &mut store.notices_mut().watches[at];
+            if watch.zoom.is_some_and(|seen| seen != now) {
+                due[8] = Some(Notice::Zoom { scale, pan });
+            }
+            watch.zoom = Some(now);
         }
         let node = store.notices().watches[at].node;
         if due.iter().any(Option::is_some)

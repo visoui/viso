@@ -1,7 +1,8 @@
 //! The methods of `NodeRef<T>`: `focus`, `blur`, `scroll_into_view`,
 //! `animate` and `play` on any named node, `scroll_to` and `scroll_by` on a
-//! `Scroll`, `scroll_to_index` and `scroll_to_key` on a `VirtualList`; each
-//! scroll takes a last `smooth: Bool`, gliding there when true. Each
+//! `Scroll`, `scroll_to_index` and `scroll_to_key` on a `VirtualList`,
+//! `zoom_to` and `zoom_by` on an `InteractiveViewer`; each scroll and zoom
+//! takes a last `smooth: Bool`, gliding there when true. Each
 //! queues a request the view applies once the transaction
 //! commits and its structure settles, so a node the same action mounts is
 //! reached; the value is `()`, and `animate`'s and `play`'s the `Animation`
@@ -50,15 +51,20 @@ impl InferCx<'_> {
         let scrolls = match action {
             NodeAction::ScrollTo | NodeAction::ScrollBy => Some("Scroll"),
             NodeAction::ScrollToIndex | NodeAction::ScrollToKey => Some("VirtualList"),
+            NodeAction::ZoomTo | NodeAction::ZoomBy => Some("InteractiveViewer"),
             _ => None,
         };
         if let Some(scrolls) = scrolls
             && target != scrolls
         {
-            let message = format!(
-                "`{text}` scrolls a `{scrolls}`, not a `{target}`; \
-                 `scroll_into_view` brings any node into view"
-            );
+            let message = if scrolls == "InteractiveViewer" {
+                format!("`{text}` zooms an `InteractiveViewer`, not a `{target}`")
+            } else {
+                format!(
+                    "`{text}` scrolls a `{scrolls}`, not a `{target}`; \
+                     `scroll_into_view` brings any node into view"
+                )
+            };
             self.diagnostics
                 .push(Diagnostic::error("E2001", name.text_range(), message));
             self.infer_args_alone(args);
@@ -71,6 +77,7 @@ impl InferCx<'_> {
             NodeAction::Animate => vec![standard(self, "Animate"), standard(self, "Transition")],
             NodeAction::Play => vec![standard(self, "Keyframes")],
             NodeAction::ScrollToIndex => vec![Ty::I64],
+            NodeAction::ZoomTo | NodeAction::ZoomBy => vec![Ty::F32],
             // A key is whatever the list's `for` keys its items by; one of
             // another kind matches no row.
             NodeAction::ScrollToKey => vec![Ty::Unknown],
@@ -81,15 +88,8 @@ impl InferCx<'_> {
         } else {
             Ty::Unit
         };
-        // A scroll may glide.
-        let scroll = matches!(
-            action,
-            NodeAction::ScrollIntoView
-                | NodeAction::ScrollTo
-                | NodeAction::ScrollBy
-                | NodeAction::ScrollToIndex
-                | NodeAction::ScrollToKey
-        );
+        // A scroll or a zoom may glide.
+        let scroll = action.optional() > 0;
         if scroll && args.len() == params.len() + 1 {
             params.push(Ty::Bool);
         }
