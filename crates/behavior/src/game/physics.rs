@@ -231,7 +231,9 @@ impl<'a> StepBodies<'a> {
 
 /// The built-in engine: characters fall at [`GRAVITY`] and blocks stop them
 /// axis by axis, vertical first, each against the blocks in allocation order;
-/// a block below sets `on_floor`. Every operation is single-precision IEEE
+/// a block below sets `on_floor`. A character on the floor walking into a
+/// ledge no higher than [`STEP_UP`](super::world::STEP_UP) steps up onto it when nothing blocks it
+/// there. Every operation is single-precision IEEE
 /// without fused operations, so it reproduces on every Tier-1 target.
 ///
 /// A uniform grid finds each body's neighbours: the blocks a character's
@@ -322,6 +324,13 @@ impl Physics for Kinematic {
                     for &rank in &bp.found {
                         let other = order[rank as usize] as usize;
                         if b.overlap(slot, other, axis) {
+                            if axis != 1 && b.step_up(slot, other, axis, order) {
+                                // Lifted clear of every block: the axes
+                                // left test every block at the new height.
+                                swept = false;
+                                rest = order.len();
+                                break;
+                            }
                             b.resolve(slot, other, axis, speed);
                             if !(low..=high).contains(&b.pos[slot][axis]) {
                                 swept = false;
@@ -334,6 +343,10 @@ impl Physics for Kinematic {
                 for &other in &order[rest..] {
                     let other = other as usize;
                     if b.kind[other] == BodyKind::Block && b.overlap(slot, other, axis) {
+                        if axis != 1 && b.step_up(slot, other, axis, order) {
+                            swept = false;
+                            break;
+                        }
                         b.resolve(slot, other, axis, speed);
                     }
                 }

@@ -418,6 +418,69 @@ fn a_character_lands_on_a_block_and_stands() {
     assert!(began.is_empty(), "blocks report no contacts: {floor}");
 }
 
+/// A character walking into a terrace steps up onto it; one walking into a
+/// wall, or a terrace with a ceiling over it, stops at its face.
+#[test]
+fn a_character_walks_up_a_terrace_but_not_a_wall() {
+    let walk = |ledge: f32, ceiling: bool| {
+        let world = GameWorld::new(0);
+        world.open(0);
+        world
+            .spawn(
+                SpawnDesc::new(BodyKind::Block, Vec3::new(20.0, 1.0, 20.0))
+                    .at(Vec3::new(0.0, -0.5, 0.0)),
+            )
+            .expect("open");
+        world
+            .spawn(
+                SpawnDesc::new(BodyKind::Block, Vec3::new(4.0, ledge, 4.0)).at(Vec3::new(
+                    4.0,
+                    ledge * 0.5,
+                    0.0,
+                )),
+            )
+            .expect("open");
+        if ceiling {
+            world
+                .spawn(
+                    SpawnDesc::new(BodyKind::Block, Vec3::new(4.0, 1.0, 4.0)).at(Vec3::new(
+                        4.0,
+                        ledge + 1.5,
+                        0.0,
+                    )),
+                )
+                .expect("open");
+        }
+        let player = world
+            .spawn(SpawnDesc::player().at(Vec3::new(0.0, 0.9, 0.0)))
+            .expect("open");
+        world.close();
+        world.commit();
+        let mut began = Vec::new();
+        for _ in 0..60 {
+            world.open(0);
+            world
+                .push(world::Command::Walk(player, 4.0, 0.0))
+                .expect("open");
+            world.close();
+            world.commit();
+            world.begin_tick();
+            world.step(1.0 / 60.0, &mut began);
+        }
+        world.position(player).expect("alive")
+    };
+    let up = walk(0.5, false);
+    assert!(up.x > 3.0, "it walked on: {up:?}");
+    assert!((up.y - (0.5 + 0.9)).abs() < 1e-4, "on the terrace: {up:?}");
+    let wall = walk(1.0, false);
+    assert!(
+        (wall.x - 1.6).abs() < 1e-4 && (wall.y - 0.9).abs() < 1e-4,
+        "{wall:?}"
+    );
+    let low = walk(0.5, true);
+    assert!((low.x - 1.6).abs() < 1e-4, "no headroom: {low:?}");
+}
+
 /// The physics step without a broadphase: every character against every
 /// block in allocation order, every pair tested for contact.
 fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
@@ -441,6 +504,9 @@ fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, Ent
             for &other in &order {
                 let other = other as usize;
                 if b.kind[other] == BodyKind::Block && b.overlap(slot, other, axis) {
+                    if axis != 1 && b.step_up(slot, other, axis, &order) {
+                        continue;
+                    }
                     b.resolve(slot, other, axis, speed);
                 }
             }

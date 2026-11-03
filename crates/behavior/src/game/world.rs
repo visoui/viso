@@ -56,6 +56,11 @@ pub const GRAVITY: f32 = 9.81;
 /// across the other axes, absorbing rounding at a resolved contact.
 const SKIN: f32 = 1e-3;
 
+/// The highest ledge a character standing on the floor walks up onto, in
+/// metres: a terrain terrace or a kerb, not a wall. A character lower than
+/// twice this steps at most half its height.
+pub const STEP_UP: f32 = 0.55;
+
 /// An entity: its slot and the generation of the slot's current occupant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct EntityId {
@@ -344,6 +349,43 @@ impl Bodies {
             }
         }
         self.vel[slot][axis] = 0.0;
+    }
+
+    /// Lifts `slot`, standing on the floor and moving along the horizontal
+    /// `axis` into block `other`, onto the block's top when the ledge is no
+    /// higher than [`STEP_UP`] (or half the character's height) and no block
+    /// in `order` would overlap it there; whether it did.
+    pub(super) fn step_up(
+        &mut self,
+        slot: usize,
+        other: usize,
+        axis: usize,
+        order: &[u32],
+    ) -> bool {
+        // Over the ledge by no more than the skin, it would not stand on it.
+        let reach = self.half[slot][axis] + self.half[other][axis];
+        let depth = reach - (self.pos[slot][axis] - self.pos[other][axis]).abs();
+        if !self.floor[slot] || depth <= SKIN {
+            return false;
+        }
+        let half = self.half[slot][1];
+        let feet = self.pos[slot][1] - half;
+        let rise = self.pos[other][1] + self.half[other][1] - feet;
+        if !(rise > 0.0 && rise <= STEP_UP.min(half)) {
+            return false;
+        }
+        let from = self.pos[slot][1];
+        self.pos[slot][1] = self.pos[other][1] + (half + self.half[other][1]);
+        let blocked = order.iter().any(|&o| {
+            let o = o as usize;
+            self.kind[o] == BodyKind::Block && self.overlap(slot, o, axis)
+        });
+        if blocked {
+            self.pos[slot][1] = from;
+            return false;
+        }
+        self.vel[slot][1] = 0.0;
+        true
     }
 
     /// Whether the slots overlap at all.
