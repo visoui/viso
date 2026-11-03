@@ -211,6 +211,11 @@ fn function(f: &NativeFunction) -> String {
     w.bool(f.presentation);
     w.name("debug_draw");
     w.bool(f.debug_draw);
+    // Written only when set, so a schema predating it reads the same.
+    if f.realtime_bound {
+        w.name("realtime_bound");
+        w.bool(true);
+    }
     w.end_object();
     w.into_string()
 }
@@ -253,6 +258,10 @@ fn native_trait(t: &NativeTrait) -> String {
         params(&mut w, hook.params);
         w.name("domain");
         w.string(domain_name(hook.domain));
+        if hook.starts {
+            w.name("starts");
+            w.bool(true);
+        }
         w.end_object();
     }
     w.end_array();
@@ -546,6 +555,7 @@ fn read_trait(json: &JsonValue) -> Result<NativeTrait, String> {
                 .into_iter()
                 .find(|d| domain_name(*d) == domain)
                 .ok_or_else(|| format!("`{domain}` is not a hook domain"))?,
+                starts: optional_flag(hook, "starts")?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -594,10 +604,10 @@ fn read_widget(json: &JsonValue) -> Result<NativeWidget, String> {
         widget
     };
     // Absent in a schema written before widgets declared it.
-    Ok(match json.get("fills") {
-        Some(fills) if fills.as_bool() == Some(true) => widget.fills(),
-        Some(fills) if fills.as_bool().is_none() => return Err("`fills` is not a boolean".into()),
-        _ => widget,
+    Ok(if optional_flag(json, "fills")? {
+        widget.fills()
+    } else {
+        widget
     })
 }
 
@@ -619,6 +629,16 @@ fn array<'a>(json: &'a JsonValue, name: &str) -> Result<&'a [JsonValue], String>
     field(json, name)?
         .as_array()
         .ok_or_else(|| format!("`{name}` is not an array"))
+}
+
+/// A flag a schema writes only when set.
+fn optional_flag(json: &JsonValue, name: &str) -> Result<bool, String> {
+    match json.get(name) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| format!("`{name}` is not a boolean")),
+    }
 }
 
 fn flag(json: &JsonValue, name: &str) -> Result<bool, String> {
@@ -690,6 +710,7 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
         determinism,
         presentation: flag(json, "presentation")?,
         debug_draw: flag(json, "debug_draw")?,
+        realtime_bound: optional_flag(json, "realtime_bound")?,
         call: unlinked,
     })
 }
@@ -1040,6 +1061,7 @@ mod tests {
             ty: SchemaTy::F32,
         }],
         domain: HookDomain::Presentation,
+        starts: false,
     }];
 
     static DIALS: NativeLibrary = NativeLibrary {

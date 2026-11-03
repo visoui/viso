@@ -336,6 +336,7 @@ static TWIN: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::F64,
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -347,6 +348,7 @@ static TWIN: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::F64,
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
     ],

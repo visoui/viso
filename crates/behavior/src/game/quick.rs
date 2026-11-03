@@ -127,6 +127,7 @@ pub static QUICK: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(QuickStart::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: true,
             },
             NativeHook {
                 name: "fixed",
@@ -135,6 +136,7 @@ pub static QUICK: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(QuickFrame::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             },
         ],
     }],

@@ -21,6 +21,7 @@ static DIALS: NativeLibrary = NativeLibrary {
             name: "turn",
             params: &[],
             domain: HookDomain::Simulation,
+            starts: false,
         }],
     }],
     derives: &[],

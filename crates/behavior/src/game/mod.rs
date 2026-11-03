@@ -380,6 +380,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(GameStart::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: true,
             }],
         },
         NativeTrait {
@@ -391,6 +392,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(FixedFrame::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -402,6 +404,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(FixedFrame::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -413,6 +416,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(FixedFrame::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -424,6 +428,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(RenderFrame::PATH),
                 }],
                 domain: HookDomain::Presentation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -435,6 +440,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(CollisionEvent::PATH),
                 }],
                 domain: HookDomain::Simulation,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -446,6 +452,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Handle(AudioBlock::PATH),
                 }],
                 domain: HookDomain::Realtime,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -457,6 +464,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Derived(audio::AUDIO_COMMAND_DERIVE),
                 }],
                 domain: HookDomain::Realtime,
+                starts: false,
             }],
         },
         NativeTrait {
@@ -468,6 +476,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                     ty: SchemaTy::Derived(audio::AUDIO_EVENT_DERIVE),
                 }],
                 domain: HookDomain::Presentation,
+                starts: false,
             }],
         },
     ],

@@ -236,10 +236,12 @@ fn count(n: usize) -> i64 {
 pub(super) static AUDIO_BLOCK_METHODS: [NativeFunction; 6] = [
     crate::native!(fn "channels" |_cx, this: Obj<AudioBlock>| -> i64 { Ok(count(this.channels)) })
         .deterministic()
-        .realtime_safe(),
+        .realtime_safe()
+        .realtime_bound(),
     crate::native!(fn "frames" |_cx, this: Obj<AudioBlock>| -> i64 { Ok(count(this.frames())) })
         .deterministic()
-        .realtime_safe(),
+        .realtime_safe()
+        .realtime_bound(),
     crate::native!(fn "sample_rate" |_cx, this: Obj<AudioBlock>| -> f64 { Ok(this.sample_rate) })
         .deterministic()
         .realtime_safe(),

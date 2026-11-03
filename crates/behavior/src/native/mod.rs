@@ -313,6 +313,9 @@ pub struct NativeFunction {
     pub presentation: bool,
     /// Whether it is a debug draw command, removed from release builds.
     pub debug_draw: bool,
+    /// Whether its result is fixed for the block a realtime hook runs on, so
+    /// a realtime loop may be bounded by it.
+    pub realtime_bound: bool,
     /// The Rust implementation.
     pub call: Thunk,
 }
@@ -343,6 +346,7 @@ impl NativeFunction {
             determinism: Determinism::None,
             presentation: false,
             debug_draw: false,
+            realtime_bound: false,
             call,
         }
     }
@@ -403,6 +407,13 @@ impl NativeFunction {
     /// Marks it realtime-safe.
     pub const fn realtime_safe(mut self) -> NativeFunction {
         self.realtime_safe = true;
+        self
+    }
+
+    /// Marks its result fixed for the block a realtime hook runs on: a
+    /// realtime loop may be bounded by it.
+    pub const fn realtime_bound(mut self) -> NativeFunction {
+        self.realtime_bound = true;
         self
     }
 
@@ -672,6 +683,9 @@ pub struct NativeHook {
     pub params: &'static [Param],
     /// The layer it runs in.
     pub domain: HookDomain,
+    /// Whether it builds the session's world: a change to it rebuilds the
+    /// world rather than swapping code into the running one.
+    pub starts: bool,
 }
 
 /// A trait a `system` implements to be driven by a scheduler: a set of hooks,

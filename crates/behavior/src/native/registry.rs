@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::{
-    NativeDerive, NativeFunction, NativeId, NativeLibrary, NativeSession, NativeTrait, NativeType,
-    NativeWidget, standard,
+    NativeDerive, NativeFunction, NativeHook, NativeId, NativeLibrary, NativeSession, NativeTrait,
+    NativeType, NativeWidget, standard,
 };
 
 /// A registered native function or handle method.
@@ -569,22 +569,25 @@ impl Natives {
         })
     }
 
+    /// The hook whose identity is `hook`, and its trait.
+    pub fn hook(&self, hook: NativeId) -> Option<(&NativeTraitEntry, &'static NativeHook)> {
+        self.traits.iter().find_map(|t| {
+            let found = t
+                .native_trait
+                .hooks
+                .iter()
+                .find(|h| t.hook_id(h.name) == hook)?;
+            Some((t, found))
+        })
+    }
+
     /// The library and session driving the hook `hook`, the identity of a
     /// hook of a trait of a library the session drives.
     pub fn driving(
         &self,
         hook: NativeId,
     ) -> Option<(&'static NativeLibrary, &'static NativeSession)> {
-        let library = self
-            .traits
-            .iter()
-            .find(|t| {
-                t.native_trait
-                    .hooks
-                    .iter()
-                    .any(|h| t.hook_id(h.name) == hook)
-            })?
-            .library;
+        let library = self.hook(hook)?.0.library;
         self.sessions()
             .find(|(_, session)| session.drives.contains(&library.path))
     }

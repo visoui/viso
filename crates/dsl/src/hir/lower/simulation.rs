@@ -20,10 +20,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use viso_behavior::game::AudioBlock;
-use viso_behavior::native::{
-    Determinism, HookDomain, NativeId, NativeKind, NativeObject, SchemaTy,
-};
+use viso_behavior::native::{Determinism, HookDomain, NativeId, NativeKind, SchemaTy};
 
 use crate::ast::{AstNode, Expr, Item, Member, decl_attributes};
 use crate::behavior::probe::{ProbePayload, ProbeShape, ProbeVariant};
@@ -807,12 +804,9 @@ impl Domains {
                     Bound::Symbol(s) => {
                         decls.facts.get(s).map(|f| f.kind) == Some(SymbolKind::Const)
                     }
-                    Bound::Native(id) => natives.function_by_id(*id).is_some_and(|entry| {
-                        entry
-                            .path
-                            .strip_prefix(AudioBlock::PATH)
-                            .is_some_and(|method| method.starts_with("::"))
-                    }),
+                    Bound::Native(id) => natives
+                        .function_by_id(*id)
+                        .is_some_and(|entry| entry.function.realtime_bound),
                 };
                 for l in &source.loops {
                     if !l.bounds.as_ref().is_some_and(|b| b.iter().all(fixed)) {

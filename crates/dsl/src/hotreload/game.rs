@@ -26,11 +26,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use viso_behavior::Vm;
-use viso_behavior::game::quick::QUICK_START;
-use viso_behavior::game::{
-    FRAME_UPDATE, GameError, PhysicsTier, Rebuild, Restored, STARTUP, Scheduler, SystemFault,
-};
-use viso_behavior::native::{NativeId, Natives};
+use viso_behavior::game::{GameError, PhysicsTier, Rebuild, Restored, Scheduler, SystemFault};
+use viso_behavior::native::{HookDomain, NativeId, Natives};
 
 use crate::behavior::ir::{FuncId, Function, FunctionKind, Inst, Program, SystemLayout};
 use crate::diag::{Diagnostic, Related};
@@ -314,15 +311,20 @@ pub fn swap(
     })
 }
 
-/// The phase a hook runs in: a start hook, `FrameUpdate`, or Simulation
-/// for the fixed and collision hooks and any this runtime does not schedule.
-fn phase(hook: NativeId) -> GameChangeKind {
-    if hook == STARTUP || hook == QUICK_START {
-        GameChangeKind::Start
-    } else if hook == FRAME_UPDATE {
-        GameChangeKind::Presentation
-    } else {
-        GameChangeKind::Simulation
+/// The layer a change to `hook` reaches, as `program` records the trait
+/// declaring it: a hook that builds the world, a Presentation hook, or
+/// Simulation for the rest and for a hook no trait declares.
+fn phase(program: &Program, hook: NativeId) -> GameChangeKind {
+    match program
+        .hook_kinds
+        .binary_search_by_key(&hook, |&(id, ..)| id)
+    {
+        Ok(at) => match program.hook_kinds[at] {
+            (_, _, true) => GameChangeKind::Start,
+            (_, HookDomain::Presentation, _) => GameChangeKind::Presentation,
+            _ => GameChangeKind::Simulation,
+        },
+        Err(_) => GameChangeKind::Simulation,
     }
 }
 
@@ -411,7 +413,7 @@ impl<'p> Compare<'p> {
         let hooks = |s: Option<&'p SystemLayout>| s.map_or(&[][..], |s| &s.hooks[..]);
         let (old_hooks, new_hooks) = (hooks(old), hooks(new));
         for &(hook, func) in new_hooks {
-            let kind = phase(hook);
+            let kind = phase(self.new.program, hook);
             let bound = old_hooks.iter().find(|h| h.0 == hook).map(|h| h.1);
             let same =
                 bound.is_some_and(|b| key(self.old.function(b)) == key(self.new.function(func)));
@@ -425,7 +427,7 @@ impl<'p> Compare<'p> {
         for &(hook, func) in old_hooks {
             if !new_hooks.iter().any(|h| h.0 == hook) {
                 let label = format!("{name}.{}", hook_name(self.old.function(func)));
-                self.change(phase(hook), label, None);
+                self.change(phase(self.old.program, hook), label, None);
             }
         }
         let states = |s: Option<&'p SystemLayout>, local: bool| {

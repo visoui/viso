@@ -666,6 +666,9 @@ pub struct Program {
     /// The native library whose session runs its systems; `None` without
     /// systems.
     pub session: Option<String>,
+    /// The hooks its systems implement, each with its domain and whether it
+    /// builds the world, as their traits declare them.
+    pub hook_kinds: Vec<(NativeId, viso_behavior::native::HookDomain, bool)>,
     /// The `@migrate` functions a persisted value converts by; none unless a
     /// system persists a state.
     pub migrators: Vec<viso_behavior::Migrator>,

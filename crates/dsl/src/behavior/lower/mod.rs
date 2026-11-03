@@ -511,6 +511,19 @@ impl ProgramBuilder {
         self.program.session = hooks
             .find_map(|&(hook, _)| natives.driving(hook))
             .map(|(library, _)| library.path.to_owned());
+        let mut kinds: Vec<_> = self
+            .program
+            .systems
+            .iter()
+            .flat_map(|s| &s.hooks)
+            .filter_map(|&(id, _)| {
+                let (_, hook) = natives.hook(id)?;
+                Some((id, hook.domain, hook.starts))
+            })
+            .collect();
+        kinds.sort_unstable_by_key(|&(id, ..)| id);
+        kinds.dedup_by_key(|&mut (id, ..)| id);
+        self.program.hook_kinds = kinds;
     }
 
     /// Sets the ticks a second of the systems' fixed step.
