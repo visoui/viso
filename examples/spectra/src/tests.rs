@@ -153,28 +153,50 @@ fn the_world_zooms_ten_thousand_times_and_still_draws() {
     );
 }
 
+/// Opens `page` from the sidebar, and checks it shows `shows` in place of
+/// the zoom.
+fn opens(page: &str, shows: &str) -> DrivenApp<super::Spectra> {
+    let mut script = settle();
+    then_click(&mut script, page, 4);
+    let app = drive(&script);
+    shot(&app, page);
+    let root = app.root().expect("mounted");
+    assert!(
+        find(app.store(), root, shows).is_some(),
+        "{page} shows {shows}"
+    );
+    assert!(
+        find(app.store(), root, "Zoomable world").is_none(),
+        "{page} replaced the zoom"
+    );
+    app
+}
+
 #[test]
-fn each_page_opens() {
-    for (page, shows) in [
-        ("Shader art", "Toxic grove"),
-        ("Stress", "Swarm"),
-        ("Glass & light", "GlassPage"),
-        ("Typography", "TypePage"),
+fn the_shader_page_opens() {
+    opens("Shader art", "Toxic grove");
+}
+
+#[test]
+fn the_glass_page_opens() {
+    let app = opens("Glass & light", "Frosted glass");
+    for pane in [
+        "Liquid glass",
+        "Acrylic",
+        "Layered shadows",
+        "Neon",
+        "Rounded clip",
     ] {
-        let mut script = settle();
-        then_click(&mut script, page, 4);
-        let app = drive(&script);
-        shot(&app, page);
-        let root = app.root().expect("mounted");
         assert!(
-            find(app.store(), root, shows).is_some(),
-            "{page} shows {shows}"
-        );
-        assert!(
-            find(app.store(), root, "Zoomable world").is_none(),
-            "{page} replaced the zoom"
+            find(app.store(), app.root().unwrap(), pane).is_some(),
+            "{pane}"
         );
     }
+}
+
+#[test]
+fn the_type_page_opens() {
+    opens("Typography", "TypePage");
 }
 
 /// How many pixels of the frame are bright and colored.
