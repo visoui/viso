@@ -60,7 +60,7 @@ use viso_ui::adaptive::EnvField;
 use viso_ui::calendar::{Date, Days, NO_DATE, Weekday, first_weekday};
 use viso_ui::{
     Access, Align, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx, FlexStyle, FontSize,
-    FontWeight, Handle, InteractionStyle, Justify, Key, LeafStyle, LengthTerms, NodeId,
+    FontWeight, Handle, InteractionStyle, Justify, Key, LeafStyle, Length, LengthTerms, NodeId,
     PointerButtons, PointerPhase, Rgba, Role, SemanticState, Semantics, Sizing, StateId,
     StateValue, StructureCx, TextAlign, TextRequest, TextStyle,
 };
@@ -805,11 +805,18 @@ impl Calendar {
         // after them.
         let shared: Rc<RefCell<Option<Rc<Month>>>> = Rc::new(RefCell::new(None));
         let mut parts = None;
+        // Every box is as big as the cells it holds: a fill height would share
+        // out a taller parent's room by weight, squeezing the weeks.
+        let fit = Sizing {
+            width: Length::Fit,
+            height: Length::Fit,
+        };
         let root = cx.flex(
             FlexStyle {
                 axis: Axis::Column,
                 gap: 4.0,
                 align: Align::Stretch,
+                size: fit,
                 ..FlexStyle::default()
             },
             |cx| {
@@ -819,6 +826,10 @@ impl Calendar {
                         axis: Axis::Row,
                         align: Align::Center,
                         justify: Justify::Start,
+                        size: Sizing {
+                            width: Length::fill(),
+                            height: Length::Fit,
+                        },
                         ..FlexStyle::default()
                     },
                     |cx| {
@@ -840,8 +851,8 @@ impl Calendar {
                         header.1 = Some(text_leaf(
                             cx,
                             Sizing {
-                                width: viso_ui::Length::Fill { weight: 1.0 },
-                                height: viso_ui::Length::Fit,
+                                width: Length::Fill { weight: 1.0 },
+                                height: Length::Fit,
                             },
                         ));
                         header.2 = Some(nav_button(
@@ -860,12 +871,14 @@ impl Calendar {
                 let row = FlexStyle {
                     axis: Axis::Row,
                     align: Align::Center,
+                    size: fit,
                     ..FlexStyle::default()
                 };
                 let table = cx.flex(
                     FlexStyle {
                         axis: Axis::Column,
                         align: Align::Start,
+                        size: fit,
                         ..FlexStyle::default()
                     },
                     |cx| {
@@ -1047,6 +1060,63 @@ mod tests {
             &[cell],
         );
         (before, title(&store))
+    }
+
+    /// A calendar in a box taller than its month keeps to its cells: the
+    /// header as tall as its buttons, each week a cell tall, none overlapping.
+    #[test]
+    fn a_calendar_in_a_tall_box_keeps_to_its_cells() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut lists = VirtualLists::new();
+        let mut text_edits = TextEdits::new();
+        let mut projectors = SemanticProjector::new();
+        let (host, m) = {
+            let mut cx = BuildCx::with_reactive(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            let mut m = None;
+            let host = cx.flex(
+                FlexStyle {
+                    axis: Axis::Column,
+                    size: Sizing::fixed(600.0, 900.0),
+                    ..FlexStyle::default()
+                },
+                |cx| m = Some(calendar("Date").today(date(2026, 11, 3)).build_month(cx)),
+            );
+            (host.id(), m.expect("built"))
+        };
+        store.layout(
+            host,
+            viso_ui::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 600.0,
+                h: 900.0,
+            },
+            &mut Vec::new(),
+        );
+        let cell = CalendarStyle::default().cell;
+        let header = store.world(m.previous);
+        assert_eq!(header.h, 28.0, "the header is as tall as its buttons");
+        let mut below = store.world(m.heads[0]).y;
+        for week in m.weeks {
+            let r = store.world(week);
+            assert_eq!(r.h, cell, "a week is a cell tall");
+            assert!(r.y >= below, "a week starts below the one before: {r:?}");
+            below = r.y + r.h;
+        }
+        let root = store.world(store.arena().children(host).next().expect("the calendar"));
+        assert!(
+            root.h < 400.0,
+            "the calendar is as tall as its month: {root:?}"
+        );
     }
 
     #[test]

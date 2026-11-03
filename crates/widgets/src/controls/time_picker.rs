@@ -596,6 +596,10 @@ impl Component for TimePicker {
                 align: Align::Center,
                 justify: Justify::Start,
                 style: style.field,
+                size: Sizing {
+                    width: Length::fill(),
+                    height: Length::Fit,
+                },
                 ..FlexStyle::default()
             },
             |cx| {
