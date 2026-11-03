@@ -16,9 +16,11 @@ static GAUGE_PROPS: [WidgetProperty; 3] = [
     WidgetProperty::new("level", "F32").two_way(),
 ];
 
-static GAUGE_EVENTS: [WidgetEvent; 2] = [
+static GAUGE_EVENTS: [WidgetEvent; 4] = [
     WidgetEvent::new("picked", "F32"),
     WidgetEvent::new("level_changed", "F32"),
+    WidgetEvent::new("ticked", "I64"),
+    WidgetEvent::new("swept", "F64"),
 ];
 
 static DIALS: NativeLibrary = NativeLibrary {
@@ -88,6 +90,17 @@ fn a_rust_widget_takes_its_own_properties_and_events_and_the_box() {
     assert_eq!(events, [0, 1]);
     assert!(control.look.background.is_some(), "the box's look");
     assert_eq!(behavior.routes(key).len(), 1, "the box's `click`");
+}
+
+#[test]
+fn a_rust_widget_event_carries_any_scalar() {
+    let compiled = compile(
+        "export component P {\n    state odd = false;\n    state far = 0.0;\n    view {\n        Gauge {\n            on ticked(n) { odd = n % 2 == 1; }\n            on swept(at) { far = at as F32 * 2.0; }\n        }\n    }\n}\n",
+    );
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let dump = compiled.behavior.dump();
+    assert!(!dump.contains("unsupported"), "{dump}");
 }
 
 #[test]
