@@ -496,12 +496,12 @@ impl ProgramBuilder {
 
     /// Sets the determinism tier the Simulation domain was checked against
     /// and the order contacts are delivered in.
-    pub(crate) fn game_profile(
+    pub(crate) fn simulation_profile(
         &mut self,
         determinism: viso_behavior::native::Determinism,
         delivery: viso_behavior::CollisionDelivery,
     ) {
-        self.program.game_profile = Some((determinism, delivery));
+        self.program.simulation_profile = Some((determinism, delivery));
     }
 
     /// Sets the native library whose session runs the systems.

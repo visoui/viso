@@ -45,13 +45,13 @@ use crate::behavior::lower::ProgramBuilder;
 pub struct TargetProfile {
     /// The input devices the targets have.
     pub devices: InputDevices,
-    /// The determinism tier the Simulation domain needs (`[game] determinism`).
+    /// The determinism tier the Simulation domain needs (`[simulation] determinism`).
     pub determinism: Determinism,
-    /// The ticks a second of the fixed step (`[game] tick_rate`), at least 1:
+    /// The ticks a second of the fixed step (`[simulation] tick_rate`), at least 1:
     /// tick timers convert their durations with it.
     pub tick_rate: u32,
     /// The order a tick delivers contacts to its `CollisionListener`s
-    /// (`[game] collision_delivery`).
+    /// (`[simulation] collision_delivery`).
     pub collision_delivery: viso_behavior::CollisionDelivery,
     /// A release build, which removes debug draw.
     pub release: bool,

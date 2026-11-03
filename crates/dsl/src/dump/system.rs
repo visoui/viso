@@ -1,7 +1,7 @@
 //! The systems a file declares, in the order a scheduler runs them: each
 //! one's hooks with the trait hook they implement and their domain, its
 //! states with the Simulation snapshot, `@local` and `@persist` sets, and the
-//! package's fixed step and game profile.
+//! package's fixed step and simulation profile.
 
 use std::fmt::Write as _;
 
@@ -101,7 +101,7 @@ pub(super) fn systems(cx: &FileCx<'_>, compiled: &Compiled) -> SystemFile {
             states,
         });
     }
-    let (determinism, delivery) = match program.game_profile {
+    let (determinism, delivery) = match program.simulation_profile {
         Some((determinism, delivery)) => (
             Some(determinism.name()),
             Some(match delivery {
@@ -148,7 +148,7 @@ impl Dump for SystemFile {
         if let (Some(determinism), Some(delivery)) = (self.determinism, self.delivery) {
             let _ = writeln!(
                 out,
-                "game_profile determinism={determinism} contacts={delivery}"
+                "simulation_profile determinism={determinism} contacts={delivery}"
             );
         }
         for system in &self.systems {

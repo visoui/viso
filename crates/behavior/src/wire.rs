@@ -234,7 +234,7 @@ impl Module {
         dec.finish()?;
         let mut module = Module::new(chunks, components, systems, natives)
             .and_then(|m| m.with_tick_rate(tick_rate))
-            .map(|m| m.with_game_profile(determinism, delivery))
+            .map(|m| m.with_simulation_profile(determinism, delivery))
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_themes(themes))
             .and_then(|m| m.with_catalog(catalog))

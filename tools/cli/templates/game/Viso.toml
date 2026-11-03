@@ -5,5 +5,5 @@ language = "{language}"
 [i18n]
 source = "en"
 
-[game]
+[simulation]
 tick_rate = 60

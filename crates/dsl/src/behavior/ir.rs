@@ -659,7 +659,7 @@ pub struct Program {
     pub tick_rate: Option<u32>,
     /// The determinism tier its Simulation domain was checked against and
     /// the order its ticks deliver contacts in; `None` for the defaults.
-    pub game_profile: Option<(
+    pub simulation_profile: Option<(
         viso_behavior::native::Determinism,
         viso_behavior::CollisionDelivery,
     )>,

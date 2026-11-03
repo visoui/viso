@@ -388,7 +388,7 @@ pub struct Module {
 pub const DEFAULT_TICK_RATE: u32 = 60;
 
 /// The order a tick hands the contacts that began to its
-/// `CollisionListener`s (`[game] collision_delivery`).
+/// `CollisionListener`s (`[simulation] collision_delivery`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CollisionDelivery {
     /// Each contact in turn to every listener in system order: one event is
@@ -713,7 +713,7 @@ impl Module {
     /// The module with its Simulation domain held to `determinism` and its
     /// contacts delivered in `delivery` order: what a physics engine
     /// stepping its games must reproduce, and how listeners see contacts.
-    pub fn with_game_profile(
+    pub fn with_simulation_profile(
         mut self,
         determinism: Determinism,
         delivery: CollisionDelivery,
@@ -887,12 +887,12 @@ impl Module {
     }
 
     /// The determinism tier its Simulation domain was checked against
-    /// (`[game] determinism`).
+    /// (`[simulation] determinism`).
     pub fn determinism(&self) -> Determinism {
         self.determinism
     }
 
-    /// The order its ticks deliver contacts in (`[game] collision_delivery`).
+    /// The order its ticks deliver contacts in (`[simulation] collision_delivery`).
     pub fn collision_delivery(&self) -> CollisionDelivery {
         self.collision_delivery
     }

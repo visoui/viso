@@ -297,7 +297,7 @@ impl Scheduler {
     /// # Errors
     ///
     /// [`GameError::Physics`] (`E9104`) when the engine's determinism tier is
-    /// below the module's (`[game] determinism`); otherwise as
+    /// below the module's (`[simulation] determinism`); otherwise as
     /// [`Scheduler::new`].
     pub fn with_physics(
         vm: Vm,

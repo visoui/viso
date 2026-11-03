@@ -22,7 +22,7 @@ pub mod defaults {
     pub const SERVE_PORT: u16 = 8000;
     /// `web.serve.open`.
     pub const SERVE_OPEN: bool = false;
-    /// `game.tick_rate`.
+    /// `simulation.tick_rate`.
     pub const TICK_RATE: u32 = 60;
     /// `i18n.source`.
     pub const I18N_SOURCE: &str = "en";
@@ -151,9 +151,9 @@ pub const KEYS: &[&str] = &[
     "export.html.out_dir",
     "export.solid.out_dir",
     "export.solid.package_manager",
-    "game.determinism",
-    "game.tick_rate",
-    "game.collision_delivery",
+    "simulation.determinism",
+    "simulation.tick_rate",
+    "simulation.collision_delivery",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -418,22 +418,24 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
     );
     push_value(
         &mut push,
-        "game.determinism",
-        m.game.determinism.map(|d| d.map(|d| text(&d.as_str()))),
-        Value::Text(crate::GameDeterminism::default().as_str().into()),
+        "simulation.determinism",
+        m.simulation
+            .determinism
+            .map(|d| d.map(|d| text(&d.as_str()))),
+        Value::Text(crate::SimulationDeterminism::default().as_str().into()),
     );
     push_value(
         &mut push,
-        "game.tick_rate",
-        m.game
+        "simulation.tick_rate",
+        m.simulation
             .tick_rate
             .map(|r| r.map(|r| Value::Integer(r.into()))),
         Value::Integer(defaults::TICK_RATE.into()),
     );
     push_value(
         &mut push,
-        "game.collision_delivery",
-        m.game
+        "simulation.collision_delivery",
+        m.simulation
             .collision_delivery
             .map(|d| d.map(|d| text(&d.as_str()))),
         Value::Text(crate::CollisionDelivery::default().as_str().into()),
@@ -674,18 +676,18 @@ strip = true
 name = \"app\"
 capabilities = [\"storage.persist\"]
 
-[game]
+[simulation]
 tick_rate = 120
 ";
         let entries = listed(manifest, &Overrides::default(), &Env::empty());
-        let rate = by_key(&entries, "game.tick_rate");
+        let rate = by_key(&entries, "simulation.tick_rate");
         assert_eq!(rate.value, Value::Integer(120));
         assert_eq!(rate.origin.to_string(), "Viso.toml:6:13");
         let capabilities = by_key(&entries, "package.capabilities");
         assert_eq!(capabilities.value.to_string(), "[storage.persist]");
         assert_eq!(capabilities.origin.layer(), "manifest");
         assert_eq!(
-            by_key(&entries, "game.collision_delivery").value,
+            by_key(&entries, "simulation.collision_delivery").value,
             Value::Text("event_major".into())
         );
     }

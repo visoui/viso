@@ -174,7 +174,7 @@ system-ir 1
 
 == src/game.vs (module game)
 tick_rate 60
-game_profile determinism=same_binary contacts=event_major
+simulation_profile determinism=same_binary contacts=event_major
 system#0 Runner
   hook viso::game::quick::QuickGame::start simulation -> fn#0 Runner.start
   hook viso::game::quick::QuickGame::fixed simulation -> fn#1 Runner.fixed

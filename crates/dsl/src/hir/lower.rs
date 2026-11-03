@@ -219,7 +219,7 @@ pub(crate) fn lower_with(
     behavior.borrow_mut().tick_rate(profile.tick_rate);
     behavior
         .borrow_mut()
-        .game_profile(profile.determinism, profile.collision_delivery);
+        .simulation_profile(profile.determinism, profile.collision_delivery);
     behavior
         .borrow_mut()
         .capabilities(profile.capabilities.iter().map(str::to_owned).collect());

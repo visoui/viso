@@ -338,9 +338,9 @@ pub struct WebServe {
     pub open: Option<Spanned<bool>>,
 }
 
-/// `[game] determinism`: how reproducible a game's simulation must be.
+/// `[simulation] determinism`: how reproducible a game's simulation must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GameDeterminism {
+pub enum SimulationDeterminism {
     /// The same build on the same target replays tick for tick.
     #[default]
     SameBinary,
@@ -348,17 +348,17 @@ pub enum GameDeterminism {
     CrossPlatform,
 }
 
-impl GameDeterminism {
+impl SimulationDeterminism {
     /// The spelling `Viso.toml` uses.
     pub const fn as_str(self) -> &'static str {
         match self {
-            GameDeterminism::SameBinary => "same_binary",
-            GameDeterminism::CrossPlatform => "cross_platform",
+            SimulationDeterminism::SameBinary => "same_binary",
+            SimulationDeterminism::CrossPlatform => "cross_platform",
         }
     }
 }
 
-/// `[game] collision_delivery`: the order a tick hands its contacts to the
+/// `[simulation] collision_delivery`: the order a tick hands its contacts to the
 /// `CollisionListener`s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CollisionDelivery {
@@ -379,11 +379,11 @@ impl CollisionDelivery {
     }
 }
 
-/// `[game]`.
+/// `[simulation]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Game {
+pub struct Simulation {
     /// `determinism`.
-    pub determinism: Option<Spanned<GameDeterminism>>,
+    pub determinism: Option<Spanned<SimulationDeterminism>>,
     /// `tick_rate`: the fixed step's ticks a second, 1 to 1000; 60 when
     /// absent.
     pub tick_rate: Option<Spanned<u32>>,
@@ -1166,8 +1166,8 @@ pub struct Manifest {
     pub export: Export,
     /// `[workspace]`.
     pub workspace: Workspace,
-    /// `[game]`.
-    pub game: Game,
+    /// `[simulation]`.
+    pub simulation: Simulation,
     /// `[test]`.
     pub test: Test,
     /// `[i18n]`.
@@ -1562,7 +1562,7 @@ impl<'a> Reader<'a> {
                 "target",
                 "export",
                 "workspace",
-                "game",
+                "simulation",
                 "test",
                 "i18n",
                 "images",
@@ -1824,20 +1824,24 @@ impl<'a> Reader<'a> {
             None => Workspace::default(),
         };
 
-        let game = match self.table(root, "game") {
+        let simulation = match self.table(root, "simulation") {
             Some(t) => {
                 self.deny_unknown(
                     t,
                     &["determinism", "tick_rate", "collision_delivery"],
-                    "game",
+                    "simulation",
                 );
-                Game {
-                    determinism: self.determinism(t, "determinism", "game"),
-                    tick_rate: self.tick_rate(t, "tick_rate", "game"),
-                    collision_delivery: self.collision_delivery(t, "collision_delivery", "game"),
+                Simulation {
+                    determinism: self.determinism(t, "determinism", "simulation"),
+                    tick_rate: self.tick_rate(t, "tick_rate", "simulation"),
+                    collision_delivery: self.collision_delivery(
+                        t,
+                        "collision_delivery",
+                        "simulation",
+                    ),
                 }
             }
-            None => Game::default(),
+            None => Simulation::default(),
         };
 
         let test = match self.table(root, "test") {
@@ -1882,7 +1886,7 @@ impl<'a> Reader<'a> {
             targets,
             export,
             workspace,
-            game,
+            simulation,
             test,
             i18n,
             images,
@@ -2877,11 +2881,11 @@ impl<'a> Reader<'a> {
         t: &dyn TableLike,
         key: &str,
         path: &str,
-    ) -> Option<Spanned<GameDeterminism>> {
+    ) -> Option<Spanned<SimulationDeterminism>> {
         let raw = self.string(t, key, path)?;
         let value = match raw.value.as_str() {
-            "same_binary" => GameDeterminism::SameBinary,
-            "cross_platform" => GameDeterminism::CrossPlatform,
+            "same_binary" => SimulationDeterminism::SameBinary,
+            "cross_platform" => SimulationDeterminism::CrossPlatform,
             other => {
                 self.diags.push(
                     ConfigDiagnostic::error(
@@ -4105,41 +4109,43 @@ profile = "embedded-cpu"
     }
 
     #[test]
-    fn game_determinism_is_one_of_two_tiers() {
+    fn simulation_determinism_is_one_of_two_tiers() {
         let (m, warnings) =
-            parse("[package]\nname = \"g\"\n[game]\ndeterminism = \"cross_platform\"\n");
+            parse("[package]\nname = \"g\"\n[simulation]\ndeterminism = \"cross_platform\"\n");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
-            m.game.determinism.unwrap().value,
-            GameDeterminism::CrossPlatform
+            m.simulation.determinism.unwrap().value,
+            SimulationDeterminism::CrossPlatform
         );
         let (m, _) = parse("[package]\nname = \"g\"\n");
-        assert!(m.game.determinism.is_none());
-        let diags = errors("[package]\nname = \"g\"\n[game]\ndeterminism = \"exact\"\n");
+        assert!(m.simulation.determinism.is_none());
+        let diags = errors("[package]\nname = \"g\"\n[simulation]\ndeterminism = \"exact\"\n");
         assert_eq!(diags[0].code, ConfigCode::InvalidValue);
     }
 
     #[test]
-    fn game_collision_delivery_is_event_or_listener_major() {
-        let (m, warnings) =
-            parse("[package]\nname = \"g\"\n[game]\ncollision_delivery = \"listener_major\"\n");
+    fn simulation_collision_delivery_is_event_or_listener_major() {
+        let (m, warnings) = parse(
+            "[package]\nname = \"g\"\n[simulation]\ncollision_delivery = \"listener_major\"\n",
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
-            m.game.collision_delivery.unwrap().value,
+            m.simulation.collision_delivery.unwrap().value,
             CollisionDelivery::ListenerMajor
         );
-        let diags = errors("[package]\nname = \"g\"\n[game]\ncollision_delivery = \"random\"\n");
+        let diags =
+            errors("[package]\nname = \"g\"\n[simulation]\ncollision_delivery = \"random\"\n");
         assert_eq!(diags[0].code, ConfigCode::InvalidValue);
     }
 
     #[test]
-    fn game_tick_rate_is_from_1_to_1000_hz() {
-        let (m, warnings) = parse("[package]\nname = \"g\"\n[game]\ntick_rate = 30\n");
+    fn simulation_tick_rate_is_from_1_to_1000_hz() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[simulation]\ntick_rate = 30\n");
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(m.game.tick_rate.unwrap().value, 30);
+        assert_eq!(m.simulation.tick_rate.unwrap().value, 30);
         for bad in ["0", "1001", "-5"] {
             let diags = errors(&format!(
-                "[package]\nname = \"g\"\n[game]\ntick_rate = {bad}\n"
+                "[package]\nname = \"g\"\n[simulation]\ntick_rate = {bad}\n"
             ));
             assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{bad}");
         }

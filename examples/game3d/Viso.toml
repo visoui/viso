@@ -2,5 +2,5 @@
 name = "starfall"
 capabilities = ["storage.persist"]
 
-[game]
+[simulation]
 tick_rate = 60

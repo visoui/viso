@@ -32,8 +32,8 @@ use viso_dsl::package::{LoadedPackage, PackageManifest, load_package_in};
 use viso_dsl::schema::Natives;
 use viso_dsl::{Diagnostic, TextRange, TextSize};
 use viso_project::{
-    ArtifactKind, DevRuntime, DeviceTarget, Footprint, GameDeterminism, Project, ResolvedConfig,
-    ShaderLanguage, Span, Target,
+    ArtifactKind, DevRuntime, DeviceTarget, Footprint, Project, ResolvedConfig, ShaderLanguage,
+    SimulationDeterminism, Span, Target,
 };
 
 use crate::args::{BuildTarget, CheckArgs, Strictness};
@@ -769,16 +769,21 @@ impl Checked {
 pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
     TargetProfile {
         devices: devices(project, options.target),
-        determinism: match project.manifest.game.determinism.map(|d| d.value) {
-            Some(GameDeterminism::CrossPlatform) => Determinism::CrossPlatform,
-            Some(GameDeterminism::SameBinary) | None => Determinism::SameBinary,
+        determinism: match project.manifest.simulation.determinism.map(|d| d.value) {
+            Some(SimulationDeterminism::CrossPlatform) => Determinism::CrossPlatform,
+            Some(SimulationDeterminism::SameBinary) | None => Determinism::SameBinary,
         },
         tick_rate: project
             .manifest
-            .game
+            .simulation
             .tick_rate
             .map_or(TargetProfile::default().tick_rate, |rate| rate.value),
-        collision_delivery: match project.manifest.game.collision_delivery.map(|d| d.value) {
+        collision_delivery: match project
+            .manifest
+            .simulation
+            .collision_delivery
+            .map(|d| d.value)
+        {
             Some(viso_project::CollisionDelivery::ListenerMajor) => {
                 CollisionDelivery::ListenerMajor
             }
