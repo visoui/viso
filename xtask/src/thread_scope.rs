@@ -31,6 +31,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/platform/src/backend/ios/clipboard.rs", "OWNED"),
     ("crates/platform/src/backend/ios/mod.rs", "LOOP"),
     ("crates/platform/src/backend/macos.rs", "CUSTOM_CURSORS"),
+    ("crates/platform/src/backend/macos.rs", "IN_TURN"),
     (
         "crates/platform/src/backend/macos.rs",
         "TITLEBAR_CONTAINER_SUBCLASS",
@@ -54,6 +55,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/ui/src/node.rs", "NEXT_OWNER"),
     ("crates/ui/src/state_origin.rs", "ALLOCATED"),
     ("crates/ui/src/state_origin.rs", "SITES"),
+    ("crates/view/src/appearance.rs", "INSTALLED"),
     ("crates/view/src/clipboard.rs", "INSTALLED"),
     ("crates/view/src/game.rs", "AUDIO"),
     ("crates/view/src/game.rs", "FAULTS"),
