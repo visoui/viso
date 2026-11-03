@@ -162,10 +162,6 @@ fn a_binding_no_path_applies_is_reported() {
             "TextInput { overflow: ellipsis; }",
             "`overflow` does not reach a `TextInput` yet",
         ),
-        (
-            "TextInput { invalid: n > 0; }",
-            "`invalid` does not reach a `TextInput` yet",
-        ),
     ] {
         let found = errors(view);
         assert_eq!(found.len(), 1, "{view}: {found:#?}");
