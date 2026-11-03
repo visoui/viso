@@ -375,6 +375,17 @@ impl Month {
         }
     }
 
+    /// Turn to the month of the date the value cell holds, when it holds one:
+    /// a date set from outside shows where it falls.
+    fn follow(&self, s: &mut StructureCx<'_>) {
+        if let Some(date) = Date::of_state(s.states.get(self.value)) {
+            let index = StateValue::Int(date.month_index());
+            if s.states.get(self.month) != Some(index) {
+                s.states.set(self.month, index);
+            }
+        }
+    }
+
     /// Show the month and the date the cells hold.
     fn show(&self, s: &mut StructureCx<'_>) {
         let first = self
@@ -935,11 +946,17 @@ impl Calendar {
                     Days::new(u8::from(m.numbers.is_some()), style.accent, style.hover),
                 );
             }
+            m.follow(s);
             m.show(s);
             let mut deps = vec![value, month];
             deps.extend(s.states.env_cell(EnvField::Locale));
             let hook = Rc::clone(&m);
-            s.store.add_structure_hook(deps, move |s, _| hook.show(s));
+            s.store.add_structure_hook(deps, move |s, changed| {
+                if changed.contains(&value) {
+                    hook.follow(s);
+                }
+                hook.show(s);
+            });
         });
         for (w, week) in days.iter().enumerate() {
             let row = m.weeks[w];
@@ -974,5 +991,81 @@ impl Calendar {
 impl Component for Calendar {
     fn build(&self, cx: &mut BuildCx<'_>) {
         self.build_month(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viso_ui::{
+        BindingTable, EffectStore, NodeStore, SemanticProjector, StateStore, TextEdits,
+        VirtualLists, run_structure_hooks,
+    };
+
+    fn date(y: i32, m: u32, d: u32) -> Date {
+        Date::new(y, m, d).expect("a date")
+    }
+
+    /// The month a calendar bound to a cell holding `held` shows, then the one
+    /// it shows once the cell is set to `then` from outside.
+    fn months(held: Option<Date>, then: Date) -> (String, String) {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut lists = VirtualLists::new();
+        let mut text_edits = TextEdits::new();
+        let mut projectors = SemanticProjector::new();
+        let cell = states.alloc(held.map_or(StateValue::Int(NO_DATE), Date::to_state));
+        let m = {
+            let mut cx = BuildCx::with_reactive(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            calendar("Date")
+                .bind(cell)
+                .today(date(2026, 11, 3))
+                .build_month(&mut cx)
+        };
+        let title = |store: &NodeStore| {
+            store
+                .semantics(m.table)
+                .and_then(|s| s.label.clone())
+                .unwrap_or_default()
+        };
+        let before = title(&store);
+        states.set(cell, then.to_state());
+        run_structure_hooks(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut EffectStore::default(),
+            &mut lists,
+            &[cell],
+        );
+        (before, title(&store))
+    }
+
+    #[test]
+    fn the_month_shown_follows_the_bound_date() {
+        let (before, after) = months(Some(date(2026, 12, 24)), date(2027, 2, 14));
+        assert_eq!(
+            before, "December 2026",
+            "it opens on the bound date's month"
+        );
+        assert_eq!(
+            after, "February 2027",
+            "a date set from outside turns the month"
+        );
+    }
+
+    #[test]
+    fn with_no_date_bound_it_shows_today_s_month() {
+        let (before, after) = months(None, date(2026, 11, 20));
+        assert_eq!(before, "November 2026");
+        assert_eq!(after, "November 2026");
     }
 }
