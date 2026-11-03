@@ -3,8 +3,8 @@
 
 use viso_gpu::{CpuRaster, GpuBackend, TextureDesc, TextureFormat};
 use viso_render::{
-    Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, Point,
-    Primitive, Rect, Renderer, Rgba, RoundMask,
+    Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip,
+    Point, Primitive, Rect, Renderer, Rgba, RoundMask,
 };
 
 const W: u32 = 64;
@@ -24,10 +24,15 @@ fn stop(offset: f32, r: f32, b: f32) -> GradientStop {
 
 /// The BGRA8 picture of `gradient` over white.
 fn draw(gradient: Gradient) -> Vec<u8> {
+    paint(&[Primitive::Gradient(gradient)])
+}
+
+/// The BGRA8 picture of `primitives` over white.
+fn paint(primitives: &[Primitive]) -> Vec<u8> {
     let mut gpu = CpuRaster::new();
     let mut renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     renderer.set_surface_size([W as f32, H as f32], 1.0);
-    renderer.upload(&mut gpu, &[Primitive::Gradient(gradient)]);
+    renderer.upload(&mut gpu, primitives);
     let target = gpu.create_texture(&TextureDesc {
         width: W,
         height: H,
@@ -83,4 +88,46 @@ fn a_masked_gradient_cuts_its_corners_and_keeps_its_ramp() {
         edge != [255, 255, 255, 255] && edge != pixel(&plain, 5, 4),
         "{edge:?}"
     );
+}
+
+/// A rounded box's gradient in a translucent group, drawn through the
+/// group's own target placed away from the surface's corner, keeps its ramp
+/// and its rounded corners where they are on the surface.
+#[test]
+fn a_gradient_in_a_translucent_group_keeps_its_place() {
+    let rect = Rect::new(16.0, 16.0, 40.0, 32.0);
+    let fill = Gradient {
+        rect,
+        p0: Point::new(16.0, 0.0),
+        p1: Point::new(56.0, 0.0),
+        mask: Some(RoundMask {
+            rect,
+            radius: Corners::uniform(6.0),
+        }),
+        ..gradient(None)
+    };
+    let alone = draw(fill.clone());
+    let grouped = paint(&[
+        Primitive::Layer(LayerClip {
+            clip: rect,
+            opacity: 0.99,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        Primitive::Gradient(fill),
+        Primitive::LayerEnd,
+    ]);
+    for (x, y) in [(18, 32), (36, 32), (54, 32), (36, 18), (17, 17), (55, 47)] {
+        let (a, b) = (pixel(&alone, x, y), pixel(&grouped, x, y));
+        assert!(
+            a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 4),
+            "({x}, {y}): alone {a:?}, grouped {b:?}"
+        );
+    }
+    // Red at its start, blue at its end, the corner cut away.
+    let [b, _, r, _] = pixel(&grouped, 18, 32);
+    assert!(r > 200 && b < 60, "{r} {b}");
+    let [b, _, r, _] = pixel(&grouped, 54, 32);
+    assert!(b > 200 && r < 60, "{r} {b}");
+    assert_eq!(pixel(&grouped, 16, 16), [255, 255, 255, 255]);
 }

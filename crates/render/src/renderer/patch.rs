@@ -504,7 +504,11 @@ impl Renderer {
             StoreRef::AnalyticShadow(id) => {
                 place!(analytic_shadows, analytic_shadow_scratch, id)
             }
-            StoreRef::Image(id) => place!(images, image_scratch, id),
+            StoreRef::Image(id) => {
+                let inst = self.scene.images.get(id)?.instance;
+                *self.image_scratch.get_mut(at)? = inst.shifted([-ox, -oy]);
+                1
+            }
             StoreRef::Composite { slot, .. } => {
                 let mut instance = *self.scene.composites.get(slot as usize)?;
                 instance.rect_pos[0] -= ox;
