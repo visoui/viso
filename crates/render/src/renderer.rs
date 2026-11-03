@@ -7292,10 +7292,11 @@ mod tests {
         assert!(planned == fresh_gpu.read_pixels_bgra8(fresh_surface));
     }
 
-    /// Every label of a long column changing in one splice: the chunks are
-    /// planned again once, after all the runs, to what a fresh frame draws.
+    /// Every fifth label of a long column changing in one splice: the chunks
+    /// are planned again once, after all the runs, to what a fresh frame
+    /// draws.
     #[test]
-    fn a_splice_of_every_label_plans_once_to_what_a_fresh_frame_draws() {
+    fn a_splice_of_many_labels_plans_once_to_what_a_fresh_frame_draws() {
         const W: u32 = 64;
         const ROWS: usize = 100;
         const H: u32 = (ROWS * 8) as u32;
@@ -7311,6 +7312,7 @@ mod tests {
                     radius: 0.0,
                     border: Border::NONE,
                 }));
+                let n = if i % 5 == 0 { n } else { 1 };
                 prims.push(Primitive::GlyphRun(crate::GlyphRunDraw {
                     glyphs: (0..n + i % 3)
                         .map(|g| crate::GlyphInstanceData {
@@ -7347,6 +7349,7 @@ mod tests {
         r.upload(&mut gpu, &frame(atlas, 1));
         r.submit(&mut gpu, surface, clear, size);
         let splices: Vec<Splice> = (0..ROWS)
+            .step_by(5)
             .map(|i| Splice {
                 at: (2 * i + 1) as u32,
                 removed: 1,

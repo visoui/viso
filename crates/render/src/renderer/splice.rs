@@ -21,8 +21,9 @@
 //! lowering to reclaim. The segments around the run are lowered again with
 //! it, so they join as a whole lowering would join them; one too long to
 //! lower again is cut where the run meets it, a join lost until the next
-//! whole lowering. Past [`FRAGMENTS`] lost joins, or once the slots left
-//! behind outnumber half the live ones, a splice lowers whole.
+//! whole lowering. Past [`FRAGMENTS`] lost joins, once the slots left
+//! behind outnumber half the live ones, or for a splice of more than
+//! [`RUNS_IN_PLACE`] runs, a splice lowers whole.
 
 use std::ops::Range;
 
@@ -43,6 +44,11 @@ const RELOWER: u32 = 256;
 
 /// How many joins splices may lose before one lowers whole.
 const FRAGMENTS: u32 = 64;
+
+/// The most runs a splice lowers in place, and at most an eighth of the
+/// paint order: each moves the segments after it, so a splice of more costs
+/// more than lowering the frame whole.
+const RUNS_IN_PLACE: usize = 64;
 
 /// What lowering a run reuses from splice to splice.
 #[derive(Debug, Default)]
@@ -138,7 +144,9 @@ impl Renderer {
                 &primitives[s.at as usize..(s.at + s.inserted) as usize],
             );
         }
-        let mut in_place = self.lowers_in_place();
+        let mut in_place = self.lowers_in_place()
+            && splices.len() <= RUNS_IN_PLACE
+            && splices.len() * 8 <= self.scene.paint_order.len();
         let tails = self.tails();
         let mut new = std::mem::take(&mut self.spliced);
         let mut glyphs = std::mem::take(&mut self.spliced_glyphs);
