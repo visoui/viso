@@ -94,25 +94,7 @@ impl Terrain {
     /// A size, height, cell, step or feature size that is not finite and
     /// positive (a height may be zero).
     pub fn blocks(&self) -> Result<Vec<SpawnDesc>, NativeError> {
-        let positive = |name: &str, v: f32| {
-            if v.is_finite() && v > 0.0 {
-                Ok(())
-            } else {
-                Err(NativeError::new(format!(
-                    "a terrain's {name} is finite and positive, not {v}"
-                )))
-            }
-        };
-        positive("size", self.size)?;
-        positive("cell", self.cell)?;
-        positive("step", self.step)?;
-        positive("feature size", self.feature)?;
-        if !(self.height.is_finite() && self.height >= 0.0) {
-            return Err(NativeError::new(format!(
-                "a terrain's height is finite and not negative, not {}",
-                self.height
-            )));
-        }
+        self.check()?;
         let block = |at: [f32; 3], size: [f32; 3]| {
             SpawnDesc::new(BodyKind::Block, Vec3::new(size[0], size[1], size[2]))
                 .at(Vec3::from_array(at))
@@ -126,8 +108,7 @@ impl Terrain {
         if top == 0 {
             return Ok(blocks);
         }
-        let n = ((self.size / self.cell).ceil() as u32).clamp(1, MAX_CELLS) as usize;
-        let cell = self.size / n as f32;
+        let (n, cell) = self.grid();
         let levels = self.levels(n, cell, top);
         let origin = -self.size * 0.5;
         let mut used = vec![false; n * n];
@@ -154,7 +135,7 @@ impl Terrain {
                     let (w, d) = (w as f32 * cell, d as f32 * cell);
                     let at = [
                         origin + i as f32 * cell + w * 0.5,
-                        (f32::from(level) - 0.5) * self.step,
+                        self.centre(level),
                         origin + j as f32 * cell + d * 0.5,
                     ];
                     blocks.push(block(at, [w, self.step, d]));
@@ -162,6 +143,70 @@ impl Terrain {
             }
         }
         Ok(blocks)
+    }
+
+    /// The height of its top at `(x, z)`: the top of the terrace there, or
+    /// the ground's `0` between the hills and off the terrain. It builds the
+    /// whole heightfield, so a game reads it while placing things, not every
+    /// tick.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn height_at(&self, x: f32, z: f32) -> Result<f32, NativeError> {
+        self.check()?;
+        let top = (self.height / self.step) as u32;
+        if top == 0 {
+            return Ok(0.0);
+        }
+        let (n, cell) = self.grid();
+        let origin = -self.size * 0.5;
+        let (i, j) = (((x - origin) / cell).floor(), ((z - origin) / cell).floor());
+        let inside = |k: f32| k >= 0.0 && k < n as f32;
+        if !(inside(i) && inside(j)) {
+            return Ok(0.0);
+        }
+        let level = self.levels(n, cell, top)[j as usize * n + i as usize];
+        Ok(if level == 0 {
+            0.0
+        } else {
+            self.centre(level) + self.step * 0.5
+        })
+    }
+
+    /// The cells a side and their width.
+    fn grid(&self) -> (usize, f32) {
+        let n = ((self.size / self.cell).ceil() as u32).clamp(1, MAX_CELLS) as usize;
+        (n, self.size / n as f32)
+    }
+
+    /// The height of the centre of a terrace `level`'s blocks.
+    fn centre(&self, level: u8) -> f32 {
+        (f32::from(level) - 0.5) * self.step
+    }
+
+    /// Whether its sizes are finite and positive (its height may be zero).
+    fn check(&self) -> Result<(), NativeError> {
+        let positive = |name: &str, v: f32| {
+            if v.is_finite() && v > 0.0 {
+                Ok(())
+            } else {
+                Err(NativeError::new(format!(
+                    "a terrain's {name} is finite and positive, not {v}"
+                )))
+            }
+        };
+        positive("size", self.size)?;
+        positive("cell", self.cell)?;
+        positive("step", self.step)?;
+        positive("feature size", self.feature)?;
+        if !(self.height.is_finite() && self.height >= 0.0) {
+            return Err(NativeError::new(format!(
+                "a terrain's height is finite and not negative, not {}",
+                self.height
+            )));
+        }
+        Ok(())
     }
 
     /// The terrace level of each of the `n × n` cells of width `cell`, row
@@ -306,6 +351,39 @@ mod tests {
         let cells: usize = levels.iter().map(|&l| usize::from(l)).sum();
         assert!(blocks.len() - 1 < cells / 2, "{} blocks", blocks.len());
         assert_ne!(blocks, terrain.seed(8).blocks().expect("blocks"));
+    }
+
+    #[test]
+    fn the_height_at_a_point_is_the_top_of_the_block_under_it() {
+        let terrain = Terrain::hills(64.0, 4.0).seed(7);
+        let blocks = terrain.blocks().expect("blocks");
+        let mut highest = 0.0f32;
+        for k in 0..64 {
+            let (x, z) = (-31.5 + k as f32, 13.25 - 0.5 * k as f32);
+            let under = blocks
+                .iter()
+                .filter_map(|desc| {
+                    let Value::Agg(agg) = desc.into_value() else {
+                        return None;
+                    };
+                    // The centre, then the half extents.
+                    let f: Vec<f32> = agg.fields[1..7]
+                        .iter()
+                        .map(|v| v.as_float().unwrap_or_default() as f32)
+                        .collect();
+                    let within = |p: f32, c: f32, h: f32| (p - c).abs() < h;
+                    (within(x, f[0], f[3]) && within(z, f[2], f[5])).then_some(f[1] + f[4])
+                })
+                .fold(f32::MIN, f32::max);
+            let height = terrain.height_at(x, z).expect("a height");
+            assert_eq!(height, under, "at {x}, {z}");
+            highest = highest.max(height);
+        }
+        assert!(highest >= 1.0, "the line crosses a hill: {highest}");
+        assert_eq!(terrain.height_at(0.0, 0.0), Ok(0.0), "the plaza");
+        assert_eq!(terrain.height_at(40.0, 0.0), Ok(0.0), "off the terrain");
+        assert_eq!(Terrain::flat(10.0).height_at(1.0, 1.0), Ok(0.0));
+        assert!(Terrain::flat(0.0).height_at(0.0, 0.0).is_err());
     }
 
     #[test]

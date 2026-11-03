@@ -268,6 +268,51 @@ fn a_driven_vehicle_accelerates_along_its_facing_and_turns() {
     assert!(car.position.x > 0.5);
 }
 
+const PLACED: &str = r#"
+export system Placer implements QuickGame {
+    state peak: F32 = 0.0f32;
+
+    action start(cx: QuickStart) {
+        let land = Terrain::hills(64.0, 4.0).seed(7);
+        cx.kit.terrain(land);
+        for i in 0..64 {
+            let x = -31.5 + (i as F64);
+            let h = land.height_at(x, 9.0);
+            if h > peak {
+                peak = h;
+            }
+        }
+        let top = land.height_at(-19.0, 9.0);
+        cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(-19.0f32, top + 0.9f32, 9.0f32)));
+    }
+
+    action fixed(frame: QuickFrame) {}
+}
+"#;
+
+#[test]
+fn a_game_places_a_body_on_the_terrain_by_its_height() {
+    let mut game = game_for(
+        &format!("{IMPORTS}import viso::game::kit::Model;\n{PLACED}"),
+        1,
+    );
+    let terrain = viso_behavior::game::kit::Terrain::hills(64.0, 4.0).seed(7);
+    let top = terrain.height_at(-19.0, 9.0).expect("a height");
+    let hero = by_model(&game, Model::Hero).position;
+    assert_eq!(hero.y, top + 0.9);
+    game.step(30);
+    assert!(game.take_faults().is_empty());
+    let rested = by_model(&game, Model::Hero).position;
+    assert!(
+        (rested.y - hero.y).abs() < 1e-3,
+        "it stands where it was put: {rested:?}"
+    );
+    let module = game.vm().module();
+    let layout = module.layout(module.systems()[0].component);
+    let peak = game.instance(0).states()[layout.state("peak").expect("peak")].clone();
+    assert!(peak.as_float().is_some_and(|p| p >= 1.0), "{peak:?}");
+}
+
 fn errors(source: &str) -> Vec<(String, Vec<String>)> {
     compiled(&format!("{IMPORTS}{source}"), TargetProfile::default())
         .errors()

@@ -355,7 +355,7 @@ static CAMERA_RIG_METHODS: [NativeFunction; 10] = [
     .deterministic(),
 ];
 
-static TERRAIN_METHODS: [NativeFunction; 6] = [
+static TERRAIN_METHODS: [NativeFunction; 7] = [
     crate::native!(fn "flat" |_cx, size: f64| -> Terrain { Ok(Terrain::flat(size as f32)) })
         .constant(),
     crate::native!(fn "hills" |_cx, size: f64, height: f64| -> Terrain {
@@ -376,6 +376,10 @@ static TERRAIN_METHODS: [NativeFunction; 6] = [
     .deterministic(),
     crate::native!(fn "feature" |_cx, this: Terrain, metres: f64| -> Terrain {
         Ok(this.feature(metres as f32))
+    })
+    .deterministic(),
+    crate::native!(fn "height_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
+        this.height_at(x as f32, z as f32)
     })
     .deterministic(),
 ];
