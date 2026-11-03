@@ -1020,6 +1020,13 @@ impl Shown {
         // transition moves; the layers past it paint over it.
         let (base, layers) = fills(background);
         if shown_background.is_some() && changed(LOOK) && !sheet {
+            // An image layer's packaged bytes go to the table as an
+            // `Image`'s do, so a picture shown only as a fill loads too.
+            for layer in &layers {
+                if let FillLayer::Image { resource, .. } = layer {
+                    offer(store, delivery.host, *resource);
+                }
+            }
             store.set_background_layers(self.node, layers);
         }
         // A `BlurView` without a backdrop of its own is the standard glass.
