@@ -104,6 +104,37 @@ mod tests {
         kids.into_iter().find_map(|kid| find(store, kid, label))
     }
 
+    /// Every shown node under `id` labelled `label`, in tree order.
+    fn find_all(store: &NodeStore, id: NodeId, label: &str, out: &mut Vec<NodeId>) {
+        if store.hidden(id) {
+            return;
+        }
+        if store
+            .semantics(id)
+            .is_some_and(|s| s.label.as_deref() == Some(label))
+        {
+            out.push(id);
+        }
+        let kids: Vec<_> = store.arena().children(id).collect();
+        for kid in kids {
+            find_all(store, kid, label, out);
+        }
+    }
+
+    /// The script so far, then a click on the last thing it shows labelled
+    /// `label`: a switch after the text that names it.
+    fn then_click_last(script: &mut Vec<RawEvent>, label: &str) {
+        let app = drive(script);
+        let store = app.store();
+        let mut all = Vec::new();
+        find_all(store, app.root().expect("mounted"), label, &mut all);
+        let node = *all
+            .last()
+            .unwrap_or_else(|| panic!("nothing shown is labelled `{label}`"));
+        let r = store.world(node);
+        script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+    }
+
     fn shows(app: &DrivenApp<super::Vcall>, label: &str) -> bool {
         app.root()
             .is_some_and(|root| find(app.store(), root, label).is_some())
@@ -138,6 +169,159 @@ mod tests {
         Image::from_bgra8(w, h, &bgra)
     }
 
+    #[test]
+    fn each_section_of_the_rail_shows_its_page() {
+        let script = settle();
+        assert!(shows(&drive(&script), "Hold to talk"), "a chat is open");
+        for (section, title) in [
+            ("Contacts", "New Friends"),
+            ("Discover", "Mini Programs"),
+            ("Me", "Dark mode"),
+        ] {
+            let mut script = script.clone();
+            then_click(&mut script, section);
+            let app = drive(&script);
+            assert!(shows(&app, title), "`{section}` shows `{title}`");
+            assert!(!shows(&app, "Hold to talk"), "in place of the chat");
+        }
+    }
+
+    #[test]
+    fn a_message_sent_shows_and_a_friend_answers_it() {
+        let mut script = settle();
+        then_click(&mut script, "Alice Chen");
+        then_type(&mut script, "Message", "Dinner at seven?");
+        then_click(&mut script, "Send");
+        let app = drive(&script);
+        assert!(
+            shows(&app, "Dinner at seven?"),
+            "the message is in the chat"
+        );
+        assert!(shows(&app, "typing…"), "and Alice is writing back");
+        assert!(!shows(&app, "Send"), "the field is empty again");
+        for _ in 0..3 {
+            script.extend(settle());
+        }
+        let app = drive(&script);
+        assert!(shows(&app, "好的，没问题 👌"), "her answer arrived");
+        assert!(!shows(&app, "typing…"));
+    }
+
+    #[test]
+    fn an_emoji_picked_goes_into_the_message() {
+        let mut script = settle();
+        then_click(&mut script, "Emoji");
+        then_click(&mut script, "😀");
+        then_click(&mut script, "Send");
+        let app = drive(&script);
+        assert!(shows(&app, "😀"), "sent");
+        assert!(!shows(&app, "Send"));
+    }
+
+    #[test]
+    fn the_search_keeps_the_chats_that_match() {
+        let mut script = settle();
+        assert!(shows(&drive(&script), "Alice Chen"));
+        then_type(&mut script, "Search", "hikers");
+        let app = drive(&script);
+        assert!(shows(&app, "周末爬山 Weekend Hikers"));
+        assert!(!shows(&app, "Alice Chen"));
+        then_type(&mut script, "Search", "zzz");
+        assert!(shows(&drive(&script), "No chats found"));
+    }
+
+    #[test]
+    fn on_a_narrow_window_a_chat_opens_over_the_list_and_the_tabs() {
+        let mut script = sized(400, 820);
+        let app = drive(&script);
+        assert!(shows(&app, "Discover"), "the tab bar shows");
+        assert!(!shows(&app, "Hold to talk"), "and no chat");
+        then_click(&mut script, "Alice Chen");
+        let app = drive(&script);
+        assert!(shows(&app, "Hold to talk"), "the chat opened");
+        assert!(!shows(&app, "Discover"), "over the tab bar");
+        then_click(&mut script, "Chats");
+        let app = drive(&script);
+        assert!(
+            shows(&app, "Discover") && !shows(&app, "Hold to talk"),
+            "back on the list"
+        );
+    }
+
+    #[test]
+    fn a_contact_opens_to_a_card_that_messages_them() {
+        let mut script = settle();
+        then_click(&mut script, "Contacts");
+        then_click(&mut script, "Ben Carter");
+        let app = drive(&script);
+        assert!(shows(&app, "Probably cycling."), "Ben's card");
+        assert!(shows(&app, "Jump to B"), "beside the index of letters");
+        then_click(&mut script, "Message");
+        let app = drive(&script);
+        assert!(shows(&app, "Hold to talk"), "the chat with Ben opened");
+        assert!(!shows(&app, "Probably cycling."));
+    }
+
+    #[test]
+    fn a_moment_liked_adds_the_user_to_its_likes() {
+        let mut script = settle();
+        then_click(&mut script, "Discover");
+        assert!(shows(&drive(&script), "张伟, Ben Carter, 刘洋"));
+        then_click(&mut script, "Like");
+        let app = drive(&script);
+        assert!(shows(&app, "张伟, Ben Carter, 刘洋, 林舟"));
+        assert!(shows(&app, "Unlike"));
+        then_click(&mut script, "Unlike");
+        assert!(shows(&drive(&script), "张伟, Ben Carter, 刘洋"));
+    }
+
+    #[test]
+    fn hiding_previews_hides_what_the_chats_say() {
+        let mut script = settle();
+        then_click(&mut script, "Me");
+        then_click_last(&mut script, "Message preview");
+        then_click(&mut script, "Chats");
+        assert!(shows(&drive(&script), "New message"));
+    }
+
+    #[test]
+    fn the_app_follows_the_system_into_dark_and_reads_in_chinese() {
+        let mut script = vec![RawEvent::AppearanceChanged(Appearance {
+            color_scheme: ColorScheme::Dark,
+            ..Appearance::default()
+        })];
+        script.extend(settle());
+        then_click(&mut script, "Me");
+        assert!(shows(&drive(&script), "On"), "dark mode reads as on");
+        let mut script = vec![RawEvent::LocaleChanged {
+            locale: "zh-CN".to_owned(),
+        }];
+        script.extend(settle());
+        let app = drive(&script);
+        assert!(shows(&app, "通讯录") && shows(&app, "按住说话"));
+    }
+
+    /// The chats beside the open conversation, as `golden/chats.png` holds
+    /// them.
+    #[test]
+    fn the_chats_match_their_golden() {
+        let app = drive(&settle());
+        let image = png(&app);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/chats.png");
+        if std::env::var_os("BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, image.to_png()).unwrap();
+            return;
+        }
+        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
+            .expect("the golden decodes");
+        let comparison = compare(&golden, &image, 0.0);
+        assert!(
+            comparison.same_size && comparison.differing == 0,
+            "the frame departs from its golden: {comparison:?}"
+        );
+    }
+
     /// With `VCALL_SHOTS` naming a directory, the app at each size class,
     /// light and dark, as PNGs there: one per scene, a scene being the
     /// labels clicked from launch. `VCALL_SCENE`, a comma-separated list,
@@ -166,9 +350,20 @@ mod tests {
             if !only.is_empty() && !only.split(',').any(|name| name == *scene) {
                 continue;
             }
-            for (size, w, h) in [("wide", 1100, 720), ("medium", 720, 900), ("narrow", 400, 820)] {
+            for (size, w, h) in [
+                ("wide", 1100, 720),
+                ("medium", 720, 900),
+                ("narrow", 400, 820),
+            ] {
                 for scheme in ["light", "dark"] {
-                    let mut script = if scheme == "dark" { vec![dark.clone()] } else { vec![] };
+                    let mut script = if scheme == "dark" {
+                        vec![dark.clone()]
+                    } else {
+                        vec![]
+                    };
+                    if let Ok(locale) = std::env::var("VCALL_LOCALE") {
+                        script.push(RawEvent::LocaleChanged { locale });
+                    }
                     script.extend(sized(w, h));
                     for label in *labels {
                         then_click(&mut script, label);
