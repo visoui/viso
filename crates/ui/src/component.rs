@@ -3658,7 +3658,7 @@ impl NodeStore {
         let mut content = content;
         self.arriving(id, &mut content);
         self.leave_content(id);
-        self.content_payload[self.arena.slot(id)] = Some(Box::new(content));
+        self.hold_content(id, content);
         self.mark_dirty(id, classes);
     }
 
@@ -4253,6 +4253,14 @@ impl NodeStore {
 
     /// Lets go of the program or scene slot node `index` paints with and of
     /// the assets it shows, if it does: its content is about to change.
+    /// Hold `content` as `id`'s, in the box the content it replaces had.
+    fn hold_content(&mut self, id: NodeId, content: Content) {
+        match &mut self.content_payload[self.arena.slot(id)] {
+            Some(held) => **held = content,
+            empty => *empty = Some(Box::new(content)),
+        }
+    }
+
     fn leave_content(&mut self, node: NodeId) {
         match self.content_payload[node.index() as usize].as_deref() {
             Some(Content::Shader {
@@ -4492,7 +4500,7 @@ impl NodeStore {
         );
         self.arriving(id, &mut content);
         self.leave_content(id);
-        self.content_payload[self.arena.slot(id)] = Some(Box::new(content));
+        self.hold_content(id, content);
         self.mark_dirty(id, classes);
     }
 
@@ -4505,7 +4513,7 @@ impl NodeStore {
         }
         self.arriving(id, &mut content);
         self.leave_content(id);
-        self.content_payload[self.arena.slot(id)] = Some(Box::new(content));
+        self.hold_content(id, content);
         self.mark_dirty(id, DirtyClass::PAINT);
     }
 
