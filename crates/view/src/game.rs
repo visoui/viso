@@ -30,21 +30,22 @@ use std::sync::Arc;
 use viso_behavior::aot::NativeCode;
 use viso_behavior::game::kit::Cue;
 use viso_behavior::game::{
-    AudioLink, Committed, GameControl, GameError, InputTape, PreparedSwap, Rebuild, Scheduler,
-    SystemFault, has_audio_systems,
+    AudioLink, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap, Rebuild,
+    Scheduler, SystemFault, has_audio_systems,
 };
 use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
-use viso_dev_protocol::wire::GameTier;
+use viso_dev_protocol::wire::{GameRefusal, GameTier, MAX_RECORD_TICKS, RecordSpan};
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
 use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
 
 use crate::session::{
-    MountCx, Proved, SessionHost, SessionSwap, SharedSession, Staged, ViewSession, queue_fault,
+    MountCx, Proved, SessionHost, SessionRestore, SessionSwap, SharedSession, Staged, ViewSession,
+    queue_fault,
 };
 
 /// The device a session's audio systems render on, provided by the host.
@@ -101,20 +102,12 @@ pub type StartedAudio = (Box<dyn GameAudioDevice>, Option<AudioLink>);
 
 thread_local! {
     static AUDIO: std::cell::Cell<Option<GameAudioStart>> = const { std::cell::Cell::new(None) };
-    static HISTORY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// Installs `start` as how the games of this thread's views start their
 /// audio; `None` leaves them silent.
 pub fn install_game_audio(start: Option<GameAudioStart>) {
     AUDIO.with(|installed| installed.set(start));
-}
-
-/// Makes the games this thread's views start from now on keep the last
-/// `seconds` of play to replay ([`Scheduler::replay_from`]); `None` keeps
-/// none, as off a dev session.
-pub fn keep_game_history(seconds: Option<u32>) {
-    HISTORY.with(|kept| kept.set(seconds));
 }
 
 /// Why a session's build was not swapped.
@@ -296,7 +289,7 @@ impl GameSession {
             observed: Vec::new(),
             control: GameControl::new(),
         };
-        if let Some(seconds) = HISTORY.with(std::cell::Cell::get) {
+        if let Some(seconds) = crate::session::session_history() {
             session.scheduler.keep_history(seconds);
         }
         session.start_audio();
@@ -1004,6 +997,80 @@ impl ViewSession for GameSession {
         if let Ok(proof) = proved.downcast::<GameProof>() {
             GameSession::abort(self, proof.prepared);
         }
+    }
+
+    fn keep_history(&mut self, seconds: u32) {
+        if !self.scheduler.keeps_history() {
+            self.scheduler.keep_history(seconds);
+        }
+    }
+
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        Some(self.scheduler.snapshot().encode())
+    }
+
+    fn restore(&mut self, snapshot: &[u8]) -> Option<SessionRestore> {
+        let snapshot = GameSnapshot::decode(snapshot).ok()?;
+        let restored = self.scheduler.restore(&snapshot);
+        Some(SessionRestore {
+            tick: snapshot.tick(),
+            states: restored.states,
+            reset: restored.mismatched + restored.missing,
+            degraded: restored.degraded,
+        })
+    }
+
+    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), GameRefusal> {
+        let value = self.state(system, state).ok_or(GameRefusal::UnknownState)?;
+        Ok((value, self.scheduler.clock().tick()))
+    }
+
+    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, GameRefusal> {
+        if self.scheduler.replaying() {
+            return Err(GameRefusal::Replaying);
+        }
+        if self.scheduler.recording() {
+            return Err(GameRefusal::Recording);
+        }
+        let ticks = match span {
+            RecordSpan::Ticks(ticks) => ticks,
+            RecordSpan::Millis(ms) => ms
+                .saturating_mul(u64::from(self.module.tick_rate()))
+                .div_ceil(1000),
+        };
+        if let Err(fault) = self.record() {
+            return Err(GameRefusal::Fault(describe_fault(&self.module, &fault)));
+        }
+        Ok(ticks.clamp(1, MAX_RECORD_TICKS))
+    }
+
+    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, GameRefusal>> {
+        if self.scheduler.clock().tick() < until {
+            return None;
+        }
+        Some(
+            self.stop_recording()
+                .map(|tape| tape.encode())
+                .ok_or(GameRefusal::Ended),
+        )
+    }
+
+    fn replay_start(&self, millis: Option<u64>) -> Result<u64, GameRefusal> {
+        let (oldest, _) = self.scheduler.history().ok_or(GameRefusal::NoHistory)?;
+        let now = self.scheduler.clock().tick();
+        let back = millis.map_or(u64::MAX, |ms| {
+            ms.saturating_mul(u64::from(self.module.tick_rate()))
+                .div_ceil(1000)
+        });
+        Ok(now.saturating_sub(back).max(oldest).min(now))
+    }
+
+    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), GameRefusal> {
+        let replayed = self
+            .scheduler
+            .replay_from(tick)
+            .map_err(|_| GameRefusal::NoHistory)?;
+        Ok((replayed.from, replayed.ticks))
     }
 }
 

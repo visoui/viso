@@ -27,7 +27,7 @@ use std::sync::{Arc, RwLock};
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::{Module, Value};
-use viso_dev_protocol::wire::GameTier;
+use viso_dev_protocol::wire::{GameRefusal, GameTier, RecordSpan};
 use viso_schema::view::SessionRead;
 use viso_ui::{NodeId, NodeStore, StateId};
 
@@ -75,6 +75,105 @@ pub trait ViewSession: Any {
 
     /// Puts back the build [`prepare`](Self::prepare) displaced.
     fn abort(&mut self, proved: Proved);
+
+    // What a dev session asks of it; a session that keeps no such record
+    // refuses.
+
+    /// Keeps the last `seconds` of play from now on, for a replay.
+    fn keep_history(&mut self, seconds: u32) {
+        let _ = seconds;
+    }
+
+    /// Its simulation state, for a restart to restore.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Restores `snapshot`, as [`snapshot`](Self::snapshot) wrote it; `None`
+    /// for one it does not read.
+    fn restore(&mut self, snapshot: &[u8]) -> Option<SessionRestore> {
+        let _ = snapshot;
+        None
+    }
+
+    /// The value of `system`'s state `state`, and the tick it is at.
+    ///
+    /// # Errors
+    ///
+    /// When it holds no such state.
+    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), GameRefusal> {
+        let _ = (system, state);
+        Err(GameRefusal::UnknownState)
+    }
+
+    /// Starts recording `span` of play from a restarted world; the tick the
+    /// recording ends at.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot record now.
+    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, GameRefusal> {
+        let _ = span;
+        Err(GameRefusal::NotRunning)
+    }
+
+    /// The tape of the recording started for `until`, once the session ran
+    /// to it: `None` until then.
+    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, GameRefusal>> {
+        let _ = until;
+        Some(Err(GameRefusal::Ended))
+    }
+
+    /// The tick a replay of the last `millis` of play, or all its history
+    /// keeps, starts from.
+    ///
+    /// # Errors
+    ///
+    /// When it keeps no history.
+    fn replay_start(&self, millis: Option<u64>) -> Result<u64, GameRefusal> {
+        let _ = millis;
+        Err(GameRefusal::NoHistory)
+    }
+
+    /// Runs the play since `tick` again on the code running now: where it
+    /// started and how many ticks it ran.
+    ///
+    /// # Errors
+    ///
+    /// When its history does not reach `tick`.
+    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), GameRefusal> {
+        let _ = tick;
+        Err(GameRefusal::NoHistory)
+    }
+}
+
+/// What restoring a session's snapshot set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionRestore {
+    /// The tick it resumes at.
+    pub tick: u64,
+    /// The states set from the snapshot.
+    pub states: u32,
+    /// The states that kept their initial value: absent from it, or of
+    /// another schema.
+    pub reset: u32,
+    /// Whether part of it started afresh over the restored state.
+    pub degraded: bool,
+}
+
+thread_local! {
+    static HISTORY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the sessions this thread starts from now on keep the last `seconds`
+/// of play, or none.
+pub fn keep_session_history(seconds: Option<u32>) {
+    HISTORY.with(|kept| kept.set(seconds));
+}
+
+/// The seconds of play a session starting now keeps.
+pub fn session_history() -> Option<u32> {
+    HISTORY.with(std::cell::Cell::get)
 }
 
 /// A build a session host linked for a reload, opaque but to the host.

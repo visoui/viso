@@ -67,7 +67,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use viso_behavior::Module;
-use viso_behavior::game::{DEFAULT_HISTORY_SECONDS, GameSnapshot};
 use viso_behavior::native::Natives;
 use viso_gpu::GpuBackend;
 use viso_platform::{Instant, LoopWaker, WindowId};
@@ -88,11 +87,11 @@ use viso_view::dev::snapshot::{
 use viso_view::dev::wire::{
     CommitCounts, DEV_RESTORE_ENV, DEV_WINDOW_ENV, DirtyCounts, Domain, Domains, FileCommit,
     FileId, GameAnswer, GameAsk, GameCommit, GameQuery, GameRefusal, GameReply, GameRestore,
-    GameTier, LogLevel, MAX_FRAME, MAX_NOTICES, MAX_RECORD_TICKS, MAX_SCOPED_RESETS, MountEntry,
-    NACK_SYSTEM_FAULT, NACK_UNBINDABLE_SHADER, NACK_UNCOMPILABLE_SHADER, NACK_UNKNOWN_FILE,
-    NACK_UNKNOWN_SESSION, NACK_UNLOADABLE_ASSET, NACK_UNLOADABLE_SYSTEM, NACK_UNLOADABLE_VIEW,
+    GameTier, LogLevel, MAX_FRAME, MAX_NOTICES, MAX_SCOPED_RESETS, MountEntry, NACK_SYSTEM_FAULT,
+    NACK_UNBINDABLE_SHADER, NACK_UNCOMPILABLE_SHADER, NACK_UNKNOWN_FILE, NACK_UNKNOWN_SESSION,
+    NACK_UNLOADABLE_ASSET, NACK_UNLOADABLE_SYSTEM, NACK_UNLOADABLE_VIEW,
     NACK_UNRESTORABLE_SNAPSHOT, Notice, PatchAck, PatchBundle, PatchNack, PatchSection,
-    PatchTimings, RESET_NOTICE, RecordSpan, Redaction, ReloadPlan, ResourceCommit, RestoreBundle,
+    PatchTimings, RESET_NOTICE, Redaction, ReloadPlan, ResourceCommit, RestoreBundle,
     RestoreReport, Revision, RuntimeIdentity, RuntimeMessage, SchemaFingerprint, ScopedReset,
     Stage, WindowGeometry,
 };
@@ -101,10 +100,7 @@ use viso_view::inspect::{
     self, Census, CensusView, EventLog, InspectAsk, InspectorCaps, WindowCensus,
 };
 use viso_view::profile::FrameSample;
-use viso_view::{
-    GameSession, MountRecord, ViewHost, describe_fault, game_session, keep_game_history,
-    take_mounts,
-};
+use viso_view::{MountRecord, ViewHost, take_mounts};
 
 use crate::assets::Assets;
 use crate::driver::WindowState;
@@ -247,7 +243,7 @@ struct Restoring {
 /// A game recorded for the host's query `id` until it ran `until` ticks.
 struct Recording {
     id: u32,
-    session: Weak<RefCell<GameSession>>,
+    session: Weak<RefCell<dyn viso_view::ViewSession>>,
     until: u64,
 }
 
@@ -294,6 +290,10 @@ struct StagedGame {
     /// of the file links its own at commit.
     staged: Option<viso_view::Staged>,
 }
+
+/// The seconds of play a dev session's sessions keep, for the replay a logic
+/// reload offers.
+const DEV_HISTORY_SECONDS: u32 = 10;
 
 /// A session's swap proved at commit, waiting for the rest of the revision.
 struct ProvedSwap {
@@ -383,7 +383,7 @@ impl HotReloadSession {
             // A dev session's games keep the last seconds of play, for the
             // replay a logic reload offers.
             if self.link.is_some() {
-                keep_game_history(Some(DEFAULT_HISTORY_SECONDS));
+                viso_view::keep_session_history(Some(DEV_HISTORY_SECONDS));
             }
         }
         let Some(link) = &mut self.link else {
@@ -440,14 +440,9 @@ impl HotReloadSession {
                     &mut self.scratch,
                 );
             }
-            // A game the build started before the session kept histories.
-            if let Some(session) = game_session(&ws.store, view.root) {
-                let mut session = session.borrow_mut();
-                if !session.scheduler().keeps_history() {
-                    session
-                        .scheduler_mut()
-                        .keep_history(DEFAULT_HISTORY_SECONDS);
-                }
+            // A session the build started before the dev session kept histories.
+            if let Some(session) = view.host.as_ref().and_then(|h| h.borrow().session()) {
+                session.borrow_mut().keep_history(DEV_HISTORY_SECONDS);
             }
             self.views.push(view);
         }
@@ -813,13 +808,12 @@ impl HotReloadSession {
             let Some(game) = restoring.snapshot.games.iter().find(|g| g.mount == at) else {
                 continue;
             };
-            let Some(session) = game_session(&ws.store, live.root) else {
+            let Some(session) = live.host.as_ref().and_then(|h| h.borrow().session()) else {
                 continue;
             };
-            let Ok(snapshot) = GameSnapshot::decode(&game.snapshot) else {
+            let Some(restored) = session.borrow_mut().restore(&game.snapshot) else {
                 continue;
             };
-            let restored = session.borrow_mut().scheduler_mut().restore(&snapshot);
             let file = FileId(file as u32);
             let game = match report.games.iter().position(|g| g.file == file) {
                 Some(index) => &mut report.games[index],
@@ -827,7 +821,7 @@ impl HotReloadSession {
                     report.games.push(GameRestore {
                         file,
                         sessions: 0,
-                        tick: snapshot.tick(),
+                        tick: restored.tick,
                         states: 0,
                         reset: 0,
                         degraded: false,
@@ -837,7 +831,7 @@ impl HotReloadSession {
             };
             game.sessions += 1;
             game.states += restored.states;
-            game.reset += restored.mismatched + restored.missing;
+            game.reset += restored.reset;
             game.degraded |= restored.degraded;
         }
         restoring.spent += started.elapsed();
@@ -924,10 +918,11 @@ impl HotReloadSession {
                     at.clone(),
                     redact,
                 ));
-                if let Some(session) = game_session(&ws.store, live.root) {
+                let session = live.host.as_ref().and_then(|h| h.borrow().session());
+                if let Some(bytes) = session.and_then(|s| s.borrow().snapshot()) {
                     snapshot.games.push(GameEntry {
                         mount: at,
-                        snapshot: session.borrow().scheduler().snapshot().encode(),
+                        snapshot: bytes,
                     });
                 }
             }
@@ -1371,24 +1366,8 @@ impl HotReloadSession {
         inspect::census(&ws.store, ws.root, &views)
     }
 
-    /// The sessions the mounts of `file` run, in mount order.
-    fn sessions(&self, file: usize, windows: &[WindowState]) -> Vec<Rc<RefCell<GameSession>>> {
-        let mut sessions: Vec<Rc<RefCell<GameSession>>> = Vec::new();
-        for live in self.views.iter().filter(|live| live.file == file) {
-            let Some(ws) = windows.iter().find(|ws| ws.window == live.window) else {
-                continue;
-            };
-            if let Some(session) = game_session(&ws.store, live.root)
-                && !sessions.iter().any(|s| Rc::ptr_eq(s, &session))
-            {
-                sessions.push(session);
-            }
-        }
-        sessions
-    }
-
     /// Answers `query` from the first session running its file; a recording
-    /// it starts is answered once the game ran the ticks asked for.
+    /// it starts is answered once the session ran the ticks asked for.
     fn ask(&mut self, query: GameQuery, windows: &[WindowState]) -> Option<GameAnswer> {
         let answer = |reply| {
             Some(GameAnswer {
@@ -1396,72 +1375,48 @@ impl HotReloadSession {
                 reply,
             })
         };
-        let sessions = self.sessions(query.file.0 as usize, windows);
+        let sessions = self.file_sessions(query.file.0 as usize, windows);
         let Some(session) = sessions.first() else {
             return answer(Err(GameRefusal::NotRunning));
         };
         match query.ask {
             GameAsk::Peek { system, state } => {
-                let session = session.borrow();
-                answer(match session.state(&system, &state) {
-                    Some(value) => Ok(GameReply::State {
+                answer(session.borrow().peek(&system, &state).map(|(value, tick)| {
+                    GameReply::State {
                         value: value.encode(),
-                        tick: session.scheduler().clock().tick(),
+                        tick,
                         sessions: sessions.len() as u32,
-                    }),
-                    None => Err(GameRefusal::UnknownState),
-                })
-            }
-            GameAsk::Record { span } => {
-                let mut game = session.borrow_mut();
-                if game.scheduler().replaying() {
-                    return answer(Err(GameRefusal::Replaying));
-                }
-                if game.scheduler().recording() {
-                    return answer(Err(GameRefusal::Recording));
-                }
-                let ticks = match span {
-                    RecordSpan::Ticks(ticks) => ticks,
-                    RecordSpan::Millis(ms) => {
-                        let rate = u64::from(game.module().tick_rate());
-                        ms.saturating_mul(rate).div_ceil(1000)
                     }
-                };
-                if let Err(fault) = game.record() {
-                    let line = describe_fault(game.module(), &fault);
-                    return answer(Err(GameRefusal::Fault(line)));
-                }
-                self.recordings.push(Recording {
-                    id: query.id,
-                    session: Rc::downgrade(session),
-                    until: ticks.clamp(1, MAX_RECORD_TICKS),
-                });
-                None
+                }))
             }
+            GameAsk::Record { span } => match session.borrow_mut().start_recording(span) {
+                Ok(until) => {
+                    self.recordings.push(Recording {
+                        id: query.id,
+                        session: Rc::downgrade(session),
+                        until,
+                    });
+                    None
+                }
+                Err(refusal) => answer(Err(refusal)),
+            },
             GameAsk::Replay { millis } => answer(replay(&sessions, millis)),
         }
     }
 
-    /// Answers each recording whose game ran its ticks, or ended.
+    /// Answers each recording whose session ran its ticks, or ended.
     fn finish_recordings(&mut self) {
         let mut answers = Vec::new();
         self.recordings.retain(|recording| {
             let reply = match recording.session.upgrade() {
-                Some(session) => {
-                    let mut session = session.borrow_mut();
-                    if session.scheduler().clock().tick() < recording.until {
-                        return true;
-                    }
-                    match session.stop_recording() {
-                        // What the frame holds besides the tape fits in a
-                        // few bytes.
-                        Some(tape) => match tape.encode() {
-                            tape if tape.len() <= MAX_FRAME - 64 => Ok(GameReply::Tape { tape }),
-                            _ => Err(GameRefusal::TooLarge),
-                        },
-                        None => Err(GameRefusal::Ended),
-                    }
-                }
+                Some(session) => match session.borrow_mut().finish_recording(recording.until) {
+                    None => return true,
+                    // What the frame holds besides the tape fits in a few
+                    // bytes.
+                    Some(Ok(tape)) if tape.len() <= MAX_FRAME - 64 => Ok(GameReply::Tape { tape }),
+                    Some(Ok(_)) => Err(GameRefusal::TooLarge),
+                    Some(Err(refusal)) => Err(refusal),
+                },
                 None => Err(GameRefusal::Ended),
             };
             answers.push(GameAnswer {
@@ -1953,34 +1908,22 @@ fn shader_work(
 /// reaches; none replays unless every one keeps a history. Answers with what
 /// the first replayed.
 fn replay(
-    sessions: &[Rc<RefCell<GameSession>>],
+    sessions: &[viso_view::SharedSession],
     millis: Option<u64>,
 ) -> Result<GameReply, GameRefusal> {
-    let mut starts = Vec::with_capacity(sessions.len());
-    for session in sessions {
-        let game = session.borrow();
-        let scheduler = game.scheduler();
-        let (oldest, _) = scheduler.history().ok_or(GameRefusal::NoHistory)?;
-        let now = scheduler.clock().tick();
-        let back = millis.map_or(u64::MAX, |ms| {
-            let rate = u64::from(game.module().tick_rate());
-            ms.saturating_mul(rate).div_ceil(1000)
-        });
-        starts.push(now.saturating_sub(back).max(oldest).min(now));
-    }
+    let starts = sessions
+        .iter()
+        .map(|session| session.borrow().replay_start(millis))
+        .collect::<Result<Vec<u64>, GameRefusal>>()?;
     let mut first = None;
     for (session, tick) in sessions.iter().zip(starts) {
-        let replayed = session
-            .borrow_mut()
-            .scheduler_mut()
-            .replay_from(tick)
-            .map_err(|_| GameRefusal::NoHistory)?;
+        let replayed = session.borrow_mut().replay_from(tick)?;
         first.get_or_insert(replayed);
     }
-    let first = first.ok_or(GameRefusal::NotRunning)?;
+    let (from, ticks) = first.ok_or(GameRefusal::NotRunning)?;
     Ok(GameReply::Replayed {
-        from: first.from,
-        ticks: first.ticks,
+        from,
+        ticks,
         sessions: sessions.len() as u32,
     })
 }
@@ -2199,6 +2142,8 @@ mod tests {
 
     use super::link::fake::{self, Host};
     use super::*;
+    use viso_view::dev::wire::RecordSpan;
+    use viso_view::{GameSession, game_session};
 
     /// [`str::replace`] that cannot aim at a snippet the source lacks, so a
     /// fixture that moves on fails the edit instead of making it a no-op.

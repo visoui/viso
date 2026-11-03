@@ -69,7 +69,7 @@ pub use effects::{__mount_effects, mount_effects, release_effects};
 pub use env::{__link_env, env_value};
 pub use game::{
     GameAudioDevice, GameAudioStart, GameReloadError, GameSession, StartedAudio, describe_fault,
-    game_session, install_game_audio, keep_game_history, mount_game,
+    game_session, install_game_audio, mount_game,
 };
 pub use host::{__Links, __embedded, HostError, StateCells, ViewHost, cell_value, vm_value};
 pub use input::{
@@ -93,9 +93,10 @@ pub use regions::{
 pub use route::{EventRoute, PAYLOAD_ENUMS, PAYLOAD_RECORDS};
 pub use scope::Scope;
 pub use session::{
-    __link_session, MountCx, Proved, SessionHost, SessionSwap, SharedSession, Staged, ViewSession,
-    mount_session, mount_view_session, queue_fault as queue_session_fault, register_session_host,
-    running_session, session_host, take_session_faults,
+    __link_session, MountCx, Proved, SessionHost, SessionRestore, SessionSwap, SharedSession,
+    Staged, ViewSession, keep_session_history, mount_session, mount_view_session,
+    queue_fault as queue_session_fault, register_session_host, running_session, session_history,
+    session_host, take_session_faults,
 };
 pub use shaders::{__embedded_shader, load_shader, load_shaders};
 pub use timers::{MakeTimers, install_timers};
