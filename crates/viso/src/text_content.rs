@@ -94,8 +94,26 @@ pub(crate) fn text_commit_budget(interval: Duration) -> Duration {
 /// than over frames, and only a batch past this waits.
 const BATCH_BUDGETS: u32 = 8;
 
-/// How many recent dispatches' sequence ranges are kept.
+/// How many recent dispatches are kept.
 const BATCHES_KEPT: usize = 16;
+
+/// The layouts one dispatch sent.
+#[derive(Debug, Clone, Copy)]
+struct Batch {
+    /// The sequence numbers they were sent under.
+    first: u64,
+    last: u64,
+    /// How many have not come back.
+    left: u32,
+    /// How many pumps had begun when it went out.
+    pump: u64,
+}
+
+impl Batch {
+    fn holds(&self, seq: u64) -> bool {
+        (self.first..=self.last).contains(&seq)
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct TextCounters {
@@ -660,8 +678,8 @@ pub(crate) struct TextShaper {
     /// Jobs sent that have not replied.
     in_flight: u32,
     next_seq: u64,
-    /// The layout sequence numbers each recent dispatch sent, oldest first.
-    batches: std::collections::VecDeque<(u64, u64)>,
+    /// The recent dispatches, oldest first.
+    batches: std::collections::VecDeque<Batch>,
     /// How many times results were pumped.
     pumps: u64,
     next_raster: u64,
@@ -2186,7 +2204,12 @@ impl TextShaper {
             if self.batches.len() == BATCHES_KEPT {
                 self.batches.pop_front();
             }
-            self.batches.push_back((first, self.next_seq));
+            self.batches.push_back(Batch {
+                first,
+                last: self.next_seq,
+                left: (self.next_seq + 1 - first) as u32,
+                pump: self.pumps,
+            });
         }
         if !self.raster_wanted.is_empty() {
             self.next_raster += 1;
@@ -2238,6 +2261,7 @@ impl TextShaper {
         updated: &mut Vec<ParagraphSlot>,
     ) -> Duration {
         self.dispatch();
+        self.pumps += 1;
         let mut shaping = Duration::ZERO;
         if let Some(slice) = inline
             && self.worker.is_inline()
@@ -2260,30 +2284,35 @@ impl TextShaper {
         if self.ready.is_empty() {
             return shaping;
         }
-        self.pumps += 1;
         let start = Instant::now();
         let mut commits = 0;
-        let mut batch = None;
+        let mut batch: Option<Batch> = None;
         while let Some(message) = self.ready.front() {
+            let of = match message {
+                FromWorker::Laid(done) => self.batch_of(done.seq),
+                _ => None,
+            };
+            // A dispatch that went out since the last pump and is not all
+            // back waits a frame, so its layouts land together; from the
+            // next frame on what came back commits.
+            if of
+                .is_some_and(|b| b.left > 0 && b.pump + 1 == self.pumps && !self.worker.is_inline())
+            {
+                break;
+            }
             if commits > 0 && start.elapsed() >= budget {
                 // Past the budget only the rest of the dispatch just
                 // committed from goes on, within its own allowance.
-                let within = match (message, batch) {
-                    (FromWorker::Laid(done), Some((a, b))) => (a..=b).contains(&done.seq),
+                let within = match (of, batch) {
+                    (Some(of), Some(batch)) => of.first == batch.first,
                     _ => false,
                 };
                 if !within || start.elapsed() >= budget.saturating_mul(BATCH_BUDGETS) {
                     break;
                 }
             }
-            if let FromWorker::Laid(done) = message {
-                let seq = done.seq;
-                batch = self
-                    .batches
-                    .iter()
-                    .rev()
-                    .find(|(a, b)| (a..=b).contains(&&seq))
-                    .copied();
+            if of.is_some() {
+                batch = of;
             }
             let Some(message) = self.ready.pop_front() else {
                 break;
@@ -2300,14 +2329,34 @@ impl TextShaper {
 
     fn receive(&mut self, message: FromWorker) {
         match message {
-            FromWorker::Cancelled(jobs) => self.in_flight = self.in_flight.saturating_sub(jobs),
+            FromWorker::Cancelled(jobs) => {
+                self.in_flight = self.in_flight.saturating_sub(jobs);
+                // A replaced layout was the older of two: it counts against
+                // the oldest dispatch still owed.
+                let mut jobs = jobs;
+                for batch in &mut self.batches {
+                    let took = jobs.min(batch.left);
+                    batch.left -= took;
+                    jobs -= took;
+                }
+            }
             #[cfg(test)]
             FromWorker::Flushed => {}
             message => {
                 self.in_flight = self.in_flight.saturating_sub(1);
+                if let FromWorker::Laid(done) = &message
+                    && let Some(batch) = self.batches.iter_mut().rev().find(|b| b.holds(done.seq))
+                {
+                    batch.left = batch.left.saturating_sub(1);
+                }
                 self.ready.push_back(message);
             }
         }
+    }
+
+    /// The recent dispatch that sent layout `seq`.
+    fn batch_of(&self, seq: u64) -> Option<Batch> {
+        self.batches.iter().rev().find(|b| b.holds(seq)).copied()
     }
 
     /// Block until the worker ran every job sent so far, keeping its results
