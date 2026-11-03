@@ -66,9 +66,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use viso_behavior::game::{DEFAULT_HISTORY_SECONDS, GameSnapshot, PreparedSwap};
+use viso_behavior::Module;
+use viso_behavior::game::{DEFAULT_HISTORY_SECONDS, GameSnapshot};
 use viso_behavior::native::Natives;
-use viso_behavior::{Module, Vm};
 use viso_gpu::GpuBackend;
 use viso_platform::{Instant, LoopWaker, WindowId};
 use viso_render::asset::{ResourceId, ResourceRevision};
@@ -89,12 +89,12 @@ use viso_view::dev::wire::{
     CommitCounts, DEV_RESTORE_ENV, DEV_WINDOW_ENV, DirtyCounts, Domain, Domains, FileCommit,
     FileId, GameAnswer, GameAsk, GameCommit, GameQuery, GameRefusal, GameReply, GameRestore,
     GameTier, LogLevel, MAX_FRAME, MAX_NOTICES, MAX_RECORD_TICKS, MAX_SCOPED_RESETS, MountEntry,
-    NACK_REPLAYING, NACK_SYSTEM_FAULT, NACK_UNBINDABLE_SHADER, NACK_UNCOMPILABLE_SHADER,
-    NACK_UNKNOWN_FILE, NACK_UNKNOWN_SESSION, NACK_UNLOADABLE_ASSET, NACK_UNLOADABLE_SYSTEM,
-    NACK_UNLOADABLE_VIEW, NACK_UNRESTORABLE_SNAPSHOT, Notice, PatchAck, PatchBundle, PatchNack,
-    PatchSection, PatchTimings, RESET_NOTICE, RecordSpan, Redaction, ReloadPlan, ResourceCommit,
-    RestoreBundle, RestoreReport, Revision, RuntimeIdentity, RuntimeMessage, SchemaFingerprint,
-    ScopedReset, Stage, WindowGeometry,
+    NACK_SYSTEM_FAULT, NACK_UNBINDABLE_SHADER, NACK_UNCOMPILABLE_SHADER, NACK_UNKNOWN_FILE,
+    NACK_UNKNOWN_SESSION, NACK_UNLOADABLE_ASSET, NACK_UNLOADABLE_SYSTEM, NACK_UNLOADABLE_VIEW,
+    NACK_UNRESTORABLE_SNAPSHOT, Notice, PatchAck, PatchBundle, PatchNack, PatchSection,
+    PatchTimings, RESET_NOTICE, RecordSpan, Redaction, ReloadPlan, ResourceCommit, RestoreBundle,
+    RestoreReport, Revision, RuntimeIdentity, RuntimeMessage, SchemaFingerprint, ScopedReset,
+    Stage, WindowGeometry,
 };
 use viso_view::headless::Reported;
 use viso_view::inspect::{
@@ -102,8 +102,8 @@ use viso_view::inspect::{
 };
 use viso_view::profile::FrameSample;
 use viso_view::{
-    GameReloadError, GameSession, MountRecord, ViewHost, describe_fault, game_session,
-    keep_game_history, take_mounts,
+    GameSession, MountRecord, ViewHost, describe_fault, game_session, keep_game_history,
+    take_mounts,
 };
 
 use crate::assets::Assets;
@@ -284,22 +284,22 @@ struct StagedFont {
     bytes: Arc<[u8]>,
 }
 
-/// A game of a staged patch: its file, the tier it swaps at, and the
-/// candidate module its view carries, linked once at stage time.
+/// A session build of a staged patch: its file, the tier it swaps at, and
+/// the candidate module its view carries, linked once at stage time.
 struct StagedGame {
     file: usize,
     tier: GameTier,
     module: Rc<Module>,
-    /// The VM staging linked, for the first session; each other session of
-    /// the file links its own at commit.
-    vm: Option<Vm>,
+    /// The build staging linked, for the first session; each other session
+    /// of the file links its own at commit.
+    staged: Option<viso_view::Staged>,
 }
 
 /// A session's swap proved at commit, waiting for the rest of the revision.
 struct ProvedSwap {
     game: usize,
-    session: Rc<RefCell<GameSession>>,
-    prepared: PreparedSwap,
+    session: viso_view::SharedSession,
+    proved: viso_view::Proved,
 }
 
 /// A view of a staged patch: its file, its loaded candidate and the plan
@@ -1504,8 +1504,8 @@ impl HotReloadSession {
         // commits, so a fault refuses the revision with nothing changed.
         // A game replaying a tape is deterministic replay: a live patch would
         // change what the tape reproduces.
-        if let Some(path) = self.replaying(&games, windows) {
-            let line = format!("{path}: the game replays a tape, so it takes no live patch");
+        if let Some((path, code, why)) = self.refusing(&games, windows) {
+            let line = format!("{path}: {why}");
             if let Some(link) = &mut self.link {
                 link.send(RuntimeMessage::Log {
                     level: LogLevel::Warn,
@@ -1516,7 +1516,7 @@ impl HotReloadSession {
                 base_revision: staged.base_revision,
                 candidate_revision: staged.next_revision,
                 stage: Stage::RuntimeStage,
-                diagnostic_codes: vec![NACK_REPLAYING.into()],
+                diagnostic_codes: vec![code.into()],
                 last_good_revision: last_good,
             });
         }
@@ -1656,11 +1656,7 @@ impl HotReloadSession {
         let mut swapped: Vec<GameCommit> = Vec::with_capacity(games.len());
         for proof in proved {
             let game = &games[proof.game];
-            let swap = proof.session.borrow_mut().commit(
-                Rc::clone(&game.module),
-                proof.prepared,
-                revision.0,
-            );
+            let swap = proof.session.borrow_mut().commit(proof.proved, revision.0);
             let file = FileId(game.file as u32);
             let commit = match swapped.iter_mut().find(|c| c.file == file) {
                 Some(commit) => commit,
@@ -1700,19 +1696,37 @@ impl HotReloadSession {
 }
 
 impl HotReloadSession {
-    /// The path of a file of `games` one of whose sessions replays a tape.
-    fn replaying(&self, games: &[StagedGame], windows: &[WindowState]) -> Option<&str> {
-        let game = games.iter().find(|game| {
-            self.views
+    /// The sessions running `file`, once each, in the windows' order.
+    fn file_sessions(&self, file: usize, windows: &[WindowState]) -> Vec<viso_view::SharedSession> {
+        let mut sessions: Vec<viso_view::SharedSession> = Vec::new();
+        for live in self.views.iter().filter(|live| live.file == file) {
+            if !windows.iter().any(|ws| ws.window == live.window) {
+                continue;
+            }
+            let Some(session) = live.host.as_ref().and_then(|h| h.borrow().session()) else {
+                continue;
+            };
+            if !sessions.iter().any(|s| Rc::ptr_eq(s, &session)) {
+                sessions.push(session);
+            }
+        }
+        sessions
+    }
+
+    /// The path of a file of `games` one of whose sessions takes no live
+    /// patch now, with the refusal code and reason.
+    fn refusing(
+        &self,
+        games: &[StagedGame],
+        windows: &[WindowState],
+    ) -> Option<(&str, &'static str, &'static str)> {
+        games.iter().find_map(|game| {
+            let (code, why) = self
+                .file_sessions(game.file, windows)
                 .iter()
-                .filter(|live| live.file == game.file)
-                .filter_map(|live| {
-                    let ws = windows.iter().find(|ws| ws.window == live.window)?;
-                    game_session(&ws.store, live.root)
-                })
-                .any(|session| session.borrow().scheduler().replaying())
-        })?;
-        Some(&self.files[game.file].entry.path)
+                .find_map(|session| session.borrow().refuses_patch())?;
+            Some((&*self.files[game.file].entry.path, code, why))
+        })
     }
 
     /// Proves the swap of each game of a patch on every session running its
@@ -1725,44 +1739,28 @@ impl HotReloadSession {
     ) -> Result<Vec<ProvedSwap>, String> {
         let mut proved: Vec<ProvedSwap> = Vec::new();
         for (index, game) in games.iter_mut().enumerate() {
-            for live in self.views.iter().filter(|live| live.file == game.file) {
-                let Some(ws) = windows.iter().find(|ws| ws.window == live.window) else {
-                    continue;
-                };
-                // A mount whose game did not start gets one with its view.
-                let Some(session) = game_session(&ws.store, live.root) else {
-                    continue;
-                };
+            // A mount whose session did not start gets one with its view.
+            for session in self.file_sessions(game.file, windows) {
                 if proved.iter().any(|p| Rc::ptr_eq(&p.session, &session)) {
                     continue;
                 }
-                let vm = match game.vm.take() {
-                    Some(vm) => Ok(vm),
-                    None => {
-                        let natives = Arc::clone(session.borrow().natives());
-                        GameSession::stage(&game.module, &natives)
-                    }
+                let staged = match game.staged.take() {
+                    Some(staged) => Ok(staged),
+                    None => session.borrow().stage(&game.module),
                 };
-                let prepared = vm
-                    .map_err(GameReloadError::Link)
-                    .and_then(|vm| session.borrow_mut().prepare(vm, game.tier.rebuild()));
-                match prepared {
-                    Ok(prepared) => proved.push(ProvedSwap {
+                let result =
+                    staged.and_then(|staged| session.borrow_mut().prepare(staged, game.tier));
+                match result {
+                    Ok(proof) => proved.push(ProvedSwap {
                         game: index,
                         session,
-                        prepared,
+                        proved: proof,
                     }),
-                    Err(error) => {
+                    Err(why) => {
                         for proof in proved.into_iter().rev() {
-                            proof.session.borrow_mut().abort(proof.prepared);
+                            proof.session.borrow_mut().abort(proof.proved);
                         }
                         let path = &self.files[game.file].entry.path;
-                        let why = match &error {
-                            GameReloadError::Game(viso_behavior::game::GameError::Fault(fault)) => {
-                                describe_fault(&game.module, fault)
-                            }
-                            error => error.to_string(),
-                        };
                         return Err(format!("{path}: the game was not swapped: {why}"));
                     }
                 }
@@ -1866,13 +1864,16 @@ fn stage(
                         .ok_or_else(|| refuse(NACK_UNLOADABLE_SYSTEM))?;
                     // Linked as the file's live view is: a patch cannot reach a
                     // native package the build did not link.
-                    let vm = GameSession::stage(&module, &natives(file))
-                        .map_err(|_| refuse(NACK_UNLOADABLE_SYSTEM))?;
+                    let natives = natives(file);
+                    let staged = viso_view::session_host(&module, &natives)
+                        .ok_or(())
+                        .and_then(|host| (host.stage)(&module, &natives).map_err(|_| ()))
+                        .map_err(|()| refuse(NACK_UNLOADABLE_SYSTEM))?;
                     games.push(StagedGame {
                         file,
                         tier: game.tier,
                         module,
-                        vm: Some(vm),
+                        staged: Some(staged),
                     });
                 }
             }
@@ -5098,7 +5099,10 @@ mod tests {
             };
             assert_eq!(
                 (nack.stage, &nack.diagnostic_codes[..]),
-                (Stage::RuntimeStage, &[NACK_REPLAYING.to_owned()][..])
+                (
+                    Stage::RuntimeStage,
+                    &[viso_view::dev::wire::NACK_REPLAYING.to_owned()][..]
+                )
             );
             ws.store.run_frame_clients(TICK);
             assert_eq!(

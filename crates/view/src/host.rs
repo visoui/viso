@@ -941,6 +941,11 @@ impl ViewHost {
         self.session = Some(Rc::downgrade(session));
     }
 
+    /// The session the view's root runs, once the view observes it.
+    pub fn session(&self) -> Option<SharedSession> {
+        self.session.as_ref()?.upgrade()
+    }
+
     /// Whether the view reads the session its root runs.
     pub fn reads_session(&self) -> bool {
         !self.reads.is_empty()

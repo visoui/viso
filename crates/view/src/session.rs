@@ -9,6 +9,15 @@
 //! A host is a plain function table, registered once for the process
 //! ([`register_session_host`]); the session it starts is the root's own and
 //! lives as long as the root does.
+//!
+//! A reload swaps a session's build as one transaction across every session
+//! running the reloaded file: each is [staged](ViewSession::stage) when the
+//! patch arrives, touching nothing live, then
+//! [proved](ViewSession::prepare) at the frame boundary, the session not
+//! advancing until the revision [commits](ViewSession::commit) every proof
+//! or, on the first that fails, [aborts](ViewSession::abort) those before
+//! it. How a build swaps — at a tick boundary, in a shadow world, what it
+//! keeps — is the session's own.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -18,6 +27,7 @@ use std::sync::{Arc, RwLock};
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::{Module, Value};
+use viso_dev_protocol::wire::GameTier;
 use viso_schema::view::SessionRead;
 use viso_ui::{NodeId, NodeStore, StateId};
 
@@ -36,6 +46,54 @@ pub trait ViewSession: Any {
 
     /// The session, for its host to reach its own type.
     fn as_any(&self) -> &dyn Any;
+
+    /// Links `module`, a reloaded build, as this session's builds link,
+    /// touching nothing live.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not link.
+    fn stage(&self, module: &Rc<Module>) -> Result<Staged, String>;
+
+    /// The dev refusal code and the reason, when the session takes no live
+    /// patch now, as one replaying a tape does.
+    fn refuses_patch(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// Proves the swap to `staged` at `tier`, the session not advancing until
+    /// [`commit`](Self::commit) or [`abort`](Self::abort) settles it.
+    ///
+    /// # Errors
+    ///
+    /// Why the build was not swapped; the running session is unchanged.
+    fn prepare(&mut self, staged: Staged, tier: GameTier) -> Result<Proved, String>;
+
+    /// Commits the swap [`prepare`](Self::prepare) proved, as dev revision
+    /// `revision`.
+    fn commit(&mut self, proved: Proved, revision: u64) -> SessionSwap;
+
+    /// Puts back the build [`prepare`](Self::prepare) displaced.
+    fn abort(&mut self, proved: Proved);
+}
+
+/// A build a session host linked for a reload, opaque but to the host.
+pub type Staged = Box<dyn Any>;
+
+/// A swap a session proved, opaque but to the session.
+pub type Proved = Box<dyn Any>;
+
+/// What a reload carried into a session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionSwap {
+    /// The tick the new build runs first.
+    pub tick: u64,
+    /// The states carried across, by stable identity and schema.
+    pub carried: u32,
+    /// The states that started over at their initializers.
+    pub reset: u32,
+    /// The characters a world rebuild carried by stable entity key.
+    pub characters: u32,
 }
 
 /// A session shared by the root running it and the views reading it.
@@ -70,6 +128,9 @@ pub struct SessionHost {
     pub mount: fn(&mut MountCx<'_>) -> Result<Option<SharedSession>, String>,
     /// The session the owner runs, if it runs one.
     pub running: fn(&NodeStore, NodeId) -> Option<SharedSession>,
+    /// Links a reloaded build against the libraries for the session of a
+    /// view whose session is not running yet: [`ViewSession::stage`].
+    pub stage: fn(&Rc<Module>, &Natives) -> Result<Staged, String>,
 }
 
 static HOSTS: RwLock<Vec<&'static SessionHost>> = RwLock::new(Vec::new());
@@ -83,7 +144,7 @@ pub fn register_session_host(host: &'static SessionHost) {
 
 /// The host of the session `module`'s systems run under, if one is
 /// registered.
-fn host(module: &Module, natives: &Natives) -> Option<&'static SessionHost> {
+pub fn session_host(module: &Module, natives: &Natives) -> Option<&'static SessionHost> {
     let binding = natives
         .library(module.session()?)?
         .session
@@ -106,7 +167,7 @@ pub fn mount_session(
     native: Option<&'static NativeCode>,
     owner: NodeId,
 ) -> Option<SharedSession> {
-    let Some(host) = host(module, natives) else {
+    let Some(host) = session_host(module, natives) else {
         if !module.systems().is_empty() {
             queue_fault("the module declares systems, but no session host is registered".into());
         }
@@ -136,7 +197,7 @@ pub fn running_session(
     natives: &Natives,
     owner: NodeId,
 ) -> Option<SharedSession> {
-    (host(module, natives)?.running)(store, owner)
+    (session_host(module, natives)?.running)(store, owner)
 }
 
 /// Starts the session `host`'s module makes on `root` unless `root` runs one

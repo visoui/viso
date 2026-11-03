@@ -37,12 +37,15 @@ use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
+use viso_dev_protocol::wire::GameTier;
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
 use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
 
-use crate::session::{MountCx, SessionHost, SharedSession, ViewSession, queue_fault};
+use crate::session::{
+    MountCx, Proved, SessionHost, SessionSwap, SharedSession, Staged, ViewSession, queue_fault,
+};
 
 /// The device a session's audio systems render on, provided by the host.
 pub trait GameAudioDevice {
@@ -145,19 +148,6 @@ pub fn describe_fault(module: &Module, fault: &SystemFault) -> String {
         .get(fault.system)
         .map_or("a system", |system| &*module.layout(system.component).name);
     format!("`{name}` faulted at tick {}: {}", fault.tick, fault.fault)
-}
-
-/// What a swap kept.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GameSwap {
-    /// The tick the new build runs first.
-    pub tick: u64,
-    /// The states carried across, by stable identity and schema.
-    pub carried: u32,
-    /// The states that started over at their initializers.
-    pub reset: u32,
-    /// The characters a World Rebuild carried by stable entity key.
-    pub characters: u32,
 }
 
 /// A running game.
@@ -631,7 +621,7 @@ impl GameSession {
         module: Rc<Module>,
         vm: Vm,
         rebuild: Option<Rebuild>,
-    ) -> Result<GameSwap, GameReloadError> {
+    ) -> Result<SessionSwap, GameReloadError> {
         let prepared = self.prepare(vm, rebuild)?;
         Ok(self.commit(module, prepared, 0))
     }
@@ -664,14 +654,14 @@ impl GameSession {
         module: Rc<Module>,
         prepared: PreparedSwap,
         revision: u64,
-    ) -> GameSwap {
+    ) -> SessionSwap {
         let swap = match self.scheduler.commit_swap(prepared, revision) {
-            Committed::Rebuilt { characters } => GameSwap {
+            Committed::Rebuilt { characters } => SessionSwap {
                 tick: self.scheduler.clock().tick(),
                 characters,
-                ..GameSwap::default()
+                ..SessionSwap::default()
             },
-            Committed::Reloaded(restored) => GameSwap {
+            Committed::Reloaded(restored) => SessionSwap {
                 tick: self.scheduler.clock().tick(),
                 carried: restored.states + restored.locals,
                 reset: restored.mismatched + restored.missing,
@@ -920,7 +910,28 @@ pub(crate) static HOST: SessionHost = SessionHost {
     binding: "game",
     mount: mount_host,
     running: running_host,
+    stage: stage_host,
 };
+
+/// A reloaded build linked for a game.
+struct GameBuild {
+    module: Rc<Module>,
+    vm: Vm,
+}
+
+/// A game's swap, proved.
+struct GameProof {
+    module: Rc<Module>,
+    prepared: PreparedSwap,
+}
+
+fn stage_host(module: &Rc<Module>, natives: &Natives) -> Result<Staged, String> {
+    let vm = link(module, natives, None)?;
+    Ok(Box::new(GameBuild {
+        module: Rc::clone(module),
+        vm,
+    }))
+}
 
 fn mount_host(cx: &mut MountCx<'_>) -> Result<Option<SharedSession>, String> {
     if let Err(error) = mount_game(cx.store, cx.module, cx.natives, cx.native, cx.owner) {
@@ -953,6 +964,46 @@ impl ViewSession for GameSession {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn stage(&self, module: &Rc<Module>) -> Result<Staged, String> {
+        stage_host(module, &self.natives)
+    }
+
+    fn refuses_patch(&self) -> Option<(&'static str, &'static str)> {
+        self.scheduler.replaying().then_some((
+            viso_dev_protocol::wire::NACK_REPLAYING,
+            "the game replays a tape, so it takes no live patch",
+        ))
+    }
+
+    fn prepare(&mut self, staged: Staged, tier: GameTier) -> Result<Proved, String> {
+        let build = staged
+            .downcast::<GameBuild>()
+            .map_err(|_| "the build was staged by another session host".to_owned())?;
+        match GameSession::prepare(self, build.vm, tier.rebuild()) {
+            Ok(prepared) => Ok(Box::new(GameProof {
+                module: build.module,
+                prepared,
+            })),
+            Err(GameReloadError::Game(GameError::Fault(fault))) => {
+                Err(describe_fault(&build.module, &fault))
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn commit(&mut self, proved: Proved, revision: u64) -> SessionSwap {
+        let proof = proved
+            .downcast::<GameProof>()
+            .expect("a game commits the swap it proved");
+        GameSession::commit(self, proof.module, proof.prepared, revision)
+    }
+
+    fn abort(&mut self, proved: Proved) {
+        if let Ok(proof) = proved.downcast::<GameProof>() {
+            GameSession::abort(self, proof.prepared);
+        }
     }
 }
 
