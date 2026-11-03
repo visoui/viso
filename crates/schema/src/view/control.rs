@@ -171,11 +171,17 @@ pub enum ControlKind {
     /// `scope: window`, anywhere in the window; a press that is its `chord`
     /// reports `triggered`.
     Shortcut = 39,
+    /// `FocusScope`: a column that, while its `trap` holds, keeps Tab
+    /// cycling among the focusable nodes in it, the focus taken in when it
+    /// is outside; when it goes away it gives the focus back to where it was
+    /// before, unless its `restore_focus` says not to. It has no built-in
+    /// response.
+    Scope = 40,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 40] = [
+    pub const ALL: [ControlKind; 41] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -216,6 +222,7 @@ impl ControlKind {
         ControlKind::Router,
         ControlKind::Rust,
         ControlKind::Shortcut,
+        ControlKind::Scope,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -260,6 +267,7 @@ impl ControlKind {
             "BlurView" => ControlKind::Glass,
             "RouterView" => ControlKind::Router,
             "KeyShortcut" => ControlKind::Shortcut,
+            "FocusScope" => ControlKind::Scope,
             _ => ControlKind::Plain,
         }
     }
@@ -306,6 +314,7 @@ impl ControlKind {
                 | ControlKind::SearchField
                 | ControlKind::Router
                 | ControlKind::Rust
+                | ControlKind::Scope
         )
     }
 
@@ -632,6 +641,8 @@ impl ControlKind {
             | (ControlKind::SwipeActions, "edge")
             | (ControlKind::Shortcut, "scope") => ControlInput::Value,
             (ControlKind::Shortcut, "chord") => ControlInput::Chord,
+            (ControlKind::Scope, "trap") => ControlInput::Value,
+            (ControlKind::Scope, "restore_focus") => ControlInput::Wrap,
             _ => return None,
         })
     }
@@ -679,6 +690,7 @@ impl ControlKind {
             ControlKind::Router => "Router",
             ControlKind::Rust => "Rust",
             ControlKind::Shortcut => "Shortcut",
+            ControlKind::Scope => "Scope",
         }
     }
 
@@ -1180,7 +1192,7 @@ pub enum ControlInput {
     /// A chip's `removable`: whether it draws a cross that removes it.
     Removable,
     /// A stepper's `wrap`: whether a step past a bound comes round to the
-    /// other.
+    /// other; a focus scope's `restore_focus`.
     Wrap,
     /// A slider's `origin`: the value its fill runs from.
     FillOrigin,

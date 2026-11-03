@@ -2220,6 +2220,18 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     ),
                 }
             }
+            // A focus scope is a plain box on the page, which keeps no
+            // trap of its own.
+            ControlKind::Scope => {
+                if control.value.is_some() {
+                    self.need(
+                        Need::Unsupported,
+                        at,
+                        "a page does not trap the focus in a `FocusScope` yet",
+                        Vec::new(),
+                    );
+                }
+            }
             // A chip is a button pressed while selected, its caption its
             // text; a removable one's cross the page draws at its end.
             ControlKind::Chip => {

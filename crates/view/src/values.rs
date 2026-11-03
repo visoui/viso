@@ -1320,6 +1320,14 @@ pub(crate) fn shortcut(d: &mut Delivery<'_, '_>) {
     store.set_shortcut(d.node, Some(scope));
 }
 
+/// A focus scope keeps Tab inside it while its `trap` holds, and gives the
+/// focus back when it goes away unless its `restore_focus` says not to.
+pub(crate) fn focus_scope(d: &mut Delivery<'_, '_>) {
+    let [trap, restore] = shown!(d.showing, Value, Wrap);
+    let (trap, restore) = (truth(trap, false), truth(restore, true));
+    d.cx.store.scope_focus(d.node, trap, restore);
+}
+
 /// A handle carries the reorderable row it lies in, the pointer showing a
 /// grab over it unless its `cursor` says.
 pub(crate) fn reorder_handle(d: &mut Delivery<'_, '_>) {

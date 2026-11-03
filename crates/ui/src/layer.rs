@@ -47,12 +47,22 @@ pub(crate) struct Layers {
     light: Vec<NodeId>,
 }
 
-/// A focus trap: the layer holding it, and the focus and scope it took over.
+/// A focus trap: the layer holding it, the focus and scope it took over, and
+/// whether the focus goes back when the layer goes away.
 #[derive(Debug, Clone, Copy)]
 struct Trap {
     layer: NodeId,
     focus: Option<NodeId>,
     scope: Option<NodeId>,
+    restore: bool,
+}
+
+/// Why a trap lets go: its layer hid, it stays shown, or it went away.
+#[derive(Debug, Clone, Copy)]
+enum Release {
+    Hidden,
+    Shown,
+    Freed,
 }
 
 impl Layers {
@@ -213,72 +223,115 @@ impl NodeStore {
     /// Traps the focus in node `id`, or lets it go. Trapping takes the focus
     /// to the first focusable node under it, quietly, else to `id` itself,
     /// else off the node outside that holds it, and confines Tab to the
-    /// subtree; letting
-    /// go gives back the scope and, if the focus is still inside or nowhere,
-    /// the focus it took over.
+    /// subtree; letting go gives back the scope and, if the focus is still
+    /// inside or nowhere, the focus it took over.
     pub fn trap_focus(&mut self, id: NodeId, trap: bool) {
-        let held = self.layers.traps.iter().position(|t| t.layer == id);
-        match (trap, held) {
-            (true, None) => {
-                if !self.arena().is_live(id) {
-                    return;
+        if trap {
+            self.hold_trap(id, true);
+        } else if let Some(at) = self.trap_at(id) {
+            self.release_trap(at, Release::Hidden);
+        }
+    }
+
+    /// Confines Tab to node `id`'s subtree while `trap` holds, as
+    /// [`trap_focus`](Self::trap_focus) does, for a scope that stays shown
+    /// when it lets go: the focus stays where it is then. `restore` says
+    /// whether the focus goes back to where it was before when `id` goes
+    /// away.
+    pub fn scope_focus(&mut self, id: NodeId, trap: bool, restore: bool) {
+        match (trap, self.trap_at(id)) {
+            (true, Some(at)) => self.layers.traps[at].restore = restore,
+            (true, None) => self.hold_trap(id, restore),
+            (false, Some(at)) => self.release_trap(at, Release::Shown),
+            (false, None) => {}
+        }
+    }
+
+    /// Lets go the trap node `id` holds as it goes away, the focus going back
+    /// as the trap asks.
+    pub(crate) fn release_trap_of_freed(&mut self, id: NodeId) {
+        if let Some(at) = self.trap_at(id) {
+            self.release_trap(at, Release::Freed);
+        }
+    }
+
+    /// Where the trap node `id` holds sits among the traps.
+    fn trap_at(&self, id: NodeId) -> Option<usize> {
+        self.layers.traps.iter().position(|t| t.layer == id)
+    }
+
+    /// Takes a trap in node `id`, unless it holds one.
+    fn hold_trap(&mut self, id: NodeId, restore: bool) {
+        if self.trap_at(id).is_some() || !self.arena().is_live(id) {
+            return;
+        }
+        self.layers.traps.push(Trap {
+            layer: id,
+            focus: self.focused(),
+            scope: self.focus_scope(),
+            restore,
+        });
+        self.set_focus_scope(Some(id));
+        let inside = self.focused().is_some_and(|f| self.is_under(f, id));
+        if !inside {
+            match self
+                .first_focusable(id)
+                .or_else(|| self.focusable(id).then_some(id))
+            {
+                Some(node) => {
+                    focus_quietly(self, node);
                 }
-                self.layers.traps.push(Trap {
-                    layer: id,
-                    focus: self.focused(),
-                    scope: self.focus_scope(),
-                });
-                self.set_focus_scope(Some(id));
-                let inside = self.focused().is_some_and(|f| self.is_under(f, id));
-                if !inside {
-                    match self
-                        .first_focusable(id)
-                        .or_else(|| self.focusable(id).then_some(id))
-                    {
-                        Some(node) => {
-                            focus_quietly(self, node);
-                        }
-                        None => {
-                            if let Some(focused) = self.focused() {
-                                blur_node(self, focused);
-                            }
-                        }
+                None => {
+                    if let Some(focused) = self.focused() {
+                        blur_node(self, focused);
                     }
                 }
             }
-            (false, Some(at)) => {
-                let trap = self.layers.traps.remove(at);
-                // A trap taken inside this one now gives back what this one
-                // took over, not a node of the layer let go.
-                if let Some(&inner) = self.layers.traps.get(at) {
-                    let focus = inner
-                        .focus
-                        .filter(|&f| self.arena().is_live(f) && !self.is_under(f, id))
-                        .or(trap.focus);
-                    self.layers.traps[at] = Trap {
-                        focus,
-                        scope: trap.scope,
-                        ..inner
-                    };
-                    return;
-                }
-                let scope = trap.scope.filter(|&n| self.arena().is_live(n));
-                self.set_focus_scope(scope);
-                let stray = self
-                    .focused()
-                    .is_none_or(|f| self.is_under(f, id) || !self.arena().is_live(f));
-                if stray {
-                    match trap.focus {
-                        Some(node) if focus_quietly(self, node) => {}
-                        _ => {
-                            if let Some(focused) = self.focused() {
-                                blur_node(self, focused);
-                            }
-                        }
-                    }
+        }
+    }
+
+    /// Lets go the trap at `at`, giving back the scope it took over and, as
+    /// `why` asks, the focus.
+    fn release_trap(&mut self, at: usize, why: Release) {
+        let trap = self.layers.traps.remove(at);
+        let id = trap.layer;
+        // A trap taken inside this one now gives back what this one
+        // took over, not a node of the layer let go.
+        if let Some(&inner) = self.layers.traps.get(at) {
+            let focus = inner
+                .focus
+                .filter(|&f| self.arena().is_live(f) && !self.is_under(f, id))
+                .or(trap.focus);
+            self.layers.traps[at] = Trap {
+                focus,
+                scope: trap.scope,
+                ..inner
+            };
+            return;
+        }
+        let scope = trap.scope.filter(|&n| self.arena().is_live(n));
+        self.set_focus_scope(scope);
+        let inside = self.focused().is_some_and(|f| self.is_under(f, id));
+        let stray = match why {
+            Release::Hidden => inside || self.focused().is_none_or(|f| !self.arena().is_live(f)),
+            Release::Shown => false,
+            Release::Freed => inside,
+        };
+        if !stray {
+            return;
+        }
+        // A node going away with the layer is no place to give it back to.
+        let back = match why {
+            Release::Freed => trap.restore && trap.focus.is_some_and(|n| !self.is_under(n, id)),
+            Release::Hidden | Release::Shown => true,
+        };
+        match trap.focus {
+            Some(node) if back && focus_quietly(self, node) => {}
+            _ => {
+                if let Some(focused) = self.focused() {
+                    blur_node(self, focused);
                 }
             }
-            _ => {}
         }
     }
 

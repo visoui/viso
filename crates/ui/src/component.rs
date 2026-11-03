@@ -4438,6 +4438,9 @@ impl NodeStore {
             return false;
         }
         let index = node.index() as usize;
+        // A trap the node holds lets go while its subtree is still linked,
+        // so the focus can go back out of it.
+        self.release_trap_of_freed(node);
         self.leave_content(node);
         self.leave_background(node);
         self.content_payload[index] = None;
