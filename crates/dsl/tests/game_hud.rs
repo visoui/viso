@@ -61,7 +61,7 @@ fn tick(rt: &mut Rt) {
 }
 
 fn plays(mut rt: Rt) {
-    assert!(viso_view::take_game_faults().is_empty());
+    assert!(viso_view::take_session_faults().is_empty());
     assert_eq!(text(&rt, 1), "Score: 0", "the first frame reads the game");
     tick(&mut rt);
     assert_eq!(text(&rt, 1), "Score: 0", "1 / 2");
@@ -85,7 +85,7 @@ fn plays(mut rt: Rt) {
     tick(&mut rt);
     assert!(rt.region(2).is_empty());
     assert_eq!(text(&rt, 1), "Score: 2");
-    assert!(viso_view::take_game_faults().is_empty());
+    assert!(viso_view::take_session_faults().is_empty());
 }
 
 #[test]

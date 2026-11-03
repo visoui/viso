@@ -374,6 +374,8 @@ pub struct Module {
     pub(crate) collision_delivery: CollisionDelivery,
     pub(crate) migrators: Box<[Migrator]>,
     pub(crate) capabilities: Box<[Text]>,
+    /// The native library whose session runs the systems.
+    pub(crate) session: Option<Text>,
     pub(crate) themes: Box<[(Text, u32)]>,
     pub(crate) catalog: Option<Rc<Catalog>>,
     /// The build hash of the module its compiled bodies were compiled from,
@@ -450,6 +452,7 @@ impl Module {
             collision_delivery: CollisionDelivery::EventMajor,
             migrators: Box::new([]),
             capabilities: Box::new([]),
+            session: None,
             themes: Box::new([]),
             catalog: None,
             build: None,
@@ -771,6 +774,19 @@ impl Module {
     /// The capabilities the package is granted, sorted.
     pub fn capabilities(&self) -> &[Text] {
         &self.capabilities
+    }
+
+    /// The module whose systems the session of the native library at `path`
+    /// runs.
+    pub fn with_session(mut self, path: Option<impl Into<Text>>) -> Module {
+        self.session = path.map(Into::into);
+        self
+    }
+
+    /// The path of the native library whose session runs the systems, for a
+    /// module declaring systems the compiler found a session for.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     /// The module with `themes`, each a declared name and the constant chunk

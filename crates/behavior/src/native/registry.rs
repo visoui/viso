@@ -569,9 +569,14 @@ impl Natives {
         })
     }
 
-    /// Every library's session, in registration order.
-    pub fn sessions(&self) -> impl Iterator<Item = &'static NativeSession> + '_ {
-        self.libraries.iter().filter_map(|l| l.session.as_ref())
+    /// Every library declaring a session, with its session, in
+    /// registration order.
+    pub fn sessions(
+        &self,
+    ) -> impl Iterator<Item = (&'static NativeLibrary, &'static NativeSession)> + '_ {
+        self.libraries
+            .iter()
+            .filter_map(|l| Some((*l, l.session.as_ref()?)))
     }
 
     /// The derive `name`.

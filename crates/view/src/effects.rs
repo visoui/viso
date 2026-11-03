@@ -29,21 +29,21 @@ use crate::scope::Scope;
 
 /// Mounts each effect of the view `host` runs on `owner`, its root node, in
 /// the empty scope. They first run in the next flush. The root also owns the
-/// tasks the view starts outside region content, and the game its module's
-/// systems make.
+/// tasks the view starts outside region content, and the session its
+/// module's systems make.
 pub fn mount_effects(store: &mut NodeStore, host: &Rc<RefCell<ViewHost>>, owner: NodeId) {
     let effects = match host.try_borrow_mut() {
         Ok(mut view) => {
             view.set_root(owner);
-            crate::game::mount_game_queued(
+            let session = crate::session::mount_session(
                 store,
                 view.module(),
                 view.natives(),
                 view.native(),
                 owner,
             );
-            if let Some(session) = crate::game::game_session(store, owner) {
-                view.attach_game(&session);
+            if let Some(session) = session {
+                view.attach_session(&session);
             }
             if view.effects().is_empty() {
                 return;

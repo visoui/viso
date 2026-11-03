@@ -226,6 +226,12 @@ pub(crate) fn lower_with(
     behavior
         .borrow_mut()
         .catalog(profile.messages.as_ref().map(|m| m.catalog().clone()));
+    if !decls.systems.is_empty() {
+        let session = graph.natives().sessions().next();
+        behavior
+            .borrow_mut()
+            .session(session.map(|(library, _)| library.path));
+    }
     let mut domains = simulation::Domains::default();
     let mut migrators = Vec::new();
     let mut systems = Vec::new();
@@ -1840,7 +1846,7 @@ impl TypeEnv for ModuleEnv<'_> {
         if self.decls.systems.is_empty() {
             return None;
         }
-        self.natives.sessions().next()
+        self.natives.sessions().next().map(|(_, session)| session)
     }
 
     fn system_queries(&self) -> &[super::infer::session::QueryDecl] {

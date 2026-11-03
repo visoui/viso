@@ -49,7 +49,7 @@ fn a_viewport_draws_its_game_and_redraws_only_what_moved() {
         );
         viso::view!("fixtures/viewport.vs")(&mut cx).id()
     };
-    assert!(viso_view::take_game_faults().is_empty());
+    assert!(viso_view::take_session_faults().is_empty());
     let viewport = store.arena().children(root).next().expect("the viewport");
     assert!(store.focusable(viewport), "a press focuses it");
     assert_eq!(revision(&store, viewport), 0, "nothing drawn yet");

@@ -1214,7 +1214,7 @@ fn mount_behavior(
         host.release_regions(rt.store, rt.states);
         host.release_values(rt.store);
         host.release_env(rt.states);
-        host.release_game(rt.states);
+        host.release_session(rt.states);
     }
     let host = next.and_then(|next| {
         let mounted = match (rt.view.take(), next) {
@@ -1228,7 +1228,7 @@ fn mount_behavior(
                 host.release_regions(rt.store, rt.states);
                 host.release_values(rt.store);
                 host.release_env(rt.states);
-                host.release_game(rt.states);
+                host.release_session(rt.states);
                 None
             }
             (None, Err(_)) => None,
@@ -1258,12 +1258,12 @@ fn mount_behavior(
             }
             mirrored.prune_env(rt.states);
             for read in &package.session {
-                mirrored.link_game(read.slot as usize, read.query.clone(), rt.states);
+                mirrored.link_session(read.slot as usize, read.query.clone(), rt.states);
             }
-            mirrored.prune_game(rt.states);
+            mirrored.prune_session(rt.states);
         }
         if let Some(root) = rt.root {
-            crate::game::mount_view_game(rt.store, &host, root);
+            crate::session::mount_view_session(rt.store, &host, root);
         }
         crate::__mount_persisted(&host, rt.store, rt.states);
         Some(host)

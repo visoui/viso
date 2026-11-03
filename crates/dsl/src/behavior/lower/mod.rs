@@ -504,6 +504,11 @@ impl ProgramBuilder {
         self.program.game_profile = Some((determinism, delivery));
     }
 
+    /// Sets the native library whose session runs the systems.
+    pub(crate) fn session(&mut self, path: Option<&str>) {
+        self.program.session = path.map(str::to_owned);
+    }
+
     /// Sets the ticks a second of the systems' fixed step.
     pub(crate) fn tick_rate(&mut self, tick_rate: u32) {
         self.program.tick_rate = Some(tick_rate);

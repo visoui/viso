@@ -29,11 +29,11 @@ use viso_ui::{
 
 use crate::control::ControlKind;
 use crate::env::env_value;
-use crate::game::GameSession;
 use crate::input::{HostRoutes, MountedInput};
 use crate::kinds::Kind;
 use crate::regions::{LocalTemplate, Mounted, RegionNode};
 use crate::scope::{Locals, Scope};
+use crate::session::{SharedSession, WeakSession};
 use crate::tasks::Tasks;
 
 /// Where a view's state cells are read and written, and its tasks spawned: the
@@ -177,16 +177,16 @@ enum Link {
     /// The cell holds the revision of the `env` field the slot reads; see
     /// [`EnvLink`].
     Env(StateId),
-    /// The cell holds the revision of the game query the slot reads; see
-    /// [`GameLink`].
-    Game(StateId),
+    /// The cell holds the revision of the session read the slot holds; see
+    /// [`SessionLink`].
+    Session(StateId),
 }
 
-/// A state slot holding a query of the game the view's root runs, filled
-/// from the value the session keeps whenever the query's revision cell has
+/// A state slot holding a read of the session the view's root runs, filled
+/// from the value the session keeps whenever the read's revision cell has
 /// moved since the last fill.
 #[derive(Debug, Clone)]
-struct GameLink {
+struct SessionLink {
     slot: u32,
     query: SessionRead,
     cell: StateId,
@@ -224,8 +224,8 @@ struct EnvLink {
 /// stores back after a committed write.
 ///
 /// A slot holding an `env` field is filled from the environment, its VM value
-/// rebuilt only when the field's revision cell moves; one holding a game query
-/// from the value the game's session keeps, when the query's cell moves.
+/// rebuilt only when the field's revision cell moves; one holding a session
+/// read from the value the session keeps, when the read's cell moves.
 ///
 /// A handler fault rolls its transaction back, is kept as
 /// [`last_fault`](Self::last_fault), and never unwinds into the event router.
@@ -267,13 +267,13 @@ pub struct ViewHost {
     /// The environment anchor of each static component root that reads an
     /// anchored field.
     anchors: Vec<(NodeId, AnchorId)>,
-    /// The slots holding game queries.
-    game: Vec<GameLink>,
+    /// The slots holding session reads.
+    reads: Vec<SessionLink>,
     /// The links a reload replaced, whose cells the new build's reads of the
     /// same queries take over.
-    replaced_game: Vec<GameLink>,
-    /// The game the view's root runs, once the view observes it.
-    session: Weak<RefCell<GameSession>>,
+    replaced_reads: Vec<SessionLink>,
+    /// The session the view's root runs, once the view observes it.
+    session: Option<WeakSession>,
     /// The nodes the view's effects are mounted on.
     effect_owners: Vec<NodeId>,
     /// The reload generation.
@@ -509,9 +509,9 @@ impl ViewHost {
             shown: Vec::new(),
             env: Vec::new(),
             anchors: Vec::new(),
-            game: Vec::new(),
-            replaced_game: Vec::new(),
-            session: Weak::new(),
+            reads: Vec::new(),
+            replaced_reads: Vec::new(),
+            session: None,
             effect_owners: Vec::new(),
             epoch: 0,
             this: Weak::new(),
@@ -587,7 +587,7 @@ impl ViewHost {
         self.vm.module()
     }
 
-    /// The module compiled to Rust the host runs, when it runs one; the game
+    /// The module compiled to Rust the host runs, when it runs one; the session
     /// the view starts runs it too.
     pub fn native(&self) -> Option<&'static NativeCode> {
         self.native
@@ -632,7 +632,7 @@ impl ViewHost {
     pub fn linked_cell(&self, slot: usize) -> Option<StateId> {
         match self.mirror.get(slot)?.as_ref()? {
             Link::Mirror(id) | Link::Track(id) => Some(*id),
-            Link::Env(_) | Link::Game(_) => None,
+            Link::Env(_) | Link::Session(_) => None,
         }
     }
 
@@ -645,11 +645,11 @@ impl ViewHost {
                 let link = self.env.iter().find(|link| link.slot as usize == slot)?;
                 Some(env_value(link.field, cells.env(), link.anchor))
             }
-            Some(Link::Game(_)) => {
-                let link = self.game.iter().find(|link| link.slot as usize == slot)?;
-                let session = self.session.upgrade()?;
+            Some(Link::Session(_)) => {
+                let link = self.reads.iter().find(|link| link.slot as usize == slot)?;
+                let session = self.session.as_ref()?.upgrade()?;
                 let session = session.try_borrow().ok()?;
-                session.query_value(&link.query).cloned()
+                session.value(&link.query).cloned()
             }
             _ => self.instance.states().get(slot).cloned(),
         }
@@ -861,84 +861,89 @@ impl ViewHost {
         });
     }
 
-    /// The revision cell of each linked `env` and game slot, by ascending
+    /// The revision cell of each linked `env` and session slot, by ascending
     /// slot.
     pub(crate) fn env_cells(&self) -> Vec<(u32, StateId)> {
         let mut cells: Vec<(u32, StateId)> = self
             .env
             .iter()
             .map(|link| (link.slot, link.cell))
-            .chain(self.game.iter().map(|link| (link.slot, link.cell)))
+            .chain(self.reads.iter().map(|link| (link.slot, link.cell)))
             .collect();
         cells.sort_unstable_by_key(|&(slot, _)| slot);
         cells
     }
 
-    /// Fills state slot `slot` with the game query `query`, refilled each
+    /// Fills state slot `slot` with the session read `query`, refilled each
     /// time the session reports a new value. Returns `false`, linking
     /// nothing, for a slot out of range.
-    pub fn link_game(&mut self, slot: usize, query: SessionRead, states: &mut StateStore) -> bool {
+    pub fn link_session(
+        &mut self,
+        slot: usize,
+        query: SessionRead,
+        states: &mut StateStore,
+    ) -> bool {
         if slot >= self.mirror.len() {
             return false;
         }
-        if let Some(at) = self.game.iter().position(|l| l.slot as usize == slot) {
-            let link = self.game.remove(at);
-            self.replaced_game.push(link);
+        if let Some(at) = self.reads.iter().position(|l| l.slot as usize == slot) {
+            let link = self.reads.remove(at);
+            self.replaced_reads.push(link);
         }
-        let cell = match self.replaced_game.iter().position(|l| l.query == query) {
-            Some(at) => self.replaced_game.swap_remove(at).cell,
+        let cell = match self.replaced_reads.iter().position(|l| l.query == query) {
+            Some(at) => self.replaced_reads.swap_remove(at).cell,
             None => states.alloc(StateValue::Int(0)),
         };
-        if let Some(session) = self.session.upgrade()
+        if let Some(session) = self.session.as_ref().and_then(Weak::upgrade)
             && let Ok(mut session) = session.try_borrow_mut()
         {
             session.observe(&query, cell);
         }
-        self.game.push(GameLink {
+        self.reads.push(SessionLink {
             slot: slot as u32,
             query,
             cell,
             seen: None,
         });
-        self.link(slot, Link::Game(cell))
+        self.link(slot, Link::Session(cell))
     }
 
-    /// Frees the cell of each game read a reload dropped.
-    pub fn prune_game(&mut self, states: &mut StateStore) {
-        for link in self.replaced_game.drain(..) {
+    /// Frees the cell of each session read a reload dropped.
+    pub fn prune_session(&mut self, states: &mut StateStore) {
+        for link in self.replaced_reads.drain(..) {
             states.free(link.cell);
         }
     }
 
-    /// Unlinks every game slot and frees its cell, as unmounting the view
+    /// Unlinks every session slot and frees its cell, as unmounting the view
     /// does.
-    pub fn release_game(&mut self, states: &mut StateStore) {
-        self.prune_game(states);
-        for link in self.game.drain(..) {
-            if let Some(Some(Link::Game(_))) = self.mirror.get(link.slot as usize) {
+    pub fn release_session(&mut self, states: &mut StateStore) {
+        self.prune_session(states);
+        for link in self.reads.drain(..) {
+            if let Some(Some(Link::Session(_))) = self.mirror.get(link.slot as usize) {
                 self.mirror[link.slot as usize] = None;
             }
             states.free(link.cell);
         }
     }
 
-    /// Lets the view read and pause `session`, the game its root runs: every
-    /// game slot observes its query, and the view's actions reach the
-    /// session's control.
-    pub fn attach_game(&mut self, session: &Rc<RefCell<GameSession>>) {
+    /// Lets the view read `session`, the session its root runs: every
+    /// session slot observes its read, and the view's actions reach what the
+    /// session lends.
+    pub fn attach_session(&mut self, session: &SharedSession) {
         let Ok(mut running) = session.try_borrow_mut() else {
             return;
         };
-        for link in &self.game {
+        for link in &self.reads {
             running.observe(&link.query, link.cell);
         }
-        self.vm.services_mut().insert(running.control());
-        self.session = Rc::downgrade(session);
+        running.lend(self.vm.services_mut());
+        self.session = Some(Rc::downgrade(session));
     }
 
-    /// Whether the view reads the game its root runs.
-    pub fn reads_game(&self) -> bool {
-        !self.game.is_empty()
+    /// Whether the view reads the session its root runs.
+    pub fn reads_session(&self) -> bool {
+        !self.reads.is_empty()
     }
 
     /// Unlinks every `env` slot and releases the view's environment anchors,
@@ -1005,15 +1010,15 @@ impl ViewHost {
                 self.instance.set_state(link.slot as usize, value);
             }
         }
-        if !self.game.is_empty() {
-            let session = self.session.upgrade();
+        if !self.reads.is_empty() {
+            let session = self.session.as_ref().and_then(Weak::upgrade);
             let session = session.as_ref().and_then(|s| s.try_borrow().ok());
-            for link in &mut self.game {
+            for link in &mut self.reads {
                 let revision = cells.get(link.cell);
                 if revision.is_some() && revision == link.seen {
                     continue;
                 }
-                let Some(value) = session.as_ref().and_then(|s| s.query_value(&link.query)) else {
+                let Some(value) = session.as_ref().and_then(|s| s.value(&link.query)) else {
                     continue;
                 };
                 link.seen = revision;
@@ -1065,7 +1070,7 @@ impl ViewHost {
         };
         let reads = self.vm.reads(chunk);
         let linked = |slot: usize| match self.mirror.get(slot) {
-            Some(Some(Link::Mirror(id) | Link::Track(id) | Link::Env(id) | Link::Game(id))) => {
+            Some(Some(Link::Mirror(id) | Link::Track(id) | Link::Env(id) | Link::Session(id))) => {
                 Some(*id)
             }
             _ => None,
@@ -1438,7 +1443,7 @@ impl ViewHost {
                 }
                 true
             }
-            Some(Link::Env(_) | Link::Game(_)) => true,
+            Some(Link::Env(_) | Link::Session(_)) => true,
             None => {
                 let value = &self.instance.states()[slot];
                 for locals in scope.locals.iter().rev() {
@@ -1757,9 +1762,9 @@ impl ViewHost {
         next.values = self.values.take();
         next.shown = std::mem::take(&mut self.shown);
         next.anchors = std::mem::take(&mut self.anchors);
-        next.replaced_game = std::mem::take(&mut self.replaced_game);
-        next.replaced_game.append(&mut self.game);
-        next.session = Weak::clone(&self.session);
+        next.replaced_reads = std::mem::take(&mut self.replaced_reads);
+        next.replaced_reads.append(&mut self.reads);
+        next.session = self.session.clone();
         next.nodes = std::mem::take(&mut self.nodes);
         next.epoch = self.epoch + 1;
         next.this = Weak::clone(&self.this);

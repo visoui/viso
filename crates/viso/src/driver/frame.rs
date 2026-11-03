@@ -1286,9 +1286,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             FramePhase::RunContinuations => {
                 // The frame earns its share of inline work.
                 self.pace.begin_frame(cx.frame_delta());
-                // The faults the games raised last frame: to `viso run` when
+                // The faults the sessions raised last frame: to `viso run` when
                 // it is attached, to stderr otherwise.
-                let faults = viso_view::take_game_faults();
+                let faults = viso_view::take_session_faults();
                 #[cfg(feature = "hot-reload")]
                 let faults = self.hot_reload.forward_game_faults(faults);
                 for line in faults {

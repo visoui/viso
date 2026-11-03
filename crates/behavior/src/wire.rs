@@ -115,6 +115,10 @@ impl Module {
             enc.write_varint(u64::from(m.chunk));
         });
         write_list(&mut enc, self.capabilities(), |enc, c| enc.write_str(c));
+        enc.write_bool(self.session().is_some());
+        if let Some(session) = self.session() {
+            enc.write_str(session);
+        }
         write_list(&mut enc, self.themes(), |enc, (name, chunk)| {
             enc.write_str(name);
             enc.write_varint(u64::from(*chunk));
@@ -206,6 +210,11 @@ impl Module {
             })
         })?;
         let capabilities = read_list(&mut dec, |dec| read_text(dec, keep))?;
+        let session = if dec.read_bool()? {
+            Some(read_text(&mut dec, keep)?)
+        } else {
+            None
+        };
         let themes = read_list(&mut dec, |dec| {
             Ok((read_text(dec, keep)?, read_u32_varint(dec)?))
         })?;
@@ -230,7 +239,8 @@ impl Module {
             .and_then(|m| m.with_themes(themes))
             .and_then(|m| m.with_catalog(catalog))
             .map_err(LoadError::Verify)?
-            .with_capabilities(capabilities);
+            .with_capabilities(capabilities)
+            .with_session(session);
         module.build = build;
         match input {
             Some(input) => module.with_input(input).map_err(LoadError::Verify),
@@ -1286,6 +1296,7 @@ mod tests {
         .with_tick_rate(30)
         .unwrap()
         .with_capabilities(["storage.persist", "network.http"])
+        .with_session(Some("viso::game::session"))
         .with_themes(vec![("Dark".into(), 3)])
         .unwrap()
     }
@@ -1401,6 +1412,7 @@ mod tests {
             decoded.capabilities(),
             [Text::from("network.http"), Text::from("storage.persist")]
         );
+        assert_eq!(decoded.session(), Some("viso::game::session"));
         assert_eq!(decoded.theme("Dark"), Some(3));
         assert_eq!(decoded.theme("Light"), None);
         assert_eq!(decoded, module);
@@ -1485,6 +1497,7 @@ mod tests {
             collision_delivery: module.collision_delivery(),
             migrators: Box::new([]),
             capabilities: Box::new([]),
+            session: None,
             themes: Box::new([]),
             catalog: None,
             build: None,

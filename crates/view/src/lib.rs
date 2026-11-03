@@ -47,6 +47,7 @@ mod regions;
 mod resources;
 mod route;
 mod scope;
+mod session;
 mod shaders;
 mod tasks;
 mod text_style;
@@ -67,9 +68,8 @@ pub use control::{
 pub use effects::{__mount_effects, mount_effects, release_effects};
 pub use env::{__link_env, env_value};
 pub use game::{
-    __link_game, GameAudioDevice, GameAudioStart, GameReloadError, GameSession, GameSwap,
-    StartedAudio, describe_fault, game_session, install_game_audio, keep_game_history, mount_game,
-    mount_view_game, take_game_faults,
+    GameAudioDevice, GameAudioStart, GameReloadError, GameSession, GameSwap, StartedAudio,
+    describe_fault, game_session, install_game_audio, keep_game_history, mount_game,
 };
 pub use host::{__Links, __embedded, HostError, StateCells, ViewHost, cell_value, vm_value};
 pub use input::{
@@ -92,6 +92,11 @@ pub use regions::{
 };
 pub use route::{EventRoute, PAYLOAD_ENUMS, PAYLOAD_RECORDS};
 pub use scope::Scope;
+pub use session::{
+    __link_session, MountCx, SessionHost, SharedSession, ViewSession, mount_session,
+    mount_view_session, queue_fault as queue_session_fault, register_session_host, running_session,
+    take_session_faults,
+};
 pub use shaders::{__embedded_shader, load_shader, load_shaders};
 pub use timers::{MakeTimers, install_timers};
 pub use viso_dev_protocol::{headless, profile, tape};

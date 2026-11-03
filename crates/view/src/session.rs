@@ -1,0 +1,230 @@
+//! The session a view root runs: a module whose systems a native library's
+//! session drives (its `NativeSession`) runs on the root of the view that
+//! mounts it, started by the [`SessionHost`] registered for the session's
+//! binding. The views of the root read it through that binding: each read is
+//! a state slot the host fills from the [`ViewSession`], whose revision cell
+//! the session raises when the value changes, and the view's actions reach
+//! what the session [lends](ViewSession::lend) the view's VM.
+//!
+//! A host is a plain function table, registered once for the process
+//! ([`register_session_host`]); the session it starts is the root's own and
+//! lives as long as the root does.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, RwLock};
+
+use viso_behavior::aot::NativeCode;
+use viso_behavior::native::{Natives, Services};
+use viso_behavior::{Module, Value};
+use viso_schema::view::SessionRead;
+use viso_ui::{NodeId, NodeStore, StateId};
+
+/// A session a view root runs, as its views see it.
+pub trait ViewSession: Any {
+    /// Raises `cell` from now on each time the value `read` returns changes.
+    fn observe(&mut self, read: &SessionRead, cell: StateId);
+
+    /// What `read` last returned; `None` before the session first ran it,
+    /// or for a read it does not answer.
+    fn value(&self, read: &SessionRead) -> Option<&Value>;
+
+    /// Lends the VM of a view reading the session what the view's actions on
+    /// it ask.
+    fn lend(&self, services: &mut Services);
+
+    /// The session, for its host to reach its own type.
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// A session shared by the root running it and the views reading it.
+pub type SharedSession = Rc<RefCell<dyn ViewSession>>;
+
+/// A session a view only refers to: the root owns it.
+pub(crate) type WeakSession = Weak<RefCell<dyn ViewSession>>;
+
+/// What a host is given to start a session.
+pub struct MountCx<'a> {
+    pub store: &'a mut NodeStore,
+    /// The view's module.
+    pub module: &'a Rc<Module>,
+    /// The libraries the module links against.
+    pub natives: &'a Arc<Natives>,
+    /// The module compiled to Rust, in a release build.
+    pub native: Option<&'static NativeCode>,
+    /// The root the session runs on.
+    pub owner: NodeId,
+}
+
+/// Starts the sessions of one binding.
+#[derive(Debug)]
+pub struct SessionHost {
+    /// The binding of the session it starts, as a native library's
+    /// `NativeSession` declares it.
+    pub binding: &'static str,
+    /// Starts the session the module makes on the owner, unless the owner
+    /// runs one already, and returns the one it runs. When the module
+    /// declares no system it stops the one the owner runs and returns
+    /// `None`. A start that fails returns the line to log.
+    pub mount: fn(&mut MountCx<'_>) -> Result<Option<SharedSession>, String>,
+    /// The session the owner runs, if it runs one.
+    pub running: fn(&NodeStore, NodeId) -> Option<SharedSession>,
+}
+
+static HOSTS: RwLock<Vec<&'static SessionHost>> = RwLock::new(Vec::new());
+
+/// Registers `host` for its binding, replacing the one registered before.
+pub fn register_session_host(host: &'static SessionHost) {
+    let mut hosts = HOSTS.write().unwrap_or_else(|e| e.into_inner());
+    hosts.retain(|h| h.binding != host.binding);
+    hosts.push(host);
+}
+
+/// The host of the session `module`'s systems run under, if one is
+/// registered.
+fn host(module: &Module, natives: &Natives) -> Option<&'static SessionHost> {
+    let binding = natives
+        .library(module.session()?)?
+        .session
+        .as_ref()?
+        .binding;
+    let hosts = HOSTS.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(host) = hosts.iter().find(|h| h.binding == binding) {
+        return Some(*host);
+    }
+    (crate::game::HOST.binding == binding).then_some(&crate::game::HOST)
+}
+
+/// Starts the session `module` makes on `owner` through the host of the
+/// session its systems run under, and returns the session `owner` runs. A start
+/// that fails is queued for [`take_session_faults`].
+pub fn mount_session(
+    store: &mut NodeStore,
+    module: &Rc<Module>,
+    natives: &Arc<Natives>,
+    native: Option<&'static NativeCode>,
+    owner: NodeId,
+) -> Option<SharedSession> {
+    let Some(host) = host(module, natives) else {
+        if !module.systems().is_empty() {
+            queue_fault("the module declares systems, but no session host is registered".into());
+        }
+        return None;
+    };
+    let mut cx = MountCx {
+        store,
+        module,
+        natives,
+        native,
+        owner,
+    };
+    match (host.mount)(&mut cx) {
+        Ok(session) => session,
+        Err(line) => {
+            queue_fault(line);
+            None
+        }
+    }
+}
+
+/// The session `owner` runs, if it runs one, started by the host of the
+/// session `module`'s systems run under.
+pub fn running_session(
+    store: &NodeStore,
+    module: &Module,
+    natives: &Natives,
+    owner: NodeId,
+) -> Option<SharedSession> {
+    (host(module, natives)?.running)(store, owner)
+}
+
+/// Starts the session `host`'s module makes on `root` unless `root` runs one
+/// already, and lets the view read it: what a view reading the session does
+/// once its slots are linked, before its regions and values first evaluate,
+/// so they read the session's values from the first frame.
+pub fn mount_view_session(
+    store: &mut NodeStore,
+    host: &Rc<RefCell<crate::ViewHost>>,
+    root: NodeId,
+) {
+    let Ok(mut view) = host.try_borrow_mut() else {
+        return;
+    };
+    if !view.reads_session() {
+        return;
+    }
+    let session = mount_session(store, view.module(), view.natives(), view.native(), root);
+    if let Some(session) = session {
+        view.attach_session(&session);
+    }
+}
+
+/// Links the session slots of an embedded view's host once its tree is
+/// built, then starts the session on `root` and lets the view read it: each
+/// read is a slot and its read, a tag (`0` a value every session has, by
+/// its name, `1` a system's query, by the system's and function's names) and
+/// the names.
+#[doc(hidden)]
+pub fn __link_session(
+    cx: &mut viso_ui::BuildCx<'_>,
+    host: &Rc<RefCell<crate::ViewHost>>,
+    root: NodeId,
+    reads: &[(usize, u8, &str, &str)],
+) {
+    cx.structure(|cx| {
+        if let Ok(mut view) = host.try_borrow_mut() {
+            for &(slot, tag, name, function) in reads {
+                let read = match tag {
+                    0 => SessionRead::Value(name.into()),
+                    _ => SessionRead::System {
+                        system: name.into(),
+                        function: function.into(),
+                    },
+                };
+                view.link_session(slot, read, cx.states);
+            }
+        }
+        mount_view_session(cx.store, host, root);
+    });
+}
+
+/// The most fault lines queued between two frames; the rest are counted.
+const MAX_QUEUED_FAULTS: usize = 64;
+
+#[derive(Default)]
+struct FaultQueue {
+    lines: Vec<String>,
+    dropped: u32,
+}
+
+thread_local! {
+    static FAULTS: RefCell<FaultQueue> = RefCell::default();
+}
+
+/// Queues `line` for [`take_session_faults`].
+pub fn queue_fault(line: String) {
+    FAULTS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        if queue.lines.len() < MAX_QUEUED_FAULTS {
+            queue.lines.push(line);
+        } else {
+            queue.dropped += 1;
+        }
+    });
+}
+
+/// The faults the sessions of this thread raised since the last call, one
+/// line each — a session that did not start, a system that faulted while it
+/// ran — for the frame loop to log.
+pub fn take_session_faults() -> Vec<String> {
+    FAULTS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        let mut lines = std::mem::take(&mut queue.lines);
+        let dropped = std::mem::take(&mut queue.dropped);
+        if dropped > 0 {
+            lines.push(format!("{dropped} more session faults were not reported"));
+        }
+        lines
+    })
+}

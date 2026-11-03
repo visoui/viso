@@ -663,6 +663,9 @@ pub struct Program {
         viso_behavior::native::Determinism,
         viso_behavior::CollisionDelivery,
     )>,
+    /// The native library whose session runs its systems; `None` without
+    /// systems.
+    pub session: Option<String>,
     /// The `@migrate` functions a persisted value converts by; none unless a
     /// system persists a state.
     pub migrators: Vec<viso_behavior::Migrator>,

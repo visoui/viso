@@ -135,7 +135,7 @@ pub fn emit_view(
                 quote! { (#slot, #tag, #system, #function) }
             });
             quote! {
-                ::viso::__private::__link_game(cx, &__viso_host, __viso_root.id(), &[#(#reads),*]);
+                ::viso::__private::__link_session(cx, &__viso_host, __viso_root.id(), &[#(#reads),*]);
             }
         });
         let mount = regions.map(|behavior| {

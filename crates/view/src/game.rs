@@ -34,13 +34,15 @@ use viso_behavior::game::{
     SystemFault, has_audio_systems,
 };
 use viso_behavior::input::{Key as GameKey, PadStick};
-use viso_behavior::native::Natives;
+use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
 use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
+
+use crate::session::{MountCx, SessionHost, SharedSession, ViewSession, queue_fault};
 
 /// The device a session's audio systems render on, provided by the host.
 pub trait GameAudioDevice {
@@ -495,7 +497,7 @@ impl GameSession {
 
     /// Starts the module's audio on the installed device, if it has audio
     /// systems or cues sounds and the app installed one; why it did not
-    /// start is queued for [`take_game_faults`].
+    /// start is queued for [`take_session_faults`](crate::take_session_faults).
     fn start_audio(&mut self) {
         let Some(start) = AUDIO.with(std::cell::Cell::get) else {
             return;
@@ -542,7 +544,7 @@ impl GameSession {
     }
 
     /// Plays the audio output again if [`suspend`](Self::suspend) paused
-    /// it; why it did not start is queued for [`take_game_faults`].
+    /// it; why it did not start is queued for [`take_session_faults`](crate::take_session_faults).
     pub fn resume(&mut self) {
         if !std::mem::take(&mut self.audio_held) {
             return;
@@ -560,13 +562,13 @@ impl GameSession {
     }
 
     /// The faults the systems raised since the frame loop last reported
-    /// them to [`take_game_faults`].
+    /// them to [`take_session_faults`](crate::take_session_faults).
     pub fn take_faults(&mut self) -> Vec<SystemFault> {
         self.scheduler.take_faults()
     }
 
     /// Queues the faults raised since the last frame for
-    /// [`take_game_faults`], a fault repeating the last one reported left
+    /// [`take_session_faults`](crate::take_session_faults), a fault repeating the last one reported left
     /// out.
     fn report_faults(&mut self) {
         if let Some(audio) = &mut self.audio {
@@ -912,107 +914,46 @@ pub fn game_session(store: &NodeStore, owner: NodeId) -> Option<Rc<RefCell<GameS
     Some(Rc::clone(&client.0))
 }
 
-/// The most fault lines queued between two frames; the rest are counted.
-const MAX_QUEUED_FAULTS: usize = 64;
+/// The host of the `game` session: the game a view root whose module
+/// declares systems runs.
+pub(crate) static HOST: SessionHost = SessionHost {
+    binding: "game",
+    mount: mount_host,
+    running: running_host,
+};
 
-#[derive(Default)]
-struct FaultQueue {
-    lines: Vec<String>,
-    dropped: u32,
-}
-
-thread_local! {
-    static FAULTS: RefCell<FaultQueue> = RefCell::default();
-}
-
-fn queue_fault(line: String) {
-    FAULTS.with(|queue| {
-        let mut queue = queue.borrow_mut();
-        if queue.lines.len() < MAX_QUEUED_FAULTS {
-            queue.lines.push(line);
-        } else {
-            queue.dropped += 1;
-        }
-    });
-}
-
-/// The faults the games of this thread raised since the last call, one line
-/// each naming the system — a game that did not start, and a system that
-/// faulted while it ran, reported once while it keeps faulting the same way
-/// — for the frame loop to log.
-pub fn take_game_faults() -> Vec<String> {
-    FAULTS.with(|queue| {
-        let mut queue = queue.borrow_mut();
-        let mut lines = std::mem::take(&mut queue.lines);
-        let dropped = std::mem::take(&mut queue.dropped);
-        if dropped > 0 {
-            lines.push(format!("{dropped} more game faults were not reported"));
-        }
-        lines
-    })
-}
-
-/// [`mount_game`] for a mount that has no caller to answer: a start that
-/// faults is queued for [`take_game_faults`].
-pub(crate) fn mount_game_queued(
-    store: &mut NodeStore,
-    module: &Rc<Module>,
-    natives: &Arc<Natives>,
-    native: Option<&'static NativeCode>,
-    owner: NodeId,
-) {
-    if let Err(error) = mount_game(store, module, natives, native, owner) {
+fn mount_host(cx: &mut MountCx<'_>) -> Result<Option<SharedSession>, String> {
+    if let Err(error) = mount_game(cx.store, cx.module, cx.natives, cx.native, cx.owner) {
         let why = match &error {
-            GameReloadError::Game(GameError::Fault(fault)) => describe_fault(module, fault),
+            GameReloadError::Game(GameError::Fault(fault)) => describe_fault(cx.module, fault),
             error => error.to_string(),
         };
-        queue_fault(format!("the game did not start: {why}"));
+        return Err(format!("the game did not start: {why}"));
     }
+    Ok(running_host(cx.store, cx.owner))
 }
 
-/// Starts the game `host`'s module makes on `root` unless `root` runs one
-/// already, and lets the view read it: what a view reading the game does
-/// once its slots are linked, before its regions and values first evaluate,
-/// so they read the game's values from the first frame.
-pub fn mount_view_game(store: &mut NodeStore, host: &Rc<RefCell<crate::ViewHost>>, root: NodeId) {
-    let Ok(mut view) = host.try_borrow_mut() else {
-        return;
-    };
-    if !view.reads_game() {
-        return;
-    }
-    mount_game_queued(store, view.module(), view.natives(), view.native(), root);
-    if let Some(session) = game_session(store, root) {
-        view.attach_game(&session);
-    }
+fn running_host(store: &NodeStore, owner: NodeId) -> Option<SharedSession> {
+    let session: SharedSession = game_session(store, owner)?;
+    Some(session)
 }
 
-/// Links the game slots of an embedded view's host once its tree is built,
-/// then starts the game on `root` and lets the view read it: each read is a
-/// slot and its read, a tag (`0` a standard value, by its name, `1` a
-/// system's query, by the system's and function's names) and the names.
-#[doc(hidden)]
-pub fn __link_game(
-    cx: &mut viso_ui::BuildCx<'_>,
-    host: &Rc<RefCell<crate::ViewHost>>,
-    root: NodeId,
-    reads: &[(usize, u8, &str, &str)],
-) {
-    cx.structure(|cx| {
-        if let Ok(mut view) = host.try_borrow_mut() {
-            for &(slot, tag, name, function) in reads {
-                let query = match tag {
-                    0 => SessionRead::Value(name.into()),
-                    _ => SessionRead::System {
-                        system: name.into(),
-                        function: function.into(),
-                    },
-                };
-                view.link_game(slot, query, cx.states);
-            }
-        }
-        mount_view_game(cx.store, host, root);
-    });
+impl ViewSession for GameSession {
+    fn observe(&mut self, read: &SessionRead, cell: StateId) {
+        GameSession::observe(self, read, cell);
+    }
+
+    fn value(&self, read: &SessionRead) -> Option<&Value> {
+        self.query_value(read)
+    }
+
+    fn lend(&self, services: &mut Services) {
+        services.insert(self.control());
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 /// Starts the game `module`'s systems make on `owner`, linked against

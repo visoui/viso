@@ -938,6 +938,12 @@ fn standard_libraries(behavior: &ViewBehavior) -> TokenStream {
         .natives()
         .iter()
         .filter_map(|import| viso_dsl::schema::standard_name(&import.path))
+        .chain(behavior.module.session().and_then(|path| {
+            let mut names = viso_dsl::schema::STANDARD_NAMES.iter();
+            names
+                .find(|(library, _)| *library == path)
+                .map(|&(_, name)| name)
+        }))
         .collect();
     let names = names
         .into_iter()
@@ -974,7 +980,11 @@ fn package_libraries(
     let krate = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
     let mut libraries = Vec::new();
     for package in packages {
-        if natives.iter().any(|import| package.holds(&import.path)) {
+        let runs = behavior
+            .module
+            .session()
+            .is_some_and(|path| package.libraries.iter().any(|l| l.path == path));
+        if runs || natives.iter().any(|import| package.holds(&import.path)) {
             let library = package.library_in(&krate);
             let path: TokenStream = library.parse().map_err(|_| {
                 format!(
