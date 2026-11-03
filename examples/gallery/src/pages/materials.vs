@@ -61,7 +61,6 @@ export component MaterialsPage {
                 Stack {
                     width: fill
                     height: 280dp
-                    corner_radius: 16dp
                     clip: true
                     background: Fill::linear { angle: 135deg, colors: [#2b2d6e, #6a3f9e, #d6607a] }
                     content_align: Alignment2D::center
@@ -94,7 +93,7 @@ export component MaterialsPage {
                     }
                 }
             }
-            Note { text: "Glass needs the GPU path; the CPU raster of headless runs draws it as its tint." }
+            Note { text: "Glass samples what the window has drawn behind it; inside a group drawn offscreen — a rounded clip, an opacity below one — it draws nothing, so this stage clips square." }
         }
     }
 }

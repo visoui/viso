@@ -91,7 +91,6 @@ export component Sample {
             corner_radius: 14dp
             background: theme.colors.surface
             border: Border { width: 1dp, color: theme.colors.outline }
-            clip: true
             Column {
                 width: fill
                 gap: 4dp
