@@ -89,6 +89,14 @@ pub(crate) fn text_commit_budget(interval: Duration) -> Duration {
     (interval / 20).min(Duration::from_micros(500))
 }
 
+/// How many commit budgets the layouts of one dispatch may spend to commit
+/// in the one frame: a change that relabels many nodes shows at once rather
+/// than over frames, and only a batch past this waits.
+const BATCH_BUDGETS: u32 = 8;
+
+/// How many recent dispatches' sequence ranges are kept.
+const BATCHES_KEPT: usize = 16;
+
 #[derive(Debug, Default)]
 pub(crate) struct TextCounters {
     /// Paragraph layouts committed that ran — a pure cache hit does not count.
@@ -554,6 +562,8 @@ struct TextSlot {
     full: bool,
     /// The worker paragraph's cumulative shape invocations.
     shape_calls: u64,
+    /// The pump that last reported it updated.
+    reported: u64,
     /// How it draws while turned or settling back; `None` drawn as laid out.
     look: Option<Box<RunLook>>,
 }
@@ -573,6 +583,7 @@ impl TextSlot {
             queued: false,
             full: false,
             shape_calls: 0,
+            reported: 0,
             look: None,
         }
     }
@@ -649,6 +660,10 @@ pub(crate) struct TextShaper {
     /// Jobs sent that have not replied.
     in_flight: u32,
     next_seq: u64,
+    /// The layout sequence numbers each recent dispatch sent, oldest first.
+    batches: std::collections::VecDeque<(u64, u64)>,
+    /// How many times results were pumped.
+    pumps: u64,
     next_raster: u64,
     /// Coverage glyphs to ask of the worker at the next dispatch.
     raster_wanted: Vec<GlyphKey>,
@@ -772,6 +787,8 @@ impl TextShaper {
             ready: VecDeque::new(),
             in_flight: 0,
             next_seq: 0,
+            batches: Default::default(),
+            pumps: 0,
             next_raster: 0,
             raster_wanted: Vec::new(),
             raster_waiters: Vec::new(),
@@ -2109,6 +2126,14 @@ impl TextShaper {
         true
     }
 
+    /// Push `at` onto `updated` unless this pump already did.
+    fn report(&self, entry: &mut TextSlot, at: ParagraphSlot, updated: &mut Vec<ParagraphSlot>) {
+        if entry.reported != self.pumps {
+            entry.reported = self.pumps;
+            updated.push(at);
+        }
+    }
+
     /// `locale`, shared with the latest target that named it.
     fn locale_of(&mut self, locale: &str) -> Arc<str> {
         if *self.last_locale != *locale {
@@ -2121,6 +2146,7 @@ impl TextShaper {
     /// batch.
     pub(crate) fn dispatch(&mut self) {
         let mut pending = std::mem::take(&mut self.pending);
+        let first = self.next_seq + 1;
         for at in pending.drain(..) {
             let Some(entry) = self.slots.get_mut(&at) else {
                 continue;
@@ -2156,6 +2182,12 @@ impl TextShaper {
             self.in_flight += 1;
         }
         self.pending = pending;
+        if self.next_seq >= first {
+            if self.batches.len() == BATCHES_KEPT {
+                self.batches.pop_front();
+            }
+            self.batches.push_back((first, self.next_seq));
+        }
         if !self.raster_wanted.is_empty() {
             self.next_raster += 1;
             self.outbox.push(ToWorker::Raster {
@@ -2228,14 +2260,36 @@ impl TextShaper {
         if self.ready.is_empty() {
             return shaping;
         }
+        self.pumps += 1;
         let start = Instant::now();
         let mut commits = 0;
-        while let Some(message) = self.ready.pop_front() {
+        let mut batch = None;
+        while let Some(message) = self.ready.front() {
+            if commits > 0 && start.elapsed() >= budget {
+                // Past the budget only the rest of the dispatch just
+                // committed from goes on, within its own allowance.
+                let within = match (message, batch) {
+                    (FromWorker::Laid(done), Some((a, b))) => (a..=b).contains(&done.seq),
+                    _ => false,
+                };
+                if !within || start.elapsed() >= budget.saturating_mul(BATCH_BUDGETS) {
+                    break;
+                }
+            }
+            if let FromWorker::Laid(done) = message {
+                let seq = done.seq;
+                batch = self
+                    .batches
+                    .iter()
+                    .rev()
+                    .find(|(a, b)| (a..=b).contains(&&seq))
+                    .copied();
+            }
+            let Some(message) = self.ready.pop_front() else {
+                break;
+            };
             self.commit(backend, message, updated);
             commits += 1;
-            if start.elapsed() >= budget {
-                break;
-            }
         }
         self.counters
             .record_commits(commits, self.ready.len(), start.elapsed());
@@ -2286,8 +2340,8 @@ impl TextShaper {
                         continue;
                     };
                     self.try_promote(at, &mut entry);
+                    self.report(&mut entry, at, updated);
                     self.slots.insert(at, entry);
-                    push_once(updated, at);
                 }
                 waiters.append(&mut self.raster_waiters);
                 self.raster_waiters = waiters;
@@ -2392,7 +2446,7 @@ impl TextShaper {
                     self.unpin(&old.faces);
                 }
                 if self.try_promote(at, &mut entry) {
-                    push_once(updated, at);
+                    self.report(&mut entry, at, updated);
                 }
             }
         }
@@ -2907,12 +2961,6 @@ static DEFAULT_METRICS: viso_text::FaceMetrics = viso_text::FaceMetrics {
     glyph_count: 0,
     postscript_name: None,
 };
-
-fn push_once(slots: &mut Vec<ParagraphSlot>, slot: ParagraphSlot) {
-    if !slots.contains(&slot) {
-        slots.push(slot);
-    }
-}
 
 #[cfg(test)]
 mod tests {
