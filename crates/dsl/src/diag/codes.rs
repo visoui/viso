@@ -36,8 +36,8 @@ pub enum Stage {
     Runtime,
     /// Checking shaders.
     Shader,
-    /// Checking systems and the game scheduler.
-    Game,
+    /// Checking systems and the simulation they run.
+    Simulation,
 }
 
 impl Stage {
@@ -57,7 +57,7 @@ impl Stage {
             Stage::Native => "native",
             Stage::Runtime => "runtime",
             Stage::Shader => "shader",
-            Stage::Game => "game",
+            Stage::Simulation => "simulation",
         }
     }
 }
@@ -3650,7 +3650,7 @@ export component Card {
     CodeInfo {
         code: "E9101",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "System Order Cycle",
         explanation: "`@before(...)` and `@after(...)` order systems within a schedule. If the \
             constraints form a cycle, including a system ordered after itself, no run order \
@@ -3707,7 +3707,7 @@ tick.
     CodeInfo {
         code: "E9103",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Simulation Reaches Local State",
         explanation: "Simulation code (fixed-step hooks and everything they call) must be reproducible \
             from the snapshot and the inputs alone. It may not read or write `@local` state, \
@@ -3745,7 +3745,7 @@ system Hud implements FixedUpdate + FrameUpdate {
     CodeInfo {
         code: "E9104",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Non-Deterministic Source in the Simulation",
         explanation: "The simulation must give the same result for the same inputs, so replays, rollback \
             and snapshots agree. Wall clocks, tasks and `await`, unseeded randomness, \
@@ -3780,7 +3780,7 @@ system Clock implements FixedUpdate {
     CodeInfo {
         code: "E9105",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Simulation State Without Snapshot",
         explanation: "Simulation state is captured in snapshots for rollback, replay and reload, so its \
             type must be snapshottable. A native handle lives outside the interpreter and \
@@ -3809,7 +3809,7 @@ system Timer implements FixedUpdate {
     CodeInfo {
         code: "E9106",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Invalid Persisted State",
         explanation: "`@persist(\"key\")` stores a `state` of a system or component across runs. Each \
             key must be unique, the state's type must be persistable, the package must grant \
@@ -3840,7 +3840,7 @@ capabilities = ["storage.persist"]
     CodeInfo {
         code: "E9107",
         severity: Severity::Warning,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Input Action Missing a Device Binding",
         explanation: "When the target profile declares gamepad or touch devices, every input action in \
             an `InputMap` should be reachable from each of them. An action with no binding for \
@@ -3867,7 +3867,7 @@ twice: `A::Jump` has no touch binding and `A::Fire` has no gamepad binding.
     CodeInfo {
         code: "E9108",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Audio Realtime Rule Violated",
         explanation: "An `AudioProcess` hook runs on the realtime audio thread, which must never block \
             or allocate. The hook and everything it calls may not build lists, strings, \
@@ -3904,7 +3904,7 @@ export system Synth implements AudioProcess {
     CodeInfo {
         code: "E9109",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "UI Member in a System",
         explanation: "A `system` is game logic driven by the scheduler, not UI. It may not declare \
             `view`, `event`, `slot`, `effect` or `resource` members, run `start`, or call `tr` \
@@ -3924,7 +3924,7 @@ export system Synth implements AudioProcess {
     CodeInfo {
         code: "E9110",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Misplaced Probe",
         explanation: "`@probe` exposes a simulation value to game tests and scenarios, which assert on \
             it tick by tick. It therefore marks only a simulation `state` of a `system`: not a \
@@ -3975,7 +3975,7 @@ starts as `"none"`, and the runtime reports E9111.
     CodeInfo {
         code: "E9112",
         severity: Severity::Error,
-        stage: Stage::Game,
+        stage: Stage::Simulation,
         title: "Invalid Game Query",
         explanation: "A view reads the game its root runs through the `@query` functions of the \
             game's systems, as `game.name()`; the session runs each query a view reads once a \
