@@ -24,10 +24,10 @@ pub(crate) use viso_schema::id::{read_stable_id, write_stable_id};
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
-use crate::game::{
+use crate::i18n::Catalog;
+use crate::input::{
     Action, InputBindings, InputSchema, Key, KeySet, MoveSource, PadButton, PadStick, TouchButton,
 };
-use crate::i18n::Catalog;
 use viso_schema::AssetBytes;
 
 use crate::module::{

@@ -20,7 +20,8 @@ fn program(source: &str) -> Program {
 }
 
 const JUMPER: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, InputAction};
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::input::InputAction;
 
 export system Player implements FixedUpdate {
     @probe state jumps = 0;

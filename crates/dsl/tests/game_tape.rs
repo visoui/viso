@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use viso_behavior::game::{InputTape, Key, Rebuild, Scheduler, TapeChange, TapeEvent};
+use viso_behavior::game::{InputTape, Rebuild, Scheduler, TapeChange, TapeEvent};
+use viso_behavior::input::Key;
 use viso_behavior::native::{Determinism, Natives};
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
@@ -37,7 +38,8 @@ fn state(game: &Scheduler, name: &str) -> Value {
 }
 
 const PAD: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, InputAction, InputAxis};
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::input::{InputAction, InputAxis};
 
 export system Pad implements FixedUpdate {
     state presses = 0;

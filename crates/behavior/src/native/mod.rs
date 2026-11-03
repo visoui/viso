@@ -73,6 +73,7 @@ pub mod libraries {
     pub use crate::game::quick::QUICK;
     pub use crate::game::{GAME, SESSION};
     pub use crate::i18n::I18N;
+    pub use crate::input::INPUT;
     pub use crate::nav::NAV;
 }
 pub use timers::Timers;
@@ -217,7 +218,7 @@ pub enum SchemaTy {
     /// `current()` returns a `Route`. The native sees the value untyped.
     Param(u8),
     /// An input action of the compiled package: a variant of the `InputAction`
-    /// enum its `InputMap` maps, or of `viso::game::InputAction` when it
+    /// enum its `InputMap` maps, or of `viso::input::InputAction` when it
     /// declares none.
     Action,
     /// A game tag of the compiled package: a variant of its `@derive(GameTag)`

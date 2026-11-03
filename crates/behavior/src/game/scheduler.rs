@@ -17,7 +17,7 @@ use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
 use super::history::{History, ReplayError, Replayed};
-use super::input::{Action, InputLatch};
+use super::input::InputLatch;
 use super::kit::{Kit, Stage};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
@@ -26,10 +26,12 @@ use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
 use super::world::Bodies;
 use super::{
     COLLISION, Clock, CollisionDelivery, CollisionEvent, EntityId, FIXED_UPDATE, FRAME_UPDATE,
-    FixedFrame, GameStart, GameWorld, InputSchema, InputSnapshot, Key, MAX_PLAYERS, POST_PHYSICS,
-    PRE_PHYSICS, PadButton, PadStick, RenderFrame, STARTUP, TickInput, TouchButton,
+    FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
+    RenderFrame, STARTUP, TickInput,
 };
 use crate::aot::build_hash;
+use crate::input::Action;
+use crate::input::{InputSchema, Key, PadButton, PadStick, TouchButton};
 use crate::native::{NativeObject, NativeValue, Obj, Services};
 use crate::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence, Stored};
 use crate::{Budget, Deferred, Fault, FaultKind, Instance, Module, Value, Vm};

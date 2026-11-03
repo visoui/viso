@@ -99,6 +99,7 @@ fn every_command_keeps_the_event_contract() {
         &["snapshot", "compare"],
         &["snapshot", "update"],
         &["test", "ui"],
+        &["preview", "src/app.vs"],
     ];
     let mut codes = Vec::new();
     let mut covered = std::collections::BTreeSet::new();

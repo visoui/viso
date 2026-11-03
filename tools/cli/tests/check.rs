@@ -453,7 +453,7 @@ fn tr_checks_against_the_catalogs_and_a_catalog_error_points_into_its_file() {
 }
 
 /// A game whose one action is bound to a key alone.
-const KEYS_ONLY: &str = "import viso::game::{InputAction, InputMap, Key};\n\
+const KEYS_ONLY: &str = "import viso::input::{InputAction, InputMap, Key};\n\
      @derive(InputAction) enum Act { Jump; }\n\
      system Host {}\n\
      const C: InputMap<Act> = InputMap::new().key(Key::Space, Act::Jump);\n";

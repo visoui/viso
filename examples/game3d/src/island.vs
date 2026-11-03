@@ -6,7 +6,8 @@
 // fast enough to bowl a Mossback home.
 
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
-import viso::game::{EntityId, SpawnDesc, GameWorld, InputMap, Key, KeySet, PadButton, PadStick, Cooldown}
+import viso::game::{EntityId, SpawnDesc, GameWorld, Cooldown}
+import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
 import viso::game::kit::{Kit, CameraRig, Terrain, Prefab, Model, Particle, Sfx, Wave}
 import viso::math::{Vec3F32, sqrt, atan2}
 

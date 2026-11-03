@@ -38,10 +38,10 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use super::input::schema_enum;
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
+use crate::input::schema_enum;
 use crate::native::{
     Determinism, NativeError, NativeFunction, NativeObject, NativeValue, Obj, SchemaTy, Vec3,
 };

@@ -1,5 +1,5 @@
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame}
-import viso::game::{InputAction, InputAxis}
+import viso::input::{InputAction, InputAxis}
 
 export system Runner implements QuickGame {
     state x = 0.0

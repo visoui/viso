@@ -3,14 +3,14 @@
 //! target-device coverage of its actions.
 //!
 //! A package declares at most one `const NAME: InputMap<E> = ...`. Its `E`
-//! derives `InputAction` (or is `viso::game::InputAction` itself) and is the
+//! derives `InputAction` (or is `viso::input::InputAction` itself) and is the
 //! type every input action of the package has, so `frame.input.pressed(..)`
 //! takes an `E`. A package without a map reads the default `InputAction` set.
 
 use std::collections::HashSet;
 
 use viso_behavior::Value;
-use viso_behavior::game::{
+use viso_behavior::input::{
     INPUT_ACTION_DERIVE, InputAction, InputMap, InputSchema, PadButton, TouchButton,
 };
 use viso_behavior::native::{NativeCx, NativeId, NativeObject, Services};
@@ -50,12 +50,12 @@ pub(super) struct MapDecl {
     action: Option<(Ty, TextRange)>,
 }
 
-/// The identity of `viso::game::InputMap`.
+/// The identity of `viso::input::InputMap`.
 fn input_map() -> NativeId {
     NativeId::of(InputMap::PATH)
 }
 
-/// The enum `viso::game::InputAction`.
+/// The enum `viso::input::InputAction`.
 fn default_action() -> SymbolId {
     crate::resolve::native_enum(InputAction::PATH)
 }
@@ -353,7 +353,7 @@ pub(super) fn lower_map(
 fn check_devices(
     name: &str,
     actions: &[String],
-    bindings: &viso_behavior::game::InputBindings,
+    bindings: &viso_behavior::input::InputBindings,
     at: TextRange,
     devices: InputDevices,
     diagnostics: &mut Vec<Diagnostic>,

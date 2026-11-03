@@ -371,7 +371,8 @@ fn an_engine_that_cannot_save_makes_snapshots_degraded() {
 /// and a referee after the step drops what fell and ends the round.
 const ARENA: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, PrePhysics, PostPhysics, CollisionListener};
-import viso::game::{FixedFrame, CollisionEvent, EntityId, SpawnDesc, GameTag, InputAction, InputAxis};
+import viso::game::{FixedFrame, CollisionEvent, EntityId, SpawnDesc, GameTag};
+import viso::input::{InputAction, InputAxis};
 import viso::game::kit::{Prefab, Sfx};
 import viso::math::Vec3F32;
 

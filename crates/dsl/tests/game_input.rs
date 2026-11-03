@@ -4,7 +4,8 @@
 
 use std::rc::Rc;
 
-use viso_behavior::game::{InputAction, Key, PadButton, PadStick, Scheduler};
+use viso_behavior::game::Scheduler;
+use viso_behavior::input::{InputAction, Key, PadButton, PadStick};
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::Severity;
@@ -20,7 +21,7 @@ fn origin() -> Origin {
     }
 }
 
-const IMPORTS: &str = "import viso::game::{FixedUpdate, FixedFrame, InputAction, InputAxis, InputMap, Key, KeySet, PadButton, PadStick, TouchButton};\n";
+const IMPORTS: &str = "import viso::game::{FixedUpdate, FixedFrame};\nimport viso::input::{InputAction, InputAxis, InputMap, Key, KeySet, PadButton, PadStick, TouchButton};\n";
 
 fn module(source: &str) -> Rc<Module> {
     let compiled = compile_file(&format!("{IMPORTS}{source}"), &origin());

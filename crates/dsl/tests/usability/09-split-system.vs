@@ -1,4 +1,5 @@
-import viso::game::{Startup, FixedUpdate, GameStart, FixedFrame, InputAction, InputAxis}
+import viso::game::{Startup, FixedUpdate, GameStart, FixedFrame}
+import viso::input::{InputAction, InputAxis}
 
 export system Movement implements Startup + FixedUpdate {
     state x = 0.0

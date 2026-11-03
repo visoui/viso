@@ -9,8 +9,8 @@ module game (src/game.vs)
   native QuickGame = viso::game::quick::QuickGame
   native QuickStart = viso::game::quick::QuickStart
   native QuickFrame = viso::game::quick::QuickFrame
-  native InputAction = viso::game::InputAction
-  native InputAxis = viso::game::InputAxis
+  native InputAction = viso::input::InputAction
+  native InputAxis = viso::input::InputAxis
   export system Runner
 module model (src/model.vs)
   export record Step

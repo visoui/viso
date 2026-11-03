@@ -11,8 +11,8 @@ use core::fmt;
 
 pub use viso_schema::id::StableId;
 
-use crate::game::InputSchema;
 use crate::i18n::Catalog;
+use crate::input::InputSchema;
 use crate::native::{Determinism, NativeId};
 use crate::op::Op;
 use crate::retype::ValueSchema;

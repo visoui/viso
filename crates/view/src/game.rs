@@ -30,9 +30,10 @@ use std::sync::Arc;
 use viso_behavior::aot::NativeCode;
 use viso_behavior::game::kit::Cue;
 use viso_behavior::game::{
-    AudioLink, Committed, GameControl, GameError, InputTape, Key as GameKey, PadStick,
-    PreparedSwap, Rebuild, Scheduler, SystemFault, has_audio_systems,
+    AudioLink, Committed, GameControl, GameError, InputTape, PreparedSwap, Rebuild, Scheduler,
+    SystemFault, has_audio_systems,
 };
+use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::Natives;
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
@@ -1021,7 +1022,7 @@ pub fn mount_game(
 
 #[cfg(test)]
 mod tests {
-    use viso_behavior::game::PadButton;
+    use viso_behavior::input::PadButton;
     use viso_ui::input::GamepadButton;
 
     #[test]

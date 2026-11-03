@@ -1131,7 +1131,7 @@ view { Text("{scaled(env.text_scale)}") }
             a negative duration, the compiler rejects it. A non-constant argument in these \
             positions is reported separately as an effect violation.",
         example: Example::Source(
-            r#"import viso::game::{InputAction, InputMap};
+            r#"import viso::input::{InputAction, InputMap};
 
 @derive(InputAction) enum Act { Jump; }
 

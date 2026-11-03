@@ -2311,7 +2311,7 @@ impl ModuleScope {
                         let derives = e.derives().into_iter().flat_map(|(_, names)| names);
                         for name in derives.flatten() {
                             let text = name.text();
-                            if text == viso_behavior::game::INPUT_ACTION_DERIVE {
+                            if text == viso_behavior::input::INPUT_ACTION_DERIVE {
                                 decls.input_derives.insert(sym);
                             } else if text == viso_behavior::game::GAME_TAG_DERIVE {
                                 tags::collect(sym, name.text_range(), &scope, decls);

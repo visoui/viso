@@ -1,4 +1,5 @@
-import viso::game::{FixedUpdate, FixedFrame, InputAction, InputAxis}
+import viso::game::{FixedUpdate, FixedFrame}
+import viso::input::{InputAction, InputAxis}
 
 export system Tally implements FixedUpdate {
     state jumps = 0

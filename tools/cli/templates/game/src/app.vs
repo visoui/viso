@@ -1,4 +1,5 @@
-import viso::game::{FixedFrame, FixedUpdate, InputAction}
+import viso::game::{FixedFrame, FixedUpdate}
+import viso::input::InputAction
 import viso::i18n::tr
 
 export system Player implements FixedUpdate {

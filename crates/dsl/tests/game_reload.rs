@@ -39,8 +39,8 @@ fn program(source: &str) -> Program {
 }
 
 const GAME: &str = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame,
-    SpawnDesc, InputAction};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, SpawnDesc};
+import viso::input::InputAction;
 import viso::math::Vec3F32;
 
 fn speed() -> F64 { 2.0 }
@@ -207,7 +207,7 @@ fn hooks_and_systems_added_or_removed_take_their_phase() {
 fn the_input_map_and_the_tick_rate_are_logic_reloads() {
     let mapped = GAME.replace(
         "fn speed()",
-        "import viso::game::{InputMap, Key};\n\
+        "import viso::input::{InputMap, Key};\n\
          const KEYS: InputMap<InputAction> = InputMap::new().key(Key::K, InputAction::jump);\n\
          fn speed()",
     );

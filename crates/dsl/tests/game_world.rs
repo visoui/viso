@@ -7,8 +7,9 @@
 use std::rc::Rc;
 
 use viso_behavior::game::{
-    BodyKind, EntityId, Extracted, GameError, GameSnapshot, Key, Rebuild, Scheduler, SystemFault,
+    BodyKind, EntityId, Extracted, GameError, GameSnapshot, Rebuild, Scheduler, SystemFault,
 };
+use viso_behavior::input::Key;
 use viso_behavior::native::{NativeValue, Natives, Vec3};
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
@@ -78,8 +79,8 @@ fn dt() -> f32 {
 }
 
 const IMPORTS: &str = "
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame,
-    CollisionListener, CollisionEvent, EntityId, SpawnDesc, GameTag, InputAction};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, CollisionListener, CollisionEvent, EntityId, SpawnDesc, GameTag};
+import viso::input::InputAction;
 import viso::math::Vec3F32;
 ";
 
@@ -577,7 +578,8 @@ export system Camera implements FrameUpdate {
 fn the_specification_games_run() {
     let tiny = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, InputAction, InputAxis};
+import viso::game::{EntityId, SpawnDesc};
+import viso::input::{InputAction, InputAxis};
 
 export system TinyGame implements QuickGame {
     state player: Option<EntityId> = Option::None;
@@ -610,18 +612,8 @@ export system TinyGame implements QuickGame {
     assert!(at(&game, player)[0] > 0.0);
 
     let full = r#"
-import viso::game::{
-    Startup,
-    GameStart,
-    FixedUpdate,
-    FixedFrame,
-    CollisionListener,
-    CollisionEvent,
-    EntityId,
-    SpawnDesc,
-    InputAction,
-    GameTag,
-};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent, EntityId, SpawnDesc, GameTag};
+import viso::input::InputAction;
 import viso::math::Vec3F32;
 
 export system PlayerController implements Startup + FixedUpdate + CollisionListener {
@@ -944,7 +936,8 @@ fn a_rebuild_whose_smoke_tick_faults_keeps_the_last_good_game() {
 #[test]
 fn a_reload_maps_held_input_through_the_new_map_without_an_edge() {
     let source = r#"
-import viso::game::{FixedUpdate, FixedFrame, InputAction};
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::input::InputAction;
 
 export system Pad implements FixedUpdate {
     state held = false;
@@ -962,8 +955,8 @@ export system Pad implements FixedUpdate {
     assert_eq!(state(&game, "Pad", "presses"), Value::Int(1));
     let remapped = source
         .replace(
-            "import viso::game::{FixedUpdate, FixedFrame, InputAction};",
-            "import viso::game::{FixedUpdate, FixedFrame, InputMap, Key};\n\
+            "import viso::game::{FixedUpdate, FixedFrame};\nimport viso::input::InputAction;",
+            "import viso::game::{FixedUpdate, FixedFrame};\nimport viso::input::{InputMap, Key};\n\
              @derive(Eq, Hash, InputAction)\nexport enum Act { Leap; }\n\
              export const CONTROLS: InputMap<Act> = InputMap::new().key(Key::Space, Act::Leap);",
         )

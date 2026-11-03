@@ -2,6 +2,7 @@ use alloc::vec::Vec;
 
 use super::world;
 use super::*;
+use crate::input::*;
 use crate::native::Natives;
 use crate::value::Value;
 
@@ -223,21 +224,21 @@ fn an_input_schema_survives_the_wire_and_is_verified() {
 #[test]
 fn the_standard_registry_holds_the_input_schema() {
     let natives = Natives::standard();
-    let key = natives.ty("viso::game::Key").expect("Key is registered");
+    let key = natives.ty("viso::input::Key").expect("Key is registered");
     assert!(key.ty.is_enum());
     let space = natives
-        .variant("viso::game::Key::Space")
+        .variant("viso::input::Key::Space")
         .expect("a variant");
     assert_eq!((space.ty, space.index), (key.id, Key::Space as u32));
-    assert!(natives.variant("viso::game::Key::Nope").is_none());
-    assert!(natives.variant("viso::game::PadButton::Space").is_none());
-    let jump = natives.variant("viso::game::InputAction::jump").unwrap();
+    assert!(natives.variant("viso::input::Key::Nope").is_none());
+    assert!(natives.variant("viso::input::PadButton::Space").is_none());
+    let jump = natives.variant("viso::input::InputAction::jump").unwrap();
     assert_eq!(jump.index, InputAction::Jump as u32);
     assert!(natives.derive("InputAction").is_some());
     assert!(natives.derive("Nope").is_none());
     let input = natives.function("viso::game::FixedFrame::input").unwrap();
     assert!(input.function.property);
-    let new = natives.function("viso::game::InputMap::new").unwrap();
+    let new = natives.function("viso::input::InputMap::new").unwrap();
     assert!(new.function.constant && new.function.deterministic);
 }
 

@@ -9,7 +9,8 @@
 // random source, so a run replays bit for bit.
 
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
-import viso::game::{EntityId, SpawnDesc, GameWorld, InputMap, Key, KeySet, PadButton, PadStick}
+import viso::game::{EntityId, SpawnDesc, GameWorld}
+import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
 import viso::game::kit::{CameraRig, Model, Particle, Prefab, Sfx, Wave}
 import viso::math::{Vec3F32, abs, clamp, min, sin}
 

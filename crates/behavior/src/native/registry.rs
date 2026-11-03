@@ -530,7 +530,7 @@ impl Natives {
         }
     }
 
-    /// The schema enum variant at `path`, such as `viso::game::Key::Space`.
+    /// The schema enum variant at `path`, such as `viso::input::Key::Space`.
     pub fn variant(&self, path: &str) -> Option<NativeVariant> {
         let variant = self.variant_by_id(NativeId::of(path))?;
         let ty = self.ty_by_id(variant.ty)?;

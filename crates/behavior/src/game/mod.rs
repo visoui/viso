@@ -26,7 +26,7 @@
 //! its state makes every snapshot degraded.
 //!
 //! Each tick reads a frozen [`InputSnapshot`] through `frame.input`: the
-//! actions of the package's `InputMap` (or the default [`InputAction`] set)
+//! actions of the package's `InputMap` (or the default [`InputAction`](crate::input::InputAction) set)
 //! and the move vector, edges delivered once (see [`input`]).
 //!
 //! The fixed step is the module's compile-time tick rate. [`Cooldown`] and
@@ -107,10 +107,7 @@ pub use clock::{Clock, TickOverrun};
 pub use control::SESSION;
 pub use control::{GameControl, PAUSE_PATH, RESUME_PATH};
 pub use history::{DEFAULT_HISTORY_SECONDS, ReplayError, Replayed};
-pub use input::{
-    Action, INPUT_ACTION_DERIVE, InputAction, InputAxis, InputBindings, InputMap, InputSchema,
-    InputSnapshot, Key, KeySet, MoveAxes, MoveSource, PadButton, PadStick, TickInput, TouchButton,
-};
+pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use scheduler::{
@@ -370,16 +367,8 @@ pub static GAME: NativeLibrary = NativeLibrary {
         NativeType::enumeration("GameTag", GameTag::VARIANTS),
         NativeType::new("InputSnapshot", &input::INPUT_SNAPSHOT_METHODS).borrowed(),
         NativeType::new("MoveAxes", &input::MOVE_AXES_METHODS).borrowed(),
-        NativeType::new("InputMap", &input::INPUT_MAP_METHODS),
-        NativeType::new("KeySet", &input::KEY_SET_METHODS),
         NativeType::value("Cooldown", &timer::COOLDOWN_METHODS),
         NativeType::value("TickTimer", &timer::TICK_TIMER_METHODS),
-        NativeType::enumeration("Key", Key::VARIANTS),
-        NativeType::enumeration("PadButton", PadButton::VARIANTS),
-        NativeType::enumeration("PadStick", PadStick::VARIANTS),
-        NativeType::enumeration("TouchButton", TouchButton::VARIANTS),
-        NativeType::enumeration("InputAction", InputAction::VARIANTS),
-        NativeType::enumeration("InputAxis", InputAxis::VARIANTS),
     ],
     traits: &[
         NativeTrait {
@@ -483,7 +472,6 @@ pub static GAME: NativeLibrary = NativeLibrary {
         },
     ],
     derives: &[
-        input::INPUT_ACTION_DERIVE,
         world::GAME_TAG_DERIVE,
         audio::AUDIO_COMMAND_DERIVE,
         audio::AUDIO_EVENT_DERIVE,

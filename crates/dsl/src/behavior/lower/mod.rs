@@ -14,7 +14,7 @@ mod stmt;
 
 use std::collections::{HashMap, HashSet};
 
-use viso_behavior::game::InputSchema;
+use viso_behavior::input::InputSchema;
 use viso_behavior::native::{NativeEntry, NativeId};
 use viso_behavior::retype::ValueSchema;
 use viso_behavior::{Migrator, PersistSlot, TaskPolicy};

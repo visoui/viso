@@ -33,8 +33,8 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::input::schema_enum;
 use super::world::{BodyKind, EntityId, GameWorld, SpawnDesc, Tag};
+use crate::input::schema_enum;
 use crate::native::{
     Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, NativeValue,
     Obj, SchemaTy, Ticks, Vec3,

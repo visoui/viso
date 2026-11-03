@@ -6,7 +6,8 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use viso_behavior::game::{GameSnapshot, Key, PadStick, Scheduler};
+use viso_behavior::game::{GameSnapshot, Scheduler};
+use viso_behavior::input::{Key, PadStick};
 use viso_behavior::native::{NativeLibrary, Natives, STANDARD};
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
@@ -91,7 +92,7 @@ fn played(game: &mut Scheduler) -> Vec<i64> {
 
 const QUICK: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{InputAction, InputAxis};
+import viso::input::{InputAction, InputAxis};
 import app::fx;
 
 export system Tiny implements QuickGame {
@@ -126,12 +127,18 @@ fn split() -> String {
             "",
         )
         .replace(
-            "import viso::game::{InputAction, InputAxis};",
-            "import viso::game::{Startup, FixedUpdate, GameStart, FixedFrame, InputAction, InputAxis};",
+            "import viso::input::{InputAction, InputAxis};",
+            "import viso::game::{Startup, FixedUpdate, GameStart, FixedFrame};\nimport viso::input::{InputAction, InputAxis};",
         )
         .replace("implements QuickGame", "implements Startup + FixedUpdate")
-        .replace("action start(cx: QuickStart)", "action startup(cx: GameStart)")
-        .replace("action fixed(frame: QuickFrame)", "action fixed_update(frame: FixedFrame)")
+        .replace(
+            "action start(cx: QuickStart)",
+            "action startup(cx: GameStart)",
+        )
+        .replace(
+            "action fixed(frame: QuickFrame)",
+            "action fixed_update(frame: FixedFrame)",
+        )
 }
 
 /// One frame of an input tape: what the host reports, then the wall time.

@@ -207,7 +207,7 @@ pub fn fingerprint(identity: SymbolIdentity<'_>) -> SymbolId {
     hash.finish()
 }
 
-/// The symbol `.vs` reads the schema enum at native `path` (`viso::game::Key`)
+/// The symbol `.vs` reads the schema enum at native `path` (`viso::input::Key`)
 /// as: a native enum is an enum its library declares, built, matched and
 /// lowered as any other.
 pub fn native_enum(path: &str) -> SymbolId {

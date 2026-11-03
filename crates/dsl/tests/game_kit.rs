@@ -63,7 +63,8 @@ fn by_model(game: &Scheduler, model: Model) -> Extracted {
 
 const IMPORTS: &str = "\
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, GameTag, InputAxis};
+import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::input::InputAxis;
 import viso::game::kit::{CameraRig, Terrain, Prefab, Particle, Sfx, Wave};
 import viso::math::Vec3F32;
 ";

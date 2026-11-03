@@ -11,7 +11,8 @@ mod support;
 use std::rc::Rc;
 
 use support::{Rt, origin};
-use viso_behavior::game::{Key, PadStick, Scheduler};
+use viso_behavior::game::Scheduler;
+use viso_behavior::input::{Key, PadStick};
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::edit::Document;

@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use viso_behavior::game::kit::Sfx;
-use viso_behavior::game::{InputTape, Key, Rebuild, Scheduler};
+use viso_behavior::game::{InputTape, Rebuild, Scheduler};
+use viso_behavior::input::Key;
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::behavior::Program;
@@ -86,7 +87,8 @@ fn simulation(game: &Scheduler) -> (u64, u64, Vec<Value>, Vec<[f32; 3]>) {
 
 const QUICK: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, InputAction, InputAxis};
+import viso::game::{EntityId, SpawnDesc};
+import viso::input::{InputAction, InputAxis};
 import viso::math::Vec3F32;
 
 export system Tiny implements QuickGame {
@@ -117,7 +119,8 @@ export system Tiny implements QuickGame {
 
 const SPLIT: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame};
-import viso::game::{EntityId, SpawnDesc, InputAction, InputAxis};
+import viso::game::{EntityId, SpawnDesc};
+import viso::input::{InputAction, InputAxis};
 import viso::math::Vec3F32;
 
 export system Tiny implements Startup + FixedUpdate {
@@ -223,7 +226,7 @@ fn a_tape_replays_the_same_across_an_input_map_reload() {
     // action came from changes nothing about its replay.
     let mapped = |key: &str| {
         program(&format!(
-            "{QUICK}\nimport viso::game::{{InputMap, Key}};\n\
+            "{QUICK}\nimport viso::input::{{InputMap, Key}};\n\
              export const INPUT: InputMap<InputAction> = InputMap::new().key(Key::{key}, InputAction::jump);\n"
         ))
     };
@@ -490,7 +493,8 @@ fn a_headless_simulation_outputs_its_entity_snapshot() {
 }
 
 const EDGES: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, InputAction};
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::input::InputAction;
 
 export system Edges implements FixedUpdate {
     state pressed = 0;
@@ -641,7 +645,7 @@ fn the_reload_tier_follows_the_section_110_table() {
     // An input map change is a logic reload.
     let mapped = |key: &str| {
         program(&format!(
-            "{EDGES}\nimport viso::game::{{InputMap, Key}};\n\
+            "{EDGES}\nimport viso::input::{{InputMap, Key}};\n\
              export const INPUT: InputMap<InputAction> = InputMap::new().key(Key::{key}, InputAction::jump);\n"
         ))
     };
@@ -653,7 +657,8 @@ fn the_reload_tier_follows_the_section_110_table() {
 
 const KITTED: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, GameTag, InputAxis};
+import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::input::InputAxis;
 import viso::game::kit::{Terrain, Prefab};
 import viso::math::Vec3F32;
 
@@ -688,7 +693,7 @@ export system Kitted implements QuickGame {
 /// `tape()` reach: every Tier-1 target must reproduce them bit for bit. A
 /// snapshot hash covers the build, so a change to the compiled module repins
 /// them.
-const CROSS_PLATFORM_HASHES: [u64; 2] = [0x5546_12ff_138a_10cc, 0xe933_6ae6_36e2_3050];
+const CROSS_PLATFORM_HASHES: [u64; 2] = [0xbc2f_ad0c_b307_8340, 0x7457_20ee_062a_d968];
 
 #[test]
 fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {

@@ -1,4 +1,5 @@
-import viso::game::{FixedUpdate, FixedFrame, InputAction}
+import viso::game::{FixedUpdate, FixedFrame}
+import viso::input::InputAction
 
 system Pad implements FixedUpdate {
     state jumps = 0

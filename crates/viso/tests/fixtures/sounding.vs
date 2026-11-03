@@ -1,4 +1,5 @@
-import viso::game::{FixedUpdate, FixedFrame, InputAction}
+import viso::game::{FixedUpdate, FixedFrame}
+import viso::input::InputAction
 import viso::game::kit::{Sfx, Wave}
 
 system Chime implements FixedUpdate {

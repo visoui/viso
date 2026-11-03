@@ -76,7 +76,8 @@ fn events<'a>(out: &'a str, kind: &str) -> Vec<&'a str> {
 }
 
 const GAME: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, InputAction};
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::input::InputAction;
 
 export system Player implements FixedUpdate {
     @probe state jumps = 0;
@@ -252,7 +253,7 @@ fn a_run_is_drawn_as_a_sheet_of_its_frames() {
             (
                 "src/game.vs",
                 b"import viso::game::quick::{QuickGame, QuickStart, QuickFrame};\n\
-                  import viso::game::{SpawnDesc, InputAxis};\n\
+                  import viso::game::{SpawnDesc};\nimport viso::input::InputAxis;\n\
                   import viso::game::kit::{CameraRig, Terrain, Prefab};\n\
                   import viso::math::Vec3F32;\n\
                   export system Walk implements QuickGame {\n    \

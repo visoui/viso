@@ -6,9 +6,8 @@
 
 use std::rc::Rc;
 
-use viso_behavior::game::{
-    InputAction, Key, PacketError, RollbackSession, Scheduler, SessionConfig, TickInput,
-};
+use viso_behavior::game::{PacketError, RollbackSession, Scheduler, SessionConfig, TickInput};
+use viso_behavior::input::{InputAction, Key};
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
@@ -16,7 +15,8 @@ use viso_dsl::hir::{Determinism, TargetProfile};
 
 const DUEL: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, CollisionListener, FixedFrame, CollisionEvent};
-import viso::game::{EntityId, SpawnDesc, GameTag, InputAction, InputAxis};
+import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::input::{InputAction, InputAxis};
 import viso::game::kit::Sfx;
 import viso::math::Vec3F32;
 

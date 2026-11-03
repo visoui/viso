@@ -12,7 +12,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use support::{Rt, origin};
-use viso_behavior::game::{PadStick, Scheduler};
+use viso_behavior::game::Scheduler;
+use viso_behavior::input::PadStick;
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::Severity;
@@ -258,7 +259,7 @@ fn each_generated_ui_is_repaired_by_its_own_fixes_and_behaves() {
 
 const GAME: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{InputAxis};
+import viso::input::InputAxis;
 
 export system Runner implements QuickGame {
     state x: Float = 0.0;

@@ -1,13 +1,6 @@
 import viso::game::{Startup, GameStart, FixedUpdate, PrePhysics, PostPhysics, CollisionListener}
-import viso::game::{
-    FixedFrame,
-    CollisionEvent,
-    EntityId,
-    SpawnDesc,
-    GameTag,
-    InputAction,
-    InputAxis
-}
+import viso::game::{FixedFrame, CollisionEvent, EntityId, SpawnDesc, GameTag}
+import viso::input::{InputAction, InputAxis}
 import viso::game::kit::{Prefab, Sfx}
 import viso::math::Vec3F32
 

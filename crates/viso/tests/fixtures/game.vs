@@ -1,4 +1,5 @@
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc, InputAction}
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc}
+import viso::input::InputAction
 import viso::math::Vec3F32
 
 system Runner implements Startup + FixedUpdate {

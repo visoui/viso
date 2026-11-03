@@ -3037,7 +3037,7 @@ mod tests {
         assert!(f.out.errors() > errors, "the diagnostics are reported");
     }
 
-    const GAME: &str = "import viso::game::{FixedUpdate, FixedFrame, InputAction};\n\
+    const GAME: &str = "import viso::game::{FixedUpdate, FixedFrame};\nimport viso::input::InputAction;\n\
         system Runner implements FixedUpdate {\n    state steps = 0;\n    \
         action fixed_update(frame: FixedFrame) { steps += 1; }\n}\n\
         export component Arena { view { Column { width: 200dp; } } }\n";

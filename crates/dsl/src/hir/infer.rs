@@ -223,12 +223,12 @@ pub trait TypeEnv {
     }
 
     /// The package's types of input actions and game tags: the enum its
-    /// `InputMap` maps, or `viso::game::InputAction`, and its
+    /// `InputMap` maps, or `viso::input::InputAction`, and its
     /// `@derive(GameTag)` enum, or `viso::game::GameTag`.
     fn package_types(&self) -> PackageTypes {
         PackageTypes {
             action: Ty::named(crate::resolve::native_enum(
-                viso_behavior::game::InputAction::PATH,
+                viso_behavior::input::InputAction::PATH,
             )),
             tag: Ty::named(crate::resolve::native_enum(
                 viso_behavior::game::GameTag::PATH,

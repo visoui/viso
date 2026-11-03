@@ -24,7 +24,7 @@
 
 pub use viso_behavior::NativeImport;
 
-use viso_behavior::game::InputSchema;
+use viso_behavior::input::InputSchema;
 use viso_behavior::native::NativeId;
 use viso_behavior::{NodeAction, PersistSlot, StrOp, TaskPolicy};
 use viso_schema::EnvField;
