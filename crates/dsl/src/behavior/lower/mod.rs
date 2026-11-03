@@ -1228,15 +1228,44 @@ pub(crate) fn lower_region_entry(
     entry: &RegionEntry<'_>,
     at: TextRange,
 ) -> FuncId {
+    lower_entry(b, cx, def, scope.len(), scope, entry, at)
+}
+
+/// Lowers an entry written in another module than the view's, as a style's
+/// value is, at a site within `regions` enclosing view regions: it takes
+/// their values as the view's own entries do and binds none, since its names
+/// cannot reach the view's.
+pub(crate) fn lower_foreign_entry(
+    b: &mut ProgramBuilder,
+    cx: &InferCx<'_>,
+    def: Def,
+    regions: usize,
+    entry: &RegionEntry<'_>,
+    at: TextRange,
+) -> FuncId {
+    lower_entry(b, cx, def, regions, &[], entry, at)
+}
+
+/// Lowers an entry taking the values of `regions` enclosing regions, the
+/// first of them bound by the patterns of `bound`.
+fn lower_entry(
+    b: &mut ProgramBuilder,
+    cx: &InferCx<'_>,
+    def: Def,
+    regions: usize,
+    bound: &[(SyntaxNode, Ty)],
+    entry: &RegionEntry<'_>,
+    at: TextRange,
+) -> FuncId {
     let mut l = Lowerer::new(cx, b, &def, at);
     let result = (|| {
-        let regions: Vec<Reg> = scope.iter().map(|_| l.reg()).collect();
+        let values: Vec<Reg> = (0..regions).map(|_| l.reg()).collect();
         let subject = if entry.takes_subject() {
             Some(l.reg())
         } else {
             None
         };
-        for ((pattern, ty), src) in scope.iter().zip(regions) {
+        for ((pattern, ty), src) in bound.iter().zip(values) {
             l.bind_matched(pattern, src, ty)?;
         }
         let chosen = |l: &mut Lowerer<'_, '_>, index: usize| {
@@ -1329,7 +1358,7 @@ pub(crate) fn lower_region_entry(
         Ok(())
     })();
     let body = result.map(|()| l.frames.pop().unwrap_or_default().body);
-    let params = scope.len() as u32 + u32::from(entry.takes_subject());
+    let params = regions as u32 + u32::from(entry.takes_subject());
     b.define(
         Function {
             name: def.name,

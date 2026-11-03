@@ -12,8 +12,10 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use support::{Rt, origin};
-use viso_dsl::frontend::compile_file;
+use viso_dsl::frontend::{Siblings, compile_file};
 use viso_ui::{
     NodeId, PointerButtons, PointerEvent, PointerPhase, PointerRouter, Rgba, Srgb, Vec2,
     deliver_long_presses,
@@ -659,4 +661,37 @@ export component Probe {
     rt.store.set_focused(None);
     rt.frame();
     assert_eq!(look(&rt, 0).1, 1.0);
+}
+
+#[test]
+fn a_style_of_another_module_applies_to_the_rows_of_a_for() {
+    let kit = Siblings::Memory(Arc::from(vec![(
+        vec!["kit".to_owned()],
+        "export const HALF: F32 = 0.5f32\nexport style Faint for Text { opacity: HALF; }\n"
+            .to_owned(),
+    )]));
+    let source = r#"
+import kit::{Faint}
+export component Probe {
+    state names: List<String> = ["a", "b"];
+    view {
+        Column {
+            for name in names key name {
+                Text(name) { styles: [Faint]; }
+            }
+        }
+    }
+}
+"#;
+    for rt in [
+        Rt::mount_in(source, kit.clone()),
+        Rt::packaged_in(source, kit.clone()),
+    ] {
+        let rows = children(&rt);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(rt.store.opacity(row), 0.5, "the style of `kit` applies");
+        }
+        assert_eq!(rt.fault(), None);
+    }
 }

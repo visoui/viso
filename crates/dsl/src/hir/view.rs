@@ -51,8 +51,8 @@ use crate::ast::{
     ViewMatch,
 };
 use crate::behavior::lower::{
-    Def, ProgramBuilder, RegionEntry, lower_handler, lower_region_entry, lower_write_back,
-    unsupported_with,
+    Def, ProgramBuilder, RegionEntry, lower_foreign_entry, lower_handler, lower_region_entry,
+    lower_write_back, unsupported_with,
 };
 use crate::behavior::{FunctionKind, Site};
 use crate::diag::{Applicability, Diagnostic, Fix, Related, Severity, TextEdit};
@@ -2040,7 +2040,7 @@ impl<'a> ViewWalk<'a> {
             let params = self.regions.len() as u32 + u32::from(entry.takes_subject());
             unsupported_with(&mut b, def, params, "has type errors", at)
         } else {
-            lower_region_entry(&mut b, &cx, def, &self.regions, &entry, at)
+            lower_foreign_entry(&mut b, &cx, def, self.regions.len(), &entry, at)
         };
         b.handler_at(site, func);
     }
