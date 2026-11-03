@@ -569,6 +569,26 @@ impl Natives {
         })
     }
 
+    /// The library and session driving the hook `hook`, the identity of a
+    /// hook of a trait of a library the session drives.
+    pub fn driving(
+        &self,
+        hook: NativeId,
+    ) -> Option<(&'static NativeLibrary, &'static NativeSession)> {
+        let library = self
+            .traits
+            .iter()
+            .find(|t| {
+                t.native_trait
+                    .hooks
+                    .iter()
+                    .any(|h| t.hook_id(h.name) == hook)
+            })?
+            .library;
+        self.sessions()
+            .find(|(_, session)| session.drives.contains(&library.path))
+    }
+
     /// Every library declaring a session, with its session, in
     /// registration order.
     pub fn sessions(

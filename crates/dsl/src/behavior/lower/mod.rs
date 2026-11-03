@@ -504,9 +504,13 @@ impl ProgramBuilder {
         self.program.simulation_profile = Some((determinism, delivery));
     }
 
-    /// Sets the native library whose session runs the systems.
-    pub(crate) fn session(&mut self, path: Option<&str>) {
-        self.program.session = path.map(str::to_owned);
+    /// Runs the systems under the session driving the first of their hooks
+    /// a session of `natives` drives.
+    pub(crate) fn choose_session(&mut self, natives: &viso_behavior::native::Natives) {
+        let mut hooks = self.program.systems.iter().flat_map(|s| &s.hooks);
+        self.program.session = hooks
+            .find_map(|&(hook, _)| natives.driving(hook))
+            .map(|(library, _)| library.path.to_owned());
     }
 
     /// Sets the ticks a second of the systems' fixed step.

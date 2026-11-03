@@ -690,6 +690,9 @@ pub struct NativeTrait {
 /// library driving a package's systems declares it, and a view reaches it
 /// through a binding, as in `game.tick()` and `game.pause()`.
 ///
+/// A package's systems run under the session that [`drives`](Self::drives)
+/// a library whose hook traits they implement.
+///
 /// Through the binding a view calls each of [`reads`](Self::reads) and each
 /// `@query fn` of the package's systems, all without arguments, and each of
 /// [`actions`](Self::actions). The session's host keeps the values a view
@@ -703,6 +706,8 @@ pub struct NativeSession {
     /// The actions a view asks of it: functions of the library, by name,
     /// taking no arguments.
     pub actions: &'static [&'static str],
+    /// The libraries whose hook traits it drives, by path.
+    pub drives: &'static [&'static str],
 }
 
 /// What the variants of an enum deriving a [`NativeDerive`] may carry.

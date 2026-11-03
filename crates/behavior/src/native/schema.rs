@@ -326,6 +326,12 @@ fn write_session(w: &mut JsonWriter, session: &NativeSession) {
         w.string(action);
     }
     w.end_array();
+    w.name("drives");
+    w.begin_array();
+    for library in session.drives {
+        w.string(library);
+    }
+    w.end_array();
     w.end_object();
 }
 
@@ -749,10 +755,15 @@ fn read_session(json: &JsonValue) -> Result<NativeSession, String> {
         .iter()
         .map(|a| a.as_str().map(leak).ok_or("a session action is not a name"))
         .collect::<Result<Vec<_>, _>>()?;
+    let drives = array(json, "drives")?
+        .iter()
+        .map(|d| d.as_str().map(leak).ok_or("a driven library is not a path"))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(NativeSession {
         binding: leak(string(json, "binding")?),
         reads: read_params(json, "reads")?,
         actions: Box::leak(actions.into_boxed_slice()),
+        drives: Box::leak(drives.into_boxed_slice()),
     })
 }
 
@@ -1042,6 +1053,7 @@ mod tests {
                 ty: SchemaTy::I64,
             }],
             actions: &["reset"],
+            drives: &["dials"],
         }),
     };
 

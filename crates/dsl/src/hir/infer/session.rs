@@ -48,7 +48,7 @@ impl InferCx<'_> {
     ) -> Ty {
         let text = name.text();
         let text = text.trim_start_matches("r#");
-        let session = self.env.session().filter(|s| s.binding == binding);
+        let session = self.env.session(binding);
         let Some(session) = session else {
             self.diagnostics.push(Diagnostic::error(
                 "E2001",

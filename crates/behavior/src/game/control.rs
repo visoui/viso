@@ -67,6 +67,7 @@ pub static SESSION: NativeLibrary = NativeLibrary {
             },
         ],
         actions: &["pause", "resume"],
+        drives: &["viso::game", "viso::game::quick"],
     }),
 };
 

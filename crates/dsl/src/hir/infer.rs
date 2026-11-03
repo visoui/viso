@@ -194,10 +194,10 @@ pub trait TypeEnv {
         None
     }
 
-    /// The session a view's root runs, which its binding reads: the one the
-    /// library driving the package's systems declares, if the package
-    /// declares a system.
-    fn session(&self) -> Option<&'static viso_behavior::native::NativeSession> {
+    /// The session a view reads through `binding`, if the package declares
+    /// a system for it to drive.
+    fn session(&self, binding: &str) -> Option<&'static viso_behavior::native::NativeSession> {
+        let _ = binding;
         None
     }
 

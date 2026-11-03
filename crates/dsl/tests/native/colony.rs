@@ -52,17 +52,12 @@ pub static NATIVE: NativeCode = NativeCode {
         (28, s28),
         (29, s29),
     ],
-    resumable: &[],
+    resumable: &[
+    ],
 };
 
 /// "hurt" (chunk 0).
-fn c0(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    mut r0: Value,
-    mut r1: Value,
-) -> Result<Value, FaultKind> {
+fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Value) -> Result<Value, FaultKind> {
     let mut r2 = Value::Nil;
     let mut r3 = Value::Nil;
     let mut r4 = Value::Nil;
@@ -85,25 +80,14 @@ fn c0(
                 t!(vm, 0, 1, rt::tick(vm));
                 r4 = Value::bool(t!(vm, 0, 2, rt::int(&r3)) < t!(vm, 0, 2, rt::int(&r1)));
                 t!(vm, 0, 2, rt::tick(vm));
-                pc = if t!(vm, 0, 3, rt::int(&r4)) == 0 {
-                    7
-                } else {
-                    3
-                };
+                pc = if t!(vm, 0, 3, rt::int(&r4)) == 0 { 7 } else { 3 };
                 continue;
             }
             3 => {
                 t!(vm, 0, 3, rt::tick(vm));
                 r5 = t!(vm, 0, 4, rt::field(&r0, 1));
                 t!(vm, 0, 4, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    0,
-                    5,
-                    t!(vm, 0, 5, rt::int(&r1))
-                        .checked_sub(t!(vm, 0, 5, rt::int(&r5)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 0, 5, t!(vm, 0, 5, rt::int(&r1)).checked_sub(t!(vm, 0, 5, rt::int(&r5))).ok_or(FaultKind::Overflow)));
                 t!(vm, 0, 5, rt::tick(vm));
                 r2 = r6.clone();
                 t!(vm, 0, 6, rt::tick(vm));
@@ -122,14 +106,7 @@ fn c0(
                 t!(vm, 0, 9, rt::tick(vm));
                 r8 = t!(vm, 0, 10, rt::field(&r0, 0));
                 t!(vm, 0, 10, rt::tick(vm));
-                r9 = Value::Int(t!(
-                    vm,
-                    0,
-                    11,
-                    t!(vm, 0, 11, rt::int(&r8))
-                        .checked_sub(t!(vm, 0, 11, rt::int(&r2)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r9 = Value::Int(t!(vm, 0, 11, t!(vm, 0, 11, rt::int(&r8)).checked_sub(t!(vm, 0, 11, rt::int(&r2))).ok_or(FaultKind::Overflow)));
                 t!(vm, 0, 11, rt::tick(vm));
                 r10 = t!(vm, 0, 12, rt::field(&r0, 1));
                 t!(vm, 0, 12, rt::tick(vm));
@@ -139,12 +116,7 @@ fn c0(
                 t!(vm, 0, 14, rt::tick(vm));
                 r13 = Value::Float(t!(vm, 0, 15, rt::float(&r11)) * t!(vm, 0, 15, rt::float(&r12)));
                 t!(vm, 0, 15, rt::tick(vm));
-                r14 = t!(
-                    vm,
-                    0,
-                    16,
-                    rt::make(vm, 0, Box::from([r9.clone(), r10.clone(), r13.clone()]))
-                );
+                r14 = t!(vm, 0, 16, rt::make(vm, 0, Box::from([r9.clone(), r10.clone(), r13.clone()])));
                 t!(vm, 0, 16, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r14)));
             }
@@ -153,24 +125,12 @@ fn c0(
     }
 }
 
-fn s0(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s0(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c0(vm, inst, depth, args[0].clone(), args[1].clone())
 }
 
 /// "mood_of" (chunk 1).
-fn c1(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    mut r0: Value,
-    mut r1: Value,
-) -> Result<Value, FaultKind> {
+fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Value) -> Result<Value, FaultKind> {
     let mut r2 = Value::Nil;
     let mut r3 = Value::Nil;
     let mut r4 = Value::Nil;
@@ -197,11 +157,7 @@ fn c1(
                 t!(vm, 1, 1, rt::tick(vm));
                 r4 = Value::bool(t!(vm, 1, 2, rt::int(&r0)) < t!(vm, 1, 2, rt::int(&r3)));
                 t!(vm, 1, 2, rt::tick(vm));
-                pc = if t!(vm, 1, 3, rt::int(&r4)) == 0 {
-                    11
-                } else {
-                    3
-                };
+                pc = if t!(vm, 1, 3, rt::int(&r4)) == 0 { 11 } else { 3 };
                 continue;
             }
             3 => {
@@ -210,23 +166,13 @@ fn c1(
                 t!(vm, 1, 4, rt::tick(vm));
                 r6 = Value::Int(7);
                 t!(vm, 1, 5, rt::tick(vm));
-                r7 = t!(
-                    vm,
-                    1,
-                    6,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r6)
-                );
+                r7 = t!(vm, 1, 6, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r6));
                 t!(vm, 1, 6, rt::tick(vm));
                 r8 = t!(vm, 1, 7, rt::cast(Num::I64, Num::F64, &r7));
                 t!(vm, 1, 7, rt::tick(vm));
                 r9 = Value::Float(t!(vm, 1, 8, rt::float(&r5)) + t!(vm, 1, 8, rt::float(&r8)));
                 t!(vm, 1, 8, rt::tick(vm));
-                r10 = t!(
-                    vm,
-                    1,
-                    9,
-                    rt::make(vm, 2, Box::from([r9.clone(), r0.clone()]))
-                );
+                r10 = t!(vm, 1, 9, rt::make(vm, 2, Box::from([r9.clone(), r0.clone()])));
                 t!(vm, 1, 9, rt::tick(vm));
                 r2 = r10.clone();
                 t!(vm, 1, 10, rt::tick(vm));
@@ -237,34 +183,20 @@ fn c1(
                 t!(vm, 1, 11, rt::tick(vm));
                 r11 = Value::Int(5);
                 t!(vm, 1, 12, rt::tick(vm));
-                r12 = t!(
-                    vm,
-                    1,
-                    13,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r11)
-                );
+                r12 = t!(vm, 1, 13, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r11));
                 t!(vm, 1, 13, rt::tick(vm));
                 r13 = Value::Int(0);
                 t!(vm, 1, 14, rt::tick(vm));
                 r14 = Value::bool(r12 == r13);
                 t!(vm, 1, 15, rt::tick(vm));
-                pc = if t!(vm, 1, 16, rt::int(&r14)) == 0 {
-                    21
-                } else {
-                    16
-                };
+                pc = if t!(vm, 1, 16, rt::int(&r14)) == 0 { 21 } else { 16 };
                 continue;
             }
             16 => {
                 t!(vm, 1, 16, rt::tick(vm));
                 r15 = Value::Int(13);
                 t!(vm, 1, 17, rt::tick(vm));
-                r16 = t!(
-                    vm,
-                    1,
-                    18,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r15)
-                );
+                r16 = t!(vm, 1, 18, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r15));
                 t!(vm, 1, 18, rt::tick(vm));
                 r17 = t!(vm, 1, 19, rt::make(vm, 1, Box::from([r16.clone()])));
                 t!(vm, 1, 19, rt::tick(vm));
@@ -290,13 +222,7 @@ fn c1(
     }
 }
 
-fn s1(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s1(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c1(vm, inst, depth, args[0].clone(), args[1].clone())
 }
 
@@ -321,12 +247,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 2, 0, rt::tick(vm));
                 r2 = t!(vm, 2, 1, rt::tag(&r0));
                 t!(vm, 2, 1, rt::tick(vm));
-                pc = match t!(vm, 2, 2, rt::int(&r2)).checked_sub(0) {
-                    Some(0) => 2,
-                    Some(1) => 5,
-                    Some(2) => 10,
-                    _ => 18,
-                };
+                pc = match t!(vm, 2, 2, rt::int(&r2)).checked_sub(0) { Some(0) => 2, Some(1) => 5, Some(2) => 10, _ => 18 };
                 continue;
             }
             2 => {
@@ -344,14 +265,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 2, 6, rt::tick(vm));
                 r5 = Value::Int(2);
                 t!(vm, 2, 7, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    2,
-                    8,
-                    t!(vm, 2, 8, rt::int(&r5))
-                        .checked_add(t!(vm, 2, 8, rt::int(&r4)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 2, 8, t!(vm, 2, 8, rt::int(&r5)).checked_add(t!(vm, 2, 8, rt::int(&r4))).ok_or(FaultKind::Overflow)));
                 t!(vm, 2, 8, rt::tick(vm));
                 r1 = r6.clone();
                 t!(vm, 2, 9, rt::tick(vm));
@@ -370,14 +284,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 2, 14, rt::tick(vm));
                 r11 = t!(vm, 2, 15, rt::cast(Num::F64, Num::I64, &r10));
                 t!(vm, 2, 15, rt::tick(vm));
-                r12 = Value::Int(t!(
-                    vm,
-                    2,
-                    16,
-                    t!(vm, 2, 16, rt::int(&r11))
-                        .checked_sub(t!(vm, 2, 16, rt::int(&r8)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r12 = Value::Int(t!(vm, 2, 16, t!(vm, 2, 16, rt::int(&r11)).checked_sub(t!(vm, 2, 16, rt::int(&r8))).ok_or(FaultKind::Overflow)));
                 t!(vm, 2, 16, rt::tick(vm));
                 r1 = r12.clone();
                 t!(vm, 2, 17, rt::tick(vm));
@@ -386,10 +293,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
             }
             18 => {
                 t!(vm, 2, 18, rt::tick(vm));
-                {
-                    let k = rt::unreachable(vm);
-                    return Err(rt::at(vm, 2, 19, k));
-                }
+                { let k = rt::unreachable(vm); return Err(rt::at(vm, 2, 19, k)); }
             }
             19 => {
                 t!(vm, 2, 19, rt::tick(vm));
@@ -400,13 +304,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
     }
 }
 
-fn s2(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s2(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c2(vm, inst, depth, args[0].clone())
 }
 
@@ -439,38 +337,20 @@ fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 3, 4, rt::tick(vm));
                 r5 = Value::bool(t!(vm, 3, 5, rt::int(&r4)) < t!(vm, 3, 5, rt::int(&r3)));
                 t!(vm, 3, 5, rt::tick(vm));
-                pc = if t!(vm, 3, 6, rt::int(&r5)) == 0 {
-                    12
-                } else {
-                    6
-                };
+                pc = if t!(vm, 3, 6, rt::int(&r5)) == 0 { 12 } else { 6 };
                 continue;
             }
             6 => {
                 t!(vm, 3, 6, rt::tick(vm));
                 r6 = t!(vm, 3, 7, rt::index(vm, &r2, &r4));
                 t!(vm, 3, 7, rt::tick(vm));
-                r7 = Value::Int(t!(
-                    vm,
-                    3,
-                    8,
-                    t!(vm, 3, 8, rt::int(&r1))
-                        .checked_add(t!(vm, 3, 8, rt::int(&r6)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r7 = Value::Int(t!(vm, 3, 8, t!(vm, 3, 8, rt::int(&r1)).checked_add(t!(vm, 3, 8, rt::int(&r6))).ok_or(FaultKind::Overflow)));
                 t!(vm, 3, 8, rt::tick(vm));
                 r1 = r7.clone();
                 t!(vm, 3, 9, rt::tick(vm));
                 r8 = Value::Int(1);
                 t!(vm, 3, 10, rt::tick(vm));
-                r4 = Value::Int(t!(
-                    vm,
-                    3,
-                    11,
-                    t!(vm, 3, 11, rt::int(&r4))
-                        .checked_add(t!(vm, 3, 11, rt::int(&r8)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r4 = Value::Int(t!(vm, 3, 11, t!(vm, 3, 11, rt::int(&r4)).checked_add(t!(vm, 3, 11, rt::int(&r8))).ok_or(FaultKind::Overflow)));
                 t!(vm, 3, 11, rt::tick(vm));
                 pc = 4;
                 continue;
@@ -484,13 +364,7 @@ fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
     }
 }
 
-fn s3(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s3(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c3(vm, inst, depth, args[0].clone())
 }
 
@@ -592,19 +466,9 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 2, rt::tick(vm));
                 r3 = Value::Float(f64::from_bits(0x404e000000000000));
                 t!(vm, 4, 3, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r1.clone());
-                    a.push(r2.clone());
-                    a.push(r3.clone());
-                    r4 = t!(vm, 4, 4, rt::native(vm, 0, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r1.clone()); a.push(r2.clone()); a.push(r3.clone()); r4 = t!(vm, 4, 4, rt::native(vm, 0, a)); }
                 t!(vm, 4, 4, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r4.clone());
-                    r5 = t!(vm, 4, 5, rt::native(vm, 1, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r4.clone()); r5 = t!(vm, 4, 5, rt::native(vm, 1, a)); }
                 t!(vm, 4, 5, rt::tick(vm));
                 r6 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 4, 6, rt::tick(vm));
@@ -614,35 +478,15 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 8, rt::tick(vm));
                 r9 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 4, 9, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r6.clone());
-                    a.push(r8.clone());
-                    a.push(r9.clone());
-                    r10 = t!(vm, 4, 10, rt::native(vm, 0, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r6.clone()); a.push(r8.clone()); a.push(r9.clone()); r10 = t!(vm, 4, 10, rt::native(vm, 0, a)); }
                 t!(vm, 4, 10, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r5.clone());
-                    a.push(r10.clone());
-                    r11 = t!(vm, 4, 11, rt::native(vm, 2, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r5.clone()); a.push(r10.clone()); r11 = t!(vm, 4, 11, rt::native(vm, 2, a)); }
                 t!(vm, 4, 11, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    a.push(r11.clone());
-                    r12 = t!(vm, 4, 12, rt::native(vm, 3, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); a.push(r11.clone()); r12 = t!(vm, 4, 12, rt::native(vm, 3, a)); }
                 t!(vm, 4, 12, rt::tick(vm));
                 r13 = Value::Int(0);
                 t!(vm, 4, 13, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r13.clone());
-                    r14 = t!(vm, 4, 14, rt::native(vm, 4, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r13.clone()); r14 = t!(vm, 4, 14, rt::native(vm, 4, a)); }
                 t!(vm, 4, 14, rt::tick(vm));
                 r15 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 4, 15, rt::tick(vm));
@@ -650,36 +494,15 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 16, rt::tick(vm));
                 r17 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 4, 17, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r15.clone());
-                    a.push(r16.clone());
-                    a.push(r17.clone());
-                    r18 = t!(vm, 4, 18, rt::native(vm, 0, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r15.clone()); a.push(r16.clone()); a.push(r17.clone()); r18 = t!(vm, 4, 18, rt::native(vm, 0, a)); }
                 t!(vm, 4, 18, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r14.clone());
-                    a.push(r18.clone());
-                    r19 = t!(vm, 4, 19, rt::native(vm, 2, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r14.clone()); a.push(r18.clone()); r19 = t!(vm, 4, 19, rt::native(vm, 2, a)); }
                 t!(vm, 4, 19, rt::tick(vm));
                 r20 = Value::Int(0);
                 t!(vm, 4, 20, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r19.clone());
-                    a.push(r20.clone());
-                    r21 = t!(vm, 4, 21, rt::native(vm, 5, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r19.clone()); a.push(r20.clone()); r21 = t!(vm, 4, 21, rt::native(vm, 5, a)); }
                 t!(vm, 4, 21, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    a.push(r21.clone());
-                    r22 = t!(vm, 4, 22, rt::native(vm, 3, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); a.push(r21.clone()); r22 = t!(vm, 4, 22, rt::native(vm, 3, a)); }
                 t!(vm, 4, 22, rt::tick(vm));
                 r23 = Value::Int(0);
                 t!(vm, 4, 23, rt::tick(vm));
@@ -695,11 +518,7 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 26, rt::tick(vm));
                 r27 = Value::bool(t!(vm, 4, 27, rt::int(&r25)) < t!(vm, 4, 27, rt::int(&r26)));
                 t!(vm, 4, 27, rt::tick(vm));
-                pc = if t!(vm, 4, 28, rt::int(&r27)) == 0 {
-                    50
-                } else {
-                    28
-                };
+                pc = if t!(vm, 4, 28, rt::int(&r27)) == 0 { 50 } else { 28 };
                 continue;
             }
             28 => {
@@ -712,88 +531,39 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 31, rt::tick(vm));
                 r31 = t!(vm, 4, 32, rt::cast(Num::I64, Num::F32, &r28));
                 t!(vm, 4, 32, rt::tick(vm));
-                r32 = t!(
-                    vm,
-                    4,
-                    33,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r30, &r31)
-                );
+                r32 = t!(vm, 4, 33, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r30, &r31));
                 t!(vm, 4, 33, rt::tick(vm));
-                r33 = t!(
-                    vm,
-                    4,
-                    34,
-                    rt::arith(ArithOp::new(Arith::Add, Num::F32), &r29, &r32)
-                );
+                r33 = t!(vm, 4, 34, rt::arith(ArithOp::new(Arith::Add, Num::F32), &r29, &r32));
                 t!(vm, 4, 34, rt::tick(vm));
                 r34 = Value::Int(10);
                 t!(vm, 4, 35, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r34.clone());
-                    r35 = t!(vm, 4, 36, rt::native(vm, 4, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r34.clone()); r35 = t!(vm, 4, 36, rt::native(vm, 4, a)); }
                 t!(vm, 4, 36, rt::tick(vm));
                 r36 = Value::Float(f64::from_bits(0x3fe3333340000000));
                 t!(vm, 4, 37, rt::tick(vm));
                 r37 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 4, 38, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r33.clone());
-                    a.push(r36.clone());
-                    a.push(r37.clone());
-                    r38 = t!(vm, 4, 39, rt::native(vm, 0, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r33.clone()); a.push(r36.clone()); a.push(r37.clone()); r38 = t!(vm, 4, 39, rt::native(vm, 0, a)); }
                 t!(vm, 4, 39, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r35.clone());
-                    a.push(r38.clone());
-                    r39 = t!(vm, 4, 40, rt::native(vm, 2, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r35.clone()); a.push(r38.clone()); r39 = t!(vm, 4, 40, rt::native(vm, 2, a)); }
                 t!(vm, 4, 40, rt::tick(vm));
                 r40 = Value::Int(3);
                 t!(vm, 4, 41, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r39.clone());
-                    a.push(r40.clone());
-                    r41 = t!(vm, 4, 42, rt::native(vm, 5, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r39.clone()); a.push(r40.clone()); r41 = t!(vm, 4, 42, rt::native(vm, 5, a)); }
                 t!(vm, 4, 42, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    a.push(r41.clone());
-                    r42 = t!(vm, 4, 43, rt::native(vm, 3, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); a.push(r41.clone()); r42 = t!(vm, 4, 43, rt::native(vm, 3, a)); }
                 t!(vm, 4, 43, rt::tick(vm));
                 r43 = Value::Int(1);
                 t!(vm, 4, 44, rt::tick(vm));
                 r44 = t!(vm, 4, 45, rt::load_state(vm, inst, 0));
                 t!(vm, 4, 45, rt::tick(vm));
-                r45 = Value::Int(t!(
-                    vm,
-                    4,
-                    46,
-                    t!(vm, 4, 46, rt::int(&r44))
-                        .checked_add(t!(vm, 4, 46, rt::int(&r43)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r45 = Value::Int(t!(vm, 4, 46, t!(vm, 4, 46, rt::int(&r44)).checked_add(t!(vm, 4, 46, rt::int(&r43))).ok_or(FaultKind::Overflow)));
                 t!(vm, 4, 46, rt::tick(vm));
                 t!(vm, 4, 47, rt::store_state(vm, inst, 0, r45.clone()));
                 t!(vm, 4, 47, rt::tick(vm));
                 r46 = Value::Int(1);
                 t!(vm, 4, 48, rt::tick(vm));
-                r25 = Value::Int(t!(
-                    vm,
-                    4,
-                    49,
-                    t!(vm, 4, 49, rt::int(&r25))
-                        .checked_add(t!(vm, 4, 49, rt::int(&r46)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r25 = Value::Int(t!(vm, 4, 49, t!(vm, 4, 49, rt::int(&r25)).checked_add(t!(vm, 4, 49, rt::int(&r46))).ok_or(FaultKind::Overflow)));
                 t!(vm, 4, 49, rt::tick(vm));
                 pc = 26;
                 continue;
@@ -814,11 +584,7 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 54, rt::tick(vm));
                 r51 = Value::bool(t!(vm, 4, 55, rt::int(&r49)) < t!(vm, 4, 55, rt::int(&r50)));
                 t!(vm, 4, 55, rt::tick(vm));
-                pc = if t!(vm, 4, 56, rt::int(&r51)) == 0 {
-                    94
-                } else {
-                    56
-                };
+                pc = if t!(vm, 4, 56, rt::int(&r51)) == 0 { 94 } else { 56 };
                 continue;
             }
             56 => {
@@ -831,90 +597,42 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 59, rt::tick(vm));
                 r55 = t!(vm, 4, 60, rt::cast(Num::I64, Num::F32, &r52));
                 t!(vm, 4, 60, rt::tick(vm));
-                r56 = t!(
-                    vm,
-                    4,
-                    61,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r54, &r55)
-                );
+                r56 = t!(vm, 4, 61, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r54, &r55));
                 t!(vm, 4, 61, rt::tick(vm));
-                r57 = t!(
-                    vm,
-                    4,
-                    62,
-                    rt::arith(ArithOp::new(Arith::Add, Num::F32), &r53, &r56)
-                );
+                r57 = t!(vm, 4, 62, rt::arith(ArithOp::new(Arith::Add, Num::F32), &r53, &r56));
                 t!(vm, 4, 62, rt::tick(vm));
                 r58 = Value::Int(2);
                 t!(vm, 4, 63, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r58.clone());
-                    r59 = t!(vm, 4, 64, rt::native(vm, 4, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r58.clone()); r59 = t!(vm, 4, 64, rt::native(vm, 4, a)); }
                 t!(vm, 4, 64, rt::tick(vm));
                 r60 = Value::Float(f64::from_bits(0x3fe99999a0000000));
                 t!(vm, 4, 65, rt::tick(vm));
                 r61 = Value::Float(f64::from_bits(0x4008000000000000));
                 t!(vm, 4, 66, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r57.clone());
-                    a.push(r60.clone());
-                    a.push(r61.clone());
-                    r62 = t!(vm, 4, 67, rt::native(vm, 0, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r57.clone()); a.push(r60.clone()); a.push(r61.clone()); r62 = t!(vm, 4, 67, rt::native(vm, 0, a)); }
                 t!(vm, 4, 67, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r59.clone());
-                    a.push(r62.clone());
-                    r63 = t!(vm, 4, 68, rt::native(vm, 2, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r59.clone()); a.push(r62.clone()); r63 = t!(vm, 4, 68, rt::native(vm, 2, a)); }
                 t!(vm, 4, 68, rt::tick(vm));
                 r64 = Value::Int(1);
                 t!(vm, 4, 69, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r63.clone());
-                    a.push(r64.clone());
-                    r65 = t!(vm, 4, 70, rt::native(vm, 5, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r63.clone()); a.push(r64.clone()); r65 = t!(vm, 4, 70, rt::native(vm, 5, a)); }
                 t!(vm, 4, 70, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    a.push(r65.clone());
-                    r66 = t!(vm, 4, 71, rt::native(vm, 3, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); a.push(r65.clone()); r66 = t!(vm, 4, 71, rt::native(vm, 3, a)); }
                 t!(vm, 4, 71, rt::tick(vm));
                 r67 = Value::Int(2);
                 t!(vm, 4, 72, rt::tick(vm));
-                r68 = t!(
-                    vm,
-                    4,
-                    73,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r52, &r67)
-                );
+                r68 = t!(vm, 4, 73, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r52, &r67));
                 t!(vm, 4, 73, rt::tick(vm));
                 r69 = Value::Int(0);
                 t!(vm, 4, 74, rt::tick(vm));
                 r70 = Value::bool(r68 == r69);
                 t!(vm, 4, 75, rt::tick(vm));
-                pc = if t!(vm, 4, 76, rt::int(&r70)) == 0 {
-                    82
-                } else {
-                    76
-                };
+                pc = if t!(vm, 4, 76, rt::int(&r70)) == 0 { 82 } else { 76 };
                 continue;
             }
             76 => {
                 t!(vm, 4, 76, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r71 = t!(vm, 4, 77, rt::native(vm, 6, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r71 = t!(vm, 4, 77, rt::native(vm, 6, a)); }
                 t!(vm, 4, 77, rt::tick(vm));
                 r72 = Value::Int(0);
                 t!(vm, 4, 78, rt::tick(vm));
@@ -922,26 +640,14 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 79, rt::tick(vm));
                 r74 = Value::Float(f64::from_bits(0x4008000000000000));
                 t!(vm, 4, 80, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r71.clone());
-                    a.push(r66.clone());
-                    a.push(r72.clone());
-                    a.push(r73.clone());
-                    a.push(r74.clone());
-                    r75 = t!(vm, 4, 81, rt::native(vm, 7, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r71.clone()); a.push(r66.clone()); a.push(r72.clone()); a.push(r73.clone()); a.push(r74.clone()); r75 = t!(vm, 4, 81, rt::native(vm, 7, a)); }
                 t!(vm, 4, 81, rt::tick(vm));
                 pc = 87;
                 continue;
             }
             82 => {
                 t!(vm, 4, 82, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r76 = t!(vm, 4, 83, rt::native(vm, 6, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r76 = t!(vm, 4, 83, rt::native(vm, 6, a)); }
                 t!(vm, 4, 83, rt::tick(vm));
                 r77 = Value::Float(f64::from_bits(0x4008000000000000));
                 t!(vm, 4, 84, rt::tick(vm));
@@ -949,15 +655,7 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 85, rt::tick(vm));
                 r79 = Value::Int(24);
                 t!(vm, 4, 86, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r76.clone());
-                    a.push(r66.clone());
-                    a.push(r77.clone());
-                    a.push(r78.clone());
-                    a.push(r79.clone());
-                    r80 = t!(vm, 4, 87, rt::native(vm, 8, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r76.clone()); a.push(r66.clone()); a.push(r77.clone()); a.push(r78.clone()); a.push(r79.clone()); r80 = t!(vm, 4, 87, rt::native(vm, 8, a)); }
                 pc = 87;
                 continue;
             }
@@ -967,27 +665,13 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 4, 88, rt::tick(vm));
                 r82 = t!(vm, 4, 89, rt::load_state(vm, inst, 0));
                 t!(vm, 4, 89, rt::tick(vm));
-                r83 = Value::Int(t!(
-                    vm,
-                    4,
-                    90,
-                    t!(vm, 4, 90, rt::int(&r82))
-                        .checked_add(t!(vm, 4, 90, rt::int(&r81)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r83 = Value::Int(t!(vm, 4, 90, t!(vm, 4, 90, rt::int(&r82)).checked_add(t!(vm, 4, 90, rt::int(&r81))).ok_or(FaultKind::Overflow)));
                 t!(vm, 4, 90, rt::tick(vm));
                 t!(vm, 4, 91, rt::store_state(vm, inst, 0, r83.clone()));
                 t!(vm, 4, 91, rt::tick(vm));
                 r84 = Value::Int(1);
                 t!(vm, 4, 92, rt::tick(vm));
-                r49 = Value::Int(t!(
-                    vm,
-                    4,
-                    93,
-                    t!(vm, 4, 93, rt::int(&r49))
-                        .checked_add(t!(vm, 4, 93, rt::int(&r84)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r49 = Value::Int(t!(vm, 4, 93, t!(vm, 4, 93, rt::int(&r49)).checked_add(t!(vm, 4, 93, rt::int(&r84))).ok_or(FaultKind::Overflow)));
                 t!(vm, 4, 93, rt::tick(vm));
                 pc = 54;
                 continue;
@@ -1003,13 +687,7 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
     }
 }
 
-fn s4(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s4(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c4(vm, inst, depth, args[0].clone())
 }
 
@@ -1030,13 +708,7 @@ fn c5(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
     }
 }
 
-fn s5(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s5(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c5(vm, inst, depth)
 }
 
@@ -1094,20 +766,11 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
         match pc {
             0 => {
                 t!(vm, 6, 0, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r1 = t!(vm, 6, 1, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r1 = t!(vm, 6, 1, rt::native(vm, 9, a)); }
                 t!(vm, 6, 1, rt::tick(vm));
                 r2 = Value::Int(0);
                 t!(vm, 6, 2, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r1.clone());
-                    a.push(r2.clone());
-                    r3 = t!(vm, 6, 3, rt::native(vm, 10, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r1.clone()); a.push(r2.clone()); r3 = t!(vm, 6, 3, rt::native(vm, 10, a)); }
                 t!(vm, 6, 3, rt::tick(vm));
                 r4 = r3.clone();
                 t!(vm, 6, 4, rt::tick(vm));
@@ -1121,108 +784,53 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 6, 6, rt::tick(vm));
                 r7 = Value::bool(t!(vm, 6, 7, rt::int(&r6)) < t!(vm, 6, 7, rt::int(&r5)));
                 t!(vm, 6, 7, rt::tick(vm));
-                pc = if t!(vm, 6, 8, rt::int(&r7)) == 0 {
-                    56
-                } else {
-                    8
-                };
+                pc = if t!(vm, 6, 8, rt::int(&r7)) == 0 { 56 } else { 8 };
                 continue;
             }
             8 => {
                 t!(vm, 6, 8, rt::tick(vm));
                 r8 = t!(vm, 6, 9, rt::index(vm, &r4, &r6));
                 t!(vm, 6, 9, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r9 = t!(vm, 6, 10, rt::native(vm, 11, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r9 = t!(vm, 6, 10, rt::native(vm, 11, a)); }
                 t!(vm, 6, 10, rt::tick(vm));
                 r10 = Value::Int(0);
                 t!(vm, 6, 11, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r9.clone());
-                    a.push(r10.clone());
-                    r11 = t!(vm, 6, 12, rt::native(vm, 12, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r9.clone()); a.push(r10.clone()); r11 = t!(vm, 6, 12, rt::native(vm, 12, a)); }
                 t!(vm, 6, 12, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r12 = t!(vm, 6, 13, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r12 = t!(vm, 6, 13, rt::native(vm, 9, a)); }
                 t!(vm, 6, 13, rt::tick(vm));
                 r13 = Value::Float(f64::from_bits(0x4014000000000000));
                 t!(vm, 6, 14, rt::tick(vm));
                 r14 = Value::Float(t!(vm, 6, 15, rt::float(&r11)) * t!(vm, 6, 15, rt::float(&r13)));
                 t!(vm, 6, 15, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r15 = t!(vm, 6, 16, rt::native(vm, 11, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r15 = t!(vm, 6, 16, rt::native(vm, 11, a)); }
                 t!(vm, 6, 16, rt::tick(vm));
                 r16 = Value::Int(1);
                 t!(vm, 6, 17, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r15.clone());
-                    a.push(r16.clone());
-                    r17 = t!(vm, 6, 18, rt::native(vm, 12, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r15.clone()); a.push(r16.clone()); r17 = t!(vm, 6, 18, rt::native(vm, 12, a)); }
                 t!(vm, 6, 18, rt::tick(vm));
                 r18 = Value::Float(f64::from_bits(0x4014000000000000));
                 t!(vm, 6, 19, rt::tick(vm));
                 r19 = Value::Float(t!(vm, 6, 20, rt::float(&r17)) * t!(vm, 6, 20, rt::float(&r18)));
                 t!(vm, 6, 20, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r12.clone());
-                    a.push(r8.clone());
-                    a.push(r14.clone());
-                    a.push(r19.clone());
-                    r20 = t!(vm, 6, 21, rt::native(vm, 13, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r12.clone()); a.push(r8.clone()); a.push(r14.clone()); a.push(r19.clone()); r20 = t!(vm, 6, 21, rt::native(vm, 13, a)); }
                 t!(vm, 6, 21, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r22 = t!(vm, 6, 22, rt::native(vm, 11, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r22 = t!(vm, 6, 22, rt::native(vm, 11, a)); }
                 t!(vm, 6, 22, rt::tick(vm));
                 r23 = Value::Int(0);
                 t!(vm, 6, 23, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r22.clone());
-                    a.push(r23.clone());
-                    r24 = t!(vm, 6, 24, rt::native(vm, 14, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r22.clone()); a.push(r23.clone()); r24 = t!(vm, 6, 24, rt::native(vm, 14, a)); }
                 t!(vm, 6, 24, rt::tick(vm));
                 r21 = r24.clone();
                 t!(vm, 6, 25, rt::tick(vm));
-                pc = if t!(vm, 6, 26, rt::int(&r21)) == 0 {
-                    29
-                } else {
-                    26
-                };
+                pc = if t!(vm, 6, 26, rt::int(&r21)) == 0 { 29 } else { 26 };
                 continue;
             }
             26 => {
                 t!(vm, 6, 26, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r25 = t!(vm, 6, 27, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r25 = t!(vm, 6, 27, rt::native(vm, 9, a)); }
                 t!(vm, 6, 27, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r25.clone());
-                    a.push(r8.clone());
-                    r26 = t!(vm, 6, 28, rt::native(vm, 15, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r25.clone()); a.push(r8.clone()); r26 = t!(vm, 6, 28, rt::native(vm, 15, a)); }
                 t!(vm, 6, 28, rt::tick(vm));
                 r21 = r26.clone();
                 pc = 29;
@@ -1230,43 +838,22 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
             }
             29 => {
                 t!(vm, 6, 29, rt::tick(vm));
-                pc = if t!(vm, 6, 30, rt::int(&r21)) == 0 {
-                    38
-                } else {
-                    30
-                };
+                pc = if t!(vm, 6, 30, rt::int(&r21)) == 0 { 38 } else { 30 };
                 continue;
             }
             30 => {
                 t!(vm, 6, 30, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r27 = t!(vm, 6, 31, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r27 = t!(vm, 6, 31, rt::native(vm, 9, a)); }
                 t!(vm, 6, 31, rt::tick(vm));
                 r28 = Value::Float(f64::from_bits(0x4014000000000000));
                 t!(vm, 6, 32, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r27.clone());
-                    a.push(r8.clone());
-                    a.push(r28.clone());
-                    r29 = t!(vm, 6, 33, rt::native(vm, 16, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r27.clone()); a.push(r8.clone()); a.push(r28.clone()); r29 = t!(vm, 6, 33, rt::native(vm, 16, a)); }
                 t!(vm, 6, 33, rt::tick(vm));
                 r30 = Value::Int(1);
                 t!(vm, 6, 34, rt::tick(vm));
                 r31 = t!(vm, 6, 35, rt::load_state(vm, inst, 0));
                 t!(vm, 6, 35, rt::tick(vm));
-                r32 = Value::Int(t!(
-                    vm,
-                    6,
-                    36,
-                    t!(vm, 6, 36, rt::int(&r31))
-                        .checked_add(t!(vm, 6, 36, rt::int(&r30)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r32 = Value::Int(t!(vm, 6, 36, t!(vm, 6, 36, rt::int(&r31)).checked_add(t!(vm, 6, 36, rt::int(&r30))).ok_or(FaultKind::Overflow)));
                 t!(vm, 6, 36, rt::tick(vm));
                 t!(vm, 6, 37, rt::store_state(vm, inst, 0, r32.clone()));
                 t!(vm, 6, 37, rt::tick(vm));
@@ -1275,20 +862,11 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
             }
             38 => {
                 t!(vm, 6, 38, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r33 = t!(vm, 6, 39, rt::native(vm, 17, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r33 = t!(vm, 6, 39, rt::native(vm, 17, a)); }
                 t!(vm, 6, 39, rt::tick(vm));
                 r34 = Value::Int(4);
                 t!(vm, 6, 40, rt::tick(vm));
-                r35 = t!(
-                    vm,
-                    6,
-                    41,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r33, &r34)
-                );
+                r35 = t!(vm, 6, 41, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r33, &r34));
                 t!(vm, 6, 41, rt::tick(vm));
                 r36 = r35.clone();
                 t!(vm, 6, 42, rt::tick(vm));
@@ -1302,51 +880,21 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 6, 46, rt::tick(vm));
                 r41 = t!(vm, 6, 47, rt::cast(Num::F64, Num::I64, &r40));
                 t!(vm, 6, 47, rt::tick(vm));
-                r42 = Value::Int(t!(
-                    vm,
-                    6,
-                    48,
-                    t!(vm, 6, 48, rt::int(&r38))
-                        .checked_add(t!(vm, 6, 48, rt::int(&r41)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r42 = Value::Int(t!(vm, 6, 48, t!(vm, 6, 48, rt::int(&r38)).checked_add(t!(vm, 6, 48, rt::int(&r41))).ok_or(FaultKind::Overflow)));
                 t!(vm, 6, 48, rt::tick(vm));
                 r43 = Value::Int(1);
                 t!(vm, 6, 49, rt::tick(vm));
-                r44 = Value::Int(t!(
-                    vm,
-                    6,
-                    50,
-                    t!(vm, 6, 50, rt::int(&r42))
-                        .checked_add(t!(vm, 6, 50, rt::int(&r43)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r44 = Value::Int(t!(vm, 6, 50, t!(vm, 6, 50, rt::int(&r42)).checked_add(t!(vm, 6, 50, rt::int(&r43))).ok_or(FaultKind::Overflow)));
                 t!(vm, 6, 50, rt::tick(vm));
                 r45 = t!(vm, 6, 51, rt::load_state(vm, inst, 1));
                 t!(vm, 6, 51, rt::tick(vm));
-                {
-                    let src = r44.clone();
-                    let i0 = r36.clone();
-                    t!(
-                        vm,
-                        6,
-                        52,
-                        rt::set_path(vm, &mut r45, &[PathStep::Index(&i0)], src)
-                    );
-                }
+                { let src = r44.clone(); let i0 = r36.clone(); t!(vm, 6, 52, rt::set_path(vm, &mut r45, &[PathStep::Index(&i0)], src)); }
                 t!(vm, 6, 52, rt::tick(vm));
                 t!(vm, 6, 53, rt::store_state(vm, inst, 1, r45.clone()));
                 t!(vm, 6, 53, rt::tick(vm));
                 r46 = Value::Int(1);
                 t!(vm, 6, 54, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    6,
-                    55,
-                    t!(vm, 6, 55, rt::int(&r6))
-                        .checked_add(t!(vm, 6, 55, rt::int(&r46)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 6, 55, t!(vm, 6, 55, rt::int(&r6)).checked_add(t!(vm, 6, 55, rt::int(&r46))).ok_or(FaultKind::Overflow)));
                 t!(vm, 6, 55, rt::tick(vm));
                 pc = 6;
                 continue;
@@ -1362,13 +910,7 @@ fn c6(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
     }
 }
 
-fn s6(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s6(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c6(vm, inst, depth, args[0].clone())
 }
 
@@ -1389,13 +931,7 @@ fn c7(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
     }
 }
 
-fn s7(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s7(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c7(vm, inst, depth)
 }
 
@@ -1419,12 +955,7 @@ fn c8(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
                 t!(vm, 8, 3, rt::tick(vm));
                 r3 = Value::Int(0);
                 t!(vm, 8, 4, rt::tick(vm));
-                r4 = t!(
-                    vm,
-                    8,
-                    5,
-                    rt::list(vm, vec![r0.clone(), r1.clone(), r2.clone(), r3.clone()])
-                );
+                r4 = t!(vm, 8, 5, rt::list(vm, vec![r0.clone(), r1.clone(), r2.clone(), r3.clone()]));
                 t!(vm, 8, 5, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 8, std::mem::take(&mut r4)));
             }
@@ -1433,13 +964,7 @@ fn c8(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
     }
 }
 
-fn s8(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s8(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c8(vm, inst, depth)
 }
 
@@ -1529,11 +1054,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
         match pc {
             0 => {
                 t!(vm, 9, 0, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r1 = t!(vm, 9, 1, rt::native(vm, 17, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r1 = t!(vm, 9, 1, rt::native(vm, 17, a)); }
                 t!(vm, 9, 1, rt::tick(vm));
                 r2 = t!(vm, 9, 2, rt::load_state(vm, inst, 0));
                 t!(vm, 9, 2, rt::tick(vm));
@@ -1541,30 +1062,17 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 3, rt::tick(vm));
                 r4 = match t!(vm, 9, 4, rt::memo_enter(vm, inst, 1)) {
                     Some(v) => v,
-                    None => {
-                        t!(vm, 9, 4, rt::depth(vm, depth));
-                        c1(vm, inst, depth + 1, r3.clone(), r1.clone())?
-                    }
+                    None => { t!(vm, 9, 4, rt::depth(vm, depth)); c1(vm, inst, depth + 1, r3.clone(), r1.clone())? }
                 };
                 t!(vm, 9, 4, rt::tick(vm));
                 r5 = match t!(vm, 9, 5, rt::memo_enter(vm, inst, 2)) {
                     Some(v) => v,
-                    None => {
-                        t!(vm, 9, 5, rt::depth(vm, depth));
-                        c2(vm, inst, depth + 1, r4.clone())?
-                    }
+                    None => { t!(vm, 9, 5, rt::depth(vm, depth)); c2(vm, inst, depth + 1, r4.clone())? }
                 };
                 t!(vm, 9, 5, rt::tick(vm));
                 r6 = t!(vm, 9, 6, rt::load_state(vm, inst, 1));
                 t!(vm, 9, 6, rt::tick(vm));
-                r7 = Value::Int(t!(
-                    vm,
-                    9,
-                    7,
-                    t!(vm, 9, 7, rt::int(&r6))
-                        .checked_add(t!(vm, 9, 7, rt::int(&r5)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r7 = Value::Int(t!(vm, 9, 7, t!(vm, 9, 7, rt::int(&r6)).checked_add(t!(vm, 9, 7, rt::int(&r5))).ok_or(FaultKind::Overflow)));
                 t!(vm, 9, 7, rt::tick(vm));
                 t!(vm, 9, 8, rt::store_state(vm, inst, 1, r7.clone()));
                 t!(vm, 9, 8, rt::tick(vm));
@@ -1572,69 +1080,31 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 9, rt::tick(vm));
                 r9 = Value::Int(31);
                 t!(vm, 9, 10, rt::tick(vm));
-                r10 = Value::Int(t!(
-                    vm,
-                    9,
-                    11,
-                    t!(vm, 9, 11, rt::int(&r8))
-                        .checked_mul(t!(vm, 9, 11, rt::int(&r9)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r10 = Value::Int(t!(vm, 9, 11, t!(vm, 9, 11, rt::int(&r8)).checked_mul(t!(vm, 9, 11, rt::int(&r9))).ok_or(FaultKind::Overflow)));
                 t!(vm, 9, 11, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r11 = t!(vm, 9, 12, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r11 = t!(vm, 9, 12, rt::native(vm, 9, a)); }
                 t!(vm, 9, 12, rt::tick(vm));
                 r12 = Value::Int(0);
                 t!(vm, 9, 13, rt::tick(vm));
                 r13 = Value::Int(1000);
                 t!(vm, 9, 14, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r11.clone());
-                    a.push(r12.clone());
-                    a.push(r13.clone());
-                    r14 = t!(vm, 9, 15, rt::native(vm, 18, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r11.clone()); a.push(r12.clone()); a.push(r13.clone()); r14 = t!(vm, 9, 15, rt::native(vm, 18, a)); }
                 t!(vm, 9, 15, rt::tick(vm));
-                r15 = Value::Int(t!(
-                    vm,
-                    9,
-                    16,
-                    t!(vm, 9, 16, rt::int(&r10))
-                        .checked_add(t!(vm, 9, 16, rt::int(&r14)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r15 = Value::Int(t!(vm, 9, 16, t!(vm, 9, 16, rt::int(&r10)).checked_add(t!(vm, 9, 16, rt::int(&r14))).ok_or(FaultKind::Overflow)));
                 t!(vm, 9, 16, rt::tick(vm));
                 r16 = Value::Int(1000003);
                 t!(vm, 9, 17, rt::tick(vm));
-                r17 = t!(
-                    vm,
-                    9,
-                    18,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r15, &r16)
-                );
+                r17 = t!(vm, 9, 18, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r15, &r16));
                 t!(vm, 9, 18, rt::tick(vm));
                 t!(vm, 9, 19, rt::store_state(vm, inst, 2, r17.clone()));
                 t!(vm, 9, 19, rt::tick(vm));
                 r18 = t!(vm, 9, 20, rt::closure(vm, 14, Box::from([])));
                 t!(vm, 9, 20, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r19 = t!(vm, 9, 21, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r19 = t!(vm, 9, 21, rt::native(vm, 9, a)); }
                 t!(vm, 9, 21, rt::tick(vm));
                 r20 = Value::Int(0);
                 t!(vm, 9, 22, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r19.clone());
-                    a.push(r20.clone());
-                    r21 = t!(vm, 9, 23, rt::native(vm, 10, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r19.clone()); a.push(r20.clone()); r21 = t!(vm, 9, 23, rt::native(vm, 10, a)); }
                 t!(vm, 9, 23, rt::tick(vm));
                 r22 = r21.clone();
                 t!(vm, 9, 24, rt::tick(vm));
@@ -1648,92 +1118,42 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 26, rt::tick(vm));
                 r25 = Value::bool(t!(vm, 9, 27, rt::int(&r24)) < t!(vm, 9, 27, rt::int(&r23)));
                 t!(vm, 9, 27, rt::tick(vm));
-                pc = if t!(vm, 9, 28, rt::int(&r25)) == 0 {
-                    79
-                } else {
-                    28
-                };
+                pc = if t!(vm, 9, 28, rt::int(&r25)) == 0 { 79 } else { 28 };
                 continue;
             }
             28 => {
                 t!(vm, 9, 28, rt::tick(vm));
                 r26 = t!(vm, 9, 29, rt::index(vm, &r22, &r24));
                 t!(vm, 9, 29, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r27 = t!(vm, 9, 30, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r27 = t!(vm, 9, 30, rt::native(vm, 9, a)); }
                 t!(vm, 9, 30, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r27.clone());
-                    a.push(r26.clone());
-                    r28 = t!(vm, 9, 31, rt::native(vm, 19, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r27.clone()); a.push(r26.clone()); r28 = t!(vm, 9, 31, rt::native(vm, 19, a)); }
                 t!(vm, 9, 31, rt::tick(vm));
                 r29 = t!(vm, 9, 32, rt::load_state(vm, inst, 3));
                 t!(vm, 9, 32, rt::tick(vm));
                 r30 = Value::Float(f64::from_bits(0x3fe0000000000000));
                 t!(vm, 9, 33, rt::tick(vm));
-                r31 = t!(
-                    vm,
-                    9,
-                    34,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r29, &r30)
-                );
+                r31 = t!(vm, 9, 34, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r29, &r30));
                 t!(vm, 9, 34, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r28.clone());
-                    r32 = t!(vm, 9, 35, rt::native(vm, 20, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r28.clone()); r32 = t!(vm, 9, 35, rt::native(vm, 20, a)); }
                 t!(vm, 9, 35, rt::tick(vm));
                 r33 = Value::Float(f64::from_bits(0x3fd0000000000000));
                 t!(vm, 9, 36, rt::tick(vm));
-                r34 = t!(
-                    vm,
-                    9,
-                    37,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r32, &r33)
-                );
+                r34 = t!(vm, 9, 37, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r32, &r33));
                 t!(vm, 9, 37, rt::tick(vm));
-                r35 = t!(
-                    vm,
-                    9,
-                    38,
-                    rt::arith(ArithOp::new(Arith::Add, Num::F32), &r31, &r34)
-                );
+                r35 = t!(vm, 9, 38, rt::arith(ArithOp::new(Arith::Add, Num::F32), &r31, &r34));
                 t!(vm, 9, 38, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r28.clone());
-                    r36 = t!(vm, 9, 39, rt::native(vm, 21, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r28.clone()); r36 = t!(vm, 9, 39, rt::native(vm, 21, a)); }
                 t!(vm, 9, 39, rt::tick(vm));
-                r37 = t!(
-                    vm,
-                    9,
-                    40,
-                    rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r35, &r36)
-                );
+                r37 = t!(vm, 9, 40, rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r35, &r36));
                 t!(vm, 9, 40, rt::tick(vm));
                 t!(vm, 9, 41, rt::store_state(vm, inst, 3, r37.clone()));
                 t!(vm, 9, 41, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r38 = t!(vm, 9, 42, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r38 = t!(vm, 9, 42, rt::native(vm, 9, a)); }
                 t!(vm, 9, 42, rt::tick(vm));
                 r39 = Value::Int(1);
                 t!(vm, 9, 43, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r38.clone());
-                    a.push(r39.clone());
-                    r40 = t!(vm, 9, 44, rt::native(vm, 10, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r38.clone()); a.push(r39.clone()); r40 = t!(vm, 9, 44, rt::native(vm, 10, a)); }
                 t!(vm, 9, 44, rt::tick(vm));
                 r41 = r40.clone();
                 t!(vm, 9, 45, rt::tick(vm));
@@ -1747,114 +1167,46 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 47, rt::tick(vm));
                 r44 = Value::bool(t!(vm, 9, 48, rt::int(&r43)) < t!(vm, 9, 48, rt::int(&r42)));
                 t!(vm, 9, 48, rt::tick(vm));
-                pc = if t!(vm, 9, 49, rt::int(&r44)) == 0 {
-                    76
-                } else {
-                    49
-                };
+                pc = if t!(vm, 9, 49, rt::int(&r44)) == 0 { 76 } else { 49 };
                 continue;
             }
             49 => {
                 t!(vm, 9, 49, rt::tick(vm));
                 r45 = t!(vm, 9, 50, rt::index(vm, &r41, &r43));
                 t!(vm, 9, 50, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r46 = t!(vm, 9, 51, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r46 = t!(vm, 9, 51, rt::native(vm, 9, a)); }
                 t!(vm, 9, 51, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r46.clone());
-                    a.push(r45.clone());
-                    r47 = t!(vm, 9, 52, rt::native(vm, 19, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r46.clone()); a.push(r45.clone()); r47 = t!(vm, 9, 52, rt::native(vm, 19, a)); }
                 t!(vm, 9, 52, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r47.clone());
-                    r48 = t!(vm, 9, 53, rt::native(vm, 20, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r47.clone()); r48 = t!(vm, 9, 53, rt::native(vm, 20, a)); }
                 t!(vm, 9, 53, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r28.clone());
-                    r49 = t!(vm, 9, 54, rt::native(vm, 20, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r28.clone()); r49 = t!(vm, 9, 54, rt::native(vm, 20, a)); }
                 t!(vm, 9, 54, rt::tick(vm));
-                r50 = t!(
-                    vm,
-                    9,
-                    55,
-                    rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r48, &r49)
-                );
+                r50 = t!(vm, 9, 55, rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r48, &r49));
                 t!(vm, 9, 55, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r47.clone());
-                    r51 = t!(vm, 9, 56, rt::native(vm, 21, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r47.clone()); r51 = t!(vm, 9, 56, rt::native(vm, 21, a)); }
                 t!(vm, 9, 56, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r28.clone());
-                    r52 = t!(vm, 9, 57, rt::native(vm, 21, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r28.clone()); r52 = t!(vm, 9, 57, rt::native(vm, 21, a)); }
                 t!(vm, 9, 57, rt::tick(vm));
-                r53 = t!(
-                    vm,
-                    9,
-                    58,
-                    rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r51, &r52)
-                );
+                r53 = t!(vm, 9, 58, rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r51, &r52));
                 t!(vm, 9, 58, rt::tick(vm));
-                r54 = t!(
-                    vm,
-                    9,
-                    59,
-                    rt::make(vm, 0, Box::from([r50.clone(), r53.clone()]))
-                );
+                r54 = t!(vm, 9, 59, rt::make(vm, 0, Box::from([r50.clone(), r53.clone()])));
                 t!(vm, 9, 59, rt::tick(vm));
                 r55 = t!(vm, 9, 60, rt::field(&r54, 0));
                 t!(vm, 9, 60, rt::tick(vm));
                 r56 = t!(vm, 9, 61, rt::field(&r54, 1));
                 t!(vm, 9, 61, rt::tick(vm));
-                r57 = t!(
-                    vm,
-                    9,
-                    62,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r55, &r55)
-                );
+                r57 = t!(vm, 9, 62, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r55, &r55));
                 t!(vm, 9, 62, rt::tick(vm));
-                r58 = t!(
-                    vm,
-                    9,
-                    63,
-                    rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r56, &r56)
-                );
+                r58 = t!(vm, 9, 63, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r56, &r56));
                 t!(vm, 9, 63, rt::tick(vm));
-                r59 = t!(
-                    vm,
-                    9,
-                    64,
-                    rt::arith(ArithOp::new(Arith::Add, Num::F32), &r57, &r58)
-                );
+                r59 = t!(vm, 9, 64, rt::arith(ArithOp::new(Arith::Add, Num::F32), &r57, &r58));
                 t!(vm, 9, 64, rt::tick(vm));
                 r60 = Value::Float(f64::from_bits(0x4010000000000000));
                 t!(vm, 9, 65, rt::tick(vm));
-                r61 = t!(
-                    vm,
-                    9,
-                    66,
-                    rt::arith(ArithOp::new(Arith::Lt, Num::F32), &r59, &r60)
-                );
+                r61 = t!(vm, 9, 66, rt::arith(ArithOp::new(Arith::Lt, Num::F32), &r59, &r60));
                 t!(vm, 9, 66, rt::tick(vm));
-                pc = if t!(vm, 9, 67, rt::int(&r61)) == 0 {
-                    73
-                } else {
-                    67
-                };
+                pc = if t!(vm, 9, 67, rt::int(&r61)) == 0 { 73 } else { 67 };
                 continue;
             }
             67 => {
@@ -1863,19 +1215,11 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 68, rt::tick(vm));
                 r63 = Value::Int(2);
                 t!(vm, 9, 69, rt::tick(vm));
-                r64 = t!(
-                    vm,
-                    9,
-                    70,
-                    rt::call_value(vm, inst, depth, &r18, &[r63.clone()])
-                );
+                r64 = t!(vm, 9, 70, rt::call_value(vm, inst, depth, &r18, &[r63.clone()]));
                 t!(vm, 9, 70, rt::tick(vm));
                 r65 = match t!(vm, 9, 71, rt::memo_enter(vm, inst, 0)) {
                     Some(v) => v,
-                    None => {
-                        t!(vm, 9, 71, rt::depth(vm, depth));
-                        c0(vm, inst, depth + 1, r62.clone(), r64.clone())?
-                    }
+                    None => { t!(vm, 9, 71, rt::depth(vm, depth)); c0(vm, inst, depth + 1, r62.clone(), r64.clone())? }
                 };
                 t!(vm, 9, 71, rt::tick(vm));
                 t!(vm, 9, 72, rt::store_state(vm, inst, 0, r65.clone()));
@@ -1887,14 +1231,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 73, rt::tick(vm));
                 r66 = Value::Int(1);
                 t!(vm, 9, 74, rt::tick(vm));
-                r43 = Value::Int(t!(
-                    vm,
-                    9,
-                    75,
-                    t!(vm, 9, 75, rt::int(&r43))
-                        .checked_add(t!(vm, 9, 75, rt::int(&r66)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r43 = Value::Int(t!(vm, 9, 75, t!(vm, 9, 75, rt::int(&r43)).checked_add(t!(vm, 9, 75, rt::int(&r66))).ok_or(FaultKind::Overflow)));
                 t!(vm, 9, 75, rt::tick(vm));
                 pc = 47;
                 continue;
@@ -1903,14 +1240,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 76, rt::tick(vm));
                 r67 = Value::Int(1);
                 t!(vm, 9, 77, rt::tick(vm));
-                r24 = Value::Int(t!(
-                    vm,
-                    9,
-                    78,
-                    t!(vm, 9, 78, rt::int(&r24))
-                        .checked_add(t!(vm, 9, 78, rt::int(&r67)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r24 = Value::Int(t!(vm, 9, 78, t!(vm, 9, 78, rt::int(&r24)).checked_add(t!(vm, 9, 78, rt::int(&r67))).ok_or(FaultKind::Overflow)));
                 t!(vm, 9, 78, rt::tick(vm));
                 pc = 26;
                 continue;
@@ -1925,11 +1255,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 82, rt::tick(vm));
                 r71 = Value::bool(t!(vm, 9, 83, rt::int(&r69)) < t!(vm, 9, 83, rt::int(&r70)));
                 t!(vm, 9, 83, rt::tick(vm));
-                pc = if t!(vm, 9, 84, rt::int(&r71)) == 0 {
-                    96
-                } else {
-                    84
-                };
+                pc = if t!(vm, 9, 84, rt::int(&r71)) == 0 { 96 } else { 84 };
                 continue;
             }
             84 => {
@@ -1938,15 +1264,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 85, rt::tick(vm));
                 r73 = t!(vm, 9, 86, rt::load_state(vm, inst, 0));
                 t!(vm, 9, 86, rt::tick(vm));
-                {
-                    let src = r72.clone();
-                    t!(
-                        vm,
-                        9,
-                        87,
-                        rt::set_path(vm, &mut r73, &[PathStep::Field(0)], src)
-                    );
-                }
+                { let src = r72.clone(); t!(vm, 9, 87, rt::set_path(vm, &mut r73, &[PathStep::Field(0)], src)); }
                 t!(vm, 9, 87, rt::tick(vm));
                 t!(vm, 9, 88, rt::store_state(vm, inst, 0, r73.clone()));
                 t!(vm, 9, 88, rt::tick(vm));
@@ -1960,15 +1278,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 92, rt::tick(vm));
                 r78 = t!(vm, 9, 93, rt::load_state(vm, inst, 0));
                 t!(vm, 9, 93, rt::tick(vm));
-                {
-                    let src = r77.clone();
-                    t!(
-                        vm,
-                        9,
-                        94,
-                        rt::set_path(vm, &mut r78, &[PathStep::Field(2)], src)
-                    );
-                }
+                { let src = r77.clone(); t!(vm, 9, 94, rt::set_path(vm, &mut r78, &[PathStep::Field(2)], src)); }
                 t!(vm, 9, 94, rt::tick(vm));
                 t!(vm, 9, 95, rt::store_state(vm, inst, 0, r78.clone()));
                 t!(vm, 9, 95, rt::tick(vm));
@@ -1986,13 +1296,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
     }
 }
 
-fn s9(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s9(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c9(vm, inst, depth, args[0].clone())
 }
 
@@ -2013,12 +1317,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                 t!(vm, 10, 2, rt::tick(vm));
                 r2 = Value::Float(f64::from_bits(0x4008000000000000));
                 t!(vm, 10, 3, rt::tick(vm));
-                r3 = t!(
-                    vm,
-                    10,
-                    4,
-                    rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r2.clone()]))
-                );
+                r3 = t!(vm, 10, 4, rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r2.clone()])));
                 t!(vm, 10, 4, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 10, std::mem::take(&mut r3)));
             }
@@ -2027,13 +1326,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s10(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s10(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c10(vm, inst, depth)
 }
 
@@ -2054,13 +1347,7 @@ fn c11(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s11(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s11(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c11(vm, inst, depth)
 }
 
@@ -2081,13 +1368,7 @@ fn c12(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s12(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s12(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c12(vm, inst, depth)
 }
 
@@ -2108,13 +1389,7 @@ fn c13(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s13(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s13(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c13(vm, inst, depth)
 }
 
@@ -2133,34 +1408,15 @@ fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 14, 0, rt::tick(vm));
                 r1 = Value::Int(3);
                 t!(vm, 14, 1, rt::tick(vm));
-                r2 = Value::Int(t!(
-                    vm,
-                    14,
-                    2,
-                    t!(vm, 14, 2, rt::int(&r0))
-                        .checked_mul(t!(vm, 14, 2, rt::int(&r1)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r2 = Value::Int(t!(vm, 14, 2, t!(vm, 14, 2, rt::int(&r0)).checked_mul(t!(vm, 14, 2, rt::int(&r1))).ok_or(FaultKind::Overflow)));
                 t!(vm, 14, 2, rt::tick(vm));
                 r3 = t!(vm, 14, 3, rt::load_state(vm, inst, 1));
                 t!(vm, 14, 3, rt::tick(vm));
                 r4 = Value::Int(11);
                 t!(vm, 14, 4, rt::tick(vm));
-                r5 = t!(
-                    vm,
-                    14,
-                    5,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r3, &r4)
-                );
+                r5 = t!(vm, 14, 5, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r3, &r4));
                 t!(vm, 14, 5, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    14,
-                    6,
-                    t!(vm, 14, 6, rt::int(&r2))
-                        .checked_add(t!(vm, 14, 6, rt::int(&r5)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 14, 6, t!(vm, 14, 6, rt::int(&r2)).checked_add(t!(vm, 14, 6, rt::int(&r5))).ok_or(FaultKind::Overflow)));
                 t!(vm, 14, 6, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 14, std::mem::take(&mut r6)));
             }
@@ -2169,13 +1425,7 @@ fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
     }
 }
 
-fn s14(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s14(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c14(vm, inst, depth, args[0].clone())
 }
 
@@ -2231,20 +1481,11 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
         match pc {
             0 => {
                 t!(vm, 15, 0, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r1 = t!(vm, 15, 1, rt::native(vm, 22, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r1 = t!(vm, 15, 1, rt::native(vm, 22, a)); }
                 t!(vm, 15, 1, rt::tick(vm));
                 r2 = Value::Int(0);
                 t!(vm, 15, 2, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r1.clone());
-                    a.push(r2.clone());
-                    r3 = t!(vm, 15, 3, rt::native(vm, 10, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r1.clone()); a.push(r2.clone()); r3 = t!(vm, 15, 3, rt::native(vm, 10, a)); }
                 t!(vm, 15, 3, rt::tick(vm));
                 r4 = r3.clone();
                 t!(vm, 15, 4, rt::tick(vm));
@@ -2258,56 +1499,29 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 15, 6, rt::tick(vm));
                 r7 = Value::bool(t!(vm, 15, 7, rt::int(&r6)) < t!(vm, 15, 7, rt::int(&r5)));
                 t!(vm, 15, 7, rt::tick(vm));
-                pc = if t!(vm, 15, 8, rt::int(&r7)) == 0 {
-                    58
-                } else {
-                    8
-                };
+                pc = if t!(vm, 15, 8, rt::int(&r7)) == 0 { 58 } else { 8 };
                 continue;
             }
             8 => {
                 t!(vm, 15, 8, rt::tick(vm));
                 r8 = t!(vm, 15, 9, rt::index(vm, &r4, &r6));
                 t!(vm, 15, 9, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    a.push(r8.clone());
-                    r9 = t!(vm, 15, 10, rt::native(vm, 23, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); a.push(r8.clone()); r9 = t!(vm, 15, 10, rt::native(vm, 23, a)); }
                 t!(vm, 15, 10, rt::tick(vm));
                 r10 = Value::bool(r9.is_nil());
                 t!(vm, 15, 11, rt::tick(vm));
-                pc = if t!(vm, 15, 12, rt::int(&r10)) != 0 {
-                    51
-                } else {
-                    12
-                };
+                pc = if t!(vm, 15, 12, rt::int(&r10)) != 0 { 51 } else { 12 };
                 continue;
             }
             12 => {
                 t!(vm, 15, 12, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r11 = t!(vm, 15, 13, rt::native(vm, 22, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r11 = t!(vm, 15, 13, rt::native(vm, 22, a)); }
                 t!(vm, 15, 13, rt::tick(vm));
                 r12 = Value::Int(3);
                 t!(vm, 15, 14, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r11.clone());
-                    a.push(r9.clone());
-                    a.push(r12.clone());
-                    r13 = t!(vm, 15, 15, rt::native(vm, 24, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r11.clone()); a.push(r9.clone()); a.push(r12.clone()); r13 = t!(vm, 15, 15, rt::native(vm, 24, a)); }
                 t!(vm, 15, 15, rt::tick(vm));
-                pc = if t!(vm, 15, 16, rt::int(&r13)) == 0 {
-                    34
-                } else {
-                    16
-                };
+                pc = if t!(vm, 15, 16, rt::int(&r13)) == 0 { 34 } else { 16 };
                 continue;
             }
             16 => {
@@ -2316,44 +1530,19 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 15, 17, rt::tick(vm));
                 r15 = t!(vm, 15, 18, rt::load_state(vm, inst, 0));
                 t!(vm, 15, 18, rt::tick(vm));
-                r16 = Value::Int(t!(
-                    vm,
-                    15,
-                    19,
-                    t!(vm, 15, 19, rt::int(&r15))
-                        .checked_add(t!(vm, 15, 19, rt::int(&r14)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r16 = Value::Int(t!(vm, 15, 19, t!(vm, 15, 19, rt::int(&r15)).checked_add(t!(vm, 15, 19, rt::int(&r14))).ok_or(FaultKind::Overflow)));
                 t!(vm, 15, 19, rt::tick(vm));
                 t!(vm, 15, 20, rt::store_state(vm, inst, 0, r16.clone()));
                 t!(vm, 15, 20, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r17 = t!(vm, 15, 21, rt::native(vm, 22, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r17 = t!(vm, 15, 21, rt::native(vm, 22, a)); }
                 t!(vm, 15, 21, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r17.clone());
-                    a.push(r9.clone());
-                    r18 = t!(vm, 15, 22, rt::native(vm, 25, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r17.clone()); a.push(r9.clone()); r18 = t!(vm, 15, 22, rt::native(vm, 25, a)); }
                 t!(vm, 15, 22, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r19 = t!(vm, 15, 23, rt::native(vm, 26, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r19 = t!(vm, 15, 23, rt::native(vm, 26, a)); }
                 t!(vm, 15, 23, rt::tick(vm));
                 r20 = Value::Int(9);
                 t!(vm, 15, 24, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r19.clone());
-                    a.push(r20.clone());
-                    r21 = t!(vm, 15, 25, rt::native(vm, 27, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r19.clone()); a.push(r20.clone()); r21 = t!(vm, 15, 25, rt::native(vm, 27, a)); }
                 t!(vm, 15, 25, rt::tick(vm));
                 r22 = k[0].clone();
                 t!(vm, 15, 26, rt::tick(vm));
@@ -2363,11 +1552,7 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 15, 28, rt::tick(vm));
                 r25 = k[1].clone();
                 t!(vm, 15, 29, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r26 = t!(vm, 15, 30, rt::native(vm, 28, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r26 = t!(vm, 15, 30, rt::native(vm, 28, a)); }
                 t!(vm, 15, 30, rt::tick(vm));
                 r27 = t!(vm, 15, 31, rt::display(vm, DisplayKind::Signed, &r26));
                 t!(vm, 15, 31, rt::tick(vm));
@@ -2380,27 +1565,13 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             34 => {
                 t!(vm, 15, 34, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r29 = t!(vm, 15, 35, rt::native(vm, 22, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r29 = t!(vm, 15, 35, rt::native(vm, 22, a)); }
                 t!(vm, 15, 35, rt::tick(vm));
                 r30 = Value::Int(1);
                 t!(vm, 15, 36, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r29.clone());
-                    a.push(r9.clone());
-                    a.push(r30.clone());
-                    r31 = t!(vm, 15, 37, rt::native(vm, 24, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r29.clone()); a.push(r9.clone()); a.push(r30.clone()); r31 = t!(vm, 15, 37, rt::native(vm, 24, a)); }
                 t!(vm, 15, 37, rt::tick(vm));
-                pc = if t!(vm, 15, 38, rt::int(&r31)) == 0 {
-                    50
-                } else {
-                    38
-                };
+                pc = if t!(vm, 15, 38, rt::int(&r31)) == 0 { 50 } else { 38 };
                 continue;
             }
             38 => {
@@ -2409,31 +1580,15 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 15, 39, rt::tick(vm));
                 r33 = t!(vm, 15, 40, rt::load_state(vm, inst, 1));
                 t!(vm, 15, 40, rt::tick(vm));
-                r34 = Value::Int(t!(
-                    vm,
-                    15,
-                    41,
-                    t!(vm, 15, 41, rt::int(&r33))
-                        .checked_add(t!(vm, 15, 41, rt::int(&r32)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r34 = Value::Int(t!(vm, 15, 41, t!(vm, 15, 41, rt::int(&r33)).checked_add(t!(vm, 15, 41, rt::int(&r32))).ok_or(FaultKind::Overflow)));
                 t!(vm, 15, 41, rt::tick(vm));
                 t!(vm, 15, 42, rt::store_state(vm, inst, 1, r34.clone()));
                 t!(vm, 15, 42, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r35 = t!(vm, 15, 43, rt::native(vm, 26, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r35 = t!(vm, 15, 43, rt::native(vm, 26, a)); }
                 t!(vm, 15, 43, rt::tick(vm));
                 r36 = Value::Int(10);
                 t!(vm, 15, 44, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r35.clone());
-                    a.push(r36.clone());
-                    r37 = t!(vm, 15, 45, rt::native(vm, 27, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r35.clone()); a.push(r36.clone()); r37 = t!(vm, 15, 45, rt::native(vm, 27, a)); }
                 t!(vm, 15, 45, rt::tick(vm));
                 r38 = t!(vm, 15, 46, rt::load_state(vm, inst, 2));
                 t!(vm, 15, 46, rt::tick(vm));
@@ -2455,11 +1610,7 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 15, 51, rt::tick(vm));
                 r41 = Value::bool(r9.is_nil());
                 t!(vm, 15, 52, rt::tick(vm));
-                pc = if t!(vm, 15, 53, rt::int(&r41)) == 0 {
-                    54
-                } else {
-                    53
-                };
+                pc = if t!(vm, 15, 53, rt::int(&r41)) == 0 { 54 } else { 53 };
                 continue;
             }
             53 => {
@@ -2469,23 +1620,13 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             54 => {
                 t!(vm, 15, 54, rt::tick(vm));
-                {
-                    let k = rt::unreachable(vm);
-                    return Err(rt::at(vm, 15, 55, k));
-                }
+                { let k = rt::unreachable(vm); return Err(rt::at(vm, 15, 55, k)); }
             }
             55 => {
                 t!(vm, 15, 55, rt::tick(vm));
                 r42 = Value::Int(1);
                 t!(vm, 15, 56, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    15,
-                    57,
-                    t!(vm, 15, 57, rt::int(&r6))
-                        .checked_add(t!(vm, 15, 57, rt::int(&r42)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 15, 57, t!(vm, 15, 57, rt::int(&r6)).checked_add(t!(vm, 15, 57, rt::int(&r42))).ok_or(FaultKind::Overflow)));
                 t!(vm, 15, 57, rt::tick(vm));
                 pc = 6;
                 continue;
@@ -2501,13 +1642,7 @@ fn c15(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
     }
 }
 
-fn s15(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s15(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c15(vm, inst, depth, args[0].clone())
 }
 
@@ -2528,13 +1663,7 @@ fn c16(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s16(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s16(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c16(vm, inst, depth)
 }
 
@@ -2555,13 +1684,7 @@ fn c17(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s17(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s17(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c17(vm, inst, depth)
 }
 
@@ -2584,13 +1707,7 @@ fn c18(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s18(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s18(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c18(vm, inst, depth)
 }
 
@@ -2732,56 +1849,25 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 1, rt::tick(vm));
                 r2 = t!(vm, 19, 2, rt::load_state(vm, inst, 0));
                 t!(vm, 19, 2, rt::tick(vm));
-                r3 = Value::Int(t!(
-                    vm,
-                    19,
-                    3,
-                    t!(vm, 19, 3, rt::int(&r2))
-                        .checked_add(t!(vm, 19, 3, rt::int(&r1)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r3 = Value::Int(t!(vm, 19, 3, t!(vm, 19, 3, rt::int(&r2)).checked_add(t!(vm, 19, 3, rt::int(&r1))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 3, rt::tick(vm));
                 t!(vm, 19, 4, rt::store_state(vm, inst, 0, r3.clone()));
                 t!(vm, 19, 4, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r4 = t!(vm, 19, 5, rt::native(vm, 17, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r4 = t!(vm, 19, 5, rt::native(vm, 17, a)); }
                 t!(vm, 19, 5, rt::tick(vm));
                 r5 = Value::Int(3);
                 t!(vm, 19, 6, rt::tick(vm));
-                r6 = t!(
-                    vm,
-                    19,
-                    7,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r5)
-                );
+                r6 = t!(vm, 19, 7, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r5));
                 t!(vm, 19, 7, rt::tick(vm));
                 r7 = Value::Int(5);
                 t!(vm, 19, 8, rt::tick(vm));
-                r8 = t!(
-                    vm,
-                    19,
-                    9,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r7)
-                );
+                r8 = t!(vm, 19, 9, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r7));
                 t!(vm, 19, 9, rt::tick(vm));
                 r9 = Value::Int(7);
                 t!(vm, 19, 10, rt::tick(vm));
-                r10 = t!(
-                    vm,
-                    19,
-                    11,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r9)
-                );
+                r10 = t!(vm, 19, 11, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r9));
                 t!(vm, 19, 11, rt::tick(vm));
-                r11 = t!(
-                    vm,
-                    19,
-                    12,
-                    rt::list(vm, vec![r6.clone(), r8.clone(), r10.clone()])
-                );
+                r11 = t!(vm, 19, 12, rt::list(vm, vec![r6.clone(), r8.clone(), r10.clone()]));
                 t!(vm, 19, 12, rt::tick(vm));
                 r12 = Value::Int(1);
                 t!(vm, 19, 13, rt::tick(vm));
@@ -2793,65 +1879,30 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 16, rt::tick(vm));
                 r16 = t!(vm, 19, 17, rt::index(vm, &r11, &r15));
                 t!(vm, 19, 17, rt::tick(vm));
-                r17 = Value::Int(t!(
-                    vm,
-                    19,
-                    18,
-                    t!(vm, 19, 18, rt::int(&r14))
-                        .checked_add(t!(vm, 19, 18, rt::int(&r16)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r17 = Value::Int(t!(vm, 19, 18, t!(vm, 19, 18, rt::int(&r14)).checked_add(t!(vm, 19, 18, rt::int(&r16))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 18, rt::tick(vm));
-                {
-                    let src = r17.clone();
-                    let i0 = r12.clone();
-                    t!(
-                        vm,
-                        19,
-                        19,
-                        rt::set_path(vm, &mut r11, &[PathStep::Index(&i0)], src)
-                    );
-                }
+                { let src = r17.clone(); let i0 = r12.clone(); t!(vm, 19, 19, rt::set_path(vm, &mut r11, &[PathStep::Index(&i0)], src)); }
                 t!(vm, 19, 19, rt::tick(vm));
                 r18 = t!(vm, 19, 20, rt::load_state(vm, inst, 2));
                 t!(vm, 19, 20, rt::tick(vm));
                 r19 = match t!(vm, 19, 21, rt::memo_enter(vm, inst, 3)) {
                     Some(v) => v,
-                    None => {
-                        t!(vm, 19, 21, rt::depth(vm, depth));
-                        c3(vm, inst, depth + 1, r11.clone())?
-                    }
+                    None => { t!(vm, 19, 21, rt::depth(vm, depth)); c3(vm, inst, depth + 1, r11.clone())? }
                 };
                 t!(vm, 19, 21, rt::tick(vm));
-                r20 = Value::Int(t!(
-                    vm,
-                    19,
-                    22,
-                    t!(vm, 19, 22, rt::int(&r18))
-                        .checked_add(t!(vm, 19, 22, rt::int(&r19)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r20 = Value::Int(t!(vm, 19, 22, t!(vm, 19, 22, rt::int(&r18)).checked_add(t!(vm, 19, 22, rt::int(&r19))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 22, rt::tick(vm));
                 t!(vm, 19, 23, rt::store_state(vm, inst, 2, r20.clone()));
                 t!(vm, 19, 23, rt::tick(vm));
                 r21 = Value::Int(10);
                 t!(vm, 19, 24, rt::tick(vm));
-                r22 = t!(
-                    vm,
-                    19,
-                    25,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r21)
-                );
+                r22 = t!(vm, 19, 25, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r21));
                 t!(vm, 19, 25, rt::tick(vm));
                 r23 = Value::Int(0);
                 t!(vm, 19, 26, rt::tick(vm));
                 r24 = Value::bool(r22 == r23);
                 t!(vm, 19, 27, rt::tick(vm));
-                pc = if t!(vm, 19, 28, rt::int(&r24)) == 0 {
-                    35
-                } else {
-                    28
-                };
+                pc = if t!(vm, 19, 28, rt::int(&r24)) == 0 { 35 } else { 28 };
                 continue;
             }
             28 => {
@@ -2864,18 +1915,10 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 31, rt::tick(vm));
                 r28 = match t!(vm, 19, 32, rt::memo_enter(vm, inst, 3)) {
                     Some(v) => v,
-                    None => {
-                        t!(vm, 19, 32, rt::depth(vm, depth));
-                        c3(vm, inst, depth + 1, r27.clone())?
-                    }
+                    None => { t!(vm, 19, 32, rt::depth(vm, depth)); c3(vm, inst, depth + 1, r27.clone())? }
                 };
                 t!(vm, 19, 32, rt::tick(vm));
-                r29 = t!(
-                    vm,
-                    19,
-                    33,
-                    rt::list(vm, vec![r25.clone(), r26.clone(), r28.clone()])
-                );
+                r29 = t!(vm, 19, 33, rt::list(vm, vec![r25.clone(), r26.clone(), r28.clone()]));
                 t!(vm, 19, 33, rt::tick(vm));
                 t!(vm, 19, 34, rt::store_state(vm, inst, 1, r29.clone()));
                 t!(vm, 19, 34, rt::tick(vm));
@@ -2886,28 +1929,15 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 35, rt::tick(vm));
                 r30 = Value::Int(6);
                 t!(vm, 19, 36, rt::tick(vm));
-                r31 = t!(
-                    vm,
-                    19,
-                    37,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r30)
-                );
+                r31 = t!(vm, 19, 37, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r30));
                 t!(vm, 19, 37, rt::tick(vm));
                 r32 = t!(vm, 19, 38, rt::list(vm, vec![r31.clone()]));
                 t!(vm, 19, 38, rt::tick(vm));
                 r33 = Value::Int(4);
                 t!(vm, 19, 39, rt::tick(vm));
-                r34 = t!(
-                    vm,
-                    19,
-                    40,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r33)
-                );
+                r34 = t!(vm, 19, 40, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r33));
                 t!(vm, 19, 40, rt::tick(vm));
-                {
-                    let item = r34.clone();
-                    t!(vm, 19, 41, rt::push(vm, &mut r32, item));
-                }
+                { let item = r34.clone(); t!(vm, 19, 41, rt::push(vm, &mut r32, item)); }
                 t!(vm, 19, 41, rt::tick(vm));
                 r35 = Value::Int(0);
                 t!(vm, 19, 42, rt::tick(vm));
@@ -2918,18 +1948,9 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 45, rt::tick(vm));
                 r38 = Value::Int(9);
                 t!(vm, 19, 46, rt::tick(vm));
-                r39 = t!(
-                    vm,
-                    19,
-                    47,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r37, &r38)
-                );
+                r39 = t!(vm, 19, 47, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r37, &r38));
                 t!(vm, 19, 47, rt::tick(vm));
-                {
-                    let index = r36.clone();
-                    let item = r39.clone();
-                    t!(vm, 19, 48, rt::insert(vm, &mut r32, &index, item));
-                }
+                { let index = r36.clone(); let item = r39.clone(); t!(vm, 19, 48, rt::insert(vm, &mut r32, &index, item)); }
                 t!(vm, 19, 48, rt::tick(vm));
                 r40 = Value::Int(0);
                 t!(vm, 19, 49, rt::tick(vm));
@@ -2950,11 +1971,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 55, rt::tick(vm));
                 r47 = Value::bool(t!(vm, 19, 56, rt::int(&r46)) < t!(vm, 19, 56, rt::int(&r45)));
                 t!(vm, 19, 56, rt::tick(vm));
-                pc = if t!(vm, 19, 57, rt::int(&r47)) == 0 {
-                    65
-                } else {
-                    57
-                };
+                pc = if t!(vm, 19, 57, rt::int(&r47)) == 0 { 65 } else { 57 };
                 continue;
             }
             57 => {
@@ -2963,11 +1980,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 58, rt::tick(vm));
                 r49 = Value::bool(r48 == r42);
                 t!(vm, 19, 59, rt::tick(vm));
-                pc = if t!(vm, 19, 60, rt::int(&r49)) == 0 {
-                    62
-                } else {
-                    60
-                };
+                pc = if t!(vm, 19, 60, rt::int(&r49)) == 0 { 62 } else { 60 };
                 continue;
             }
             60 => {
@@ -2982,14 +1995,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 62, rt::tick(vm));
                 r51 = Value::Int(1);
                 t!(vm, 19, 63, rt::tick(vm));
-                r46 = Value::Int(t!(
-                    vm,
-                    19,
-                    64,
-                    t!(vm, 19, 64, rt::int(&r46))
-                        .checked_add(t!(vm, 19, 64, rt::int(&r51)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r46 = Value::Int(t!(vm, 19, 64, t!(vm, 19, 64, rt::int(&r46)).checked_add(t!(vm, 19, 64, rt::int(&r51))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 64, rt::tick(vm));
                 pc = 55;
                 continue;
@@ -2998,11 +2004,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 65, rt::tick(vm));
                 r41 = r44.clone();
                 t!(vm, 19, 66, rt::tick(vm));
-                pc = if t!(vm, 19, 67, rt::int(&r41)) == 0 {
-                    72
-                } else {
-                    67
-                };
+                pc = if t!(vm, 19, 67, rt::int(&r41)) == 0 { 72 } else { 67 };
                 continue;
             }
             67 => {
@@ -3021,21 +2023,14 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             72 => {
                 t!(vm, 19, 72, rt::tick(vm));
-                pc = if t!(vm, 19, 73, rt::int(&r41)) == 0 {
-                    77
-                } else {
-                    73
-                };
+                pc = if t!(vm, 19, 73, rt::int(&r41)) == 0 { 77 } else { 73 };
                 continue;
             }
             73 => {
                 t!(vm, 19, 73, rt::tick(vm));
                 r56 = Value::Int(1);
                 t!(vm, 19, 74, rt::tick(vm));
-                {
-                    let index = r56.clone();
-                    r57 = t!(vm, 19, 75, rt::remove(vm, &mut r32, &index));
-                }
+                { let index = r56.clone(); r57 = t!(vm, 19, 75, rt::remove(vm, &mut r32, &index)); }
                 t!(vm, 19, 75, rt::tick(vm));
                 t!(vm, 19, 76, rt::tick(vm));
                 pc = 77;
@@ -3057,37 +2052,21 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 81, rt::tick(vm));
                 r62 = Value::bool(t!(vm, 19, 82, rt::int(&r61)) < t!(vm, 19, 82, rt::int(&r60)));
                 t!(vm, 19, 82, rt::tick(vm));
-                pc = if t!(vm, 19, 83, rt::int(&r62)) == 0 {
-                    90
-                } else {
-                    83
-                };
+                pc = if t!(vm, 19, 83, rt::int(&r62)) == 0 { 90 } else { 83 };
                 continue;
             }
             83 => {
                 t!(vm, 19, 83, rt::tick(vm));
                 r63 = t!(vm, 19, 84, rt::index(vm, &r32, &r61));
                 t!(vm, 19, 84, rt::tick(vm));
-                r64 = t!(
-                    vm,
-                    19,
-                    85,
-                    rt::call_value(vm, inst, depth, &r58, &[r63.clone()])
-                );
+                r64 = t!(vm, 19, 85, rt::call_value(vm, inst, depth, &r58, &[r63.clone()]));
                 t!(vm, 19, 85, rt::tick(vm));
-                pc = if t!(vm, 19, 86, rt::int(&r64)) == 0 {
-                    87
-                } else {
-                    86
-                };
+                pc = if t!(vm, 19, 86, rt::int(&r64)) == 0 { 87 } else { 86 };
                 continue;
             }
             86 => {
                 t!(vm, 19, 86, rt::tick(vm));
-                {
-                    let item = r63.clone();
-                    t!(vm, 19, 87, rt::push(vm, &mut r59, item));
-                }
+                { let item = r63.clone(); t!(vm, 19, 87, rt::push(vm, &mut r59, item)); }
                 pc = 87;
                 continue;
             }
@@ -3095,14 +2074,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 87, rt::tick(vm));
                 r65 = Value::Int(1);
                 t!(vm, 19, 88, rt::tick(vm));
-                r61 = Value::Int(t!(
-                    vm,
-                    19,
-                    89,
-                    t!(vm, 19, 89, rt::int(&r61))
-                        .checked_add(t!(vm, 19, 89, rt::int(&r65)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r61 = Value::Int(t!(vm, 19, 89, t!(vm, 19, 89, rt::int(&r61)).checked_add(t!(vm, 19, 89, rt::int(&r65))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 89, rt::tick(vm));
                 pc = 81;
                 continue;
@@ -3121,30 +2093,16 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 95, rt::tick(vm));
                 r70 = Value::bool(r67 == r68);
                 t!(vm, 19, 96, rt::tick(vm));
-                pc = if t!(vm, 19, 97, rt::int(&r70)) != 0 {
-                    100
-                } else {
-                    97
-                };
+                pc = if t!(vm, 19, 97, rt::int(&r70)) != 0 { 100 } else { 97 };
                 continue;
             }
             97 => {
                 t!(vm, 19, 97, rt::tick(vm));
                 r71 = Value::Int(1);
                 t!(vm, 19, 98, rt::tick(vm));
-                r72 = Value::Int(t!(
-                    vm,
-                    19,
-                    99,
-                    t!(vm, 19, 99, rt::int(&r67))
-                        .checked_sub(t!(vm, 19, 99, rt::int(&r71)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r72 = Value::Int(t!(vm, 19, 99, t!(vm, 19, 99, rt::int(&r67)).checked_sub(t!(vm, 19, 99, rt::int(&r71))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 99, rt::tick(vm));
-                {
-                    let index = r72.clone();
-                    r69 = t!(vm, 19, 100, rt::remove(vm, &mut r32, &index));
-                }
+                { let index = r72.clone(); r69 = t!(vm, 19, 100, rt::remove(vm, &mut r32, &index)); }
                 pc = 100;
                 continue;
             }
@@ -3153,25 +2111,14 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 101, rt::tick(vm));
                 r73 = Value::bool(r69.is_nil());
                 t!(vm, 19, 102, rt::tick(vm));
-                pc = if t!(vm, 19, 103, rt::int(&r73)) != 0 {
-                    107
-                } else {
-                    103
-                };
+                pc = if t!(vm, 19, 103, rt::int(&r73)) != 0 { 107 } else { 103 };
                 continue;
             }
             103 => {
                 t!(vm, 19, 103, rt::tick(vm));
                 r74 = t!(vm, 19, 104, rt::load_state(vm, inst, 2));
                 t!(vm, 19, 104, rt::tick(vm));
-                r75 = Value::Int(t!(
-                    vm,
-                    19,
-                    105,
-                    t!(vm, 19, 105, rt::int(&r74))
-                        .checked_add(t!(vm, 19, 105, rt::int(&r69)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r75 = Value::Int(t!(vm, 19, 105, t!(vm, 19, 105, rt::int(&r74)).checked_add(t!(vm, 19, 105, rt::int(&r69))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 105, rt::tick(vm));
                 t!(vm, 19, 106, rt::store_state(vm, inst, 2, r75.clone()));
                 t!(vm, 19, 106, rt::tick(vm));
@@ -3182,11 +2129,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 107, rt::tick(vm));
                 r76 = Value::bool(r69.is_nil());
                 t!(vm, 19, 108, rt::tick(vm));
-                pc = if t!(vm, 19, 109, rt::int(&r76)) == 0 {
-                    110
-                } else {
-                    109
-                };
+                pc = if t!(vm, 19, 109, rt::int(&r76)) == 0 { 110 } else { 109 };
                 continue;
             }
             109 => {
@@ -3196,21 +2139,13 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             110 => {
                 t!(vm, 19, 110, rt::tick(vm));
-                {
-                    let k = rt::unreachable(vm);
-                    return Err(rt::at(vm, 19, 111, k));
-                }
+                { let k = rt::unreachable(vm); return Err(rt::at(vm, 19, 111, k)); }
             }
             111 => {
                 t!(vm, 19, 111, rt::tick(vm));
                 r77 = Value::Int(3);
                 t!(vm, 19, 112, rt::tick(vm));
-                r78 = t!(
-                    vm,
-                    19,
-                    113,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r77)
-                );
+                r78 = t!(vm, 19, 113, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r77));
                 t!(vm, 19, 113, rt::tick(vm));
                 r79 = t!(vm, 19, 114, rt::len(&r32));
                 t!(vm, 19, 114, rt::tick(vm));
@@ -3220,22 +2155,14 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 116, rt::tick(vm));
                 r82 = Value::bool(t!(vm, 19, 117, rt::int(&r78)) < t!(vm, 19, 117, rt::int(&r81)));
                 t!(vm, 19, 117, rt::tick(vm));
-                pc = if t!(vm, 19, 118, rt::int(&r82)) != 0 {
-                    121
-                } else {
-                    118
-                };
+                pc = if t!(vm, 19, 118, rt::int(&r82)) != 0 { 121 } else { 118 };
                 continue;
             }
             118 => {
                 t!(vm, 19, 118, rt::tick(vm));
                 r83 = Value::bool(t!(vm, 19, 119, rt::int(&r78)) < t!(vm, 19, 119, rt::int(&r79)));
                 t!(vm, 19, 119, rt::tick(vm));
-                pc = if t!(vm, 19, 120, rt::int(&r83)) == 0 {
-                    121
-                } else {
-                    120
-                };
+                pc = if t!(vm, 19, 120, rt::int(&r83)) == 0 { 121 } else { 120 };
                 continue;
             }
             120 => {
@@ -3248,25 +2175,14 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 121, rt::tick(vm));
                 r84 = Value::bool(r80.is_nil());
                 t!(vm, 19, 122, rt::tick(vm));
-                pc = if t!(vm, 19, 123, rt::int(&r84)) != 0 {
-                    127
-                } else {
-                    123
-                };
+                pc = if t!(vm, 19, 123, rt::int(&r84)) != 0 { 127 } else { 123 };
                 continue;
             }
             123 => {
                 t!(vm, 19, 123, rt::tick(vm));
                 r85 = t!(vm, 19, 124, rt::load_state(vm, inst, 2));
                 t!(vm, 19, 124, rt::tick(vm));
-                r86 = Value::Int(t!(
-                    vm,
-                    19,
-                    125,
-                    t!(vm, 19, 125, rt::int(&r85))
-                        .checked_add(t!(vm, 19, 125, rt::int(&r80)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r86 = Value::Int(t!(vm, 19, 125, t!(vm, 19, 125, rt::int(&r85)).checked_add(t!(vm, 19, 125, rt::int(&r80))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 125, rt::tick(vm));
                 t!(vm, 19, 126, rt::store_state(vm, inst, 2, r86.clone()));
                 t!(vm, 19, 126, rt::tick(vm));
@@ -3277,11 +2193,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 127, rt::tick(vm));
                 r87 = Value::bool(r80.is_nil());
                 t!(vm, 19, 128, rt::tick(vm));
-                pc = if t!(vm, 19, 129, rt::int(&r87)) == 0 {
-                    130
-                } else {
-                    129
-                };
+                pc = if t!(vm, 19, 129, rt::int(&r87)) == 0 { 130 } else { 129 };
                 continue;
             }
             129 => {
@@ -3291,10 +2203,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             130 => {
                 t!(vm, 19, 130, rt::tick(vm));
-                {
-                    let k = rt::unreachable(vm);
-                    return Err(rt::at(vm, 19, 131, k));
-                }
+                { let k = rt::unreachable(vm); return Err(rt::at(vm, 19, 131, k)); }
             }
             131 => {
                 t!(vm, 19, 131, rt::tick(vm));
@@ -3302,10 +2211,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 132, rt::tick(vm));
                 r89 = t!(vm, 19, 133, rt::load_state(vm, inst, 1));
                 t!(vm, 19, 133, rt::tick(vm));
-                {
-                    let item = r88.clone();
-                    t!(vm, 19, 134, rt::push(vm, &mut r89, item));
-                }
+                { let item = r88.clone(); t!(vm, 19, 134, rt::push(vm, &mut r89, item)); }
                 t!(vm, 19, 134, rt::tick(vm));
                 r90 = Value::Int(0);
                 t!(vm, 19, 135, rt::tick(vm));
@@ -3319,11 +2225,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 139, rt::tick(vm));
                 r94 = Value::bool(t!(vm, 19, 140, rt::int(&r93)) < t!(vm, 19, 140, rt::int(&r92)));
                 t!(vm, 19, 140, rt::tick(vm));
-                pc = if t!(vm, 19, 141, rt::int(&r94)) == 0 {
-                    147
-                } else {
-                    141
-                };
+                pc = if t!(vm, 19, 141, rt::int(&r94)) == 0 { 147 } else { 141 };
                 continue;
             }
             141 => {
@@ -3332,10 +2234,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 142, rt::tick(vm));
                 r96 = Value::Int(0);
                 t!(vm, 19, 143, rt::tick(vm));
-                {
-                    let len = r96.clone();
-                    t!(vm, 19, 144, rt::truncate(vm, &mut r95, &len));
-                }
+                { let len = r96.clone(); t!(vm, 19, 144, rt::truncate(vm, &mut r95, &len)); }
                 t!(vm, 19, 144, rt::tick(vm));
                 r97 = Value::Int(0);
                 t!(vm, 19, 145, rt::tick(vm));
@@ -3346,17 +2245,9 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             147 => {
                 t!(vm, 19, 147, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r98 = t!(vm, 19, 148, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r98 = t!(vm, 19, 148, rt::native(vm, 9, a)); }
                 t!(vm, 19, 148, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r98.clone());
-                    r99 = t!(vm, 19, 149, rt::native(vm, 29, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r98.clone()); r99 = t!(vm, 19, 149, rt::native(vm, 29, a)); }
                 t!(vm, 19, 149, rt::tick(vm));
                 r100 = r99.clone();
                 t!(vm, 19, 150, rt::tick(vm));
@@ -3368,84 +2259,41 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
             }
             152 => {
                 t!(vm, 19, 152, rt::tick(vm));
-                r103 =
-                    Value::bool(t!(vm, 19, 153, rt::int(&r102)) < t!(vm, 19, 153, rt::int(&r101)));
+                r103 = Value::bool(t!(vm, 19, 153, rt::int(&r102)) < t!(vm, 19, 153, rt::int(&r101)));
                 t!(vm, 19, 153, rt::tick(vm));
-                pc = if t!(vm, 19, 154, rt::int(&r103)) == 0 {
-                    172
-                } else {
-                    154
-                };
+                pc = if t!(vm, 19, 154, rt::int(&r103)) == 0 { 172 } else { 154 };
                 continue;
             }
             154 => {
                 t!(vm, 19, 154, rt::tick(vm));
                 r104 = t!(vm, 19, 155, rt::index(vm, &r100, &r102));
                 t!(vm, 19, 155, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r105 = t!(vm, 19, 156, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r105 = t!(vm, 19, 156, rt::native(vm, 9, a)); }
                 t!(vm, 19, 156, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r105.clone());
-                    a.push(r104.clone());
-                    r106 = t!(vm, 19, 157, rt::native(vm, 19, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r105.clone()); a.push(r104.clone()); r106 = t!(vm, 19, 157, rt::native(vm, 19, a)); }
                 t!(vm, 19, 157, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r106.clone());
-                    r107 = t!(vm, 19, 158, rt::native(vm, 30, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r106.clone()); r107 = t!(vm, 19, 158, rt::native(vm, 30, a)); }
                 t!(vm, 19, 158, rt::tick(vm));
                 r108 = Value::Float(f64::from_bits(0x4024000000000000));
                 t!(vm, 19, 159, rt::tick(vm));
                 r109 = t!(vm, 19, 160, rt::neg(Num::F32, &r108));
                 t!(vm, 19, 160, rt::tick(vm));
-                r110 = t!(
-                    vm,
-                    19,
-                    161,
-                    rt::arith(ArithOp::new(Arith::Lt, Num::F32), &r107, &r109)
-                );
+                r110 = t!(vm, 19, 161, rt::arith(ArithOp::new(Arith::Lt, Num::F32), &r107, &r109));
                 t!(vm, 19, 161, rt::tick(vm));
-                pc = if t!(vm, 19, 162, rt::int(&r110)) == 0 {
-                    169
-                } else {
-                    162
-                };
+                pc = if t!(vm, 19, 162, rt::int(&r110)) == 0 { 169 } else { 162 };
                 continue;
             }
             162 => {
                 t!(vm, 19, 162, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r111 = t!(vm, 19, 163, rt::native(vm, 9, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r111 = t!(vm, 19, 163, rt::native(vm, 9, a)); }
                 t!(vm, 19, 163, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r111.clone());
-                    a.push(r104.clone());
-                    r112 = t!(vm, 19, 164, rt::native(vm, 25, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r111.clone()); a.push(r104.clone()); r112 = t!(vm, 19, 164, rt::native(vm, 25, a)); }
                 t!(vm, 19, 164, rt::tick(vm));
                 r113 = Value::Int(1);
                 t!(vm, 19, 165, rt::tick(vm));
                 r114 = t!(vm, 19, 166, rt::load_state(vm, inst, 4));
                 t!(vm, 19, 166, rt::tick(vm));
-                r115 = Value::Int(t!(
-                    vm,
-                    19,
-                    167,
-                    t!(vm, 19, 167, rt::int(&r114))
-                        .checked_add(t!(vm, 19, 167, rt::int(&r113)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r115 = Value::Int(t!(vm, 19, 167, t!(vm, 19, 167, rt::int(&r114)).checked_add(t!(vm, 19, 167, rt::int(&r113))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 167, rt::tick(vm));
                 t!(vm, 19, 168, rt::store_state(vm, inst, 4, r115.clone()));
                 t!(vm, 19, 168, rt::tick(vm));
@@ -3456,14 +2304,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 169, rt::tick(vm));
                 r116 = Value::Int(1);
                 t!(vm, 19, 170, rt::tick(vm));
-                r102 = Value::Int(t!(
-                    vm,
-                    19,
-                    171,
-                    t!(vm, 19, 171, rt::int(&r102))
-                        .checked_add(t!(vm, 19, 171, rt::int(&r116)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r102 = Value::Int(t!(vm, 19, 171, t!(vm, 19, 171, rt::int(&r102)).checked_add(t!(vm, 19, 171, rt::int(&r116))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 171, rt::tick(vm));
                 pc = 152;
                 continue;
@@ -3472,22 +2313,13 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 172, rt::tick(vm));
                 r117 = Value::Int(97);
                 t!(vm, 19, 173, rt::tick(vm));
-                r118 = t!(
-                    vm,
-                    19,
-                    174,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r117)
-                );
+                r118 = t!(vm, 19, 174, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r4, &r117));
                 t!(vm, 19, 174, rt::tick(vm));
                 r119 = Value::Int(96);
                 t!(vm, 19, 175, rt::tick(vm));
                 r120 = Value::bool(r118 == r119);
                 t!(vm, 19, 176, rt::tick(vm));
-                pc = if t!(vm, 19, 177, rt::int(&r120)) == 0 {
-                    186
-                } else {
-                    177
-                };
+                pc = if t!(vm, 19, 177, rt::int(&r120)) == 0 { 186 } else { 177 };
                 continue;
             }
             177 => {
@@ -3496,14 +2328,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 19, 178, rt::tick(vm));
                 r122 = t!(vm, 19, 179, rt::load_state(vm, inst, 3));
                 t!(vm, 19, 179, rt::tick(vm));
-                r123 = Value::Int(t!(
-                    vm,
-                    19,
-                    180,
-                    t!(vm, 19, 180, rt::int(&r122))
-                        .checked_add(t!(vm, 19, 180, rt::int(&r121)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r123 = Value::Int(t!(vm, 19, 180, t!(vm, 19, 180, rt::int(&r122)).checked_add(t!(vm, 19, 180, rt::int(&r121))).ok_or(FaultKind::Overflow)));
                 t!(vm, 19, 180, rt::tick(vm));
                 t!(vm, 19, 181, rt::store_state(vm, inst, 3, r123.clone()));
                 t!(vm, 19, 181, rt::tick(vm));
@@ -3529,13 +2354,7 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
     }
 }
 
-fn s19(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s19(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c19(vm, inst, depth, args[0].clone())
 }
 
@@ -3556,13 +2375,7 @@ fn c20(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s20(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s20(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c20(vm, inst, depth)
 }
 
@@ -3583,13 +2396,7 @@ fn c21(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s21(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s21(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c21(vm, inst, depth)
 }
 
@@ -3610,13 +2417,7 @@ fn c22(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s22(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s22(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c22(vm, inst, depth)
 }
 
@@ -3637,13 +2438,7 @@ fn c23(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s23(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s23(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c23(vm, inst, depth)
 }
 
@@ -3664,13 +2459,7 @@ fn c24(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s24(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s24(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c24(vm, inst, depth)
 }
 
@@ -3694,13 +2483,7 @@ fn c25(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
     }
 }
 
-fn s25(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s25(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c25(vm, inst, depth, args[0].clone())
 }
 
@@ -3747,11 +2530,7 @@ fn c26(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
         match pc {
             0 => {
                 t!(vm, 26, 0, rt::tick(vm));
-                {
-                    let mut a = rt::scratch(vm);
-                    a.push(r0.clone());
-                    r1 = t!(vm, 26, 1, rt::native(vm, 17, a));
-                }
+                { let mut a = rt::scratch(vm); a.push(r0.clone()); r1 = t!(vm, 26, 1, rt::native(vm, 17, a)); }
                 t!(vm, 26, 1, rt::tick(vm));
                 r2 = Value::Int(0);
                 t!(vm, 26, 2, rt::tick(vm));
@@ -3771,11 +2550,7 @@ fn c26(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 26, 7, rt::tick(vm));
                 r8 = Value::bool(t!(vm, 26, 8, rt::int(&r6)) < t!(vm, 26, 8, rt::int(&r7)));
                 t!(vm, 26, 8, rt::tick(vm));
-                pc = if t!(vm, 26, 9, rt::int(&r8)) == 0 {
-                    38
-                } else {
-                    9
-                };
+                pc = if t!(vm, 26, 9, rt::int(&r8)) == 0 { 38 } else { 9 };
                 continue;
             }
             9 => {
@@ -3788,117 +2563,53 @@ fn c26(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 26, 12, rt::tick(vm));
                 r12 = Value::Int(1103);
                 t!(vm, 26, 13, rt::tick(vm));
-                r13 = Value::Int(t!(
-                    vm,
-                    26,
-                    14,
-                    t!(vm, 26, 14, rt::int(&r11))
-                        .checked_mul(t!(vm, 26, 14, rt::int(&r12)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r13 = Value::Int(t!(vm, 26, 14, t!(vm, 26, 14, rt::int(&r11)).checked_mul(t!(vm, 26, 14, rt::int(&r12))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 14, rt::tick(vm));
                 r14 = Value::Int(7);
                 t!(vm, 26, 15, rt::tick(vm));
-                r15 = Value::Int(t!(
-                    vm,
-                    26,
-                    16,
-                    t!(vm, 26, 16, rt::int(&r1))
-                        .checked_mul(t!(vm, 26, 16, rt::int(&r14)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r15 = Value::Int(t!(vm, 26, 16, t!(vm, 26, 16, rt::int(&r1)).checked_mul(t!(vm, 26, 16, rt::int(&r14))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 16, rt::tick(vm));
-                r16 = Value::Int(t!(
-                    vm,
-                    26,
-                    17,
-                    t!(vm, 26, 17, rt::int(&r13))
-                        .checked_add(t!(vm, 26, 17, rt::int(&r15)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r16 = Value::Int(t!(vm, 26, 17, t!(vm, 26, 17, rt::int(&r13)).checked_add(t!(vm, 26, 17, rt::int(&r15))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 17, rt::tick(vm));
-                r17 = Value::Int(t!(
-                    vm,
-                    26,
-                    18,
-                    t!(vm, 26, 18, rt::int(&r16))
-                        .checked_add(t!(vm, 26, 18, rt::int(&r9)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r17 = Value::Int(t!(vm, 26, 18, t!(vm, 26, 18, rt::int(&r16)).checked_add(t!(vm, 26, 18, rt::int(&r9))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 18, rt::tick(vm));
                 r18 = Value::Int(9973);
                 t!(vm, 26, 19, rt::tick(vm));
-                r19 = t!(
-                    vm,
-                    26,
-                    20,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r17, &r18)
-                );
+                r19 = t!(vm, 26, 20, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r17, &r18));
                 t!(vm, 26, 20, rt::tick(vm));
                 r20 = r9.clone();
                 t!(vm, 26, 21, rt::tick(vm));
                 r21 = t!(vm, 26, 22, rt::load_state(vm, inst, 0));
                 t!(vm, 26, 22, rt::tick(vm));
-                {
-                    let src = r19.clone();
-                    let i0 = r20.clone();
-                    t!(
-                        vm,
-                        26,
-                        23,
-                        rt::set_path(vm, &mut r21, &[PathStep::Index(&i0)], src)
-                    );
-                }
+                { let src = r19.clone(); let i0 = r20.clone(); t!(vm, 26, 23, rt::set_path(vm, &mut r21, &[PathStep::Index(&i0)], src)); }
                 t!(vm, 26, 23, rt::tick(vm));
                 t!(vm, 26, 24, rt::store_state(vm, inst, 0, r21.clone()));
                 t!(vm, 26, 24, rt::tick(vm));
                 r22 = Value::Int(101);
                 t!(vm, 26, 25, rt::tick(vm));
-                r23 = t!(
-                    vm,
-                    26,
-                    26,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r19, &r22)
-                );
+                r23 = t!(vm, 26, 26, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r19, &r22));
                 t!(vm, 26, 26, rt::tick(vm));
-                r24 = Value::Int(t!(
-                    vm,
-                    26,
-                    27,
-                    t!(vm, 26, 27, rt::int(&r2))
-                        .checked_add(t!(vm, 26, 27, rt::int(&r23)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r24 = Value::Int(t!(vm, 26, 27, t!(vm, 26, 27, rt::int(&r2)).checked_add(t!(vm, 26, 27, rt::int(&r23))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 27, rt::tick(vm));
                 r2 = r24.clone();
                 t!(vm, 26, 28, rt::tick(vm));
                 r25 = Value::Float(f64::from_bits(0x3feff7ced916872b));
                 t!(vm, 26, 29, rt::tick(vm));
-                r26 =
-                    Value::Float(t!(vm, 26, 30, rt::float(&r3)) * t!(vm, 26, 30, rt::float(&r25)));
+                r26 = Value::Float(t!(vm, 26, 30, rt::float(&r3)) * t!(vm, 26, 30, rt::float(&r25)));
                 t!(vm, 26, 30, rt::tick(vm));
                 r27 = t!(vm, 26, 31, rt::cast(Num::I64, Num::F64, &r19));
                 t!(vm, 26, 31, rt::tick(vm));
                 r28 = Value::Float(f64::from_bits(0x3f50624dd2f1a9fc));
                 t!(vm, 26, 32, rt::tick(vm));
-                r29 =
-                    Value::Float(t!(vm, 26, 33, rt::float(&r27)) * t!(vm, 26, 33, rt::float(&r28)));
+                r29 = Value::Float(t!(vm, 26, 33, rt::float(&r27)) * t!(vm, 26, 33, rt::float(&r28)));
                 t!(vm, 26, 33, rt::tick(vm));
-                r30 =
-                    Value::Float(t!(vm, 26, 34, rt::float(&r26)) + t!(vm, 26, 34, rt::float(&r29)));
+                r30 = Value::Float(t!(vm, 26, 34, rt::float(&r26)) + t!(vm, 26, 34, rt::float(&r29)));
                 t!(vm, 26, 34, rt::tick(vm));
                 r3 = r30.clone();
                 t!(vm, 26, 35, rt::tick(vm));
                 r31 = Value::Int(1);
                 t!(vm, 26, 36, rt::tick(vm));
-                r6 = Value::Int(t!(
-                    vm,
-                    26,
-                    37,
-                    t!(vm, 26, 37, rt::int(&r6))
-                        .checked_add(t!(vm, 26, 37, rt::int(&r31)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r6 = Value::Int(t!(vm, 26, 37, t!(vm, 26, 37, rt::int(&r6)).checked_add(t!(vm, 26, 37, rt::int(&r31))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 37, rt::tick(vm));
                 pc = 7;
                 continue;
@@ -3907,23 +2618,11 @@ fn c26(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 26, 38, rt::tick(vm));
                 r32 = t!(vm, 26, 39, rt::load_state(vm, inst, 2));
                 t!(vm, 26, 39, rt::tick(vm));
-                r33 = Value::Int(t!(
-                    vm,
-                    26,
-                    40,
-                    t!(vm, 26, 40, rt::int(&r32))
-                        .checked_add(t!(vm, 26, 40, rt::int(&r2)))
-                        .ok_or(FaultKind::Overflow)
-                ));
+                r33 = Value::Int(t!(vm, 26, 40, t!(vm, 26, 40, rt::int(&r32)).checked_add(t!(vm, 26, 40, rt::int(&r2))).ok_or(FaultKind::Overflow)));
                 t!(vm, 26, 40, rt::tick(vm));
                 r34 = Value::Int(1000003);
                 t!(vm, 26, 41, rt::tick(vm));
-                r35 = t!(
-                    vm,
-                    26,
-                    42,
-                    rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r33, &r34)
-                );
+                r35 = t!(vm, 26, 42, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r33, &r34));
                 t!(vm, 26, 42, rt::tick(vm));
                 t!(vm, 26, 43, rt::store_state(vm, inst, 2, r35.clone()));
                 t!(vm, 26, 43, rt::tick(vm));
@@ -3938,13 +2637,7 @@ fn c26(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
     }
 }
 
-fn s26(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s26(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c26(vm, inst, depth, args[0].clone())
 }
 
@@ -4052,48 +2745,7 @@ fn c27(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                 t!(vm, 27, 31, rt::tick(vm));
                 r31 = Value::Int(3431);
                 t!(vm, 27, 32, rt::tick(vm));
-                r32 = t!(
-                    vm,
-                    27,
-                    33,
-                    rt::list(
-                        vm,
-                        vec![
-                            r0.clone(),
-                            r1.clone(),
-                            r2.clone(),
-                            r3.clone(),
-                            r4.clone(),
-                            r5.clone(),
-                            r6.clone(),
-                            r7.clone(),
-                            r8.clone(),
-                            r9.clone(),
-                            r10.clone(),
-                            r11.clone(),
-                            r12.clone(),
-                            r13.clone(),
-                            r14.clone(),
-                            r15.clone(),
-                            r16.clone(),
-                            r17.clone(),
-                            r18.clone(),
-                            r19.clone(),
-                            r20.clone(),
-                            r21.clone(),
-                            r22.clone(),
-                            r23.clone(),
-                            r24.clone(),
-                            r25.clone(),
-                            r26.clone(),
-                            r27.clone(),
-                            r28.clone(),
-                            r29.clone(),
-                            r30.clone(),
-                            r31.clone()
-                        ]
-                    )
-                );
+                r32 = t!(vm, 27, 33, rt::list(vm, vec![r0.clone(), r1.clone(), r2.clone(), r3.clone(), r4.clone(), r5.clone(), r6.clone(), r7.clone(), r8.clone(), r9.clone(), r10.clone(), r11.clone(), r12.clone(), r13.clone(), r14.clone(), r15.clone(), r16.clone(), r17.clone(), r18.clone(), r19.clone(), r20.clone(), r21.clone(), r22.clone(), r23.clone(), r24.clone(), r25.clone(), r26.clone(), r27.clone(), r28.clone(), r29.clone(), r30.clone(), r31.clone()]));
                 t!(vm, 27, 33, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 27, std::mem::take(&mut r32)));
             }
@@ -4102,13 +2754,7 @@ fn c27(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s27(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s27(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c27(vm, inst, depth)
 }
 
@@ -4129,13 +2775,7 @@ fn c28(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s28(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s28(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c28(vm, inst, depth)
 }
 
@@ -4156,12 +2796,6 @@ fn c29(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
     }
 }
 
-fn s29(
-    vm: &mut Vm,
-    inst: &mut Instance,
-    depth: usize,
-    args: &[Value],
-    caps: &[Value],
-) -> Result<Value, FaultKind> {
+fn s29(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Value]) -> Result<Value, FaultKind> {
     c29(vm, inst, depth)
 }
