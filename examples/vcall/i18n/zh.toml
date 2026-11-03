@@ -1,0 +1,130 @@
+[app]
+name = "vcall"
+
+[tab]
+chats = "消息"
+contacts = "通讯录"
+discover = "发现"
+me = "我"
+
+[time]
+clock = "{at, time, short}"
+yesterday = "昨天"
+date = "{on, date, short}"
+yesterday_at = "昨天 {at, time, short}"
+weekday_at = "{day} {at, time, short}"
+date_at = "{on, date, short} {at, time, short}"
+
+[day]
+monday = "星期一"
+tuesday = "星期二"
+wednesday = "星期三"
+thursday = "星期四"
+friday = "星期五"
+saturday = "星期六"
+sunday = "星期日"
+
+[preview]
+picture = "[图片]"
+voice = "[语音] {seconds}″"
+from = "{name}：{text}"
+muted = "[{count}条] {text}"
+hidden = "收到一条新消息"
+
+[chats]
+title = "消息"
+new = "发起聊天"
+search = "搜索"
+none = "没有找到聊天"
+none_detail = "没有与“{query}”相关的内容"
+pick = "选一个聊天开始吧"
+
+[chat]
+back = "消息"
+voice = "按住说话"
+placeholder = "发消息"
+message = "消息"
+emoji = "表情"
+send = "发送"
+more = "更多"
+details = "聊天信息"
+messages = "聊天记录"
+typing = "对方正在输入…"
+group_title = "{title}（{count}）"
+
+[extra]
+album = "相册"
+camera = "拍摄"
+video_call = "视频通话"
+voice_call = "语音通话"
+location = "位置"
+file = "文件"
+card = "个人名片"
+favorite = "收藏"
+location_text = "📍 我在这儿：香山公园东门"
+sent = "[{what}]"
+
+[notice]
+soon = "发起新聊天即将上线"
+calling = "正在呼叫 {name}…"
+later = "「{what}」将在后续版本推出"
+
+[contacts]
+title = "通讯录"
+new_friends = "新的朋友"
+groups = "群聊"
+tags = "标签"
+official = "公众号"
+add = "添加朋友"
+index = "索引"
+jump = "跳到 {letter}"
+count = "{count, plural, other {# 位朋友}}"
+more = "更多"
+vid = "vcall 号：{vid}"
+region = "地区：{region}"
+signature = "个性签名"
+no_moments = "还没有发过动态"
+message = "发消息"
+pick = "选一位朋友查看名片"
+
+[discover]
+title = "发现"
+moments = "朋友圈"
+scan = "扫一扫"
+shake = "摇一摇"
+nearby = "附近"
+apps = "小程序"
+elsewhere = "演示里这个角落还空着。"
+
+[moments]
+like = "赞"
+unlike = "取消赞"
+comment = "评论"
+post = "发动态"
+said = "：{text}"
+
+[me]
+title = "我"
+profile = "我的资料"
+status = "+ 状态"
+moments = "我的朋友圈"
+stickers = "表情"
+alerts_title = "新消息通知"
+alerts = "新消息提醒"
+alerts_detail = "收到消息时显示横幅"
+sound = "声音"
+preview = "通知显示消息详情"
+preview_detail = "在聊天列表里显示消息内容"
+general = "通用"
+appearance = "深色模式"
+dark = "已开启"
+light = "已关闭"
+appearance_detail = "vcall 跟随系统外观，可在系统设置中切换。"
+language = "语言"
+language_value = "简体中文"
+window = "窗口"
+compact = "紧凑"
+medium = "中等"
+expanded = "宽屏"
+about = "关于 vcall"
+version = "版本 {version}"
