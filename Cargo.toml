@@ -51,6 +51,7 @@ members = [
     "examples/10-custom-shader",
     "examples/materials",
     "examples/larder",
+    "examples/vcall",
     "examples/11-native-widget",
     "examples/11-native-widget/gauge",
     "examples/pointer",

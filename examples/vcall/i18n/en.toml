@@ -1,0 +1,69 @@
+[app]
+name = "vcall"
+
+[tab]
+chats = "Chats"
+contacts = "Contacts"
+discover = "Discover"
+me = "Me"
+
+[time]
+clock = "{at, time, short}"
+yesterday = "Yesterday"
+date = "{on, date, short}"
+yesterday_at = "Yesterday {at, time, short}"
+weekday_at = "{day} {at, time, short}"
+date_at = "{on, date, short} {at, time, short}"
+
+[day]
+monday = "Monday"
+tuesday = "Tuesday"
+wednesday = "Wednesday"
+thursday = "Thursday"
+friday = "Friday"
+saturday = "Saturday"
+sunday = "Sunday"
+
+[preview]
+picture = "[Photo]"
+voice = "[Voice] {seconds}″"
+from = "{name}: {text}"
+muted = "[{count} new] {text}"
+hidden = "New message"
+
+[chats]
+title = "Chats"
+new = "New chat"
+search = "Search"
+none = "No chats found"
+none_detail = "Nothing matches “{query}”"
+pick = "Pick a chat to start talking"
+
+[chat]
+back = "Chats"
+voice = "Hold to talk"
+placeholder = "Message"
+message = "Message"
+emoji = "Emoji"
+send = "Send"
+more = "More"
+details = "Chat info"
+messages = "Messages"
+typing = "typing…"
+group_title = "{title} ({count})"
+
+[extra]
+album = "Album"
+camera = "Camera"
+video_call = "Video call"
+voice_call = "Voice call"
+location = "Location"
+file = "File"
+card = "Contact card"
+favorite = "Favorites"
+location_text = "📍 I'm here: 香山公园东门 Fragrant Hills, East Gate"
+sent = "[{what}]"
+
+[notice]
+soon = "Starting new chats is coming soon"
+calling = "Calling {name}…"

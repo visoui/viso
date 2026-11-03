@@ -1,0 +1,22 @@
+[package]
+name = "viso-example-vcall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A messenger written in `.vs`: conversations with their message bubbles and
+# a composer, an address book filed A to Z, a feed of friends' moments and a
+# page of one's own settings. On a wide window a rail of sections sits beside
+# the list and the open conversation; on a medium one the conversation opens
+# over the list; on a narrow one a tab bar runs along the bottom. Everything
+# it shows is made up and stays on the device.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true
