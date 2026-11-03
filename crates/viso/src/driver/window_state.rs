@@ -108,6 +108,7 @@ impl WindowState {
             revealed: None,
             caret_due: None,
             animation_due: None,
+            beat_due: None,
             players: playback::Players::default(),
             videos: videos::Videos::default(),
             video_step: videos::Step::default(),

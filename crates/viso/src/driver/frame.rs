@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use viso_gpu::GpuBackend;
 use viso_platform::{LogicalInsets, LogicalRect, RawWindowHandle, WindowId};
-use viso_runtime::{FramePhase, RuntimeCx};
+use viso_runtime::{FramePhase, Instant, RuntimeCx};
 use viso_ui::context::UpdateCx;
 use viso_ui::{
     BuildCx, DirtyCause, DirtyClass, ImeEvent, KeyEvent, KeyRouter, LinkPointer, Modifiers,
@@ -937,6 +937,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 .into_iter()
                 .chain(ws.caret_due)
                 .chain(ws.animation_due)
+                .chain(ws.beat_due)
                 .chain(ws.video_step.due)
                 .chain(ws.text_due)
                 .chain(ws.lost_gpu.map(|l| l.due))
@@ -2227,12 +2228,16 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // Text the worker still owes is committed by a later frame,
                     // so keep beating until it lands, and while the window owes
                     // one.
+                    ws.beat_due = None;
                     if ws.is_animating()
                         || ws.text_work_pending()
                         || viso_ui::work::inline_pending()
                         || ws.owes_frame()
                     {
-                        cx.request_redraw(ws.window);
+                        match unpaced_beat(presented_nothing(ws), cx.frame_now()) {
+                            Some(due) => ws.beat_due = Some(due),
+                            None => cx.request_redraw(ws.window),
+                        }
                     }
                 }
                 self.watch_budget(cx);
@@ -2321,10 +2326,11 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         scripted
             || !self.captures.is_empty()
             || self.windows.iter().any(|w| {
-                w.is_animating()
-                    || w.text_work_pending()
-                    || viso_ui::work::inline_pending()
-                    || w.owes_frame()
+                w.beat_due.is_none()
+                    && (w.is_animating()
+                        || w.text_work_pending()
+                        || viso_ui::work::inline_pending()
+                        || w.owes_frame())
             })
     }
 
@@ -2345,6 +2351,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     .into_iter()
                     .chain(w.caret_due)
                     .chain(w.animation_due)
+                    .chain(w.beat_due)
                     .chain(w.video_step.due)
                     .chain(w.text_due)
                     .chain(w.lost_gpu.map(|l| l.due))
@@ -2352,6 +2359,36 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             .chain(self.places.deadline())
             .chain(self.sleeps.earliest())
             .min()
+    }
+}
+
+/// The least time between beats of a window whose frames present nothing.
+const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8_333);
+
+/// When a window that keeps asking for frames beats next, given whether its
+/// frame at `now` presented nothing: presenting waits for the display, and
+/// a frame that skips it would otherwise run the next at once, round and
+/// round. `None` beats at once.
+fn unpaced_beat(presented_nothing: bool, now: Instant) -> Option<Instant> {
+    presented_nothing.then(|| now + UNPRESENTED_BEAT)
+}
+
+/// Whether `ws`'s last frame presented nothing: its window is hidden, or
+/// nothing on it changed. A headless build steps its own clock beat by beat,
+/// so there it is never so.
+fn presented_nothing(ws: &WindowState) -> bool {
+    #[cfg(not(feature = "headless"))]
+    {
+        ws.hidden
+            || ws
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.renderer.last_damage().is_empty())
+    }
+    #[cfg(feature = "headless")]
+    {
+        let _ = ws;
+        false
     }
 }
 
@@ -2369,4 +2406,21 @@ fn report_cycle(
     #[cfg(not(feature = "hot-reload"))]
     let _ = ws;
     eprintln!("[viso] {cycle}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_that_presents_nothing_waits_out_a_refresh_for_the_next() {
+        let now = Instant::now();
+        assert_eq!(
+            unpaced_beat(false, now),
+            None,
+            "a presented frame beats at once"
+        );
+        let due = unpaced_beat(true, now).expect("a deferred beat");
+        assert!(due > now && due <= now + std::time::Duration::from_millis(17));
+    }
 }
