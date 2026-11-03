@@ -134,7 +134,7 @@ pub(crate) struct LayoutJob {
     pub(crate) style: FallbackStyle,
     /// The styles of its spans, when it has any that shape apart.
     pub(crate) rich: Option<Arc<RichShape>>,
-    pub(crate) locale: String,
+    pub(crate) locale: Arc<str>,
     /// How many lines the paragraph shows and how text it cuts off ends.
     pub(crate) limit: LineLimit,
     /// The base direction its paragraphs resolve under.
@@ -782,7 +782,7 @@ impl WorkerState {
             scale: 1.0,
             raise: 0.0,
         };
-        let locale = job.locale.as_str();
+        let locale = &*job.locale;
         let mut shape = |text: &str, direction: Direction, style: u16| {
             let style = RichShape::style(rich.as_deref(), own, style);
             self.style = style.fallback;

@@ -456,7 +456,7 @@ struct LayoutTarget {
     style: FallbackStyle,
     /// The styles its spans shape in, when any shape apart.
     rich: Option<Arc<RichShape>>,
-    locale: String,
+    locale: Arc<str>,
     limit: LineLimit,
     /// The base direction its paragraphs resolve under.
     direction: BaseDirection,
@@ -493,7 +493,7 @@ impl LayoutTarget {
         key: TargetKey,
         rich: &Option<Arc<RichShape>>,
     ) -> bool {
-        *self.text == *text && self.locale == locale && self.key() == key && self.rich == *rich
+        *self.text == *text && *self.locale == *locale && self.key() == key && self.rich == *rich
     }
 
     /// The text's own style.
@@ -633,6 +633,9 @@ pub(crate) struct TextShaper {
     slots: crate::slot_map::SlotMap<ParagraphSlot, Box<TextSlot>>,
     /// Slots whose target changed since the last dispatch.
     pending: Vec<ParagraphSlot>,
+    /// The locale the latest layout target named, shared by the next that
+    /// names it too.
+    last_locale: Arc<str>,
     /// Slots holding the layout they drew before the one committed this
     /// frame, until the frame's layout settles.
     priors: Vec<ParagraphSlot>,
@@ -760,6 +763,7 @@ impl TextShaper {
             primary_queries: 0,
             next_asset: 0,
             slots: Default::default(),
+            last_locale: Arc::from(""),
             pending: Vec::new(),
             priors: Vec::new(),
             worker: TextWorker::spawn(budgets.shaping_cache_bytes, crate::footprint::workers() > 0),
@@ -1681,7 +1685,7 @@ impl TextShaper {
                     base,
                     style: key.style,
                     rich,
-                    locale: locale.to_owned(),
+                    locale: self.locale_of(locale),
                     limit: key.limit,
                     direction: key.direction,
                 };
@@ -2105,6 +2109,14 @@ impl TextShaper {
         true
     }
 
+    /// `locale`, shared with the latest target that named it.
+    fn locale_of(&mut self, locale: &str) -> Arc<str> {
+        if *self.last_locale != *locale {
+            self.last_locale = Arc::from(locale);
+        }
+        self.last_locale.clone()
+    }
+
     /// Send every queued layout and coverage request to the worker in one
     /// batch.
     pub(crate) fn dispatch(&mut self) {
@@ -2161,7 +2173,9 @@ impl TextShaper {
             self.in_flight += 1;
         }
         if !self.outbox.is_empty() {
-            self.worker.send(std::mem::take(&mut self.outbox));
+            // The next batch is likely the size of this one.
+            let next = Vec::with_capacity(self.outbox.len());
+            self.worker.send(std::mem::replace(&mut self.outbox, next));
         }
     }
 
