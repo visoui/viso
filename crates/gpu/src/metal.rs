@@ -6,7 +6,9 @@
 //! ## Design decisions
 //!
 //! - **Buffers use `StorageModeShared`** (`contents()` + memcpy). On
-//!   Apple-Silicon UMA this avoids explicit-flush bookkeeping.
+//!   Apple-Silicon UMA this avoids explicit-flush bookkeeping. A write into a
+//!   buffer a frame in flight still reads is staged in a shared upload buffer
+//!   and blitted in ahead of the next pass, so the CPU never waits for it.
 //! - **No `MTLVertexDescriptor`.** The Quad vertex shader generates the four
 //!   corner positions from `vertex_id` and reads per-instance data from a raw
 //!   buffer bound at index 1 (the same convention as the RHI's `DrawCommand`).
@@ -34,12 +36,12 @@ use objc2_core_foundation::{CFRetained, CGRect, CGSize};
 use objc2_foundation::NSString;
 use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandBufferError, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLCullMode,
-    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType,
-    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
+    MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice,
+    MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily,
+    MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
     MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLScissorRect, MTLSize,
     MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport, MTLWinding,
@@ -68,9 +70,36 @@ struct MetalBuffer {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// Allocated size in bytes.
     len: usize,
-    /// The latest epoch a draw read it in: a write waits for that frame.
+    /// The latest epoch a draw read it in, or a staged write was copied
+    /// into it in: a write while that frame may run is staged.
     read_at: Cell<u64>,
+    /// Whether a draw or a staged copy ever used it.
+    used: Cell<bool>,
 }
+
+/// A shared upload buffer the bytes of staged writes are copied out of.
+struct Staging {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    len: usize,
+    /// The latest epoch whose copies read it.
+    epoch: u64,
+}
+
+/// A staged write: `len` bytes from staging buffer `staging` at `from`, to
+/// be copied into `dst` at `to` before the next pass.
+struct StagedCopy {
+    staging: usize,
+    from: usize,
+    dst: Retained<ProtocolObject<dyn MTLBuffer>>,
+    to: usize,
+    len: usize,
+}
+
+/// The smallest staging buffer made.
+const STAGING_MIN: usize = 256 * 1024;
+
+/// The largest staging buffer kept once no frame reads it.
+const STAGING_KEEP: usize = 4 * 1024 * 1024;
 
 /// A GPU texture: the `MTLTexture` plus its format (to compute the row stride
 /// on `write_texture`), and the IOSurface it samples when imported.
@@ -299,6 +328,12 @@ pub struct MetalBackend {
     /// The command buffer the current frame's passes encode into, committed
     /// with its present: one submission a frame rather than one a pass.
     open: RefCell<Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>>,
+    /// Upload buffers for writes into buffers a frame in flight reads.
+    staging: Vec<Staging>,
+    /// The staging buffer the current writes fill, and how far.
+    staging_at: Option<(usize, usize)>,
+    /// The staged writes not yet encoded, in the order they were made.
+    copies: RefCell<Vec<StagedCopy>>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
@@ -388,6 +423,9 @@ impl MetalBackend {
             library_compiles: Arc::new(AtomicU64::new(0)),
             committed: Vec::new(),
             open: RefCell::new(None),
+            staging: Vec::new(),
+            staging_at: None,
+            copies: RefCell::new(Vec::new()),
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
                 slots: Default::default(),
@@ -409,7 +447,95 @@ impl MetalBackend {
     fn bound(&self, id: BufferId) -> &MetalBuffer {
         let buffer = self.buffer(id);
         buffer.read_at.set(self.current_epoch.0);
+        buffer.used.set(true);
         buffer
+    }
+
+    /// Copy `bytes` into a staging buffer and note the copy into buffer
+    /// `id` at `offset`, for the next pass to encode first. A buffer a
+    /// frame in flight reads is so written without waiting for the frame.
+    fn stage(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
+        let epoch = self.current_epoch.0;
+        let done = self.completed.load(Ordering::Acquire);
+        let len = bytes.len();
+        let fits = |s: &Staging, at: usize| at + len <= s.len;
+        let (staging, from) = match self.staging_at {
+            Some((s, at)) if fits(&self.staging[s], at) => (s, at),
+            _ => {
+                let free = self
+                    .staging
+                    .iter()
+                    .position(|s| s.epoch < done && fits(s, 0));
+                let s = match free {
+                    Some(s) => s,
+                    None => {
+                        let size = (len * 2).max(STAGING_MIN).next_power_of_two();
+                        let buffer = self
+                            .device
+                            .newBufferWithLength_options(
+                                size,
+                                MTLResourceOptions::StorageModeShared,
+                            )
+                            .expect("failed to allocate a Metal staging buffer");
+                        self.staging.push(Staging {
+                            buffer,
+                            len: size,
+                            epoch: 0,
+                        });
+                        self.staging.len() - 1
+                    }
+                };
+                (s, 0)
+            }
+        };
+        let st = &mut self.staging[staging];
+        st.epoch = epoch;
+        // SAFETY: a shared-storage buffer's bytes are CPU-visible through
+        // `contents()`; `from + len` lies within it (checked by `fits`), and
+        // no frame reads this region: it was free, or past what this frame
+        // staged so far.
+        unsafe {
+            let base = st.buffer.contents().as_ptr() as *mut u8;
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(from), len);
+        }
+        self.staging_at = Some((staging, (from + len).next_multiple_of(16)));
+        let dst = self.buffer(id);
+        dst.read_at.set(epoch);
+        dst.used.set(true);
+        let dst = dst.buffer.clone();
+        self.copies.get_mut().push(StagedCopy {
+            staging,
+            from,
+            dst,
+            to: offset,
+            len,
+        });
+    }
+
+    /// Encode the staged writes into `cmd`, ahead of whatever it encodes
+    /// next.
+    fn encode_copies(&self, cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
+        let mut copies = self.copies.borrow_mut();
+        if copies.is_empty() {
+            return;
+        }
+        let blit = cmd
+            .blitCommandEncoder()
+            .expect("failed to create a blit command encoder");
+        for c in copies.drain(..) {
+            // SAFETY: both ranges lie within their buffers: the staged one by
+            // `stage`, the destination by `write_buffer`'s range check.
+            unsafe {
+                blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                    &self.staging[c.staging].buffer,
+                    c.from,
+                    &c.dst,
+                    c.to,
+                    c.len,
+                );
+            }
+        }
+        blit.endEncoding();
     }
 
     /// Note `cmd`, just committed, as the latest of the current frame's.
@@ -440,6 +566,7 @@ impl MetalBackend {
     fn frame_cmd(&self) -> Retained<ProtocolObject<dyn MTLCommandBuffer>> {
         let mut open = self.open.borrow_mut();
         if let Some(cmd) = &*open {
+            self.encode_copies(cmd);
             return cmd.clone();
         }
         let cmd = self
@@ -468,6 +595,7 @@ impl MetalBackend {
                 cmd.addCompletedHandler(RcBlock::as_ptr(&handler));
             }
         }
+        self.encode_copies(&cmd);
         *open = Some(cmd.clone());
         cmd
     }
@@ -475,6 +603,10 @@ impl MetalBackend {
     /// Commit the frame's open command buffer, when its passes have not
     /// gone with a present.
     fn submit_open(&mut self) {
+        if !self.copies.get_mut().is_empty() {
+            self.frame_cmd();
+        }
+        self.staging_at = None;
         if let Some(cmd) = self.open.get_mut().take() {
             cmd.commit();
             self.committed(cmd);
@@ -741,6 +873,7 @@ impl GpuBackend for MetalBackend {
                 buffer,
                 len,
                 read_at: Cell::new(0),
+                used: Cell::new(false),
             })
             .into()
     }
@@ -1020,9 +1153,25 @@ impl GpuBackend for MetalBackend {
     }
 
     fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
-        // The buffer is written where it lies, so a frame the GPU has not
-        // finished must not be reading it.
-        self.finish(self.buffer(id).read_at.get());
+        let buf = self.buffer(id);
+        assert!(
+            offset + bytes.len() <= buf.len,
+            "write_buffer out of range: {} + {} > {}",
+            offset,
+            bytes.len(),
+            buf.len
+        );
+        // A frame the GPU may not have finished may read the buffer, or a
+        // staged write may not yet be copied in: the bytes go after them, on
+        // the GPU. A blit copies whole words.
+        let read_at = buf.read_at.get();
+        let busy = buf.used.get() && read_at >= self.completed.load(Ordering::Acquire);
+        if busy {
+            if (offset | bytes.len()).is_multiple_of(4) {
+                return self.stage(id, offset, bytes);
+            }
+            self.finish(read_at);
+        }
         let buf = self.buffer(id);
         assert!(
             offset + bytes.len() <= buf.len,
@@ -1187,6 +1336,11 @@ impl GpuBackend for MetalBackend {
         // gated by the completion fence, not the epoch, so it is safe to do before
         // knowing whether this acquire succeeds.)
         self.reclaim_completed();
+        // No staged write is pending once the open passes went: a large
+        // staging buffer no frame reads is let go.
+        let done = self.completed.load(Ordering::Acquire);
+        self.staging
+            .retain(|s| s.epoch >= done || s.len <= STAGING_KEEP);
 
         let s = self.surface_mut(surface);
         // Acquire the next drawable; hold it for encode + present. A nil drawable
@@ -1229,6 +1383,10 @@ impl GpuBackend for MetalBackend {
         let epoch = self.current_epoch.0;
         let completed = Arc::clone(&self.completed);
         let lost = Arc::clone(&self.lost);
+        if !self.copies.get_mut().is_empty() {
+            self.frame_cmd();
+        }
+        self.staging_at = None;
         let open = self.open.get_mut().take();
         let s = self.surface_mut(frame.surface);
         if let Some(drawable) = s.current.take() {
@@ -1358,6 +1516,9 @@ impl MetalBackend {
         // empty command buffer completes only after all earlier command
         // buffers on this queue have, so the offscreen render is guaranteed
         // done when this returns.
+        if !self.copies.borrow().is_empty() {
+            self.frame_cmd();
+        }
         if let Some(cmd) = self.open.borrow_mut().take() {
             cmd.commit();
         }
