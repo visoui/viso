@@ -3907,13 +3907,11 @@ impl Renderer {
             }
             StoreRef::Image(id) => {
                 let e = self.scene.images.get(id).expect("image slot");
-                let mut inst = e.instance;
+                let inst = e.instance.rebased(origin);
                 let texture = e.texture;
                 let sampler_desc = e.sampler;
                 let sampler = self.sampler_cache.intern(backend, sampler_desc);
                 let bind_group = self.bind_group_for(backend, texture, sampler);
-                inst.rect_pos[0] -= origin[0];
-                inst.rect_pos[1] -= origin[1];
                 let start = self.image_scratch.len() as u32;
                 self.image_scratch.push(inst);
                 // Adjacent images sampling the same texture join one instanced
@@ -3931,11 +3929,9 @@ impl Renderer {
             }
             StoreRef::Gradient(id) => {
                 let e = self.scene.gradients.get(id).expect("gradient slot");
-                let mut inst = e.instance;
+                let inst = e.instance.rebased(origin);
                 let texture = e.texture;
                 let bind_group = self.bind_group_for(backend, texture, self.sampler);
-                inst.rect_pos[0] -= origin[0];
-                inst.rect_pos[1] -= origin[1];
                 let start = self.gradient_scratch.len() as u32;
                 self.gradient_scratch.push(inst);
                 // Gradients sharing a baked LUT page join one draw, so a screen
@@ -4012,10 +4008,7 @@ impl Renderer {
                     .sample
                     .expect("offscreen pass finalized before its composite lowers");
                 let bind_group = self.transient.bind_group(sample);
-                instance.rect_pos[0] -= origin[0];
-                instance.rect_pos[1] -= origin[1];
-                instance.mask_pos[0] -= origin[0];
-                instance.mask_pos[1] -= origin[1];
+                instance = instance.rebased(origin);
                 // An advanced blend cannot ride the fixed-function stage, so this
                 // layer's composite becomes one `AdvancedBlend` draw: it samples
                 // both the layer and the bounded destination snapshot its capture

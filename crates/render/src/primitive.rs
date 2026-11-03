@@ -2498,6 +2498,23 @@ pub struct GradientInstance {
     pub mask_radius: [f32; 4],
 }
 
+impl GradientInstance {
+    /// The same fill, its ramp and its mask, `by` points further up and
+    /// left: where it lands in a pass whose origin is `by`. A radius or an
+    /// angle does not move.
+    pub fn rebased(mut self, by: [f32; 2]) -> GradientInstance {
+        for pos in [&mut self.rect_pos, &mut self.p0, &mut self.mask_pos] {
+            pos[0] -= by[0];
+            pos[1] -= by[1];
+        }
+        if self.kind == 0 {
+            self.p1[0] -= by[0];
+            self.p1[1] -= by[1];
+        }
+        self
+    }
+}
+
 /// GPU instance for the Image built-in shader.
 ///
 /// Field names/formats match [`image_schema`] and the headless `fill_image`
@@ -2528,6 +2545,16 @@ pub struct ImageInstance {
 }
 
 impl ImageInstance {
+    /// The same draw, and its mask, `by` points further up and left: where
+    /// it lands in a pass whose origin is `by`.
+    pub fn rebased(mut self, by: [f32; 2]) -> ImageInstance {
+        for pos in [&mut self.rect_pos, &mut self.mask_pos] {
+            pos[0] -= by[0];
+            pos[1] -= by[1];
+        }
+        self
+    }
+
     /// An unmasked draw of nothing, the base the other fields fill in.
     pub const UNMASKED: ImageInstance = ImageInstance {
         rect_pos: [0.0; 2],
