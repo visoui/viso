@@ -1,0 +1,16 @@
+[package]
+name = "viso-example-game2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true
