@@ -88,8 +88,8 @@ use core::cell::Cell;
 use kit::Kit;
 
 use crate::native::{
-    HookDomain, NativeError, NativeFunction, NativeHook, NativeId, NativeLibrary, NativeObject,
-    NativeTrait, NativeType, Obj, Param, SchemaTy, Vec3,
+    HookDomain, NativeDerive, NativeError, NativeFunction, NativeHook, NativeId, NativeLibrary,
+    NativeObject, NativeTrait, NativeType, Obj, Param, SchemaTy, Vec3,
 };
 
 pub use crate::module::CollisionDelivery;
@@ -454,7 +454,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
                 name: "audio_command",
                 params: &[Param {
                     name: "command",
-                    ty: SchemaTy::AudioCommand,
+                    ty: SchemaTy::Derived(audio::AUDIO_COMMAND_DERIVE),
                 }],
                 domain: HookDomain::Realtime,
             }],
@@ -465,16 +465,21 @@ pub static GAME: NativeLibrary = NativeLibrary {
                 name: "audio_event",
                 params: &[Param {
                     name: "event",
-                    ty: SchemaTy::AudioEvent,
+                    ty: SchemaTy::Derived(audio::AUDIO_EVENT_DERIVE),
                 }],
                 domain: HookDomain::Presentation,
             }],
         },
     ],
     derives: &[
-        world::GAME_TAG_DERIVE,
-        audio::AUDIO_COMMAND_DERIVE,
-        audio::AUDIO_EVENT_DERIVE,
+        NativeDerive::unit(world::GAME_TAG_DERIVE)
+            .single()
+            .max_variants(Tag::MAX as u16)
+            .fallback(GameTag::PATH),
+        NativeDerive::unit(audio::AUDIO_COMMAND_DERIVE)
+            .plain(audio::MESSAGE_TOKENS as u8)
+            .single(),
+        NativeDerive::unit(audio::AUDIO_EVENT_DERIVE).single(),
     ],
     widgets: &[],
 };

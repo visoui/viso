@@ -136,7 +136,7 @@ impl Tag {
 }
 
 impl NativeValue for Tag {
-    const TY: SchemaTy = SchemaTy::Tag;
+    const TY: SchemaTy = SchemaTy::Derived(GAME_TAG_DERIVE);
 
     fn from_value(value: &Value) -> Option<Tag> {
         value

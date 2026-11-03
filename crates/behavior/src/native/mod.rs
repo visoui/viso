@@ -221,15 +221,9 @@ pub enum SchemaTy {
     /// enum its `InputMap` maps, or of `viso::input::InputAction` when it
     /// declares none.
     Action,
-    /// A game tag of the compiled package: a variant of its `@derive(GameTag)`
-    /// enum, or of `viso::game::GameTag` when it derives none.
-    Tag,
-    /// A message to the audio thread: a value of the compiled package's
-    /// `@derive(AudioCommand)` enum, or `()` when it derives none.
-    AudioCommand,
-    /// A message from the audio thread: a variant of the compiled package's
-    /// `@derive(AudioEvent)` enum, or `()` when it derives none.
-    AudioEvent,
+    /// A value of the compiled package's enum deriving the [`NativeDerive`] of
+    /// this name, or of the derive's fallback when the package derives none.
+    Derived(&'static str),
 }
 
 impl fmt::Display for SchemaTy {
@@ -250,9 +244,7 @@ impl fmt::Display for SchemaTy {
             }
             SchemaTy::Param(i) => write!(f, "T{i}"),
             SchemaTy::Action => f.write_str("Action"),
-            SchemaTy::Tag => f.write_str("Tag"),
-            SchemaTy::AudioCommand => f.write_str("AudioCommand"),
-            SchemaTy::AudioEvent => f.write_str("AudioEvent"),
+            SchemaTy::Derived(name) => f.write_str(name),
         }
     }
 }
@@ -694,6 +686,75 @@ pub struct NativeTrait {
     pub hooks: &'static [NativeHook],
 }
 
+/// What the variants of an enum deriving a [`NativeDerive`] may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DerivePayload {
+    /// No payload.
+    Unit,
+    /// Plain data: numbers, `Bool`s, `Char`s, unit variants, and records and
+    /// tuples of them, at most this many tokens a value, counting each record,
+    /// tuple and the variant itself. Such a value is copied as it is, without
+    /// an allocation.
+    Plain(u8),
+}
+
+/// A derive a library declares: a package's `enum` names it in its `@derive`,
+/// held to its rules, and a [`SchemaTy::Derived`] of it is that enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NativeDerive {
+    /// The name `@derive` writes.
+    pub name: &'static str,
+    /// What the deriving enum's variants may carry.
+    pub payload: DerivePayload,
+    /// The most variants the deriving enum may have.
+    pub max_variants: Option<u16>,
+    /// Whether one enum of a package derives it at most, a second being
+    /// `E2202`. Of a derive many enums may take, a [`SchemaTy::Derived`] is
+    /// the package's first.
+    pub single: bool,
+    /// The schema enum a [`SchemaTy::Derived`] of it is in a package that
+    /// derives none; `None` for `()`.
+    pub fallback: Option<&'static str>,
+}
+
+impl NativeDerive {
+    /// A derive `name` for enums of unit variants, any number of them, many
+    /// enums a package, with no fallback.
+    pub const fn unit(name: &'static str) -> NativeDerive {
+        NativeDerive {
+            name,
+            payload: DerivePayload::Unit,
+            max_variants: None,
+            single: false,
+            fallback: None,
+        }
+    }
+
+    /// Lets its variants carry plain data of at most `tokens` tokens.
+    pub const fn plain(mut self, tokens: u8) -> NativeDerive {
+        self.payload = DerivePayload::Plain(tokens);
+        self
+    }
+
+    /// Caps its enum at `variants` variants.
+    pub const fn max_variants(mut self, variants: u16) -> NativeDerive {
+        self.max_variants = Some(variants);
+        self
+    }
+
+    /// Lets one enum of a package take it at most.
+    pub const fn single(mut self) -> NativeDerive {
+        self.single = true;
+        self
+    }
+
+    /// Makes the schema enum at `path` its type in a package deriving none.
+    pub const fn fallback(mut self, path: &'static str) -> NativeDerive {
+        self.fallback = Some(path);
+        self
+    }
+}
+
 /// A versioned set of native functions, handle types, traits and widgets under
 /// one module path.
 #[derive(Debug, Clone, Copy)]
@@ -708,8 +769,9 @@ pub struct NativeLibrary {
     pub types: &'static [NativeType],
     /// Its scheduler traits.
     pub traits: &'static [NativeTrait],
-    /// The derives it declares, each applicable to a unit-only `enum`.
-    pub derives: &'static [&'static str],
+    /// The derives it declares, which a package's `enum` names in its
+    /// `@derive`.
+    pub derives: &'static [NativeDerive],
     /// Its widgets, which a view names by their bare type name.
     pub widgets: &'static [NativeWidget],
 }

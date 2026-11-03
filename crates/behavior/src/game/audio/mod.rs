@@ -61,7 +61,7 @@ pub const AUDIO_EVENT_DERIVE: &str = "AudioEvent";
 pub struct AudioCommandValue(pub Value);
 
 impl NativeValue for AudioCommandValue {
-    const TY: SchemaTy = SchemaTy::AudioCommand;
+    const TY: SchemaTy = SchemaTy::Derived(AUDIO_COMMAND_DERIVE);
 
     fn from_value(value: &Value) -> Option<Self> {
         Some(AudioCommandValue(value.clone()))
@@ -77,7 +77,7 @@ impl NativeValue for AudioCommandValue {
 pub struct AudioEventValue(pub i64);
 
 impl NativeValue for AudioEventValue {
-    const TY: SchemaTy = SchemaTy::AudioEvent;
+    const TY: SchemaTy = SchemaTy::Derived(AUDIO_EVENT_DERIVE);
 
     fn from_value(value: &Value) -> Option<Self> {
         value.as_int().map(AudioEventValue)

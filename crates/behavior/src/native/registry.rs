@@ -11,7 +11,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::{
-    NativeFunction, NativeId, NativeLibrary, NativeTrait, NativeType, NativeWidget, standard,
+    NativeDerive, NativeFunction, NativeId, NativeLibrary, NativeTrait, NativeType, NativeWidget,
+    standard,
 };
 
 /// A registered native function or handle method.
@@ -546,12 +547,17 @@ impl Natives {
         }
     }
 
-    /// The library declaring the derive `name`.
-    pub fn derive(&self, name: &str) -> Option<&'static NativeLibrary> {
+    /// The derive `name`.
+    pub fn derive(&self, name: &str) -> Option<&'static NativeDerive> {
         self.libraries
             .iter()
-            .copied()
-            .find(|l| l.derives.contains(&name))
+            .flat_map(|l| l.derives.iter())
+            .find(|d| d.name == name)
+    }
+
+    /// Every derive, in registration order.
+    pub fn derives(&self) -> impl Iterator<Item = &'static NativeDerive> + '_ {
+        self.libraries.iter().flat_map(|l| l.derives.iter())
     }
 
     /// The method or associated function `name` of handle type `ty`.

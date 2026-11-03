@@ -12,8 +12,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::native::{
-    NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, NativeValue, Obj,
-    SchemaTy,
+    NativeDerive, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType,
+    NativeValue, Obj, SchemaTy,
 };
 use crate::value::Value;
 
@@ -384,6 +384,6 @@ pub static INPUT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("InputAxis", InputAxis::VARIANTS),
     ],
     traits: &[],
-    derives: &[INPUT_ACTION_DERIVE],
+    derives: &[NativeDerive::unit(INPUT_ACTION_DERIVE)],
     widgets: &[],
 };

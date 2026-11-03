@@ -222,19 +222,21 @@ pub trait TypeEnv {
         viso_behavior::DEFAULT_TICK_RATE
     }
 
-    /// The package's types of input actions and game tags: the enum its
-    /// `InputMap` maps, or `viso::input::InputAction`, and its
-    /// `@derive(GameTag)` enum, or `viso::game::GameTag`.
+    /// The package's types of input actions and library derives: the enum
+    /// its `InputMap` maps, or `viso::input::InputAction`, and for each
+    /// derive the enum deriving it, or the derive's fallback.
     fn package_types(&self) -> PackageTypes {
+        let derived = self.natives().map_or_else(Default::default, |natives| {
+            natives
+                .derives()
+                .map(|d| (d.name.into(), crate::hir::lower::derive_fallback(d)))
+                .collect()
+        });
         PackageTypes {
             action: Ty::named(crate::resolve::native_enum(
                 viso_behavior::input::InputAction::PATH,
             )),
-            tag: Ty::named(crate::resolve::native_enum(
-                viso_behavior::game::GameTag::PATH,
-            )),
-            audio_command: Ty::Unit,
-            audio_event: Ty::Unit,
+            derived,
         }
     }
 

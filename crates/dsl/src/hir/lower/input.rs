@@ -36,7 +36,7 @@ pub struct InputDevices {
 }
 
 /// The derives the compiler itself defines.
-const STANDARD_DERIVES: [&str; 4] = ["Eq", "Hash", "StableKey", "Snapshot"];
+pub(super) const STANDARD_DERIVES: [&str; 4] = ["Eq", "Hash", "StableKey", "Snapshot"];
 
 /// One `InputMap` constant of the package.
 pub(super) struct MapDecl {
@@ -128,8 +128,8 @@ pub(super) fn action_type(decls: &Declarations) -> Ty {
 }
 
 /// Checks the `@derive(..)` attributes of `decl`: each names a standard
-/// derive or one a native library declares (`E2001` otherwise), and a schema
-/// derive applies only to an enum whose variants carry no payload (`E2201`).
+/// derive or one a native library declares (`E2001` otherwise), and a
+/// library derive holds the enum to its rules ([`super::derives::check`]).
 pub(super) fn check_derives(
     decl: &EnumDecl,
     env: &ModuleEnv<'_>,
@@ -157,16 +157,12 @@ pub(super) fn check_derives(
             if STANDARD_DERIVES.contains(&text.as_str()) {
                 continue;
             }
-            if env.natives.derive(&text).is_none() {
-                let schema = env
-                    .natives
-                    .libraries()
-                    .iter()
-                    .flat_map(|l| l.derives.iter());
+            let Some(derive) = env.natives.derive(&text) else {
+                let schema = env.natives.derives().map(|d| d.name);
                 let candidates = STANDARD_DERIVES
-                    .iter()
+                    .into_iter()
                     .chain(schema)
-                    .map(|&name| Candidate {
+                    .map(|name| Candidate {
                         name,
                         declared_at: None,
                     });
@@ -182,37 +178,9 @@ pub(super) fn check_derives(
                 );
                 diagnostics.push(diagnostic);
                 continue;
-            }
-            if let (Some(symbol), viso_behavior::game::GAME_TAG_DERIVE) = (symbol, text.as_str()) {
-                super::tags::check(symbol, name.text_range(), env, diagnostics);
-            }
-            let audio = [
-                viso_behavior::game::AUDIO_COMMAND_DERIVE,
-                viso_behavior::game::AUDIO_EVENT_DERIVE,
-            ];
-            if let Some(symbol) = symbol
-                && audio.contains(&text.as_str())
-            {
-                super::audio::check(&text, symbol, name.text_range(), env, diagnostics);
-            }
-            if text == viso_behavior::game::AUDIO_COMMAND_DERIVE {
-                // A command's payloads are checked as message data above.
-                continue;
-            }
-            let payload = symbol
-                .and_then(|s| env.enum_variants(s))
-                .and_then(|vs| vs.iter().find(|v| v.payload != VariantPayload::Unit));
-            if let Some(variant) = payload {
-                let mut diagnostic = Diagnostic::error(
-                    "E2201",
-                    name.text_range(),
-                    format!("`{text}` derives only for an enum whose variants carry no payload"),
-                );
-                diagnostic.related.push(Related::new(
-                    variant.declared_at,
-                    "this variant carries a payload",
-                ));
-                diagnostics.push(diagnostic);
+            };
+            if let Some(symbol) = symbol {
+                super::derives::check(derive, symbol, name.text_range(), env, diagnostics);
             }
         }
     }

@@ -18,9 +18,10 @@ use std::vec::Vec;
 use viso_ende::{JsonValue, JsonWriter};
 
 use super::{
-    Determinism, HookDomain, NativeCx, NativeError, NativeFunction, NativeHook, NativeKind,
-    NativeLibrary, NativeTrait, NativeType, NativeWidget, Natives, Ownership, Param, SchemaTy,
-    TARGET_PLATFORMS, ThreadDomain, VariantFields, WidgetEvent, WidgetProperty,
+    DerivePayload, Determinism, HookDomain, NativeCx, NativeDerive, NativeError, NativeFunction,
+    NativeHook, NativeKind, NativeLibrary, NativeTrait, NativeType, NativeWidget, Natives,
+    Ownership, Param, SchemaTy, TARGET_PLATFORMS, ThreadDomain, VariantFields, WidgetEvent,
+    WidgetProperty,
 };
 use crate::value::Value;
 
@@ -60,8 +61,8 @@ pub fn write(libraries: &[&NativeLibrary]) -> Result<String, String> {
         head.uint(library.version.into());
         head.name("derives");
         head.begin_array();
-        for derive in library.derives {
-            head.string(derive);
+        for d in library.derives {
+            write_derive(&mut head, d);
         }
         head.end_array();
         head.end_object();
@@ -307,6 +308,36 @@ fn widget(widget: &NativeWidget) -> String {
     w.into_string()
 }
 
+/// A derive and its rules.
+fn write_derive(w: &mut JsonWriter, d: &NativeDerive) {
+    w.begin_object();
+    w.name("name");
+    w.string(d.name);
+    w.name("payload");
+    match d.payload {
+        DerivePayload::Unit => w.string("unit"),
+        DerivePayload::Plain(tokens) => {
+            w.begin_object();
+            w.name("plain");
+            w.uint(tokens.into());
+            w.end_object();
+        }
+    }
+    w.name("max_variants");
+    match d.max_variants {
+        Some(n) => w.uint(n.into()),
+        None => w.null(),
+    }
+    w.name("single");
+    w.bool(d.single);
+    w.name("fallback");
+    match d.fallback {
+        Some(path) => w.string(path),
+        None => w.null(),
+    }
+    w.end_object();
+}
+
 /// Parameters or fields, each its name and type.
 fn params(w: &mut JsonWriter, params: &[Param]) {
     w.begin_array();
@@ -332,9 +363,13 @@ fn ty(w: &mut JsonWriter, ty: &SchemaTy) {
         SchemaTy::Ticks => "Ticks",
         SchemaTy::String => "String",
         SchemaTy::Action => "Action",
-        SchemaTy::Tag => "Tag",
-        SchemaTy::AudioCommand => "AudioCommand",
-        SchemaTy::AudioEvent => "AudioEvent",
+        SchemaTy::Derived(name) => {
+            w.begin_object();
+            w.name("Derived");
+            w.string(name);
+            w.end_object();
+            return;
+        }
         SchemaTy::Param(index) => {
             w.begin_object();
             w.name("Param");
@@ -430,7 +465,7 @@ fn parse(text: &str) -> Result<Vec<&'static NativeLibrary>, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             let derives = array(library, "derives")?
                 .iter()
-                .map(|d| d.as_str().map(leak).ok_or("a derive is not a string"))
+                .map(read_derive)
                 .collect::<Result<Vec<_>, _>>()?;
             let traits = match library.get("traits") {
                 None => Vec::new(),
@@ -683,6 +718,44 @@ fn native_type(json: &JsonValue) -> Result<NativeType, String> {
     })
 }
 
+fn read_derive(json: &JsonValue) -> Result<NativeDerive, String> {
+    let payload = match json.get("payload") {
+        Some(p) if p.as_str() == Some("unit") => DerivePayload::Unit,
+        Some(p) => {
+            let tokens = p
+                .get("plain")
+                .and_then(JsonValue::as_f64)
+                .filter(|n| n.fract() == 0.0 && (1.0..=f64::from(u8::MAX)).contains(n))
+                .ok_or("a derive's payload is `unit` or `{\"plain\": tokens}`")?;
+            DerivePayload::Plain(tokens as u8)
+        }
+        None => return Err("a derive has no payload".into()),
+    };
+    let max_variants = match json.get("max_variants") {
+        None | Some(JsonValue::Null) => None,
+        Some(n) => Some(
+            n.as_f64()
+                .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(n))
+                .ok_or("a derive's `max_variants` is not a count")? as u16,
+        ),
+    };
+    let fallback = match json.get("fallback") {
+        None | Some(JsonValue::Null) => None,
+        Some(path) => Some(
+            path.as_str()
+                .map(leak)
+                .ok_or("a derive's `fallback` is not a path")?,
+        ),
+    };
+    Ok(NativeDerive {
+        name: leak(string(json, "name")?),
+        payload,
+        max_variants,
+        single: flag(json, "single")?,
+        fallback,
+    })
+}
+
 fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
     if let Some(leaf) = json.as_str() {
         return Ok(match leaf {
@@ -695,9 +768,6 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
             "Ticks" => SchemaTy::Ticks,
             "String" => SchemaTy::String,
             "Action" => SchemaTy::Action,
-            "Tag" => SchemaTy::Tag,
-            "AudioCommand" => SchemaTy::AudioCommand,
-            "AudioEvent" => SchemaTy::AudioEvent,
             other => return Err(format!("`{other}` is not a schema type")),
         });
     }
@@ -726,6 +796,12 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
         "Handle" => SchemaTy::Handle(path()?),
         "Value" => SchemaTy::Value(path()?),
         "Enum" => SchemaTy::Enum(path()?),
+        "Derived" => SchemaTy::Derived(
+            inner
+                .as_str()
+                .map(leak)
+                .ok_or("`Derived` names no derive")?,
+        ),
         "Param" => SchemaTy::Param(
             inner
                 .as_f64()
@@ -838,7 +914,10 @@ mod tests {
             NativeType::enumeration("Method", &["get", "post"]),
         ],
         traits: &[],
-        derives: &["Tagged"],
+        derives: &[NativeDerive::unit("Tagged")
+            .single()
+            .max_variants(8)
+            .fallback("phone::Tag")],
         widgets: &[],
     };
 
