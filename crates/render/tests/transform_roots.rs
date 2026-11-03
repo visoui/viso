@@ -371,3 +371,112 @@ fn a_rounded_clip_in_the_pass_draws_what_its_offscreen_layer_draws() {
         .max();
     assert!(worst <= Some(2), "off by {worst:?}");
 }
+
+/// A red card `card` with corners `radius` over blue, in transform root 0
+/// when `root`, inside a rounded viewport that stays put.
+fn card(card: Rect, radius: f32, root: bool) -> Vec<Primitive> {
+    let all = rect(-64.0, -64.0, 192.0, 192.0);
+    let mut out = vec![
+        clip(rect(0.0, 0.0, 64.0, 64.0)),
+        Primitive::ClipCorners(viso_render::Corners::uniform(12.0)),
+    ];
+    if root {
+        out.push(Primitive::Transform(TransformSlot(0)));
+    }
+    out.push(quad(all, Rgba::new(0.0, 0.0, 1.0, 1.0)));
+    out.push(clip(card));
+    out.push(Primitive::ClipCorners(viso_render::Corners::uniform(
+        radius,
+    )));
+    out.push(quad(all, Rgba::new(1.0, 0.0, 0.0, 1.0)));
+    out.push(Primitive::LayerEnd);
+    if root {
+        out.push(Primitive::TransformEnd);
+    }
+    out.push(Primitive::LayerEnd);
+    out
+}
+
+#[test]
+fn clips_in_an_evenly_scaled_root_zoom_with_it_in_the_pass() {
+    // A half and a double about the middle.
+    for s in [0.5, 2.0] {
+        let zoom = Affine2::translate(-32.0, -32.0)
+            .then(&Affine2::scale(s, s))
+            .then(&Affine2::translate(32.0, 32.0));
+        let painted = rect(16.0, 24.0, 32.0, 16.0);
+        let (mut gpu, surface, mut fresh) = renderer();
+        fresh.upload(
+            &mut gpu,
+            &card(painted.transform_bounds(&zoom), 6.0 * s, false),
+        );
+        let expected = draw(&mut gpu, surface, &mut fresh);
+
+        // Zoomed after it was painted: nothing uploads.
+        let (mut gpu, surface, mut moved) = renderer();
+        moved.upload_with_transforms(&mut gpu, &card(painted, 6.0, true), &[Affine2::IDENTITY]);
+        draw(&mut gpu, surface, &mut moved);
+        assert_eq!(moved.set_transforms(&[zoom]), TransformUpdate::Moved);
+        let frame = draw(&mut gpu, surface, &mut moved);
+        assert_eq!(frame, expected, "zoomed {s}× after painting");
+
+        // Painted zoomed: still in the pass, no layer of its own.
+        let (mut gpu, surface, mut baked) = renderer();
+        baked.upload_with_transforms(&mut gpu, &card(painted, 6.0, true), &[zoom]);
+        let frame = draw(&mut gpu, surface, &mut baked);
+        assert_eq!(baked.frame_stats().offscreen_passes, 0, "drawn in the pass");
+        assert_eq!(frame, expected, "painted {s}× zoomed");
+    }
+    let zoom = Affine2::translate(-32.0, -32.0)
+        .then(&Affine2::scale(2.0, 2.0))
+        .then(&Affine2::translate(32.0, 32.0));
+    let (mut gpu, surface, mut r) = renderer();
+    r.upload_with_transforms(
+        &mut gpu,
+        &card(rect(16.0, 24.0, 32.0, 16.0), 6.0, true),
+        &[zoom],
+    );
+    let frame = draw(&mut gpu, surface, &mut r);
+    // Twice the size, the card runs from 0 to 64 across and 16 to 48 down.
+    assert!(red(&frame, 32, 32), "its inside is drawn");
+    assert!(!red(&frame, 32, 12), "above it stays blue");
+    assert!(!red(&frame, 2, 18), "its corner is cut, twice as round");
+}
+
+#[test]
+fn a_layer_of_its_own_in_a_turned_root_fills_and_keeps_to_the_clip_around_it() {
+    let (mut gpu, surface, mut r) = renderer();
+    // A static clip over the middle; inside it a root turned an eighth
+    // about the middle, holding an all but opaque layer over two red
+    // quads that overlap, so the layer is a pass of its own.
+    let eighth = Affine2::translate(-32.0, -32.0)
+        .then(&Affine2::from_rotation(std::f32::consts::FRAC_PI_4))
+        .then(&Affine2::translate(32.0, 32.0));
+    let ink = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    let stream = vec![
+        clip(rect(16.0, 16.0, 32.0, 32.0)),
+        Primitive::Transform(TransformSlot(0)),
+        Primitive::Layer(LayerClip {
+            clip: rect(0.0, 0.0, 64.0, 64.0),
+            opacity: 0.9999,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        quad(rect(0.0, 0.0, 64.0, 40.0), ink),
+        quad(rect(0.0, 24.0, 64.0, 40.0), ink),
+        Primitive::LayerEnd,
+        Primitive::TransformEnd,
+        Primitive::LayerEnd,
+    ];
+    r.upload_with_transforms(&mut gpu, &stream, &[eighth]);
+    let frame = draw(&mut gpu, surface, &mut r);
+    assert_eq!(r.frame_stats().offscreen_passes, 1, "the layer is a pass");
+    // The turned layer covers the whole clip, its corners too.
+    for (x, y) in [(17, 17), (46, 17), (17, 46), (46, 46), (32, 32)] {
+        assert!(red(&frame, x, y), "filled at ({x}, {y})");
+    }
+    // And draws nothing past it.
+    for (x, y) in [(8, 32), (56, 32), (32, 8), (32, 56)] {
+        assert!(!red(&frame, x, y), "kept out of ({x}, {y})");
+    }
+}

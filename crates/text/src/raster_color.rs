@@ -277,9 +277,17 @@ struct Canvas<'f, 'a> {
 }
 
 /// Walks a path into the rasterizer through an affine transform to canvas px.
+///
+/// The rasterizer keeps one running coverage sum across its rows, so an edge
+/// left or right of the canvas would land in the row before or after: every
+/// edge is cut to the canvas's columns, its parts beyond them laid along the
+/// border, where they open and close the rows they cross as the part outside
+/// did. Curves are flattened here so their pieces are cut alike.
 struct MaskSink<'r> {
     rasterizer: &'r mut Rasterizer,
     transform: Transform,
+    /// The canvas width, in pixels.
+    width: f32,
     last: Point,
     start: Point,
 }
@@ -289,6 +297,44 @@ impl MaskSink<'_> {
         let (x, y) = apply(&self.transform, x, y);
         point(x, y)
     }
+
+    /// Draws the edge from `a` to `b`, cut to the canvas's columns.
+    fn edge(&mut self, a: Point, b: Point) {
+        let w = self.width;
+        let inside = |x: f32| (0.0..=w).contains(&x);
+        if inside(a.x) && inside(b.x) {
+            self.rasterizer.draw_line(a, b);
+            return;
+        }
+        // Where it crosses either border, in order along it.
+        let mut cuts = [0.0f32, 1.0, 1.0, 1.0];
+        let mut n = 1;
+        let dx = b.x - a.x;
+        if dx.abs() > f32::EPSILON {
+            for border in [0.0, w] {
+                let t = (border - a.x) / dx;
+                if t > 0.0 && t < 1.0 {
+                    cuts[n] = t;
+                    n += 1;
+                }
+            }
+        }
+        cuts[n] = 1.0;
+        cuts[..=n].sort_by(f32::total_cmp);
+        let at = |t: f32| point((a.x + dx * t).clamp(0.0, w), a.y + (b.y - a.y) * t);
+        for pair in cuts[..=n].windows(2) {
+            self.rasterizer.draw_line(at(pair[0]), at(pair[1]));
+        }
+    }
+
+    /// The pieces a curve deviating by `dev` pixels is flattened into.
+    fn pieces(dev: f32) -> usize {
+        1 + (3.0 * dev * dev).sqrt().sqrt().floor() as usize
+    }
+}
+
+fn lerp(t: f32, a: Point, b: Point) -> Point {
+    point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
 
 impl OutlineBuilder for MaskSink<'_> {
@@ -299,24 +345,45 @@ impl OutlineBuilder for MaskSink<'_> {
     }
     fn line_to(&mut self, x: f32, y: f32) {
         let p = self.map(x, y);
-        self.rasterizer.draw_line(self.last, p);
+        self.edge(self.last, p);
         self.last = p;
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let c = self.map(x1, y1);
-        let p = self.map(x, y);
-        self.rasterizer.draw_quad(self.last, c, p);
-        self.last = p;
+        let (a, c, b) = (self.last, self.map(x1, y1), self.map(x, y));
+        let dev = (a.x - 2.0 * c.x + b.x).hypot(a.y - 2.0 * c.y + b.y);
+        let n = Self::pieces(dev);
+        let mut from = a;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let to = lerp(t, lerp(t, a, c), lerp(t, c, b));
+            self.edge(from, to);
+            from = to;
+        }
+        self.last = b;
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let c0 = self.map(x1, y1);
-        let c1 = self.map(x2, y2);
-        let p = self.map(x, y);
-        self.rasterizer.draw_cubic(self.last, c0, c1, p);
-        self.last = p;
+        let (a, c0, c1, b) = (
+            self.last,
+            self.map(x1, y1),
+            self.map(x2, y2),
+            self.map(x, y),
+        );
+        let dev = (a.x - 2.0 * c0.x + c1.x)
+            .hypot(a.y - 2.0 * c0.y + c1.y)
+            .max((c0.x - 2.0 * c1.x + b.x).hypot(c0.y - 2.0 * c1.y + b.y));
+        let n = 2 * Self::pieces(dev);
+        let mut from = a;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let (p, q, r) = (lerp(t, a, c0), lerp(t, c0, c1), lerp(t, c1, b));
+            let to = lerp(t, lerp(t, p, q), lerp(t, q, r));
+            self.edge(from, to);
+            from = to;
+        }
+        self.last = b;
     }
     fn close(&mut self) {
-        self.rasterizer.draw_line(self.last, self.start);
+        self.edge(self.last, self.start);
         self.last = self.start;
     }
 }
@@ -331,6 +398,7 @@ impl Canvas<'_, '_> {
         let mut sink = MaskSink {
             rasterizer: &mut rasterizer,
             transform: self.current(),
+            width: self.width as f32,
             last: point(0.0, 0.0),
             start: point(0.0, 0.0),
         };
@@ -948,6 +1016,49 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The coverage of the box `x0..x1` by `y0..y1`, in canvas pixels, on a
+    /// canvas `w` by `h`.
+    fn covered(w: usize, h: usize, [x0, y0, x1, y1]: [f32; 4]) -> Vec<f32> {
+        let mut rasterizer = Rasterizer::new(w, h);
+        let mut sink = MaskSink {
+            rasterizer: &mut rasterizer,
+            transform: Transform::default(),
+            width: w as f32,
+            last: point(0.0, 0.0),
+            start: point(0.0, 0.0),
+        };
+        sink.move_to(x0, y0);
+        sink.line_to(x1, y0);
+        sink.line_to(x1, y1);
+        sink.line_to(x0, y1);
+        sink.close();
+        let mut mask = vec![0.0; w * h];
+        rasterizer.for_each_pixel(|i, v| mask[i] = v.abs().min(1.0));
+        mask
+    }
+
+    #[test]
+    fn a_shape_wider_than_the_canvas_covers_just_its_rows() {
+        let (w, h) = (8, 6);
+        // From well left of the canvas to well right of it, rows 2 to 4.
+        let mask = covered(w, h, [-5.0, 2.0, 13.0, 4.0]);
+        for y in 0..h {
+            for x in 0..w {
+                let want = if (2..4).contains(&y) { 1.0 } else { 0.0 };
+                let got = mask[y * w + x];
+                assert!((got - want).abs() < 1e-4, "({x}, {y}) is {got}, not {want}");
+            }
+        }
+        // Half off the left edge: its columns on the canvas only.
+        let mask = covered(w, h, [-3.0, 1.0, 3.0, 5.0]);
+        for y in 1..5 {
+            for x in 0..w {
+                let want = if x < 3 { 1.0 } else { 0.0 };
+                assert!((mask[y * w + x] - want).abs() < 1e-4, "({x}, {y})");
+            }
+        }
+    }
 
     #[test]
     fn porter_duff_source_over_matches_the_closed_form() {

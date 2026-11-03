@@ -75,6 +75,7 @@ export record ScrollEvent { delta: Offset; modifiers: Modifiers }
 export record KeyEvent { key: Key; repeat: Bool; modifiers: Modifiers }
 export record FocusEvent { focus_visible: Bool }
 export record ScrollChanged { offset: Offset; viewport: SizeDp; content: SizeDp }
+export record ZoomChanged { scale: F32; pan: Offset }
 export record VisibleRange { first: U64; last: U64; count: U64 }
 // An edge of a `SwipeRow`, the way it reads, and which edges a full swipe
 // runs the first action of.

@@ -2498,6 +2498,24 @@ pub struct GradientInstance {
     pub mask_radius: [f32; 4],
 }
 
+impl GradientInstance {
+    /// The same fill, its ramp and its mask, `by` points further up and
+    /// left: where it lands in a pass whose origin is `by`. A radius or an
+    /// angle does not move.
+    #[must_use]
+    pub fn rebased(mut self, by: [f32; 2]) -> GradientInstance {
+        for pos in [&mut self.rect_pos, &mut self.p0, &mut self.mask_pos] {
+            pos[0] -= by[0];
+            pos[1] -= by[1];
+        }
+        if self.kind == GradientKind::Linear.as_u32() {
+            self.p1[0] -= by[0];
+            self.p1[1] -= by[1];
+        }
+        self
+    }
+}
+
 /// GPU instance for the Image built-in shader.
 ///
 /// Field names/formats match [`image_schema`] and the headless `fill_image`
@@ -2527,32 +2545,14 @@ pub struct ImageInstance {
     pub mask_radius: [f32; 4],
 }
 
-impl GradientInstance {
-    /// This fill moved by `by` points: its rect, the points its ramp runs
-    /// between (a linear gradient's two ends, a radial or sweep gradient's
-    /// center) and its rounded mask, as a draw into a target whose origin
-    /// sits at `-by` in the world.
-    #[must_use]
-    pub fn shifted(mut self, by: [f32; 2]) -> GradientInstance {
-        for point in [&mut self.rect_pos, &mut self.p0, &mut self.mask_pos] {
-            point[0] += by[0];
-            point[1] += by[1];
-        }
-        if self.kind == GradientKind::Linear.as_u32() {
-            self.p1[0] += by[0];
-            self.p1[1] += by[1];
-        }
-        self
-    }
-}
-
 impl ImageInstance {
-    /// This draw moved by `by` points, its rounded mask with it.
+    /// The same draw, and its mask, `by` points further up and left: where
+    /// it lands in a pass whose origin is `by`.
     #[must_use]
-    pub fn shifted(mut self, by: [f32; 2]) -> ImageInstance {
-        for point in [&mut self.rect_pos, &mut self.mask_pos] {
-            point[0] += by[0];
-            point[1] += by[1];
+    pub fn rebased(mut self, by: [f32; 2]) -> ImageInstance {
+        for pos in [&mut self.rect_pos, &mut self.mask_pos] {
+            pos[0] -= by[0];
+            pos[1] -= by[1];
         }
         self
     }

@@ -3137,9 +3137,12 @@ impl Renderer {
                 }
                 Primitive::Layer(layer) => {
                     // The layer clip, intersected with the parent's effective
-                    // clip, in world space.
+                    // clip, in world space as this root paints it.
                     let world_clip = match self.layer_stack.last() {
-                        Some(parent) => parent.clip.intersect(layer.clip),
+                        Some(parent) => self
+                            .transforms
+                            .in_open_root(parent.chain, parent.clip)
+                            .intersect(layer.clip),
                         None => layer.clip,
                     };
                     let chain = self.transforms.open_clip(
@@ -3907,12 +3910,11 @@ impl Renderer {
             }
             StoreRef::Image(id) => {
                 let e = self.scene.images.get(id).expect("image slot");
-                let mut inst = e.instance;
+                let inst = e.instance.rebased(origin);
                 let texture = e.texture;
                 let sampler_desc = e.sampler;
                 let sampler = self.sampler_cache.intern(backend, sampler_desc);
                 let bind_group = self.bind_group_for(backend, texture, sampler);
-                inst = inst.shifted([-origin[0], -origin[1]]);
                 let start = self.image_scratch.len() as u32;
                 self.image_scratch.push(inst);
                 // Adjacent images sampling the same texture join one instanced
@@ -3930,10 +3932,9 @@ impl Renderer {
             }
             StoreRef::Gradient(id) => {
                 let e = self.scene.gradients.get(id).expect("gradient slot");
-                let mut inst = e.instance;
+                let inst = e.instance.rebased(origin);
                 let texture = e.texture;
                 let bind_group = self.bind_group_for(backend, texture, self.sampler);
-                inst = inst.shifted([-origin[0], -origin[1]]);
                 let start = self.gradient_scratch.len() as u32;
                 self.gradient_scratch.push(inst);
                 // Gradients sharing a baked LUT page join one draw, so a screen
@@ -4010,10 +4011,7 @@ impl Renderer {
                     .sample
                     .expect("offscreen pass finalized before its composite lowers");
                 let bind_group = self.transient.bind_group(sample);
-                instance.rect_pos[0] -= origin[0];
-                instance.rect_pos[1] -= origin[1];
-                instance.mask_pos[0] -= origin[0];
-                instance.mask_pos[1] -= origin[1];
+                instance = instance.rebased(origin);
                 // An advanced blend cannot ride the fixed-function stage, so this
                 // layer's composite becomes one `AdvancedBlend` draw: it samples
                 // both the layer and the bounded destination snapshot its capture
@@ -5734,13 +5732,14 @@ impl Renderer {
         .masked(pass.mask);
         let bounds = crate::scene::bounds::Bounds::from_world(pass.rect, 0.0, 0.0);
         // The composite draws into the parent target: the surface, or the
-        // enclosing offscreen layer it is nested in, at that layer's origin.
+        // enclosing offscreen layer it is nested in, at that layer's origin,
+        // under the parent's clip: a turned root carries it past its box.
         let parent = self.emit_context();
         self.scene.ingest_composite(
             composite,
             idx,
             EmitContext {
-                clip: None,
+                clip: parent.clip,
                 offscreen: parent.offscreen,
                 origin: parent.origin,
                 space: self

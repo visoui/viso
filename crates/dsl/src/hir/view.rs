@@ -1264,7 +1264,7 @@ impl<'a> ViewWalk<'a> {
                     .env
                     .standard_type(payload)
                     .map(Ty::named)
-                    .or_else(|| self.schema_value_ty(payload))
+                    .or_else(|| widget::payload_ty(self.cx.env(), payload))
                     .unwrap_or(Ty::Unknown),
                 None => Ty::Unit,
             };

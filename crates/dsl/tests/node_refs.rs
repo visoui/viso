@@ -374,3 +374,80 @@ fn a_named_node_is_a_node_ref_only_in_handlers_and_actions() {
         errors.iter().map(|d| &d.code).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn a_named_node_a_region_mounts_with_the_view_is_reached_at_once() {
+    let mut page = Page::load(
+        "component Form {
+            state open = true;
+            view {
+                Column {
+                    width: 200dp;
+                    height: 300dp;
+                    Button(\"go\") { width: 100dp; height: 20dp; on click { field.focus(); } }
+                    if open {
+                        node field: TextInput { width: 100dp; height: 20dp; }
+                    }
+                }
+            }
+        }",
+    );
+    let go = page.child(page.root, 0);
+    let field = page.child(page.root, 1);
+    page.click(go);
+    assert_eq!(page.store.focused(), Some(field));
+}
+
+#[test]
+fn a_handler_zooms_its_named_viewer_and_hears_it_zoom() {
+    let mut page = Page::load(
+        "component Map {
+            state seen = \"\";
+            view {
+                Column {
+                    width: 200dp;
+                    height: 300dp;
+                    Button(\"to\") { width: 100dp; height: 20dp; on click { map.zoom_to(4.0) } }
+                    Button(\"by\") { width: 100dp; height: 20dp; on click { map.zoom_by(0.5) } }
+                    node map: InteractiveViewer {
+                        width: 100dp;
+                        height: 100dp;
+                        max_scale: 8.0;
+                        on zoom_changed(e) { seen = \"{e.scale}\" }
+                        Column { width: 100dp; height: 100dp }
+                    }
+                    Text(seen) { width: 100dp; height: 20dp }
+                }
+            }
+        }",
+    );
+    let [to, by, map, seen] = [0, 1, 2, 3].map(|at| page.child(page.root, at));
+    page.frame(16);
+    assert_eq!(page.text(seen), "", "not at mount");
+    page.click(to);
+    page.frame(16);
+    assert_eq!(page.store.viewer_scale(map), Some(4.0));
+    assert_eq!(page.text(seen), "4");
+    page.click(by);
+    page.frame(16);
+    assert_eq!(page.store.viewer_scale(map), Some(2.0));
+    assert_eq!(page.text(seen), "2");
+}
+
+#[test]
+fn a_zoom_is_of_a_viewer() {
+    let source = "component Form {
+        view {
+            Column {
+                Button(\"go\") { on click { list.zoom_to(2.0) } }
+                node list: Scroll { Text(\"tall\") }
+            }
+        }
+    }";
+    let errors = build_view_package(source, &origin()).expect_err("rejected");
+    assert!(
+        errors.iter().any(|d| d.code == "E2001"),
+        "{:?}",
+        errors.iter().map(|d| &d.code).collect::<Vec<_>>()
+    );
+}

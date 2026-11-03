@@ -341,6 +341,10 @@ pub(crate) struct WindowState {
     pub(crate) caret_due: Option<Instant>,
     /// When the next frame of an animated image playing in the window is due.
     pub(crate) animation_due: Option<Instant>,
+    /// When the window beats next, while it asks for frames and its last
+    /// frame presented nothing: no drawable paces such a frame, so the next
+    /// waits out a refresh rather than following at once.
+    pub(crate) beat_due: Option<Instant>,
     /// The animated images playing in the window.
     pub(crate) players: playback::Players,
     /// The players of the window's video nodes.

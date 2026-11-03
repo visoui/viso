@@ -3288,6 +3288,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-spectra"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-example-spectra-kit",
+ "viso-image",
+]
+
+[[package]]
+name = "viso-example-spectra-kit"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
 name = "viso-example-vcall"
 version = "0.0.0"
 dependencies = [

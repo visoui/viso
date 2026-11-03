@@ -27,7 +27,7 @@ use viso_behavior::{NodeAction, NodeRequest, Value, animation_of};
 use viso_ui::virtual_list::{ItemKey, VirtualLists};
 use viso_ui::{
     AnimationId, NodeId, NodeStore, ScrollBehavior, ScrollRequest, StateId, StateStore, StateValue,
-    StructureCx, Vec2, blur_node, focus_quietly,
+    StructureCx, Vec2, ViewerMove, blur_node, focus_quietly,
 };
 
 use crate::host::{StateCells, ViewHost};
@@ -57,13 +57,9 @@ impl NamedNodes {
         }
     }
 
-    /// Replaces every entry with `entries`.
-    pub(crate) fn set(&self, entries: impl IntoIterator<Item = (u32, NodeId)>) {
-        let mut table = self.0.borrow_mut();
-        table.clear();
-        table.extend(entries);
-        table.sort_unstable_by_key(|&(key, _)| key);
-        table.dedup_by_key(|&mut (key, _)| key);
+    /// Forgets every entry.
+    pub(crate) fn clear(&self) {
+        self.0.borrow_mut().clear();
     }
 }
 
@@ -143,7 +139,7 @@ impl ViewHost {
             store.remove_structure_hook(hook);
         }
         self.nodes.pending.clear();
-        self.nodes.named.set([]);
+        self.nodes.named.clear();
     }
 
     /// The pulse cell, allocated in `states` the first time.
@@ -162,7 +158,8 @@ impl ViewHost {
 
 /// Mounts the view's `NodeRef`s: `named` are its static named nodes, by key,
 /// and the hook applying the requests its calls queue replaces any earlier
-/// one. Registered after the view's region hooks, so it runs after them.
+/// one. Registered after the view's region hooks, so it runs after them; the
+/// nodes those regions named as they mounted with the view stay named.
 pub fn mount_nodes(
     cx: &mut StructureCx<'_>,
     host: &Rc<RefCell<ViewHost>>,
@@ -171,7 +168,9 @@ pub fn mount_nodes(
     let Ok(mut view) = host.try_borrow_mut() else {
         return;
     };
-    view.nodes.named.set(named.iter().copied());
+    for &(key, node) in named {
+        view.nodes.named.insert(key, node);
+    }
     if let Some(prior) = view.nodes.hook.take() {
         cx.store.remove_structure_hook(prior);
     }
@@ -361,6 +360,20 @@ fn apply(store: &mut NodeStore, lists: &mut VirtualLists, node: NodeId, request:
             {
                 list.scroll_to_index_with(index, behavior_at(request, 1));
             }
+        }
+        NodeAction::ZoomTo | NodeAction::ZoomBy => {
+            let Some(v) = request.args.first().and_then(Value::as_float) else {
+                return;
+            };
+            let v = v as f32;
+            let to = match request.action {
+                NodeAction::ZoomTo => ViewerMove::Zoom { scale: v, at: None },
+                _ => ViewerMove::ZoomBy {
+                    factor: v,
+                    at: None,
+                },
+            };
+            store.move_viewer_with(node, to, behavior_at(request, 1));
         }
         NodeAction::Animate
         | NodeAction::Play

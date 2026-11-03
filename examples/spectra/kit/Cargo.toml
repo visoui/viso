@@ -1,0 +1,23 @@
+[package]
+name = "viso-example-spectra-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The Rust widgets the Spectra showcase names: a swarm of shapes that moves
+# every frame, rebuilt each frame or turned by place alone, and reports its
+# frame rate.
+[dependencies]
+viso = { workspace = true, default-features = false }
+
+[dev-dependencies]
+viso = { workspace = true }
+
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"
+
+[lints]
+workspace = true

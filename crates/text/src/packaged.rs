@@ -179,15 +179,17 @@ impl PackagedFonts {
     /// scalar, preferring a color face for emoji and a plain one otherwise,
     /// then the closest style.
     pub fn face_for(&self, query: &SystemFontQuery) -> Option<&'static PackagedFace> {
-        self.face_in(query, &ReplacedFiles::default())
+        self.face_in(query, &ReplacedFiles::default(), true)
     }
 
     /// [`face_for`](Self::face_for), reading each face from `replaced` where
-    /// its file was replaced.
+    /// its file was replaced; `by_script` false admits every face whose
+    /// `cmap` maps the sample, its script summary or not.
     fn face_in(
         &self,
         query: &SystemFontQuery,
         replaced: &ReplacedFiles,
+        by_script: bool,
     ) -> Option<&'static PackagedFace> {
         let first = query.sample.chars().next()?;
         let script = FontFallback::run_script(&query.sample);
@@ -197,7 +199,8 @@ impl PackagedFonts {
         self.faces
             .iter()
             .filter(|face| {
-                script == Script::Common
+                !by_script
+                    || script == Script::Common
                     || face.scripts.is_empty()
                     || face.scripts.contains(&script.short_name())
             })
@@ -279,7 +282,10 @@ impl AssetSource for PackagedSource<'_> {
     }
 }
 
-/// Fallback that tries the packaged faces before the platform.
+/// Fallback that tries the packaged faces before the platform, and where the
+/// platform has nothing, a packaged face that maps the sample though its
+/// script summary leaves the script out: a subset holding a few kana still
+/// draws them.
 pub struct PackagedFirst<'a> {
     pub packaged: PackagedFonts,
     /// Packaged files replaced since the build.
@@ -289,15 +295,20 @@ pub struct PackagedFirst<'a> {
 
 impl SystemFontProvider for PackagedFirst<'_> {
     fn resolve_system_face(&self, query: &SystemFontQuery) -> Option<SystemFontResult> {
-        match self.packaged.face_in(query, self.replaced) {
-            Some(face) => Some(SystemFontResult {
-                bytes: self.replaced.bytes_of(face).to_vec(),
-                index: face.face_index,
-                postscript_name: None,
-                variations: None,
-            }),
-            None => self.system.resolve_system_face(query),
+        let result = |face: &PackagedFace| SystemFontResult {
+            bytes: self.replaced.bytes_of(face).to_vec(),
+            index: face.face_index,
+            postscript_name: None,
+            variations: None,
+        };
+        if let Some(face) = self.packaged.face_in(query, self.replaced, true) {
+            return Some(result(face));
         }
+        self.system.resolve_system_face(query).or_else(|| {
+            self.packaged
+                .face_in(query, self.replaced, false)
+                .map(result)
+        })
     }
 }
 
@@ -430,6 +441,33 @@ mod tests {
             .resolve_system_face(&query("\u{4F60}", 400))
             .unwrap();
         assert_eq!(system.bytes, [7]);
+    }
+
+    #[test]
+    fn a_face_mapping_what_nothing_else_draws_is_the_last_resort() {
+        static HAN_ONLY: [PackagedFace; 1] = [face(1, DEJAVU, "Han Only", 400, false, &["Hani"])];
+        struct Nothing;
+        impl SystemFontProvider for Nothing {
+            fn resolve_system_face(&self, _: &SystemFontQuery) -> Option<SystemFontResult> {
+                None
+            }
+        }
+        let fonts = PackagedFonts::__new(&HAN_ONLY);
+        // Its summary rules it out for Latin, and the platform comes first...
+        assert!(fonts.face_for(&query("A", 400)).is_none());
+        let provider = PackagedFirst {
+            packaged: fonts,
+            replaced: &ReplacedFiles::default(),
+            system: &Nothing,
+        };
+        // ...but with nothing from the platform, its cmap still draws it.
+        let last = provider.resolve_system_face(&query("A", 400)).unwrap();
+        assert_eq!(last.bytes, DEJAVU);
+        assert!(
+            provider
+                .resolve_system_face(&query("\u{4F60}", 400))
+                .is_none()
+        );
     }
 
     #[test]

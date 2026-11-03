@@ -52,6 +52,8 @@ members = [
     "examples/materials",
     "examples/larder",
     "examples/game2d",
+    "examples/spectra",
+    "examples/spectra/kit",
     "examples/vcall",
     "examples/game3d",
     "examples/gallery",

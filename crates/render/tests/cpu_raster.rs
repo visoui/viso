@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use viso_gpu::cpu::{Blitter, Fill, FillPixels};
 use viso_gpu::{ColorSpace, CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureFormat};
 use viso_render::{
-    AnalyticEllipse, Border, ColorEffect, Corners, LayerClip, PathCmd, Point, Primitive, Quad,
-    Rect, Renderer, Rgba,
+    AnalyticEllipse, Border, ColorEffect, Corners, ExtendMode, Gradient, GradientKind,
+    GradientStop, InterpolationSpace, LayerClip, PathCmd, Point, Primitive, Quad, Rect, Renderer,
+    Rgba,
 };
 
 const W: u32 = 200;
@@ -143,20 +144,39 @@ fn deferred_layers_draw_the_pixels_whole_targets_do() {
     }
 }
 
+/// A white fill over the whole target: a quad, or a gradient from white to
+/// white.
+fn white(gradient: bool) -> Primitive {
+    let all = rect(0.0, 0.0, W as f32, H as f32);
+    if !gradient {
+        return quad(all, Rgba::new(1.0, 1.0, 1.0, 1.0), 0.0);
+    }
+    let stop = |offset| GradientStop {
+        offset,
+        color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+    };
+    Primitive::Gradient(Gradient {
+        rect: all,
+        kind: GradientKind::Linear,
+        extend: ExtendMode::Clamp,
+        p0: Point::new(0.0, 0.0),
+        p1: Point::new(W as f32, 0.0),
+        stops: vec![stop(0.0), stop(1.0)],
+        interp: InterpolationSpace::LinearRgb,
+        mask: None,
+    })
+}
+
 #[test]
 fn a_rounded_clip_cuts_its_groups_corners() {
     let clip = rect(40.0, 30.0, 100.0, 80.0);
-    let scene = [
-        layer(clip, 1.0, 0.0),
-        Primitive::ClipCorners(Corners::uniform(10.0)),
-        quad(
-            rect(0.0, 0.0, W as f32, H as f32),
-            Rgba::new(1.0, 1.0, 1.0, 1.0),
-            0.0,
-        ),
-        Primitive::LayerEnd,
-    ];
-    for defer in [false, true] {
+    for (defer, gradient) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scene = [
+            layer(clip, 1.0, 0.0),
+            Primitive::ClipCorners(Corners::uniform(10.0)),
+            white(gradient),
+            Primitive::LayerEnd,
+        ];
         let mut kit = Kit::new(raster(0, defer), TextureFormat::Bgra8Unorm);
         let pixels = kit.draw(&scene);
         let at = |x: u32, y: u32| {
@@ -164,19 +184,16 @@ fn a_rounded_clip_cuts_its_groups_corners() {
             [pixels[i], pixels[i + 1], pixels[i + 2]]
         };
         let clear = at(0, 0);
-        assert_eq!(at(90, 70), [255; 3], "defer {defer}: inside");
-        assert_eq!(at(41, 70), [255; 3], "defer {defer}: along an edge");
-        assert_eq!(at(90, 31), [255; 3], "defer {defer}: along the top");
+        let case = format!("defer {defer}, gradient {gradient}");
+        assert_eq!(at(90, 70), [255; 3], "{case}: inside");
+        assert_eq!(at(41, 70), [255; 3], "{case}: along an edge");
+        assert_eq!(at(90, 31), [255; 3], "{case}: along the top");
         for (x, y) in [(41, 31), (138, 31), (138, 108), (41, 108), (30, 70)] {
-            assert_eq!(
-                at(x, y),
-                clear,
-                "defer {defer}: past a corner at ({x}, {y})"
-            );
+            assert_eq!(at(x, y), clear, "{case}: past a corner at ({x}, {y})");
         }
         // On the arc, coverage blends the group over what is under it.
         let arc = at(46, 35);
-        assert!(arc[0] > clear[0] && arc[0] < 255, "defer {defer}: {arc:?}");
+        assert!(arc[0] > clear[0] && arc[0] < 255, "{case}: {arc:?}");
     }
 }
 

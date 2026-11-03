@@ -70,6 +70,23 @@ pub(crate) fn schema_ty(env: &dyn super::infer::TypeEnv, name: &str) -> Option<T
     (is_enum || PRELUDE_RECORDS.contains(&name)).then(|| Ty::named(id))
 }
 
+/// The type of an event payload a schema types `name`: a type
+/// [`schema_ty`] models, else any scalar, as a Rust widget may report an
+/// `I64` or an `F64`.
+pub(crate) fn payload_ty(env: &dyn super::infer::TypeEnv, name: &str) -> Option<Ty> {
+    schema_ty(env, name).or_else(|| {
+        Some(match name {
+            "I8" => Ty::I8,
+            "I16" => Ty::I16,
+            "I64" => Ty::I64,
+            "U64" => Ty::U64,
+            "F64" => Ty::F64,
+            "Char" => Ty::Char,
+            _ => return None,
+        })
+    })
+}
+
 /// The type a binding of a property typed `name` is checked against, or `None`
 /// for a schema type the checker does not model.
 pub(crate) fn value_ty(name: &str) -> Option<Ty> {

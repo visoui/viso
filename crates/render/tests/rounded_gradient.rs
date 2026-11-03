@@ -1,5 +1,6 @@
 //! A gradient masked to a rounded box: the fill a rounded box's gradient
-//! background paints, its corners cut away and antialiased.
+//! background paints, its corners cut away and antialiased; and the same
+//! fill drawn in a layer of its own.
 
 use viso_gpu::{CpuRaster, GpuBackend, TextureDesc, TextureFormat};
 use viso_render::{
@@ -88,6 +89,53 @@ fn a_masked_gradient_cuts_its_corners_and_keeps_its_ramp() {
         edge != [255, 255, 255, 255] && edge != pixel(&plain, 5, 4),
         "{edge:?}"
     );
+}
+
+/// The right half of the picture: a linear or radial gradient with a
+/// rounded mask, its ramp across that half.
+fn half(kind: GradientKind) -> Gradient {
+    let rect = Rect::new(32.0, 8.0, 32.0, 48.0);
+    let (p0, p1) = match kind {
+        GradientKind::Linear => (Point::new(32.0, 0.0), Point::new(64.0, 0.0)),
+        _ => (Point::new(48.0, 32.0), Point::new(16.0, 0.0)),
+    };
+    Gradient {
+        rect,
+        kind,
+        extend: ExtendMode::Clamp,
+        p0,
+        p1,
+        stops: vec![stop(0.0, 1.0, 0.0), stop(1.0, 0.0, 1.0)],
+        interp: InterpolationSpace::LinearRgb,
+        mask: Some(RoundMask {
+            rect,
+            radius: Corners::uniform(6.0),
+        }),
+    }
+}
+
+#[test]
+fn a_gradient_in_a_layer_of_its_own_keeps_its_ramp_and_mask() {
+    for kind in [GradientKind::Linear, GradientKind::Radial] {
+        let flat = draw(half(kind));
+        // All but invisibly translucent, over the right half only: the
+        // layer is a pass of its own, its origin away from the surface's.
+        let layered = paint(&[
+            Primitive::Layer(LayerClip {
+                clip: Rect::new(30.0, 4.0, 34.0, 56.0),
+                opacity: 0.9999,
+                blur_sigma: 0.0,
+                backdrop_sigma: 0.0,
+            }),
+            Primitive::Gradient(half(kind)),
+            Primitive::LayerEnd,
+        ]);
+        for (x, y) in [(34, 32), (48, 32), (62, 32), (48, 10), (33, 9), (62, 54)] {
+            let (a, b) = (pixel(&flat, x, y), pixel(&layered, x, y));
+            let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+            assert!(off <= 2, "{kind:?} at ({x}, {y}): {a:?} drawn {b:?}");
+        }
+    }
 }
 
 /// A rounded box's gradient in a translucent group, drawn through the

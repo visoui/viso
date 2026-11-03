@@ -537,6 +537,8 @@ const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
     WidgetEvent::new("detent_changed", "SelectionChanged"),
 ];
+/// A viewer's: its content zoomed or panned.
+const VIEWER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("zoom_changed", "ZoomChanged")];
 const SCROLL_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("scroll_changed", "ScrollChanged"),
     WidgetEvent::signal("refresh"),
@@ -676,6 +678,7 @@ pub const STANDARD: &[NativeWidget] = &[
         WidgetNode::Stack,
         &[VIEWER, LAYOUT, TRANSFORM, FOCUS],
     )
+    .events(&[VIEWER_EVENTS, STANDARD_EVENTS])
     .slots(CONTENT)
     .interactive(),
     layout(

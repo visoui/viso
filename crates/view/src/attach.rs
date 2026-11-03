@@ -432,6 +432,7 @@ fn notices(
                 kinds | NoticeKinds::VIDEO
             }
             EventRoute::FullscreenChanged => kinds | NoticeKinds::FULLSCREEN,
+            EventRoute::ZoomChanged => kinds | NoticeKinds::ZOOM,
             _ => kinds | NoticeKinds::VISIBLE_RANGE,
         });
     if kinds.is_empty() {

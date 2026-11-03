@@ -27,7 +27,7 @@
 
 use core::time::Duration;
 
-use crate::component::NodeStore;
+use crate::component::{NodeStore, ScrollBehavior};
 use crate::drag::{DragPhase, DragSample};
 use crate::input::{Key, KeyEvent, PointerId};
 use crate::key_scroll::LINE_STEP;
@@ -323,6 +323,14 @@ impl NodeStore {
     /// limits, gliding there (at once under reduced motion). A move on from
     /// one gliding heads on from where that one was headed.
     pub fn move_viewer(&mut self, id: NodeId, to: ViewerMove) {
+        self.move_viewer_with(id, to, ScrollBehavior::Smooth);
+    }
+
+    /// Move viewer `id`'s content as [`move_viewer`](Self::move_viewer)
+    /// does, gliding there for [`ScrollBehavior::Smooth`] and landing at
+    /// once for [`ScrollBehavior::Instant`].
+    pub fn move_viewer_with(&mut self, id: NodeId, to: ViewerMove, behavior: ScrollBehavior) {
+        let smooth = behavior == ScrollBehavior::Smooth;
         let Some(i) = self.viewer_index(id) else {
             return;
         };
@@ -347,19 +355,19 @@ impl NodeStore {
         match to {
             ViewerMove::Reset => {
                 let f = self.viewer_middle(id, content);
-                self.glide_viewer(i, content, rest, f, Some(Vec2::ZERO));
+                self.glide_viewer(i, content, rest, f, Some(Vec2::ZERO), smooth);
             }
             ViewerMove::Zoom { scale: s, at } => {
                 let f = focus(self, at);
-                self.glide_viewer(i, content, s, f, None);
+                self.glide_viewer(i, content, s, f, None, smooth);
             }
             ViewerMove::ZoomBy { factor, at } => {
                 let f = focus(self, at);
-                self.glide_viewer(i, content, scale * factor, f, None);
+                self.glide_viewer(i, content, scale * factor, f, None, smooth);
             }
             ViewerMove::Pan(by) => {
                 let f = self.viewer_middle(id, content);
-                self.glide_viewer(i, content, scale, f, Some(pan + by));
+                self.glide_viewer(i, content, scale, f, Some(pan + by), smooth);
             }
             ViewerMove::Toggle { .. } => {}
         }
@@ -526,6 +534,7 @@ impl NodeStore {
     /// Glides viewer `i` to `scale` (within its limits) keeping what shows
     /// at `focus` (pan space) there, or to pan `pan` with the focus heading
     /// where that puts it; the pan keeps within the bounds at that scale.
+    /// Unless `smooth`, or while motion is reduced, it lands there at once.
     fn glide_viewer(
         &mut self,
         i: usize,
@@ -533,6 +542,7 @@ impl NodeStore {
         scale: f32,
         focus: Vec2,
         pan: Option<Vec2>,
+        smooth: bool,
     ) {
         let v = self.viewers.list[i];
         let s1 = if scale.is_finite() {
@@ -555,7 +565,7 @@ impl NodeStore {
             p1: p1 + q * s1,
             t: 0.0,
         };
-        let instant = self.reduced_motion();
+        let instant = !smooth || self.reduced_motion();
         let v = &mut self.viewers.list[i];
         v.halt();
         if instant {
@@ -575,7 +585,7 @@ impl NodeStore {
         let v = self.viewers.list[i];
         let limits = v.limits;
         if v.scale < limits.min_scale * 0.999 || v.scale > limits.max_scale * 1.001 {
-            self.glide_viewer(i, content, v.scale, focus, None);
+            self.glide_viewer(i, content, v.scale, focus, None, true);
             return;
         }
         let physics = self.scroll_physics();

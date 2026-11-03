@@ -322,11 +322,19 @@ pub enum NodeAction {
     /// request carries the `Animation`'s id as a second argument, and the
     /// value is that id.
     Play = 11,
+    /// `zoom_to(scale: F32)`: zoom an `InteractiveViewer`'s content to
+    /// `scale` about the viewer's middle. Takes a last `smooth: Bool`, as a
+    /// scroll does.
+    ZoomTo = 12,
+    /// `zoom_by(factor: F32)`: zoom an `InteractiveViewer`'s content by
+    /// `factor` about the viewer's middle, on from the scale a glide under
+    /// way heads for.
+    ZoomBy = 13,
 }
 
 impl NodeAction {
     /// Every action, by discriminant.
-    pub const ALL: [NodeAction; 12] = [
+    pub const ALL: [NodeAction; 14] = [
         NodeAction::Focus,
         NodeAction::Blur,
         NodeAction::ScrollIntoView,
@@ -339,6 +347,8 @@ impl NodeAction {
         NodeAction::Finish,
         NodeAction::IsRunning,
         NodeAction::Play,
+        NodeAction::ZoomTo,
+        NodeAction::ZoomBy,
     ];
 
     /// The action with discriminant `raw`.
@@ -388,6 +398,8 @@ impl NodeAction {
             NodeAction::Finish => "finish",
             NodeAction::IsRunning => "is_running",
             NodeAction::Play => "play",
+            NodeAction::ZoomTo => "zoom_to",
+            NodeAction::ZoomBy => "zoom_by",
         }
     }
 
@@ -404,20 +416,24 @@ impl NodeAction {
             | NodeAction::ScrollBy
             | NodeAction::ScrollToIndex
             | NodeAction::ScrollToKey
-            | NodeAction::Play => 1,
+            | NodeAction::Play
+            | NodeAction::ZoomTo
+            | NodeAction::ZoomBy => 1,
             NodeAction::Animate => 2,
         }
     }
 
     /// How many arguments it may take past its [`arity`](Self::arity): a
-    /// scroll's `smooth`.
+    /// scroll's or a zoom's `smooth`.
     pub fn optional(self) -> usize {
         match self {
             NodeAction::ScrollIntoView
             | NodeAction::ScrollTo
             | NodeAction::ScrollBy
             | NodeAction::ScrollToIndex
-            | NodeAction::ScrollToKey => 1,
+            | NodeAction::ScrollToKey
+            | NodeAction::ZoomTo
+            | NodeAction::ZoomBy => 1,
             _ => 0,
         }
     }
@@ -437,6 +453,8 @@ impl NodeAction {
             NodeAction::Finish => "Finish",
             NodeAction::IsRunning => "IsRunning",
             NodeAction::Play => "Play",
+            NodeAction::ZoomTo => "ZoomTo",
+            NodeAction::ZoomBy => "ZoomBy",
         }
     }
 }
