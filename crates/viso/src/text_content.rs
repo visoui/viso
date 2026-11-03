@@ -628,8 +628,9 @@ pub(crate) struct TextShaper {
     /// resolved, so a steady frame never asks the system for a font.
     primary_queries: u64,
     next_asset: u32,
-    /// Every mounted text node, pruned with the tree.
-    slots: crate::slot_map::SlotMap<ParagraphSlot, TextSlot>,
+    /// Every mounted text node, pruned with the tree. Boxed: a slot is taken
+    /// out and put back each time it is shaped or committed.
+    slots: crate::slot_map::SlotMap<ParagraphSlot, Box<TextSlot>>,
     /// Slots whose target changed since the last dispatch.
     pending: Vec<ParagraphSlot>,
     /// Slots holding the layout they drew before the one committed this
@@ -1689,7 +1690,7 @@ impl TextShaper {
                         entry.target = target;
                         entry
                     }
-                    None => TextSlot::new(target),
+                    None => Box::new(TextSlot::new(target)),
                 };
                 if !entry.queued {
                     entry.queued = true;
