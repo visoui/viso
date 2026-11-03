@@ -224,10 +224,10 @@ impl Transforms {
         self.scissored[i] = true;
     }
 
-    /// Whether the innermost open root is turned: scaled or rotated, so a
-    /// scissor cannot follow what it draws.
+    /// Whether the innermost open root is turned: rotated, skewed, flipped or
+    /// stretched, so a scissor or a rounded clip cannot follow what it draws.
     pub(crate) fn turned(&self) -> bool {
-        !self.place(self.slot()).is_translation()
+        !upright(&self.place(self.slot()))
     }
 
     /// The chain for content under a layer clipping to `rect`, opened inside
@@ -300,24 +300,19 @@ impl Transforms {
     pub(crate) fn rounds(&self, space: Space, moves: bool) -> [Option<(Rect, [f32; 4])>; 2] {
         let at = |round: u32| {
             let link = self.rounds.get(round as usize)?;
-            let t = if moves && self.displaced {
-                self.place(link.slot).translation()
-            } else {
-                Default::default()
-            };
-            let rect = Rect {
-                x: link.rect.x + t.x,
-                y: link.rect.y + t.y,
-                ..link.rect
-            };
-            Some((link, rect))
+            if !(moves && self.displaced) {
+                return Some((link, link.rect, link.radii));
+            }
+            let place = self.place(link.slot);
+            let radii = link.radii.map(|r| r * place.a);
+            Some((link, link.rect.transform_bounds(&place), radii))
         };
-        let Some((inner, rect)) = at(space.round) else {
+        let Some((inner, rect, radii)) = at(space.round) else {
             return [None; 2];
         };
         [
-            Some((rect, inner.radii)),
-            at(inner.parent).map(|(outer, rect)| (rect, outer.radii)),
+            Some((rect, radii)),
+            at(inner.parent).map(|(_, rect, radii)| (rect, radii)),
         ]
     }
 
@@ -331,8 +326,7 @@ impl Transforms {
                 now != then
                     && (self.pinned
                         || !self.plain.get(slot).copied().unwrap_or(true)
-                        || (!now.is_translation()
-                            && self.scissored.get(slot).copied().unwrap_or(false)))
+                        || (!upright(now) && self.scissored.get(slot).copied().unwrap_or(false)))
             });
         if stuck {
             if self.moved {
@@ -378,8 +372,7 @@ impl Transforms {
     }
 
     /// The clip of an emit in `space` now, given the clip it was painted with.
-    /// Every link's root is at a translation: a clip in a turned root is no
-    /// scissor.
+    /// Every link's root is upright: a clip in a turned root is no scissor.
     pub(crate) fn clip(&self, space: Space, painted: Option<Rect>) -> Option<Rect> {
         if !self.displaced || space.chain == NO_CHAIN {
             return painted;
@@ -387,13 +380,7 @@ impl Transforms {
         let mut at = space.chain;
         let mut clip = Rect::INFINITE;
         while let Some(link) = self.links.get(at as usize) {
-            let t = self.place(link.slot).translation();
-            clip = clip.intersect(Rect {
-                x: link.rect.x + t.x,
-                y: link.rect.y + t.y,
-                w: link.rect.w,
-                h: link.rect.h,
-            });
+            clip = clip.intersect(link.rect.transform_bounds(&self.place(link.slot)));
             if link.parent == NO_CHAIN {
                 if let Some(base) = link.base {
                     clip = clip.intersect(base);
@@ -404,6 +391,12 @@ impl Transforms {
         }
         Some(clip)
     }
+}
+
+/// Whether `place` only moves and evenly scales: a box it carries stays an
+/// upright box, and round corners stay round, scaled with it.
+fn upright(place: &Affine2) -> bool {
+    place.is_scale_translate() && place.a > 0.0 && place.a == place.d
 }
 
 #[cfg(test)]
@@ -444,6 +437,35 @@ mod tests {
             t.clip(space, Some(rect(0.0, 50.0, 100.0, 50.0))),
             Some(rect(0.0, 20.0, 100.0, 80.0))
         );
+    }
+
+    #[test]
+    fn a_clip_in_an_evenly_scaled_root_scales_with_it() {
+        let mut t = Transforms::default();
+        t.begin_frame(&[Affine2::IDENTITY]);
+        let viewport = Some(rect(0.0, 0.0, 100.0, 100.0));
+        t.push(0, false);
+        t.scissor();
+        let chain = t.open_clip(NO_CHAIN, viewport, rect(10.0, 10.0, 20.0, 20.0));
+        let round = t.open_round(NO_ROUND, rect(10.0, 10.0, 20.0, 20.0), [4.0; 4]);
+        let space = t.space(chain, round);
+        t.pop();
+        t.finish_frame(false);
+        let zoom = Affine2::translate(-20.0, -20.0).then(&Affine2::scale(3.0, 3.0));
+        assert_eq!(t.set(&[zoom]), TransformUpdate::Moved, "no upload");
+        let rect_now = rect(10.0, 10.0, 20.0, 20.0).transform_bounds(&zoom);
+        assert_eq!(
+            t.clip(space, None),
+            Some(rect_now.intersect(viewport.unwrap()))
+        );
+        assert_eq!(t.rounds(space, true)[0], Some((rect_now, [12.0; 4])));
+
+        // Stretched, a round corner is no longer round.
+        let stretched = Affine2::scale(3.0, 2.0);
+        assert_eq!(t.set(&[stretched]), TransformUpdate::NeedsUpload);
+        t.begin_frame(&[stretched]);
+        t.push(0, false);
+        assert!(t.turned());
     }
 
     #[test]
