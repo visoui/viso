@@ -312,7 +312,7 @@ static KIT_METHODS: [NativeFunction; 18] = [
     .debug_draw(),
 ];
 
-static CAMERA_RIG_METHODS: [NativeFunction; 10] = [
+static CAMERA_RIG_METHODS: [NativeFunction; 12] = [
     crate::native!(fn "third_person" |_cx, target: EntityId| -> CameraRig {
         Ok(CameraRig::third_person(target))
     })
@@ -351,6 +351,20 @@ static CAMERA_RIG_METHODS: [NativeFunction; 10] = [
     .deterministic(),
     crate::native!(fn "lag" |_cx, this: CameraRig, seconds: f64| -> CameraRig {
         Ok(CameraRig { lag: amount("camera lag", seconds)?, ..this })
+    })
+    .deterministic(),
+    crate::native!(fn "ortho" |_cx, this: CameraRig, metres: f64| -> CameraRig {
+        let height = amount("orthographic view height", metres)?;
+        if height == 0.0 {
+            return Err(NativeError::new(format!(
+                "an orthographic view is more than 0 metres tall, not {metres}"
+            )));
+        }
+        Ok(CameraRig { ortho: height, ..this })
+    })
+    .deterministic(),
+    crate::native!(fn "flat" |_cx, this: CameraRig| -> CameraRig {
+        Ok(CameraRig { flat: true, ..this })
     })
     .deterministic(),
 ];
