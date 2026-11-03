@@ -149,9 +149,13 @@ mod facade_loop {
     }
 
     fn key(pressed: bool) -> RawEvent {
+        key_of(KeyCode::Space, pressed)
+    }
+
+    fn key_of(code: KeyCode, pressed: bool) -> RawEvent {
         RawEvent::Key(RawKey {
             window: WindowId(1),
-            code: KeyCode::Space,
+            code,
             pressed,
             repeat: false,
             modifiers: Modifiers::default(),
@@ -181,6 +185,26 @@ mod facade_loop {
         assert!(
             app.wants_animation(),
             "a running game keeps the frames coming"
+        );
+    }
+
+    #[test]
+    fn escape_reaches_the_game_when_nothing_takes_it() {
+        let step = Duration::from_secs_f64(1.0 / 60.0);
+        let app = viso::__test_support::drive_scripted_frames::<Game>(
+            vec![
+                key_of(KeyCode::Escape, true),
+                key_of(KeyCode::Escape, false),
+            ],
+            step,
+            6,
+        );
+        let root = ROOT.with(Cell::get).expect("built");
+        let session = game_session(app.store(), root).expect("the view runs its game");
+        assert_eq!(
+            session.borrow().state("Runner", "pauses"),
+            Some(Value::Int(1)),
+            "no handler or layer took Escape, so the game did"
         );
     }
 }
