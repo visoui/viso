@@ -1,0 +1,8 @@
+[gallery]
+greeting = "Good morning, {name}!"
+unread = "{count, plural, =0 {No unread messages} one {# unread message} other {# unread messages}}"
+place = "You finished {rank, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"
+price = "Total: {amount, number}"
+due = "Due on {day, date, long}"
+alarm = "The alarm rings at {at, time, short}"
+pronoun = "{who, select, she {She replied} he {He replied} other {They replied}}"
