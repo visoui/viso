@@ -1674,20 +1674,23 @@ pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool {
     })
 }
 
-/// Fold the measured heights of this frame's newly-mounted rows back into the
-/// height model, run after the layout pass has measured them. A real change to
-/// any row's height sets the list's `dirty_data` so the next reconcile
-/// re-anchors (scroll correction / anchor preservation for variable heights).
-/// Bounded to the rows mounted this frame; no allocation.
+/// Fold the measured heights of the mounted rows back into the height model,
+/// run after the layout pass has measured them: this frame's newly-mounted
+/// rows, which also refine the estimate of the rows not seen yet, and the
+/// rows mounted before whose content has since grown or shrunk (a region in
+/// one filled in a later round, its text rewrapped). A real change to any
+/// row's height sets the list's `dirty_data` so the next reconcile re-anchors
+/// (scroll correction / anchor preservation for variable heights). Bounded to
+/// the mounted window; no allocation.
 ///
-/// Returns the number of rows whose measured height differed from the model.
+/// Returns the number of lists whose height model changed.
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
     let mut changed = 0;
     for slot in &mut lists.lists {
         let Some((_, state)) = slot.as_mut() else {
             continue;
         };
-        if state.scratch_mounted.is_empty() {
+        if state.mounted.is_empty() {
             continue;
         }
         let axis = state.axis;
@@ -1707,11 +1710,24 @@ pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
                 }
             }
         }
+        let fresh = !state.scratch_mounted.is_empty();
         state.scratch_mounted.clear();
+        // A row mounted before whose content changed size since: the rows
+        // after it move.
+        for row in &state.mounted {
+            if !store.arena().is_live(row.host) {
+                continue;
+            }
+            let h = store.measured_main(row.host, axis);
+            if h > 0.0 && state.flow.update(row.logical_index, h) {
+                any = true;
+            }
+        }
         // Re-estimate not-yet-seen rows from the refreshed running mean.
-        if state
-            .flow
-            .update_default_height(state.height_cache.estimate())
+        if fresh
+            && state
+                .flow
+                .update_default_height(state.height_cache.estimate())
         {
             any = true;
         }
@@ -3090,6 +3106,40 @@ mod tests {
         assert_eq!(
             h.store.scroll_range(h.viewport, Axis::Column),
             200.0 * 40.0 - 300.0
+        );
+    }
+
+    #[test]
+    fn a_mounted_row_that_grows_moves_the_rows_after_it() {
+        let mut h = ListHarness::new_with_body(20, 40.0, 40.0, 2, 300.0);
+        h.frame();
+        h.frame();
+        let first = h.host_of(0).expect("row 0 is mounted");
+        let second = h.host_of(1).expect("row 1 is mounted");
+        assert_eq!(h.store.bounds(second).y, 40.0);
+        // Row 0's content grows after it mounted, as a region filling in a
+        // later round does.
+        let body = h.store.arena().children(first).next().expect("a body");
+        h.store.set_fixed_size(
+            body,
+            Sizing {
+                width: Length::fill(),
+                height: Length::Fixed(100.0),
+            },
+        );
+        h.store
+            .mark_dirty(body, DirtyClass::MEASURE | DirtyClass::LAYOUT);
+        h.frame();
+        h.frame();
+        assert_eq!(
+            h.state().flow.extent(0),
+            100.0,
+            "the model has its new height"
+        );
+        assert_eq!(
+            h.store.bounds(second).y,
+            100.0,
+            "the row after it starts where it now ends"
         );
     }
 
