@@ -234,8 +234,9 @@ export component GesturesPage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     align: Align::center
                     Readout { label: "archived"; value: "{archived}" }
                     Button("Restore") { styles: [Outlined]; on click { mails = inbox(); archived = 0 } }

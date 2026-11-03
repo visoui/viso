@@ -26,20 +26,22 @@ export component TransitionsPage {
             page: Route::transitions
             Sample {
                 title: "Easing"
-                caption: "transition.translate eases the puck to its new place; the curve maps time to progress. back and elastic overshoot and come back; a spring ignores the duration and keeps its velocity if it is turned mid-way. Click twice quickly to see it retarget."
-                Row {
+                caption: "transition.translate eases the puck to its new place; the curve maps time to progress: linear, ease_in_out, out_back, out_bounce, out_elastic or a spring. back and elastic overshoot and come back; a spring ignores the duration and keeps its velocity if it is turned mid-way. Click twice quickly to see it retarget."
+                Wrap {
                     gap: 12dp
+                    row_gap: 12dp
                     align: Align::center
                     Button(if there { "Back" } else { "Move" }) { styles: [Filled]; on click { there = !there } }
                     SegmentedControl {
                         width: 480dp
+                        max_width: 100%
                         semantics.label: "Curve"
                         bind selected <=> curve_at
                         Text("linear")
-                        Text("ease_in_out")
-                        Text("out_back")
-                        Text("out_bounce")
-                        Text("out_elastic")
+                        Text("ease")
+                        Text("back")
+                        Text("bounce")
+                        Text("elastic")
                         Text("spring")
                     }
                 }

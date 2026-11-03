@@ -65,11 +65,13 @@ export component ImagesPage {
             Sample {
                 title: "A photo, rounded and tinted"
                 caption: "corner_radius clips the picture with the box; tint multiplies its pixels, so a white mark takes any color."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     SegmentedControl {
                         width: 300dp
+                        max_width: 100%
                         semantics.label: "Fit"
                         bind selected <=> fit_at
                         Text("contain")

@@ -49,8 +49,9 @@ export component SemanticsPage {
             Sample {
                 title: "Roles, names and values"
                 caption: "Widgets project their role, state and value; a custom control sets them: this rating is one slider named Rating whose value reads three of five stars, and the arrow keys adjust it. Its star shapes are hidden from the tree."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Rating { value: stars; on changed(e) { stars = e.value } }
                     Readout { label: "value"; value: "{stars} of 5 stars" }
@@ -84,8 +85,9 @@ export component SemanticsPage {
             Sample {
                 title: "Live regions"
                 caption: "A node with semantics.live: LiveRegion::polite is announced when its text changes, after what is being read; assertive interrupts. A Toast is polite by itself."
-                Row {
+                Wrap {
                     gap: 12dp
+                    row_gap: 12dp
                     align: Align::center
                     Button("Save") { styles: [Filled]; on click { saved += 1; status = "Saved {saved} time" + if saved == 1 { "" } else { "s" } + "." } }
                     Text(status) { semantics.live: LiveRegion::polite; color: theme.colors.muted }

@@ -33,8 +33,9 @@ export component VideoPage {
                         semantics.label: "A test pattern with a tone"
                     }
                 }
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button(if playing { "Pause" } else { "Play" }) { styles: [Filled]; on click { playing = !playing } }
                     CheckBox("Loop") { bind checked <=> looping }
@@ -42,6 +43,7 @@ export component VideoPage {
                     Text("Speed")
                     SegmentedControl {
                         width: 200dp
+                        max_width: 100%
                         semantics.label: "Speed"
                         selected: if rate < 1.0 { 0 } else if rate > 1.0 { 2 } else { 1 }
                         on selected_changed(at) { rate = if at.value == 0 { 0.5 } else if at.value == 2 { 2.0 } else { 1.0 } }

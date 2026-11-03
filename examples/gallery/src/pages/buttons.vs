@@ -100,15 +100,17 @@ export component ButtonsPage {
             Sample {
                 title: "Icon buttons"
                 caption: "A Stack holding an icon becomes a button with a role, a name and focusable: true; its click runs from a tap, from Enter or Space, and from assistive technology alike."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     IconButton { icon: asset("icons/heart.svg"); label: "Like"; on pressed { pressed("Like") } }
                     IconButton { icon: asset("icons/share.svg"); label: "Share"; on pressed { pressed("Share") } }
                     IconButton { icon: asset("icons/download.svg"); label: "Download"; on pressed { pressed("Download") } }
                     IconButton { icon: asset("icons/trash.svg"); label: "Delete"; on pressed { pressed("Delete") } }
-                    Row {
+                    Wrap {
                         gap: 8dp
+                        row_gap: 8dp
                         align: Align::center
                         padding: EdgeInsets { start: 14dp, end: 18dp, top: 9dp, bottom: 9dp }
                         corner_radius: 20dp
@@ -135,8 +137,9 @@ export component ButtonsPage {
             Sample {
                 title: "Shapes and sizes"
                 caption: "Padding, corner radius and font size are ordinary properties of the button, so a pill, a compact button and a wide call to action are one widget."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button("Pill") { styles: [Filled]; corner_radius: 50%; on click { pressed("Pill") } }
                     Button("Compact") {

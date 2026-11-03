@@ -36,13 +36,15 @@ export component I18nPage {
                     Readout { label: "env.locale"; value: env.locale.tag }
                     Readout { label: "env.layout_direction"; value: direction }
                 }
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Stepper { value: count as F64; min: Option::Some(0.0); max: Option::Some(200.0); label: "Messages"; on changed(v) { count = v.value as I64 } }
                     Stepper { value: rank as F64; min: Option::Some(1.0); max: Option::Some(30.0); label: "Place"; on changed(v) { rank = v.value as I64 } }
                     SegmentedControl {
                         width: 220dp
+                        max_width: 100%
                         semantics.label: "Who"
                         bind selected <=> who
                         Text("she")

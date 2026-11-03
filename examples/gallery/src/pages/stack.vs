@@ -37,8 +37,9 @@ export component StackPage {
             Sample {
                 title: "Content alignment"
                 caption: "A Stack lays its children over each other in one box as big as the biggest; content_align places them in it. Pick a spot on the pad."
-                Row {
+                Wrap {
                     gap: 20dp
+                    row_gap: 20dp
                     align: Align::center
                     Grid {
                         width: 120dp

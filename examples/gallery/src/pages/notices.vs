@@ -36,8 +36,9 @@ export component NoticesPage {
                 Sample {
                     title: "Toast"
                     caption: "A Toast is a layer at the bottom of the window that does not take the focus or close itself: a task closes this one after three seconds, and a new notice restarts the wait. Its content is announced politely."
-                    Row {
+                    Wrap {
                         gap: 10dp
+                        row_gap: 10dp
                         align: Align::center
                         Button("Archive a message") { styles: [Filled]; on click { notify("Message archived") } }
                         Button("Save a draft") { styles: [Tonal]; on click { notify("Draft saved") } }
@@ -55,8 +56,9 @@ export component NoticesPage {
 
             Toast {
                 open: showing
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     margin: EdgeInsets { bottom: 28dp }
                     padding: EdgeInsets { start: 18dp, end: 10dp, top: 10dp, bottom: 10dp }

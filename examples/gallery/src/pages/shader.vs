@@ -48,8 +48,9 @@ export component ShaderPage {
             Sample {
                 title: "Ripples"
                 caption: "shader Rings declares instance parameters and a fragment function; a ShaderView paints its box with Rings {{ .. }}, its parameters bound like properties. Drag the sliders."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Text("Rings")
                     Slider { width: 180dp; min: 1.0; max: 16.0; semantics.label: "Rings"; bind value <=> rings }
@@ -73,8 +74,9 @@ export component ShaderPage {
             Sample {
                 title: "Plasma"
                 caption: "A second shader of the same file; time drives it."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Text("Speed")
                     Slider { width: 200dp; min: 0.0; max: 3.0; semantics.label: "Speed"; bind value <=> speed }

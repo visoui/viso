@@ -58,8 +58,9 @@ export component ReducedMotionPage {
             Sample {
                 title: "What the framework does for you"
                 caption: "With the setting on, page turns cross-fade instead of sliding, sheets and swipe rows land without springing, ripples fill at once, scrolls jump instead of gliding, and progress indicators keep moving, because their motion is the information."
-                Row {
+                Wrap {
                     gap: 18dp
+                    row_gap: 18dp
                     align: Align::center
                     ProgressRing { label: "Still moving" }
                     Spinner { label: "Still moving" }

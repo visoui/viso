@@ -69,8 +69,9 @@ export component RichTextPage {
             Sample {
                 title: "Spans that follow state"
                 caption: "Spans are values like any other: a computed list re-styles a part of the sentence as state changes, and only that paragraph is shaped again."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Stepper { value: unread as F64; min: Option::Some(0.0); max: Option::Some(120.0); label: "Unread"; on changed(v) { unread = v.value as I64 } }
                     CheckBox("Urgent") { bind checked <=> urgent }

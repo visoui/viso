@@ -48,8 +48,9 @@ export component MaterialsPage {
             Sample {
                 title: "Glass"
                 caption: "backdrop blurs and saturates what is drawn behind the box, then tints it: frosted glass. refraction bends the content at the edges inward over a bevel, as liquid glass does. Move the shapes behind it."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Text("Blur")
                     Slider { width: 150dp; min: 0.0; max: 60.0; semantics.label: "Blur"; bind value <=> blur }

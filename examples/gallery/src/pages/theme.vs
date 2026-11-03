@@ -40,11 +40,13 @@ export component ThemePage {
             Sample {
                 title: "Light and dark"
                 caption: "The window follows the system's scheme until the app picks one: prefer_light() and prefer_dark() hold it, follow_system() lets it follow again. env.color_scheme reads the scheme in effect; everything that reads theme repaints, nothing is laid out again."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     SegmentedControl {
                         width: 280dp
+                        max_width: 100%
                         semantics.label: "Color scheme"
                         bind selected <=> chosen
                         on selected_changed(e) {

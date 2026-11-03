@@ -31,8 +31,9 @@ export component DialogsPage {
                 Sample {
                     title: "Modal"
                     caption: "A Modal is a layer over the window's content: a dim scrim, its content centered. It moves the focus inside and keeps Tab there; Escape or a click on the scrim asks to close it, and bind open closes it then."
-                    Row {
+                    Wrap {
                         gap: 10dp
+                        row_gap: 10dp
                         align: Align::center
                         Button("Delete the album…") { styles: [Filled]; on click { confirm = true } }
                         Button("Rename…") { styles: [Outlined]; on click { rename = true } }
@@ -42,8 +43,9 @@ export component DialogsPage {
                 Sample {
                     title: "Sheet"
                     caption: "A Sheet's first child is its panel, slid in from its edge to a detent: 40% or 90% of the window here. Drag the grabber between them or down to close; a fling picks the detent it heads for."
-                    Row {
+                    Wrap {
                         gap: 10dp
+                        row_gap: 10dp
                         align: Align::center
                         Button("Open the sheet") { styles: [Filled]; on click { detent = 0; sheet = true } }
                         Button("Side panel") { styles: [Tonal]; on click { side = true } }

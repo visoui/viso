@@ -186,6 +186,7 @@ export component FormsPage {
                                 label: "Plan"
                                 SegmentedControl {
                                     width: 300dp
+                                    max_width: 100%
                                     enabled: !sending
                                     semantics.label: "Plan"
                                     bind selected <=> form.plan
@@ -195,8 +196,9 @@ export component FormsPage {
                                 }
                             }
                             CheckBox("I accept the terms") { enabled: !sending; bind checked <=> form.terms }
-                            Row {
+                            Wrap {
                                 gap: 12dp
+                                row_gap: 12dp
                                 align: Align::center
                                 Button(if sending { "Creating…" } else { "Create account" }) {
                                     styles: [Filled]

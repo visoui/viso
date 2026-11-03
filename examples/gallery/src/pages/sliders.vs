@@ -111,8 +111,9 @@ export component SlidersPage {
             Sample {
                 title: "Steppers"
                 caption: "A Stepper steps a number between bounds: hold a half to repeat, faster after eight steps. wrap goes round from one end to the other."
-                Row {
+                Wrap {
                     gap: 24dp
+                    row_gap: 24dp
                     align: Align::center
                     Labelled {
                         label: "Guests (1 to 8)"

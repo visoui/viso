@@ -51,8 +51,9 @@ export component AnimationsPage {
             Sample {
                 title: "Keyframes"
                 caption: "A named node's play runs its presented value through keyframes: a shake for a wrong password. The model value never moves, so layout and hit testing stay where they were."
-                Row {
+                Wrap {
                     gap: 16dp
+                    row_gap: 16dp
                     align: Align::center
                     Button("Shake") { styles: [Filled]; on click { shake() } }
                     node card: Column {
@@ -73,8 +74,9 @@ export component AnimationsPage {
             Sample {
                 title: "Forever, and cancelled"
                 caption: "repeat: Repeat::forever runs until the handle is cancelled, finished, or replaced by a new animation on the same target; animation_end says which."
-                Row {
+                Wrap {
                     gap: 16dp
+                    row_gap: 16dp
                     align: Align::center
                     Button(if turning { "Stop" } else { "Spin" }) { styles: [Tonal]; on click { spin() } }
                     node wheel: Stack {

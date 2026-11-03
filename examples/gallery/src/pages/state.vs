@@ -68,8 +68,9 @@ export component StatePage {
             Sample {
                 title: "State and computed"
                 caption: "A state is a cell the view owns; a computed reads states and re-evaluates only when one it read changes. Each binding that reads them updates, nothing else does."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button("−") { styles: [Outlined]; semantics.label: "Decrease"; on click { count -= 1 } }
                     Text("{count}") { font_size: 28sp; font_weight: FontWeight::bold; width: 70dp; align: TextAlign::center }
@@ -121,8 +122,9 @@ export component StatePage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     TextInput { width: 160dp; styles: [Field]; placeholder: "Coupon"; semantics.label: "Coupon"; bind value <=> coupon }
                     Readout { label: "subtotal"; value: "${subtotal}" }

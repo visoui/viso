@@ -34,8 +34,9 @@ export component ProgressPage {
             Sample {
                 title: "Determinate"
                 caption: "With a value, a ProgressBar fills from its start edge and a ProgressRing draws clockwise from the top; a new value eases in. Drag the slider, or run a task that advances it."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Slider { width: 220dp; semantics.label: "Progress"; bind value <=> done }
                     Readout { label: "value"; value: percent(done as F64) }
@@ -46,8 +47,9 @@ export component ProgressPage {
                     }
                 }
                 ProgressBar { width: fill; value: Option::Some(done); label: "Upload" }
-                Row {
+                Wrap {
                     gap: 18dp
+                    row_gap: 18dp
                     align: Align::center
                     ProgressRing { value: Option::Some(done); label: "Upload" }
                     ProgressRing { width: 48dp; height: 48dp; value: Option::Some(done); tint: Option::Some(#0ca678); label: "Sync" }
@@ -57,8 +59,9 @@ export component ProgressPage {
             Sample {
                 title: "Indeterminate"
                 caption: "With no value the bar sweeps and the ring chases itself; a Spinner only says work is going on. They stop waking frames once hidden."
-                Row {
+                Wrap {
                     gap: 24dp
+                    row_gap: 24dp
                     align: Align::center
                     ProgressBar { width: 200dp; label: "Loading" }
                     ProgressRing { label: "Loading" }

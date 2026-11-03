@@ -88,8 +88,9 @@ export component TasksPage {
             Sample {
                 title: "A stopwatch"
                 caption: "A task waits on time::sleep, which the frame clock times; its success handler runs on the UI as a new transaction and starts the next tick. Leaving the page cancels the task with the view that owns it."
-                Row {
+                Wrap {
                     gap: 12dp
+                    row_gap: 12dp
                     align: Align::center
                     Text(tenths(ticks)) { font_size: 32sp; font_weight: FontWeight::bold; font_family: FontFamily::monospace; width: 140dp }
                     Button(if running { "Stop" } else { "Start" }) {
@@ -111,8 +112,9 @@ export component TasksPage {
             Sample {
                 title: "keep_latest: search as you type"
                 caption: "Each keystroke starts the search again under TaskPolicy::keep_latest: the one still waiting is cancelled, so only the last query's answer lands."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     TextInput {
                         width: 220dp
@@ -138,15 +140,17 @@ export component TasksPage {
             Sample {
                 title: "queue and drop_new"
                 caption: "TaskPolicy::queue runs each start in turn, half a second apiece; TaskPolicy::drop_new ignores a start while one runs. parallel(n) would run up to n at once."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button("Queue a job") { styles: [Filled]; on click { enqueue() } }
                     Readout { label: "waiting"; value: "{queued}" }
                     Readout { label: "done"; value: "{done}" }
                 }
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button("Run once") { styles: [Tonal]; on click { once() } }
                     Readout { label: "running"; value: "{busy}" }

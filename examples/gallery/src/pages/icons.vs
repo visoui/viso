@@ -78,14 +78,16 @@ export component IconsPage {
             Sample {
                 title: "SVG icons"
                 caption: "An Svg draws vector paths at any size without blurring; tint multiplies every fill and stroke, so icons drawn in white take the color given. These are the gallery's own, in its assets."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Text("Size")
                     Slider { width: 200dp; min: 12.0; max: 48.0; step: Option::Some(4.0); semantics.label: "Icon size"; bind value <=> size }
                     Readout { label: "size"; value: "{size as I64}dp" }
                     SegmentedControl {
                         width: 240dp
+                        max_width: 100%
                         semantics.label: "Color"
                         bind selected <=> color_at
                         Text("Ink")

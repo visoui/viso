@@ -44,11 +44,13 @@ export component ResourcesPage {
             Sample {
                 title: "A profile by its key"
                 caption: "A resource loads by its key and is a value of five states: idle, loading, ready, error, and reloading, which keeps the last value while the next loads. A match shows each. Pick a person; come back to one and the cached answer shows at once."
-                Row {
+                Wrap {
                     gap: 12dp
+                    row_gap: 12dp
                     align: Align::center
                     SegmentedControl {
                         width: 300dp
+                        max_width: 100%
                         semantics.label: "Person"
                         bind selected <=> who
                         Text("Ada")
@@ -68,16 +70,18 @@ export component ResourcesPage {
                     match profile.state {
                         ResourceState::idle => { Text("Nothing asked for yet.") { color: theme.colors.muted } }
                         ResourceState::loading => {
-                            Row {
+                            Wrap {
                                 gap: 10dp
+                                row_gap: 10dp
                                 align: Align::center
                                 Spinner { label: "Loading" }
                                 Text("Loading…") { color: theme.colors.muted }
                             }
                         }
                         ResourceState::ready(p) => {
-                            Row {
+                            Wrap {
                                 gap: 14dp
+                                row_gap: 14dp
                                 align: Align::center
                                 Avatar { name: p.name }
                                 Column {
@@ -95,8 +99,9 @@ export component ResourcesPage {
                             }
                         }
                         ResourceState::reloading(p) => {
-                            Row {
+                            Wrap {
                                 gap: 14dp
+                                row_gap: 14dp
                                 align: Align::center
                                 opacity: 0.5
                                 Avatar { name: p.name }

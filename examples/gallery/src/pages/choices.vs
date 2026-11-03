@@ -40,6 +40,7 @@ export component ChoicesPage {
                 caption: "Each child of a SegmentedControl is a segment; the thumb slides on a spring to the one selected. Like a radio group it is one Tab stop, the arrow keys moving the choice."
                 SegmentedControl {
                     width: 360dp
+                    max_width: 100%
                     semantics.label: "Calendar view"
                     bind selected <=> view_at
                     for name in views() key name {
@@ -48,6 +49,7 @@ export component ChoicesPage {
                 }
                 SegmentedControl {
                     width: 220dp
+                    max_width: 100%
                     tint: Option::Some(theme.colors.primary)
                     semantics.label: "Alignment"
                     bind selected <=> alignment

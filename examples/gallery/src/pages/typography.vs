@@ -51,8 +51,9 @@ export component TypographyPage {
             Sample {
                 title: "Wrapping, lines and ellipsis"
                 caption: "soft_wrap breaks lines at the box's width; max_lines stops after that many, and overflow: ellipsis ends the last with an ellipsis. line_height spaces the lines."
-                Row {
+                Wrap {
                     gap: 16dp
+                    row_gap: 16dp
                     align: Align::center
                     CheckBox("Wrap") { bind checked <=> wrapped }
                     Text("Lines")
@@ -72,6 +73,7 @@ export component TypographyPage {
                 caption: "align places each line between the box's start and end, which turn over in a right-to-left layout."
                 SegmentedControl {
                     width: 260dp
+                    max_width: 100%
                     semantics.label: "Alignment"
                     bind selected <=> alignment
                     Text("Start")
@@ -90,8 +92,9 @@ export component TypographyPage {
             Sample {
                 title: "Shadows"
                 caption: "text_shadow draws offset, blurred copies under the glyphs; inset: true draws them inside, as an engraving."
-                Row {
+                Wrap {
                     gap: 28dp
+                    row_gap: 28dp
                     align: Align::center
                     Text("Lifted") {
                         font_size: 30sp

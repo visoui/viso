@@ -13,8 +13,9 @@ export component AvatarsPage {
             Sample {
                 title: "Avatars"
                 caption: "An Avatar shows its photo cropped to a circle, or the initials of the first and last words of the name on a color the name picks, the same name always the same color."
-                Row {
+                Wrap {
                     gap: 12dp
+                    row_gap: 12dp
                     align: Align::center
                     Avatar { name: "Ada Lovelace"; image: Option::Some(asset("photos/portrait.png")) }
                     Avatar { name: "Grace Hopper" }
@@ -35,8 +36,9 @@ export component AvatarsPage {
             Sample {
                 title: "Badges"
                 caption: "A Badge counts up to its max and then shows max+; with no count it is a dot. Stacked on an icon or an avatar it marks it."
-                Row {
+                Wrap {
                     gap: 14dp
+                    row_gap: 14dp
                     align: Align::center
                     Stepper { value: count as F64; min: Option::Some(0.0); max: Option::Some(150.0); step: 5.0; label: "Count"; on changed(v) { count = v.value as I64 } }
                     Badge { count: Option::Some(count as I32) }
@@ -44,8 +46,9 @@ export component AvatarsPage {
                     Badge {}
                     Badge { count: Option::Some(count as I32); label: "{count} new"; tint: Option::Some(#0ca678) }
                 }
-                Row {
+                Wrap {
                     gap: 28dp
+                    row_gap: 28dp
                     align: Align::center
                     Stack {
                         width: 40dp

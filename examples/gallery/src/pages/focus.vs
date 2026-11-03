@@ -27,13 +27,15 @@ export component FocusPage {
             Sample {
                 title: "Tab order"
                 caption: "Tab and Shift+Tab move through focusable nodes in source order, never reordered by layout, layers or direction. Composite widgets — tabs, radio groups, segmented controls, lists — are one stop and roam inside with the arrow keys. A keyboard focus draws the platform's ring."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Button("One") { styles: [Outlined] }
                     Button("Two") { styles: [Outlined] }
                     SegmentedControl {
                         width: 200dp
+                        max_width: 100%
                         semantics.label: "Three"
                         Text("A")
                         Text("B")
@@ -45,8 +47,9 @@ export component FocusPage {
             Sample {
                 title: "Moved from code"
                 caption: "A named node's focus() moves the focus there; Enter in the first field moves on to the second, as a sign-in form does."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     TextInput { width: 200dp; styles: [Field]; placeholder: "Email"; semantics.label: "Email"; bind value <=> first; on submitted { password.focus() } }
                     node password: TextInput { width: 200dp; styles: [Field]; placeholder: "Password"; secure: true; semantics.label: "Password"; bind value <=> second }
@@ -74,8 +77,9 @@ export component FocusPage {
             Sample {
                 title: "Shortcuts"
                 caption: "A KeyShortcut is an invisible node that takes a chord: primary is Command on Apple systems and Control elsewhere. Scoped to the window these work anywhere on the page; scoped to their parent, only while the focus is inside it. Without modifiers they wait while a text field has the focus."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     align: Align::center
                     Readout { label: "primary+S"; value: "{saves}" }
                     Readout { label: "primary+K"; value: "{finds}" }

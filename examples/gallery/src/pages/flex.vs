@@ -35,6 +35,7 @@ export component FlexPage {
                 caption: "justify places the children along the main axis as a group: at its start, center or end. In a right-to-left layout start is the right."
                 SegmentedControl {
                     width: 260dp
+                    max_width: 100%
                     semantics.label: "Justify"
                     bind selected <=> justify_at
                     Text("Start")
@@ -58,6 +59,7 @@ export component FlexPage {
                 caption: "align sits each child on the cross axis; stretch pulls the children whose cross size is fit to the line's."
                 SegmentedControl {
                     width: 340dp
+                    max_width: 100%
                     semantics.label: "Align"
                     bind selected <=> align_at
                     Text("Start")
