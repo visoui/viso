@@ -67,3 +67,37 @@ sent = "[{what}]"
 [notice]
 soon = "Starting new chats is coming soon"
 calling = "Calling {name}…"
+
+[contacts]
+title = "Contacts"
+new_friends = "New Friends"
+groups = "Group Chats"
+tags = "Tags"
+official = "Official Accounts"
+add = "Add contact"
+index = "Index"
+jump = "Jump to {letter}"
+count = "{count, plural, one {# friend} other {# friends}}"
+more = "More"
+vid = "vcall ID: {vid}"
+region = "Region: {region}"
+signature = "What's up"
+no_moments = "No moments yet"
+message = "Message"
+pick = "Pick someone to see their card"
+
+[discover]
+title = "Discover"
+moments = "Moments"
+scan = "Scan"
+shake = "Shake"
+nearby = "Nearby"
+apps = "Mini Programs"
+elsewhere = "This corner of the demo is still empty."
+
+[moments]
+like = "Like"
+unlike = "Unlike"
+comment = "Comment"
+post = "Post a moment"
+said = ": {text}"

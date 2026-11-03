@@ -84,12 +84,23 @@ export record Line {
     named: Bool
 }
 
-// A row of the contacts list: a letter heading its group, or a person.
+// What heads the contacts list, above the people.
+@derive(Eq, StableKey)
+export enum Entry {
+    new_friends
+    groups
+    tags
+    official
+}
+
+// A row of the contacts list: one of its entries, a letter heading its
+// group, or a person.
 export record ContactRow {
     key: String
-    header: Bool
+    header: Bool = false
     letter: String = ""
     person: Option<Person> = Option::None
+    entry: Option<Entry> = Option::None
 }
 
 // The user's own id in `Message.author`.
@@ -266,6 +277,9 @@ export fn lines(messages: List<Message>, group: Bool) -> List<Line> {
 // The people under their initials, a heading over each letter's group.
 export fn contact_rows(people: List<Person>) -> List<ContactRow> {
     let mut out: List<ContactRow> = []
+    for entry in [Entry::new_friends, Entry::groups, Entry::tags, Entry::official] {
+        out.push(ContactRow { key: "e{entry_name(entry)}", entry: Option::Some(entry) })
+    }
     for letter in letters() {
         let mut first = true
         for person in people {
@@ -274,7 +288,7 @@ export fn contact_rows(people: List<Person>) -> List<ContactRow> {
                     out.push(ContactRow { key: "h{letter}", header: true, letter: letter })
                     first = false
                 }
-                out.push(ContactRow { key: "p{person.id}", header: false, person: Option::Some(person) })
+                out.push(ContactRow { key: "p{person.id}", person: Option::Some(person) })
             }
         }
     }
@@ -316,4 +330,22 @@ export fn without(names: List<String>, name: String) -> List<String> {
         if n != name { out.push(n) }
     }
     out
+}
+
+fn entry_name(entry: Entry) -> String {
+    match entry {
+        Entry::new_friends => "new"
+        Entry::groups => "groups"
+        Entry::tags => "tags"
+        Entry::official => "official"
+    }
+}
+
+// How many people the address book holds.
+export fn friends(people: List<Person>) -> I64 {
+    let mut n = 0
+    for person in people {
+        if !person.official { n += 1 }
+    }
+    n
 }

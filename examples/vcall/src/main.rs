@@ -139,25 +139,44 @@ mod tests {
     }
 
     /// With `VCALL_SHOTS` naming a directory, the app at each size class,
-    /// light and dark, as PNGs there.
+    /// light and dark, as PNGs there: one per scene, a scene being the
+    /// labels clicked from launch. `VCALL_SCENE` keeps only the scenes
+    /// whose name starts with it.
     #[test]
     fn screenshots() {
         let Some(dir) = std::env::var_os("VCALL_SHOTS") else {
             return;
         };
+        let only = std::env::var("VCALL_SCENE").unwrap_or_default();
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
         let dark = RawEvent::AppearanceChanged(Appearance {
             color_scheme: ColorScheme::Dark,
             ..Appearance::default()
         });
-        for (name, w, h) in [("wide", 1100, 720), ("medium", 720, 900), ("narrow", 400, 820)] {
-            for scheme in ["light", "dark"] {
-                let mut script = if scheme == "dark" { vec![dark.clone()] } else { vec![] };
-                script.extend(sized(w, h));
-                let app = drive(&script);
-                let path = dir.join(format!("{name}-{scheme}.png"));
-                std::fs::write(path, png(&app).to_png()).unwrap();
+        let scenes: &[(&str, &[&str])] = &[
+            ("chats", &[]),
+            ("contacts", &["Contacts"]),
+            ("card", &["Contacts", "Ben Carter"]),
+            ("discover", &["Discover"]),
+            ("moments", &["Discover", "Moments"]),
+            ("me", &["Me"]),
+        ];
+        for (scene, labels) in scenes {
+            if !scene.starts_with(only.as_str()) {
+                continue;
+            }
+            for (size, w, h) in [("wide", 1100, 720), ("medium", 720, 900), ("narrow", 400, 820)] {
+                for scheme in ["light", "dark"] {
+                    let mut script = if scheme == "dark" { vec![dark.clone()] } else { vec![] };
+                    script.extend(sized(w, h));
+                    for label in *labels {
+                        then_click(&mut script, label);
+                    }
+                    let app = drive(&script);
+                    let path = dir.join(format!("{scene}-{size}-{scheme}.png"));
+                    std::fs::write(path, png(&app).to_png()).unwrap();
+                }
             }
         }
     }

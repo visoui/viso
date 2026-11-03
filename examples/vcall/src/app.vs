@@ -6,10 +6,11 @@
 
 import viso::i18n::{tr, MessageKey}
 import viso::time
-import model::{Tab, Chat, Message, MessageKind, Person, Moment, ME, NOW, ordered, find_chat, chat_with, unread_total, messages_of}
+import model::{Tab, Chat, Message, MessageKind, Person, Moment, ME, NOW, ordered, find_chat, find_person, chat_with, unread_total, messages_of, person_name}
 import data::{people, chats, messages, moments, reply}
 import chats::{ChatList}
 import chat::{ChatPane}
+import contacts::{ContactList, ContactCard}
 import kit::{ACCENT, RAIL, ALERT, Placeholder}
 
 fn tabs() -> List<Tab> {
@@ -123,6 +124,8 @@ export component Vcall {
     state query = ""
     state opened: I64 = 3
     state chat_page: U32 = 0
+    state contact: I64 = 1
+    state contact_page: U32 = 0
 
     state next_id = 1000
     state next_chat = 100
@@ -138,6 +141,7 @@ export component Vcall {
     computed unread: I64 = unread_total(threads)
     computed at_root: Bool = match tab {
         Tab::chats => chat_page == 0
+        Tab::contacts => contact_page == 0
         _ => true
     }
 
@@ -183,6 +187,15 @@ export component Vcall {
                 open(next_chat - 1)
             }
         }
+    }
+
+    action pick(id: I64) {
+        contact = id
+        contact_page = 1
+    }
+
+    action call(id: I64, video: Bool) {
+        show(tr("notice.calling", name: person_name(book, id)))
     }
 
     action post(message: Message) {
@@ -324,6 +337,66 @@ export component Vcall {
                                                 on sent({ text }) { send(text) }
                                                 on shared({ picture }) { share(picture) }
                                                 on called({ video }) { show(tr("notice.calling", name: chat.title)) }
+                                            }
+                                        }
+                                        Option::None => {
+                                            Column {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Tab::contacts => {
+                            if wide {
+                                Row {
+                                    width: fill
+                                    height: fill
+                                    Column {
+                                        width: 300dp
+                                        height: fill
+                                        ContactList {
+                                            people: book
+                                            selected: contact
+                                            header: false
+                                            on opened({ id }) { pick(id) }
+                                        }
+                                    }
+                                    Column { width: 1dp; height: fill; background: theme.colors.outline }
+                                    match find_person(book, contact) {
+                                        Option::Some(person) => {
+                                            ContactCard {
+                                                person: person
+                                                moments: feed
+                                                on message({ id }) { message(person) }
+                                                on called({ id, video }) { call(id, video) }
+                                            }
+                                        }
+                                        Option::None => {
+                                            Placeholder { title: tr("contacts.pick") }
+                                        }
+                                    }
+                                }
+                            } else {
+                                NavigationStack {
+                                    width: fill
+                                    height: fill
+                                    bind current <=> contact_page
+                                    ContactList {
+                                        people: book
+                                        on opened({ id }) { pick(id) }
+                                    }
+                                    match find_person(book, contact) {
+                                        Option::Some(person) => {
+                                            ContactCard {
+                                                person: person
+                                                moments: feed
+                                                back: true
+                                                on backed { contact_page = 0 }
+                                                on message({ id }) {
+                                                    contact_page = 0
+                                                    message(person)
+                                                }
+                                                on called({ id, video }) { call(id, video) }
                                             }
                                         }
                                         Option::None => {
