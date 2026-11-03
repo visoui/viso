@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use viso_behavior::{Aggregate, Value};
 use viso_ui::adaptive::{
-    AdaptiveEnv, AnchorId, DisplayFeatureKind, EnvField, LayoutDirection, LocalConstraints,
-    Orientation, PointerPrecision, SizeClass,
+    AdaptiveEnv, AnchorId, ColorScheme, DisplayFeatureKind, EnvField, LayoutDirection,
+    LocalConstraints, Orientation, PointerPrecision, SizeClass,
 };
 use viso_ui::layout::Inset;
 use viso_ui::{BuildCx, NodeId, Rect};
@@ -73,6 +73,10 @@ pub fn env_value(field: EnvField, env: &AdaptiveEnv, anchor: Option<AnchorId>) -
         EnvField::ReducedMotion => Value::bool(e.reduced_motion),
         EnvField::ReducedTransparency => Value::bool(e.reduced_transparency),
         EnvField::HighContrast => Value::bool(e.high_contrast),
+        EnvField::ColorScheme => Value::Int(match e.color_scheme {
+            ColorScheme::Light => 0,
+            ColorScheme::Dark => 1,
+        }),
         EnvField::Orientation => Value::Int(match e.orientation() {
             Orientation::Portrait => 0,
             Orientation::Landscape => 1,

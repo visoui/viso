@@ -8,8 +8,8 @@ use viso_platform::{Appearance, PointerKind};
 use viso_render::Rect;
 use viso_ui::StateStore;
 use viso_ui::adaptive::{
-    DisplayFeature, DisplayFeatureKind, InputCapabilities, LayoutDirection, PointerPrecision,
-    WindowMetrics,
+    ColorScheme, DisplayFeature, DisplayFeatureKind, InputCapabilities, LayoutDirection,
+    PointerPrecision, WindowMetrics,
 };
 use viso_ui::layout::Inset;
 
@@ -36,24 +36,33 @@ impl WindowState {
     /// reduces the motion of its store, reduced transparency, high
     /// contrast and the energy saver restyle its glass, the scheme and scroll bar preference
     /// restyle its scroll bars, the scheme and accent its focus ring, and the
-    /// double-click time how its clicks run on.
+    /// double-click time how its clicks run on. The scheme is the app's
+    /// choice while it made one ([`choose_scheme`](Self::choose_scheme)),
+    /// else the system's.
     pub(crate) fn report_appearance(&mut self, appearance: Appearance) {
+        self.system_appearance = appearance;
         let text_scale = if appearance.text_scale.is_finite() && appearance.text_scale > 0.0 {
             appearance.text_scale
         } else {
             1.0
         };
+        let scheme = self.chosen_scheme.unwrap_or(match appearance.color_scheme {
+            viso_platform::ColorScheme::Light => ColorScheme::Light,
+            viso_platform::ColorScheme::Dark => ColorScheme::Dark,
+        });
         let now = self.states.env().environment();
         if now.reduced_motion != appearance.reduce_motion
             || now.text_scale != text_scale
             || now.reduced_transparency != appearance.reduce_transparency
             || now.high_contrast != appearance.high_contrast
+            || now.color_scheme != scheme
         {
             self.states.update_env(|env| {
                 env.reduced_motion = appearance.reduce_motion;
                 env.text_scale = text_scale;
                 env.reduced_transparency = appearance.reduce_transparency;
                 env.high_contrast = appearance.high_contrast;
+                env.color_scheme = scheme;
             });
         }
         self.store.set_reduced_motion(appearance.reduce_motion);
@@ -64,7 +73,7 @@ impl WindowState {
             solid: appearance.low_power
                 || crate::Footprint::of_build() == crate::Footprint::EmbeddedCpu,
         });
-        let dark = appearance.color_scheme == viso_platform::ColorScheme::Dark;
+        let dark = scheme == ColorScheme::Dark;
         self.follow_scheme(dark);
         self.store
             .set_scroll_bar_style(if appearance.overlay_scroll_bars {
@@ -93,9 +102,20 @@ impl WindowState {
         }
     }
 
-    /// Gives the window the default theme of the system's scheme, light or
-    /// dark, while the app set no theme of its own: a swap repaints the
-    /// controls' colors and re-evaluates what reads `theme`.
+    /// Draws the window in `scheme` whatever the system's, or with `None` in
+    /// the system's scheme again: its default theme, scroll bars and focus
+    /// ring follow, as they do a system change.
+    pub(crate) fn choose_scheme(&mut self, scheme: Option<ColorScheme>) {
+        if self.chosen_scheme == scheme {
+            return;
+        }
+        self.chosen_scheme = scheme;
+        self.report_appearance(self.system_appearance);
+    }
+
+    /// Gives the window the default theme of its scheme, light or dark,
+    /// while the app set no theme of its own: a swap repaints the controls'
+    /// colors and re-evaluates what reads `theme`.
     fn follow_scheme(&mut self, dark: bool) {
         use viso_view::{Value, default_dark_theme, default_theme, set_theme};
         let set = self

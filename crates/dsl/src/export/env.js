@@ -66,6 +66,7 @@ const envField = (tag) => {
     case 10: return getComputedStyle(document.documentElement).direction === "rtl" ? 1n : 0n;
     case 12: return bool(matches("(prefers-reduced-transparency: reduce)"));
     case 13: return bool(matches("(prefers-contrast: more)") || matches("(forced-colors: active)"));
+    case 15: return matches("(prefers-color-scheme: dark)") ? 1n : 0n;
     default: return null;
   }
 };
@@ -140,6 +141,7 @@ class Env {
       "(prefers-reduced-transparency: reduce)",
       "(prefers-contrast: more)",
       "(forced-colors: active)",
+      "(prefers-color-scheme: dark)",
     ]) {
       matchMedia(q).addEventListener("change", update);
     }

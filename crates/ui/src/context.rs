@@ -1331,6 +1331,15 @@ impl<'a> EventCx<'a> {
         }
     }
 
+    /// Draw every window of the app in `scheme` — its default theme's
+    /// palette, scroll bars and focus ring — whatever the system's scheme,
+    /// or with `None` follow the system again. It takes effect before the
+    /// frame's state settles, so what reads `env.color_scheme` or `theme`
+    /// shows it that frame. An app that set a theme of its own keeps it.
+    pub fn set_color_scheme(&mut self, scheme: Option<crate::adaptive::ColorScheme>) {
+        self.states.ask_color_scheme(scheme);
+    }
+
     /// Put `text` on the system clipboard once the handler returns: a
     /// control's own copy (a grid's selected cells).
     pub fn copy_text(&mut self, text: impl Into<String>) {

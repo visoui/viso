@@ -83,6 +83,11 @@ pub(crate) struct AppDriver<A: Application> {
     /// What the views' `viso::clipboard` natives wrote and asked, handed to
     /// the platform at the end of each frame.
     pub(crate) clipboard: Rc<viso_view::HostClipboard>,
+    /// The scheme the views' `viso::appearance` natives asked for.
+    pub(crate) appearance: Rc<viso_view::HostAppearance>,
+    /// The scheme the app chose to draw every window in; `None` follows the
+    /// system.
+    pub(crate) chosen_scheme: Option<viso_ui::adaptive::ColorScheme>,
     /// The sleeps the views' tasks wait on, timed by the frame clock.
     pub(crate) sleeps: Rc<sleeps::Sleeps>,
     /// Reusable scratch the flush drains the views' clipboard reads into.
@@ -233,6 +238,11 @@ pub(crate) struct WindowState {
     /// The compositor shows a system material behind the window: frames clear
     /// to transparent over it instead of the theme's background.
     pub(crate) see_through: bool,
+    /// The system appearance last reported, which the window's scheme
+    /// follows while the app chose none.
+    pub(crate) system_appearance: viso_platform::Appearance,
+    /// The scheme the app chose to draw in, whatever the system's.
+    pub(crate) chosen_scheme: Option<viso_ui::adaptive::ColorScheme>,
     /// None of the window can be seen: its frames run but draw nothing, and
     /// the first frame it shows again draws whole.
     pub(crate) hidden: bool,
@@ -589,6 +599,8 @@ impl<A: Application> AppDriver<A> {
         shell::begin();
         let clipboard = Rc::new(viso_view::HostClipboard::default());
         viso_view::install_clipboard(Some(Rc::clone(&clipboard)));
+        let appearance = Rc::new(viso_view::HostAppearance::default());
+        viso_view::install_appearance(Some(Rc::clone(&appearance)));
         let sleeps = Rc::new(sleeps::Sleeps::default());
         viso_view::install_timers(Some(sleeps.maker()));
         Self {
@@ -598,6 +610,8 @@ impl<A: Application> AppDriver<A> {
             pending_opens: Vec::new(),
             pending_closes: Vec::new(),
             clipboard,
+            appearance,
+            chosen_scheme: None,
             sleeps,
             clipboard_reads: Vec::new(),
             fonts: SessionFonts::default(),
@@ -786,5 +800,29 @@ impl<A: Application> AppDriver<A> {
     /// single digits, so this is cheaper than a keyed map.
     pub(crate) fn window_mut(&mut self, id: WindowId) -> Option<&mut WindowState> {
         self.windows.iter_mut().find(|w| w.window == id)
+    }
+}
+
+impl<A: Application> AppDriver<A> {
+    /// Applies the scheme the handlers and the views' appearance natives
+    /// asked for since the last frame, the last ask winning, to every window
+    /// and to those opened later.
+    pub(crate) fn apply_scheme_asks(&mut self) {
+        let mut asked = None;
+        for ws in &mut self.windows {
+            if let Some(scheme) = ws.states.take_color_scheme_ask() {
+                asked = Some(scheme);
+            }
+        }
+        if let Some(scheme) = self.appearance.take_asked() {
+            asked = Some(scheme);
+        }
+        let Some(scheme) = asked else {
+            return;
+        };
+        self.chosen_scheme = scheme;
+        for ws in &mut self.windows {
+            ws.choose_scheme(scheme);
+        }
     }
 }
