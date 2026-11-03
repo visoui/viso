@@ -331,6 +331,35 @@ component C {
 }
 
 #[test]
+fn a_tuple_element_reads_by_its_index() {
+    let source = r#"
+component Pairs {
+    state pairs: List<(I64, F64)> = [(1, 0.5), (2, 1.5)];
+    fn total() -> F64 {
+        let mut sum = 0.0;
+        for pair in pairs {
+            sum = sum + (pair.0 as F64) * pair.1;
+        }
+        sum
+    }
+    fn first() -> I64 { (7, "seven").0 }
+    view { Text("") }
+}
+"#;
+    let (mut vm, mut pairs) = instance(source, "Pairs");
+    assert_eq!(
+        call(&mut vm, &mut pairs, "total", &[]),
+        Ok(Value::Float(3.5))
+    );
+    assert_eq!(call(&mut vm, &mut pairs, "first", &[]), Ok(Value::Int(7)));
+    let codes: Vec<_> = compile_file(&source.replace("pair.1", "pair.2"), &origin())
+        .errors()
+        .map(|d| d.code.to_string())
+        .collect();
+    assert_eq!(codes, ["E2001"], "a tuple of two has no element 2");
+}
+
+#[test]
 fn records_update_in_place_and_by_spread() {
     let (mut vm, mut c) = instance(
         r#"

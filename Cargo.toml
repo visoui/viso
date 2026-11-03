@@ -52,6 +52,7 @@ members = [
     "examples/materials",
     "examples/larder",
     "examples/vcall",
+    "examples/game3d",
     "examples/11-native-widget",
     "examples/11-native-widget/gauge",
     "examples/pointer",

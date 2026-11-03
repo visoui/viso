@@ -420,6 +420,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // dismisses the innermost transient layer (a tooltip, a
                     // list the focus is not in), and back does so too or,
                     // with none, turns the deepest navigation stack back.
+                    // An Escape nothing dismisses reaches a running game
+                    // that takes the keys.
                     let ev = KeyEvent {
                         key: k.key,
                         pressed: k.pressed,
@@ -448,6 +450,12 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             &mut ws.text_edits,
                             layer,
                         );
+                    } else if matches!(k.key, viso_runtime::Key::Escape)
+                        && !k.repeat
+                        && ws.store.keys_reach_clients()
+                        && ws.store.frame_clients_key(k.key, k.pressed)
+                    {
+                        // The game took it.
                     } else if matches!(k.key, viso_runtime::Key::Back)
                         && !k.repeat
                         && let Some(stack) = ws.store.back_target()

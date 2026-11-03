@@ -4866,7 +4866,7 @@ mod tests {
 
             // The host sends while tick 2 runs; the link thread takes it in
             // concurrently, but nothing commits mid-frame.
-            let faster = GAME.replace("steps += 1;", "steps += 10;");
+            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
             host.send(&game_patch_to(&mut edits, &host, (1, 2), &faster));
             ws.store.run_frame_clients(TICK);
             assert_eq!(
@@ -4897,7 +4897,7 @@ mod tests {
                 (commit.tier, commit.sessions, commit.tick, commit.reset),
                 (GameTier::Logic, 1, 3, 0)
             );
-            assert_eq!(commit.carried, 2, "steps and jumps");
+            assert_eq!(commit.carried, 3, "steps, jumps and pauses");
             assert_eq!(
                 world(&game),
                 (ids.clone(), walked),
@@ -5013,7 +5013,7 @@ mod tests {
 
             // The view widens and the next tick divides by zero.
             let broken = GAME
-                .replace("steps += 1;", "steps += 1 / (steps - steps);")
+                .replace("steps += 1\n", "steps += 1 / (steps - steps)\n")
                 .replace("200dp", "300dp");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &broken);
             host.send(&patch);
@@ -5082,7 +5082,7 @@ mod tests {
             game.borrow_mut().scheduler_mut().play(tape).expect("plays");
             ws.store.run_frame_clients(TICK);
 
-            let faster = GAME.replace("steps += 1;", "steps += 10;");
+            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &faster);
             host.send(&patch);
             assert!(
@@ -5179,7 +5179,7 @@ mod tests {
             for _ in 0..20 {
                 ws.store.run_frame_clients(TICK);
             }
-            let faster = GAME.replace("steps += 1;", "steps += 10;");
+            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
             host.send(&game_patch_to(&mut edits, &host, (1, 2), &faster));
             assert!(answer_or_staged(&mut session, &mut host).is_none());
             session.reload(std::slice::from_mut(&mut ws), &mut Assets::default());

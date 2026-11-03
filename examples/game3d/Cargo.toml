@@ -1,0 +1,22 @@
+[package]
+name = "viso-example-game3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Starfall Isle: a small 3D game written in `.vs`. A seeded terraced island
+# from the game kit, a third-person lamplighter gathering fallen star shards
+# against the clock, Mossbacks that give chase and Tickers on patrol, a jeep
+# to drive, particles, synthesized sound and rumble; the HUD, title, pause
+# and game-over screens are ordinary components over a `GameViewport`.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-dsl = { workspace = true }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true
