@@ -3141,7 +3141,7 @@ impl Renderer {
                     let world_clip = match self.layer_stack.last() {
                         Some(parent) => self
                             .transforms
-                            .into_open_root(parent.chain, parent.clip)
+                            .in_open_root(parent.chain, parent.clip)
                             .intersect(layer.clip),
                         None => layer.clip,
                     };

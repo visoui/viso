@@ -257,7 +257,7 @@ impl Transforms {
     /// `rect`, painted under clip `chain`, in the space the innermost open
     /// root paints in: carried to where its own root puts it, then back
     /// through this root's place. Bounds, where a turn lies between.
-    pub(crate) fn into_open_root(&self, chain: u32, rect: Rect) -> Rect {
+    pub(crate) fn in_open_root(&self, chain: u32, rect: Rect) -> Rect {
         let from = self
             .links
             .get(chain as usize)
