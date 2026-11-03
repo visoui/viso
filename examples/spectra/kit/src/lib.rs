@@ -2,6 +2,8 @@
 //!
 //! `Beat` reports a beat at the first frame and every so often after.
 //!
+//! `Pace` reports the window's frame rate and frame times while it moves.
+//!
 //! `Swarm` keeps `count` shapes moving every frame, one of two ways. Rebuilt,
 //! each frame computes every shape's place and hands the renderer a new
 //! drawing of them all. Spun (`spin`), the shapes sit on rings drawn once,
@@ -26,6 +28,7 @@ use viso::ui::{
 };
 
 mod beat;
+mod pace;
 
 /// The package's native libraries: its widgets' schema.
 pub static NATIVES: &[&NativeLibrary] = &[&SPECTRA];
@@ -39,6 +42,10 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "Beat",
         new: || Box::<beat::Beat>::default(),
+    },
+    WidgetImpl {
+        name: "Pace",
+        new: || Box::<pace::Pace>::default(),
     },
 ];
 
@@ -56,6 +63,9 @@ static SPECTRA: NativeLibrary = NativeLibrary {
         NativeWidget::rust("Beat")
             .properties(&[&beat::PROPERTIES])
             .events(&[&beat::EVENTS]),
+        NativeWidget::rust("Pace")
+            .properties(&[&pace::PROPERTIES])
+            .events(&[&pace::EVENTS]),
     ],
 };
 

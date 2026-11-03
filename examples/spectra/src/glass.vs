@@ -8,8 +8,12 @@ import parts::{Knob}
 // A night of soft lanterns drifting up past slow beams of light: what the
 // glass blurs, bends and tints. Reading `time` keeps it moving.
 shader Lanterns {
+    // A number in 0..1 from `n`, by arithmetic alone: no sine to pay for.
     fn hash(n: F32) -> F32 {
-        return fract(sin(n * 127.1) * 43758.5453)
+        let mut q = fract(n * 0.1031)
+        q = q * (q + 33.33)
+        q = q * (q + q)
+        return fract(q)
     }
 
     fragment () -> ColorLinear {
@@ -32,15 +36,18 @@ shader Lanterns {
             let y = 1.15 - fract(hash(fi) + t * speed) * 1.3
             let x = (0.05 + 0.9 * hash(fi + 1.0)) * aspect + 0.06 * sin(t * 0.4 + fi * 1.7)
             let r = 0.05 + 0.11 * hash(fi + 2.0)
-            let d = distance(p, Vec2F32(x, y))
-            let glow = exp(-d * d / (r * r) * 2.2)
-            let hue = hash(fi + 5.0)
-            let tint = Vec3F32(
-                0.55 + 0.45 * cos(6.2831 * (hue + 0.0)),
-                0.55 + 0.45 * cos(6.2831 * (hue + 0.33)),
-                0.55 + 0.45 * cos(6.2831 * (hue + 0.67)),
-            )
-            col = col + tint * tint * glow * 0.9
+            let d2 = dot(p - Vec2F32(x, y), p - Vec2F32(x, y))
+            // Past three radii its glow is under a thousandth: skip it.
+            if d2 < r * r * 9.0 {
+                let glow = exp(-d2 / (r * r) * 2.2)
+                let hue = hash(fi + 5.0)
+                let tint = Vec3F32(
+                    0.55 + 0.45 * cos(6.2831 * (hue + 0.0)),
+                    0.55 + 0.45 * cos(6.2831 * (hue + 0.33)),
+                    0.55 + 0.45 * cos(6.2831 * (hue + 0.67)),
+                )
+                col = col + tint * tint * glow * 0.9
+            }
         }
         return ColorLinear(col.x, col.y, col.z, 1.0)
     }

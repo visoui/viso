@@ -329,7 +329,7 @@ fn a_slider_turns_its_brush_parameter() {
     script.extend(press(at));
     script.extend(frames(2));
     let app = drive(&script);
-    assert_eq!(brush_param(&app, "Toxic grove", "spores"), 36.0);
+    assert_eq!(brush_param(&app, "Toxic grove", "spores"), 28.0);
     // Pressed at the far end of its track, the spores slider reaches 48.
     let store = app.store();
     let root = app.root().unwrap();

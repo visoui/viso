@@ -7,7 +7,8 @@
       "types": [],
       "widgets": [
         {"name":"Swarm","properties":[{"name":"count","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"spin","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"measured","payload":"F32"},{"name":"built","payload":"F32"}],"interactive":false},
-        {"name":"Beat","properties":[{"name":"every","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"beat","payload":"I64"}],"interactive":false}
+        {"name":"Beat","properties":[{"name":"every","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"beat","payload":"I64"}],"interactive":false},
+        {"name":"Pace","properties":[],"events":[{"name":"measured","payload":"F32"},{"name":"mean","payload":"F32"},{"name":"worst","payload":"F32"}],"interactive":false}
       ]
     }
   ]

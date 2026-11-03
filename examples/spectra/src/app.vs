@@ -8,6 +8,7 @@ import shaders::{ShaderPage}
 import stress::{StressPage}
 import glass::{GlassPage}
 import typography::{TypePage}
+import parts::{two}
 
 const INK: Color = #e8ecf4
 const MUTED: Color = #8a93a6
@@ -84,6 +85,9 @@ component TabItem {
 
 export component Spectra {
     state page: Page = Page::zoom
+    state fps: F32 = 0.0
+    state mean: F32 = 0.0
+    state worst: F32 = 0.0
 
     view {
         Flex {
@@ -122,6 +126,45 @@ export component Spectra {
                         page: p
                         current: page == p
                         on chosen(e) { page = e.page }
+                    }
+                }
+                Column { height: fill }
+                // The window's own pace, while anything moves.
+                Pace {
+                    width: 0dp
+                    height: 0dp
+                    on measured(v) { fps = v }
+                    on mean(v) { mean = v }
+                    on worst(v) { worst = v }
+                }
+                Column {
+                    width: fill
+                    padding: EdgeInsets::axes(inline: 12dp, block: 10dp)
+                    gap: 3dp
+                    corner_radius: 12dp
+                    background: #ffffff08
+                    semantics.label: "Pace"
+                    semantics.value: Option::Some(if fps > 0.0 { "{two(fps)} fps" } else { "at rest" })
+                    Text("At rest: nothing to draw") {
+                        visible: fps == 0.0
+                        font_size: 11sp
+                        color: MUTED
+                    }
+                    Row {
+                        visible: fps > 0.0
+                        gap: 6dp
+                        align: Align::end
+                        Text(two(fps)) { font_size: 18sp; font_weight: FontWeight::bold; color: INK }
+                        Text("fps") { font_size: 11sp; color: ACCENT }
+                    }
+                    Row {
+                        visible: fps > 0.0
+                        gap: 10dp
+                        Text("mean") { font_size: 10sp; color: MUTED }
+                        Text(two(mean)) { font_size: 10sp; color: INK }
+                        Text("worst") { font_size: 10sp; color: MUTED }
+                        Text(two(worst)) { font_size: 10sp; color: INK }
+                        Text("ms") { font_size: 10sp; color: MUTED }
                     }
                 }
             }

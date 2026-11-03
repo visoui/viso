@@ -14,8 +14,12 @@ shader Grove {
     instance spores: F32
     instance glow: F32
 
+    // A number in 0..1 from `p`, by arithmetic alone: no sine to pay for.
     fn hash(p: Vec2F32) -> F32 {
-        return fract(sin(dot(p, Vec2F32(127.1, 311.7))) * 43758.5453)
+        let mut q = fract(Vec3F32(p.x, p.y, p.x) * 0.1031)
+        let k = dot(q, Vec3F32(q.y, q.z, q.x) + Vec3F32(33.33, 33.33, 33.33))
+        q = q + Vec3F32(k, k, k)
+        return fract((q.x + q.y) * q.z)
     }
 
     fn noise(p: Vec2F32) -> F32 {
@@ -67,22 +71,26 @@ shader Grove {
 
         // Mushrooms, each breathing light in its own time and hue.
         let mut ink = 1.0
+        // Each mushroom's place, height, cap and lean come from sequences
+        // of plain arithmetic, the same at every pixel and cheap to repeat.
         for i in 0..7 {
             let fi = i as F32
-            let x = (fi - 3.0) * 0.27 * aspect * 0.42 + 0.05 * sin(fi * 2.7)
-            let h = 0.30 + 0.22 * fract(sin(fi * 7.31) * 91.7)
-            let r = 0.07 + 0.06 * fract(sin(fi * 3.17) * 47.3)
+            let x = (fi - 3.0) * 0.27 * aspect * 0.42 + 0.05 * (fract(fi * 0.6180340 + 0.3) * 2.0 - 1.0)
+            let h = 0.30 + 0.22 * fract(fi * 0.7548777 + 0.43)
+            let r = 0.07 + 0.06 * fract(fi * 0.5698403 + 0.17)
             let base = 0.12 + 0.05 * sin(x * 3.1 + 1.3)
             let breath = 0.55 + 0.45 * sin(t * pulse * (0.8 + 0.3 * fi / 7.0) + fi * 1.9)
             let tint = spectrum(hue + fi * 0.13 + t * 0.05)
-            let d = mushroom(p - Vec2F32(0.0, base), x, h, r, 0.25 * sin(fi * 5.3))
-            // Spots on the cap.
-            let cp = (p - Vec2F32(x, base + h)) * 28.0
-            let spot = smoothstep(0.32, 0.22, length(fract(cp + Vec2F32(fi, fi * 0.5)) - Vec2F32(0.5, 0.5)))
-            let inside = smoothstep(0.004, -0.004, d)
-            let body = mix(tint * 0.35, tint * 1.6 + Vec3F32(0.35, 0.35, 0.35), smoothstep(base + h - 0.02, base + h + r * 0.5, p.y))
-            let spotted = mix(body, Vec3F32(1.4, 1.3, 1.2), spot * step(base + h, p.y) * 0.85)
-            col = mix(col, spotted * (0.4 + 0.8 * breath), inside)
+            let d = mushroom(p - Vec2F32(0.0, base), x, h, r, 0.25 * (fract(fi * 0.3819660 + 0.6) * 2.0 - 1.0))
+            // Its body and spotted cap, only where it covers the pixel.
+            if d < 0.004 {
+                let cp = (p - Vec2F32(x, base + h)) * 28.0
+                let spot = smoothstep(0.32, 0.22, length(fract(cp + Vec2F32(fi, fi * 0.5)) - Vec2F32(0.5, 0.5)))
+                let inside = smoothstep(0.004, -0.004, d)
+                let body = mix(tint * 0.35, tint * 1.6 + Vec3F32(0.35, 0.35, 0.35), smoothstep(base + h - 0.02, base + h + r * 0.5, p.y))
+                let spotted = mix(body, Vec3F32(1.4, 1.3, 1.2), spot * step(base + h, p.y) * 0.85)
+                col = mix(col, spotted * (0.4 + 0.8 * breath), inside)
+            }
             col = col + tint * glow * breath * (0.012 / (0.012 + max(d, 0.0) * 6.0)) * 0.35
             ink = min(ink, d)
         }
@@ -92,15 +100,22 @@ shader Grove {
         col = mix(col, Vec3F32(0.015, 0.005, 0.03) + spectrum(hue + 0.7) * 0.03 * noise(p * 40.0), soil)
 
         // Spores rising, swaying, flickering.
+        // Each spore's place is a low-discrepancy sequence, and its light,
+        // faded to nothing by a reach, is worked out only near it.
         for j in 0..48 {
             let fj = j as F32
-            if fj < spores {
-                let sx = (fract(sin(fj * 12.9898) * 43758.5453) - 0.5) * aspect
-                let rise = 0.04 + 0.08 * fract(sin(fj * 4.1414) * 2345.67)
-                let sy = fract(fract(sin(fj * 78.233) * 9631.2) + t * rise) * 1.15 - 0.05
-                let at = Vec2F32(sx + 0.04 * sin(t * 1.3 + fj), sy)
+            if fj >= spores {
+                break
+            }
+            let sx = (fract(fj * 0.7548777 + 0.21) - 0.5) * aspect
+            let rise = 0.04 + 0.08 * fract(fj * 0.5698403 + 0.37)
+            let sy = fract(fract(fj * 0.6180340 + 0.11) + t * rise) * 1.15 - 0.05
+            let at = Vec2F32(sx + 0.04 * sin(t * 1.3 + fj), sy)
+            let d2 = dot(p - at, p - at)
+            if d2 < 0.03 {
                 let flick = 0.5 + 0.5 * sin(t * 6.0 + fj * 3.3)
-                let k = 0.00035 / (0.00035 + dot(p - at, p - at) * 0.9)
+                let fade = 1.0 - d2 / 0.03
+                let k = 0.00035 / (0.00035 + d2 * 0.9) * fade * fade
                 col = col + spectrum(hue + fj * 0.07 - t * 0.1) * k * glow * (0.4 + 0.6 * flick)
             }
         }
@@ -137,8 +152,12 @@ shader Flow {
     instance warp: F32
     instance detail: F32
 
+    // A number in 0..1 from `p`, by arithmetic alone: no sine to pay for.
     fn hash(p: Vec2F32) -> F32 {
-        return fract(sin(dot(p, Vec2F32(127.1, 311.7))) * 43758.5453)
+        let mut q = fract(Vec3F32(p.x, p.y, p.x) * 0.1031)
+        let k = dot(q, Vec3F32(q.y, q.z, q.x) + Vec3F32(33.33, 33.33, 33.33))
+        q = q + Vec3F32(k, k, k)
+        return fract((q.x + q.y) * q.z)
     }
 
     fn noise(p: Vec2F32) -> F32 {
@@ -153,9 +172,10 @@ shader Flow {
         let mut amp = 0.5
         let mut q = p
         for o in 0..7 {
-            if (o as F32) < octaves {
-                sum += amp * noise(q)
+            if (o as F32) >= octaves {
+                break
             }
+            sum += amp * noise(q)
             q = Vec2F32(q.x * 1.6 + q.y * 1.2, q.y * 1.6 - q.x * 1.2)
             amp *= 0.5
         }
@@ -192,15 +212,19 @@ shader Fractal {
         let mut z = Vec2F32(0.0, 0.0)
         let mut n = 0.0
         let mut escaped = 0.0
+        // Deeper in, the boundary needs more steps to resolve; near the top a
+        // hundred and fifty do.
+        let steps = 150.0 + 50.0 * phase * depth
         for i in 0..400 {
-            if escaped == 0.0 {
-                z = Vec2F32(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c
-                if dot(z, z) > 256.0 {
-                    escaped = 1.0
-                } else {
-                    n += 1.0
-                }
+            if n >= steps {
+                break
             }
+            z = Vec2F32(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c
+            if dot(z, z) > 256.0 {
+                escaped = 1.0
+                break
+            }
+            n += 1.0
         }
         if escaped == 0.0 {
             return ColorLinear(0.0, 0.0, 0.0, 1.0)
@@ -239,7 +263,7 @@ fn art_blurb(a: Art) -> String {
         Art::grove => "Signed-distance mushrooms breathing light in cycling hues, spores drifting through a rippling sky."
         Art::plasma => "Four interfering sine fields through a cosine palette."
         Art::flow => "Fractal noise folded through itself twice, streaming like ink in water."
-        Art::fractal => "400 iterations a pixel, smooth escape-time colour, diving 10⁵× into the seahorse valley."
+        Art::fractal => "Up to 400 iterations a pixel, smooth escape-time colour, diving 10⁵× into the seahorse valley."
     }
 }
 
@@ -248,7 +272,7 @@ export component ShaderPage {
     state art: Art = Art::grove
     state pulse: F32 = 2.0
     state hue: F32 = 0.0
-    state spores: F32 = 36.0
+    state spores: F32 = 28.0
     state glow: F32 = 1.0
     state scale: F32 = 6.0
     state speed: F32 = 1.0
@@ -290,7 +314,9 @@ export component ShaderPage {
                     padding: 18dp
                     gap: 12dp
                     corner_radius: 18dp
-                    backdrop: Backdrop { blur: 24dp, tint: #0a0c1680, saturation: 1.6 }
+                    // Solid rather than frosted: a backdrop draws the art
+                    // under it a second time each frame to blur it.
+                    background: #0a0c16d8
                     border: Border { width: 1dp, color: #ffffff1c }
                     Text(art_name(art)) { font_size: 18sp; font_weight: FontWeight::semibold; color: #f2f4fa }
                     Text(art_blurb(art)) { width: fill; soft_wrap: true; font_size: 12sp; color: #aab2c4 }
