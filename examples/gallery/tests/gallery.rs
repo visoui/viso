@@ -241,7 +241,13 @@ fn zz_one() {
     let tall = std::env::var("TALL").map_or(860, |t| t.parse().unwrap());
     for page in pages.split(',') {
         for (w, h, tag) in [(1180, 760, "wide"), (420, tall, "narrow")] {
-            let app = drive(&opened(page, w, h));
+            let mut script = opened(page, w, h);
+            if let Ok(labels) = std::env::var("CLICK") {
+                for label in labels.split(',') {
+                    then_click(&mut script, label);
+                }
+            }
+            let app = drive(&script);
             shoot(&app, &format!("{tag}-{page}"));
         }
     }
