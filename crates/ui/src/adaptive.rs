@@ -20,7 +20,7 @@ use crate::node::NodeId;
 use crate::state::{StateId, StateStore, StateValue};
 use viso_render::Rect;
 
-pub use viso_schema::env::{Avoid, EnvField, LayoutDirection};
+pub use viso_schema::env::{Avoid, ColorScheme, EnvField, LayoutDirection};
 
 /// The window's logical size and scale factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,6 +199,9 @@ pub struct Environment {
     pub reduced_transparency: bool,
     /// Whether the user asked for more contrast.
     pub high_contrast: bool,
+    /// The scheme the window draws in: the app's choice, or the system's
+    /// while the app made none.
+    pub color_scheme: ColorScheme,
 }
 
 impl Default for Environment {
@@ -215,6 +218,7 @@ impl Default for Environment {
             locale: "und".to_owned(),
             reduced_transparency: false,
             high_contrast: false,
+            color_scheme: ColorScheme::Light,
         }
     }
 }
@@ -259,6 +263,7 @@ impl Environment {
                 self.reduced_transparency != other.reduced_transparency
             }
             EnvField::HighContrast => self.high_contrast != other.high_contrast,
+            EnvField::ColorScheme => self.color_scheme != other.color_scheme,
             EnvField::Constraints | EnvField::SizeClass | EnvField::Theme => false,
         }
     }
@@ -311,6 +316,9 @@ pub struct AdaptiveEnv {
     unsettled: bool,
     /// The theme views read, opaque to the store.
     theme: Option<ThemeValue>,
+    /// The scheme a handler asked the app to draw in since the driver last
+    /// looked: `Some(None)` to follow the system again.
+    scheme_ask: Option<Option<ColorScheme>>,
 }
 
 /// The theme a store publishes: a value of the behavior runtime the store does
@@ -549,6 +557,19 @@ impl StateStore {
         if let Some(cell) = self.env.cells[EnvField::Theme.tag() as usize] {
             self.raise(cell);
         }
+    }
+
+    /// Asks the app to draw every window in `scheme`, or with `None` in the
+    /// system's scheme again; the driver applies it before the frame's
+    /// state settles. The last ask of a frame wins.
+    pub fn ask_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        self.env.scheme_ask = Some(scheme);
+    }
+
+    /// The scheme asked since the last call, if any: `Some(None)` to follow
+    /// the system.
+    pub fn take_color_scheme_ask(&mut self) -> Option<Option<ColorScheme>> {
+        self.env.scheme_ask.take()
     }
 
     /// Replaces the size class policy; the anchors resolve against it when

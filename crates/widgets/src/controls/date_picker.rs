@@ -313,10 +313,16 @@ impl Component for DatePicker {
         let hover_cell = cx.state(StateValue::Bool(false));
         let names = self.calendar.names.clone();
         let mut parts = None;
+        // The field is as tall as its line, the calendar as big as its month;
+        // a fill height would share out a taller parent's room between them.
         let wrapper = cx.flex(
             FlexStyle {
                 axis: Axis::Column,
                 align: Align::Start,
+                size: Sizing {
+                    width: Length::fill(),
+                    height: Length::Fit,
+                },
                 ..FlexStyle::default()
             },
             |cx| {
@@ -329,7 +335,10 @@ impl Component for DatePicker {
                         align: Align::Center,
                         justify: Justify::Start,
                         style: style.field,
-                        ..FlexStyle::default()
+                        size: Sizing {
+                            width: Length::fill(),
+                            height: Length::Fit,
+                        },
                     },
                     |cx| {
                         let leaf = cx.leaf(LeafStyle {
@@ -351,6 +360,10 @@ impl Component for DatePicker {
                         axis: Axis::Column,
                         padding: style.padding,
                         style: style.panel,
+                        size: Sizing {
+                            width: Length::Fit,
+                            height: Length::Fit,
+                        },
                         ..FlexStyle::default()
                     },
                     |cx| {

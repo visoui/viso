@@ -42,6 +42,11 @@ mod tests {
 
     impl Mounted {
         fn new() -> Self {
+            Self::of(|cx| viso::view!("gallery.vs")(cx).id())
+        }
+
+        /// The view `mount` builds.
+        fn of(mount: impl FnOnce(&mut BuildCx<'_>) -> NodeId) -> Self {
             let mut store = NodeStore::new();
             let mut states = StateStore::new();
             let mut bindings = BindingTable::new();
@@ -57,7 +62,7 @@ mod tests {
                     &mut text_edits,
                     &mut projectors,
                 );
-                viso::view!("gallery.vs")(&mut cx).id()
+                mount(&mut cx)
             };
             let mut mounted = Mounted {
                 store,
@@ -184,6 +189,15 @@ mod tests {
         expected.push((night, size("photos/night.jpg")));
         expected.sort();
         assert_eq!(gallery.offered(), expected);
+    }
+
+    #[test]
+    fn a_photo_shown_only_as_a_background_is_offered_too() {
+        let card = Mounted::of(|cx| viso::view!("backdrop.vs")(cx).id());
+        let night = ResourceId::of("photos/night.jpg");
+        let size = std::fs::metadata("assets/photos/night.jpg").unwrap().len() as usize;
+        assert_eq!(card.offered(), vec![(night, size)]);
+        assert_eq!(card.store.assets().users(night), 1, "the card holds it");
     }
 
     #[test]

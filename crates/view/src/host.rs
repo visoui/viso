@@ -480,6 +480,9 @@ impl ViewHost {
         if let Some(clipboard) = crate::clipboard::service() {
             vm.services_mut().insert(clipboard);
         }
+        if let Some(appearance) = crate::appearance::service() {
+            vm.services_mut().insert(appearance);
+        }
         if let Some(timers) = crate::timers::service() {
             vm.services_mut().insert(timers);
         }

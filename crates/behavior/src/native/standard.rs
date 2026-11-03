@@ -1,5 +1,6 @@
 //! The standard native libraries every registry holds: `viso::text`,
-//! `viso::math`, `viso::time`, `viso::clipboard`, `viso::i18n`, the event methods of
+//! `viso::math`, `viso::time`, `viso::clipboard`, `viso::appearance`,
+//! `viso::i18n`, the event methods of
 //! `viso::event`, the navigator of `viso::nav`, the scheduler traits of
 //! `viso::game` and `viso::game::quick`, and the widgets of `viso::widgets`.
 
@@ -14,6 +15,8 @@ use core::time::Duration;
 use super::{
     NativeCx, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj, Timers,
 };
+use viso_schema::env::ColorScheme;
+
 #[cfg(not(feature = "std"))]
 use crate::float::FloatMath as _;
 
@@ -24,6 +27,7 @@ pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::math", "MATH"),
     ("viso::time", "TIME"),
     ("viso::clipboard", "CLIPBOARD"),
+    ("viso::appearance", "APPEARANCE"),
     ("viso::i18n", "I18N"),
     ("viso::game", "GAME"),
     ("viso::game::session", "SESSION"),
@@ -53,6 +57,7 @@ pub static STANDARD: &[&NativeLibrary] = &[
     &MATH,
     &TIME,
     &CLIPBOARD,
+    &APPEARANCE,
     &crate::i18n::I18N,
     &crate::game::GAME,
     &crate::game::SESSION,
@@ -283,6 +288,40 @@ pub trait Clipboard {
     /// Replaces the clipboard contents with `text`.
     fn write_text(&mut self, text: &str);
 }
+
+/// The host service the appearance natives reach, installed on a
+/// [`Vm`](crate::Vm) as a `Box<dyn Appearance>`.
+pub trait Appearance {
+    /// Asks the app to draw every window in `scheme`, or with `None` in the
+    /// system's scheme again.
+    fn set_color_scheme(&mut self, scheme: Option<ColorScheme>);
+}
+
+/// The scheme the app draws in: `prefer_light()` and `prefer_dark()` hold
+/// it whatever the system's, `follow_system()` lets it follow the system
+/// again. `env.color_scheme` reads the scheme in effect.
+pub static APPEARANCE: NativeLibrary = NativeLibrary {
+    path: "viso::appearance",
+    version: 1,
+    functions: &[
+        crate::native!(action "prefer_light" |cx| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_color_scheme(Some(ColorScheme::Light));
+            Ok(())
+        }),
+        crate::native!(action "prefer_dark" |cx| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_color_scheme(Some(ColorScheme::Dark));
+            Ok(())
+        }),
+        crate::native!(action "follow_system" |cx| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_color_scheme(None);
+            Ok(())
+        }),
+    ],
+    types: &[],
+    traits: &[],
+    derives: &[],
+    widgets: &[],
+};
 
 /// The clipboard, behind the `clipboard.read` and `clipboard.write`
 /// capabilities.

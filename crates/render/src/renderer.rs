@@ -3912,8 +3912,7 @@ impl Renderer {
                 let sampler_desc = e.sampler;
                 let sampler = self.sampler_cache.intern(backend, sampler_desc);
                 let bind_group = self.bind_group_for(backend, texture, sampler);
-                inst.rect_pos[0] -= origin[0];
-                inst.rect_pos[1] -= origin[1];
+                inst = inst.shifted([-origin[0], -origin[1]]);
                 let start = self.image_scratch.len() as u32;
                 self.image_scratch.push(inst);
                 // Adjacent images sampling the same texture join one instanced
@@ -3934,8 +3933,7 @@ impl Renderer {
                 let mut inst = e.instance;
                 let texture = e.texture;
                 let bind_group = self.bind_group_for(backend, texture, self.sampler);
-                inst.rect_pos[0] -= origin[0];
-                inst.rect_pos[1] -= origin[1];
+                inst = inst.shifted([-origin[0], -origin[1]]);
                 let start = self.gradient_scratch.len() as u32;
                 self.gradient_scratch.push(inst);
                 // Gradients sharing a baked LUT page join one draw, so a screen

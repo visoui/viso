@@ -123,6 +123,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 services,
                 ui_chrome,
                 chrome_geom,
+                self.chosen_scheme,
                 |_| None,
             );
             self.harness.mount(&mut ws);
@@ -138,6 +139,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             services,
             ui_chrome,
             chrome_geom,
+            self.chosen_scheme,
             |build| {
                 let content = |build: &mut BuildCx<'_>| {
                     app.and_then(|app| {
@@ -1508,6 +1510,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
             }
             FramePhase::FlushStateTransactions => {
+                self.apply_scheme_asks();
                 for ws in &mut self.windows {
                     // Flush this frame's one transaction — the handlers',
                     // continuations', dev patches' and animations' writes —
@@ -1714,6 +1717,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             self.services.clone(),
                             ui_chrome,
                             chrome_geom,
+                            self.chosen_scheme,
                             |cx| {
                                 if framed {
                                     wrap_root_with_caption(

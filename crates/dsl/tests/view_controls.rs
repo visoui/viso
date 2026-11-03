@@ -315,6 +315,12 @@ impl Rt {
         self.key_with(key, Modifiers::default());
     }
 
+    /// A Tab: the focus moves on to the next focusable node.
+    fn tab(&mut self) {
+        viso_ui::focus_next(&mut self.store, self.root.expect("mounted"), true);
+        self.settle();
+    }
+
     /// A press of `key` with `modifiers` held to the focused node, then to
     /// the shortcuts if no node takes it.
     fn key_with(&mut self, key: Key, modifiers: Modifiers) {
@@ -977,6 +983,35 @@ export component Sizes {
 }
 
 #[test]
+fn a_radio_group_spaces_its_options_by_its_gap() {
+    const RADIOS: &str = r#"
+export component Sizes {
+    state size: U32 = 0;
+    view {
+        Column {
+            RadioGroup {
+                gap: 12dp;
+                bind selected <=> size;
+                Text("Small") { width: 100dp; height: 20dp }
+                Text("Large") { width: 100dp; height: 20dp }
+            }
+        }
+    }
+}
+"#;
+    for rt in [Rt::reloaded(RADIOS), Rt::packaged(RADIOS)] {
+        let [group] = rt.children_of_root()[..] else {
+            panic!("a group");
+        };
+        let [small, large] = rt.children(group)[..] else {
+            panic!("two options");
+        };
+        let (small, large) = (rt.store.bounds(small), rt.store.bounds(large));
+        assert_eq!(large.y - (small.y + small.h), 12.0, "{small:?} {large:?}");
+    }
+}
+
+#[test]
 fn a_disclosure_s_caption_header_draws_a_chevron_that_turns_with_it() {
     const DISCLOSURE: &str = r#"
 export component Panel {
@@ -1113,6 +1148,116 @@ export component Page {
         rt.click(10.0, 10.0);
         assert_eq!((rt.int("shown"), rt.int("asks")), (0, 2));
         assert!(!rt.store.hidden(check) && rt.store.hidden(modal));
+        assert!(!rt.faulted());
+    }
+}
+
+#[test]
+fn a_focus_scope_keeps_tab_inside_while_it_traps_and_gives_the_focus_back_when_it_goes() {
+    const SCOPE: &str = r#"
+export component Page {
+    state trapped = false;
+    state shown = true;
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            CheckBox { width: 100dp; height: 20dp; bind checked <=> trapped; }
+            if shown {
+                FocusScope {
+                    trap: trapped;
+                    CheckBox { width: 100dp; height: 20dp; bind checked <=> trapped; }
+                    CheckBox { width: 100dp; height: 20dp; bind checked <=> shown; }
+                }
+            }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(SCOPE), Rt::packaged(SCOPE)] {
+        let [outside, scope] = rt.children_of_root()[..] else {
+            panic!("a check and a scope");
+        };
+        let [first, second] = rt.children(scope)[..] else {
+            panic!("two checks in the scope");
+        };
+        assert_eq!(
+            rt.store.focus_scope(),
+            None,
+            "no trap until it is asked for"
+        );
+
+        rt.store.set_focused(Some(outside));
+        rt.key(Key::Space);
+        assert_eq!(rt.int("trapped"), 1);
+        assert_eq!(rt.store.focus_scope(), Some(scope));
+        assert_eq!(rt.store.focused(), Some(first), "the focus goes in");
+        rt.tab();
+        assert_eq!(rt.store.focused(), Some(second));
+        rt.tab();
+        assert_eq!(rt.store.focused(), Some(first), "Tab comes round inside");
+
+        rt.key(Key::Space);
+        assert_eq!(rt.int("trapped"), 0);
+        assert_eq!(rt.store.focus_scope(), None, "let go");
+        assert_eq!(
+            rt.store.focused(),
+            Some(first),
+            "the focus stays where it is"
+        );
+        rt.tab();
+        rt.tab();
+        assert_eq!(rt.store.focused(), Some(outside), "Tab leaves the scope");
+
+        rt.key(Key::Space);
+        assert_eq!(rt.store.focused(), Some(first));
+        rt.tab();
+        assert_eq!(rt.store.focused(), Some(second));
+        rt.key(Key::Space);
+        assert_eq!(rt.int("shown"), 0);
+        assert!(!rt.store.arena().is_live(scope), "the scope went away");
+        assert_eq!(rt.store.focus_scope(), None);
+        assert_eq!(rt.store.focused(), Some(outside), "the focus comes back");
+        assert!(!rt.faulted());
+    }
+}
+
+#[test]
+fn a_focus_scope_that_does_not_restore_leaves_the_focus_off_when_it_goes() {
+    const SCOPE: &str = r#"
+export component Page {
+    state shown = true;
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            CheckBox { width: 100dp; height: 20dp; }
+            if shown {
+                FocusScope {
+                    trap: true;
+                    restore_focus: false;
+                    CheckBox { width: 100dp; height: 20dp; bind checked <=> shown; }
+                }
+            }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(SCOPE), Rt::packaged(SCOPE)] {
+        let [outside, scope] = rt.children_of_root()[..] else {
+            panic!("a check and a scope");
+        };
+        let inner = rt.children(scope)[0];
+        assert_eq!(rt.store.focus_scope(), Some(scope));
+        assert_eq!(rt.store.focused(), Some(inner));
+        rt.key(Key::Space);
+        assert_eq!(rt.int("shown"), 0);
+        assert_eq!(rt.store.focus_scope(), None);
+        assert_ne!(
+            rt.store.focused(),
+            Some(outside),
+            "the focus is not given back"
+        );
         assert!(!rt.faulted());
     }
 }

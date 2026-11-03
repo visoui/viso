@@ -1,0 +1,8 @@
+[gallery]
+greeting = "صباح الخير يا {name}!"
+unread = "{count, plural, zero {لا رسائل غير مقروءة} one {رسالة واحدة غير مقروءة} two {رسالتان غير مقروءتين} few {# رسائل غير مقروءة} many {# رسالة غير مقروءة} other {# رسالة غير مقروءة}}"
+place = "حللت في المركز {rank}"
+price = "المجموع: {amount, number}"
+due = "مستحق في {day, date, long}"
+alarm = "يرن المنبه في {at, time, short}"
+pronoun = "{who, select, she {ردّت} he {ردّ} other {ردّوا}}"

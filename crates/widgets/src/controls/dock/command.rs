@@ -185,6 +185,9 @@ pub(super) struct DockParts {
     /// panel's built-once node here to flip its visibility, or to remount its
     /// built-once node when a redock moves it (a discrete-action cold lookup).
     panels: PanelNodes,
+    /// The keyed selected-tab marks, filled by the build walk; selecting a tab
+    /// shows its mark and hides its siblings'.
+    marks: PanelNodes,
     /// The shared drag channel a drag-to-redock drop writes into; the reconcile step
     /// drains its intents, applies the tree edits, remounts the moved panel nodes,
     /// hides the hint, and refreshes the zone rects.
@@ -200,10 +203,12 @@ impl DockParts {
         let Some((siblings, _selected)) = self.state.borrow_mut().tree.root.select(key) else {
             return;
         };
-        let panels = self.panels.borrow();
+        let (panels, marks) = (self.panels.borrow(), self.marks.borrow());
         for sib in siblings {
-            if let Some(&node) = panels.get(&sib) {
-                ev.set_hidden(node, sib != key);
+            for nodes in [&panels, &marks] {
+                if let Some(&node) = nodes.get(&sib) {
+                    ev.set_hidden(node, sib != key);
+                }
             }
         }
     }
@@ -305,6 +310,7 @@ pub(super) fn make_parts(
     seams: Vec<SeamRec>,
     floats: NodeId,
     panels: PanelNodes,
+    marks: PanelNodes,
     zones: SharedZones,
     hint: NodeId,
     intents: RedockIntents,
@@ -317,6 +323,7 @@ pub(super) fn make_parts(
             float_hosts: super::reconcile::FloatHosts::new(),
         })),
         panels,
+        marks,
         drag: DragChannel {
             intents,
             zones,
@@ -390,6 +397,7 @@ mod tests {
             let zones_shared;
             let hint;
             let intents;
+            let marks;
             {
                 let style = DockStyle::default();
                 let mut cx = BuildCx::with_reactive(
@@ -408,8 +416,18 @@ mod tests {
                 zones_shared = out.zones_shared;
                 hint = out.hint;
                 intents = out.intents;
+                marks = out.marks;
             }
-            let handle = make_parts(tree, seams, floats, panels, zones_shared, hint, intents);
+            let handle = make_parts(
+                tree,
+                seams,
+                floats,
+                panels,
+                marks,
+                zones_shared,
+                hint,
+                intents,
+            );
             Reactive {
                 store,
                 states,
@@ -440,6 +458,12 @@ mod tests {
         fn hidden(&self, key: PanelKey) -> bool {
             self.store
                 .hidden(self.handle.node_of(key).expect("panel node"))
+        }
+
+        /// Whether `key`'s tab shows its selected mark.
+        fn marked(&self, key: PanelKey) -> bool {
+            let mark = self.handle.marks.borrow().get(&key).copied();
+            !self.store.hidden(mark.expect("tab mark"))
         }
     }
 
@@ -480,12 +504,25 @@ mod tests {
         assert!(rx.hidden(B), "B starts hidden");
         assert!(rx.hidden(C), "C starts hidden");
 
+        assert!(
+            rx.marked(A) && !rx.marked(B) && !rx.marked(C),
+            "A's tab is marked"
+        );
+
         let flips = rx.drive(|h, ev| h.select_tab(ev, C));
-        // Three panels in the group -> three deferred flips.
-        assert_eq!(flips.len(), 3, "one flip per sibling panel node");
+        // Three panels in the group -> a deferred flip of each panel and its tab's mark.
+        assert_eq!(
+            flips.len(),
+            6,
+            "one flip per sibling panel node and tab mark"
+        );
         assert!(rx.hidden(A), "A hidden after selecting C");
         assert!(rx.hidden(B), "B hidden after selecting C");
         assert!(!rx.hidden(C), "C shown after selecting C");
+        assert!(
+            !rx.marked(A) && !rx.marked(B) && rx.marked(C),
+            "C's tab is marked"
+        );
     }
 
     /// `select_tab` records the selection into the tree too, so a rebuild (or the

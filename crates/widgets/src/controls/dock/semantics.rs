@@ -26,24 +26,23 @@
 //! The label a panel announces is [`panel_label`]; a dock without registered
 //! content still names each panel distinctly by its key, so the snapshot is stable.
 
-use std::collections::HashMap;
-
 use viso_ui::{Role, Semantics};
 
-use super::PanelContent;
+use super::Titles;
 use super::tree::PanelKey;
 
 /// The seam's accessible name — the keyboard-resize target's label (a visual
 /// resize has a named keyboard equivalent).
 pub(super) const SEAM_LABEL: &str = "resize";
 
-/// A panel's accessible label. A registered panel has no separate label (content
-/// builders are opaque closures), so every panel announces by its
-/// stable key — distinct, stable across a redock, and independent of position.
-/// The keyed name is what a screen reader reads when it enters the panel and what
-/// the snapshot pins.
-pub(super) fn panel_label(_contents: &HashMap<PanelKey, PanelContent>, key: PanelKey) -> String {
-    format!("Panel {}", key.0)
+/// A panel's accessible label: the title it was given, which its tab also
+/// shows, or else its stable key — distinct, stable across a redock, and
+/// independent of position.
+pub(super) fn panel_label(titles: &Titles, key: PanelKey) -> String {
+    titles
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| format!("Panel {}", key.0))
 }
 
 /// The semantics for the whole dock's container — the named landmark
@@ -57,16 +56,12 @@ pub(super) fn dock_container() -> Semantics {
 /// [`Region`](Role::Region) when it shows a tab strip (multiple panels), else a
 /// mute [`Group`](Role::Group) named by its lone panel. `first` is the group's
 /// first panel key, used to name a lone group.
-pub(super) fn tab_group(
-    contents: &HashMap<PanelKey, PanelContent>,
-    first: Option<PanelKey>,
-    show_strip: bool,
-) -> Semantics {
+pub(super) fn tab_group(titles: &Titles, first: Option<PanelKey>, show_strip: bool) -> Semantics {
     if show_strip {
         Semantics::role(Role::Region)
     } else {
         match first {
-            Some(key) => Semantics::role(Role::Group).with_label(panel_label(contents, key)),
+            Some(key) => Semantics::role(Role::Group).with_label(panel_label(titles, key)),
             None => Semantics::role(Role::Group),
         }
     }
@@ -80,14 +75,14 @@ pub(super) fn strip() -> Semantics {
 
 /// The semantics for one tab button — a named [`Tab`](Role::Tab), named by the
 /// panel it reveals.
-pub(super) fn tab(contents: &HashMap<PanelKey, PanelContent>, key: PanelKey) -> Semantics {
-    Semantics::role(Role::Tab).with_label(panel_label(contents, key))
+pub(super) fn tab(titles: &Titles, key: PanelKey) -> Semantics {
+    Semantics::role(Role::Tab).with_label(panel_label(titles, key))
 }
 
 /// The semantics for a panel's content root — a [`Group`](Role::Group) named by
 /// the panel, so an assistive technology announces which panel it entered.
-pub(super) fn panel(contents: &HashMap<PanelKey, PanelContent>, key: PanelKey) -> Semantics {
-    Semantics::role(Role::Group).with_label(panel_label(contents, key))
+pub(super) fn panel(titles: &Titles, key: PanelKey) -> Semantics {
+    Semantics::role(Role::Group).with_label(panel_label(titles, key))
 }
 
 /// The semantics for a resize seam — a [`Group`](Role::Group) named `resize`,
@@ -107,10 +102,21 @@ pub(super) fn floating(key: PanelKey) -> Semantics {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
-    fn no_contents() -> HashMap<PanelKey, PanelContent> {
+    fn no_contents() -> Titles {
         HashMap::new()
+    }
+
+    #[test]
+    fn a_titled_panel_announces_its_title() {
+        let mut c = no_contents();
+        c.insert(PanelKey(4), "main.rs".to_owned());
+        assert_eq!(panel_label(&c, PanelKey(4)), "main.rs");
+        assert_eq!(tab(&c, PanelKey(4)).label.as_deref(), Some("main.rs"));
+        assert_eq!(panel_label(&c, PanelKey(5)), "Panel 5");
     }
 
     #[test]

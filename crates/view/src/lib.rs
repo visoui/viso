@@ -23,6 +23,7 @@
 //! writes are deferred to the flush), and the borrow is taken per dispatch on
 //! the cold event path, never during layout or paint.
 
+mod appearance;
 mod attach;
 mod clipboard;
 mod control;
@@ -55,6 +56,7 @@ mod values;
 mod widget;
 mod world_scene;
 
+pub use appearance::{HostAppearance, install_appearance};
 pub use attach::{Route, attach, attach_node};
 pub use clipboard::{ClipboardRead, HostClipboard, install_clipboard};
 pub use control::{

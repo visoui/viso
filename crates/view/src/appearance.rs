@@ -1,0 +1,52 @@
+//! The scheme the `viso::appearance` natives ask the app to draw in.
+//!
+//! The app installs a [`HostAppearance`]; every view host built after gets
+//! an appearance service forwarding into it. An ask waits there until the
+//! app applies it, before the frame's state settles.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use viso_behavior::native::Appearance;
+use viso_ui::adaptive::ColorScheme;
+
+thread_local! {
+    static INSTALLED: RefCell<Option<Rc<HostAppearance>>> = const { RefCell::new(None) };
+}
+
+/// Installs `appearance` as the one the views of this thread built from now
+/// on ask; `None` leaves them none, so their appearance natives fail.
+pub fn install_appearance(appearance: Option<Rc<HostAppearance>>) {
+    INSTALLED.with(|installed| *installed.borrow_mut() = appearance);
+}
+
+/// The appearance service of a view host built now, when one is installed.
+pub(crate) fn service() -> Option<Box<dyn Appearance>> {
+    INSTALLED.with(|installed| {
+        let appearance = installed.borrow().clone()?;
+        Some(Box::new(Shared(appearance)) as Box<dyn Appearance>)
+    })
+}
+
+/// The scheme views asked for between the app's frames.
+#[derive(Debug, Default)]
+pub struct HostAppearance {
+    asked: Cell<Option<Option<ColorScheme>>>,
+}
+
+impl HostAppearance {
+    /// The scheme asked since the last call, the last ask winning:
+    /// `Some(None)` to follow the system again.
+    pub fn take_asked(&self) -> Option<Option<ColorScheme>> {
+        self.asked.take()
+    }
+}
+
+/// A view host's appearance service.
+struct Shared(Rc<HostAppearance>);
+
+impl Appearance for Shared {
+    fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        self.0.asked.set(Some(scheme));
+    }
+}

@@ -74,6 +74,8 @@ impl WindowState {
             draggable_cache: Vec::new(),
             chrome: WindowChrome::Native,
             see_through: false,
+            system_appearance: viso_platform::Appearance::default(),
+            chosen_scheme: None,
             hidden: false,
             caption: None,
             access: None,
@@ -176,9 +178,12 @@ impl WindowState {
         services: Option<Rc<dyn Any>>,
         chrome: WindowChrome,
         initial_chrome_geom: Option<LogicalRect>,
+        scheme: Option<viso_ui::adaptive::ColorScheme>,
         build: impl FnOnce(&mut BuildCx) -> Option<NodeId>,
     ) -> Self {
         let mut ws = WindowState::new(window);
+        // The scheme the app chose holds from the first build.
+        ws.chosen_scheme = scheme;
         // Tasks a handler spawns wake the loop through its waker, and handlers
         // reach the session's services through the store.
         ws.store.__install_task_host(cx.loop_waker(), services);

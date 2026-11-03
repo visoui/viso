@@ -77,6 +77,10 @@ impl OutlineBuilder for OutlineSink<'_> {
     }
 }
 
+/// The empty pixels drawn around a glyph's box, so its outline keeps clear
+/// of the rasterizer grid's edges.
+const MARGIN: u32 = 1;
+
 /// Rasterize one glyph of a face to exact A8 coverage at `px_per_em`.
 ///
 /// `sfnt` and `index` are owned face bytes and face index; `glyph` is the glyph
@@ -142,13 +146,21 @@ pub fn rasterize_coverage_at(
         return Some(CoverageBitmap::empty(x_min * scale, y_max * scale));
     }
 
-    let mut rasterizer = Rasterizer::new(width as usize, height as usize);
+    // The rasterizer sums its cells in one run over the whole grid, row after
+    // row. An edge along the box's left side whose end rounds a hair past it
+    // puts its share in the cell before its row's first; in the first row that
+    // is before the grid, the share is dropped, and the run carries the
+    // imbalance into every pixel after it — a narrow glyph's gaps fill in, a
+    // colon's dots joining into a bar. So the outline is drawn a pixel in from
+    // every edge of a grid a pixel bigger all round, and the box cut back out.
+    let (grid_w, grid_h) = (width + 2 * MARGIN, height + 2 * MARGIN);
+    let mut rasterizer = Rasterizer::new(grid_w as usize, grid_h as usize);
     let start = point(0.0, 0.0);
     let mut sink = OutlineSink {
         rasterizer: &mut rasterizer,
         scale,
-        x_min,
-        y_max,
+        x_min: x_min - MARGIN as f32 / scale,
+        y_max: y_max + MARGIN as f32 / scale,
         last: start,
         start,
     };
@@ -157,7 +169,12 @@ pub fn rasterize_coverage_at(
 
     let mut coverage = vec![0u8; (width * height) as usize];
     rasterizer.for_each_pixel_2d(|x, y, cov| {
-        coverage[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+        let (Some(x), Some(y)) = (x.checked_sub(MARGIN), y.checked_sub(MARGIN)) else {
+            return;
+        };
+        if x < width && y < height {
+            coverage[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
     });
 
     Some(CoverageBitmap {
@@ -254,6 +271,52 @@ mod tests {
         assert_eq!(bmp.height, 0);
         assert_eq!(bmp.byte_len(), 0);
         assert!(bmp.is_empty());
+    }
+
+    /// Noto Sans, the subset apps ship.
+    const NOTO: &[u8] =
+        include_bytes!("../../../tools/cli/templates/app/assets/fonts/NotoSans-Regular.ttf");
+
+    /// The rows of `bitmap` holding ink, a row of coverage `limit` or less
+    /// counting as empty, as runs of inked rows.
+    fn inked_runs(bitmap: &CoverageBitmap, limit: u8) -> usize {
+        let w = bitmap.width as usize;
+        let inked = bitmap
+            .coverage
+            .chunks(w)
+            .map(|row| row.iter().any(|&c| c > limit));
+        let mut runs = 0;
+        let mut was = false;
+        for ink in inked {
+            if ink && !was {
+                runs += 1;
+            }
+            was = ink;
+        }
+        runs
+    }
+
+    /// A colon at small sizes is two dots with clear rows between them: a
+    /// narrow glyph's edge on its box's side loses no coverage to fill the gap.
+    #[test]
+    fn a_small_colon_is_two_separate_dots() {
+        let face = Face::parse(NOTO, 0).expect("the font parses");
+        let colon = face.glyph_index(':').expect("a colon").0;
+        for px in [11.0, 12.0, 12.5, 13.0, 13.5, 14.0, 15.0, 16.0, 26.0] {
+            let bmp = rasterize_coverage(NOTO, 0, colon, px).expect("the font parses");
+            assert_eq!(
+                inked_runs(&bmp, 8),
+                2,
+                "at {px}px a colon is two dots: {:?}",
+                bmp.coverage
+            );
+            let ink: u32 = bmp.coverage.iter().map(|&c| u32::from(c)).sum();
+            let dot = std::f32::consts::PI * (0.068 * px).powi(2) * 255.0;
+            assert!(
+                (ink as f32) < 3.0 * dot,
+                "at {px}px the colon inks two dots' worth: {ink} against {dot} a dot"
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,6 @@
+[package]
+name = "gallery"
+capabilities = ["storage.persist"]
+
+[i18n]
+source = "en"

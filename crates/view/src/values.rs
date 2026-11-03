@@ -1020,6 +1020,13 @@ impl Shown {
         // transition moves; the layers past it paint over it.
         let (base, layers) = fills(background);
         if shown_background.is_some() && changed(LOOK) && !sheet {
+            // An image layer's packaged bytes go to the table as an
+            // `Image`'s do, so a picture shown only as a fill loads too.
+            for layer in &layers {
+                if let FillLayer::Image { resource, .. } = layer {
+                    offer(store, delivery.host, *resource);
+                }
+            }
             store.set_background_layers(self.node, layers);
         }
         // A `BlurView` without a backdrop of its own is the standard glass.
@@ -1311,6 +1318,14 @@ pub(crate) fn shortcut(d: &mut Delivery<'_, '_>) {
     let store = &mut *d.cx.store;
     store.set_hidden(d.node, true);
     store.set_shortcut(d.node, Some(scope));
+}
+
+/// A focus scope keeps Tab inside it while its `trap` holds, and gives the
+/// focus back when it goes away unless its `restore_focus` says not to.
+pub(crate) fn focus_scope(d: &mut Delivery<'_, '_>) {
+    let [trap, restore] = shown!(d.showing, Value, Wrap);
+    let (trap, restore) = (truth(trap, false), truth(restore, true));
+    d.cx.store.scope_focus(d.node, trap, restore);
 }
 
 /// A handle carries the reorderable row it lies in, the pointer showing a
@@ -1982,7 +1997,9 @@ impl Shown {
                 let events = WidgetEvents::new(host.this.clone());
                 events.route(&rust.events, &self.scope);
                 let mut widget = (made.new)();
-                let mut build = BuildCx::with_parent(cx.store, cx.states, cx.bindings, self.node);
+                // Lent the lists, so a widget may build a virtual list.
+                let mut build = BuildCx::with_parent(cx.store, cx.states, cx.bindings, self.node)
+                    .with_lists(cx.lists);
                 widget.build(&mut build, self.node, &events);
                 let built = Rc::new(RefCell::new(Built {
                     name: made.name,

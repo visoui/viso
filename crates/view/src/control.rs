@@ -105,7 +105,8 @@ impl Drive for Control {
             | ControlKind::Ring
             | ControlKind::Spinner
             | ControlKind::Badge
-            | ControlKind::Avatar => None,
+            | ControlKind::Avatar
+            | ControlKind::Scope => None,
         };
         if let Some(haptic) = change
             .as_ref()

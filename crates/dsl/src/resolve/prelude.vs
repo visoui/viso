@@ -226,6 +226,8 @@ export record InputCapabilities {
     gamepad_available: Bool
 }
 export enum LayoutDirection { ltr; rtl }
+// The scheme a window draws in: light surfaces with dark text, or the reverse.
+export enum ColorScheme { light; dark }
 export record Locale { tag: String }
 // A day of the Gregorian calendar, a time of day, and the two together: what
 // a message's `{d, date}` and `{t, time}` write in the reader's locale.
@@ -483,6 +485,7 @@ export record Environment {
     locale: Locale
     reduced_transparency: Bool
     high_contrast: Bool
+    color_scheme: ColorScheme
 }
 
 // The standard theme schema a view reads as `theme`.

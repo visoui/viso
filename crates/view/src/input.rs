@@ -2,7 +2,8 @@
 //! router)`. Each value converts through [`ViewInput`]: a scalar into a cell
 //! holding it, a string or wide number into a cell that never moves, and a
 //! [`RouterView`] into the `Navigator<R>` the view drives, its slot tracked
-//! through the navigator's own revision cell.
+//! through the navigator's own revision cell — as is a [`Navigator`] of a
+//! router view the view is a page of.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -11,8 +12,8 @@ use viso_behavior::Value;
 use viso_behavior::native::{NativeData, NativeValue, Obj};
 use viso_behavior::nav::{Navigation, NavigatorRef, RouteStack};
 use viso_ui::{
-    BackRequest, BuildCx, Component, EventCx, NodeId, RouteEdit, RouterView, SharedRoutes, StateId,
-    StateValue, structure::StructureCx,
+    BackRequest, BuildCx, Component, EventCx, Navigator, NodeId, RouteEdit, RouterView,
+    SharedRoutes, StateId, StateValue, structure::StructureCx,
 };
 
 /// The `.vs` types of a root input, as the Rust types a [`ViewInput`] names:
@@ -156,6 +157,35 @@ impl<R: NativeData + Clone + PartialEq + 'static> ViewInput for RouterView<R> {
             shared,
             changed: Cell::new(false),
             outlet: RefCell::new(Some(self)),
+        });
+        MountedInput {
+            cell: routes.shared.revision(),
+            value: Obj::new(NavigatorRef(routes.clone())).into_value(),
+            navigator: Some(routes),
+        }
+    }
+}
+
+/// A navigator a router view above the view drives becomes the view's
+/// `Navigator<R>`: a page the router shows navigates the router it is on.
+/// The view places no router view of its own.
+///
+/// # Panics
+///
+/// Mounted where `self`'s router view has not built, or with a `cx` without
+/// states.
+impl<R: NativeData + Clone + PartialEq + 'static> ViewInput for Navigator<R> {
+    type Kind = input_kind::Navigator;
+    const ROUTE: &'static str = R::PATH;
+
+    fn mount(self, cx: &mut BuildCx<'_>) -> MountedInput {
+        let shared = self
+            .share(cx)
+            .expect("a view takes a navigator under its router view");
+        let routes = Rc::new(Routes {
+            shared,
+            changed: Cell::new(false),
+            outlet: RefCell::new(None),
         });
         MountedInput {
             cell: routes.shared.revision(),

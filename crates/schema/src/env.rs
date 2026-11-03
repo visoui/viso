@@ -1,8 +1,9 @@
 //! The fields of the adaptive environment a view reads as `env`.
 
-/// A field of the adaptive environment, in the order the prelude's
-/// `Environment` record declares it, then the `theme` context, which the
-/// store publishes alongside.
+/// A field of the adaptive environment: the prelude's `Environment` record's
+/// fields in its declaration order, with the `theme` context, which the
+/// store publishes alongside, before the last of them. The tag of a field is
+/// its place here, so a field added later takes the next tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum EnvField {
@@ -38,11 +39,13 @@ pub enum EnvField {
     HighContrast,
     /// `theme`: the theme value views read, replaced whole.
     Theme,
+    /// `env.color_scheme`: light or dark, as the window shows it.
+    ColorScheme,
 }
 
 impl EnvField {
     /// Every field, in declaration order.
-    pub const ALL: [EnvField; 15] = [
+    pub const ALL: [EnvField; 16] = [
         EnvField::Window,
         EnvField::Constraints,
         EnvField::SizeClass,
@@ -58,10 +61,11 @@ impl EnvField {
         EnvField::ReducedTransparency,
         EnvField::HighContrast,
         EnvField::Theme,
+        EnvField::ColorScheme,
     ];
 
     /// The fields of the prelude's `Environment` record, in declaration order.
-    pub const ENVIRONMENT: [EnvField; 14] = [
+    pub const ENVIRONMENT: [EnvField; 15] = [
         EnvField::Window,
         EnvField::Constraints,
         EnvField::SizeClass,
@@ -76,6 +80,7 @@ impl EnvField {
         EnvField::Locale,
         EnvField::ReducedTransparency,
         EnvField::HighContrast,
+        EnvField::ColorScheme,
     ];
 
     /// The field's source name.
@@ -96,6 +101,7 @@ impl EnvField {
             EnvField::ReducedTransparency => "reduced_transparency",
             EnvField::HighContrast => "high_contrast",
             EnvField::Theme => "theme",
+            EnvField::ColorScheme => "color_scheme",
         }
     }
 
@@ -164,6 +170,17 @@ impl LayoutDirection {
             LayoutDirection::Ltr
         }
     }
+}
+
+/// The scheme a window draws in: light surfaces with dark text, or the
+/// reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorScheme {
+    /// Light surfaces, dark text.
+    #[default]
+    Light,
+    /// Dark surfaces, light text.
+    Dark,
 }
 
 /// What an avoiding region keeps its content clear of.

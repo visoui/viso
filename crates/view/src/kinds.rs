@@ -73,6 +73,7 @@ kinds! {
     Segmented: None, Some(values::segmented);
     Disclosure: None, Some(values::disclosure);
     Shortcut: None, Some(values::shortcut);
+    Scope: None, Some(values::focus_scope);
 }
 
 #[cfg(test)]
