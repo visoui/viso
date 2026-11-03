@@ -702,7 +702,9 @@ fn blurs_on_press(contact: PointerContact, ev: &PointerEvent) -> bool {
 }
 
 /// Takes the focus from a node the press at `target` did not land in, unless
-/// a handler on its way asked for the focus.
+/// a handler on its way asked for the focus. Inside a focus scope the focus
+/// goes to the scope itself, so the keyboard still reaches what holds it (a
+/// sheet's Escape, a dialog's Tab).
 fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>) {
     if store.take_focus_ask() {
         return;
@@ -717,7 +719,8 @@ fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>) {
         }
         at = store.parent(id);
     }
-    apply_focus(store, Some(focused), None, false);
+    let scope = store.focus_scope().filter(|&s| store.arena().is_live(s));
+    apply_focus(store, Some(focused), scope, false);
 }
 
 /// A pinch started with `fingers`: it captures both, each one's press is
@@ -4373,6 +4376,14 @@ mod tests {
         };
         press(&mut store, finger, 15.0, 5.0);
         assert_eq!(store.focused(), Some(field), "a finger may only scroll");
+
+        store.set_focus_scope(Some(root));
+        press(&mut store, mouse, 15.0, 5.0);
+        assert_eq!(
+            store.focused(),
+            Some(root),
+            "inside a focus scope the scope keeps the keyboard"
+        );
     }
 
     #[test]
