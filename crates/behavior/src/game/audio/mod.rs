@@ -38,6 +38,15 @@ pub const AUDIO_COMMAND: NativeId = NativeId::of("viso::game::AudioCommands::aud
 /// The identity of the `AudioListener.audio_event` hook.
 pub const AUDIO_EVENT: NativeId = NativeId::of("viso::game::AudioListener::audio_event");
 
+/// Whether `module` has audio systems: ones implementing `AudioProcess` or
+/// `AudioCommands`, which run on the audio thread.
+pub fn has_audio_systems(module: &crate::Module) -> bool {
+    module
+        .systems()
+        .iter()
+        .any(|s| s.hook(AUDIO_PROCESS).is_some() || s.hook(AUDIO_COMMAND).is_some())
+}
+
 /// The derive naming the package's messages to the audio thread: an enum
 /// whose payloads are plain data, flattening into at most
 /// [`MESSAGE_TOKENS`] tokens.

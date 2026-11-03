@@ -418,3 +418,15 @@ fn an_orthographic_flat_rig_sees_the_world_side_on() {
         "an orthographic view is more than 0 metres tall"
     );
 }
+
+#[test]
+fn a_module_that_cues_a_kit_sound_says_so() {
+    assert!(viso_behavior::game::kit::plays_sound(&module_for(
+        &arena(),
+        TargetProfile::default()
+    )));
+    assert!(!viso_behavior::game::kit::plays_sound(&module_for(
+        &format!("{IMPORTS}{CAR}"),
+        TargetProfile::default()
+    )));
+}

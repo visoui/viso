@@ -251,28 +251,8 @@ impl Synth {
         if channels == 0 || !self.voices.iter().any(|v| v.active) {
             return;
         }
-        let dt = 1.0 / self.rate;
         for frame in out.chunks_exact_mut(channels) {
-            let (mut l, mut r) = (0.0f32, 0.0f32);
-            for v in self.voices.iter_mut().filter(|v| v.active) {
-                if v.delay > 0.0 {
-                    v.delay -= dt;
-                    continue;
-                }
-                if v.t >= v.length {
-                    v.active = false;
-                    continue;
-                }
-                let u = v.t / v.length;
-                let hz = v.from + (v.to - v.from) * u;
-                let step = (hz * dt).min(0.5);
-                let raw = wave(v, step);
-                v.phase = (v.phase + step).fract();
-                let level = (v.t / ATTACK).min(1.0) * (1.0 - u) * (1.0 - u);
-                l += raw * level * v.left;
-                r += raw * level * v.right;
-                v.t += dt;
-            }
+            let (l, r) = self.next_frame();
             if channels == 1 {
                 frame[0] += soft_clip((l + r) * core::f32::consts::FRAC_1_SQRT_2);
             } else {
@@ -280,6 +260,51 @@ impl Synth {
                 frame[1] += soft_clip(r);
             }
         }
+    }
+
+    /// [`render`](Self::render) into `out` laid out channel-major, as an
+    /// audio device's block is: each of `channels` channels' frames in turn.
+    pub fn render_planar(&mut self, out: &mut [f32], channels: usize) {
+        if channels == 0 || !self.voices.iter().any(|v| v.active) {
+            return;
+        }
+        let frames = out.len() / channels;
+        for i in 0..frames {
+            let (l, r) = self.next_frame();
+            if channels == 1 {
+                out[i] += soft_clip((l + r) * core::f32::consts::FRAC_1_SQRT_2);
+            } else {
+                out[i] += soft_clip(l);
+                out[frames + i] += soft_clip(r);
+            }
+        }
+    }
+
+    /// The next frame of every sounding voice, left and right, before the
+    /// clip.
+    fn next_frame(&mut self) -> (f32, f32) {
+        let dt = 1.0 / self.rate;
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            if v.delay > 0.0 {
+                v.delay -= dt;
+                continue;
+            }
+            if v.t >= v.length {
+                v.active = false;
+                continue;
+            }
+            let u = v.t / v.length;
+            let hz = v.from + (v.to - v.from) * u;
+            let step = (hz * dt).min(0.5);
+            let raw = wave(v, step);
+            v.phase = (v.phase + step).fract();
+            let level = (v.t / ATTACK).min(1.0) * (1.0 - u) * (1.0 - u);
+            l += raw * level * v.left;
+            r += raw * level * v.right;
+            v.t += dt;
+        }
+        (l, r)
     }
 
     /// The voices sounding or waiting to.
@@ -443,6 +468,25 @@ mod tests {
         for hz in [1500.0, 100.0] {
             let (l, n) = (power(&limited, hz), power(&naive, hz));
             assert!(l < n * 0.25, "{hz} Hz: {l} vs {n}");
+        }
+    }
+
+    #[test]
+    fn a_planar_block_holds_what_an_interleaved_one_does() {
+        let cue = Cue {
+            sound: Sound::Sfx(Sfx::Coin),
+            gain: 1.0,
+            pan: 0.5,
+        };
+        let (_, interleaved) = render(cue, 0.2);
+        let mut synth = Synth::new(48000.0);
+        synth.play(&cue);
+        let frames = interleaved.len() / 2;
+        let mut planar = vec![0.0; frames * 2];
+        synth.render_planar(&mut planar, 2);
+        for i in 0..frames {
+            assert_eq!(planar[i], interleaved[2 * i], "left at {i}");
+            assert_eq!(planar[frames + i], interleaved[2 * i + 1], "right at {i}");
         }
     }
 

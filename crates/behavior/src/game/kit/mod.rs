@@ -414,6 +414,22 @@ pub static KIT: NativeLibrary = NativeLibrary {
     widgets: &[],
 };
 
+/// The Kit methods that cue a sound.
+const SOUND_METHODS: [&str; 3] = [
+    "viso::game::kit::Kit::sound",
+    "viso::game::kit::Kit::sound_at",
+    "viso::game::kit::Kit::beep",
+];
+
+/// Whether `module` calls a Kit method that cues a sound, so a host opens
+/// an audio device for the game's cues.
+pub fn plays_sound(module: &crate::Module) -> bool {
+    module
+        .natives()
+        .iter()
+        .any(|n| SOUND_METHODS.contains(&&*n.path))
+}
+
 /// The Kit methods of the Simulation layer; every other is Presentation.
 pub const SIMULATION_METHODS: &[&str] = &[
     "terrain", "wander", "chase", "patrol", "idle", "drive", "facing",
@@ -441,6 +457,15 @@ mod tests {
             .map(|f| f.name)
             .collect();
         assert_eq!(draws, ["debug_line", "debug_box"]);
+    }
+
+    #[test]
+    fn the_sound_methods_are_kit_methods() {
+        for path in SOUND_METHODS {
+            let name = path.rsplit("::").next().expect("a name");
+            let f = KIT_METHODS.iter().find(|f| f.name == name);
+            assert!(f.is_some_and(|f| f.presentation), "{path}");
+        }
     }
 
     #[test]
