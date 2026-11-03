@@ -3137,9 +3137,12 @@ impl Renderer {
                 }
                 Primitive::Layer(layer) => {
                     // The layer clip, intersected with the parent's effective
-                    // clip, in world space.
+                    // clip, in world space as this root paints it.
                     let world_clip = match self.layer_stack.last() {
-                        Some(parent) => parent.clip.intersect(layer.clip),
+                        Some(parent) => self
+                            .transforms
+                            .into_open_root(parent.chain, parent.clip)
+                            .intersect(layer.clip),
                         None => layer.clip,
                     };
                     let chain = self.transforms.open_clip(
@@ -5729,13 +5732,14 @@ impl Renderer {
         .masked(pass.mask);
         let bounds = crate::scene::bounds::Bounds::from_world(pass.rect, 0.0, 0.0);
         // The composite draws into the parent target: the surface, or the
-        // enclosing offscreen layer it is nested in, at that layer's origin.
+        // enclosing offscreen layer it is nested in, at that layer's origin,
+        // under the parent's clip: a turned root carries it past its box.
         let parent = self.emit_context();
         self.scene.ingest_composite(
             composite,
             idx,
             EmitContext {
-                clip: None,
+                clip: parent.clip,
                 offscreen: parent.offscreen,
                 origin: parent.origin,
                 space: self

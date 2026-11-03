@@ -442,3 +442,41 @@ fn clips_in_an_evenly_scaled_root_zoom_with_it_in_the_pass() {
     assert!(!red(&frame, 32, 12), "above it stays blue");
     assert!(!red(&frame, 2, 18), "its corner is cut, twice as round");
 }
+
+#[test]
+fn a_layer_of_its_own_in_a_turned_root_fills_and_keeps_to_the_clip_around_it() {
+    let (mut gpu, surface, mut r) = renderer();
+    // A static clip over the middle; inside it a root turned an eighth
+    // about the middle, holding an all but opaque layer over two red
+    // quads that overlap, so the layer is a pass of its own.
+    let eighth = Affine2::translate(-32.0, -32.0)
+        .then(&Affine2::from_rotation(std::f32::consts::FRAC_PI_4))
+        .then(&Affine2::translate(32.0, 32.0));
+    let ink = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    let stream = vec![
+        clip(rect(16.0, 16.0, 32.0, 32.0)),
+        Primitive::Transform(TransformSlot(0)),
+        Primitive::Layer(LayerClip {
+            clip: rect(0.0, 0.0, 64.0, 64.0),
+            opacity: 0.9999,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        quad(rect(0.0, 0.0, 64.0, 40.0), ink),
+        quad(rect(0.0, 24.0, 64.0, 40.0), ink),
+        Primitive::LayerEnd,
+        Primitive::TransformEnd,
+        Primitive::LayerEnd,
+    ];
+    r.upload_with_transforms(&mut gpu, &stream, &[eighth]);
+    let frame = draw(&mut gpu, surface, &mut r);
+    assert_eq!(r.frame_stats().offscreen_passes, 1, "the layer is a pass");
+    // The turned layer covers the whole clip, its corners too.
+    for (x, y) in [(17, 17), (46, 17), (17, 46), (46, 46), (32, 32)] {
+        assert!(red(&frame, x, y), "filled at ({x}, {y})");
+    }
+    // And draws nothing past it.
+    for (x, y) in [(8, 32), (56, 32), (32, 8), (32, 56)] {
+        assert!(!red(&frame, x, y), "kept out of ({x}, {y})");
+    }
+}

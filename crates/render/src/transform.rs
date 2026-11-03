@@ -254,6 +254,21 @@ impl Transforms {
         chain
     }
 
+    /// `rect`, painted under clip `chain`, in the space the innermost open
+    /// root paints in: carried to where its own root puts it, then back
+    /// through this root's place. Bounds, where a turn lies between.
+    pub(crate) fn into_open_root(&self, chain: u32, rect: Rect) -> Rect {
+        let from = self
+            .links
+            .get(chain as usize)
+            .map_or(Affine2::IDENTITY, |link| self.place(link.slot));
+        let to = self.place(self.slot());
+        if from == to {
+            return rect;
+        }
+        rect.transform_bounds(&from).transform_bounds(&to.inverse())
+    }
+
     /// Whether a rounded clip can open inside rounded clip `parent` in the
     /// same pass: one with none around it, or none.
     pub(crate) fn can_open_round(&self, parent: u32) -> bool {
