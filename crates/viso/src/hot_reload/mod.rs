@@ -2200,6 +2200,19 @@ mod tests {
     use super::link::fake::{self, Host};
     use super::*;
 
+    /// [`str::replace`] that cannot aim at a snippet the source lacks, so a
+    /// fixture that moves on fails the edit instead of making it a no-op.
+    trait Edit {
+        fn edit(&self, from: &str, to: &str) -> String;
+    }
+
+    impl Edit for str {
+        fn edit(&self, from: &str, to: &str) -> String {
+            assert!(self.contains(from), "the source has no `{from}`");
+            self.replace(from, to)
+        }
+    }
+
     /// The language this target's backend reads shaders in.
     const LANG: viso_view::dev::wire::ShaderLang =
         <viso_gpu::Backend as viso_gpu::GpuBackend>::SHADER_LANG;
@@ -2626,9 +2639,9 @@ mod tests {
         let column = ws.root.unwrap();
         assert_eq!(children(&ws.store, column).len(), 2);
 
-        let edited = COUNTER.replace(
-            "Text { visible: enabled; }",
-            "Text { visible: enabled; }\n            Text { }",
+        let edited = COUNTER.edit(
+            "Text { visible: enabled }",
+            "Text { visible: enabled }\n            Text { }",
         );
         let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
         assert_eq!(ack.revision, Revision(2));
@@ -2659,7 +2672,7 @@ mod tests {
         // What the frame's later passes (paint, semantics) leave is theirs.
         ws.store.clear_dirty();
 
-        let edited = COUNTER.replace("width: 120dp;", "width: 140dp;");
+        let edited = COUNTER.edit("width: 120dp", "width: 140dp");
         let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
         assert_eq!(ws.root, Some(root), "the same process, the same tree");
         assert_eq!(subtree(&ws.store, root), nodes, "every node kept");
@@ -2695,9 +2708,9 @@ mod tests {
         // A label edit touches its own text node: its accessible name moves,
         // its run reshapes, nothing re-measures.
         let labelled = |label: &str| {
-            edited.replace(
-                "Text { visible: enabled; }",
-                &format!("Text(\"{label}\") {{ visible: enabled; }}"),
+            edited.edit(
+                "Text { visible: enabled }",
+                &format!("Text(\"{label}\") {{ visible: enabled }}"),
             )
         };
         accept(&mut session, &mut host, &mut ws, &mut edits, &labelled("A"));
@@ -2759,7 +2772,7 @@ mod tests {
         assert_eq!(ws.store.scroll(scroll).y, 50.0, "the container scrolls");
         let process = std::process::id();
 
-        let edited = SCROLLER.replace("height: 400dp;", "height: 420dp;");
+        let edited = SCROLLER.edit("height: 400dp", "height: 420dp");
         let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
         assert_eq!(ack.scoped_resets(), 0, "{:?}", ack.files);
         assert_eq!(std::process::id(), process);
@@ -2930,9 +2943,9 @@ mod tests {
         assert_eq!(count(&ws, &session), Some(StateValue::Int(1)));
         assert_eq!(log(&session).as_deref(), Some("one"));
 
-        let edited = LOGGER.replace(
-            "on click { count += 1; log = \"one\"; }",
-            "on click { count += 10; }",
+        let edited = LOGGER.edit(
+            "on click { count += 1; log = \"one\" }",
+            "on click { count += 10 }",
         );
         assert_ne!(edited, LOGGER);
         accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
@@ -2975,12 +2988,7 @@ mod tests {
         let mut ws = counter();
         let (mut session, mut host, mut edits) = session(&mut ws, COUNTER);
         let root = ws.root.unwrap();
-        let mut broken = edits.patch(
-            &host,
-            1,
-            2,
-            &COUNTER.replace("width: 120dp;", "width: 1dp;"),
-        );
+        let mut broken = edits.patch(&host, 1, 2, &COUNTER.edit("width: 120dp", "width: 1dp"));
         let HostMessage::Patch(patch) = &mut broken else {
             unreachable!()
         };
@@ -3009,7 +3017,7 @@ mod tests {
             &mut host,
             &mut ws,
             &mut edits,
-            &COUNTER.replace("width: 120dp;", "width: 140dp;"),
+            &COUNTER.edit("width: 120dp", "width: 140dp"),
         );
         assert_eq!(ack.revision, Revision(2));
     }
@@ -3055,7 +3063,7 @@ mod tests {
 
     /// The card, its shader filling with `fill`.
     fn card(fill: &str) -> String {
-        SHADER_CARD.replace("Vec4F32(tint.r, tint.g, tint.b, 1.0)", fill)
+        SHADER_CARD.edit("Vec4F32(tint.r, tint.g, tint.b, 1.0)", fill)
     }
 
     #[test]
@@ -3067,7 +3075,7 @@ mod tests {
         let (slot, pipeline) = (painting(&ws), renderer(&ws).program_pipeline(painting(&ws)));
 
         // An edit leaving the shader as it was compiles nothing and keeps it.
-        let taller = SHADER_CARD.replace("height: 100dp;", "height: 120dp;");
+        let taller = SHADER_CARD.edit("height: 100dp", "height: 120dp");
         let patch = edits.patch(&host, 1, 2, &taller);
         assert!(matches!(
             apply(&mut session, &mut host, &mut ws, &patch),
@@ -3106,11 +3114,11 @@ mod tests {
         // An edit of its interface: the node's instance is encoded anew from
         // the view's value, by the new layout.
         let glowing = dimmer
-            .replace(
-                "instance rings: F32;",
-                "instance rings: F32;\n    instance glow: F32;",
+            .edit(
+                "instance rings: F32",
+                "instance rings: F32\n    instance glow: F32",
             )
-            .replace("rings: rings }", "rings: rings, glow: 0.25 }");
+            .edit("rings: rings }", "rings: rings, glow: 0.25 }");
         let patch = edits.patch(&host, 3, 4, &glowing);
         assert!(matches!(
             apply(&mut session, &mut host, &mut ws, &patch),
@@ -3333,15 +3341,15 @@ mod tests {
             ws.states.set(id, edited);
         }
 
-        let labelled = COUNTER.replace(
-            "Text { visible: enabled; }",
+        let labelled = COUNTER.edit(
+            "Text { visible: enabled }",
             "Text(\"Saved\") { visible: enabled }",
         );
         accept(&mut session, &mut host, &mut ws, &mut edits, &labelled);
         let kept = values(&ws, &session);
         assert!(kept.contains(&StateValue::Int(5)) && kept.contains(&StateValue::Bool(false)));
 
-        let retyped = labelled.replace("state count = 0;", "state count: F64 = 0.0;");
+        let retyped = labelled.edit("state count = 0", "state count: F64 = 0.0;");
         let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &retyped);
         assert_eq!(ack.revision, Revision(3));
         let kept = values(&ws, &session);
@@ -3381,8 +3389,8 @@ mod tests {
         windows[0].states.set(cell, StateValue::Int(5));
 
         // 1. Label edit, on the counter's mount: a literal text added to it.
-        let labelled = COUNTER.replace(
-            "Text { visible: enabled; }",
+        let labelled = COUNTER.edit(
+            "Text { visible: enabled }",
             "Text(\"Saved\") { visible: enabled }",
         );
         accept_on(
@@ -3396,7 +3404,7 @@ mod tests {
 
         // 2. State type edit, on the same mount: `count` widens from Int to
         //    Float, the label stays.
-        let retyped = labelled.replace("state count = 0;", "state count: F64 = 0.0;");
+        let retyped = labelled.edit("state count = 0", "state count: F64 = 0.0;");
         accept_on(
             &mut session,
             &mut host,
@@ -3414,9 +3422,9 @@ mod tests {
         click(&mut windows[1]);
         assert_eq!(count_at(&windows[1], &session, 1), Some(StateValue::Int(1)));
         assert_eq!(log_at(&session, 1).as_deref(), Some("one"));
-        let edited = LOGGER.replace(
-            "on click { count += 1; log = \"one\"; }",
-            "on click { count += 10; }",
+        let edited = LOGGER.edit(
+            "on click { count += 1; log = \"one\" }",
+            "on click { count += 10 }",
         );
         accept_on(
             &mut session,
@@ -3453,7 +3461,7 @@ mod tests {
             &host,
             before,
             before + 1,
-            &retyped.replace("width: 120dp;", "width: 150dp;"),
+            &retyped.edit("width: 120dp", "width: 150dp"),
         );
         let HostMessage::Patch(patch) = &mut broken else {
             unreachable!()
@@ -3483,7 +3491,7 @@ mod tests {
             &mut host,
             &mut windows,
             &mut counter_edits,
-            &retyped.replace("width: 120dp;", "width: 150dp;"),
+            &retyped.edit("width: 120dp", "width: 150dp"),
         );
         assert_eq!(ack.files[0].counts.mounts, 1);
     }
@@ -3704,8 +3712,8 @@ mod tests {
         let mut ws = counter();
         let (mut session, mut host, mut edits) = session(&mut ws, COUNTER);
         let video = |playing: &str, more: &str| {
-            COUNTER.replace(
-                "Text { visible: enabled; }",
+            COUNTER.edit(
+                "Text { visible: enabled }",
                 &format!(
                     "Text {{ visible: enabled; }}\n            \
                      Video {{ url: \"https://example.com/a.m3u8\"; playing: {playing}; \
@@ -3799,9 +3807,9 @@ mod tests {
         let mut ws = counter();
         let (mut session, mut host, mut edits) = session(&mut ws, COUNTER);
         let camera = |props: &str| {
-            COUNTER.replace(
-                "Text { visible: enabled; }",
-                &format!("Text {{ visible: enabled; }}\n            CameraView {{ {props} }}"),
+            COUNTER.edit(
+                "Text { visible: enabled }",
+                &format!("Text {{ visible: enabled }}\n            CameraView {{ {props} }}"),
             )
         };
         let patch = edits.patch(&host, 1, 2, &camera("facing: CameraFacing::back;"));
@@ -3884,8 +3892,8 @@ mod tests {
         )));
 
         // A view edit naming assets the build did not embed carries them.
-        let named = COUNTER.replace(
-            "Text { visible: enabled; }",
+        let named = COUNTER.edit(
+            "Text { visible: enabled }",
             "Text { visible: enabled; }\n            \
              Svg(asset(\"icons/star.svg\")) { width: 24dp; height: 24dp }\n            \
              Image(asset(\"photos/day.jpg\")) { animate: false }",
@@ -4135,9 +4143,9 @@ mod tests {
     fn a_window_opened_after_a_patch_mounts_the_patched_view() {
         let mut ws = counter();
         let (mut session, mut host, mut edits) = session(&mut ws, COUNTER);
-        let edited = COUNTER.replace(
-            "Text { visible: enabled; }",
-            "Text { visible: enabled; }\n            Text { }",
+        let edited = COUNTER.edit(
+            "Text { visible: enabled }",
+            "Text { visible: enabled }\n            Text { }",
         );
         accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
         let mut later = WindowState::new(WindowId(2));
@@ -4153,7 +4161,7 @@ mod tests {
             &mut host,
             &mut ws,
             &mut edits,
-            &edited.replace("width: 120dp;", "width: 140dp;"),
+            &edited.edit("width: 120dp", "width: 140dp"),
         );
         assert_eq!(ack.files[0].counts.mounts, 1, "only the window passed in");
     }
@@ -4175,9 +4183,9 @@ mod tests {
         // A child's width, so the edit moves its box. The first patch adds
         // the property and is not sampled; the first frame lays out the tree.
         let source = |width: f32| {
-            COUNTER.replace(
-                "Text { visible: enabled; }",
-                &format!("Text {{ visible: enabled; width: {width}dp; }}"),
+            COUNTER.edit(
+                "Text { visible: enabled }",
+                &format!("Text {{ visible: enabled; width: {width}dp }}"),
             )
         };
         accept(&mut session, &mut host, &mut ws, &mut edits, &source(30.0));
@@ -4688,9 +4696,9 @@ mod tests {
     fn fuzzed() -> (WindowState, HotReloadSession, Host, Vec<u8>) {
         let mut ws = counter();
         let (session, host, mut edits) = session(&mut ws, COUNTER);
-        let edited = COUNTER.replace(
-            "Text { visible: enabled; }",
-            "Text { visible: enabled; }\n            Text { width: 40dp; }",
+        let edited = COUNTER.edit(
+            "Text { visible: enabled }",
+            "Text { visible: enabled }\n            Text { width: 40dp }",
         );
         let body = viso_view::dev::wire::encode(&edits.patch(&host, 1, 2, &edited));
         (ws, session, host, body)
@@ -4867,7 +4875,7 @@ mod tests {
 
             // The host sends while tick 2 runs; the link thread takes it in
             // concurrently, but nothing commits mid-frame.
-            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
+            let faster = GAME.edit("steps += 1\n", "steps += 10\n");
             host.send(&game_patch_to(&mut edits, &host, (1, 2), &faster));
             ws.store.run_frame_clients(TICK);
             assert_eq!(
@@ -4952,7 +4960,7 @@ mod tests {
             let (ids, _) = player();
             assert_eq!(state(&ws, "steps"), Value::Int(31));
 
-            let faster = GAME.replace("walk(id, 2.0, 0.0f32)", "walk(id, 4.0, 0.0f32)");
+            let faster = GAME.edit("walk(id, 2.0, 0.0f32)", "walk(id, 4.0, 0.0f32)");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &faster);
             let RuntimeMessage::Ack(ack) = apply(&mut session, &mut host, &mut ws, &patch) else {
                 panic!("not applied");
@@ -4978,7 +4986,7 @@ mod tests {
             );
 
             // A broken edit: its start faults, so nothing of it applies.
-            let broken = faster.replace("cx.spawn(", "let zero = 0; let _ = 1 / zero; cx.spawn(");
+            let broken = faster.edit("cx.spawn(", "let zero = 0; let _ = 1 / zero; cx.spawn(");
             let patch = game_patch_to(&mut edits, &host, (2, 3), &broken);
             host.send(&patch);
             assert!(
@@ -5014,8 +5022,8 @@ mod tests {
 
             // The view widens and the next tick divides by zero.
             let broken = GAME
-                .replace("steps += 1\n", "steps += 1 / (steps - steps)\n")
-                .replace("200dp", "300dp");
+                .edit("steps += 1\n", "steps += 1 / (steps - steps)\n")
+                .edit("200dp", "300dp");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &broken);
             host.send(&patch);
             assert!(
@@ -5043,7 +5051,7 @@ mod tests {
             assert_eq!(state(&ws, "steps"), Value::Int(2), "so is the game");
 
             // The fix goes on from the last good revision.
-            let fixed = GAME.replace("200dp", "300dp");
+            let fixed = GAME.edit("200dp", "300dp");
             let patch = game_patch_to(&mut edits, &host, (1, 3), &fixed);
             let answer = apply(&mut session, &mut host, &mut ws, &patch);
             assert!(matches!(answer, RuntimeMessage::Ack(_)), "{answer:?}");
@@ -5056,7 +5064,7 @@ mod tests {
             for _ in 0..5 {
                 ws.store.run_frame_clients(TICK);
             }
-            let moved = GAME.replace("0.0f32, 1.0f32, 0.0f32", "4.0f32, 1.0f32, 0.0f32");
+            let moved = GAME.edit("0.0f32, 1.0f32, 0.0f32", "4.0f32, 1.0f32, 0.0f32");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &moved);
             let RuntimeMessage::Ack(ack) = apply(&mut session, &mut host, &mut ws, &patch) else {
                 panic!("not applied");
@@ -5083,7 +5091,7 @@ mod tests {
             game.borrow_mut().scheduler_mut().play(tape).expect("plays");
             ws.store.run_frame_clients(TICK);
 
-            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
+            let faster = GAME.edit("steps += 1\n", "steps += 10\n");
             let patch = game_patch_to(&mut edits, &host, (1, 2), &faster);
             host.send(&patch);
             assert!(
@@ -5183,7 +5191,7 @@ mod tests {
             for _ in 0..20 {
                 ws.store.run_frame_clients(TICK);
             }
-            let faster = GAME.replace("steps += 1\n", "steps += 10\n");
+            let faster = GAME.edit("steps += 1\n", "steps += 10\n");
             host.send(&game_patch_to(&mut edits, &host, (1, 2), &faster));
             assert!(answer_or_staged(&mut session, &mut host).is_none());
             session.reload(std::slice::from_mut(&mut ws), &mut Assets::default());
