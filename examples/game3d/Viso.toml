@@ -1,0 +1,6 @@
+[package]
+name = "starfall"
+capabilities = ["storage.persist"]
+
+[game]
+tick_rate = 60
