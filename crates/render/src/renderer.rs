@@ -335,11 +335,13 @@ impl PassTarget {
 const PLAN_CHUNK: usize = 64;
 
 /// One run of segments planned on its own: how many segments, and how many
-/// draws they made.
+/// draws they made. A stale chunk's segments changed since; its draws are the
+/// old ones, to be planned again before they are encoded.
 #[derive(Debug, Clone, Copy)]
 struct PlanChunk {
     segments: u32,
     draws: u32,
+    stale: bool,
 }
 
 /// A contiguous run of geometry that encodes as a single draw.
@@ -1391,6 +1393,8 @@ pub struct Renderer {
     /// The runs of segments planned on their own, in order.
     plan_chunks: Vec<PlanChunk>,
     plan_scratch: Vec<PlanChunk>,
+    /// Some plan chunk is stale.
+    plan_stale: bool,
     replanned: Vec<Segment>,
     plan_of: Vec<u32>,
     /// Planner scratch, kept across frames.
@@ -2274,6 +2278,7 @@ impl Renderer {
             segments: Vec::with_capacity(8),
             draws: Vec::with_capacity(8),
             plan_chunks: Vec::new(),
+            plan_stale: false,
             plan_scratch: Vec::new(),
             replanned: Vec::new(),
             plan_of: Vec::new(),
@@ -4814,55 +4819,86 @@ impl Renderer {
             self.plan_chunks.push(PlanChunk {
                 segments: (end - at) as u32,
                 draws: made,
+                stale: false,
             });
             at = end;
         }
         self.draws = draws;
+        self.plan_stale = false;
     }
 
-    /// Plan the draws after segments `x..y` became `len` new ones: only the
-    /// chunks those segments fell in are folded again.
+    /// Note that segments `x..y` became `len` new ones: the chunks they fell
+    /// in become one stale chunk, planned again by [`Self::plan_stale_chunks`].
+    /// A splice of many runs plans each chunk once, however many runs it held.
     fn replan(&mut self, x: usize, y: usize, len: usize) {
         // The chunks the old segments `x..y` lie in, or the one an insertion
-        // lands in, and where they start.
-        let (mut first, mut seg, mut draw) = (None, 0usize, 0usize);
-        let (mut last, mut end_seg, mut end_draw) = (0, 0, 0);
+        // lands in.
+        let (mut first, mut seg) = (None, 0usize);
+        let (mut last, mut end_seg, mut draws) = (0, 0, 0);
         for (i, c) in self.plan_chunks.iter().enumerate() {
             let next = seg + c.segments as usize;
             let touched = next > x && seg < y.max(x + 1);
             if touched || (i + 1 == self.plan_chunks.len() && first.is_none()) {
                 if first.is_none() {
-                    first = Some((i, seg, draw));
+                    first = Some((i, seg));
                 }
-                (last, end_seg, end_draw) = (i, next, draw + c.draws as usize);
+                (last, end_seg) = (i, next);
+                draws += c.draws;
             } else if first.is_some() {
                 break;
             }
             seg = next;
-            draw += c.draws as usize;
         }
-        let Some((first, a, da)) = first else {
+        let Some((first, a)) = first else {
             return self.plan_draws();
         };
-        let b = end_seg + len - (y - x);
-        let mut chunks = std::mem::take(&mut self.plan_scratch);
-        let mut draws = std::mem::take(&mut self.replanned);
-        chunks.clear();
-        draws.clear();
-        let mut at = a;
-        while at < b {
-            let end = (at + PLAN_CHUNK).min(b);
-            let made = self.plan_range(at..end, &mut draws);
-            chunks.push(PlanChunk {
-                segments: (end - at) as u32,
-                draws: made,
-            });
-            at = end;
+        let stale = PlanChunk {
+            segments: (end_seg + len - (y - x) - a) as u32,
+            draws,
+            stale: true,
+        };
+        self.plan_chunks.splice(first..=last, [stale]);
+        self.plan_stale = true;
+    }
+
+    /// Plan the stale chunks again, [`PLAN_CHUNK`] segments at a time, and
+    /// keep every other chunk's draws.
+    fn plan_stale_chunks(&mut self) {
+        if !std::mem::take(&mut self.plan_stale) {
+            return;
         }
-        self.draws.splice(da..end_draw, draws.drain(..));
-        self.plan_chunks.splice(first..=last, chunks.drain(..));
-        self.plan_scratch = chunks;
-        self.replanned = draws;
+        let old = std::mem::take(&mut self.draws);
+        let old_chunks = std::mem::take(&mut self.plan_chunks);
+        let mut draws = std::mem::take(&mut self.replanned);
+        let mut chunks = std::mem::take(&mut self.plan_scratch);
+        draws.clear();
+        chunks.clear();
+        let (mut seg, mut drawn) = (0usize, 0usize);
+        for c in &old_chunks {
+            let end = seg + c.segments as usize;
+            if c.stale {
+                let mut at = seg;
+                while at < end {
+                    let to = (at + PLAN_CHUNK).min(end);
+                    let made = self.plan_range(at..to, &mut draws);
+                    chunks.push(PlanChunk {
+                        segments: (to - at) as u32,
+                        draws: made,
+                        stale: false,
+                    });
+                    at = to;
+                }
+            } else {
+                draws.extend_from_slice(&old[drawn..drawn + c.draws as usize]);
+                chunks.push(*c);
+            }
+            seg = end;
+            drawn += c.draws as usize;
+        }
+        self.draws = draws;
+        self.plan_chunks = chunks;
+        self.replanned = old;
+        self.plan_scratch = old_chunks;
     }
 
     /// Fold segments `range` on their own onto the end of `out`; how many
@@ -7254,6 +7290,84 @@ mod tests {
         fresh.upload(&mut fresh_gpu, &frame(atlas, grown));
         fresh.submit(&mut fresh_gpu, fresh_surface, clear, size);
         assert!(planned == fresh_gpu.read_pixels_bgra8(fresh_surface));
+    }
+
+    /// Every label of a long column changing in one splice: the chunks are
+    /// planned again once, after all the runs, to what a fresh frame draws.
+    #[test]
+    fn a_splice_of_every_label_plans_once_to_what_a_fresh_frame_draws() {
+        const W: u32 = 64;
+        const ROWS: usize = 100;
+        const H: u32 = (ROWS * 8) as u32;
+        let tg = crate::test_glyphs([4.0, 2.0], 9.0);
+        let uv = tg.glyphs[0].uv;
+        let frame = |atlas, n: usize| {
+            let mut prims = Vec::new();
+            for i in 0..ROWS {
+                let y = i as f32 * 8.0;
+                prims.push(Primitive::Quad(Quad {
+                    rect: Rect::new(0.0, y, 60.0, 7.0),
+                    color: Rgba::new(0.2, 0.3, 0.6, 1.0),
+                    radius: 0.0,
+                    border: Border::NONE,
+                }));
+                prims.push(Primitive::GlyphRun(crate::GlyphRunDraw {
+                    glyphs: (0..n + i % 3)
+                        .map(|g| crate::GlyphInstanceData {
+                            rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
+                            uv,
+                        })
+                        .collect(),
+                    atlas,
+                    color: tg.color,
+                    lane: crate::GlyphLane::CoverageA8,
+                }));
+            }
+            prims
+        };
+        let setup = || {
+            let mut gpu = CpuRaster::new();
+            let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+            let format = gpu.surface_format(surface);
+            let r = Renderer::new(&mut gpu, format);
+            let atlas = gpu.create_texture(&viso_gpu::TextureDesc {
+                width: tg.atlas_size,
+                height: tg.atlas_size,
+                format: TextureFormat::R8Unorm,
+                render_target: false,
+                label: "glyph-atlas",
+            });
+            gpu.write_texture(atlas, 0, 0, tg.atlas_size, tg.atlas_size, &tg.atlas_pixels);
+            (gpu, surface, r, atlas)
+        };
+        let clear = [0.0, 0.0, 0.0, 1.0];
+        let size = [W as f32, H as f32];
+
+        let (mut gpu, surface, mut r, atlas) = setup();
+        r.upload(&mut gpu, &frame(atlas, 1));
+        r.submit(&mut gpu, surface, clear, size);
+        let splices: Vec<Splice> = (0..ROWS)
+            .map(|i| Splice {
+                at: (2 * i + 1) as u32,
+                removed: 1,
+                inserted: 1,
+            })
+            .collect();
+        assert!(r.splice(&mut gpu, &frame(atlas, 2), &splices));
+        assert!(r.holes > 0, "lowered in place");
+        assert!(r.plan_chunks.iter().all(|c| !c.stale));
+        let draws: u32 = r.draws.iter().map(|d| d.count).sum();
+        let segments: u32 = r.segments.iter().map(|d| d.count).sum();
+        assert_eq!(draws, segments, "every instance drawn once");
+        let planned: u32 = r.plan_chunks.iter().map(|c| c.draws).sum();
+        assert_eq!(planned as usize, r.draws.len());
+        r.submit(&mut gpu, surface, clear, size);
+        let spliced = gpu.read_pixels_bgra8(surface);
+
+        let (mut fresh_gpu, fresh_surface, mut fresh, atlas) = setup();
+        fresh.upload(&mut fresh_gpu, &frame(atlas, 2));
+        fresh.submit(&mut fresh_gpu, fresh_surface, clear, size);
+        assert!(spliced == fresh_gpu.read_pixels_bgra8(fresh_surface));
     }
 
     #[test]

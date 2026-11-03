@@ -199,6 +199,7 @@ impl Renderer {
         self.spliced_glyphs = glyphs;
         self.stream_len = primitives.len();
         if in_place {
+            self.plan_stale_chunks();
             self.append_pools(backend, tails);
         } else {
             self.culled_this_frame = 0;
