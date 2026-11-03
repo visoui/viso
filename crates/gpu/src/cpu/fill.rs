@@ -1231,7 +1231,8 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let n = (clip[2] - clip[0]) as usize;
     for y in clip[1]..clip[3] {
         for (k, px) in row[..n].iter_mut().enumerate() {
-            let p = cx.at(clip[0] + k as u32, y);
+            let x = clip[0] + k as u32;
+            let p = cx.at(x, y);
             let q = [
                 (p[0] - center[0]).abs() - half[0],
                 (p[1] - center[1]).abs() - half[1],
@@ -1241,6 +1242,9 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             let mut cov = (0.5 - d * aa).clamp(0.0, 1.0);
             if masked {
                 cov *= (0.5 - rrect_sdf(p, mask_center, mask_half, radius) * aa).clamp(0.0, 1.0);
+            }
+            if let Some(round) = &cx.clip {
+                cov *= round.cover([x as f32 + 0.5, y as f32 + 0.5]);
             }
             if cov <= 0.0 {
                 *px = [0.0; 4];
