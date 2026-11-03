@@ -106,8 +106,8 @@ pub use world_scene::{WorldScene, game_viewport};
 /// The stores a view's `@persist` states persist through.
 pub mod persist {
     #[cfg(not(target_family = "wasm"))]
-    pub use viso_behavior::game::DirStore;
-    pub use viso_behavior::game::{
+    pub use viso_behavior::persist::DirStore;
+    pub use viso_behavior::persist::{
         LazyStore, MemoryStore, PersistReport, PersistStore, SharedStore,
     };
 }

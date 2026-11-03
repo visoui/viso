@@ -48,7 +48,7 @@
 //! snapshots and the input each tick read, so after a logic reload
 //! [`Scheduler::replay_from`] runs the last seconds again on the new code.
 //!
-//! A `@persist` state loads from the host's [`Persist`] store before the
+//! A `@persist` state loads from the host's [`Persist`](crate::persist::Persist) store before the
 //! start and is written back at tick boundaries, converted across a change
 //! of its type; [`Scheduler::suspend`] makes the writes durable.
 //!
@@ -73,7 +73,6 @@ mod history;
 pub mod input;
 pub mod kit;
 mod net;
-mod persist;
 mod physics;
 pub mod quick;
 mod scheduler;
@@ -113,12 +112,6 @@ pub use input::{
     InputSnapshot, Key, KeySet, MoveAxes, MoveSource, PadButton, PadStick, TickInput, TouchButton,
 };
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
-#[cfg(all(feature = "std", not(target_family = "wasm")))]
-pub use persist::DirStore;
-pub use persist::{
-    LazyStore, MemoryStore, PERSIST_CAPABILITY, Persist, PersistReport, PersistStore, Persistence,
-    SharedStore,
-};
 pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use scheduler::{
     CommandKey, Committed, DEFAULT_SEED, GameError, Linker, PreparedSwap, Rebuild, Scheduler,

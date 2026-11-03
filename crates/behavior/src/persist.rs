@@ -1,18 +1,15 @@
-//! Persisted state: each `@persist` state of a game's systems, stored under
+//! Persisted state: each `@persist` state of a view or a system, stored under
 //! its key so the next run starts from the value this one left.
 //!
-//! The host installs a [`Persist`] service on the VM a [`Scheduler`] starts
-//! with, around a [`PersistStore`]: [`MemoryStore`] for tests, [`DirStore`]
+//! The host installs a [`Persist`] service on the VM that runs the module,
+//! around a [`PersistStore`]: [`MemoryStore`] for tests, [`DirStore`]
 //! for a directory of files. Every persisted state is loaded before the
 //! start; one that does not load takes its initializer and leaves a
 //! [`PersistReport`]. A stored value of another type converts by the type
-//! compatibility matrix or a `@migrate` function from its old type. Writes
-//! happen at tick boundaries, once an interval, for the states that
-//! changed; the store takes them without blocking on IO, and
-//! [`Scheduler::suspend`] makes them durable.
-//!
-//! [`Scheduler`]: super::Scheduler
-//! [`Scheduler::suspend`]: super::Scheduler::suspend
+//! compatibility matrix or a `@migrate` function from its old type. The host
+//! writes the states that changed at its own boundaries (a frame, a tick),
+//! once an interval; the store takes them without blocking on IO, and a
+//! flush makes them durable.
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;

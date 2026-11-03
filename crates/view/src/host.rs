@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use viso_behavior::aot::{NativeCode, NativeCodeMismatch};
 use viso_behavior::event::{EventAsks, EventControl};
-use viso_behavior::game::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence};
 use viso_behavior::native::{NativeLibrary, Natives, SchemaConflict, Services};
+use viso_behavior::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence};
 use viso_behavior::{
     Budget, ChunkKind, ComponentEffect, Event, Fault, FaultKind, Instance, LoadError, Module,
     Start, Text, Value, Vm,

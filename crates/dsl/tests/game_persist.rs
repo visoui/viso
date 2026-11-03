@@ -9,10 +9,9 @@ mod support;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use viso_behavior::game::{
-    MemoryStore, PERSIST_CAPABILITY, Persist, PersistStore, Rebuild, Scheduler,
-};
+use viso_behavior::game::{Rebuild, Scheduler};
 use viso_behavior::native::Natives;
+use viso_behavior::persist::{MemoryStore, PERSIST_CAPABILITY, Persist, PersistStore};
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{CapabilitySet, TargetProfile};
@@ -360,7 +359,7 @@ mod restart {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use viso_behavior::game::DirStore;
+    use viso_behavior::persist::DirStore;
 
     use super::*;
 

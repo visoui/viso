@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use viso_behavior::game::{Persist, PersistReport, SharedStore};
+use viso_behavior::persist::{Persist, PersistReport, SharedStore};
 use viso_ui::{BuildCx, NodeStore, StateStore};
 
 use crate::ViewHost;
@@ -25,7 +25,7 @@ thread_local! {
 /// Installs `store` as the one the views of this thread persist through,
 /// replacing the one installed before; `None` removes it, and views mounted
 /// later persist nothing unless their host has a [`Persist`] service of its
-/// own. A [`LazyStore`](viso_behavior::game::LazyStore) opens only once a
+/// own. A [`LazyStore`](viso_behavior::persist::LazyStore) opens only once a
 /// state is persisted.
 pub fn install_persistence(store: Option<SharedStore>) {
     STORE.with(|installed| *installed.borrow_mut() = store);

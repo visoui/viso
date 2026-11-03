@@ -19,7 +19,6 @@ use super::audio::AudioLink;
 use super::history::{History, ReplayError, Replayed};
 use super::input::{Action, InputLatch};
 use super::kit::{Kit, Stage};
-use super::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence, Stored};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::snapshot::{GameSnapshot, Restored, SystemState};
@@ -32,6 +31,7 @@ use super::{
 };
 use crate::aot::build_hash;
 use crate::native::{NativeObject, NativeValue, Obj, Services};
+use crate::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence, Stored};
 use crate::{Budget, Deferred, Fault, FaultKind, Instance, Module, Value, Vm};
 
 /// A fault a system hook raised: its state changes were discarded. A fault

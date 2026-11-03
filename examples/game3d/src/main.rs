@@ -43,10 +43,9 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use viso::__private::viso_behavior::game::{
-        EntityId, Extracted, InputTape, PERSIST_CAPABILITY, Scheduler,
-    };
+    use viso::__private::viso_behavior::game::{EntityId, Extracted, InputTape, Scheduler};
     use viso::__private::viso_behavior::native::Natives;
+    use viso::__private::viso_behavior::persist::PERSIST_CAPABILITY;
     use viso::__private::viso_behavior::{Budget, Module, Value, Vm};
     use viso::__private::viso_view::game_session;
     use viso::__private::viso_view::headless::{GameSheet, HeadlessSurface};

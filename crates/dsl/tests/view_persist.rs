@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use reload::{LiveRuntime, transact};
-use viso_behavior::game::{MemoryStore, PERSIST_CAPABILITY, Persist, PersistReport};
+use viso_behavior::persist::{MemoryStore, PERSIST_CAPABILITY, Persist, PersistReport};
 use viso_dsl::aot::build_view_package_for;
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{CapabilitySet, TargetProfile};

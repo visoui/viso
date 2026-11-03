@@ -33,7 +33,7 @@
 //! - the monotonic clock behind `viso::time::Stopwatch`, and behind
 //!   `viso::time::now` when the host keeps no clock; without it starting a
 //!   stopwatch fails and `now` needs the host's;
-//! - [`game::DirStore`], the directory persistence backend;
+//! - [`persist::DirStore`], the directory persistence backend;
 //! - [`game::AudioHost`] and its [`game::AudioLink`], with
 //!   [`game::Scheduler::attach_audio`]; without them `send_audio` is false;
 //! - turning a native's panic into a [`FaultKind::NativeFailure`] fault;
@@ -61,6 +61,7 @@ mod module;
 pub mod native;
 pub mod nav;
 mod op;
+pub mod persist;
 pub mod retype;
 pub mod theme;
 mod value;

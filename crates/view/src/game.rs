@@ -30,10 +30,11 @@ use std::sync::Arc;
 use viso_behavior::aot::NativeCode;
 use viso_behavior::game::kit::Cue;
 use viso_behavior::game::{
-    AudioLink, Committed, GameControl, GameError, InputTape, Key as GameKey, PadStick, Persist,
+    AudioLink, Committed, GameControl, GameError, InputTape, Key as GameKey, PadStick,
     PreparedSwap, Rebuild, Scheduler, SystemFault, has_audio_systems,
 };
 use viso_behavior::native::Natives;
+use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_schema::view::GameQuery;
 use viso_ui::frame_client::SceneFill;
