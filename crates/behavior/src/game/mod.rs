@@ -97,7 +97,7 @@ pub use crate::module::CollisionDelivery;
 pub use audio::{
     AUDIO_COMMAND, AUDIO_COMMAND_DERIVE, AUDIO_EVENT, AUDIO_EVENT_DERIVE, AUDIO_PROCESS,
     AudioBlock, AudioCommandValue, AudioEventValue, AudioMessage, MESSAGE_TOKENS, MessageSlot,
-    RealtimeReceiver, RealtimeSender, realtime_queue,
+    RealtimeReceiver, RealtimeSender, has_audio_systems, realtime_queue,
 };
 #[cfg(feature = "std")]
 pub use audio::{

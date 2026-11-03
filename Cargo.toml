@@ -51,6 +51,7 @@ members = [
     "examples/10-custom-shader",
     "examples/materials",
     "examples/larder",
+    "examples/game2d",
     "examples/vcall",
     "examples/game3d",
     "examples/11-native-widget",

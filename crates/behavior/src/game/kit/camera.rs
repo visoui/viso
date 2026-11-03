@@ -10,6 +10,13 @@
 //!   along `yaw`;
 //! - fixed: at an eye point looking at another.
 //!
+//! Any rig sees through a perspective of its field of view, or, once
+//! `ortho`, an orthographic projection a given height of the World tall:
+//! sizes do not shrink with distance, as a side-on or top-down 2D game wants.
+//! A `flat` rig asks for the World drawn flat: each model in its own colors,
+//! unlit and unfogged, over a clear background, so whatever the UI draws
+//! behind the viewport is the sky.
+//!
 //! The camera is Presentation: it reads the world drawn at the frame's
 //! interpolation and nothing in the Simulation reads it back, so it uses the
 //! host's floating-point functions freely.
@@ -65,6 +72,12 @@ pub struct CameraRig {
     /// A fixed rig's eye and the point it looks at.
     pub eye: [f32; 3],
     pub look: [f32; 3],
+    /// How much of the World an orthographic projection shows from the
+    /// bottom of the view to its top, in metres; 0 for a perspective.
+    pub ortho: f32,
+    /// Whether the World is drawn flat: unlit, unfogged, over a clear
+    /// background.
+    pub flat: bool,
 }
 
 impl CameraRig {
@@ -83,6 +96,8 @@ impl CameraRig {
             lag: 0.15,
             eye: [0.0; 3],
             look: [0.0; 3],
+            ortho: 0.0,
+            flat: false,
         }
     }
 
@@ -135,6 +150,12 @@ pub struct CameraView {
     pub up: Vec3,
     /// The vertical field of view, in degrees.
     pub fov: f32,
+    /// The height of the World an orthographic view shows, in metres; 0
+    /// for a perspective through `fov`.
+    pub ortho: f32,
+    /// Whether the World is drawn flat: unlit, unfogged, over a clear
+    /// background.
+    pub flat: bool,
     pub near: f32,
     pub far: f32,
 }
@@ -225,6 +246,8 @@ impl Camera {
                 target: Vec3::new(0.0, 0.0, 0.0),
                 up: Vec3::new(0.0, 1.0, 0.0),
                 fov: 60.0,
+                ortho: 0.0,
+                flat: false,
                 near: NEAR,
                 far: FAR,
             };
@@ -252,6 +275,8 @@ impl Camera {
             target: moved(look),
             up: Vec3::from_array(up),
             fov: rig.fov.clamp(20.0, 120.0),
+            ortho: rig.ortho,
+            flat: rig.flat,
             near: NEAR,
             far: FAR,
         }
@@ -304,6 +329,8 @@ impl NativeValue for CameraRig {
             lx,
             ly,
             lz,
+            ortho,
+            flat,
         ] = rest
         else {
             return None;
@@ -330,6 +357,8 @@ impl NativeValue for CameraRig {
             lag: f(lag)?,
             eye: [f(ex)?, f(ey)?, f(ez)?],
             look: [f(lx)?, f(ly)?, f(lz)?],
+            ortho: f(ortho)?,
+            flat: flat.as_int()? != 0,
         })
     }
 
@@ -355,6 +384,8 @@ impl NativeValue for CameraRig {
                 f(lx),
                 f(ly),
                 f(lz),
+                f(self.ortho),
+                Value::Int(i64::from(self.flat)),
             ]),
         }))
     }

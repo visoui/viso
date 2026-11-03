@@ -152,6 +152,10 @@ mod facade_loop {
         key_of(KeyCode::Space, pressed)
     }
 
+    fn press(code: KeyCode, pressed: bool) -> RawEvent {
+        key_of(code, pressed)
+    }
+
     fn key_of(code: KeyCode, pressed: bool) -> RawEvent {
         RawEvent::Key(RawKey {
             window: WindowId(1),
@@ -160,6 +164,39 @@ mod facade_loop {
             repeat: false,
             modifiers: Modifiers::default(),
         })
+    }
+
+    #[test]
+    fn a_key_the_game_does_not_bind_reaches_the_shortcuts() {
+        let step = Duration::from_secs_f64(1.0 / 60.0);
+        let app = viso::__test_support::drive_scripted_frames::<Game>(
+            vec![
+                key(true),
+                key(false),
+                RawEvent::RedrawRequested {
+                    window: WindowId(1),
+                },
+                RawEvent::RedrawRequested {
+                    window: WindowId(1),
+                },
+                press(KeyCode::P, true),
+                press(KeyCode::P, false),
+            ],
+            step,
+            12,
+        );
+        let root = ROOT.with(Cell::get).expect("built");
+        let session = game_session(app.store(), root).expect("the view runs its game");
+        let session = session.borrow();
+        assert_eq!(
+            session.state("Runner", "jumps"),
+            Some(Value::Int(1)),
+            "the game takes the jump's key"
+        );
+        assert!(
+            session.scheduler().clock().paused(),
+            "the shortcut took P and paused the game"
+        );
     }
 
     #[test]
@@ -219,6 +256,7 @@ mod audio {
     use viso_behavior::Module;
     use viso_behavior::aot::NativeCode;
     use viso_behavior::game::AudioHost;
+    use viso_behavior::game::kit::{Cue, Sfx, Sound, Wave, plays_sound};
     use viso_behavior::native::Natives;
     use viso_dsl::frontend::{Origin, compile_file_for};
     use viso_dsl::hir::TargetProfile;
@@ -264,7 +302,12 @@ mod audio {
     ) -> Result<Option<StartedAudio>, String> {
         STARTS.with(|n| n.set(n.get() + 1));
         let built = AudioHost::new(&module.encode(), natives, native, 2, 64, 48_000.0)?;
-        Ok(built.map(|(host, link)| (Box::new(Quiet(host)) as Box<dyn GameAudioDevice>, link)))
+        Ok(built.map(|(host, link)| {
+            (
+                Box::new(Quiet(host)) as Box<dyn GameAudioDevice>,
+                Some(link),
+            )
+        }))
     }
 
     const SYNTH: &str = "
@@ -357,6 +400,92 @@ system Synth implements AudioProcess {
         store.suspend(&states);
         store.resume();
         assert_eq!(count(&RESUMES), 1, "not the framework's to start");
+        install_game_audio(None);
+    }
+
+    thread_local! {
+        static PLAYED: std::cell::RefCell<Vec<Sound>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A device that only plays the Kit's sounds, recording what it is
+    /// handed.
+    struct Speaker;
+
+    impl GameAudioDevice for Speaker {
+        fn reload(&mut self, _: &Module, _: &Natives) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn collect(&mut self) {}
+
+        fn play(&mut self, cue: Cue) {
+            PLAYED.with(|p| p.borrow_mut().push(cue.sound));
+        }
+    }
+
+    /// Opens a speaker for a module that cues sounds, as the app's device
+    /// does.
+    fn speak(
+        module: &Module,
+        _: &Natives,
+        _: Option<&'static NativeCode>,
+    ) -> Result<Option<StartedAudio>, String> {
+        Ok(plays_sound(module).then(|| (Box::new(Speaker) as Box<dyn GameAudioDevice>, None)))
+    }
+
+    #[test]
+    fn the_sounds_a_game_cues_reach_its_device_once_each() {
+        install_game_audio(Some(speak));
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut lists = VirtualLists::new();
+        let mut text_edits = TextEdits::new();
+        let mut projectors = SemanticProjector::new();
+        let root = {
+            let mut cx = BuildCx::with_reactive(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            viso::view!("fixtures/sounding.vs")(&mut cx).id()
+        };
+        let session = game_session(&store, root).expect("a game");
+        assert!(
+            session.borrow().has_audio(),
+            "a game that cues sounds opens one"
+        );
+        assert!(
+            session.borrow_mut().scheduler_mut().audio().is_none(),
+            "no audio system to link"
+        );
+        for _ in 0..3 {
+            store.run_frame_clients(1.0 / 60.0);
+        }
+        store.frame_clients_key(viso::ui::input::Key::Space, true);
+        store.run_frame_clients(1.0 / 60.0);
+        store.run_frame_clients(1.0 / 60.0);
+        let played = PLAYED.with(|p| p.take());
+        assert_eq!(
+            played,
+            [
+                Sound::Sfx(Sfx::Coin),
+                Sound::Tone {
+                    wave: Wave::Sine,
+                    from: 440.0,
+                    to: 880.0,
+                    seconds: 0.1
+                },
+                Sound::Sfx(Sfx::Jump),
+            ]
+        );
+        assert!(
+            session.borrow().scheduler().stage().cues().is_empty(),
+            "drained"
+        );
         install_game_audio(None);
     }
 }

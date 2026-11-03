@@ -6,9 +6,12 @@
 //! or the viewport's own. A model is one built-in shape, or a composite of
 //! shapes laid out at the size of the prefab it belongs to and stretched with
 //! the body. The stage's particles are drawn as soft sprites over the World,
-//! and its debug shapes as thin unlit boxes. The fill compares what it reads
-//! with what it read last, so an unchanged World under an unchanged camera
-//! produces no new frame.
+//! and its debug shapes as thin unlit boxes. A camera through a `flat` rig
+//! draws the World as flat 2D shapes: every model unlit in its own colors,
+//! without fog, over a clear background that lets the UI behind the
+//! viewport show through. The fill compares what it reads with what it read
+//! last, so an unchanged World under an unchanged camera produces no new
+//! frame.
 
 use viso_behavior::game::kit::{
     Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite,
@@ -298,8 +301,15 @@ fn instance(linear: &[[f32; 3]; 3], at: [f32; 3], color: [f32; 3]) -> SceneInsta
     )
 }
 
-/// Pushes `e` into `frame` as its model.
-fn push(frame: &mut SceneFrame, e: &Extracted) {
+/// Pushes `e` into `frame` as its model, lit or, when `flat`, unlit.
+fn push(frame: &mut SceneFrame, e: &Extracted, flat: bool) {
+    let mut put = |shape: Shape, instance: SceneInstance| {
+        if flat {
+            frame.push_unlit(shape, instance);
+        } else {
+            frame.push(shape, instance);
+        }
+    };
     let model = e.model.resolve(e.kind);
     let turn = turn(e.facing);
     let at = e.position.to_array();
@@ -326,13 +336,13 @@ fn push(frame: &mut SceneFrame, e: &Extracted) {
                 let centre: [f32; 3] = core::array::from_fn(|r| {
                     at[r] + (0..3).map(|k| body[r][k] * p.centre[k]).sum::<f32>()
                 });
-                frame.push(p.shape, instance(&linear, centre, p.color));
+                put(p.shape, instance(&linear, centre, p.color));
             }
         }
         None => {
             let (shape, color) = single(model);
             let linear = mul(&turn, &lay(Lay::Upright, half));
-            frame.push(shape, instance(&linear, at, color));
+            put(shape, instance(&linear, at, color));
         }
     }
 }
@@ -403,8 +413,12 @@ pub fn camera_of(view: &CameraView) -> Camera {
         eye: view.eye,
         target: view.target,
         up: view.up,
-        projection: Projection::Perspective {
-            fov_y: view.fov.clamp(1.0, 179.0).to_radians(),
+        projection: if view.ortho > 0.0 {
+            Projection::Orthographic { height: view.ortho }
+        } else {
+            Projection::Perspective {
+                fov_y: view.fov.clamp(1.0, 179.0).to_radians(),
+            }
         },
         near: view.near.max(1e-3),
         far: if view.far > view.near {
@@ -415,8 +429,16 @@ pub fn camera_of(view: &CameraView) -> Camera {
     }
 }
 
-/// The look of a game's scene: a sky that the fog fades into.
-fn lighting() -> (Lighting, LinearStraight) {
+/// The look of a game's scene: a sky that the fog fades into, or, `flat`,
+/// no fog over a clear background.
+fn lighting(flat: bool) -> (Lighting, LinearStraight) {
+    if flat {
+        let clear = Lighting {
+            fog_density: 0.0,
+            ..Lighting::default()
+        };
+        return (clear, LinearStraight::new(0.0, 0.0, 0.0, 0.0));
+    }
     let sky = [0.55, 0.68, 0.85];
     let lighting = Lighting {
         fog: sky,
@@ -432,7 +454,7 @@ fn lighting() -> (Lighting, LinearStraight) {
 pub struct WorldScene {
     read: Drawn,
     drawn: Drawn,
-    camera: Option<Camera>,
+    camera: Option<CameraView>,
 }
 
 /// What a fill reads: the World's bodies, the particles and the debug
@@ -445,17 +467,17 @@ struct Drawn {
 }
 
 impl WorldScene {
-    /// Fills `frame` with the World `scheduler` runs, seen through `camera`
-    /// or the stage's; `false`, leaving `frame` as it was, when neither the
-    /// World as drawn nor the camera moved since the last fill.
+    /// Fills `frame` with the World `scheduler` runs, seen from `view` or
+    /// the stage's camera; `false`, leaving `frame` as it was, when neither
+    /// the World as drawn nor the camera moved since the last fill.
     pub fn fill(
         &mut self,
         scheduler: &Scheduler,
-        camera: Option<Camera>,
+        view: Option<CameraView>,
         frame: &mut SceneFrame,
     ) -> bool {
         let stage = scheduler.stage();
-        let camera = camera.unwrap_or_else(|| camera_of(&stage.view()));
+        let view = view.unwrap_or_else(|| stage.view());
         let read = &mut self.read;
         scheduler
             .world()
@@ -464,16 +486,17 @@ impl WorldScene {
         read.sprites.extend(stage.sprites());
         read.shapes.clear();
         read.shapes.extend(stage.debug_shapes().copied());
-        if self.camera == Some(camera) && self.read == self.drawn {
+        if self.camera == Some(view) && self.read == self.drawn {
             return false;
         }
         core::mem::swap(&mut self.read, &mut self.drawn);
-        self.camera = Some(camera);
+        self.camera = Some(view);
+        let camera = camera_of(&view);
         frame.clear_instances();
         frame.camera = camera;
-        (frame.lighting, frame.background) = lighting();
+        (frame.lighting, frame.background) = lighting(view.flat);
         for e in &self.drawn.bodies {
-            push(frame, e);
+            push(frame, e, view.flat);
         }
         for s in &self.drawn.sprites {
             let [r, g, b, a] = s.color;
@@ -549,17 +572,63 @@ pub(crate) fn fill_viewport(target: SceneTarget<'_>, scheduler: &Scheduler, dt: 
     if target.fresh {
         viewport.scene.invalidate();
     }
-    let camera = viewport.rig.map(|_| {
+    let view = viewport.rig.map(|_| {
         let alpha = scheduler.clock().alpha();
         viewport.camera.advance(dt, scheduler.world(), alpha);
-        camera_of(&viewport.camera.view())
+        viewport.camera.view()
     });
-    viewport.scene.fill(scheduler, camera, target.frame)
+    viewport.scene.fill(scheduler, view, target.frame)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flat orthographic view draws every model unlit, without fog, over
+    /// a clear background.
+    #[test]
+    fn a_flat_view_draws_unlit_and_orthographic() {
+        let view = CameraView {
+            eye: vec3(0.0, 5.0, 40.0),
+            target: vec3(0.0, 5.0, 0.0),
+            up: vec3(0.0, 1.0, 0.0),
+            fov: 60.0,
+            ortho: 20.0,
+            flat: true,
+            near: 0.1,
+            far: 1000.0,
+        };
+        let camera = camera_of(&view);
+        assert_eq!(camera.projection, Projection::Orthographic { height: 20.0 });
+        let (lighting, background) = lighting(true);
+        assert_eq!(lighting.fog_density, 0.0);
+        assert_eq!(background.a, 0.0, "the UI behind shows through");
+
+        let hero = Extracted {
+            id: Default::default(),
+            kind: viso_behavior::game::BodyKind::Character,
+            tags: 0,
+            position: vec3(0.0, 1.0, 0.0),
+            half_extents: vec3(0.4, 0.9, 0.4),
+            model: Model::Hero,
+            facing: [1.0, 0.0],
+        };
+        let mut frame = SceneFrame::new();
+        push(&mut frame, &hero, true);
+        let materials: Vec<_> = frame.batches().map(|(m, _, _)| m).collect();
+        assert_eq!(materials.len(), 2, "a body and a head");
+        assert!(
+            materials
+                .iter()
+                .all(|&m| m == viso_ui::scene3d::MaterialId::UNLIT)
+        );
+        let mut lit = SceneFrame::new();
+        push(&mut lit, &hero, false);
+        assert!(
+            lit.batches()
+                .all(|(m, _, _)| m == viso_ui::scene3d::MaterialId::LIT)
+        );
+    }
 
     /// A body facing `+x` turns its model's `-z` there.
     #[test]

@@ -2,8 +2,10 @@
 //! implementing `AudioProcess` or `AudioCommands` — run on the default output
 //! device's callback, and the [`AudioLink`] they hand back attaches to the
 //! game's scheduler (`Scheduler::attach_audio`) for `send_audio` and the
-//! `AudioListener`s. A game a view runs starts its audio here when its module
-//! has audio systems, and a reload swaps them on the running device without
+//! `AudioListener`s; the sounds its Kit cues play on the same callback
+//! through a synthesizer of its own, mixed over the systems' output. A game
+//! a view runs starts its audio here when its module has audio systems or
+//! cues sounds, and a reload swaps the systems on the running device without
 //! a gap ([`GameAudio::swap`]).
 
 pub use viso_behavior::game::{AudioFault, AudioLink, AudioStatus};
@@ -11,23 +13,34 @@ pub use viso_platform::audio::{AudioError, AudioFormat, AudioOutput};
 
 use viso_behavior::Module;
 use viso_behavior::aot::NativeCode;
-use viso_behavior::game::{AUDIO_COMMAND, AUDIO_PROCESS, AudioHost, AudioSwap};
+use viso_behavior::game::kit::{Cue, Synth, plays_sound};
+use viso_behavior::game::{
+    AudioHost, AudioSwap, RealtimeSender, has_audio_systems, realtime_queue,
+};
 use viso_behavior::native::Natives;
 use viso_view::GameAudioDevice;
 
-/// A game's audio systems rendering on the default output device; dropping
-/// it stops them.
+/// The sound cues waiting for the audio thread at most; more are dropped.
+const CUE_CAPACITY: usize = 256;
+
+/// A game's audio rendering on the default output device; dropping it stops
+/// it.
 #[derive(Debug)]
 pub struct GameAudio {
     output: AudioOutput,
-    swap: AudioSwap,
+    /// What swaps the audio systems the device runs; `None` when it runs
+    /// none and only plays the Kit's sounds.
+    swap: Option<AudioSwap>,
+    cues: RealtimeSender<Cue>,
 }
 
 impl GameAudio {
-    /// Starts the audio systems of `module`, linked against `natives` and
-    /// running `native` when given, on the default output device, with the link the rest of the game talks
-    /// to them through; `None` when the module has none, the device left
-    /// closed.
+    /// Starts the audio of `module` on the default output device: its audio
+    /// systems, linked against `natives` and running `native` when given,
+    /// with the link the rest of the game talks to them through, and the
+    /// sounds its Kit cues ([`play`](GameAudioDevice::play)). `None` when the
+    /// module has no audio systems and cues no sound, the device left
+    /// closed; the link is `None` when it has no audio systems.
     ///
     /// # Errors
     ///
@@ -37,30 +50,45 @@ impl GameAudio {
         module: &Module,
         natives: &Natives,
         native: Option<&'static NativeCode>,
-    ) -> Result<Option<(GameAudio, AudioLink)>, AudioError> {
-        let audio = |s: &viso_behavior::System| {
-            s.hook(AUDIO_PROCESS).is_some() || s.hook(AUDIO_COMMAND).is_some()
-        };
-        if !module.systems().iter().any(audio) {
+    ) -> Result<Option<(GameAudio, Option<AudioLink>)>, AudioError> {
+        let systems = has_audio_systems(module);
+        if !systems && !plays_sound(module) {
             return Ok(None);
         }
         let mut output = AudioOutput::open()?;
         let format = output.format();
-        let built = AudioHost::new(
-            &module.encode(),
-            natives,
-            native,
-            format.channels,
-            format.max_frames,
-            format.sample_rate,
-        )
-        .map_err(AudioError::Device)?;
-        let Some((mut host, link)) = built else {
-            return Ok(None);
+        let built = if systems {
+            AudioHost::new(
+                &module.encode(),
+                natives,
+                native,
+                format.channels,
+                format.max_frames,
+                format.sample_rate,
+            )
+            .map_err(AudioError::Device)?
+        } else {
+            None
         };
-        let swap = host.swapper();
-        output.start(move |block| host.render(block))?;
-        Ok(Some((GameAudio { output, swap }, link)))
+        let (mut host, link) = match built {
+            Some((host, link)) => (Some(host), Some(link)),
+            None => (None, None),
+        };
+        let swap = host.as_ref().map(AudioHost::swapper);
+        let (cues, queued) = realtime_queue::<Cue>(CUE_CAPACITY);
+        let mut synth = Synth::new(format.sample_rate as f32);
+        let channels = format.channels;
+        output.start(move |block| {
+            match &mut host {
+                Some(host) => host.render(block),
+                None => block.fill(0.0),
+            }
+            while let Some(cue) = queued.pop() {
+                synth.play(&cue);
+            }
+            synth.render_planar(block, channels);
+        })?;
+        Ok(Some((GameAudio { output, swap, cues }, link)))
     }
 
     /// What the device renders.
@@ -70,13 +98,17 @@ impl GameAudio {
 
     /// Builds the audio systems of `module` on this thread and hands them to
     /// the device, which plays them from its next block on with no gap; the
-    /// link stays valid. A module without audio systems silences it.
+    /// link stays valid. A module without audio systems silences them; a
+    /// device started without audio systems keeps playing only sounds.
     ///
     /// # Errors
     ///
     /// When the systems do not build: the device plays on what it played.
     pub fn swap(&mut self, module: &Module, natives: &Natives) -> Result<(), String> {
-        self.swap.swap(&module.encode(), natives)
+        match &self.swap {
+            Some(swap) => swap.swap(&module.encode(), natives),
+            None => Ok(()),
+        }
     }
 }
 
@@ -86,7 +118,13 @@ impl GameAudioDevice for GameAudio {
     }
 
     fn collect(&mut self) {
-        self.swap.collect();
+        if let Some(swap) = &self.swap {
+            swap.collect();
+        }
+    }
+
+    fn play(&mut self, cue: Cue) {
+        self.cues.push(cue);
     }
 
     fn pause(&mut self) -> bool {

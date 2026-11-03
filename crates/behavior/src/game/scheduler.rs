@@ -1018,6 +1018,12 @@ impl Scheduler {
         self.input.key(key, down);
     }
 
+    /// Whether the game's input map uses `key`: a key it does not is left
+    /// for the rest of the app.
+    pub fn binds_key(&self, key: Key) -> bool {
+        self.input.binds_key(key)
+    }
+
     /// Reports gamepad button `button` going down or up.
     pub fn pad(&mut self, button: PadButton, down: bool) {
         self.input.pad(button, down);

@@ -57,6 +57,7 @@ fn the_audio_systems_render_on_the_device() {
             return;
         }
     };
+    let link = link.expect("the audio system's link");
     assert!(audio.format().sample_rate > 0.0);
     let deadline = Instant::now() + Duration::from_secs(2);
     while link.status().blocks() < 3 && Instant::now() < deadline {

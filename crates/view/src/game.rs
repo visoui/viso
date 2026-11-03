@@ -12,8 +12,9 @@
 //! ([`GameSession::reload`]), the World, entities and compatible states
 //! kept, or rebuilds the World in a shadow game for a World Rebuild; the
 //! audio device swaps its audio systems with it. A game whose module has
-//! audio systems starts them on the device the app installed
-//! ([`install_game_audio`]), also when a reload adds them.
+//! audio systems, or cues the Kit's sounds, starts them on the device the
+//! app installed ([`install_game_audio`]), also when a reload adds them;
+//! the cues its frames leave on the stage go to the device once a frame.
 //!
 //! The views of the root read the game through queries: the
 //! session runs each query a view observes once a frame, after the frame's
@@ -27,9 +28,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use viso_behavior::aot::NativeCode;
+use viso_behavior::game::kit::Cue;
 use viso_behavior::game::{
     AudioLink, Committed, GameControl, GameError, InputTape, Key as GameKey, PadStick, Persist,
-    PreparedSwap, Rebuild, Scheduler, SystemFault,
+    PreparedSwap, Rebuild, Scheduler, SystemFault, has_audio_systems,
 };
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Module, Value, Vm};
@@ -69,18 +71,26 @@ pub trait GameAudioDevice {
     /// Drops what the device handed back since, here rather than on its
     /// thread: called once a frame.
     fn collect(&mut self);
+
+    /// Plays `cue`, a sound the game's Kit cued, from the device's next
+    /// block on. Default: nothing plays.
+    fn play(&mut self, cue: Cue) {
+        let _ = cue;
+    }
 }
 
-/// Starts the audio systems of a game's `module`, linked against `natives`
-/// and running `native` when given, on the app's device: the device and the
-/// link the game reaches them through, `None` when the module has none or the
-/// target no device.
+/// Starts the audio of a game's `module` on the app's device — its audio
+/// systems, linked against `natives` and running `native` when given, and
+/// the Kit's sounds it cues: the device and the link the game reaches the
+/// systems through, `None` when the module has neither or the target no
+/// device.
 pub type GameAudioStart =
     fn(&Module, &Natives, Option<&'static NativeCode>) -> Result<Option<StartedAudio>, String>;
 
 /// A game's audio started on a device: the device, and the link the game
-/// reaches its audio systems through.
-pub type StartedAudio = (Box<dyn GameAudioDevice>, AudioLink);
+/// reaches its audio systems through, `None` for a device that only plays
+/// the Kit's sounds.
+pub type StartedAudio = (Box<dyn GameAudioDevice>, Option<AudioLink>);
 
 thread_local! {
     static AUDIO: std::cell::Cell<Option<GameAudioStart>> = const { std::cell::Cell::new(None) };
@@ -157,6 +167,9 @@ pub struct GameSession {
     /// a reloaded build is interpreted.
     native: Option<&'static NativeCode>,
     audio: Option<Box<dyn GameAudioDevice>>,
+    /// Whether the device runs the module's audio systems, not only the
+    /// Kit's sounds.
+    audio_systems: bool,
     /// Whether [`suspend`](Self::suspend) paused the audio, so a resume
     /// plays it again.
     audio_held: bool,
@@ -259,6 +272,7 @@ impl GameSession {
             natives,
             native,
             audio: None,
+            audio_systems: false,
             audio_held: false,
             reported: None,
             audio_faults: 0,
@@ -451,9 +465,9 @@ impl GameSession {
         self.scheduler.stop_recording()
     }
 
-    /// Starts the module's audio systems on the installed device, if it has
-    /// any and the app installed one; why they did not start is queued for
-    /// [`take_game_faults`].
+    /// Starts the module's audio on the installed device, if it has audio
+    /// systems or cues sounds and the app installed one; why it did not
+    /// start is queued for [`take_game_faults`].
     fn start_audio(&mut self) {
         let Some(start) = AUDIO.with(std::cell::Cell::get) else {
             return;
@@ -465,11 +479,25 @@ impl GameSession {
         }
     }
 
-    /// Lets the systems talk to the audio systems `device` renders through
-    /// `link`.
-    pub fn attach_audio(&mut self, link: AudioLink, device: Box<dyn GameAudioDevice>) {
-        self.scheduler.attach_audio(link);
+    /// Plays the game's sounds on `device`, and lets the systems talk to
+    /// the audio systems it renders through `link`, when given.
+    pub fn attach_audio(&mut self, link: Option<AudioLink>, device: Box<dyn GameAudioDevice>) {
+        self.audio_systems = link.is_some();
+        if let Some(link) = link {
+            self.scheduler.attach_audio(link);
+        }
         self.audio = Some(device);
+    }
+
+    /// Hands the sounds the game cued since the last frame to the device,
+    /// in the order cued; without one they are dropped.
+    fn play_cues(&mut self) {
+        let mut stage = self.scheduler.stage_mut();
+        let cues = stage.drain_cues();
+        match &mut self.audio {
+            Some(audio) => cues.for_each(|cue| audio.play(cue)),
+            None => cues.for_each(drop),
+        }
     }
 
     /// Makes the game's `@persist` states durable and pauses the audio
@@ -625,6 +653,12 @@ impl GameSession {
         self.reported = None;
         self.retarget();
         match &mut self.audio {
+            // A device that plays only sounds runs no systems: one that runs
+            // the new build's starts in its place.
+            Some(_) if !self.audio_systems && has_audio_systems(&self.module) => {
+                self.audio = None;
+                self.start_audio();
+            }
             // The new systems run; audio that does not build keeps the old
             // sound rather than failing the swap.
             Some(audio) => {
@@ -712,6 +746,7 @@ impl FrameClient for GameClient {
             session.scheduler.clock_mut().set_paused(paused);
         }
         session.scheduler.frame(dt);
+        session.play_cues();
         session.report_faults();
         session.refresh();
         self.1 = dt as f32;
@@ -729,12 +764,15 @@ impl FrameClient for GameClient {
         self.0.borrow_mut().raise(states);
     }
 
+    /// Hands `key` to the game, which takes it when its input map uses it;
+    /// one it does not is left for the app's shortcuts.
     fn key(&mut self, key: Key, pressed: bool) -> bool {
         let Some(key) = game_key(key) else {
             return false;
         };
-        self.0.borrow_mut().scheduler.key(key, pressed);
-        true
+        let scheduler = &mut self.0.borrow_mut().scheduler;
+        scheduler.key(key, pressed);
+        scheduler.binds_key(key)
     }
 
     fn release_input(&mut self) {

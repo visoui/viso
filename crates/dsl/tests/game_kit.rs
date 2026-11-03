@@ -420,3 +420,58 @@ fn a_misspelled_method_suggests_those_returning_the_expected_type() {
         ["replace with `speed`", "replace with `spend`"]
     );
 }
+
+const SIDE_ON: &str = r#"
+export system Side implements QuickGame {
+    state ticks = 0;
+
+    action start(cx: QuickStart) {
+        let h = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(3.0f32, 0.9f32, 0.0f32)));
+        cx.kit.camera(CameraRig::follow(h).pitch(0.0).distance(30.0).ortho(18.0).flat().lag(0.0));
+    }
+
+    action fixed(frame: QuickFrame) {
+        ticks += 1;
+    }
+}
+"#;
+
+#[test]
+fn an_orthographic_flat_rig_sees_the_world_side_on() {
+    let mut game = game_for(&format!("{IMPORTS}{SIDE_ON}"), 1);
+    game.frame(1.0 / 30.0);
+    let view = game.stage().view();
+    assert_eq!(view.ortho, 18.0, "{view:?}");
+    assert!(view.flat);
+    assert!(
+        (view.eye.x - 3.0).abs() < 1e-4 && (view.eye.z - 30.0).abs() < 1e-3,
+        "level with the hero, looking along -z: {view:?}"
+    );
+    assert_eq!(view.eye.y, view.target.y, "no pitch");
+
+    let refused = format!(
+        "{IMPORTS}{}",
+        SIDE_ON.replace(".ortho(18.0)", ".ortho(0.0)")
+    );
+    let mut vm = Vm::new(
+        module_for(&refused, TargetProfile::default()),
+        Budget::default(),
+    );
+    vm.link(&Natives::standard(), &[]).expect("link");
+    assert!(
+        Scheduler::new(vm).is_err(),
+        "an orthographic view is more than 0 metres tall"
+    );
+}
+
+#[test]
+fn a_module_that_cues_a_kit_sound_says_so() {
+    assert!(viso_behavior::game::kit::plays_sound(&module_for(
+        &arena(),
+        TargetProfile::default()
+    )));
+    assert!(!viso_behavior::game::kit::plays_sound(&module_for(
+        &format!("{IMPORTS}{CAR}"),
+        TargetProfile::default()
+    )));
+}

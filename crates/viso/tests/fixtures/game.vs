@@ -26,6 +26,15 @@ system Runner implements Startup + FixedUpdate {
 
 export component Arena {
     view {
-        Column { width: 200dp; height: 100dp }
+        Column {
+            width: 200dp
+            height: 100dp
+            // P is no key of the game's: it reaches the window's shortcuts.
+            KeyShortcut {
+                chord: KeyChord { key: Key::char('p') }
+                scope: ShortcutScope::window
+                on triggered { game.pause() }
+            }
+        }
     }
 }
