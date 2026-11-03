@@ -561,6 +561,9 @@ pub(crate) struct Shown {
     parts: Option<Parts>,
     /// What delivering to a node of its kind runs.
     kind: &'static Kind,
+    /// Where in [`SHOWN_INPUTS`] the inputs an entry or an arm gives lie:
+    /// every other value it shows is the default.
+    inputs: Box<[u8]>,
 }
 
 impl Shown {
@@ -576,9 +579,20 @@ impl Shown {
             .reads_state()
             .then(|| cx.store.interaction_cell(cx.states));
         let kind = host.kind(control.kind);
+        let inputs = (0..SHOWN as u8)
+            .filter(|&at| {
+                let input = SHOWN_INPUTS[at as usize];
+                control.entry(input).is_some()
+                    || control
+                        .arms
+                        .iter()
+                        .any(|arm| arm.target == Switched::Input(input))
+            })
+            .collect();
         let mut shown = Shown {
             node,
             control,
+            inputs,
             interaction,
             scope: Scope::EMPTY,
             deps: Box::default(),
@@ -635,10 +649,14 @@ impl Shown {
         if self.control.kind == ControlKind::Rust {
             self.show_rust(cx, host, reload);
         }
-        let mut entries = SHOWN_INPUTS.map(|input| self.control.entry(input));
+        let mut entries = [None; SHOWN];
+        for &at in &self.inputs {
+            entries[at as usize] = self.control.entry(SHOWN_INPUTS[at as usize]);
+        }
         if !self.control.arms.is_empty() {
-            for (at, &input) in SHOWN_INPUTS.iter().enumerate() {
-                match self.pick(Switched::Input(input), entries[at], cx, host) {
+            for &at in &self.inputs {
+                let at = at as usize;
+                match self.pick(Switched::Input(SHOWN_INPUTS[at]), entries[at], cx, host) {
                     Ok(entry) => entries[at] = entry,
                     Err(()) => return,
                 }
@@ -648,10 +666,12 @@ impl Shown {
         let look = control.look;
         let semantics = control.semantics;
         let mut shows: [Value; SHOWN] = std::array::from_fn(|_| Value::default());
-        for (value, entry) in shows.iter_mut().zip(entries) {
-            let Some(entry) = entry else { continue };
+        for &at in &self.inputs {
+            let Some(entry) = entries[at as usize] else {
+                continue;
+            };
             match host.evaluate(entry, &self.scope, None, &*cx.states) {
-                Ok(evaluated) => *value = evaluated,
+                Ok(evaluated) => shows[at as usize] = evaluated,
                 Err(fault) => {
                     host.record_fault(fault);
                     return;
@@ -668,7 +688,16 @@ impl Shown {
         };
         let prior = self.shows.as_ref();
         let first = prior.is_none() || std::mem::take(&mut self.seeded);
-        if prior == Some(&shows) && !repaint {
+        // Outside its inputs both are the default, unless the values came
+        // from the node a reload replaced.
+        let same = prior.is_some_and(|prior| match reload {
+            true => *prior == shows,
+            false => self
+                .inputs
+                .iter()
+                .all(|&at| prior[at as usize] == shows[at as usize]),
+        });
+        if same && !repaint {
             return;
         }
         // A look value shows when an entry or an arm gives it; with arms and no
