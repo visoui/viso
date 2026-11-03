@@ -1,0 +1,10 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"samples","version":1,"derives":[],
+      "functions": [],
+      "types": []
+    }
+  ]
+}

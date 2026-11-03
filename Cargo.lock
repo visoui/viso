@@ -3182,6 +3182,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-gallery"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-example-gallery-samples",
+ "viso-image",
+]
+
+[[package]]
+name = "viso-example-gallery-samples"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
 name = "viso-example-game3d"
 version = "0.0.0"
 dependencies = [

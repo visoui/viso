@@ -1,0 +1,25 @@
+[package]
+name = "viso-example-gallery-samples"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The gallery's Rust widgets: the controls a `.vs` view cannot name yet —
+# calendars and pickers, the select, menus and the menu bar, tooltips, the
+# splitter and dock, the data grid, the file tree and documents — each a
+# small widget of a native package the pages name, showing a live sample of
+# the Rust widget and reporting what it picks back to the page.
+[dependencies]
+viso = { workspace = true, default-features = false }
+
+[dev-dependencies]
+viso = { workspace = true }
+
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"
+
+[lints]
+workspace = true
