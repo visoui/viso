@@ -94,6 +94,14 @@ fn find(store: &NodeStore, id: NodeId, role: Option<Role>, label: &str) -> Optio
         .find_map(|kid| find(store, kid, role, label))
 }
 
+/// Whether the sidebar lists a page titled `label`.
+fn listed(app: &DrivenApp<Gallery>, label: &str) -> bool {
+    let store = app.store();
+    app.root()
+        .and_then(|root| find(store, root, Some(Role::Navigation), "Pages"))
+        .is_some_and(|bar| find(store, bar, Some(Role::Link), label).is_some())
+}
+
 fn shows(app: &DrivenApp<Gallery>, label: &str) -> bool {
     app.root()
         .is_some_and(|root| find(app.store(), root, None, label).is_some())
@@ -118,9 +126,21 @@ fn then_click(script: &mut Vec<RawEvent>, label: &str) {
     script.extend(click(at));
 }
 
+/// The shown text field under `id` that `label` names.
+fn field(store: &NodeStore, id: NodeId, label: &str) -> Option<NodeId> {
+    [Role::TextField, Role::SecureField, Role::SearchField]
+        .into_iter()
+        .find_map(|role| find(store, id, Some(role), label))
+}
+
 /// The script so far, then `text` typed into the field labelled `label`.
 fn then_type(script: &mut Vec<RawEvent>, label: &str, text: &str) {
-    then_click(script, label);
+    let app = drive(script);
+    let store = app.store();
+    let node = field(store, app.root().expect("mounted"), label)
+        .unwrap_or_else(|| panic!("no field is labelled `{label}`"));
+    let r = store.world(node);
+    script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
     script.push(RawEvent::Text(RawText {
         window: WIN,
         text: text.to_owned(),
@@ -171,72 +191,267 @@ fn the_home_page_lists_every_category() {
     }
 }
 
-/// Each page's link and title.
-const TITLES: &[(&str, &str)] = &[
-    ("buttons", "Buttons"),
-    ("toggles", "Toggles"),
-    ("chips", "Chips"),
-    ("sliders", "Sliders & steppers"),
-    ("choices", "Choices"),
-    ("text_fields", "Text fields"),
-    ("color", "Color picker"),
-    ("dates", "Dates & times"),
-    ("forms", "Forms"),
-    ("flex", "Row, Column & Flex"),
-    ("wrap_grid", "Wrap & Grid"),
-    ("stack", "Stack & Absolute"),
-    ("scroll", "Scroll"),
-    ("virtual_list", "Virtual list"),
-    ("lazy_grid", "Lazy grid"),
-    ("pager", "Pager & carousel"),
-    ("splitter", "Splitter"),
-    ("adaptive", "Adaptive layout"),
-    ("tabs", "Tabs & disclosure"),
-    ("dock", "Dock"),
-    ("data_grid", "Data grid"),
-    ("file_tree", "File tree"),
-    ("viewer", "Interactive viewer"),
-    ("gestures", "Gestures"),
-    ("drag_drop", "Drag & drop"),
-    ("menus", "Menus"),
-    ("dialogs", "Modals & sheets"),
-    ("notices", "Toasts & tooltips"),
-    ("typography", "Typography"),
-    ("rich_text", "Rich text & links"),
-    ("documents", "Documents"),
-    ("images", "Images"),
-    ("icons", "Icons"),
-    ("avatars", "Avatars & badges"),
-    ("progress", "Progress"),
-    ("video", "Video"),
-    ("shader", "Shader view"),
-    ("materials", "Materials"),
-    ("transitions", "Transitions"),
-    ("animations", "Animations"),
-    ("reduced_motion", "Reduced motion"),
-    ("state", "State & effects"),
-    ("tasks", "Tasks & timers"),
-    ("resources", "Resources"),
-    ("persistence", "Persistence"),
-    ("i18n", "Language & direction"),
-    ("theme", "Theme"),
-    ("environment", "Environment"),
-    ("semantics", "Semantics"),
-    ("focus", "Focus & keyboard"),
+/// Each page's link, its title, and something one of its samples shows.
+const PAGES_SHOWN: &[(&str, &str, &str)] = &[
+    ("buttons", "Buttons", "Variants"),
+    ("toggles", "Toggles", "Check boxes"),
+    ("chips", "Chips", "Filter chips"),
+    ("sliders", "Sliders & steppers", "Continuous"),
+    ("choices", "Choices", "Segmented control"),
+    ("text_fields", "Text fields", "Single line"),
+    ("color", "Color picker", "Square and bars"),
+    ("dates", "Dates & times", "Calendar"),
+    ("forms", "Forms", "Sign up"),
+    ("flex", "Row, Column & Flex", "Justify"),
+    ("wrap_grid", "Wrap & Grid", "Wrap"),
+    ("stack", "Stack & Absolute", "Content alignment"),
+    ("scroll", "Scroll", "Vertical, reported, scrolled from code"),
+    ("virtual_list", "Virtual list", "Row 50,000"),
+    ("lazy_grid", "Lazy grid", "A photo wall"),
+    ("pager", "Pager & carousel", "Pager"),
+    ("splitter", "Splitter", "Side by side"),
+    ("adaptive", "Adaptive layout", "The window's size class"),
+    ("tabs", "Tabs & disclosure", "Tabs"),
+    ("dock", "Dock", "An editor's panels"),
+    ("data_grid", "Data grid", "Orders"),
+    ("file_tree", "File tree", "A project"),
+    ("viewer", "Interactive viewer", "Pan and zoom"),
+    ("gestures", "Gestures", "Tap, double tap, long press"),
+    ("drag_drop", "Drag & drop", "Between baskets"),
+    ("menus", "Menus", "Menu button"),
+    ("dialogs", "Modals & sheets", "Modal"),
+    ("notices", "Toasts & tooltips", "Toast"),
+    ("typography", "Typography", "Sizes"),
+    ("rich_text", "Rich text & links", "Spans"),
+    ("documents", "Documents", "Markdown, edited live"),
+    ("images", "Images", "Fit"),
+    ("icons", "Icons", "SVG icons"),
+    ("avatars", "Avatars & badges", "Avatars"),
+    ("progress", "Progress", "Determinate"),
+    ("video", "Video", "A clip"),
+    ("shader", "Shader view", "Ripples"),
+    ("materials", "Materials", "Shadows"),
+    ("transitions", "Transitions", "Easing"),
+    ("animations", "Animations", "Keyframes"),
+    ("reduced_motion", "Reduced motion", "The setting"),
+    ("state", "State & effects", "State and computed"),
+    ("tasks", "Tasks & timers", "A stopwatch"),
+    ("resources", "Resources", "A profile by its key"),
+    ("persistence", "Persistence", "Kept across launches"),
+    ("i18n", "Language & direction", "Messages"),
+    ("theme", "Theme", "Light and dark"),
+    ("environment", "Environment", "The window"),
+    ("semantics", "Semantics", "Roles, names and values"),
+    ("focus", "Focus & keyboard", "Tab order"),
 ];
 
-/// Opens each page of `pages` by its link at `w` by `h`, checking its title
-/// shows, and shoots it as `<prefix>-<page>` when asked.
-fn every_page_opens(pages: &[(&str, &str)], prefix: &str, w: u32, h: u32) {
-    for (slug, title) in pages {
-        let app = drive(&opened(slug, w, h));
-        shoot(&app, &format!("{prefix}-{slug}"));
-        assert!(heading(&app, title), "`{slug}` shows its title `{title}`");
+#[test]
+fn every_page_is_listed() {
+    assert_eq!(PAGES_SHOWN.len(), PAGES.len());
+    for ((slug, ..), (link, _)) in PAGES_SHOWN.iter().zip(PAGES) {
+        assert_eq!(slug, link);
     }
 }
 
+/// Opens each page of `pages` by its link, wide beside the sidebar and
+/// narrow under its back bar, checking its title and a sample show; shoots
+/// each as `wide-<page>` and `narrow-<page>` when asked.
+fn every_page_opens(pages: &[(&str, &str, &str)]) {
+    for (slug, title, sample) in pages {
+        for (w, h, tag) in [(1180, 760, "wide"), (420, 860, "narrow")] {
+            let app = drive(&opened(slug, w, h));
+            shoot(&app, &format!("{tag}-{slug}"));
+            assert!(
+                heading(&app, title),
+                "{tag} `{slug}` shows its title `{title}`"
+            );
+            assert!(shows(&app, sample), "{tag} `{slug}` shows `{sample}`");
+        }
+    }
+}
+
+/// The pages of the category whose first page is `first`.
+fn category(first: &str, count: usize) -> &'static [(&'static str, &'static str, &'static str)] {
+    let at = PAGES_SHOWN
+        .iter()
+        .position(|(slug, ..)| *slug == first)
+        .expect("a page");
+    &PAGES_SHOWN[at..at + count]
+}
+
 #[test]
-fn zz_one() {
+fn the_controls_open() {
+    every_page_opens(category("buttons", 9));
+}
+
+#[test]
+fn the_flex_and_scroll_pages_open() {
+    every_page_opens(category("flex", 8));
+}
+
+#[test]
+fn the_panes_and_gesture_pages_open() {
+    every_page_opens(category("adaptive", 8));
+}
+
+#[test]
+fn the_overlays_open() {
+    every_page_opens(category("menus", 3));
+}
+
+#[test]
+fn the_content_pages_open() {
+    every_page_opens(category("typography", 10));
+}
+
+#[test]
+fn the_motion_and_state_pages_open() {
+    every_page_opens(category("transitions", 10));
+}
+
+#[test]
+fn the_accessibility_pages_open() {
+    every_page_opens(category("semantics", 2));
+}
+
+/// The sidebar's search narrows the pages to those it matches, and Enter
+/// opens the first.
+#[test]
+fn the_search_narrows_the_sidebar_and_enter_opens_the_first() {
+    let mut script = opened("home", 1180, 760);
+    let app = drive(&script);
+    assert!(listed(&app, "Buttons") && listed(&app, "Dock"));
+    then_type(&mut script, "Search pages", "dock");
+    let app = drive(&script);
+    assert!(listed(&app, "Dock"), "the match is listed");
+    assert!(!listed(&app, "Buttons"), "the rest are not");
+    script.extend(key(KeyCode::Enter));
+    let app = drive(&script);
+    shoot(&app, "search");
+    assert!(heading(&app, "Dock"), "Enter opens it");
+}
+
+/// A click in the sidebar opens a page beside it.
+#[test]
+fn a_click_in_the_sidebar_opens_its_page() {
+    let mut script = opened("home", 1180, 760);
+    then_click(&mut script, "Toggles");
+    let app = drive(&script);
+    assert!(heading(&app, "Toggles"));
+    assert!(shows(&app, "Check boxes"));
+}
+
+/// On a narrow window the home page is the list: a row opens its page over
+/// it, and the bar leads back.
+#[test]
+fn a_narrow_window_pushes_a_page_and_goes_back() {
+    let mut script = opened("home", 420, 860);
+    let app = drive(&script);
+    shoot(&app, "narrow-home");
+    assert!(!shows(&app, "Pages"), "no sidebar");
+    assert!(!shows(&app, "Back to the gallery"), "no bar on the list");
+    then_click(&mut script, "Buttons");
+    let app = drive(&script);
+    assert!(heading(&app, "Buttons"));
+    then_click(&mut script, "Back to the gallery");
+    let app = drive(&script);
+    assert!(heading(&app, "Viso Gallery"));
+    assert!(!heading(&app, "Buttons"));
+}
+
+/// A check box's click flips its state, and what reads it follows.
+#[test]
+fn a_check_box_counts_the_channels_on() {
+    let mut script = opened("toggles", 1180, 760);
+    assert!(shows(&drive(&script), "2 of 3"));
+    then_click(&mut script, "Text messages");
+    assert!(shows(&drive(&script), "3 of 3"));
+}
+
+/// A modal opens over the page, and its answer comes back.
+#[test]
+fn a_modal_opens_and_answers() {
+    let mut script = opened("dialogs", 1180, 760);
+    assert!(!shows(&drive(&script), "Delete the album?"));
+    then_click(&mut script, "Delete the album…");
+    let app = drive(&script);
+    shoot(&app, "modal");
+    assert!(shows(&app, "Delete the album?"));
+    then_click(&mut script, "Cancel");
+    let app = drive(&script);
+    assert!(!shows(&app, "Delete the album?"));
+    assert!(shows(&app, "kept"));
+}
+
+/// The theme page's switch draws the window dark and back.
+#[test]
+fn the_theme_switch_draws_the_window_dark() {
+    let mut script = opened("theme", 1180, 760);
+    then_click(&mut script, "Dark");
+    let app = drive(&script);
+    shoot(&app, "dark-theme");
+    assert!(shows(&app, "dark"));
+    let (w, _, bgra) = app.pixels().expect("a surface");
+    // A pixel of the page, right of the sidebar near the top.
+    let at = ((60 * w + 1100) * 4) as usize;
+    let [b, g, r, _] = [bgra[at], bgra[at + 1], bgra[at + 2], bgra[at + 3]];
+    assert!(r < 80 && g < 80 && b < 80, "the page is dark: {r} {g} {b}");
+    then_click(&mut script, "Light");
+    assert!(shows(&drive(&script), "light"));
+}
+
+/// The effect logs each settled count.
+#[test]
+fn an_effect_logs_each_new_count() {
+    let mut script = opened("state", 1180, 760);
+    then_click(&mut script, "Increase");
+    then_click(&mut script, "Increase");
+    let app = drive(&script);
+    assert!(shows(&app, "count became 1") && shows(&app, "count became 2"));
+}
+
+/// A form with its fields filled in is complete and valid.
+#[test]
+fn a_filled_form_is_valid() {
+    let mut script = opened("forms", 1180, 760);
+    assert!(shows(&drive(&script), "no"));
+    then_type(&mut script, "Name", "Ada Lovelace");
+    then_type(&mut script, "Email", "ada@example.com");
+    then_type(&mut script, "Password", "analytical1");
+    then_type(&mut script, "Confirm password", "analytical1");
+    then_click(&mut script, "I accept the terms");
+    let app = drive(&script);
+    shoot(&app, "form");
+    assert!(shows(&app, "yes"), "complete and valid");
+}
+
+/// The home page at its wide size, held to a golden; `BLESS=1` writes it.
+#[test]
+fn the_home_page_matches_its_golden() {
+    let app = drive(&opened("home", 1180, 760));
+    let (w, h, bgra) = app.pixels().expect("the window has a surface");
+    let image = Image::from_bgra8(w, h, &bgra);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/home.png");
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, image.to_png()).unwrap();
+        return;
+    }
+    let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
+        .expect("the golden decodes");
+    let comparison = compare(&golden, &image, 0.0);
+    assert!(
+        comparison.same_size && comparison.differing == 0,
+        "the home page departs from its golden: {comparison:?}"
+    );
+}
+
+/// Renders the pages `PAGE` lists (`buttons` by default), after clicking
+/// what `CLICK` lists, wide and narrow — `TALL` sets the narrow height — to
+/// `$GALLERY_SHOTS`; run by name to look at a page.
+#[test]
+#[ignore = "renders pages to look at"]
+fn shots() {
     let pages = std::env::var("PAGE").unwrap_or_else(|_| "buttons".into());
     let tall = std::env::var("TALL").map_or(860, |t| t.parse().unwrap());
     for page in pages.split(',') {
@@ -251,17 +466,4 @@ fn zz_one() {
             shoot(&app, &format!("{tag}-{page}"));
         }
     }
-}
-
-#[test]
-fn every_page_is_listed() {
-    assert_eq!(TITLES.len(), PAGES.len());
-    for ((slug, _), (link, _)) in TITLES.iter().zip(PAGES) {
-        assert_eq!(slug, link);
-    }
-}
-
-#[test]
-fn the_controls_open_by_their_links() {
-    every_page_opens(&TITLES[..9], "wide", 1180, 760);
 }
