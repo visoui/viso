@@ -1982,7 +1982,9 @@ impl Shown {
                 let events = WidgetEvents::new(host.this.clone());
                 events.route(&rust.events, &self.scope);
                 let mut widget = (made.new)();
-                let mut build = BuildCx::with_parent(cx.store, cx.states, cx.bindings, self.node);
+                // Lent the lists, so a widget may build a virtual list.
+                let mut build = BuildCx::with_parent(cx.store, cx.states, cx.bindings, self.node)
+                    .with_lists(cx.lists);
                 widget.build(&mut build, self.node, &events);
                 let built = Rc::new(RefCell::new(Built {
                     name: made.name,
