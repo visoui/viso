@@ -76,7 +76,7 @@ pub use module::{
     VerifyError,
 };
 pub use op::{Arith, ArithOp, DisplayKind, NodeAction, Num, Op, StrOp, StrValue};
-pub use value::{Aggregate, Closure, Text, Value};
+pub use value::{Aggregate, Closure, Fields, INLINE_FIELDS, Text, Value};
 pub use vm::{
     Budget, Cost, Deferred, Event, Fault, FaultKind, Fiber, Instance, Location, NodeRequest,
     Outcome, Start, TaskStep, Vm, animation_of,

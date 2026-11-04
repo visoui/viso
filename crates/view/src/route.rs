@@ -334,7 +334,7 @@ fn size(v: Vec2) -> Value {
 fn record<const N: usize>(fields: [Value; N]) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag: 0,
-        fields: Box::new(fields),
+        fields: viso_behavior::Fields::from(fields),
     }))
 }
 
@@ -342,7 +342,7 @@ fn record<const N: usize>(fields: [Value; N]) -> Value {
 fn variant(tag: u32, field: Value) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag,
-        fields: Box::new([field]),
+        fields: viso_behavior::Fields::from([field]),
     }))
 }
 

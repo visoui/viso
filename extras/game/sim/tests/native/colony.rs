@@ -116,7 +116,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
                 t!(vm, 0, 14, rt::tick(vm));
                 r13 = Value::Float(t!(vm, 0, 15, rt::float(&r11)) * t!(vm, 0, 15, rt::float(&r12)));
                 t!(vm, 0, 15, rt::tick(vm));
-                r14 = t!(vm, 0, 16, rt::make(vm, 0, Box::from([r9.clone(), r10.clone(), r13.clone()])));
+                r14 = t!(vm, 0, 16, rt::make(vm, 0, [r9.clone(), r10.clone(), r13.clone()]));
                 t!(vm, 0, 16, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r14)));
             }
@@ -172,7 +172,7 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
                 t!(vm, 1, 7, rt::tick(vm));
                 r9 = Value::Float(t!(vm, 1, 8, rt::float(&r5)) + t!(vm, 1, 8, rt::float(&r8)));
                 t!(vm, 1, 8, rt::tick(vm));
-                r10 = t!(vm, 1, 9, rt::make(vm, 2, Box::from([r9.clone(), r0.clone()])));
+                r10 = t!(vm, 1, 9, rt::make(vm, 2, [r9.clone(), r0.clone()]));
                 t!(vm, 1, 9, rt::tick(vm));
                 r2 = r10.clone();
                 t!(vm, 1, 10, rt::tick(vm));
@@ -198,7 +198,7 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
                 t!(vm, 1, 17, rt::tick(vm));
                 r16 = t!(vm, 1, 18, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r1, &r15));
                 t!(vm, 1, 18, rt::tick(vm));
-                r17 = t!(vm, 1, 19, rt::make(vm, 1, Box::from([r16.clone()])));
+                r17 = t!(vm, 1, 19, rt::make(vm, 1, [r16.clone()]));
                 t!(vm, 1, 19, rt::tick(vm));
                 r2 = r17.clone();
                 t!(vm, 1, 20, rt::tick(vm));
@@ -1190,7 +1190,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 9, 57, rt::tick(vm));
                 r53 = t!(vm, 9, 58, rt::arith(ArithOp::new(Arith::Sub, Num::F32), &r51, &r52));
                 t!(vm, 9, 58, rt::tick(vm));
-                r54 = t!(vm, 9, 59, rt::make(vm, 0, Box::from([r50.clone(), r53.clone()])));
+                r54 = t!(vm, 9, 59, rt::make(vm, 0, [r50.clone(), r53.clone()]));
                 t!(vm, 9, 59, rt::tick(vm));
                 r55 = t!(vm, 9, 60, rt::field(&r54, 0));
                 t!(vm, 9, 60, rt::tick(vm));
@@ -1317,7 +1317,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                 t!(vm, 10, 2, rt::tick(vm));
                 r2 = Value::Float(f64::from_bits(0x4008000000000000));
                 t!(vm, 10, 3, rt::tick(vm));
-                r3 = t!(vm, 10, 4, rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r2.clone()])));
+                r3 = t!(vm, 10, 4, rt::make(vm, 0, [r0.clone(), r1.clone(), r2.clone()]));
                 t!(vm, 10, 4, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 10, std::mem::take(&mut r3)));
             }

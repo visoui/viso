@@ -2,6 +2,7 @@
 // say it is happening, and skeletons that hold a layout's place.
 
 import gallery::Route
+import viso::time
 import kit::{Page, Sample, Readout, Note, Filled, percent}
 
 export component ProgressPage {

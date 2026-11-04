@@ -102,7 +102,7 @@ impl<'a> Eval<'a> {
         for &slot in &locales {
             let locale = Aggregate {
                 tag: 0,
-                fields: Box::new([Value::str(lang)]),
+                fields: viso_behavior::Fields::from([Value::str(lang)]),
             };
             instance.set_state(slot as usize, Value::Agg(Rc::new(locale)));
         }

@@ -2,6 +2,7 @@
 // labels that show under the pointer.
 
 import gallery::Route
+import viso::time
 import kit::{Page, Sample, Readout, Note, Filled, Tonal, Outlined}
 
 export component NoticesPage {

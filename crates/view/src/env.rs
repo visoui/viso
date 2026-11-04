@@ -141,6 +141,6 @@ fn record<const N: usize>(fields: [Value; N]) -> Value {
 fn aggregate<const N: usize>(tag: u32, fields: [Value; N]) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag,
-        fields: Box::new(fields),
+        fields: viso_behavior::Fields::from(fields),
     }))
 }

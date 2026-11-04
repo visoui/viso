@@ -22,7 +22,7 @@ use crate::arith;
 use crate::module::{Module, TaskPolicy};
 pub use crate::op::StrOp;
 use crate::op::{ArithOp, DisplayKind, NodeAction, Num, StrValue};
-use crate::value::{Aggregate, Closure, Value};
+use crate::value::{Aggregate, Closure, Fields, Value};
 use crate::vm::{FaultKind, Start};
 
 /// A chunk compiled to Rust: the VM, the instance, the call depth, the
@@ -425,7 +425,9 @@ pub fn closure(vm: &mut Vm, func: u32, captures: Box<[Value]>) -> Step<Value> {
 }
 
 /// An aggregate of `tag` with `fields`.
-pub fn make(vm: &mut Vm, tag: u32, fields: Box<[Value]>) -> Step<Value> {
+#[inline]
+pub fn make(vm: &mut Vm, tag: u32, fields: impl Into<Fields>) -> Step<Value> {
+    let fields = fields.into();
     vm.charge(24 + 16 * fields.len() as u64)?;
     Ok(Value::Agg(Rc::new(Aggregate { tag, fields })))
 }

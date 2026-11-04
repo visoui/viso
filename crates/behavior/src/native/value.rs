@@ -162,7 +162,7 @@ impl<A: NativeValue, B: NativeValue> NativeValue for (A, B) {
     fn into_value(self) -> Value {
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([self.0.into_value(), self.1.into_value()]),
+            fields: crate::Fields::from([self.0.into_value(), self.1.into_value()]),
         }))
     }
 }
@@ -247,7 +247,7 @@ impl<T: NativeValue, E: NativeValue> NativeValue for Result<T, E> {
         };
         Value::Agg(Rc::new(Aggregate {
             tag,
-            fields: Box::new([payload]),
+            fields: crate::Fields::from([payload]),
         }))
     }
 }

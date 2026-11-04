@@ -606,7 +606,7 @@ fn read(host: &mut ViewHost, entry: Option<u32>, scope: &Scope, cx: &EventCx<'_>
 pub(crate) fn field(value: Value) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag: 0,
-        fields: Box::new([value]),
+        fields: viso_behavior::Fields::from([value]),
     }))
 }
 

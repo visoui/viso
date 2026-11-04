@@ -250,7 +250,7 @@ fn t7(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
                 t!(vm, 7, 5, rt::tick(vm));
                 f.regs[6] = k[1].clone();
                 t!(vm, 7, 6, rt::tick(vm));
-                f.regs[7] = t!(vm, 7, 7, rt::make(vm, 1, Box::from([f.regs[6].clone()])));
+                f.regs[7] = t!(vm, 7, 7, rt::make(vm, 1, [f.regs[6].clone()]));
                 t!(vm, 7, 7, rt::tick(vm));
                 f.regs[3] = f.regs[7].clone();
                 t!(vm, 7, 8, rt::tick(vm));
@@ -263,7 +263,7 @@ fn t7(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
                 t!(vm, 7, 10, rt::tick(vm));
                 f.regs[9] = Value::Int(t!(vm, 7, 11, t!(vm, 7, 11, rt::int(&f.regs[0])).checked_mul(t!(vm, 7, 11, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow)));
                 t!(vm, 7, 11, rt::tick(vm));
-                f.regs[10] = t!(vm, 7, 12, rt::make(vm, 0, Box::from([f.regs[9].clone()])));
+                f.regs[10] = t!(vm, 7, 12, rt::make(vm, 0, [f.regs[9].clone()]));
                 t!(vm, 7, 12, rt::tick(vm));
                 f.regs[3] = f.regs[10].clone();
                 f.pc = 13;

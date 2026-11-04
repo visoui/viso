@@ -2,6 +2,7 @@
 // what a new start does to one still running, and waits on the frame clock.
 
 import gallery::Route
+import viso::time
 import kit::{Page, Sample, Readout, Note, Filled, Outlined, Tonal, Field}
 
 fn fruits() -> List<String> {

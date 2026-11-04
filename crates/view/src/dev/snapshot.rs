@@ -754,7 +754,7 @@ mod tests {
         ]))));
         assert!(!plain(&Value::Agg(Rc::new(viso_behavior::Aggregate {
             tag: 0,
-            fields: vec![Value::Nil, handle].into_boxed_slice(),
+            fields: [Value::Nil, handle].into(),
         }))));
         assert!(plain(&Value::List(Rc::new(vec![
             Value::Int(1),

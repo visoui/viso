@@ -1829,7 +1829,10 @@ impl Vm {
                 let at = ext as usize;
                 let n = code.ext[at + 1] as usize;
                 self.charge(24 + 16 * n as u64)?;
-                let fields = self.gather(base, &code.ext[at + 2..at + 2 + n]);
+                let fields = code.ext[at + 2..at + 2 + n]
+                    .iter()
+                    .map(|&r| self.stack[base + r as usize].clone())
+                    .collect();
                 let tag = code.ext[at];
                 Value::Agg(Rc::new(Aggregate { tag, fields }))
             }

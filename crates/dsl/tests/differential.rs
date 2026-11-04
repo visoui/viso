@@ -479,7 +479,7 @@ fn pool() -> Vec<Value> {
     let agg = |tag, fields: Vec<Value>| {
         Value::Agg(Rc::new(Aggregate {
             tag,
-            fields: fields.into_boxed_slice(),
+            fields: fields.into(),
         }))
     };
     vec![

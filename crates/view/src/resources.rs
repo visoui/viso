@@ -392,6 +392,6 @@ impl ViewHost {
 fn payload(tag: u32, value: Value) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag,
-        fields: Box::new([value]),
+        fields: viso_behavior::Fields::from([value]),
     }))
 }

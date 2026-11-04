@@ -188,12 +188,16 @@ impl Layout {
 
     /// The record value of `tokens`.
     fn read(&self, mut tokens: &[Token]) -> Value {
-        let mut fields = Vec::with_capacity(self.fields.len());
-        for ty in &self.fields {
-            let n = ty.columns().len().min(tokens.len());
-            fields.push(ty.read(&tokens[..n]));
-            tokens = &tokens[n..];
-        }
+        let fields: viso_behavior::Fields = self
+            .fields
+            .iter()
+            .map(|ty| {
+                let n = ty.columns().len().min(tokens.len());
+                let value = ty.read(&tokens[..n]);
+                tokens = &tokens[n..];
+                value
+            })
+            .collect();
         Value::record(fields)
     }
 

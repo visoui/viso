@@ -139,7 +139,10 @@ fn convert_fields(
 }
 
 fn aggregate(tag: u32, fields: Box<[Value]>) -> Value {
-    Value::Agg(Rc::new(Aggregate { tag, fields }))
+    Value::Agg(Rc::new(Aggregate {
+        tag,
+        fields: fields.into(),
+    }))
 }
 
 #[cfg(test)]

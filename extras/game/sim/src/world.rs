@@ -264,7 +264,7 @@ impl NativeValue for SpawnDesc {
         let [hx, hy, hz] = self.half;
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([
+            fields: viso_behavior::Fields::from([
                 Value::Int(self.kind as i64),
                 f(ax),
                 f(ay),

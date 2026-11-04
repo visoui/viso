@@ -23,7 +23,6 @@
 //!
 //! [`Stage`]: super::Stage
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 
 use crate::world::{EntityId, GameWorld};
@@ -368,7 +367,7 @@ impl NativeValue for CameraRig {
         let [lx, ly, lz] = self.look;
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([
+            fields: viso_behavior::Fields::from([
                 Value::Int(self.kind as i64),
                 Value::Int(i64::from(self.target.index())),
                 Value::Int(i64::from(self.target.generation())),

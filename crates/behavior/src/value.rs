@@ -60,7 +60,159 @@ pub struct Aggregate {
     /// The enum variant index; `0` for a record, tuple or range.
     pub tag: u32,
     /// The fields, in declaration order.
-    pub fields: Box<[Value]>,
+    pub fields: Fields,
+}
+
+/// The fields an aggregate holds inline, in its own allocation; more spill
+/// to a second one.
+pub const INLINE_FIELDS: usize = 4;
+
+/// An aggregate's fields: up to [`INLINE_FIELDS`] held inline, so a small
+/// record, tuple or vector is one allocation; more live on the heap. Reads
+/// as a slice.
+#[derive(Clone)]
+pub struct Fields(Repr);
+
+#[derive(Clone)]
+enum Repr {
+    /// The first `len` items; the rest are `Nil`.
+    Inline(u8, [Value; INLINE_FIELDS]),
+    Heap(Box<[Value]>),
+}
+
+impl Fields {
+    /// No field.
+    pub const fn new() -> Fields {
+        Fields(Repr::Inline(0, [const { Value::Nil }; INLINE_FIELDS]))
+    }
+
+    /// Clones of `items`.
+    pub fn from_slice(items: &[Value]) -> Fields {
+        items.iter().cloned().collect()
+    }
+
+    /// The fields, as a vector.
+    pub fn into_vec(self) -> Vec<Value> {
+        match self.0 {
+            Repr::Inline(len, items) => items.into_iter().take(usize::from(len)).collect(),
+            Repr::Heap(items) => items.into_vec(),
+        }
+    }
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields::new()
+    }
+}
+
+impl Deref for Fields {
+    type Target = [Value];
+
+    #[inline]
+    fn deref(&self) -> &[Value] {
+        match &self.0 {
+            Repr::Inline(len, items) => &items[..usize::from(*len)],
+            Repr::Heap(items) => items,
+        }
+    }
+}
+
+impl core::ops::DerefMut for Fields {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [Value] {
+        match &mut self.0 {
+            Repr::Inline(len, items) => &mut items[..usize::from(*len)],
+            Repr::Heap(items) => items,
+        }
+    }
+}
+
+impl PartialEq for Fields {
+    fn eq(&self, other: &Fields) -> bool {
+        **self == **other
+    }
+}
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<Value> for Fields {
+    fn from_iter<I: IntoIterator<Item = Value>>(iter: I) -> Fields {
+        let mut iter = iter.into_iter();
+        let mut items = [const { Value::Nil }; INLINE_FIELDS];
+        for (len, slot) in items.iter_mut().enumerate() {
+            match iter.next() {
+                Some(item) => *slot = item,
+                None => return Fields(Repr::Inline(len as u8, items)),
+            }
+        }
+        match iter.next() {
+            None => Fields(Repr::Inline(INLINE_FIELDS as u8, items)),
+            Some(next) => {
+                let mut heap: Vec<Value> =
+                    Vec::with_capacity(INLINE_FIELDS + 1 + iter.size_hint().0);
+                heap.extend(items);
+                heap.push(next);
+                heap.extend(iter);
+                Fields(Repr::Heap(heap.into_boxed_slice()))
+            }
+        }
+    }
+}
+
+impl From<Vec<Value>> for Fields {
+    fn from(items: Vec<Value>) -> Fields {
+        if items.len() <= INLINE_FIELDS {
+            items.into_iter().collect()
+        } else {
+            Fields(Repr::Heap(items.into_boxed_slice()))
+        }
+    }
+}
+
+impl From<Box<[Value]>> for Fields {
+    fn from(items: Box<[Value]>) -> Fields {
+        if items.len() <= INLINE_FIELDS {
+            items.into_vec().into_iter().collect()
+        } else {
+            Fields(Repr::Heap(items))
+        }
+    }
+}
+
+impl<const N: usize> From<[Value; N]> for Fields {
+    #[inline]
+    fn from(items: [Value; N]) -> Fields {
+        items.into_iter().collect()
+    }
+}
+
+impl From<&[Value]> for Fields {
+    fn from(items: &[Value]) -> Fields {
+        Fields::from_slice(items)
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Fields {
+    type Item = &'a mut Value;
+    type IntoIter = core::slice::IterMut<'a, Value>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<'a> IntoIterator for &'a Fields {
+    type Item = &'a Value;
+    type IntoIter = core::slice::Iter<'a, Value>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 /// A closure: a chunk and the values it captured when created.
@@ -74,7 +226,7 @@ pub struct Closure {
 
 impl Value {
     /// A record of `fields`, in declaration order.
-    pub fn record(fields: impl Into<Box<[Value]>>) -> Value {
+    pub fn record(fields: impl Into<Fields>) -> Value {
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
             fields: fields.into(),
@@ -82,7 +234,7 @@ impl Value {
     }
 
     /// The payload variant `tag` of `fields`, in declaration order.
-    pub fn variant(tag: u32, fields: impl Into<Box<[Value]>>) -> Value {
+    pub fn variant(tag: u32, fields: impl Into<Fields>) -> Value {
         Value::Agg(Rc::new(Aggregate {
             tag,
             fields: fields.into(),

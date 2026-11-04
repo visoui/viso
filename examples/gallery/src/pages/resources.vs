@@ -2,6 +2,7 @@
 // reloading states, cached and retried.
 
 import gallery::Route
+import viso::time
 import kit::{Page, Sample, Readout, Note, Filled, Outlined}
 
 record Profile {

@@ -5,7 +5,6 @@
 //! nothing.
 
 use alloc::rc::Rc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use viso_behavior::{Aggregate, Value};
@@ -113,7 +112,7 @@ fn fill(value: &mut Value, message: &AudioMessage, at: &mut usize) {
                 }
                 return;
             }
-            let mut fields = vec![Value::Nil; len].into_boxed_slice();
+            let mut fields: viso_behavior::Fields = (0..len).map(|_| Value::Nil).collect();
             for field in &mut fields {
                 fill(field, message, at);
             }

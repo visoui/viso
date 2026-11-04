@@ -324,7 +324,7 @@ component C {
     assert_eq!(run("classify", Value::Int(7)), Value::str("many 7"));
     let square = Value::Agg(Rc::new(Aggregate {
         tag: 1,
-        fields: Box::new([Value::Float(3.0)]),
+        fields: viso_behavior::Fields::from([Value::Float(3.0)]),
     }));
     assert_eq!(run("area", square), Value::Float(9.0));
     assert_eq!(run("area", Value::Int(2)), Value::Float(0.0));
@@ -386,7 +386,7 @@ component C {
     let point = |x: f64, y: f64| {
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([Value::Float(x), Value::Float(y)]),
+            fields: viso_behavior::Fields::from([Value::Float(x), Value::Float(y)]),
         }))
     };
     assert_eq!(c.states(), &[point(2.0, 1.0), Value::Float(0.0)]);
@@ -965,7 +965,7 @@ component Lengths {
         lengths.states()[1],
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([mixed([0.0, 0.0, 2.0, 0.0, 0.0])]),
+            fields: viso_behavior::Fields::from([mixed([0.0, 0.0, 2.0, 0.0, 0.0])]),
         })),
         "a field default widens"
     );
@@ -981,7 +981,7 @@ component Lengths {
         lengths.states()[2],
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([edge.clone(), edge.clone(), edge.clone(), edge]),
+            fields: viso_behavior::Fields::from([edge.clone(), edge.clone(), edge.clone(), edge]),
         }))
     );
 }
@@ -1023,13 +1023,13 @@ component C {
     let friend = |name: &str| {
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([Value::str(name)]),
+            fields: viso_behavior::Fields::from([Value::str(name)]),
         }))
     };
     let card = |best: Value| {
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([best]),
+            fields: viso_behavior::Fields::from([best]),
         }))
     };
     call(&mut vm, &mut c, "pick", &[card(friend("Ada"))]).expect("pick");

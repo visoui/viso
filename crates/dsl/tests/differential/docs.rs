@@ -755,7 +755,7 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
                 t!(vm, 1, 4, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r2.clone()); a.push(r3.clone()); r4 = t!(vm, 1, 5, rt::native(vm, 0, a)); }
                 t!(vm, 1, 5, rt::tick(vm));
-                r5 = t!(vm, 1, 6, rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r4.clone()])));
+                r5 = t!(vm, 1, 6, rt::make(vm, 0, [r0.clone(), r1.clone(), r4.clone()]));
                 t!(vm, 1, 6, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 1, std::mem::take(&mut r5)));
             }
@@ -1314,7 +1314,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                     None => { t!(vm, 10, 11, rt::depth(vm, depth)); c9(vm, inst, depth + 1)? }
                 };
                 t!(vm, 10, 11, rt::tick(vm));
-                r11 = t!(vm, 10, 12, rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r2.clone(), r3.clone(), r4.clone(), r5.clone(), r6.clone(), r7.clone(), r8.clone(), r9.clone(), r10.clone()])));
+                r11 = t!(vm, 10, 12, rt::make(vm, 0, [r0.clone(), r1.clone(), r2.clone(), r3.clone(), r4.clone(), r5.clone(), r6.clone(), r7.clone(), r8.clone(), r9.clone(), r10.clone()]));
                 t!(vm, 10, 12, rt::tick(vm));
                 r12 = k[1].clone();
                 t!(vm, 10, 13, rt::tick(vm));
@@ -1365,7 +1365,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                     None => { t!(vm, 10, 23, rt::depth(vm, depth)); c9(vm, inst, depth + 1)? }
                 };
                 t!(vm, 10, 23, rt::tick(vm));
-                r23 = t!(vm, 10, 24, rt::make(vm, 0, Box::from([r12.clone(), r14.clone(), r15.clone(), r13.clone(), r16.clone(), r17.clone(), r18.clone(), r19.clone(), r20.clone(), r21.clone(), r22.clone()])));
+                r23 = t!(vm, 10, 24, rt::make(vm, 0, [r12.clone(), r14.clone(), r15.clone(), r13.clone(), r16.clone(), r17.clone(), r18.clone(), r19.clone(), r20.clone(), r21.clone(), r22.clone()]));
                 t!(vm, 10, 24, rt::tick(vm));
                 r24 = k[2].clone();
                 t!(vm, 10, 25, rt::tick(vm));
@@ -1373,13 +1373,13 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                 t!(vm, 10, 26, rt::tick(vm));
                 r26 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 10, 27, rt::tick(vm));
-                r27 = t!(vm, 10, 28, rt::make(vm, 0, Box::from([r26.clone(), r26.clone(), r26.clone(), r26.clone(), r25.clone()])));
+                r27 = t!(vm, 10, 28, rt::make(vm, 0, [r26.clone(), r26.clone(), r26.clone(), r26.clone(), r25.clone()]));
                 t!(vm, 10, 28, rt::tick(vm));
                 r28 = Value::Float(f64::from_bits(0x3fe0000000000000));
                 t!(vm, 10, 29, rt::tick(vm));
                 r29 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 10, 30, rt::tick(vm));
-                r30 = t!(vm, 10, 31, rt::make(vm, 0, Box::from([r29.clone(), r29.clone(), r29.clone(), r28.clone(), r29.clone()])));
+                r30 = t!(vm, 10, 31, rt::make(vm, 0, [r29.clone(), r29.clone(), r29.clone(), r28.clone(), r29.clone()]));
                 t!(vm, 10, 31, rt::tick(vm));
                 r31 = match t!(vm, 10, 32, rt::memo_enter(vm, inst, 0)) {
                     Some(v) => v,
@@ -1421,7 +1421,7 @@ fn c10(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                     None => { t!(vm, 10, 39, rt::depth(vm, depth)); c9(vm, inst, depth + 1)? }
                 };
                 t!(vm, 10, 39, rt::tick(vm));
-                r39 = t!(vm, 10, 40, rt::make(vm, 0, Box::from([r24.clone(), r31.clone(), r32.clone(), r33.clone(), r34.clone(), r35.clone(), r27.clone(), r30.clone(), r36.clone(), r37.clone(), r38.clone()])));
+                r39 = t!(vm, 10, 40, rt::make(vm, 0, [r24.clone(), r31.clone(), r32.clone(), r33.clone(), r34.clone(), r35.clone(), r27.clone(), r30.clone(), r36.clone(), r37.clone(), r38.clone()]));
                 t!(vm, 10, 40, rt::tick(vm));
                 r40 = t!(vm, 10, 41, rt::list(vm, vec![r11.clone(), r23.clone(), r39.clone()]));
                 t!(vm, 10, 41, rt::tick(vm));
@@ -2288,7 +2288,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 0, 5, rt::tick(vm));
                 r6 = Value::Int(1);
                 t!(vm, 0, 6, rt::tick(vm));
-                r7 = t!(vm, 0, 7, rt::make(vm, 0, Box::from([r5.clone(), r6.clone()])));
+                r7 = t!(vm, 0, 7, rt::make(vm, 0, [r5.clone(), r6.clone()]));
                 t!(vm, 0, 7, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r1.clone()); a.push(r4.clone()); a.push(r3.clone()); a.push(r7.clone()); r8 = t!(vm, 0, 8, rt::native(vm, 3, a)); }
                 t!(vm, 0, 8, rt::tick(vm));
@@ -2334,7 +2334,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 0, 23, rt::tick(vm));
                 r22 = Value::Int(1);
                 t!(vm, 0, 24, rt::tick(vm));
-                r23 = t!(vm, 0, 25, rt::make(vm, 0, Box::from([r18.clone(), r22.clone()])));
+                r23 = t!(vm, 0, 25, rt::make(vm, 0, [r18.clone(), r22.clone()]));
                 t!(vm, 0, 25, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r1.clone()); a.push(r21.clone()); a.push(r23.clone()); r24 = t!(vm, 0, 26, rt::native(vm, 6, a)); }
                 t!(vm, 0, 26, rt::tick(vm));

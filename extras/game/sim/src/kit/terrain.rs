@@ -10,7 +10,6 @@
 //! operation is IEEE arithmetic or an integer hash, so a seed builds the
 //! same terrain on every target.
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::vec;
@@ -311,7 +310,7 @@ impl NativeValue for Terrain {
         let f = |v: f32| Value::Float(f64::from(v));
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
-            fields: Box::new([
+            fields: viso_behavior::Fields::from([
                 f(self.size),
                 f(self.height),
                 f(self.cell),

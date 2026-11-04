@@ -1,7 +1,6 @@
 //! The value of the prelude's `Theme` record a view reads when no theme is
 //! set.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 
 use crate::value::{Aggregate, Value};
@@ -121,6 +120,6 @@ fn build(palette: [u32; 14]) -> Value {
 fn record<const N: usize>(fields: [Value; N]) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag: 0,
-        fields: Box::new(fields),
+        fields: crate::Fields::from(fields),
     }))
 }

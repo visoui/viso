@@ -454,7 +454,7 @@ fn c8(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 8, 9, rt::tick(vm));
                 r8 = t!(vm, 8, 10, rt::field(&r7, 1));
                 t!(vm, 8, 10, rt::tick(vm));
-                r9 = t!(vm, 8, 11, rt::make(vm, 0, Box::from([r6.clone(), r8.clone()])));
+                r9 = t!(vm, 8, 11, rt::make(vm, 0, [r6.clone(), r8.clone()]));
                 t!(vm, 8, 11, rt::tick(vm));
                 t!(vm, 8, 12, rt::store_state(vm, inst, 3, r9.clone()));
                 t!(vm, 8, 12, rt::tick(vm));
@@ -997,7 +997,7 @@ fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
         match pc {
             0 => {
                 t!(vm, 14, 0, rt::tick(vm));
-                r1 = t!(vm, 14, 1, rt::make(vm, 0, Box::from([r0.clone()])));
+                r1 = t!(vm, 14, 1, rt::make(vm, 0, [r0.clone()]));
                 t!(vm, 14, 1, rt::tick(vm));
                 r2 = match t!(vm, 14, 2, rt::memo_enter(vm, inst, 1)) {
                     Some(v) => v,
@@ -1008,7 +1008,7 @@ fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 14, 3, rt::tick(vm));
                 r4 = Value::Float(t!(vm, 14, 4, rt::float(&r0)) + t!(vm, 14, 4, rt::float(&r3)));
                 t!(vm, 14, 4, rt::tick(vm));
-                r5 = t!(vm, 14, 5, rt::make(vm, 1, Box::from([r4.clone()])));
+                r5 = t!(vm, 14, 5, rt::make(vm, 1, [r4.clone()]));
                 t!(vm, 14, 5, rt::tick(vm));
                 r6 = match t!(vm, 14, 6, rt::memo_enter(vm, inst, 1)) {
                     Some(v) => v,
@@ -1505,7 +1505,7 @@ fn c30(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKin
                     None => { t!(vm, 30, 2, rt::depth(vm, depth)); c0(vm, inst, depth + 1)? }
                 };
                 t!(vm, 30, 2, rt::tick(vm));
-                r2 = t!(vm, 30, 3, rt::make(vm, 0, Box::from([r0.clone(), r1.clone()])));
+                r2 = t!(vm, 30, 3, rt::make(vm, 0, [r0.clone(), r1.clone()]));
                 t!(vm, 30, 3, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 30, std::mem::take(&mut r2)));
             }

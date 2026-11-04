@@ -1247,7 +1247,7 @@ mod tests {
                     Value::List(Rc::new(vec![Value::Nil, Value::Int(i64::MIN)])),
                     Value::Agg(Rc::new(Aggregate {
                         tag: 3,
-                        fields: Box::new([Value::Int(1)]),
+                        fields: crate::Fields::from([Value::Int(1)]),
                     })),
                 ]),
                 ext: Box::new([]),

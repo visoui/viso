@@ -92,7 +92,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 0, 12, rt::tick(vm));
                 r12 = Value::Float(f64::from_bits(0x0));
                 t!(vm, 0, 13, rt::tick(vm));
-                r13 = t!(vm, 0, 14, rt::make(vm, 0, Box::from([r11.clone(), r12.clone()])));
+                r13 = t!(vm, 0, 14, rt::make(vm, 0, [r11.clone(), r12.clone()]));
                 t!(vm, 0, 14, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r10.clone()); a.push(r9.clone()); a.push(r8.clone()); a.push(r13.clone()); r14 = t!(vm, 0, 15, rt::native(vm, 2, a)); }
                 t!(vm, 0, 15, rt::tick(vm));
@@ -108,7 +108,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 0, 20, rt::tick(vm));
                 r20 = t!(vm, 0, 21, rt::arith(ArithOp::new(Arith::Mul, Num::F32), &r18, &r19));
                 t!(vm, 0, 21, rt::tick(vm));
-                r21 = t!(vm, 0, 22, rt::make(vm, 0, Box::from([r17.clone(), r20.clone()])));
+                r21 = t!(vm, 0, 22, rt::make(vm, 0, [r17.clone(), r20.clone()]));
                 t!(vm, 0, 22, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r16.clone()); a.push(r15.clone()); a.push(r8.clone()); a.push(r21.clone()); r22 = t!(vm, 0, 23, rt::native(vm, 2, a)); }
                 t!(vm, 0, 23, rt::tick(vm));
@@ -226,7 +226,7 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 1, 23, rt::tick(vm));
                 r22 = t!(vm, 1, 24, rt::arith(ArithOp::new(Arith::Add, Num::F32), &r20, &r21));
                 t!(vm, 1, 24, rt::tick(vm));
-                r23 = t!(vm, 1, 25, rt::make(vm, 0, Box::from([r19.clone(), r22.clone()])));
+                r23 = t!(vm, 1, 25, rt::make(vm, 0, [r19.clone(), r22.clone()]));
                 t!(vm, 1, 25, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(r16.clone()); a.push(r15.clone()); a.push(r9.clone()); a.push(r23.clone()); r24 = t!(vm, 1, 26, rt::native(vm, 2, a)); }
                 t!(vm, 1, 26, rt::tick(vm));

@@ -684,7 +684,7 @@ impl Lower<'_> {
                     "{} = {};",
                     r(dst.into()),
                     t(&format!(
-                        "rt::make(vm, {}, Box::from([{}]))",
+                        "rt::make(vm, {}, [{}])",
                         e[0],
                         self.clones(&e[2..2 + n])
                     ))

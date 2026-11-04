@@ -3,7 +3,6 @@
 //! run time they only compare ticks and never accumulate floating-point time;
 //! as values they snapshot, replay and migrate like any other state.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 
 use viso_behavior::native::{NativeFunction, NativeValue, SchemaTy, Ticks};
@@ -109,7 +108,7 @@ fn pair(value: &Value) -> Option<(i64, i64)> {
 fn aggregate(first: i64, second: i64) -> Value {
     Value::Agg(Rc::new(Aggregate {
         tag: 0,
-        fields: Box::new([Value::Int(first), Value::Int(second)]),
+        fields: viso_behavior::Fields::from([Value::Int(first), Value::Int(second)]),
     }))
 }
 

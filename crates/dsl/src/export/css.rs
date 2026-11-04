@@ -770,7 +770,11 @@ mod tests {
         assert!(peak > 1.03, "it rings past its end: {css}");
         let value = Value::Agg(std::rc::Rc::new(viso_behavior::Aggregate {
             tag: SPRING,
-            fields: Box::new([Value::Float(300.0), Value::Float(10.0), Value::Float(1.0)]),
+            fields: viso_behavior::Fields::from([
+                Value::Float(300.0),
+                Value::Float(10.0),
+                Value::Float(1.0),
+            ]),
         }));
         assert_eq!(
             duration(&value, 0.2),

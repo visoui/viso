@@ -710,7 +710,7 @@ mod tests {
     fn locale(tag: &str) -> Value {
         Value::Agg(Rc::new(crate::Aggregate {
             tag: 0,
-            fields: Box::new([Value::str(tag)]),
+            fields: crate::Fields::from([Value::str(tag)]),
         }))
     }
 
@@ -807,7 +807,7 @@ mod tests {
         let agg = |fields: Vec<Value>| {
             Value::Agg(Rc::new(crate::Aggregate {
                 tag: 0,
-                fields: fields.into_boxed_slice(),
+                fields: fields.into(),
             }))
         };
         let at = agg(vec![

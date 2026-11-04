@@ -106,7 +106,7 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
                 t!(vm, 0, 21, rt::tick(vm));
                 r24 = Value::Float(t!(vm, 0, 22, rt::float(&r23)) + t!(vm, 0, 22, rt::float(&r22)));
                 t!(vm, 0, 22, rt::tick(vm));
-                r25 = t!(vm, 0, 23, rt::make(vm, 0, Box::from([r24.clone(), r22.clone(), r12.clone()])));
+                r25 = t!(vm, 0, 23, rt::make(vm, 0, [r24.clone(), r22.clone(), r12.clone()]));
                 t!(vm, 0, 23, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r25)));
             }
@@ -720,7 +720,7 @@ fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
                 t!(vm, 3, 2, rt::tick(vm));
                 r2 = Value::Int(3);
                 t!(vm, 3, 3, rt::tick(vm));
-                r3 = t!(vm, 3, 4, rt::make(vm, 0, Box::from([r0.clone(), r1.clone(), r2.clone()])));
+                r3 = t!(vm, 3, 4, rt::make(vm, 0, [r0.clone(), r1.clone(), r2.clone()]));
                 t!(vm, 3, 4, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 3, std::mem::take(&mut r3)));
             }
