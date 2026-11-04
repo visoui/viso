@@ -9,6 +9,7 @@
 //! scratch keep their capacity, and only a new set of components makes a
 //! table.
 
+mod access;
 mod command;
 mod component;
 mod event;
@@ -17,6 +18,7 @@ mod query;
 mod store;
 mod table;
 
+pub use access::{Access, Lent};
 pub(crate) use command::Buffer;
 pub use command::{CommandError, Commands, MAX_WRITERS, Mark, Writer, is_pending};
 pub use component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};

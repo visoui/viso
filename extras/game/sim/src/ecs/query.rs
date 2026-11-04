@@ -57,9 +57,9 @@ impl Query {
         self.update(store);
         self.tables
             .iter()
-            .map(|&at| &store.tables[at as usize])
-            .filter(|t| t.len() > 0)
-            .map(|table| Chunk { table })
+            .map(|&at| (at, &store.tables[at as usize]))
+            .filter(|(_, t)| t.len() > 0)
+            .map(|(index, table)| Chunk { table, index })
     }
 
     /// The entities it matches.
@@ -76,6 +76,8 @@ impl Query {
 #[derive(Debug, Clone, Copy)]
 pub struct Chunk<'s> {
     table: &'s Table,
+    /// The table's index in its store.
+    pub(crate) index: u32,
 }
 
 impl<'s> Chunk<'s> {
@@ -92,17 +94,20 @@ impl<'s> Chunk<'s> {
         &self.table.entities
     }
 
-    /// The values of `field`, a row each, if the table holds its component.
+    /// The values of `field`, a row each, if the table holds its component
+    /// and no system writing it in place holds the column.
     pub fn get<T: FieldType>(&self, field: Field<T>) -> Option<&'s [T]> {
         let c = self.table.find(field.component)?;
         let column = self.table.span(c).start + usize::from(field.index);
-        self.table.columns.get(column)?.typed::<T>()
+        let values = self.table.columns.get(column)?.typed::<T>()?;
+        (values.len() == self.table.len()).then_some(values)
     }
 
     /// The tick each row's `component` last changed.
     pub fn changed(&self, component: ComponentId) -> Option<&'s [u32]> {
         let c = self.table.find(component)?;
-        Some(&self.table.changed[c])
+        let changed = &self.table.changed[c];
+        (changed.len() == self.table.len()).then_some(&changed[..])
     }
 
     /// The rows whose `component` changed at or after `tick`; a spawn and an

@@ -340,7 +340,8 @@ impl ComponentStore {
         let table = &self.tables[at.table as usize];
         let c = table.find(field.component)?;
         let column = &table.columns[table.span(c).start + usize::from(field.index)];
-        column.typed::<T>().map(|v| v[at.row as usize])
+        // A column lent to a system writing it in place reads as absent.
+        column.typed::<T>()?.get(at.row as usize).copied()
     }
 
     /// The tokens of `id`'s `component` into `out`, which it clears; whether
@@ -354,6 +355,12 @@ impl ComponentStore {
         let Some(c) = table.find(component) else {
             return false;
         };
+        if table.columns[table.span(c)]
+            .iter()
+            .any(|col| col.len() != table.len())
+        {
+            return false;
+        }
         out.extend(
             table.columns[table.span(c)]
                 .iter()
@@ -375,7 +382,7 @@ impl ComponentStore {
         let at = self.entities.live(id)?;
         let table = &self.tables[at.table as usize];
         let c = table.find(component)?;
-        Some(table.changed[c][at.row as usize])
+        table.changed[c].get(at.row as usize).copied()
     }
 
     /// Applies what every writer of `commands` wrote, writer by writer, each

@@ -84,8 +84,20 @@ fn bench(c: &mut Criterion) {
 
 criterion_group!(benches, bench);
 
-/// Moves `Pos` by `Vel` for the entities of its quarter of the swarm.
-struct Mover(u32);
+/// Moves `Pos` by `Vel` for the entities of its quarter of the swarm,
+/// through commands or, owning its quarter's own position `Pos{k}`, in place.
+struct Mover(u32, bool);
+
+impl Mover {
+    fn pos(&self, store: &ComponentStore) -> viso_game::ecs::ComponentId {
+        let name = if self.1 {
+            format!("Pos{}", self.0)
+        } else {
+            "Pos".to_owned()
+        };
+        store.component(&name).unwrap()
+    }
+}
 
 impl viso_game::RustSystem for Mover {
     fn name(&self) -> &str {
@@ -93,23 +105,27 @@ impl viso_game::RustSystem for Mover {
     }
     fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
         let fields = [("x", FieldKind::F32), ("y", FieldKind::F32)];
-        components
-            .register("Pos", &fields)
-            .map_err(|e| e.to_string())?;
-        components
-            .register("Vel", &fields)
-            .map_err(|e| e.to_string())?;
+        for name in ["Pos".to_owned(), "Vel".to_owned(), format!("Pos{}", self.0)] {
+            components
+                .register(&name, &fields)
+                .map_err(|e| e.to_string())?;
+        }
         components
             .register(&format!("Q{}", self.0), &[])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    fn access(&self, components: &ComponentStore) -> viso_game::ecs::Access {
+        let access = viso_game::ecs::Access::new();
+        if self.1 {
+            access.write(self.pos(components))
+        } else {
+            access
+        }
+    }
     fn start(&self, cx: &mut viso_game::SystemCx<'_>) -> Result<(), String> {
         let store = cx.components();
-        let (pos, vel) = (
-            store.component("Pos").unwrap(),
-            store.component("Vel").unwrap(),
-        );
+        let (pos, vel) = (self.pos(store), store.component("Vel").unwrap());
         let q = store.component(&format!("Q{}", self.0)).unwrap();
         for i in 0..N / 4 {
             let f = i as f32;
@@ -125,10 +141,7 @@ impl viso_game::RustSystem for Mover {
     }
     fn run(&self, cx: &mut viso_game::SystemCx<'_>) -> Result<(), String> {
         let store = cx.components();
-        let (pos, vel) = (
-            store.component("Pos").unwrap(),
-            store.component("Vel").unwrap(),
-        );
+        let (pos, vel) = (self.pos(store), store.component("Vel").unwrap());
         let q = store.component(&format!("Q{}", self.0)).unwrap();
         let (px, py) = (
             store.field::<f32>(pos, "x").unwrap(),
@@ -140,21 +153,26 @@ impl viso_game::RustSystem for Mover {
         );
         let mut query = Query::new(&[pos, vel, q], &[]);
         for chunk in query.chunks(store) {
-            let (ids, dx, dy) = (
-                chunk.entities(),
-                chunk.get(vx).unwrap(),
-                chunk.get(vy).unwrap(),
-            );
-            for row in 0..chunk.len() {
-                cx.commands().add(ids[row], px, dx[row]);
-                cx.commands().add(ids[row], py, dy[row]);
+            let (dx, dy) = (chunk.get(vx).unwrap(), chunk.get(vy).unwrap());
+            if self.1 {
+                let [xs, ys] = cx.write_n(&chunk, [px, py]).ok_or("not lent")?;
+                for i in 0..xs.len() {
+                    xs[i] += dx[i];
+                    ys[i] += dy[i];
+                }
+            } else {
+                let ids = chunk.entities();
+                for row in 0..chunk.len() {
+                    cx.commands().add(ids[row], px, dx[row]);
+                    cx.commands().add(ids[row], py, dy[row]);
+                }
             }
         }
         Ok(())
     }
 }
 
-fn scheduler(threads: usize) -> viso_game::Scheduler {
+fn scheduler(threads: usize, in_place: bool) -> viso_game::Scheduler {
     use std::rc::Rc;
     use viso_behavior::{Budget, Vm};
     use viso_dsl::frontend::{Origin, compile_file_for};
@@ -174,18 +192,23 @@ fn scheduler(threads: usize) -> viso_game::Scheduler {
     let mut game = viso_game::Scheduler::new(vm).expect("start");
     game.set_threads(threads);
     for k in 0..4 {
-        game.add_system(std::sync::Arc::new(Mover(k)))
+        game.add_system(std::sync::Arc::new(Mover(k, in_place)))
             .expect("added");
     }
     game
 }
 
 fn bench_systems(c: &mut Criterion) {
-    for threads in [1, 4] {
-        let mut game = scheduler(threads);
-        c.bench_function(&format!("ecs_move_100k/4_systems_{threads}_threads"), |b| {
-            b.iter(|| game.step(1));
-        });
+    for (threads, in_place) in [(1, false), (4, false), (1, true), (4, true)] {
+        let mut game = scheduler(threads, in_place);
+        let how = if in_place { "in_place" } else { "commands" };
+        c.bench_function(
+            &format!("ecs_move_100k/4_systems_{how}_{threads}_threads"),
+            |b| {
+                b.iter(|| game.step(1));
+            },
+        );
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
 }
 

@@ -638,3 +638,133 @@ fn parallel_rust_systems_match_the_serial_run_bit_for_bit() {
     assert_eq!(run(3), serial);
     assert_eq!(run(8), serial);
 }
+
+/// What the readers saw: the reader and the sum it read.
+type Seen = Arc<Mutex<Vec<(usize, f32)>>>;
+
+/// Moves `P{k}` by its velocity in place; with `read_other`, reads the
+/// position of swarm `k - 1` too, declaring it or not.
+struct InPlace {
+    k: usize,
+    read_other: Option<bool>,
+    seen: Arc<Mutex<Vec<(usize, f32)>>>,
+}
+
+impl RustSystem for InPlace {
+    fn name(&self) -> &str {
+        ["P0", "P1", "P2", "P3"][self.k]
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        let fields = [("x", FieldKind::F32), ("v", FieldKind::F32)];
+        components
+            .register(&format!("P{}", self.k), &fields)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn access(&self, components: &ComponentStore) -> viso_game::ecs::Access {
+        let mine = components.component(&format!("P{}", self.k)).unwrap();
+        let access = viso_game::ecs::Access::new().write(mine);
+        match (self.read_other, self.k.checked_sub(1)) {
+            (Some(true), Some(o)) => access.read(components.component(&format!("P{o}")).unwrap()),
+            _ => access,
+        }
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let mine = cx.components().component(&format!("P{}", self.k)).unwrap();
+        for i in 0..100 {
+            let v = cx.random() as f32 + i as f32;
+            cx.commands()
+                .spawn(&[(mine, &[Token::F32(0.0), Token::F32(v)])])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let mine = store.component(&format!("P{}", self.k)).unwrap();
+        let (x, v) = (
+            store.field::<f32>(mine, "x").unwrap(),
+            store.field::<f32>(mine, "v").unwrap(),
+        );
+        let mut query = Query::new(&[mine], &[]);
+        for chunk in query.chunks(store) {
+            let [xs, vs] = cx.write_n(&chunk, [x, v]).ok_or("not lent")?;
+            for (x, v) in xs.iter_mut().zip(vs.iter()) {
+                *x += *v;
+            }
+        }
+        if let (Some(_), Some(o)) = (self.read_other, self.k.checked_sub(1)) {
+            let other = store.component(&format!("P{o}")).unwrap();
+            let ox = store.field::<f32>(other, "x").unwrap();
+            let mut query = Query::new(&[other], &[]);
+            for chunk in query.chunks(store) {
+                let xs = chunk.get(ox).ok_or("the other swarm is lent")?;
+                self.seen.lock().unwrap().push((self.k, xs.iter().sum()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn in_place_game(threads: usize, read_other: Option<bool>) -> (Scheduler, Seen) {
+    let mut game = game();
+    game.set_threads(threads);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    for k in 0..4 {
+        game.add_system(Arc::new(InPlace {
+            k,
+            read_other,
+            seen: seen.clone(),
+        }))
+        .expect("added");
+    }
+    (game, seen)
+}
+
+#[test]
+fn in_place_writes_land_and_match_across_threads() {
+    let hashes = |threads| {
+        let (mut game, _) = in_place_game(threads, None);
+        (0..5)
+            .map(|_| {
+                game.step(1);
+                assert!(game.faults().is_empty(), "{:?}", game.faults());
+                game.snapshot().hash()
+            })
+            .collect::<Vec<_>>()
+    };
+    let serial = hashes(1);
+    assert_eq!(hashes(4), serial);
+    let (mut game, _) = in_place_game(1, None);
+    game.step(3);
+    let store = game.world().components();
+    let p0 = store.component("P0").unwrap();
+    let (x, v) = (
+        store.field::<f32>(p0, "x").unwrap(),
+        store.field::<f32>(p0, "v").unwrap(),
+    );
+    let mut query = Query::new(&[p0], &[]);
+    for chunk in query.chunks(&store) {
+        let (xs, vs) = (chunk.get(x).unwrap(), chunk.get(v).unwrap());
+        assert!(xs.iter().zip(vs).all(|(x, v)| *x == 3.0 * v));
+        assert!(chunk.changed_since(p0, 2).count() == chunk.len());
+    }
+}
+
+#[test]
+fn a_declared_reader_waits_for_the_writer_and_an_undeclared_one_finds_nothing() {
+    let (mut game, seen) = in_place_game(4, Some(true));
+    game.step(2);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    // Each reader ran after the writer it reads: it saw this tick's moves.
+    let serial = {
+        let (mut g, s) = in_place_game(1, Some(true));
+        g.step(2);
+        s.lock().unwrap().clone()
+    };
+    assert_eq!(*seen.lock().unwrap(), serial);
+    let (mut game, _) = in_place_game(4, Some(false));
+    game.step(1);
+    // Undeclared, P1..P3 run beside the writer of what they read.
+    assert_eq!(game.take_faults().len(), 3);
+}

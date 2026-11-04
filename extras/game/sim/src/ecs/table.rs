@@ -117,6 +117,22 @@ impl Column {
         any.downcast_ref::<Vec<T>>().map(Vec::as_slice)
     }
 
+    pub(crate) fn typed_mut<T: FieldType>(&mut self) -> Option<&mut [T]> {
+        let any: &mut dyn core::any::Any = match self {
+            Column::F32(v) => v,
+            Column::F64(v) => v,
+            Column::I64(v) => v,
+            Column::Bool(v) => v,
+            Column::Entity(v) => v,
+        };
+        any.downcast_mut::<Vec<T>>().map(Vec::as_mut_slice)
+    }
+
+    /// An empty column of its kind, which allocates nothing.
+    pub(crate) fn empty_like(&self) -> Column {
+        Column::new(self.kind())
+    }
+
     fn encode(&self, enc: &mut Encoder) {
         enc.write_u8(self.kind() as u8);
         match self {

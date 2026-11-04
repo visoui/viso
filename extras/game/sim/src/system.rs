@@ -6,7 +6,10 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::TickInput;
-use crate::ecs::{Component, ComponentStore, EventId, Moment, Token, Writer};
+use crate::ecs::{
+    Access, Chunk, Component, ComponentStore, EventId, Field, FieldType, Lent, Moment, Token,
+    Writer,
+};
 
 /// The phase of a tick a Rust system runs in, after the phase's `.vs`
 /// hooks.
@@ -71,6 +74,17 @@ pub trait RustSystem: Send + Sync + 'static {
         Ok(())
     }
 
+    /// What it reads and what it writes in place, by the store's ids: asked
+    /// once its component types are registered, again when the world
+    /// rebuilds or restores. Systems whose accesses conflict run one after
+    /// the other in registration order, the rest side by side; a system
+    /// reading what another of its phase writes in place without saying so
+    /// finds it absent. In-place writes are not discarded by a fault.
+    fn access(&self, components: &ComponentStore) -> Access {
+        let _ = components;
+        Access::default()
+    }
+
     /// Runs once when the game starts, after the module's start hooks, and
     /// when the world rebuilds: where it spawns what the game begins with.
     ///
@@ -101,6 +115,8 @@ pub struct SystemCx<'a> {
     /// Its random stream's state.
     pub(crate) rng: u64,
     pub(crate) writer: Writer<'a>,
+    /// The columns it writes in place.
+    pub(crate) lent: &'a mut Lent,
 }
 
 impl<'a> SystemCx<'a> {
@@ -140,6 +156,22 @@ impl<'a> SystemCx<'a> {
     /// another shape is skipped.
     pub fn events_of<T: Component + 'a>(&self, event: EventId) -> impl Iterator<Item = T> + 'a {
         self.events(event).filter_map(T::read)
+    }
+
+    /// The values of `field` in `chunk`'s table, written in place: a
+    /// component its [`access`](RustSystem::access) writes. Every row counts
+    /// as changed this tick. `None` for a component it does not write.
+    pub fn write<T: FieldType>(&mut self, chunk: &Chunk<'_>, field: Field<T>) -> Option<&mut [T]> {
+        self.lent.values(chunk, field)
+    }
+
+    /// Several fields of one type at once, as [`write`](Self::write).
+    pub fn write_n<T: FieldType, const N: usize>(
+        &mut self,
+        chunk: &Chunk<'_>,
+        fields: [Field<T>; N],
+    ) -> Option<[&mut [T]; N]> {
+        self.lent.values_n(chunk, fields)
     }
 
     /// Its component commands.

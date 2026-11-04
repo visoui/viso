@@ -17,7 +17,7 @@ pub use viso_schema::game::Rebuild;
 use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
-use super::ecs::{Buffer, ComponentStore, Mark, Propagation, Writer};
+use super::ecs::{Access, Buffer, ComponentStore, Lent, Mark, Propagation, Writer};
 use super::history::{History, ReplayError, Replayed};
 use super::input::InputLatch;
 use super::kit::{Kit, Stage};
@@ -276,6 +276,13 @@ pub struct Scheduler {
     rust_run: Vec<usize>,
     rust_inputs: Vec<TickInput>,
     rust_results: Vec<Result<(), String>>,
+    rust_run_batch: Vec<usize>,
+    rust_batch_results: Vec<Result<(), String>>,
+    /// Each Rust system's access, asked again when `None`.
+    access: Option<Vec<Access>>,
+    /// Each Rust system's lent columns, and its batch in a run.
+    lent: Vec<Lent>,
+    batch: Vec<usize>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -381,10 +388,15 @@ impl Scheduler {
             linker: None,
             rust: Vec::new(),
             propagation: Propagation::default(),
-            threads: default_threads(),
+            threads: 1,
             rust_run: Vec::new(),
             rust_inputs: Vec::new(),
             rust_results: Vec::new(),
+            rust_run_batch: Vec::new(),
+            rust_batch_results: Vec::new(),
+            access: None,
+            lent: Vec::new(),
+            batch: Vec::new(),
             instances,
         })
     }
@@ -751,6 +763,7 @@ impl Scheduler {
         for k in 0..self.rust.len() {
             self.init_rust(k)?;
         }
+        self.access = None;
         if self.hooks.start.is_empty() && self.rust.is_empty() {
             return Ok(());
         }
@@ -1244,6 +1257,7 @@ impl Scheduler {
             snapshot.physics.as_deref(),
         );
         self.world.restore_components(snapshot.components.clone());
+        self.access = None;
         restored.degraded = snapshot.physics.is_none() || loaded.is_err();
         self.rewind_to(snapshot.tick);
         restored
@@ -1543,6 +1557,7 @@ impl Scheduler {
         self.rust.push(system);
         let k = self.rust.len() - 1;
         let faults = self.faults.len();
+        self.access = None;
         let started = self.init_rust(k).and_then(|()| {
             self.world.stamp(self.clock.tick(), START_POINT);
             self.run_rust_systems(Which::Start(Some(k)));
@@ -1596,14 +1611,16 @@ impl Scheduler {
         self.rust.iter().any(|s| s.phase() == phase)
     }
 
-    /// The threads a phase's Rust systems may run on: the machine's, at most
-    /// eight, by default; one where threads are not available.
+    /// The threads a phase's Rust systems may run on; one by default.
     pub fn threads(&self) -> usize {
         self.threads
     }
 
     /// Sets the threads a phase's Rust systems may run on; one runs them in
-    /// turn. Either way the result is the same, bit for bit.
+    /// turn, and so does a target without threads. Either way the result is
+    /// the same, bit for bit. A batch of systems runs on threads scoped to
+    /// it, which costs some microseconds each tick: worth it when the
+    /// systems' own work is far larger.
     pub fn set_threads(&mut self, threads: usize) {
         self.threads = threads.max(1);
     }
@@ -1644,12 +1661,70 @@ impl Scheduler {
             inputs: &self.rust_inputs,
             rust: &self.rust,
         };
-        let threads = self.threads.min(ks.len());
-        self.world.with_commands(|store, commands| {
-            commands.reserve(base + run.rust.len());
-            let buffers = &mut commands.buffers[base..base + run.rust.len()];
-            run.all(store, buffers, &ks, &mut results, threads);
-        });
+        if self.access.is_none() {
+            let store = self.world.components();
+            self.access = Some(self.rust.iter().map(|r| r.access(&store)).collect());
+        }
+        let access = self.access.as_deref().unwrap_or_default();
+        self.lent.resize_with(self.rust.len(), Lent::default);
+        // Each system's batch: one past the last earlier one it conflicts with.
+        self.batch.clear();
+        for (i, &k) in ks.iter().enumerate() {
+            let after = ks[..i]
+                .iter()
+                .zip(&self.batch)
+                .filter(|&(&j, _)| access[j].conflicts(&access[k]))
+                .map(|(_, &b)| b + 1)
+                .max()
+                .unwrap_or(0);
+            self.batch.push(after);
+        }
+        let batches = self.batch.iter().max().map_or(0, |&b| b + 1);
+        let tick = run.tick as u32;
+        for b in 0..batches {
+            let lends = ks
+                .iter()
+                .zip(&self.batch)
+                .any(|(&k, &kb)| kb == b && !access[k].writes.is_empty());
+            if lends {
+                self.world.with_components_mut(|store| {
+                    for (&k, _) in ks.iter().zip(&self.batch).filter(|&(_, &kb)| kb == b) {
+                        store.lend(&access[k].writes, &mut self.lent[k], tick);
+                    }
+                });
+            }
+            let mut in_batch = mem::take(&mut self.rust_run_batch);
+            in_batch.clear();
+            in_batch.extend(
+                ks.iter()
+                    .zip(&self.batch)
+                    .filter(|&(_, &kb)| kb == b)
+                    .map(|(&k, _)| k),
+            );
+            let mut batch_results = mem::take(&mut self.rust_batch_results);
+            batch_results.clear();
+            batch_results.resize(in_batch.len(), Ok(()));
+            let threads = self.threads.min(in_batch.len());
+            let lent = &mut self.lent;
+            self.world.with_commands(|store, commands| {
+                commands.reserve(base + run.rust.len());
+                let buffers = &mut commands.buffers[base..base + run.rust.len()];
+                run.all(store, buffers, lent, &in_batch, &mut batch_results, threads);
+            });
+            if lends {
+                self.world.with_components_mut(|store| {
+                    for &k in &in_batch {
+                        store.take_back(&mut self.lent[k]);
+                    }
+                });
+            }
+            for (&k, result) in in_batch.iter().zip(batch_results.drain(..)) {
+                let at = ks.iter().position(|&j| j == k).expect("in the run");
+                results[at] = result;
+            }
+            self.rust_run_batch = in_batch;
+            self.rust_batch_results = batch_results;
+        }
         for (i, &k) in ks.iter().enumerate() {
             if let Err(message) = mem::replace(&mut results[i], Ok(())) {
                 self.world.discard_components(base + k, Mark::default());
@@ -1917,7 +1992,13 @@ struct RustRun<'a> {
 
 impl RustRun<'_> {
     /// Runs Rust system `k` writing into `buffer`, its own.
-    fn one(&self, store: &ComponentStore, buffer: &mut Buffer, k: usize) -> Result<(), String> {
+    fn one(
+        &self,
+        store: &ComponentStore,
+        buffer: &mut Buffer,
+        lent: &mut Lent,
+        k: usize,
+    ) -> Result<(), String> {
         let writer = self.base + k;
         let mut cx = SystemCx {
             tick: self.tick,
@@ -1926,6 +2007,7 @@ impl RustRun<'_> {
             players: self.inputs,
             rng: stream_seed(self.rng, self.tick, self.point, writer),
             writer: Writer::over(store, buffer),
+            lent,
         };
         let system = &self.rust[k];
         if self.start {
@@ -1942,6 +2024,7 @@ impl RustRun<'_> {
         &self,
         store: &ComponentStore,
         buffers: &mut [Buffer],
+        lent: &mut [Lent],
         ks: &[usize],
         results: &mut [Result<(), String>],
         threads: usize,
@@ -1950,18 +2033,21 @@ impl RustRun<'_> {
         if threads > 1 {
             let per = ks.len().div_ceil(threads);
             std::thread::scope(|scope| {
-                let (mut buffers, mut results, mut ks, mut offset) = (buffers, results, ks, 0);
+                let (mut buffers, mut lent, mut results, mut ks, mut offset) =
+                    (buffers, lent, results, ks, 0);
                 let mut here = None;
                 while !ks.is_empty() {
                     let take = per.min(ks.len());
                     let (chunk, rest) = ks.split_at(take);
                     let end = chunk[take - 1] + 1 - offset;
                     let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
+                    let (lents, more_lent) = mem::take(&mut lent).split_at_mut(end);
                     let (res, more_res) = mem::take(&mut results).split_at_mut(take);
                     let first = offset;
                     let job = move || {
                         for (i, &k) in chunk.iter().enumerate() {
-                            res[i] = self.one(store, &mut bufs[k - first], k);
+                            res[i] =
+                                self.one(store, &mut bufs[k - first], &mut lents[k - first], k);
                         }
                     };
                     if here.is_none() {
@@ -1969,7 +2055,8 @@ impl RustRun<'_> {
                     } else {
                         scope.spawn(job);
                     }
-                    (buffers, results, ks, offset) = (more, more_res, rest, offset + end);
+                    (buffers, lent, results, ks, offset) =
+                        (more, more_lent, more_res, rest, offset + end);
                 }
                 if let Some(mut job) = here {
                     job();
@@ -1979,20 +2066,8 @@ impl RustRun<'_> {
         }
         let _ = threads;
         for (i, &k) in ks.iter().enumerate() {
-            results[i] = self.one(store, &mut buffers[k], k);
+            results[i] = self.one(store, &mut buffers[k], &mut lent[k], k);
         }
-    }
-}
-
-/// The threads a phase's Rust systems run on by default.
-fn default_threads() -> usize {
-    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-    {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
-    }
-    #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
-    {
-        1
     }
 }
 
