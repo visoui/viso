@@ -540,7 +540,7 @@ impl Bodies {
 
 /// A buffered world command.
 #[derive(Debug, Clone)]
-pub(super) enum Command {
+pub(crate) enum Command {
     Spawn(EntityId, SpawnDesc),
     Walk(EntityId, f32, f32),
     Jump(EntityId, f32),
@@ -549,6 +549,81 @@ pub(super) enum Command {
     Control(EntityId, Control),
     /// Adds to a vehicle's throttle and steer, making the entity one.
     Drive(EntityId, f32, f32),
+}
+
+/// The committed bodies as a Rust system reads them, by entity: every
+/// body is an entity of the component store, so components and bodies
+/// share ids. A body spawned this tick appears from its commit on.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyView<'a> {
+    b: &'a Bodies,
+}
+
+impl<'a> BodyView<'a> {
+    pub(crate) fn new(b: &'a Bodies) -> BodyView<'a> {
+        BodyView { b }
+    }
+
+    /// The live bodies.
+    pub fn len(&self) -> usize {
+        self.b.order.len()
+    }
+
+    /// Whether no body lives.
+    pub fn is_empty(&self) -> bool {
+        self.b.order.is_empty()
+    }
+
+    /// The live bodies' entities, in allocation order.
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = EntityId> + 'a {
+        let b = self.b;
+        b.order.iter().map(move |&slot| b.ids[slot as usize])
+    }
+
+    /// Whether `id` is a live body.
+    pub fn contains(&self, id: EntityId) -> bool {
+        self.b.live(id).is_some()
+    }
+
+    /// What `id` is, if it is a live body.
+    pub fn kind(&self, id: EntityId) -> Option<BodyKind> {
+        self.b.live(id).map(|s| self.b.kind[s])
+    }
+
+    /// Its tags, one bit per tag variant.
+    pub fn tags(&self, id: EntityId) -> Option<u64> {
+        self.b.live(id).map(|s| self.b.tags[s])
+    }
+
+    /// Whether it is a live body tagged `tag`.
+    pub fn has_tag(&self, id: EntityId, tag: Tag) -> bool {
+        self.tags(id).is_some_and(|t| t & tag.bit() != 0)
+    }
+
+    /// Its half extents, the collider's.
+    pub fn half_extents(&self, id: EntityId) -> Option<[f32; 3]> {
+        self.b.live(id).map(|s| self.b.half[s])
+    }
+
+    /// Its committed position.
+    pub fn position(&self, id: EntityId) -> Option<[f32; 3]> {
+        self.b.live(id).map(|s| self.b.pos[s])
+    }
+
+    /// Its velocity after the last step.
+    pub fn velocity(&self, id: EntityId) -> Option<[f32; 3]> {
+        self.b.live(id).map(|s| self.b.vel[s])
+    }
+
+    /// Whether it stood on something after the last step.
+    pub fn on_floor(&self, id: EntityId) -> bool {
+        self.b.live(id).is_some_and(|s| self.b.floor[s])
+    }
+
+    /// The horizontal direction it faces, a unit `(x, z)`.
+    pub fn facing(&self, id: EntityId) -> Option<[f32; 2]> {
+        self.b.live(id).map(|s| self.b.facing[s])
+    }
 }
 
 /// Where a hook's commands start, to discard them when it faults.
@@ -938,6 +1013,13 @@ impl GameWorld {
         Ok(())
     }
 
+    /// Buffers `commands` as writer `writer`'s, in order: a Rust system's.
+    pub(super) fn extend_commands(&self, writer: usize, commands: &mut Vec<Command>) {
+        self.commands
+            .borrow_mut()
+            .extend(commands.drain(..).map(|c| (writer, c)));
+    }
+
     /// Reserves the next free slot and buffers its spawn.
     pub(super) fn spawn(&self, desc: SpawnDesc) -> Result<EntityId, NativeError> {
         let system = self.writer()?;
@@ -1080,7 +1162,16 @@ impl GameWorld {
                 removed = true;
             }
         }
-        for (_, command) in commands.drain(..) {
+        for (_, mut command) in commands.drain(..) {
+            // A Rust system names the bodies it spawns by pending ids.
+            match &mut command {
+                Command::Spawn(id, _)
+                | Command::Walk(id, ..)
+                | Command::Jump(id, _)
+                | Command::Teleport(id, _)
+                | Command::Control(id, _)
+                | Command::Drive(id, ..) => *id = store.resolve_spawned(*id),
+            }
             let target = match command {
                 Command::Spawn(id, desc) => {
                     // Spawned and ended in one commit, it never lives.

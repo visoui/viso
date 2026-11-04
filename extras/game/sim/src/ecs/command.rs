@@ -20,6 +20,11 @@ pub fn is_pending(id: EntityId) -> bool {
     id.generation() >= PENDING_FLOOR
 }
 
+/// The writer whose spawn `id` is, while it is pending.
+pub(crate) fn pending_writer(id: EntityId) -> Option<usize> {
+    is_pending(id).then(|| (PENDING_TOP - id.generation()) as usize)
+}
+
 /// What `id` names once writer `writer`'s spawns took `ids`: itself unless
 /// it is one of them pending; a pending id of another writer, which it
 /// cannot have seen, names no entity.

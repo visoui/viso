@@ -28,7 +28,7 @@ use super::system::{
     COLLISION_POINT, RustSystem, START_POINT, SystemCx, SystemPhase, build_with, stream_seed,
 };
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
-use super::world::Bodies;
+use super::world::{self, Bodies};
 use super::{
     COLLISION, Clock, CollisionDelivery, CollisionEvent, EntityId, FIXED_UPDATE, FRAME_UPDATE,
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
@@ -282,6 +282,8 @@ pub struct Scheduler {
     access: Option<Vec<Access>>,
     /// Each Rust system's lent columns, and its batch in a run.
     lent: Vec<Lent>,
+    /// Each Rust system's body commands of a run.
+    rust_bodies: Vec<Vec<world::Command>>,
     batch: Vec<usize>,
 }
 
@@ -396,6 +398,7 @@ impl Scheduler {
             rust_batch_results: Vec::new(),
             access: None,
             lent: Vec::new(),
+            rust_bodies: Vec::new(),
             batch: Vec::new(),
             instances,
         })
@@ -1702,6 +1705,8 @@ impl Scheduler {
         }
         let access = self.access.as_deref().unwrap_or_default();
         self.lent.resize_with(self.rust.len(), Lent::default);
+        self.rust_bodies.resize_with(self.rust.len(), Vec::new);
+        let bodies = self.world.bodies();
         // Each system's batch: one past the last earlier one it conflicts with.
         self.batch.clear();
         for (i, &k) in ks.iter().enumerate() {
@@ -1740,11 +1745,22 @@ impl Scheduler {
             batch_results.clear();
             batch_results.resize(in_batch.len(), Ok(()));
             let threads = self.threads.min(in_batch.len());
-            let lent = &mut self.lent;
+            let own = Own {
+                lent: &mut self.lent,
+                bodies: &mut self.rust_bodies,
+            };
             self.world.with_commands(|store, commands| {
                 commands.reserve(base + run.rust.len());
                 let buffers = &mut commands.buffers[base..base + run.rust.len()];
-                run.all(store, buffers, lent, &in_batch, &mut batch_results, threads);
+                run.all(
+                    store,
+                    &bodies,
+                    buffers,
+                    own,
+                    &in_batch,
+                    &mut batch_results,
+                    threads,
+                );
             });
             if lends {
                 self.world.with_components_mut(|store| {
@@ -1761,6 +1777,12 @@ impl Scheduler {
             self.rust_batch_results = batch_results;
         }
         for (i, &k) in ks.iter().enumerate() {
+            if results[i].is_ok() {
+                self.world
+                    .extend_commands(base + k, &mut self.rust_bodies[k]);
+            } else {
+                self.rust_bodies[k].clear();
+            }
             if let Err(message) = mem::replace(&mut results[i], Ok(())) {
                 self.world.discard_components(base + k, Mark::default());
                 let fault = self.rust_fault(k, message);
@@ -2025,13 +2047,38 @@ struct RustRun<'a> {
     rust: &'a [Arc<dyn RustSystem>],
 }
 
+/// What each Rust system of a run owns besides its command buffer, by
+/// system index.
+struct Own<'a> {
+    lent: &'a mut [Lent],
+    bodies: &'a mut [Vec<world::Command>],
+}
+
+impl<'a> Own<'a> {
+    /// Its first `at` systems' and the rest.
+    fn split_at(self, at: usize) -> (Own<'a>, Own<'a>) {
+        let (lent, more_lent) = self.lent.split_at_mut(at);
+        let (bodies, more_bodies) = self.bodies.split_at_mut(at);
+        (
+            Own { lent, bodies },
+            Own {
+                lent: more_lent,
+                bodies: more_bodies,
+            },
+        )
+    }
+}
+
 impl RustRun<'_> {
-    /// Runs Rust system `k` writing into `buffer`, its own.
+    /// Runs Rust system `k` writing into `buffer` and `body_commands`, its
+    /// own.
     fn one(
         &self,
         store: &ComponentStore,
+        bodies: &Bodies,
         buffer: &mut Buffer,
         lent: &mut Lent,
+        body_commands: &mut Vec<world::Command>,
         k: usize,
     ) -> Result<(), String> {
         let writer = self.base + k;
@@ -2043,6 +2090,8 @@ impl RustRun<'_> {
             rng: stream_seed(self.rng, self.tick, self.point, writer),
             writer: Writer::over(store, buffer),
             lent,
+            bodies: world::BodyView::new(bodies),
+            body_commands,
         };
         let system = &self.rust[k];
         if self.start {
@@ -2055,11 +2104,13 @@ impl RustRun<'_> {
     /// Runs the Rust systems `ks`, ascending, each into its buffer of
     /// `buffers` (the Rust systems', by index), on up to `threads` threads,
     /// each taking a contiguous run of them and so its own buffers.
+    #[allow(clippy::too_many_arguments)]
     fn all(
         &self,
         store: &ComponentStore,
+        bodies: &Bodies,
         buffers: &mut [Buffer],
-        lent: &mut [Lent],
+        own: Own<'_>,
         ks: &[usize],
         results: &mut [Result<(), String>],
         threads: usize,
@@ -2068,21 +2119,28 @@ impl RustRun<'_> {
         if threads > 1 {
             let per = ks.len().div_ceil(threads);
             std::thread::scope(|scope| {
-                let (mut buffers, mut lent, mut results, mut ks, mut offset) =
-                    (buffers, lent, results, ks, 0);
+                let (mut buffers, mut own, mut results, mut ks, mut offset) =
+                    (buffers, own, results, ks, 0);
                 let mut here = None;
                 while !ks.is_empty() {
                     let take = per.min(ks.len());
                     let (chunk, rest) = ks.split_at(take);
                     let end = chunk[take - 1] + 1 - offset;
                     let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
-                    let (lents, more_lent) = mem::take(&mut lent).split_at_mut(end);
+                    let (mine, more_own) = own.split_at(end);
                     let (res, more_res) = mem::take(&mut results).split_at_mut(take);
                     let first = offset;
                     let job = move || {
                         for (i, &k) in chunk.iter().enumerate() {
-                            res[i] =
-                                self.one(store, &mut bufs[k - first], &mut lents[k - first], k);
+                            let j = k - first;
+                            res[i] = self.one(
+                                store,
+                                bodies,
+                                &mut bufs[j],
+                                &mut mine.lent[j],
+                                &mut mine.bodies[j],
+                                k,
+                            );
                         }
                     };
                     if here.is_none() {
@@ -2090,8 +2148,8 @@ impl RustRun<'_> {
                     } else {
                         scope.spawn(job);
                     }
-                    (buffers, lent, results, ks, offset) =
-                        (more, more_lent, more_res, rest, offset + end);
+                    (buffers, own, results, ks, offset) =
+                        (more, more_own, more_res, rest, offset + end);
                 }
                 if let Some(mut job) = here {
                     job();
@@ -2101,7 +2159,14 @@ impl RustRun<'_> {
         }
         let _ = threads;
         for (i, &k) in ks.iter().enumerate() {
-            results[i] = self.one(store, &mut buffers[k], &mut lent[k], k);
+            results[i] = self.one(
+                store,
+                bodies,
+                &mut buffers[k],
+                &mut own.lent[k],
+                &mut own.bodies[k],
+                k,
+            );
         }
     }
 }

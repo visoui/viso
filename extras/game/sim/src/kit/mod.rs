@@ -217,7 +217,7 @@ static KIT_METHODS: [NativeFunction; 18] = [
                     route.len()
                 )));
             }
-            let route: Rc<[[f32; 3]]> = route.iter().map(|p| p.to_array()).collect();
+            let route: alloc::sync::Arc<[[f32; 3]]> = route.iter().map(|p| p.to_array()).collect();
             if route.iter().flatten().any(|c| !c.is_finite()) {
                 return Err(NativeError::new("a patrol waypoint is finite"));
             }

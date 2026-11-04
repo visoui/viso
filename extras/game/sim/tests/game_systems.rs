@@ -13,7 +13,7 @@ use viso_game::ecs::{
     Component, ComponentStore, FieldKind, GlobalTransform, Hierarchy, Moment, Pose, Propagation,
     Query, Token, Transform,
 };
-use viso_game::{BODY, BODY_COMPONENT, EntityId};
+use viso_game::{BODY, BODY_COMPONENT, BodyKind, EntityId, SpawnDesc, Tag};
 use viso_game::{GameSnapshot, Rebuild, RustSystem, Scheduler, SystemCx, SystemPhase};
 use viso_math::{Quat, Vec3};
 
@@ -769,4 +769,123 @@ fn a_declared_reader_waits_for_the_writer_and_an_undeclared_one_finds_nothing() 
     game.step(1);
     // Undeclared, P1..P3 run beside the writer of what they read.
     assert_eq!(game.take_faults().len(), 3);
+}
+
+/// Spawns `HERD` tagged bodies holding a `Herd{k}` component at its start;
+/// each tick walks every body tagged `k` and teleports the one it holds
+/// whose `x` passed [`EDGE`] back; faults on `fail_at`.
+struct Herder {
+    k: usize,
+    fail_at: u64,
+}
+
+const HERD: usize = 6;
+/// Where a herd's walk ends: the last body of a herd starts past it.
+const EDGE: f32 = 14.0;
+
+impl Herder {
+    fn component(&self) -> String {
+        format!("Herd{}", self.k)
+    }
+}
+
+impl RustSystem for Herder {
+    fn name(&self) -> &str {
+        ["H0", "H1", "H2", "H3"][self.k]
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        components
+            .register(&self.component(), &[("speed", FieldKind::F32)])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let herd = cx.components().component(&self.component()).unwrap();
+        for i in 0..HERD {
+            let at = Vec3::new(i as f32 * 3.0, 0.5, self.k as f32 * 3.0);
+            let desc = SpawnDesc::new(BodyKind::Character, Vec3::splat(1.0))
+                .at(at)
+                .tag(Tag(self.k as u32));
+            let id = cx.spawn_body(desc)?;
+            let speed = 1.0 + cx.random() as f32;
+            cx.commands()
+                .insert(id, herd, &[Token::F32(speed)])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let bodies = cx.bodies();
+        let store = cx.components();
+        let herd = store.component(&self.component()).unwrap();
+        let speed = store.field::<f32>(herd, "speed").unwrap();
+        let mut query = Query::new(&[herd, BODY], &[]);
+        for chunk in query.chunks(store) {
+            for (&id, &s) in chunk.entities().iter().zip(chunk.get(speed).unwrap()) {
+                assert!(bodies.has_tag(id, Tag(self.k as u32)));
+                assert_eq!(bodies.kind(id), Some(BodyKind::Character));
+                assert_eq!(bodies.half_extents(id), Some([0.5; 3]));
+                let [x, y, z] = bodies.position(id).unwrap();
+                if x > EDGE {
+                    cx.teleport(id, [0.0, y, z]);
+                } else {
+                    cx.walk(id, s, 0.0);
+                }
+            }
+        }
+        if cx.tick() == self.fail_at {
+            return Err("asked to fail".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The bodies' positions, in allocation order.
+fn positions(game: &Scheduler) -> Vec<(EntityId, Vec3)> {
+    let world = game.world();
+    world
+        .entities()
+        .into_iter()
+        .map(|id| (id, world.position(id).unwrap()))
+        .collect()
+}
+
+#[test]
+fn rust_systems_spawn_read_and_move_bodies_by_their_entity_ids() {
+    let run = |threads: usize, fail_at: u64| {
+        let mut game = game();
+        game.set_threads(threads);
+        let before = game.world().entities().len();
+        for k in 0..4 {
+            game.add_system(Arc::new(Herder { k, fail_at }))
+                .expect("added");
+        }
+        // Each spawned body is an entity holding its herd component.
+        assert_eq!(game.world().entities().len(), before + 4 * HERD);
+        let hashes: Vec<u64> = (0..30)
+            .map(|_| {
+                game.step(1);
+                game.snapshot().hash()
+            })
+            .collect();
+        (game, hashes)
+    };
+    let (game, serial) = run(1, u64::MAX);
+    assert!(game.faults().is_empty());
+    let moved = positions(&game);
+    let herd0 = moved
+        .iter()
+        .filter(|(_, at)| at.z == 0.0)
+        .map(|(_, at)| at.x)
+        .collect::<Vec<_>>();
+    assert_eq!(herd0.len(), HERD);
+    assert!(herd0.iter().all(|&x| x > 0.0 && x <= EDGE), "{herd0:?}");
+    // The first walked from the origin, the last went back there at once.
+    assert_eq!(herd0.iter().filter(|&&x| x < 3.0).count(), 2, "{herd0:?}");
+    let (_, parallel) = run(4, u64::MAX);
+    assert_eq!(parallel, serial);
+    // A faulting tick discards its body commands with its components'.
+    let (mut faulty, _) = run(1, 7);
+    assert_eq!(faulty.take_faults().len(), 4);
+    assert_ne!(positions(&faulty), moved);
 }

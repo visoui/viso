@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use viso_behavior::codec::{malformed, read_list, read_u32_varint, write_list};
 use viso_ende::{DecodeError, Decoder, Encoder};
 
-use super::command::{Commands, Op, PENDING_FLOOR, resolve};
+use super::command::{Commands, Op, PENDING_FLOOR, pending_writer, resolve};
 use super::component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};
 use super::event::{EventId, EventQueue, Moment};
 use super::table::Table;
@@ -129,6 +129,8 @@ pub struct ComponentStore {
     /// The ids the last commit's pending spawns took, writer by writer in
     /// issue order, and the entities it despawned: not state.
     spawned: Vec<EntityId>,
+    /// Where each writer's spawns start in `spawned`, by writer.
+    spawn_start: Vec<u32>,
     despawned: Vec<EntityId>,
     /// The row a migration copies through, and its change ticks.
     scratch: Vec<Token>,
@@ -152,6 +154,7 @@ impl Clone for ComponentStore {
             epoch: next_epoch(),
             skipped: self.skipped,
             spawned: Vec::new(),
+            spawn_start: Vec::new(),
             despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
@@ -180,6 +183,7 @@ impl ComponentStore {
             epoch: next_epoch(),
             skipped: 0,
             spawned: Vec::new(),
+            spawn_start: Vec::new(),
             despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
@@ -413,6 +417,7 @@ impl ComponentStore {
     pub fn commit(&mut self, commands: &mut Commands, at: Moment) {
         let tick = at.tick as u32;
         self.spawned.clear();
+        self.spawn_start.clear();
         self.despawned.clear();
         for _ in 0..core::mem::take(&mut commands.reserved) {
             self.entities.allocate();
@@ -421,6 +426,7 @@ impl ComponentStore {
             // A writer's spawns take their slots before any of its commands
             // applies, so every pending id it wrote resolves up front.
             let base = self.spawned.len();
+            self.spawn_start.push(base as u32);
             for _ in 0..buffer.spawned {
                 let id = self.entities.allocate();
                 self.spawned.push(id);
@@ -453,6 +459,18 @@ impl ComponentStore {
     /// became.
     pub fn spawned(&self) -> &[EntityId] {
         &self.spawned
+    }
+
+    /// What `id`, written before the last commit, names after it: the
+    /// entity a pending spawn took, or `id` itself when it is not pending.
+    /// A pending id the commit did not take names no entity.
+    pub fn resolve_spawned(&self, id: EntityId) -> EntityId {
+        let Some(writer) = pending_writer(id) else {
+            return id;
+        };
+        let end = self.spawned.len();
+        let at = |w: usize| self.spawn_start.get(w).map_or(end, |&s| s as usize);
+        resolve(&self.spawned[at(writer)..at(writer + 1)], writer as u32, id)
     }
 
     /// The entities the last commit despawned, in order.
@@ -792,6 +810,7 @@ impl ComponentStore {
             epoch: next_epoch(),
             skipped: 0,
             spawned: Vec::new(),
+            spawn_start: Vec::new(),
             despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),

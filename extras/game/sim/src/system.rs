@@ -5,11 +5,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::TickInput;
 use crate::ecs::{
     Access, Chunk, Component, ComponentStore, EventId, Field, FieldType, Lent, Moment, Token,
     Writer,
 };
+use crate::world::{BODY, BodyView, Command};
+use crate::{EntityId, SpawnDesc, TickInput};
 
 /// The phase of a tick a Rust system runs in, after the phase's `.vs`
 /// hooks.
@@ -105,7 +106,7 @@ pub trait RustSystem: Send + Sync + 'static {
 }
 
 /// What a Rust system runs with: the tick, the players' input, the
-/// committed components, its commands and its random stream.
+/// committed components and bodies, its commands and its random stream.
 pub struct SystemCx<'a> {
     pub(crate) tick: u64,
     /// The commit point it runs before.
@@ -117,6 +118,10 @@ pub struct SystemCx<'a> {
     pub(crate) writer: Writer<'a>,
     /// The columns it writes in place.
     pub(crate) lent: &'a mut Lent,
+    /// The committed bodies.
+    pub(crate) bodies: BodyView<'a>,
+    /// Its body commands, which join the world's at the commit.
+    pub(crate) body_commands: &'a mut Vec<Command>,
 }
 
 impl<'a> SystemCx<'a> {
@@ -177,6 +182,44 @@ impl<'a> SystemCx<'a> {
     /// Its component commands.
     pub fn commands(&mut self) -> &mut Writer<'a> {
         &mut self.writer
+    }
+
+    /// The committed bodies: their kinds, tags, colliders and motion, by
+    /// the same entity ids as the components.
+    pub fn bodies(&self) -> BodyView<'a> {
+        self.bodies
+    }
+
+    /// Spawns a body, as `.vs` `world.spawn` does: an entity holding the
+    /// [`BODY`] component, its id pending until the commit like any spawn
+    /// of a Rust system. Components may be added to it at once.
+    ///
+    /// # Errors
+    ///
+    /// Every entity index is taken.
+    pub fn spawn_body(&mut self, desc: SpawnDesc) -> Result<EntityId, String> {
+        let id = self
+            .writer
+            .spawn(&[(BODY, &[])])
+            .map_err(|_| String::from("the world has no free entity slot"))?;
+        self.body_commands.push(Command::Spawn(id, desc));
+        Ok(id)
+    }
+
+    /// Adds `(x, z)` to the walk body `id` takes in the next step.
+    pub fn walk(&mut self, id: EntityId, x: f32, z: f32) {
+        self.body_commands.push(Command::Walk(id, x, z));
+    }
+
+    /// Adds `speed` to the upward speed body `id` jumps with in the next
+    /// step.
+    pub fn jump(&mut self, id: EntityId, speed: f32) {
+        self.body_commands.push(Command::Jump(id, speed));
+    }
+
+    /// Puts body `id` at `to`, at rest.
+    pub fn teleport(&mut self, id: EntityId, to: [f32; 3]) {
+        self.body_commands.push(Command::Teleport(id, to));
     }
 
     /// The next 64 bits of its random stream: seeded each run from the

@@ -9,7 +9,7 @@
 //! wandering character draws its goals from the world's seeded random
 //! source, so steering replays bit for bit on every target.
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
@@ -78,7 +78,7 @@ pub(crate) struct Chase {
 /// Walking a closed route of waypoints, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Patrol {
-    pub(crate) route: Rc<[[f32; 3]]>,
+    pub(crate) route: Arc<[[f32; 3]]>,
     pub(crate) speed: f32,
     /// The waypoint it walks to.
     pub(crate) next: u32,

@@ -136,7 +136,7 @@ pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;
 pub use world::{
-    BODY, BODY_COMPONENT, BodyKind, COMPONENT_DERIVE, EVENT_DERIVE, EntityId, Extracted,
+    BODY, BODY_COMPONENT, BodyKind, BodyView, COMPONENT_DERIVE, EVENT_DERIVE, EntityId, Extracted,
     GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, SpawnDesc, Tag,
 };
 
