@@ -20,6 +20,10 @@ mod colony;
 #[rustfmt::skip]
 #[path = "native/crowd.rs"]
 mod crowd;
+#[rustfmt::skip]
+#[path = "native/herd.rs"]
+#[allow(dead_code)]
+mod herd;
 
 /// A game of seven systems exercising the instruction set: integer and float
 /// arithmetic, casts, records and enums with matches, lists, field and
@@ -38,6 +42,10 @@ fn origin() -> Origin {
 
 /// A crowd of 128 agents a single system steps every tick: bytecode-bound.
 pub const CROWD: &str = include_str!("native/crowd.vs");
+
+/// 100k entities a system moves by their velocity every tick, through
+/// component reads and writes: what `benches/game_ecs.rs` times.
+pub const HERD: &str = include_str!("native/herd.vs");
 
 pub fn colony() -> Rc<Module> {
     compiled(COLONY)
@@ -79,7 +87,7 @@ fn game(module: &Rc<Module>, native: bool) -> Scheduler {
 
 #[test]
 fn the_checked_in_lowerings_are_current() {
-    for (name, source) in [("colony", COLONY), ("crowd", CROWD)] {
+    for (name, source) in [("colony", COLONY), ("crowd", CROWD), ("herd", HERD)] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");
         let path = format!("{}/tests/native/{name}.rs", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("VISO_BLESS").is_some() {

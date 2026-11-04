@@ -2,7 +2,9 @@
 //! reading two components and writing position through commands, then the
 //! commit; against plain SoA vectors moved in place, the floor; and four
 //! Rust systems moving a quarter each through the scheduler, on one thread
-//! and on four.
+//! and on four. `.vs` rows: the same move written as a `.vs` system
+//! (`tests/native/herd.vs`: `each::<Vel>()`, `get::<Pos>`, `set`), run as
+//! bytecode and as its checked-in Rust lowering.
 //!
 //! Run release (`cargo bench -p viso-game --bench game_ecs`).
 
@@ -212,5 +214,65 @@ fn bench_systems(c: &mut Criterion) {
     }
 }
 
+#[rustfmt::skip]
+#[path = "../tests/native/herd.rs"]
+mod herd;
+
+fn herd(native: bool) -> viso_game::Scheduler {
+    use std::rc::Rc;
+    use viso_behavior::{Budget, Vm};
+    use viso_dsl::frontend::{Origin, compile_file_for};
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(
+        include_str!("../tests/native/herd.vs"),
+        &origin,
+        viso_game::natives(),
+        viso_dsl::hir::TargetProfile {
+            determinism: viso_dsl::hir::Determinism::CrossPlatform,
+            ..Default::default()
+        },
+    );
+    assert!(compiled.errors().next().is_none());
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    // A tick touches 300k components: past the default per-call budgets.
+    let budget = Budget {
+        instructions: 1 << 40,
+        memory: 1 << 34,
+        depth: 256,
+        native_calls: u32::MAX,
+    };
+    let mut vm = Vm::new(module, budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    if native {
+        vm.install_native(&herd::NATIVE).expect("the lowered build");
+    }
+    viso_game::Scheduler::new(vm).expect("start")
+}
+
+fn bench_vs(c: &mut Criterion) {
+    let (mut a, mut b) = (herd(false), herd(true));
+    a.step(2);
+    b.step(2);
+    assert!(a.faults().is_empty(), "{:?}", a.faults());
+    assert_eq!(a.snapshot().hash(), b.snapshot().hash());
+    assert_eq!(a.world().components().len(), N);
+    for (mode, mut game) in [("bytecode", a), ("native", b)] {
+        c.bench_function(&format!("ecs_move_100k/vs_{mode}"), |b| {
+            b.iter(|| game.step(1));
+        });
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
+}
+
 criterion_group!(systems, bench_systems);
-criterion_main!(benches, systems);
+criterion_group! {
+    name = vs;
+    config = Criterion::default().sample_size(10);
+    targets = bench_vs
+}
+criterion_main!(benches, systems, vs);

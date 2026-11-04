@@ -104,27 +104,21 @@ impl fmt::Display for EntityId {
 impl NativeValue for EntityId {
     const TY: SchemaTy = SchemaTy::Value(EntityId::PATH);
 
+    /// One integer, the generation over the slot: an id is passed, stored
+    /// and compared without an allocation.
     fn from_value(value: &Value) -> Option<EntityId> {
-        let Value::Agg(agg) = value else {
+        let Value::Int(bits) = *value else {
             return None;
         };
-        let [index, generation] = &agg.fields[..] else {
-            return None;
-        };
+        let bits = bits as u64;
         Some(EntityId {
-            index: u32::try_from(index.as_int()?).ok()?,
-            generation: u32::try_from(generation.as_int()?).ok()?,
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
         })
     }
 
     fn into_value(self) -> Value {
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: Box::new([
-                Value::Int(i64::from(self.index)),
-                Value::Int(i64::from(self.generation)),
-            ]),
-        }))
+        Value::Int(((u64::from(self.generation) << 32) | u64::from(self.index)) as i64)
     }
 }
 
@@ -679,6 +673,8 @@ pub struct GameWorld {
     moment: Cell<Moment>,
     /// The package's component and event records, bound to the store.
     records: RefCell<records::Records>,
+    /// The tokens a record native lays a value out in, kept between calls.
+    record_tokens: RefCell<Vec<ecs::Token>>,
 }
 
 /// The component every body entity holds.
@@ -753,6 +749,7 @@ impl GameWorld {
             component_commands: RefCell::default(),
             moment: Cell::new(Moment::default()),
             records: RefCell::default(),
+            record_tokens: RefCell::default(),
         }
     }
 
@@ -1034,6 +1031,17 @@ impl GameWorld {
             .borrow_mut()
             .push((system, Command::Spawn(id, desc)));
         Ok(id)
+    }
+
+    /// Reserves the next free slot for an entity with no body and no
+    /// component: what `set` gives components.
+    pub(super) fn create(&self) -> Result<EntityId, NativeError> {
+        let system = self.writer()?;
+        let store = self.components.borrow();
+        self.component_commands
+            .borrow_mut()
+            .spawn_now(&store, system, &[])
+            .map_err(|_| NativeError::new("the world has no free entity slot"))
     }
 
     /// Ends `id`, its body and its components, at the commit.
@@ -1354,7 +1362,7 @@ const fn world(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 21] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
     records::RECORD_METHODS[2],
@@ -1410,6 +1418,11 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 21] = [
     world(
         viso_behavior::native!(action "spawn" |_cx, this: Obj<GameWorld>, desc: SpawnDesc| -> EntityId {
             this.spawn(desc)
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "create" |_cx, this: Obj<GameWorld>| -> EntityId {
+            this.create()
         }),
     ),
     world(

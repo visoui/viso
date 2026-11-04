@@ -206,8 +206,8 @@ impl Layout {
 /// derive's in key order, so a key is an index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Records {
-    components: Vec<(ComponentId, Layout)>,
-    events: Vec<(EventId, Layout)>,
+    components: Vec<(ComponentId, Rc<Layout>)>,
+    events: Vec<(EventId, Rc<Layout>)>,
 }
 
 impl Records {
@@ -222,7 +222,7 @@ impl Records {
             if !same(&store.info(id).fields, &Layout::columns(d, &layout)) {
                 return Ok(None);
             }
-            records.components.push((id, layout));
+            records.components.push((id, Rc::new(layout)));
         }
         for d in module.derived_of(EVENT_DERIVE) {
             let layout = Layout::of(d)?;
@@ -232,7 +232,7 @@ impl Records {
             if !same(&store.event_info(id).fields, &Layout::columns(d, &layout)) {
                 return Ok(None);
             }
-            records.events.push((id, layout));
+            records.events.push((id, Rc::new(layout)));
         }
         Ok(Some(records))
     }
@@ -302,7 +302,7 @@ impl GameWorld {
         Ok(())
     }
 
-    fn component_of(&self, key: usize) -> Result<(ComponentId, Layout), NativeError> {
+    fn component_of(&self, key: usize) -> Result<(ComponentId, Rc<Layout>), NativeError> {
         self.records
             .borrow()
             .components
@@ -311,7 +311,7 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the component record is not bound to this world"))
     }
 
-    fn event_of(&self, key: usize) -> Result<(EventId, Layout), NativeError> {
+    fn event_of(&self, key: usize) -> Result<(EventId, Rc<Layout>), NativeError> {
         self.records
             .borrow()
             .events
@@ -325,14 +325,17 @@ impl GameWorld {
     fn set_record(&self, key: usize, id: EntityId, value: &Value) -> Result<(), NativeError> {
         let system = self.writer()?;
         let (component, layout) = self.component_of(key)?;
-        let mut tokens = Vec::new();
-        layout.write(value, &mut tokens)?;
-        self.with_commands(|store, commands| {
-            commands
-                .writer(store, system)
-                .insert(id, component, &tokens)
-                .map_err(|e| NativeError::new(format!("{e:?}")))
-        })
+        let mut tokens = self.record_tokens.take();
+        let done = layout.write(value, &mut tokens).and_then(|()| {
+            self.with_commands(|store, commands| {
+                commands
+                    .writer(store, system)
+                    .insert(id, component, &tokens)
+                    .map_err(|e| NativeError::new(format!("{e:?}")))
+            })
+        });
+        self.record_tokens.replace(tokens);
+        done
     }
 
     /// Buffers the removal of `id`'s component of record `key`.
@@ -346,12 +349,14 @@ impl GameWorld {
     /// `id`'s committed component of record `key`, `Nil` without one.
     fn get_record(&self, key: usize, id: EntityId) -> Result<Value, NativeError> {
         let (component, layout) = self.component_of(key)?;
-        let mut tokens = Vec::new();
-        Ok(if self.components().read(id, component, &mut tokens) {
+        let mut tokens = self.record_tokens.take();
+        let value = if self.components().read(id, component, &mut tokens) {
             layout.read(&tokens)
         } else {
             Value::Nil
-        })
+        };
+        self.record_tokens.replace(tokens);
+        Ok(value)
     }
 
     fn has_record(&self, key: usize, id: EntityId) -> Result<bool, NativeError> {
@@ -380,14 +385,17 @@ impl GameWorld {
     fn emit_record(&self, key: usize, value: &Value) -> Result<(), NativeError> {
         let system = self.writer()?;
         let (event, layout) = self.event_of(key)?;
-        let mut tokens = Vec::new();
-        layout.write(value, &mut tokens)?;
-        self.with_commands(|store, commands| {
-            commands
-                .writer(store, system)
-                .emit(event, &tokens)
-                .map_err(|e| NativeError::new(format!("{e:?}")))
-        })
+        let mut tokens = self.record_tokens.take();
+        let done = layout.write(value, &mut tokens).and_then(|()| {
+            self.with_commands(|store, commands| {
+                commands
+                    .writer(store, system)
+                    .emit(event, &tokens)
+                    .map_err(|e| NativeError::new(format!("{e:?}")))
+            })
+        });
+        self.record_tokens.replace(tokens);
+        done
     }
 
     /// The events of record `key` a reader at the current moment reads: the

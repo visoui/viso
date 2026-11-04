@@ -244,9 +244,10 @@ system Walker implements FixedUpdate {
         ..TargetProfile::default()
     };
     assert_eq!(codes_with(source, strict.clone()), ["E9104"]);
-    let software = source
-        .replace("fx::wobble(", "math::sin(")
-        .replace("import app::fx;", "import viso::math;");
+    let software = format!(
+        "import viso::math;\n{}",
+        source.replace("fx::wobble(", "math::sin(")
+    );
     assert_eq!(
         codes_with(&software, strict),
         Vec::<String>::new(),

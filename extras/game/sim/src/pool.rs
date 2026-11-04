@@ -1,0 +1,244 @@
+//! A persistent pool of worker threads a phase's Rust systems run on: the
+//! threads start once and wait between batches, so a batch costs a wake,
+//! not a thread spawn. A worker spins briefly before it sleeps, so the
+//! batches of one tick usually find it awake.
+
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::vec::Vec;
+
+/// How long an idle worker spins before it sleeps, in polls.
+const SPIN: u32 = 1 << 14;
+
+/// A job with its borrow erased: valid until the batch posting it returns.
+#[derive(Clone, Copy)]
+struct Job(*mut (dyn FnMut() + Send));
+
+// SAFETY: a job is a `Send` closure; the pointer is dereferenced by one
+// thread at a time (whoever claims its index) and only while `run`, which
+// owns the borrow, waits for it.
+unsafe impl Send for Job {}
+
+/// The posted batch.
+struct Batch {
+    jobs: Vec<Job>,
+    /// The next unclaimed job.
+    next: usize,
+}
+
+struct Shared {
+    batch: Mutex<Batch>,
+    /// The jobs of the batch not yet finished.
+    left: AtomicUsize,
+    /// Bumped by each post; a worker runs a batch once.
+    posted: AtomicU64,
+    /// A job of the batch panicked.
+    panicked: AtomicBool,
+    quit: AtomicBool,
+    /// Wakes sleeping workers.
+    wake: Condvar,
+    sleep: Mutex<()>,
+}
+
+impl Shared {
+    /// Claims and runs jobs of the posted batch until none is left.
+    fn work(&self) {
+        loop {
+            let claimed = {
+                let mut batch = self.batch.lock().expect("the pool's batch");
+                let job = batch.jobs.get(batch.next).copied();
+                batch.next += 1;
+                job
+            };
+            let Some(Job(job)) = claimed else {
+                return;
+            };
+            // SAFETY: the job was claimed by this thread alone, and the
+            // posting `run` does not return before `left` reaches zero, so
+            // the closure and what it borrows are alive.
+            let job = unsafe { &mut *job };
+            if panic::catch_unwind(AssertUnwindSafe(job)).is_err() {
+                self.panicked.store(true, Ordering::Release);
+            }
+            self.left.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Worker threads that run batches of jobs, the caller taking part.
+pub(crate) struct Pool {
+    shared: Arc<Shared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl core::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Pool")
+            .field("workers", &self.workers.len())
+            .finish()
+    }
+}
+
+impl Pool {
+    /// A pool of `workers` threads besides the caller's.
+    pub(crate) fn new(workers: usize) -> Pool {
+        let shared = Arc::new(Shared {
+            batch: Mutex::new(Batch {
+                jobs: Vec::new(),
+                next: 0,
+            }),
+            left: AtomicUsize::new(0),
+            posted: AtomicU64::new(0),
+            panicked: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            wake: Condvar::new(),
+            sleep: Mutex::new(()),
+        });
+        let workers = (0..workers)
+            .map(|k| {
+                let shared = Arc::clone(&shared);
+                std::thread::Builder::new()
+                    .name(std::format!("viso-game-{k}"))
+                    .spawn(move || worker(&shared))
+                    .expect("spawns a game worker thread")
+            })
+            .collect();
+        Pool { shared, workers }
+    }
+
+    /// Its threads, the caller's among them.
+    pub(crate) fn threads(&self) -> usize {
+        self.workers.len() + 1
+    }
+
+    /// Runs every job, on the workers and the calling thread, and returns
+    /// when all are done.
+    ///
+    /// # Panics
+    ///
+    /// A job panicked: once every job is done.
+    pub(crate) fn run<F: FnMut() + Send>(&self, jobs: &mut [Option<F>]) {
+        if jobs.is_empty() {
+            return;
+        }
+        let s = &*self.shared;
+        {
+            let mut batch = s.batch.lock().expect("the pool's batch");
+            batch.jobs.clear();
+            batch.next = 0;
+            for job in jobs.iter_mut().flatten() {
+                let job: &mut (dyn FnMut() + Send + '_) = job;
+                // SAFETY: only the lifetime is erased; `run` waits below
+                // until every job finished, so the borrow outlives each use.
+                let job: *mut (dyn FnMut() + Send + 'static) =
+                    unsafe { core::mem::transmute(job as *mut (dyn FnMut() + Send + '_)) };
+                batch.jobs.push(Job(job));
+            }
+            s.left.store(batch.jobs.len(), Ordering::Release);
+            s.posted.fetch_add(1, Ordering::AcqRel);
+        }
+        {
+            let _sleep = s.sleep.lock().expect("the pool's sleep lock");
+            s.wake.notify_all();
+        }
+        s.work();
+        while s.left.load(Ordering::Acquire) != 0 {
+            core::hint::spin_loop();
+        }
+        if s.panicked.swap(false, Ordering::AcqRel) {
+            panic!("a game system thread panicked");
+        }
+    }
+}
+
+fn worker(s: &Shared) {
+    let mut seen = 0;
+    loop {
+        let mut spins = 0;
+        loop {
+            if s.quit.load(Ordering::Acquire) {
+                return;
+            }
+            if s.posted.load(Ordering::Acquire) != seen {
+                break;
+            }
+            if spins < SPIN {
+                spins += 1;
+                core::hint::spin_loop();
+                continue;
+            }
+            let sleep = s.sleep.lock().expect("the pool's sleep lock");
+            if s.posted.load(Ordering::Acquire) == seen && !s.quit.load(Ordering::Acquire) {
+                drop(s.wake.wait(sleep).expect("the pool's sleep lock"));
+            }
+        }
+        seen = s.posted.load(Ordering::Acquire);
+        s.work();
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::Release);
+        {
+            let _sleep = self.shared.sleep.lock().expect("the pool's sleep lock");
+            self.shared.wake.notify_all();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::boxed::Box;
+
+    use super::*;
+
+    #[test]
+    fn every_job_runs_once_per_batch() {
+        let pool = Pool::new(3);
+        assert_eq!(pool.threads(), 4);
+        let mut sums = [0u64; 7];
+        for round in 0..200u64 {
+            let mut jobs: Vec<_> = sums
+                .iter_mut()
+                .enumerate()
+                .map(|(i, sum)| Some(move || *sum += round * i as u64))
+                .collect();
+            pool.run(&mut jobs);
+        }
+        let total: u64 = (0..200).sum();
+        for (i, sum) in sums.iter().enumerate() {
+            assert_eq!(*sum, total * i as u64);
+        }
+    }
+
+    #[test]
+    fn a_panicking_job_panics_the_batch_after_the_others_finish() {
+        let pool = Pool::new(2);
+        let done = AtomicUsize::new(0);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut jobs: Vec<Option<Box<dyn FnMut() + Send>>> = (0..5)
+                .map(|i| {
+                    let done = &done;
+                    Some(Box::new(move || {
+                        assert_ne!(i, 2, "job 2 fails");
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }) as Box<dyn FnMut() + Send>)
+                })
+                .collect();
+            pool.run(&mut jobs);
+        }));
+        assert!(result.is_err());
+        assert_eq!(done.load(Ordering::Relaxed), 4);
+        // The pool keeps working.
+        let mut ran = [false; 3];
+        let mut jobs: Vec<_> = ran.iter_mut().map(|r| Some(move || *r = true)).collect();
+        pool.run(&mut jobs);
+        assert_eq!(ran, [true; 3]);
+    }
+}

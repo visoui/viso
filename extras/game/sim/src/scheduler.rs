@@ -284,6 +284,8 @@ pub struct Scheduler {
     lent: Vec<Lent>,
     /// Each Rust system's body commands of a run.
     rust_bodies: Vec<Vec<world::Command>>,
+    /// The worker threads beside the caller's, with more than one thread.
+    pool: Option<Workers>,
     batch: Vec<usize>,
 }
 
@@ -399,6 +401,7 @@ impl Scheduler {
             access: None,
             lent: Vec::new(),
             rust_bodies: Vec::new(),
+            pool: None,
             batch: Vec::new(),
             instances,
         })
@@ -1654,13 +1657,21 @@ impl Scheduler {
         self.threads
     }
 
-    /// Sets the threads a phase's Rust systems may run on; one runs them in
-    /// turn, and so does a target without threads. Either way the result is
-    /// the same, bit for bit. A batch of systems runs on threads scoped to
-    /// it, which costs some microseconds each tick: worth it when the
-    /// systems' own work is far larger.
+    /// Sets the threads a phase's Rust systems may run on, at most
+    /// [`MAX_THREADS`]; one runs them in turn, and so does a target without
+    /// threads. Either way the result is the same, bit for bit. More than one
+    /// starts that many worker threads less the caller's, kept until the
+    /// count changes: a batch wakes them rather than spawning threads.
     pub fn set_threads(&mut self, threads: usize) {
-        self.threads = threads.max(1);
+        let threads = threads.clamp(1, MAX_THREADS);
+        if threads == self.threads {
+            return;
+        }
+        self.threads = threads;
+        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+        {
+            self.pool = (threads > 1).then(|| Workers::new(threads - 1));
+        }
     }
 
     /// Runs the Rust systems `which` names, side by side when there are
@@ -1744,11 +1755,11 @@ impl Scheduler {
             let mut batch_results = mem::take(&mut self.rust_batch_results);
             batch_results.clear();
             batch_results.resize(in_batch.len(), Ok(()));
-            let threads = self.threads.min(in_batch.len());
             let own = Own {
                 lent: &mut self.lent,
                 bodies: &mut self.rust_bodies,
             };
+            let pool = self.pool.as_ref();
             self.world.with_commands(|store, commands| {
                 commands.reserve(base + run.rust.len());
                 let buffers = &mut commands.buffers[base..base + run.rust.len()];
@@ -1759,7 +1770,7 @@ impl Scheduler {
                     own,
                     &in_batch,
                     &mut batch_results,
-                    threads,
+                    pool,
                 );
             });
             if lends {
@@ -2047,6 +2058,18 @@ struct RustRun<'a> {
     rust: &'a [Arc<dyn RustSystem>],
 }
 
+/// The most threads a phase's Rust systems run on.
+pub const MAX_THREADS: usize = 32;
+
+/// The worker threads Rust systems run on.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+type Workers = crate::pool::Pool;
+
+/// No worker threads: a target without them.
+#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+#[derive(Debug)]
+struct Workers;
+
 /// What each Rust system of a run owns besides its command buffer, by
 /// system index.
 struct Own<'a> {
@@ -2102,8 +2125,9 @@ impl RustRun<'_> {
     }
 
     /// Runs the Rust systems `ks`, ascending, each into its buffer of
-    /// `buffers` (the Rust systems', by index), on up to `threads` threads,
-    /// each taking a contiguous run of them and so its own buffers.
+    /// `buffers` (the Rust systems', by index), on `pool`'s threads when
+    /// there is one, each taking a contiguous run of them and so its own
+    /// buffers.
     #[allow(clippy::too_many_arguments)]
     fn all(
         &self,
@@ -2113,51 +2137,47 @@ impl RustRun<'_> {
         own: Own<'_>,
         ks: &[usize],
         results: &mut [Result<(), String>],
-        threads: usize,
+        pool: Option<&Workers>,
     ) {
         #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-        if threads > 1 {
+        if let Some(pool) = pool
+            && ks.len() > 1
+        {
+            let threads = pool.threads().min(ks.len()).min(MAX_THREADS);
             let per = ks.len().div_ceil(threads);
-            std::thread::scope(|scope| {
-                let (mut buffers, mut own, mut results, mut ks, mut offset) =
-                    (buffers, own, results, ks, 0);
-                let mut here = None;
-                while !ks.is_empty() {
-                    let take = per.min(ks.len());
-                    let (chunk, rest) = ks.split_at(take);
-                    let end = chunk[take - 1] + 1 - offset;
-                    let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
-                    let (mine, more_own) = own.split_at(end);
-                    let (res, more_res) = mem::take(&mut results).split_at_mut(take);
-                    let first = offset;
-                    let job = move || {
-                        for (i, &k) in chunk.iter().enumerate() {
-                            let j = k - first;
-                            res[i] = self.one(
-                                store,
-                                bodies,
-                                &mut bufs[j],
-                                &mut mine.lent[j],
-                                &mut mine.bodies[j],
-                                k,
-                            );
-                        }
-                    };
-                    if here.is_none() {
-                        here = Some(job);
-                    } else {
-                        scope.spawn(job);
+            let mut jobs: [Option<_>; MAX_THREADS] = core::array::from_fn(|_| None);
+            let (mut buffers, mut own, mut results, mut ks, mut offset) =
+                (buffers, own, results, ks, 0);
+            let mut n = 0;
+            while !ks.is_empty() {
+                let take = per.min(ks.len());
+                let (chunk, rest) = ks.split_at(take);
+                let end = chunk[take - 1] + 1 - offset;
+                let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
+                let (mine, more_own) = own.split_at(end);
+                let (res, more_res) = mem::take(&mut results).split_at_mut(take);
+                let first = offset;
+                jobs[n] = Some(move || {
+                    for (i, &k) in chunk.iter().enumerate() {
+                        let j = k - first;
+                        res[i] = self.one(
+                            store,
+                            bodies,
+                            &mut bufs[j],
+                            &mut mine.lent[j],
+                            &mut mine.bodies[j],
+                            k,
+                        );
                     }
-                    (buffers, own, results, ks, offset) =
-                        (more, more_own, more_res, rest, offset + end);
-                }
-                if let Some(mut job) = here {
-                    job();
-                }
-            });
+                });
+                n += 1;
+                (buffers, own, results, ks, offset) =
+                    (more, more_own, more_res, rest, offset + end);
+            }
+            pool.run(&mut jobs[..n]);
             return;
         }
-        let _ = threads;
+        let _ = pool;
         for (i, &k) in ks.iter().enumerate() {
             results[i] = self.one(
                 store,

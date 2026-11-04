@@ -85,6 +85,8 @@ pub mod input;
 pub mod kit;
 mod net;
 mod physics;
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod pool;
 pub mod quick;
 #[cfg(feature = "dsl")]
 pub mod reload;
@@ -127,8 +129,8 @@ pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use scheduler::{
-    CommandKey, Committed, DEFAULT_SEED, GameError, Linker, PreparedSwap, Rebuild, Scheduler,
-    SystemFault,
+    CommandKey, Committed, DEFAULT_SEED, GameError, Linker, MAX_THREADS, PreparedSwap, Rebuild,
+    Scheduler, SystemFault,
 };
 pub use snapshot::{GameSnapshot, Restored};
 pub use system::{RustSystem, SystemCx, SystemPhase};
