@@ -1,0 +1,474 @@
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use viso_ende::{Decoder, Encoder};
+
+use super::*;
+use crate::EntityId;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pos {
+    x: f32,
+    y: f32,
+}
+
+impl Component for Pos {
+    const NAME: &'static str = "Pos";
+    const FIELDS: &'static [(&'static str, FieldKind)] =
+        &[("x", FieldKind::F32), ("y", FieldKind::F32)];
+
+    fn write(&self, out: &mut Vec<Token>) {
+        out.extend([Token::F32(self.x), Token::F32(self.y)]);
+    }
+
+    fn read(tokens: &[Token]) -> Option<Pos> {
+        match *tokens {
+            [Token::F32(x), Token::F32(y)] => Some(Pos { x, y }),
+            _ => None,
+        }
+    }
+}
+
+struct Fixture {
+    store: ComponentStore,
+    commands: Commands,
+    pos: ComponentId,
+    hp: ComponentId,
+    tag: ComponentId,
+}
+
+fn fixture() -> Fixture {
+    let mut store = ComponentStore::new();
+    let pos = store.register_type::<Pos>().unwrap();
+    let hp = store.register("Hp", &[("hp", FieldKind::I64)]).unwrap();
+    let tag = store.register("Tag", &[]).unwrap();
+    Fixture {
+        store,
+        commands: Commands::new(),
+        pos,
+        hp,
+        tag,
+    }
+}
+
+fn pos(x: f32, y: f32) -> [Token; 2] {
+    [Token::F32(x), Token::F32(y)]
+}
+
+impl Fixture {
+    fn write(&mut self, writer: usize, f: impl FnOnce(&mut Writer<'_>, &Fixture)) {
+        // The fixture's ids are copied out so the writer can borrow the store.
+        let ids = Fixture {
+            store: ComponentStore::new(),
+            commands: Commands::new(),
+            pos: self.pos,
+            hp: self.hp,
+            tag: self.tag,
+        };
+        let mut w = self.commands.writer(&self.store, writer);
+        f(&mut w, &ids);
+    }
+
+    fn commit(&mut self) {
+        self.store.commit(&mut self.commands);
+        assert!(self.store.is_consistent());
+        assert!(self.commands.is_empty());
+    }
+}
+
+#[test]
+fn spawn_reads_back_from_the_commit() {
+    let mut f = fixture();
+    let mut ids = Vec::new();
+    f.write(0, |w, f| {
+        ids.push(
+            w.spawn(&[(f.pos, &pos(1.0, 2.0)), (f.hp, &[Token::I64(10)])])
+                .unwrap(),
+        );
+        ids.push(w.spawn(&[(f.pos, &pos(3.0, 4.0))]).unwrap());
+        assert!(!w.store().is_alive(ids[0]));
+    });
+    f.commit();
+    assert_eq!(ids, vec![EntityId::new(0, 0), EntityId::new(1, 0)]);
+    let x = f.store.field::<f32>(f.pos, "x").unwrap();
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    assert_eq!(f.store.get(ids[0], x), Some(1.0));
+    assert_eq!(f.store.get(ids[0], hp), Some(10));
+    assert_eq!(f.store.get(ids[1], hp), None);
+    assert_eq!(
+        f.store.get_type::<Pos>(ids[1], f.pos),
+        Some(Pos { x: 3.0, y: 4.0 })
+    );
+    assert_eq!(f.store.len(), 2);
+    assert!(
+        f.store.field::<i64>(f.pos, "x").is_none(),
+        "the field holds an f32"
+    );
+}
+
+#[test]
+fn a_despawned_id_goes_stale_and_its_slot_is_reused() {
+    let mut f = fixture();
+    let mut a = EntityId::default();
+    f.write(0, |w, f| a = w.spawn(&[(f.hp, &[Token::I64(1)])]).unwrap());
+    f.commit();
+    f.write(0, |w, _| w.despawn(a));
+    f.commit();
+    assert!(!f.store.is_alive(a));
+    let mut b = EntityId::default();
+    f.write(0, |w, f| {
+        b = w.spawn(&[(f.hp, &[Token::I64(2)])]).unwrap();
+        // A command naming the stale id is skipped at the commit.
+        let hp = w.store().field::<i64>(f.hp, "hp").unwrap();
+        w.set(a, hp, 99);
+    });
+    f.commit();
+    assert_eq!(b, EntityId::new(a.index(), a.generation() + 1));
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    assert_eq!(f.store.get(b, hp), Some(2));
+    assert_eq!(f.store.skipped(), 1);
+}
+
+#[test]
+fn ids_reserved_across_writers_match_the_commit() {
+    let mut f = fixture();
+    let mut first = Vec::new();
+    f.write(0, |w, f| {
+        for i in 0..3 {
+            first.push(w.spawn(&[(f.hp, &[Token::I64(i)])]).unwrap());
+        }
+    });
+    f.commit();
+    f.write(0, |w, _| {
+        w.despawn(first[0]);
+        w.despawn(first[2]);
+    });
+    f.commit();
+    let mut got = Vec::new();
+    f.write(1, |w, f| got.push(w.spawn(&[(f.tag, &[])]).unwrap()));
+    f.write(0, |w, f| {
+        got.push(w.spawn(&[(f.tag, &[])]).unwrap());
+        got.push(w.spawn(&[(f.tag, &[])]).unwrap());
+    });
+    f.commit();
+    // The last freed slot is reused first, then a new index.
+    assert_eq!(
+        got,
+        vec![
+            EntityId::new(2, 1),
+            EntityId::new(0, 1),
+            EntityId::new(3, 0)
+        ]
+    );
+    assert!(got.iter().all(|&id| f.store.has(id, f.tag)));
+}
+
+#[test]
+fn a_discarded_spawn_leaves_its_slot_free() {
+    let mut f = fixture();
+    let mut kept = EntityId::default();
+    f.write(0, |w, f| {
+        let mark = w.mark();
+        w.spawn(&[(f.tag, &[])]).unwrap();
+        w.discard(mark);
+        kept = w.spawn(&[(f.tag, &[])]).unwrap();
+    });
+    f.commit();
+    assert_eq!(kept, EntityId::new(1, 0));
+    assert_eq!(f.store.len(), 1);
+    let mut next = EntityId::default();
+    f.write(0, |w, f| next = w.spawn(&[(f.tag, &[])]).unwrap());
+    f.commit();
+    assert_eq!(next, EntityId::new(0, 1));
+}
+
+#[test]
+fn insert_and_remove_migrate_keeping_values_and_ticks() {
+    let mut f = fixture();
+    let mut id = EntityId::default();
+    f.store.set_tick(1);
+    f.write(0, |w, f| id = w.spawn(&[(f.pos, &pos(5.0, 6.0))]).unwrap());
+    f.commit();
+    f.store.set_tick(2);
+    f.write(0, |w, f| w.insert(id, f.hp, &[Token::I64(7)]).unwrap());
+    f.commit();
+    assert_eq!(
+        f.store.get_type::<Pos>(id, f.pos),
+        Some(Pos { x: 5.0, y: 6.0 })
+    );
+    assert_eq!(f.store.changed_at(id, f.pos), Some(1));
+    assert_eq!(f.store.changed_at(id, f.hp), Some(2));
+    f.store.set_tick(3);
+    f.write(0, |w, f| {
+        w.insert_type(id, f.pos, &Pos { x: 5.0, y: 6.0 }).unwrap();
+        w.remove(id, f.hp);
+    });
+    f.commit();
+    assert!(!f.store.has(id, f.hp));
+    assert_eq!(
+        f.store.changed_at(id, f.pos),
+        Some(1),
+        "an equal value is no change"
+    );
+    assert_eq!(
+        f.store.get_type::<Pos>(id, f.pos),
+        Some(Pos { x: 5.0, y: 6.0 })
+    );
+}
+
+#[test]
+fn a_mismatched_value_is_refused_when_issued() {
+    let mut f = fixture();
+    f.write(0, |w, f| {
+        assert_eq!(
+            w.spawn(&[(f.hp, &[Token::F32(1.0)])]),
+            Err(CommandError::Mismatch(f.hp))
+        );
+        let ghost = ComponentId(9);
+        assert_eq!(
+            w.spawn(&[(ghost, &[])]),
+            Err(CommandError::UnknownComponent(ghost))
+        );
+        assert_eq!(
+            w.insert_type(EntityId::default(), f.hp, &Pos { x: 0.0, y: 0.0 }),
+            Err(CommandError::Mismatch(f.hp))
+        );
+    });
+    assert!(f.commands.is_empty());
+}
+
+#[test]
+fn adds_from_every_writer_count_in_writer_order() {
+    let mut f = fixture();
+    let mut id = EntityId::default();
+    f.write(0, |w, f| {
+        id = w.spawn(&[(f.hp, &[Token::I64(10)])]).unwrap()
+    });
+    f.commit();
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    f.write(2, |w, _| w.add(id, hp, 5));
+    f.write(1, |w, _| w.set(id, hp, 100));
+    f.write(0, |w, _| w.add(id, hp, 1));
+    f.commit();
+    // 10 + 1, then set to 100, then + 5.
+    assert_eq!(f.store.get(id, hp), Some(105));
+}
+
+#[test]
+fn queries_filter_by_with_and_without_and_see_new_tables() {
+    let mut f = fixture();
+    let mut query = Query::new(&[f.pos], &[f.tag]);
+    f.write(0, |w, f| {
+        w.spawn(&[(f.pos, &pos(1.0, 0.0))]).unwrap();
+        w.spawn(&[(f.pos, &pos(2.0, 0.0)), (f.tag, &[])]).unwrap();
+    });
+    f.commit();
+    assert_eq!(query.count(&f.store), 1);
+    f.write(0, |w, f| {
+        w.spawn(&[(f.pos, &pos(3.0, 0.0)), (f.hp, &[Token::I64(0)])])
+            .unwrap();
+    });
+    f.commit();
+    let x = f.store.field::<f32>(f.pos, "x").unwrap();
+    let mut seen = Vec::new();
+    for chunk in query.chunks(&f.store) {
+        seen.extend_from_slice(chunk.get(x).unwrap());
+        assert_eq!(chunk.entities().len(), chunk.len());
+    }
+    assert_eq!(seen, vec![1.0, 3.0]);
+}
+
+#[test]
+fn changed_since_sees_spawns_and_changed_values_only() {
+    let mut f = fixture();
+    let mut ids = Vec::new();
+    f.store.set_tick(1);
+    f.write(0, |w, f| {
+        for i in 0..4 {
+            ids.push(w.spawn(&[(f.hp, &[Token::I64(i)])]).unwrap());
+        }
+    });
+    f.commit();
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    f.store.set_tick(2);
+    f.write(0, |w, _| {
+        w.set(ids[1], hp, 1); // unchanged
+        w.set(ids[2], hp, 20);
+    });
+    f.commit();
+    let mut query = Query::new(&[f.hp], &[]);
+    let rows: Vec<Vec<EntityId>> = query
+        .chunks(&f.store)
+        .map(|c| c.changed_since(f.hp, 2).map(|r| c.entities()[r]).collect())
+        .collect();
+    assert_eq!(rows, vec![vec![ids[2]]]);
+    let all: usize = query
+        .chunks(&f.store)
+        .map(|c| c.changed_since(f.hp, 1).count())
+        .sum();
+    assert_eq!(all, 4);
+}
+
+#[test]
+fn a_query_matched_on_one_store_starts_over_on_a_clone() {
+    let mut f = fixture();
+    f.write(0, |w, f| {
+        w.spawn(&[(f.pos, &pos(0.0, 0.0))]).unwrap();
+    });
+    f.commit();
+    let mut query = Query::new(&[f.pos], &[]);
+    assert_eq!(query.count(&f.store), 1);
+    let mut other = ComponentStore::new();
+    other.register("Q", &[]).unwrap();
+    // Another store's tables are matched afresh.
+    assert_eq!(query.count(&other), 0);
+    assert_eq!(query.count(&f.store.clone()), 1);
+}
+
+#[test]
+fn registering_twice_finds_the_type_and_other_fields_conflict() {
+    let mut f = fixture();
+    assert_eq!(f.store.register_type::<Pos>(), Ok(f.pos));
+    assert!(f.store.register("Hp", &[("hp", FieldKind::F64)]).is_err());
+    assert_eq!(f.store.component("Tag"), Some(f.tag));
+}
+
+/// A small deterministic generator.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// An entity's hp, pos.y and whether it is tagged.
+type Model = (Option<i64>, Option<f32>, bool);
+
+#[test]
+fn random_commands_agree_with_a_model_and_round_trip() {
+    let mut f = fixture();
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    let y = f.store.field::<f32>(f.pos, "y").unwrap();
+    let mut model: BTreeMap<(u32, u32), Model> = BTreeMap::new();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for tick in 1..200u32 {
+        f.store.set_tick(tick);
+        let live: Vec<EntityId> = model.keys().map(|&(i, g)| EntityId::new(i, g)).collect();
+        let mut spawned = Vec::new();
+        f.write(0, |w, f| {
+            for _ in 0..rng.below(8) {
+                let pick = |rng: &mut Rng| live[rng.below(live.len() as u64) as usize];
+                match rng.below(6) {
+                    0 | 1 => {
+                        let h = rng.below(100) as i64;
+                        let id = w
+                            .spawn(&[(f.hp, &[Token::I64(h)]), (f.pos, &pos(0.0, h as f32))])
+                            .unwrap();
+                        spawned.push((id, h));
+                    }
+                    2 if !live.is_empty() => w.despawn(pick(&mut rng)),
+                    3 if !live.is_empty() => w.insert(pick(&mut rng), f.tag, &[]).unwrap(),
+                    4 if !live.is_empty() => w.remove(pick(&mut rng), f.pos),
+                    5 if !live.is_empty() => {
+                        let id = pick(&mut rng);
+                        w.add(id, hp, 1);
+                        w.add(id, y, 0.5);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        // Replay the same commands on the model, in issue order.
+        let ops = f.commands.buffers[0].ops.clone();
+        f.commit();
+        for op in ops {
+            use super::command::Op;
+            let key = |id: EntityId| (id.index(), id.generation());
+            match op {
+                Op::Spawn { id, .. } => {
+                    let h = spawned.iter().find(|s| s.0 == id).unwrap().1;
+                    model.insert(key(id), (Some(h), Some(h as f32), false));
+                }
+                Op::Despawn(id) => {
+                    model.remove(&key(id));
+                }
+                Op::Insert { id, .. } => {
+                    if let Some(e) = model.get_mut(&key(id)) {
+                        e.2 = true;
+                    }
+                }
+                Op::Remove { id, .. } => {
+                    if let Some(e) = model.get_mut(&key(id)) {
+                        e.1 = None;
+                    }
+                }
+                Op::Add { id, component, .. } => {
+                    if let Some(e) = model.get_mut(&key(id)) {
+                        if component == f.hp {
+                            e.0 = e.0.map(|h| h + 1);
+                        } else {
+                            e.1 = e.1.map(|v| v + 0.5);
+                        }
+                    }
+                }
+                Op::Set { .. } => unreachable!(),
+            }
+        }
+        assert_eq!(f.store.len(), model.len());
+        for (&(i, g), &(h, p, t)) in &model {
+            let id = EntityId::new(i, g);
+            assert_eq!(f.store.get(id, hp), h);
+            assert_eq!(f.store.get(id, y), p);
+            assert_eq!(f.store.has(id, f.tag), t);
+        }
+    }
+    let mut enc = Encoder::new();
+    f.store.encode(&mut enc);
+    let bytes = enc.into_bytes();
+    let back = ComponentStore::decode(&mut Decoder::new(&bytes)).unwrap();
+    assert_eq!(back, f.store);
+    let mut again = Encoder::new();
+    back.encode(&mut again);
+    assert_eq!(again.into_bytes(), bytes);
+    // A clipped encoding is refused.
+    assert!(ComponentStore::decode(&mut Decoder::new(&bytes[..bytes.len() / 2])).is_err());
+}
+
+#[test]
+fn a_warm_tick_keeps_every_buffer() {
+    let mut f = fixture();
+    let mut ids = Vec::new();
+    f.write(0, |w, f| {
+        for i in 0..64 {
+            ids.push(w.spawn(&[(f.hp, &[Token::I64(i)])]).unwrap());
+        }
+    });
+    f.commit();
+    let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
+    let tick = |f: &mut Fixture| {
+        f.write(0, |w, _| {
+            for &id in &ids {
+                w.add(id, hp, 1);
+            }
+        });
+        f.commit();
+    };
+    tick(&mut f);
+    let capacity = f.commands.buffers[0].ops.capacity();
+    let tables = f.store.tables.len();
+    for _ in 0..10 {
+        tick(&mut f);
+    }
+    assert_eq!(f.commands.buffers[0].ops.capacity(), capacity);
+    assert_eq!(f.store.tables.len(), tables);
+    assert_eq!(f.store.get(ids[3], hp), Some(3 + 11));
+}

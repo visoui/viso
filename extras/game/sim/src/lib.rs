@@ -70,6 +70,7 @@ extern crate alloc;
 mod audio;
 mod clock;
 mod control;
+pub mod ecs;
 mod grid;
 mod history;
 pub mod input;
