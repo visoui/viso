@@ -1,0 +1,282 @@
+//! Rust systems on the scheduler beside `.vs` systems: their start, their
+//! phase, their faults, and the components they write through snapshots,
+//! restores, rebuilds and reloads.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use viso_behavior::{Budget, Module, Vm};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hir::TargetProfile;
+use viso_game::ecs::{ComponentStore, FieldKind, Query, Token};
+use viso_game::{GameSnapshot, Rebuild, RustSystem, Scheduler, SystemCx, SystemPhase};
+
+const SOURCE: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame};
+
+system Count implements FixedUpdate {
+    state ticks = 0;
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+    }
+}
+"#;
+
+fn module(source: &str) -> Rc<Module> {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(
+        source,
+        &origin,
+        viso_game::natives(),
+        TargetProfile::default(),
+    );
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
+}
+
+fn vm(module: Rc<Module>) -> Vm {
+    let mut vm = Vm::new(module, Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    vm
+}
+
+fn game() -> Scheduler {
+    Scheduler::new(vm(module(SOURCE))).expect("start")
+}
+
+const MOVERS: usize = 8;
+
+/// Spawns movers at the start and moves each by its velocity every tick;
+/// faults on `fail_at`.
+struct Move {
+    fail_at: Cell<Option<u64>>,
+}
+
+impl Move {
+    fn new() -> Rc<Move> {
+        Rc::new(Move {
+            fail_at: Cell::new(None),
+        })
+    }
+}
+
+fn fields() -> &'static [(&'static str, FieldKind)] {
+    &[("x", FieldKind::F32), ("y", FieldKind::F32)]
+}
+
+impl RustSystem for Move {
+    fn name(&self) -> &str {
+        "Move"
+    }
+
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        components
+            .register("Pos", fields())
+            .map_err(|e| e.to_string())?;
+        components
+            .register("Vel", fields())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let (pos, vel) = (
+            store.component("Pos").unwrap(),
+            store.component("Vel").unwrap(),
+        );
+        for i in 0..MOVERS {
+            let speed = cx.random() as f32;
+            cx.commands()
+                .spawn(&[
+                    (pos, &[Token::F32(i as f32), Token::F32(0.0)]),
+                    (vel, &[Token::F32(1.0), Token::F32(speed)]),
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let (pos, vel) = (
+            store.component("Pos").unwrap(),
+            store.component("Vel").unwrap(),
+        );
+        let (px, py) = (
+            store.field::<f32>(pos, "x").unwrap(),
+            store.field::<f32>(pos, "y").unwrap(),
+        );
+        let (vx, vy) = (
+            store.field::<f32>(vel, "x").unwrap(),
+            store.field::<f32>(vel, "y").unwrap(),
+        );
+        let mut query = Query::new(&[pos, vel], &[]);
+        for chunk in query.chunks(store) {
+            let (ids, dx, dy) = (
+                chunk.entities(),
+                chunk.get(vx).unwrap(),
+                chunk.get(vy).unwrap(),
+            );
+            for row in 0..chunk.len() {
+                cx.commands().add(ids[row], px, dx[row]);
+                cx.commands().add(ids[row], py, dy[row]);
+            }
+        }
+        if self.fail_at.get() == Some(cx.tick()) {
+            return Err("asked to fail".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The movers' `x`, summed.
+fn sum_x(game: &Scheduler) -> f32 {
+    let store = game.world().components();
+    let pos = store.component("Pos").unwrap();
+    let x = store.field::<f32>(pos, "x").unwrap();
+    let mut query = Query::new(&[pos], &[]);
+    query
+        .chunks(&store)
+        .flat_map(|c| c.get(x).unwrap().iter().copied())
+        .sum()
+}
+
+fn base_x() -> f32 {
+    (0..MOVERS).map(|i| i as f32).sum()
+}
+
+#[test]
+fn a_rust_system_starts_and_runs_every_tick_beside_the_module() {
+    let mut game = game();
+    let build = game.build();
+    game.add_system(Move::new()).expect("added");
+    assert_ne!(game.build(), build, "the build hash takes the Rust system");
+    assert_eq!(game.world().components().len(), MOVERS);
+    assert_eq!(sum_x(&game), base_x());
+    game.step(5);
+    assert_eq!(sum_x(&game), base_x() + 5.0 * MOVERS as f32);
+    assert!(game.faults().is_empty());
+}
+
+#[test]
+fn a_fault_discards_the_rust_systems_writes_of_its_tick() {
+    let mut game = game();
+    let mover = Move::new();
+    mover.fail_at.set(Some(2));
+    game.add_system(mover).expect("added");
+    game.step(4);
+    // Ticks 0, 1 and 3 moved; tick 2 faulted.
+    assert_eq!(sum_x(&game), base_x() + 3.0 * MOVERS as f32);
+    let faults = game.take_faults();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].tick, 2);
+    assert_eq!(faults[0].system, game.vm().module().systems().len());
+    assert!(faults[0].fault.message.contains("`Move`"));
+}
+
+#[test]
+fn a_failed_registration_adds_nothing() {
+    struct Clash;
+    impl RustSystem for Clash {
+        fn name(&self) -> &str {
+            "Clash"
+        }
+        fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+            components
+                .register("Pos", &[("x", FieldKind::I64)])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        fn run(&self, _: &mut SystemCx<'_>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let mut game = game();
+    game.add_system(Move::new()).expect("added");
+    let build = game.build();
+    let fault = game.add_system(Rc::new(Clash)).expect_err("conflicts");
+    assert!(fault.fault.message.contains("Pos"));
+    assert_eq!(game.rust_systems().len(), 1);
+    assert_eq!(game.build(), build);
+    assert_eq!(game.world().components().len(), MOVERS);
+}
+
+#[test]
+fn components_restore_with_a_snapshot_and_rerun_tick_for_tick() {
+    let mut game = game();
+    game.add_system(Move::new()).expect("added");
+    game.step(3);
+    let snapshot = game.snapshot();
+    assert_eq!(snapshot.components().len(), MOVERS);
+    game.step(4);
+    let (after, hash) = (sum_x(&game), game.snapshot().hash());
+    game.restore(&snapshot);
+    assert_eq!(sum_x(&game), base_x() + 3.0 * MOVERS as f32);
+    game.step(4);
+    assert_eq!(sum_x(&game), after);
+    assert_eq!(game.snapshot().hash(), hash);
+    // The blob carries them.
+    let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
+    assert_eq!(back, snapshot);
+    assert_eq!(back.hash(), snapshot.hash());
+}
+
+#[test]
+fn a_game_without_components_snapshots_as_before() {
+    let game = game();
+    let snapshot = game.snapshot();
+    assert!(snapshot.components().is_pristine());
+    let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
+    assert_eq!(back, snapshot);
+}
+
+#[test]
+fn a_rebuild_starts_the_components_over_and_a_reload_keeps_them() {
+    let mut game = game();
+    game.add_system(Move::new()).expect("added");
+    game.step(3);
+    game.reload(vm(module(SOURCE))).expect("reloads");
+    assert_eq!(sum_x(&game), base_x() + 3.0 * MOVERS as f32);
+    game.step(1);
+    assert_eq!(sum_x(&game), base_x() + 4.0 * MOVERS as f32);
+    game.rebuild_world(Rebuild::Fresh).expect("rebuilds");
+    assert_eq!(game.world().components().len(), MOVERS);
+    assert_eq!(sum_x(&game), base_x());
+    let build = game.build();
+    game.rebuild(vm(module(SOURCE)), Rebuild::Fresh)
+        .expect("rebuilds");
+    assert_eq!(game.build(), build, "the shadow runs the Rust systems too");
+    assert_eq!(sum_x(&game), base_x());
+    game.step(2);
+    assert_eq!(sum_x(&game), base_x() + 2.0 * MOVERS as f32);
+}
+
+#[test]
+fn a_physics_phase_rust_system_runs_without_physics_hooks() {
+    struct Post(Rc<Cell<u32>>);
+    impl RustSystem for Post {
+        fn name(&self) -> &str {
+            "Post"
+        }
+        fn phase(&self) -> SystemPhase {
+            SystemPhase::PostPhysics
+        }
+        fn run(&self, _: &mut SystemCx<'_>) -> Result<(), String> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    let runs = Rc::new(Cell::new(0));
+    let mut game = game();
+    game.add_system(Rc::new(Post(runs.clone()))).expect("added");
+    game.step(3);
+    assert_eq!(runs.get(), 3);
+}

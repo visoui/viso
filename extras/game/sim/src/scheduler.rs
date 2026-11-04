@@ -22,6 +22,7 @@ use super::kit::{Kit, Stage};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::snapshot::{GameSnapshot, Restored, SystemState};
+use super::system::{RustSystem, SystemCx, SystemPhase, build_with};
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
 use super::world::Bodies;
 use super::{
@@ -260,6 +261,9 @@ pub struct Scheduler {
     /// What links a module a replayed tape swaps in, as the host links the
     /// game's own.
     linker: Option<Linker>,
+    /// The Rust systems, in registration order, each writing after the
+    /// module's systems.
+    rust: Vec<Rc<dyn RustSystem>>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -363,6 +367,7 @@ impl Scheduler {
             persist_reports: Vec::new(),
             players: 1,
             linker: None,
+            rust: Vec::new(),
             instances,
         })
     }
@@ -394,11 +399,13 @@ impl Scheduler {
             );
         }
         let (bodies, rng) = (self.world.bodies(), self.world.rng());
+        let components = self.world.component_store();
         let physics = self.world.save_physics();
         let (tick, delivered) = (self.clock.tick(), self.delivered);
         let collisions = mem::take(&mut self.collisions);
         // A fresh world: the engine starts afresh too.
         let _ = self.world.restore(Rc::default(), self.seed, None);
+        self.world.restore_components(Rc::default());
         self.clock.rewind(0);
         self.delivered = 0;
         match self.prove_start(&bodies, keep) {
@@ -411,6 +418,7 @@ impl Scheduler {
             Err(fault) => {
                 self.instances = instances;
                 let _ = self.world.restore(bodies, rng, physics.as_deref());
+                self.world.restore_components(components);
                 self.clock.rewind(tick);
                 self.delivered = delivered;
                 self.collisions = collisions;
@@ -475,6 +483,8 @@ impl Scheduler {
         );
         shadow.set_players(self.players);
         shadow.linker = self.linker.clone();
+        shadow.rust = self.rust.clone();
+        shadow.build = build_with(shadow.build, &shadow.rust);
         shadow.input = self.input.clone();
         shadow.input.remap(&input_schema(&module));
         match shadow.prove_start(&self.world.bodies(), keep) {
@@ -596,6 +606,7 @@ impl Scheduler {
             started.rng,
             started.physics.as_deref(),
         );
+        self.world.restore_components(started.components.clone());
         self.clock.rewind(started.tick);
         self.commands = held;
         self.input = input;
@@ -678,7 +689,7 @@ impl Scheduler {
         self.input.remap(&schema);
         let old = Box::new(OldBuild {
             hooks: mem::replace(&mut self.hooks, Hooks::of(&module)),
-            build: mem::replace(&mut self.build, build_hash(&module)),
+            build: mem::replace(&mut self.build, build_with(build_hash(&module), &self.rust)),
             budget: mem::replace(&mut self.budget, vm.budget()),
             sequences: mem::replace(&mut self.sequences, vec![0; module.systems().len()].into()),
             instances: mem::replace(&mut self.instances, instances),
@@ -720,11 +731,15 @@ impl Scheduler {
     /// commits their world commands, leaving the Presentation commands they
     /// issued queued; the first fault ends the start and discards both.
     fn run_start(&mut self) -> Result<(), SystemFault> {
-        if self.hooks.start.is_empty() {
+        for k in 0..self.rust.len() {
+            self.init_rust(k)?;
+        }
+        if self.hooks.start.is_empty() && self.rust.is_empty() {
             return Ok(());
         }
         let tick = self.clock.tick();
         let mark = self.world.mark();
+        self.world.stamp(tick);
         self.sequences.fill(0);
         object::<GameStart>(&self.cx.game_start).tick.set(tick);
         let mut left = self.budget;
@@ -739,6 +754,13 @@ impl Scheduler {
             };
             if !self.run_hook(hook, arg, &mut left, Phase::Start) || self.faults.len() > faults {
                 break;
+            }
+        }
+        if self.faults.len() == faults {
+            for k in 0..self.rust.len() {
+                if !self.run_rust(k, true) {
+                    break;
+                }
             }
         }
         self.vm.defer_presentation(false);
@@ -1186,6 +1208,7 @@ impl Scheduler {
             world: self.world.bodies(),
             physics: self.world.save_physics(),
             systems: systems.into(),
+            components: self.world.component_store(),
         }
     }
 
@@ -1206,6 +1229,7 @@ impl Scheduler {
             snapshot.rng,
             snapshot.physics.as_deref(),
         );
+        self.world.restore_components(snapshot.components.clone());
         restored.degraded = snapshot.physics.is_none() || loaded.is_err();
         self.rewind_to(snapshot.tick);
         restored
@@ -1437,7 +1461,7 @@ impl Scheduler {
             };
             history.input_mut().observe(tick, bits, input.move_axes());
         }
-        self.world.begin_tick();
+        self.world.begin_tick(tick);
         mem::swap(&mut self.collisions, &mut self.delivering);
         let mut left = self.budget;
         self.sequences.fill(0);
@@ -1455,9 +1479,15 @@ impl Scheduler {
                 break;
             }
         }
+        if running {
+            self.run_rust_phase(SystemPhase::Fixed);
+        }
         self.world.commit();
-        if running && !self.hooks.pre.is_empty() {
+        if running && (!self.hooks.pre.is_empty() || self.runs_rust(SystemPhase::PrePhysics)) {
             running = self.run_phase(Around::Pre, &mut left);
+            if running {
+                self.run_rust_phase(SystemPhase::PrePhysics);
+            }
             self.world.commit();
         }
         self.world
@@ -1466,8 +1496,10 @@ impl Scheduler {
             running = self.deliver_collisions(tick, &mut left);
             self.world.commit();
         }
-        if running && !self.hooks.post.is_empty() {
-            self.run_phase(Around::Post, &mut left);
+        if running && (!self.hooks.post.is_empty() || self.runs_rust(SystemPhase::PostPhysics)) {
+            if self.run_phase(Around::Post, &mut left) {
+                self.run_rust_phase(SystemPhase::PostPhysics);
+            }
             self.world.commit();
         }
         self.vm.defer_presentation(false);
@@ -1475,6 +1507,118 @@ impl Scheduler {
         self.deliver_commands(tick);
         self.clock.finish_tick();
         self.write_persisted(false);
+    }
+
+    /// Adds the Rust system `system`, before the first tick: it registers its
+    /// component types and runs its start over the world as it is, which
+    /// commits; it then runs every tick in its phase, after the module's
+    /// systems and the Rust systems added before it. The build hash takes
+    /// its name, so a tape records the systems it ran with.
+    ///
+    /// # Errors
+    ///
+    /// Its registration or start failed: it is not added and the world is
+    /// as it was.
+    pub fn add_system(&mut self, system: Rc<dyn RustSystem>) -> Result<(), SystemFault> {
+        let components = self.world.component_store();
+        let mark = self.world.mark();
+        self.rust.push(system);
+        let k = self.rust.len() - 1;
+        let faults = self.faults.len();
+        let started = self.init_rust(k).and_then(|()| {
+            self.world.stamp(self.clock.tick());
+            self.run_rust(k, true);
+            self.faults.drain(faults..).next().map_or(Ok(()), Err)
+        });
+        if let Err(fault) = started {
+            self.rust.pop();
+            self.world.rollback(mark);
+            self.world.restore_components(components);
+            return Err(fault);
+        }
+        self.world.commit();
+        self.build = build_with(build_hash(self.vm.module()), &self.rust);
+        Ok(())
+    }
+
+    /// The Rust systems, in registration order.
+    pub fn rust_systems(&self) -> &[Rc<dyn RustSystem>] {
+        &self.rust
+    }
+
+    /// The writer index of Rust system `k`: after every module system.
+    fn rust_writer(&self, k: usize) -> usize {
+        self.vm.module().systems().len() + k
+    }
+
+    fn rust_fault(&self, k: usize, message: String) -> SystemFault {
+        let kind = FaultKind::NativeFailure;
+        SystemFault {
+            system: self.rust_writer(k),
+            tick: self.clock.tick(),
+            code: kind.code(),
+            fault: Fault {
+                kind,
+                at: None,
+                message: format!("`{}`: {message}", self.rust[k].name()),
+            },
+        }
+    }
+
+    /// Registers Rust system `k`'s component types.
+    fn init_rust(&mut self, k: usize) -> Result<(), SystemFault> {
+        let system = self.rust[k].clone();
+        self.world
+            .with_components_mut(|store| system.init(store))
+            .map_err(|message| self.rust_fault(k, message))
+    }
+
+    fn runs_rust(&self, phase: SystemPhase) -> bool {
+        self.rust.iter().any(|s| s.phase() == phase)
+    }
+
+    /// Runs the Rust systems of `phase`, in registration order.
+    fn run_rust_phase(&mut self, phase: SystemPhase) {
+        for k in 0..self.rust.len() {
+            if self.rust[k].phase() == phase {
+                self.run_rust(k, false);
+            }
+        }
+    }
+
+    /// Runs Rust system `k` once, its start or its tick; a fault discards
+    /// what it wrote and is recorded. Whether it ran clean.
+    fn run_rust(&mut self, k: usize, start: bool) -> bool {
+        let system = self.rust[k].clone();
+        let writer = self.rust_writer(k);
+        let mark = self.world.mark_for(writer);
+        self.world.open(writer);
+        let frame = object::<FixedFrame>(&self.cx.fixed_frame);
+        let players = &frame.players[..self.players as usize];
+        let (tick, dt) = (self.clock.tick(), self.clock.fixed_dt());
+        let world = &*self.world;
+        let result = world.write_components(writer, |writer| {
+            let mut cx = SystemCx {
+                tick,
+                dt,
+                players,
+                world,
+                writer,
+            };
+            if start {
+                system.start(&mut cx)
+            } else {
+                system.run(&mut cx)
+            }
+        });
+        self.world.close();
+        let Err(message) = result else {
+            return true;
+        };
+        self.world.rollback(mark);
+        let fault = self.rust_fault(k, message);
+        self.faults.push(fault);
+        false
     }
 
     /// Runs the `PrePhysics` or `PostPhysics` hooks in system order; false
@@ -1662,7 +1806,7 @@ impl Scheduler {
     /// budget ran out.
     fn run_hook(&mut self, hook: Hook, arg: Value, left: &mut Budget, phase: Phase) -> bool {
         self.vm.set_budget(*left);
-        let mark = self.world.mark();
+        let mark = self.world.mark_for(hook.system);
         if phase != Phase::Frame {
             self.world.open(hook.system);
         }

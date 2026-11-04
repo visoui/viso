@@ -44,6 +44,14 @@
 //! [`Scheduler::rebuild`] starts a new build over in a shadow game, either
 //! keeping the running characters by stable key.
 //!
+//! The world also holds components ([`ecs`]): entities in archetype tables,
+//! a column per field, changed only by commands committed with the world's.
+//! A [`RustSystem`] runs in a tick phase after the phase's `.vs` hooks
+//! ([`Scheduler::add_system`]), reads the committed components and writes
+//! commands; it keeps its state in components, so snapshots, restores,
+//! rebuilds and reloads carry it as they carry the world, and the build hash
+//! names it.
+//!
 //! A dev host keeps the recent past ([`Scheduler::keep_history`]): a ring of
 //! snapshots and the input each tick read, so after a logic reload
 //! [`Scheduler::replay_from`] runs the last seconds again on the new code.
@@ -84,6 +92,7 @@ pub mod reload;
 pub mod scenario;
 mod scheduler;
 mod snapshot;
+mod system;
 mod tape;
 mod timer;
 mod world;
@@ -122,6 +131,7 @@ pub use scheduler::{
     SystemFault,
 };
 pub use snapshot::{GameSnapshot, Restored};
+pub use system::{RustSystem, SystemCx, SystemPhase};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;

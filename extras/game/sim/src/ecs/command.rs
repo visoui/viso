@@ -76,6 +76,33 @@ impl Commands {
         }
     }
 
+    /// The point of writer `writer`'s commands a fault discards back to.
+    pub fn mark(&self, writer: usize) -> Mark {
+        self.buffers
+            .get(writer)
+            .map_or(Mark::default(), Buffer::mark)
+    }
+
+    /// Discards what writer `writer` wrote since `mark`; the ids it spawned
+    /// stay unused.
+    pub fn discard(&mut self, writer: usize, mark: Mark) {
+        if let Some(buffer) = self.buffers.get_mut(writer) {
+            buffer.discard(mark);
+        }
+    }
+
+    /// Drops every command, as a restored store does; spawned ids stay
+    /// unused.
+    pub fn clear(&mut self) {
+        for buffer in &mut self.buffers {
+            buffer.ops.clear();
+            buffer.tokens.clear();
+            buffer.bundles.clear();
+            buffer.released.clear();
+        }
+        self.reserved = 0;
+    }
+
     /// Whether nothing waits to commit.
     pub fn is_empty(&self) -> bool {
         self.reserved == 0
@@ -108,7 +135,7 @@ impl core::fmt::Display for CommandError {
 }
 
 /// A point of a writer's commands a fault discards back to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Mark {
     ops: usize,
     tokens: usize,
@@ -255,17 +282,27 @@ impl<'a> Writer<'a> {
 
     /// The point a fault discards back to.
     pub fn mark(&self) -> Mark {
-        Mark {
-            ops: self.buffer.ops.len(),
-            tokens: self.buffer.tokens.len(),
-            bundles: self.buffer.bundles.len(),
-        }
+        self.buffer.mark()
     }
 
     /// Discards what was written since `mark`; the ids it spawned stay
     /// unused.
     pub fn discard(&mut self, mark: Mark) {
-        let b = &mut *self.buffer;
+        self.buffer.discard(mark);
+    }
+}
+
+impl Buffer {
+    fn mark(&self) -> Mark {
+        Mark {
+            ops: self.ops.len(),
+            tokens: self.tokens.len(),
+            bundles: self.bundles.len(),
+        }
+    }
+
+    fn discard(&mut self, mark: Mark) {
+        let b = self;
         for op in &b.ops[mark.ops..] {
             if let Op::Spawn { id, .. } = *op {
                 b.released.push(id);

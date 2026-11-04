@@ -36,6 +36,7 @@ struct Fixture {
     pos: ComponentId,
     hp: ComponentId,
     tag: ComponentId,
+    tick: u32,
 }
 
 fn fixture() -> Fixture {
@@ -49,6 +50,7 @@ fn fixture() -> Fixture {
         pos,
         hp,
         tag,
+        tick: 0,
     }
 }
 
@@ -65,13 +67,18 @@ impl Fixture {
             pos: self.pos,
             hp: self.hp,
             tag: self.tag,
+            tick: 0,
         };
         let mut w = self.commands.writer(&self.store, writer);
         f(&mut w, &ids);
     }
 
+    fn set_tick(&mut self, tick: u32) {
+        self.tick = tick;
+    }
+
     fn commit(&mut self) {
-        self.store.commit(&mut self.commands);
+        self.store.commit(&mut self.commands, self.tick);
         assert!(self.store.is_consistent());
         assert!(self.commands.is_empty());
     }
@@ -187,10 +194,10 @@ fn a_discarded_spawn_leaves_its_slot_free() {
 fn insert_and_remove_migrate_keeping_values_and_ticks() {
     let mut f = fixture();
     let mut id = EntityId::default();
-    f.store.set_tick(1);
+    f.set_tick(1);
     f.write(0, |w, f| id = w.spawn(&[(f.pos, &pos(5.0, 6.0))]).unwrap());
     f.commit();
-    f.store.set_tick(2);
+    f.set_tick(2);
     f.write(0, |w, f| w.insert(id, f.hp, &[Token::I64(7)]).unwrap());
     f.commit();
     assert_eq!(
@@ -199,7 +206,7 @@ fn insert_and_remove_migrate_keeping_values_and_ticks() {
     );
     assert_eq!(f.store.changed_at(id, f.pos), Some(1));
     assert_eq!(f.store.changed_at(id, f.hp), Some(2));
-    f.store.set_tick(3);
+    f.set_tick(3);
     f.write(0, |w, f| {
         w.insert_type(id, f.pos, &Pos { x: 5.0, y: 6.0 }).unwrap();
         w.remove(id, f.hp);
@@ -283,7 +290,7 @@ fn queries_filter_by_with_and_without_and_see_new_tables() {
 fn changed_since_sees_spawns_and_changed_values_only() {
     let mut f = fixture();
     let mut ids = Vec::new();
-    f.store.set_tick(1);
+    f.set_tick(1);
     f.write(0, |w, f| {
         for i in 0..4 {
             ids.push(w.spawn(&[(f.hp, &[Token::I64(i)])]).unwrap());
@@ -291,7 +298,7 @@ fn changed_since_sees_spawns_and_changed_values_only() {
     });
     f.commit();
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
-    f.store.set_tick(2);
+    f.set_tick(2);
     f.write(0, |w, _| {
         w.set(ids[1], hp, 1); // unchanged
         w.set(ids[2], hp, 20);
@@ -361,7 +368,7 @@ fn random_commands_agree_with_a_model_and_round_trip() {
     let mut model: BTreeMap<(u32, u32), Model> = BTreeMap::new();
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for tick in 1..200u32 {
-        f.store.set_tick(tick);
+        f.set_tick(tick);
         let live: Vec<EntityId> = model.keys().map(|&(i, g)| EntityId::new(i, g)).collect();
         let mut spawned = Vec::new();
         f.write(0, |w, f| {

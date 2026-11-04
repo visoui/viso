@@ -1,5 +1,5 @@
-//! Game snapshots: the world, the random state and the Simulation state of
-//! every system at a tick boundary.
+//! Game snapshots: the world, its components, the random state and the
+//! Simulation state of every system at a tick boundary.
 //!
 //! A [`GameSnapshot`] holds the values themselves, which are immutable and
 //! shared, the world's committed state among them, so taking one in memory
@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
+use super::ecs::ComponentStore;
 use super::world::Bodies;
 
 use viso_behavior::StableId;
@@ -40,6 +41,8 @@ pub struct GameSnapshot {
     /// save it, which makes the snapshot degraded.
     pub(super) physics: Option<Rc<[u8]>>,
     pub(super) systems: Box<[SystemState]>,
+    /// The committed components.
+    pub(super) components: Rc<ComponentStore>,
 }
 
 /// One system's Simulation states, by ascending identity.
@@ -100,6 +103,11 @@ impl GameSnapshot {
         self.physics.is_none()
     }
 
+    /// Its committed components.
+    pub fn components(&self) -> &ComponentStore {
+        &self.components
+    }
+
     /// The number of Simulation states it holds.
     pub fn states(&self) -> usize {
         self.systems.iter().map(|s| s.states.len()).sum()
@@ -130,6 +138,11 @@ impl GameSnapshot {
                 write_value(enc, value);
             });
         });
+        // A game with no component writes none, so its blob and hash are
+        // those of a world of bodies alone.
+        if !self.components.is_pristine() {
+            self.components.encode(&mut enc);
+        }
         enc.into_bytes()
     }
 
@@ -170,6 +183,15 @@ impl GameSnapshot {
         if systems.windows(2).any(|w| w[0].id >= w[1].id) {
             return Err(malformed(&dec));
         }
+        let components = if dec.is_empty() {
+            ComponentStore::new()
+        } else {
+            let store = ComponentStore::decode(&mut dec)?;
+            if store.is_pristine() {
+                return Err(malformed(&dec));
+            }
+            store
+        };
         dec.finish()?;
         Ok(GameSnapshot {
             build,
@@ -178,6 +200,7 @@ impl GameSnapshot {
             world,
             physics,
             systems: systems.into(),
+            components: Rc::new(components),
         })
     }
 

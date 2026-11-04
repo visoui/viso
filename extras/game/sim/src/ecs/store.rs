@@ -109,8 +109,6 @@ pub struct ComponentStore {
     pub(crate) components: Vec<ComponentInfo>,
     pub(crate) tables: Vec<Table>,
     pub(crate) entities: Entities,
-    /// The tick commits stamp the values they change with.
-    pub(crate) tick: u32,
     /// The table adding (`true`) or removing a component from a table
     /// reaches: a cache, rebuilt on demand.
     edges: BTreeMap<(u32, u32, bool), u32>,
@@ -135,7 +133,6 @@ impl Clone for ComponentStore {
             components: self.components.clone(),
             tables: self.tables.clone(),
             entities: self.entities.clone(),
-            tick: self.tick,
             edges: self.edges.clone(),
             epoch: next_epoch(),
             skipped: self.skipped,
@@ -150,7 +147,6 @@ impl PartialEq for ComponentStore {
         self.components == other.components
             && self.tables == other.tables
             && self.entities == other.entities
-            && self.tick == other.tick
     }
 }
 
@@ -161,7 +157,6 @@ impl ComponentStore {
             components: Vec::new(),
             tables: alloc::vec![Table::new(Vec::new(), |_| Vec::new())],
             entities: Entities::default(),
-            tick: 0,
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,
@@ -246,16 +241,6 @@ impl ComponentStore {
         self.len() == 0
     }
 
-    /// The tick the last commit stamped.
-    pub fn tick(&self) -> u32 {
-        self.tick
-    }
-
-    /// Sets the tick the next commits stamp changes with.
-    pub fn set_tick(&mut self, tick: u32) {
-        self.tick = tick;
-    }
-
     /// The commands skipped because the entity they named was not alive, or
     /// lacked the component they wrote.
     pub fn skipped(&self) -> u64 {
@@ -314,8 +299,9 @@ impl ComponentStore {
     }
 
     /// Applies what every writer of `commands` wrote, writer by writer, each
-    /// in issue order, and empties it, keeping its buffers.
-    pub fn commit(&mut self, commands: &mut Commands) {
+    /// in issue order, stamping what changes with `tick`, and empties it,
+    /// keeping its buffers.
+    pub fn commit(&mut self, commands: &mut Commands, tick: u32) {
         self.entities.allocate(commands.reserved);
         commands.reserved = 0;
         // The spawns a fault discarded leave their slots free.
@@ -328,7 +314,7 @@ impl ComponentStore {
             let tokens = core::mem::take(&mut buffer.tokens);
             let bundles = core::mem::take(&mut buffer.bundles);
             for op in buffer.ops.drain(..) {
-                self.apply(op, &tokens, &bundles);
+                self.apply(op, &tokens, &bundles, tick);
             }
             buffer.tokens = tokens;
             buffer.tokens.clear();
@@ -337,8 +323,7 @@ impl ComponentStore {
         }
     }
 
-    fn apply(&mut self, op: Op, tokens: &[Token], bundles: &[(ComponentId, u32)]) {
-        let tick = self.tick;
+    fn apply(&mut self, op: Op, tokens: &[Token], bundles: &[(ComponentId, u32)], tick: u32) {
         match op {
             Op::Spawn { id, bundle } => {
                 let parts = &bundles[bundle.0 as usize..bundle.1 as usize];
@@ -407,7 +392,7 @@ impl ComponentStore {
                     return;
                 }
                 let to = self.edge(at.table, component, true);
-                self.migrate(id, at, to, Some((component, value)));
+                self.migrate(id, at, to, Some((component, value)), tick);
             }
             Op::Remove { id, component } => {
                 let Some(at) = self.entities.live(id) else {
@@ -418,7 +403,7 @@ impl ComponentStore {
                     return;
                 }
                 let to = self.edge(at.table, component, false);
-                self.migrate(id, at, to, None);
+                self.migrate(id, at, to, None, tick);
             }
             Op::Set {
                 id,
@@ -473,8 +458,8 @@ impl ComponentStore {
         at: Location,
         to: u32,
         added: Option<(ComponentId, &[Token])>,
+        tick: u32,
     ) {
-        let tick = self.tick;
         let row = at.row as usize;
         let mut scratch = core::mem::take(&mut self.scratch);
         let mut ticks = core::mem::take(&mut self.scratch_ticks);
@@ -548,6 +533,12 @@ impl ComponentStore {
         to
     }
 
+    /// Whether it is as [`new`](Self::new) made it: no component type and no
+    /// entity ever.
+    pub fn is_pristine(&self) -> bool {
+        self.components.is_empty() && self.entities.generation.is_empty()
+    }
+
     /// Checks the tables and the slots agree.
     pub fn is_consistent(&self) -> bool {
         let e = &self.entities;
@@ -608,7 +599,6 @@ impl ComponentStore {
             enc.write_varint(u64::from(l.row));
         });
         write_list(enc, &e.free, |enc, &s| enc.write_varint(u64::from(s)));
-        enc.write_varint(u64::from(self.tick));
     }
 
     /// Reads a store [`encode`](Self::encode) wrote, checking it agrees.
@@ -639,12 +629,10 @@ impl ComponentStore {
             })?,
             free: read_list(dec, read_u32_varint)?,
         };
-        let tick = read_u32_varint(dec)?;
         let store = ComponentStore {
             components,
             tables,
             entities,
-            tick,
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,

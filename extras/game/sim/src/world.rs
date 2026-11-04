@@ -35,9 +35,10 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 
+use super::ecs::{self, Commands, ComponentStore, Writer};
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
@@ -534,6 +535,9 @@ pub(super) struct Mark {
     commands: usize,
     reserved: u32,
     rng: u64,
+    /// The writer marked and its component commands; none for a mark at a
+    /// commit point, which a rollback returns to with no component command.
+    components: Option<(usize, ecs::Mark)>,
 }
 
 /// A live entity as the frame draws it: [`GameWorld::extract`].
@@ -569,6 +573,11 @@ pub struct GameWorld {
     /// The engine stepping the bodies.
     physics: RefCell<Box<dyn Physics>>,
     contacts: RefCell<ContactScratch>,
+    /// The committed components, shared with the snapshots holding them.
+    components: RefCell<Rc<ComponentStore>>,
+    component_commands: RefCell<Commands>,
+    /// The tick a commit stamps the components it changes with.
+    tick: Cell<u32>,
 }
 
 impl Default for GameWorld {
@@ -623,6 +632,9 @@ impl GameWorld {
             skipped: Cell::new(0),
             physics: RefCell::new(physics),
             contacts: RefCell::default(),
+            components: RefCell::default(),
+            component_commands: RefCell::default(),
+            tick: Cell::new(0),
         }
     }
 
@@ -710,11 +722,21 @@ impl GameWorld {
         self.writer.set(None);
     }
 
+    /// A mark at a commit point.
     pub(super) fn mark(&self) -> Mark {
         Mark {
             commands: self.commands.borrow().len(),
             reserved: self.reserved.get(),
             rng: self.rng.get(),
+            components: None,
+        }
+    }
+
+    /// A mark before `writer` runs.
+    pub(super) fn mark_for(&self, writer: usize) -> Mark {
+        Mark {
+            components: Some((writer, self.component_commands.borrow().mark(writer))),
+            ..self.mark()
         }
     }
 
@@ -723,6 +745,42 @@ impl GameWorld {
         self.commands.borrow_mut().truncate(mark.commands);
         self.reserved.set(mark.reserved);
         self.rng.set(mark.rng);
+        let mut components = self.component_commands.borrow_mut();
+        match mark.components {
+            Some((writer, at)) => components.discard(writer, at),
+            None => components.clear(),
+        }
+    }
+
+    /// The committed components.
+    pub fn components(&self) -> Ref<'_, ComponentStore> {
+        Ref::map(self.components.borrow(), |c| &**c)
+    }
+
+    /// The committed components, shared.
+    pub(super) fn component_store(&self) -> Rc<ComponentStore> {
+        self.components.borrow().clone()
+    }
+
+    /// Replaces the committed components, dropping any buffered component
+    /// command.
+    pub(super) fn restore_components(&self, components: Rc<ComponentStore>) {
+        *self.components.borrow_mut() = components;
+        self.component_commands.borrow_mut().clear();
+    }
+
+    /// Runs `f` on the committed components, as a start registering
+    /// component types does.
+    pub(super) fn with_components_mut<R>(&self, f: impl FnOnce(&mut ComponentStore) -> R) -> R {
+        f(Rc::make_mut(&mut self.components.borrow_mut()))
+    }
+
+    /// Runs `f` with writer `writer`'s component commands over the committed
+    /// components.
+    pub(super) fn write_components<R>(&self, writer: usize, f: impl FnOnce(Writer<'_>) -> R) -> R {
+        let store = self.components.borrow();
+        let mut commands = self.component_commands.borrow_mut();
+        f(commands.writer(&store, writer))
     }
 
     pub(super) fn rng(&self) -> u64 {
@@ -771,6 +829,7 @@ impl GameWorld {
         self.rng.set(rng);
         self.commands.borrow_mut().clear();
         self.reserved.set(0);
+        self.component_commands.borrow_mut().clear();
         loaded
     }
 
@@ -888,8 +947,16 @@ impl GameWorld {
         }
     }
 
-    /// Starts a tick: every body's previous position becomes its current one.
-    pub(super) fn begin_tick(&self) {
+    /// Makes the next commits stamp the components they change with `tick`.
+    pub(super) fn stamp(&self, tick: u64) {
+        // A change tick wraps after 2^32 ticks, over two years at 60 Hz.
+        self.tick.set(tick as u32);
+    }
+
+    /// Starts tick `tick`: every body's previous position becomes its
+    /// current one.
+    pub(super) fn begin_tick(&self, tick: u64) {
+        self.stamp(tick);
         let mut bodies = self.bodies.borrow_mut();
         if bodies.prev != bodies.pos {
             let bodies = Rc::make_mut(&mut bodies);
@@ -899,6 +966,13 @@ impl GameWorld {
 
     /// Commits the buffered commands in `(system, sequence)` order.
     pub(super) fn commit(&self) {
+        {
+            let mut commands = self.component_commands.borrow_mut();
+            if !commands.is_empty() {
+                let mut store = self.components.borrow_mut();
+                Rc::make_mut(&mut store).commit(&mut commands, self.tick.get());
+            }
+        }
         let mut commands = self.commands.borrow_mut();
         let reserved = self.reserved.replace(0);
         if commands.is_empty() {

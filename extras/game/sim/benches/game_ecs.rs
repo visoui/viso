@@ -29,7 +29,7 @@ fn store() -> (ComponentStore, Commands) {
             .unwrap();
         }
     }
-    store.commit(&mut commands);
+    store.commit(&mut commands, 0);
     (store, commands)
 }
 
@@ -50,7 +50,6 @@ fn bench(c: &mut Criterion) {
     c.bench_function("ecs_move_100k/commands", |b| {
         b.iter(|| {
             tick += 1;
-            store.set_tick(tick);
             {
                 let mut w = commands.writer(&store, 0);
                 for chunk in query.chunks(w.store()) {
@@ -65,7 +64,7 @@ fn bench(c: &mut Criterion) {
                     }
                 }
             }
-            store.commit(&mut commands);
+            store.commit(&mut commands, tick);
         });
     });
     let (mut x, mut y) = (vec![0.0f32; N], vec![0.0f32; N]);
