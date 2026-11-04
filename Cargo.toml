@@ -40,7 +40,7 @@ members = [
     "tools/tooling",
     "tools/cli",
     "xtask",
-    "libs/woff2",
+    "extras/woff2",
     "examples/hello_world",
     "examples/01-counter",
     "examples/04-navigation",
@@ -212,17 +212,17 @@ image-webp = "0.2"
 zenavif-parse = "0.6"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # WOFF2 web fonts embed their sfnt tables as one brotli stream (WOFF2 §4).
-# `viso-woff2` (libs/woff2) decompresses them to sfnt; the core facade never
+# `viso-woff2` (extras/woff2) decompresses them to sfnt; the core facade never
 # touches WOFF2 (it only accepts sfnt), so this is only depended on by that
 # standalone library. Pure-Rust, builds for wasm32; `std` gives the reader that
 # wraps std::io::Read.
 brotli-decompressor = { version = "5.0", default-features = false, features = ["std"] }
 
-# Standalone WOFF2 → sfnt decompression library (libs/woff2, vendored, §3.7
+# Standalone WOFF2 → sfnt decompression library (extras/woff2, vendored, §3.7
 # prefer-proven-algorithms). NOT a core dependency: a developer with WOFF2 bytes
 # calls `viso_woff2::decompress` themselves, then passes the resulting sfnt to
 # `AppCx::load_font`. Kept a workspace member so it builds/tests/releases here.
-viso-woff2 = { path = "libs/woff2", version = "1.0.0" }
+viso-woff2 = { path = "extras/woff2", version = "1.0.0" }
 
 # macOS system-font resolution. The facade binds CoreText through the objc2
 # family (same generation as viso-platform's objc2 0.6 stack), asking the OS for
