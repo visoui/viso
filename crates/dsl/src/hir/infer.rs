@@ -147,6 +147,13 @@ pub trait TypeEnv {
     /// value call is then an `E2103`).
     fn callee_signature(&self, to: &Resolution) -> Option<(Vec<Ty>, Ty)>;
 
+    /// The key of the record `ty` among the package's records deriving the
+    /// record derive `derive`, `None` when it does not derive it.
+    fn derive_key(&self, derive: &str, ty: SymbolId) -> Option<usize> {
+        let _ = (derive, ty);
+        None
+    }
+
     /// The fields of the record type `ty` names, when it is a record the environment
     /// knows.
     fn record_fields(&self, ty: SymbolId) -> Option<&[FieldInfo]> {
@@ -341,6 +348,11 @@ pub struct InferCx<'a> {
     /// The whole ticks each tick duration argument of a native call converts
     /// to, keyed by the argument's span.
     ticks: HashMap<TextRange, i64>,
+    /// The key of each type argument of a generic native call, keyed by the
+    /// call's span.
+    type_keys: HashMap<TextRange, Vec<i64>>,
+    /// The name of each generic native's type parameter, for diagnostics.
+    native_params: HashMap<SymbolId, &'static str>,
     /// Every checked `tr` call, keyed by the call's span.
     tr_calls: HashMap<TextRange, translate::TrCall>,
     /// What each call of a user callable through a method, an associated
@@ -380,6 +392,8 @@ impl<'a> InferCx<'a> {
             native_calls: HashMap::new(),
             session_calls: HashMap::new(),
             ticks: HashMap::new(),
+            type_keys: HashMap::new(),
+            native_params: HashMap::new(),
             tr_calls: HashMap::new(),
             targets: HashMap::new(),
             coercions: HashMap::new(),
@@ -804,11 +818,8 @@ impl<'a> InferCx<'a> {
                 let at = callee
                     .as_ref()
                     .map_or(node.text_range(), |c| c.syntax().text_range());
-                let sig = self.native_path_call(id, node, at);
-                if let Some(sig) = sig {
-                    let ty = self.apply_signature(&args, sig, expected, node);
-                    self.native_ticks(id, &args, false);
-                    return ty;
+                if let Some(entry) = self.native_path_call(id, node, at) {
+                    return self.native_apply(entry, &[], false, &args, expected, node);
                 }
                 None
             }
@@ -1496,7 +1507,10 @@ impl<'a> InferCx<'a> {
     pub(crate) fn describe(&self, ty: &Ty) -> String {
         spell(
             ty,
-            &|id| self.env.type_name(id).unwrap_or("<named>").to_string(),
+            &|id| match self.native_params.get(&id) {
+                Some(name) => (*name).to_string(),
+                None => self.env.type_name(id).unwrap_or("<named>").to_string(),
+            },
             &|id| self.native_type_name(id),
         )
     }

@@ -15,13 +15,13 @@ use viso_behavior::input::{
 };
 use viso_behavior::native::{NativeCx, NativeId, NativeObject, Services};
 
-use crate::ast::{AstNode, CallExpr, ConstDecl, EnumDecl, Expr, FieldExpr, PathExpr};
+use crate::ast::{AstNode, CallExpr, ConstDecl, Expr, FieldExpr, PathExpr};
 use crate::diag::{Diagnostic, Related, Severity};
 use crate::hir::infer::body::emit_args;
 use crate::hir::infer::{InferCx, TypeEnv, VariantPayload, parse_float_literal, parse_int_literal};
 use crate::resolve::suggest::{Candidate, attach, nearest};
 use crate::resolve::{Resolution, ResolvedRef, SymbolId};
-use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
+use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use super::{Declarations, ModuleEnv, ModuleScope, Ty};
 
@@ -127,16 +127,18 @@ pub(super) fn action_type(decls: &Declarations) -> Ty {
     }
 }
 
-/// Checks the `@derive(..)` attributes of `decl`: each names a standard
-/// derive or one a native library declares (`E2001` otherwise), and a
-/// library derive holds the enum to its rules ([`super::derives::check`]).
+/// Checks the `@derive(..)` attributes `derives` of the enum or record
+/// `decl`: each names a standard derive or one a native library declares
+/// (`E2001` otherwise), and a library derive holds the type to its rules
+/// ([`super::derives::check`]).
 pub(super) fn check_derives(
-    decl: &EnumDecl,
+    decl: &SyntaxNode,
+    derives: Vec<(SyntaxNode, Vec<Option<SyntaxToken>>)>,
     env: &ModuleEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let symbol = env.scope.declared.get(&decl.syntax().text_range()).copied();
-    for (attr, names) in decl.derives() {
+    let symbol = env.scope.declared.get(&decl.text_range()).copied();
+    for (attr, names) in derives {
         if names.is_empty() {
             diagnostics.push(Diagnostic::error(
                 "E2001",

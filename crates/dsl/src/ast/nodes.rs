@@ -512,6 +512,15 @@ impl RecordDecl {
     pub fn fields(&self) -> impl Iterator<Item = RecordField> {
         support::children(&self.syntax)
     }
+
+    /// Its `@derive(..)` attributes, as [`EnumDecl::derives`].
+    pub fn derives(&self) -> Vec<(SyntaxNode, Vec<Option<SyntaxToken>>)> {
+        decl_attributes(&self.syntax)
+            .into_iter()
+            .filter(|(name, _, _)| name == "derive")
+            .map(|(_, attr, args)| (attr, args))
+            .collect()
+    }
 }
 
 impl RecordField {

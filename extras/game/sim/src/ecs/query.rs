@@ -94,6 +94,26 @@ impl<'s> Chunk<'s> {
         &self.table.entities
     }
 
+    /// The fields of `component` at row `row` into `out`, a token each;
+    /// whether the table holds it.
+    pub(crate) fn read_row(
+        &self,
+        component: ComponentId,
+        row: usize,
+        out: &mut Vec<super::component::Token>,
+    ) -> bool {
+        out.clear();
+        let Some(c) = self.table.find(component) else {
+            return false;
+        };
+        out.extend(
+            self.table.columns[self.table.span(c)]
+                .iter()
+                .map(|col| col.get(row)),
+        );
+        true
+    }
+
     /// The values of `field`, a row each, if the table holds its component
     /// and no system writing it in place holds the column.
     pub fn get<T: FieldType>(&self, field: Field<T>) -> Option<&'s [T]> {

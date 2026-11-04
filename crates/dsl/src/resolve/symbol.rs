@@ -221,6 +221,18 @@ pub fn native_enum(path: &str) -> SymbolId {
     })
 }
 
+/// The symbol of the type parameter at `index` of the generic native
+/// function at `path`: no source declares it.
+pub fn native_type_param(path: &str, index: usize) -> SymbolId {
+    let index = index.to_string();
+    fingerprint(SymbolIdentity {
+        package: "@native",
+        module_path: path,
+        kind: SymbolKind::TypeParam,
+        decl_path: &index,
+    })
+}
+
 /// The FNV-1a-128 digest of `chunks`, each length-prefixed: a stable content
 /// fingerprint for identities that are not declarations (a compiler schema).
 pub(crate) fn digest<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> u128 {

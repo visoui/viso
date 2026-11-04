@@ -97,6 +97,7 @@ impl Program {
         if !self.migrators.is_empty() {
             module = module.with_migrators(self.migrators.clone())?;
         }
+        module = module.with_derived(self.derived.clone());
         let themes = self.themes.iter();
         module = module.with_themes(themes.map(|(n, f)| (n.as_str().into(), f.0)).collect())?;
         let translates = self.functions.iter().any(|f| {

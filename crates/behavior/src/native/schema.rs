@@ -20,7 +20,7 @@ use viso_ende::{JsonValue, JsonWriter};
 use super::{
     DerivePayload, Determinism, HookDomain, NativeCx, NativeDerive, NativeError, NativeFunction,
     NativeHook, NativeKind, NativeLibrary, NativeSession, NativeTrait, NativeType, NativeWidget,
-    Natives, Ownership, Param, SchemaTy, TARGET_PLATFORMS, ThreadDomain, VariantFields,
+    Natives, Ownership, Param, SchemaTy, TARGET_PLATFORMS, ThreadDomain, TypeParam, VariantFields,
     WidgetEvent, WidgetProperty,
 };
 use crate::value::Value;
@@ -177,6 +177,20 @@ fn function(f: &NativeFunction) -> String {
     w.string(f.kind.keyword());
     w.name("params");
     params(&mut w, f.params);
+    // Written only when set, so a schema predating it reads the same.
+    if !f.generics.is_empty() {
+        w.name("generics");
+        w.begin_array();
+        for g in f.generics {
+            w.begin_object();
+            w.name("name");
+            w.string(g.name);
+            w.name("bound");
+            w.string(g.bound);
+            w.end_object();
+        }
+        w.end_array();
+    }
     w.name("ret");
     ty(&mut w, &f.ret);
     w.name("capabilities");
@@ -375,6 +389,16 @@ fn write_derive(w: &mut JsonWriter, d: &NativeDerive) {
         Some(path) => w.string(path),
         None => w.null(),
     }
+    // Written only for a record derive, so a schema predating it reads the
+    // same.
+    if let Some(fields) = d.fields {
+        w.name("fields");
+        w.begin_array();
+        for f in fields {
+            ty(w, f);
+        }
+        w.end_array();
+    }
     w.end_object();
 }
 
@@ -410,10 +434,25 @@ fn ty(w: &mut JsonWriter, ty: &SchemaTy) {
             w.end_object();
             return;
         }
-        SchemaTy::Param(index) => {
+        SchemaTy::Param(index) | SchemaTy::Generic(index) | SchemaTy::TypeKey(index) => {
             w.begin_object();
-            w.name("Param");
+            w.name(match ty {
+                SchemaTy::Param(_) => "Param",
+                SchemaTy::Generic(_) => "Generic",
+                _ => "TypeKey",
+            });
             w.uint(u64::from(*index));
+            w.end_object();
+            return;
+        }
+        SchemaTy::Tuple(tys) => {
+            w.begin_object();
+            w.name("Tuple");
+            w.begin_array();
+            for t in *tys {
+                self::ty(w, t);
+            }
+            w.end_array();
             w.end_object();
             return;
         }
@@ -694,10 +733,23 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
         "cross_platform" => Determinism::CrossPlatform,
         other => return Err(format!("`{other}` is not a determinism")),
     };
+    let generics = match json.get("generics") {
+        None => Vec::new(),
+        Some(_) => array(json, "generics")?
+            .iter()
+            .map(|g| {
+                Ok(TypeParam {
+                    name: leak(string(g, "name")?),
+                    bound: leak(string(g, "bound")?),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    };
     Ok(NativeFunction {
         name: leak(name),
         kind,
         params,
+        generics: Box::leak(generics.into_boxed_slice()),
         ret: schema_ty(field(json, "ret")?)?,
         capabilities: Box::leak(capabilities.into_boxed_slice()),
         targets: Box::leak(targets.into_boxed_slice()),
@@ -827,12 +879,23 @@ fn read_derive(json: &JsonValue) -> Result<NativeDerive, String> {
                 .ok_or("a derive's `fallback` is not a path")?,
         ),
     };
+    let fields = match json.get("fields") {
+        None | Some(JsonValue::Null) => None,
+        Some(_) => {
+            let tys = array(json, "fields")?
+                .iter()
+                .map(schema_ty)
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(&*Box::leak(tys.into_boxed_slice()))
+        }
+    };
     Ok(NativeDerive {
         name: leak(string(json, "name")?),
         payload,
         max_variants,
         single: flag(json, "single")?,
         fallback,
+        fields,
     })
 }
 
@@ -882,12 +945,27 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
                 .map(leak)
                 .ok_or("`Derived` names no derive")?,
         ),
-        "Param" => SchemaTy::Param(
-            inner
+        "Param" | "Generic" | "TypeKey" => {
+            let index = inner
                 .as_f64()
                 .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(n))
-                .ok_or("`Param` is not a parameter index")? as u8,
-        ),
+                .ok_or_else(|| format!("`{kind}` is not a parameter index"))?
+                as u8;
+            match kind.as_str() {
+                "Param" => SchemaTy::Param(index),
+                "Generic" => SchemaTy::Generic(index),
+                _ => SchemaTy::TypeKey(index),
+            }
+        }
+        "Tuple" => {
+            let tys = inner
+                .as_array()
+                .ok_or("`Tuple` is not an array of types")?
+                .iter()
+                .map(schema_ty)
+                .collect::<Result<Vec<_>, _>>()?;
+            SchemaTy::Tuple(Box::leak(tys.into_boxed_slice()))
+        }
         other => return Err(format!("`{other}` is not a schema type")),
     })
 }

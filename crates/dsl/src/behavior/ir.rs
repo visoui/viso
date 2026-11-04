@@ -672,6 +672,9 @@ pub struct Program {
     /// The `@migrate` functions a persisted value converts by; none unless a
     /// system persists a state.
     pub migrators: Vec<viso_behavior::Migrator>,
+    /// The package's records deriving library record derives, each derive's
+    /// in key order.
+    pub derived: Vec<viso_behavior::DerivedType>,
     /// The capabilities the package is granted (`[package] capabilities`),
     /// sorted.
     pub capabilities: Vec<String>,

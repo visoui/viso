@@ -276,7 +276,7 @@ impl InferCx<'_> {
                     );
                     return self.apply_signature(args, (params, *ret), expected, node);
                 }
-                if matches!(recv, Ty::Named(..) | Ty::Param(_) | Ty::Dyn(..)) {
+                if !recv.has_unknown() {
                     let message =
                         format!("no method `{}` on `{}`", name.text(), self.describe(&recv));
                     self.diagnostics

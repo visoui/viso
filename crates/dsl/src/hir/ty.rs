@@ -475,7 +475,19 @@ impl Ty {
     /// type whose receiver has the type arguments `args`: a type parameter is
     /// its argument.
     pub fn from_schema_in(ty: &SchemaTy, package: &PackageTypes, args: &[Ty]) -> Ty {
-        let inner = |t: &SchemaTy| Box::new(Ty::from_schema_in(t, package, args));
+        Ty::from_schema_generic(ty, package, args, &[])
+    }
+
+    /// [`from_schema_in`](Self::from_schema_in) in a generic native function
+    /// whose type parameters stand for `generics`.
+    pub fn from_schema_generic(
+        ty: &SchemaTy,
+        package: &PackageTypes,
+        args: &[Ty],
+        generics: &[Ty],
+    ) -> Ty {
+        let one = |t: &SchemaTy| Ty::from_schema_generic(t, package, args, generics);
+        let inner = |t: &SchemaTy| Box::new(one(t));
         match ty {
             SchemaTy::Unit => Ty::Unit,
             SchemaTy::Bool => Ty::Bool,
@@ -492,6 +504,12 @@ impl Ty {
             SchemaTy::Enum(path) => Ty::named(crate::resolve::native_enum(path)),
             SchemaTy::Action => package.action.clone(),
             SchemaTy::Derived(name) => package.derived.get(*name).cloned().unwrap_or(Ty::Unknown),
+            SchemaTy::Tuple(tys) => Ty::Tuple(tys.iter().map(one).collect()),
+            SchemaTy::Generic(i) => generics
+                .get(usize::from(*i))
+                .cloned()
+                .unwrap_or(Ty::Unknown),
+            SchemaTy::TypeKey(_) => Ty::I64,
         }
     }
 

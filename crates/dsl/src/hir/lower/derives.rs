@@ -9,18 +9,25 @@
 //! `Bool`s, `Char`s, unit variants, and records and tuples of them, at most
 //! its token cap a value (`E2201`).
 //!
+//! A record derive ([`NativeDerive::record`]) is for records alone, each
+//! field of one of its types (`E2201`); the package's records deriving it,
+//! in declaration order, are its keys ([`SchemaTy::TypeKey`]) and the
+//! module's [`DerivedType`] table.
+//!
 //! [`SchemaTy::Derived`]: viso_behavior::native::SchemaTy::Derived
+//! [`SchemaTy::TypeKey`]: viso_behavior::native::SchemaTy::TypeKey
 
 use std::collections::HashMap;
 
 use viso_behavior::native::{DerivePayload, NativeDerive, Natives};
+use viso_behavior::{DerivedField, DerivedType};
 
 use crate::diag::{Diagnostic, Related};
 use crate::hir::infer::{TypeEnv, VariantPayload};
 use crate::resolve::SymbolId;
 use crate::syntax::TextRange;
 
-use super::{Declarations, ModuleEnv, ModuleScope, Ty};
+use super::{Declarations, ModuleEnv, ModuleScope, PackageTypes, Ty};
 
 /// One enum of the package deriving a library derive.
 pub(super) struct DerivedDecl {
@@ -65,6 +72,74 @@ pub(crate) fn types(decls: &Declarations, natives: &Natives) -> HashMap<Box<str>
         .collect()
 }
 
+/// The package's records deriving each record derive of `natives`, in
+/// declaration order: a record's index is its key.
+pub(crate) fn keys(decls: &Declarations, natives: &Natives) -> HashMap<Box<str>, Vec<SymbolId>> {
+    natives
+        .derives()
+        .filter(|d| d.is_record())
+        .map(|d| {
+            let mut records: Vec<SymbolId> = Vec::new();
+            for e in decls.derived.iter().filter(|e| *e.derive == *d.name) {
+                if decls.types.records.contains_key(&e.symbol) && !records.contains(&e.symbol) {
+                    records.push(e.symbol);
+                }
+            }
+            (d.name.into(), records)
+        })
+        .collect()
+}
+
+/// The module's table of the records deriving record derives, each derive's
+/// in key order: a record's path and its fields' types as indices into the
+/// derive's.
+pub(super) fn table(
+    decls: &Declarations,
+    natives: &Natives,
+    package: &PackageTypes,
+) -> Vec<DerivedType> {
+    let mut out = Vec::new();
+    for d in natives.derives() {
+        let (Some(allowed), Some(records)) = (d.fields, decls.derive_keys.get(d.name)) else {
+            continue;
+        };
+        let allowed: Vec<Ty> = allowed
+            .iter()
+            .map(|t| Ty::from_schema(t, package))
+            .collect();
+        for symbol in records {
+            let Some(decl) = decls.derived.iter().find(|e| e.symbol == *symbol) else {
+                continue;
+            };
+            let name = decls.types.names.get(symbol).map_or("", String::as_str);
+            let path = match decl.module.and_then(|m| decls.module_paths.get(m)) {
+                Some(module) if !module.is_empty() => format!("{module}::{name}"),
+                _ => name.to_owned(),
+            };
+            let fields = decls
+                .types
+                .records
+                .get(symbol)
+                .map_or(&[][..], Vec::as_slice);
+            out.push(DerivedType {
+                derive: d.name.into(),
+                path: path.into(),
+                fields: fields
+                    .iter()
+                    .map(|f| DerivedField {
+                        name: f.name.as_str().into(),
+                        ty: allowed
+                            .iter()
+                            .position(|t| *t == f.ty)
+                            .map_or(u8::MAX, |i| i as u8),
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
+}
+
 /// The type `derive` stands for in a package deriving none.
 pub(crate) fn fallback(derive: &NativeDerive) -> Ty {
     derive.fallback.map_or(Ty::Unit, |path| {
@@ -81,6 +156,30 @@ pub(super) fn check(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let name = derive.name;
+    let record = env.record_fields(symbol);
+    match (derive.fields, record) {
+        (Some(allowed), Some(fields)) => {
+            check_record_fields(name, allowed, fields, at, env, diagnostics);
+            return;
+        }
+        (Some(_), None) => {
+            diagnostics.push(Diagnostic::error(
+                "E2201",
+                at,
+                format!("`{name}` derives for records, not enums"),
+            ));
+            return;
+        }
+        (None, Some(_)) => {
+            diagnostics.push(Diagnostic::error(
+                "E2201",
+                at,
+                format!("`{name}` derives for enums, not records"),
+            ));
+            return;
+        }
+        (None, None) => {}
+    }
     if derive.single {
         let mut deriving = env.decls.derived.iter().filter(|e| *e.derive == *name);
         let first = deriving.next();
@@ -208,5 +307,43 @@ fn tokens(ty: &Ty, env: &ModuleEnv<'_>, depth: u32) -> Option<usize> {
                 .then_some(1)
         }
         _ => None,
+    }
+}
+
+/// Checks each field of a record deriving the record derive `name` has one
+/// of the types `allowed` (`E2201`).
+fn check_record_fields(
+    name: &str,
+    allowed: &[viso_behavior::native::SchemaTy],
+    fields: &[crate::hir::infer::FieldInfo],
+    at: TextRange,
+    env: &ModuleEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let package = env.package_types();
+    let allowed_tys: Vec<Ty> = allowed
+        .iter()
+        .map(|t| Ty::from_schema(t, &package))
+        .collect();
+    for field in fields {
+        // An unresolved type is no component's either: the runtime lays
+        // out every field it binds.
+        if allowed_tys.contains(&field.ty) {
+            continue;
+        }
+        let names: Vec<String> = allowed.iter().map(ToString::to_string).collect();
+        let mut diagnostic = Diagnostic::error(
+            "E2201",
+            at,
+            format!(
+                "`{name}` derives for records whose fields are {}; `{}` is not",
+                names.join(", "),
+                field.name
+            ),
+        );
+        diagnostic
+            .related
+            .push(Related::new(field.declared_at, "this field"));
+        diagnostics.push(diagnostic);
     }
 }

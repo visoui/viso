@@ -32,8 +32,8 @@ use viso_schema::AssetBytes;
 
 use crate::module::{
     Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
-    ComponentEffect, Migrator, Module, NativeImport, PersistSlot, SnapshotSlot, Span, System,
-    VerifyError,
+    ComponentEffect, DerivedField, DerivedType, Migrator, Module, NativeImport, PersistSlot,
+    SnapshotSlot, Span, System, VerifyError,
 };
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
@@ -113,6 +113,14 @@ impl Module {
             m.param.encode(enc);
             m.ret.encode(enc);
             enc.write_varint(u64::from(m.chunk));
+        });
+        write_list(&mut enc, self.derived(), |enc, d| {
+            enc.write_str(&d.derive);
+            enc.write_str(&d.path);
+            write_list(enc, &d.fields, |enc, f| {
+                enc.write_str(&f.name);
+                enc.write_u8(f.ty);
+            });
         });
         write_list(&mut enc, self.capabilities(), |enc, c| enc.write_str(c));
         enc.write_bool(self.session().is_some());
@@ -209,6 +217,19 @@ impl Module {
                 chunk: read_u32_varint(dec)?,
             })
         })?;
+        let derived = read_list(&mut dec, |dec| {
+            Ok(DerivedType {
+                derive: read_text(dec, keep)?,
+                path: read_text(dec, keep)?,
+                fields: read_list(dec, |dec| {
+                    Ok(DerivedField {
+                        name: read_text(dec, keep)?,
+                        ty: dec.read_u8()?,
+                    })
+                })?
+                .into(),
+            })
+        })?;
         let capabilities = read_list(&mut dec, |dec| read_text(dec, keep))?;
         let session = if dec.read_bool()? {
             Some(read_text(&mut dec, keep)?)
@@ -240,7 +261,8 @@ impl Module {
             .and_then(|m| m.with_catalog(catalog))
             .map_err(LoadError::Verify)?
             .with_capabilities(capabilities)
-            .with_session(session);
+            .with_session(session)
+            .with_derived(derived);
         module.build = build;
         match input {
             Some(input) => module.with_input(input).map_err(LoadError::Verify),
@@ -1492,6 +1514,7 @@ mod tests {
             determinism: module.determinism(),
             collision_delivery: module.collision_delivery(),
             migrators: Box::new([]),
+            derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
             themes: Box::new([]),

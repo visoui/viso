@@ -71,8 +71,9 @@ mod wire;
 pub use memo::Reads;
 pub use module::{
     Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
-    ComponentEffect, DEFAULT_TICK_RATE, EffectRun, Migrator, Module, NativeImport, PersistSlot,
-    ResourceLoad, SnapshotSlot, Span, StableId, System, TaskPolicy, VerifyError,
+    ComponentEffect, DEFAULT_TICK_RATE, DerivedField, DerivedType, EffectRun, Migrator, Module,
+    NativeImport, PersistSlot, ResourceLoad, SnapshotSlot, Span, StableId, System, TaskPolicy,
+    VerifyError,
 };
 pub use op::{Arith, ArithOp, DisplayKind, NodeAction, Num, Op, StrOp, StrValue};
 pub use value::{Aggregate, Closure, Text, Value};

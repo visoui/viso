@@ -447,7 +447,7 @@ impl Scheduler {
             Err(fault) => {
                 self.instances = instances;
                 let _ = self.world.restore(bodies, rng, physics.as_deref());
-                self.world.restore_components(components);
+                self.put_components(components);
                 self.clock.rewind(tick);
                 self.delivered = delivered;
                 self.collisions = collisions;
@@ -635,7 +635,7 @@ impl Scheduler {
             started.rng,
             started.physics.as_deref(),
         );
-        self.world.restore_components(started.components.clone());
+        self.put_components(started.components.clone());
         self.clock.rewind(started.tick);
         self.commands = held;
         self.input = input;
@@ -729,6 +729,10 @@ impl Scheduler {
             reports,
         });
         let restored = self.restore_states(&snapshot);
+        if let Err(fault) = self.bind_records() {
+            self.put_back(*old);
+            return Err(GameError::Fault(fault));
+        }
         if let Some(fault) = self.smoke_tick() {
             self.put_back(*old);
             return Err(GameError::Fault(fault));
@@ -754,12 +758,16 @@ impl Scheduler {
         self.input = old.input;
         self.clock = old.clock;
         self.persist_reports.truncate(old.reports);
+        // The store keeps what the other build registered; this one's
+        // records are in it still.
+        let _ = self.world.bind_records(self.vm.module());
     }
 
     /// Runs every start hook in system order on one shared budget, then
     /// commits their world commands, leaving the Presentation commands they
     /// issued queued; the first fault ends the start and discards both.
     fn run_start(&mut self) -> Result<(), SystemFault> {
+        self.bind_records()?;
         for k in 0..self.rust.len() {
             self.init_rust(k)?;
         }
@@ -1256,7 +1264,7 @@ impl Scheduler {
             snapshot.rng,
             snapshot.physics.as_deref(),
         );
-        self.world.restore_components(snapshot.components.clone());
+        self.put_components(snapshot.components.clone());
         self.access = None;
         restored.degraded = snapshot.physics.is_none() || loaded.is_err();
         self.rewind_to(snapshot.tick);
@@ -1566,7 +1574,7 @@ impl Scheduler {
         if let Err(fault) = started {
             self.rust.pop();
             self.world.rollback(mark);
-            self.world.restore_components(components);
+            self.put_components(components);
             return Err(fault);
         }
         self.world.commit();
@@ -1597,6 +1605,33 @@ impl Scheduler {
                 message: format!("`{}`: {message}", self.rust[k].name()),
             },
         }
+    }
+
+    /// Binds the module's component and event records to the world's
+    /// store, registering the ones it lacks.
+    fn bind_records(&self) -> Result<(), SystemFault> {
+        self.world
+            .bind_records(self.vm.module())
+            .map_err(|message| {
+                let kind = FaultKind::NativeFailure;
+                SystemFault {
+                    system: 0,
+                    tick: self.clock.tick(),
+                    code: kind.code(),
+                    fault: Fault {
+                        kind,
+                        at: None,
+                        message,
+                    },
+                }
+            })
+    }
+
+    /// Puts `components` in the world's place, its records bound again.
+    fn put_components(&self, components: Rc<ComponentStore>) {
+        self.world.restore_components(components);
+        // A store of an earlier build gets the records it lacks registered.
+        let _ = self.world.bind_records(self.vm.module());
     }
 
     /// Registers Rust system `k`'s component types.

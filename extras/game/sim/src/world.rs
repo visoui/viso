@@ -50,6 +50,11 @@ use viso_behavior::schema_enum;
 use viso_behavior::{Aggregate, Value};
 use viso_ende::{DecodeError, Decoder, Encoder};
 
+mod records;
+
+pub(crate) use records::FIELD_TYPES;
+pub use records::{COMPONENT_DERIVE, EVENT_DERIVE};
+
 /// Gravity, in metres per second squared.
 pub const GRAVITY: f32 = 9.81;
 
@@ -597,6 +602,8 @@ pub struct GameWorld {
     /// The moment a commit lands at: what it changes is stamped with its
     /// tick, the events it sends land at it.
     moment: Cell<Moment>,
+    /// The package's component and event records, bound to the store.
+    records: RefCell<records::Records>,
 }
 
 /// The component every body entity holds.
@@ -670,6 +677,7 @@ impl GameWorld {
             components: RefCell::new(Rc::new(fresh_components())),
             component_commands: RefCell::default(),
             moment: Cell::new(Moment::default()),
+            records: RefCell::default(),
         }
     }
 
@@ -1255,7 +1263,14 @@ const fn world(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 14] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 21] = [
+    records::RECORD_METHODS[0],
+    records::RECORD_METHODS[1],
+    records::RECORD_METHODS[2],
+    records::RECORD_METHODS[3],
+    records::RECORD_METHODS[4],
+    records::RECORD_METHODS[5],
+    records::RECORD_METHODS[6],
     world(
         viso_behavior::native!(fn "is_alive" |_cx, this: Obj<GameWorld>, id: EntityId| -> bool {
             Ok(this.is_alive(id))

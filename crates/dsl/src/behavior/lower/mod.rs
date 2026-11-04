@@ -480,6 +480,11 @@ impl ProgramBuilder {
                 .any(|c| !c.persist.is_empty())
     }
 
+    /// Sets the package's records deriving library record derives.
+    pub(crate) fn derived(&mut self, derived: Vec<viso_behavior::DerivedType>) {
+        self.program.derived = derived;
+    }
+
     /// Sets the `@migrate` functions a persisted value converts by.
     pub(crate) fn migrators(&mut self, migrators: Vec<Migrator>) {
         self.program.migrators = migrators;

@@ -16,6 +16,7 @@ use super::{
 use crate::ast::{AstNode, Expr, FieldExpr};
 use crate::diag::Diagnostic;
 use crate::hir::ty::Ty;
+use crate::resolve::SymbolId;
 use crate::resolve::suggest::{Candidate, attach, nearest};
 use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
 
@@ -29,7 +30,7 @@ pub struct NativeCall {
     pub receiver: bool,
 }
 
-impl InferCx<'_> {
+impl<'a> InferCx<'a> {
     /// A native function's parameter and return types.
     fn signature(&self, entry: &NativeEntry) -> (Vec<Ty>, Ty) {
         self.signature_in(entry, &[])
@@ -51,15 +52,15 @@ impl InferCx<'_> {
         )
     }
 
-    /// The signature of a call through a path naming the native `id` (a
-    /// function, or a handle method called with its receiver first), recording
-    /// the call. A handle type is not callable.
+    /// The native a call through a path naming `id` calls (a function, or a
+    /// handle method called with its receiver first), recording the call. A
+    /// handle type is not callable.
     pub(super) fn native_path_call(
         &mut self,
         id: NativeId,
         node: &SyntaxNode,
         callee: TextRange,
-    ) -> Option<(Vec<Ty>, Ty)> {
+    ) -> Option<&'a NativeEntry> {
         let natives = self.env.natives()?;
         let Some(entry) = natives.function_by_id(id) else {
             let name = natives.ty_by_id(id).map_or("", |t| &*t.path);
@@ -71,7 +72,110 @@ impl InferCx<'_> {
             return None;
         };
         self.record_native(node.text_range(), id, false);
-        Some(self.signature(entry))
+        Some(entry)
+    }
+
+    /// Types the arguments and the result of a recorded call to `entry` (a
+    /// method on a receiver of the type arguments `targs` when `receiver`,
+    /// `args` following it). A generic native's type arguments are solved
+    /// from `::<..>`, the expected type and the arguments, each a record
+    /// deriving its parameter's bound (`E2201`), and their keys recorded; a
+    /// non-generic one takes no `::<..>` (`E2103`).
+    pub(super) fn native_apply(
+        &mut self,
+        entry: &'a NativeEntry,
+        targs: &[Ty],
+        receiver: bool,
+        args: &[Expr],
+        expected: Option<&Ty>,
+        node: &SyntaxNode,
+    ) -> Ty {
+        let function = entry.function;
+        let explicit = self.explicit_args(node);
+        let name = entry.path.rsplit("::").next().unwrap_or(&entry.path);
+        if function.generics.is_empty() {
+            if !explicit.is_empty() {
+                self.diagnostics.push(Diagnostic::error(
+                    "E2103",
+                    node.text_range(),
+                    format!("`{name}` takes no type arguments"),
+                ));
+            }
+            let (mut params, ret) = self.signature_in(entry, targs);
+            if receiver {
+                params.remove(0);
+            }
+            let ty = self.apply_signature(args, (params, ret), expected, node);
+            self.native_ticks(entry.id, args, receiver);
+            return ty;
+        }
+        let open: Vec<SymbolId> = (0..function.generics.len())
+            .map(|i| crate::resolve::native_type_param(&entry.path, i))
+            .collect();
+        for (p, g) in open.iter().zip(function.generics) {
+            self.native_params.insert(*p, g.name);
+        }
+        let generics: Vec<Ty> = open.iter().map(|p| Ty::Param(*p)).collect();
+        let package = self.env.package_types();
+        let mut params: Vec<Ty> = function
+            .written_params()
+            .map(|p| Ty::from_schema_generic(&p.ty, &package, targs, &generics))
+            .collect();
+        if receiver && !params.is_empty() {
+            params.remove(0);
+        }
+        let ret = Ty::from_schema_generic(&function.ret, &package, targs, &generics);
+        let range = node.text_range();
+        let mut solved = Vec::new();
+        let (ret, solved) = self.solve(
+            &open,
+            &mut solved,
+            explicit,
+            (params, ret),
+            None,
+            args,
+            expected,
+            range,
+        );
+        let mut keys = Vec::with_capacity(open.len());
+        for (p, g) in open.iter().zip(function.generics) {
+            let ty = solved
+                .iter()
+                .find(|(q, _)| q == p)
+                .map_or(Ty::Unknown, |(_, t)| self.normalized(t));
+            let key = match &ty {
+                Ty::Named(symbol, args) if args.is_empty() => self.env.derive_key(g.bound, *symbol),
+                _ => None,
+            };
+            match key {
+                Some(key) => keys.push(i64::try_from(key).unwrap_or(i64::MAX)),
+                None if ty.has_unknown() => keys.push(-1),
+                None => {
+                    let bound = g.bound;
+                    let mut diagnostic = Diagnostic::error(
+                        "E2201",
+                        range,
+                        format!("`{}` does not derive `{bound}`", self.describe(&ty)),
+                    );
+                    diagnostic.notes.push(format!(
+                        "`{name}` takes a record of the package declared with `@derive({bound})`"
+                    ));
+                    self.diagnostics.push(diagnostic);
+                    keys.push(-1);
+                }
+            }
+        }
+        self.type_keys.insert(range, keys);
+        self.native_ticks(entry.id, args, receiver);
+        if ret == Ty::Unknown {
+            return ret;
+        }
+        self.check_against(ret, expected, node)
+    }
+
+    /// The keys of the type arguments of the generic native call at `range`.
+    pub(crate) fn type_keys_at(&self, range: TextRange) -> Option<&[i64]> {
+        self.type_keys.get(&range).map(Vec::as_slice)
     }
 
     /// Types `receiver.method(args)` on a native handle type `ty`: the method's
@@ -108,13 +212,8 @@ impl InferCx<'_> {
                 Ty::Unknown
             }
             Some(entry) => {
-                let id = entry.id;
-                let (mut params, ret) = self.signature_in(entry, targs);
-                params.remove(0);
-                self.record_native(node.text_range(), id, true);
-                let ty = self.apply_signature(args, (params, ret), expected, node);
-                self.native_ticks(id, args, true);
-                ty
+                self.record_native(node.text_range(), entry.id, true);
+                self.native_apply(entry, targs, true, args, expected, node)
             }
             None => {
                 let owner = natives.ty_by_id(ty);
@@ -239,7 +338,7 @@ impl InferCx<'_> {
         let name = entry.path.rsplit("::").next().unwrap_or(&entry.path);
         let rate = self.env.tick_rate();
         let skip = usize::from(receiver);
-        for (param, arg) in function.params.iter().skip(skip).zip(args) {
+        for (param, arg) in function.written_params().skip(skip).zip(args) {
             if param.ty != SchemaTy::Ticks {
                 continue;
             }

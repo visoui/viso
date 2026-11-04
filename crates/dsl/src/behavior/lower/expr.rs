@@ -989,9 +989,41 @@ impl Lowerer<'_, '_> {
         }
         exprs.extend(args.into_iter().map(|(_, e)| e));
         let params = entry.function.params;
-        let mut args = Vec::with_capacity(exprs.len());
+        let mut args = Vec::with_capacity(params.len().max(exprs.len()));
+        let mut written = 0;
+        for param in params {
+            // A type argument's key is the compiler's: the call does not write it.
+            let SchemaTy::TypeKey(index) = param.ty else {
+                if written == exprs.len() {
+                    break;
+                }
+                written += 1;
+                continue;
+            };
+            let key = self
+                .cx
+                .type_keys_at(call.syntax().text_range())
+                .and_then(|keys| keys.get(usize::from(index)).copied())
+                .filter(|&k| k >= 0);
+            let Some(key) = key else {
+                return self.bail("a generic native's type argument was not solved");
+            };
+            args.push((written, self.constant(Const::Int(i128::from(key)))));
+        }
+        let mut keys = args.into_iter().peekable();
+        let mut args = Vec::with_capacity(params.len().max(exprs.len()));
+        let written_params: Vec<_> = entry.function.written_params().collect();
         for (i, e) in exprs.iter().enumerate() {
-            let mut reg = if params.get(i).is_some_and(|p| p.ty == SchemaTy::Ticks) {
+            while let Some(&(at, key)) = keys.peek()
+                && at == i
+            {
+                args.push(key);
+                keys.next();
+            }
+            let mut reg = if written_params
+                .get(i)
+                .is_some_and(|p| p.ty == SchemaTy::Ticks)
+            {
                 // A tick duration was converted to whole ticks while typing.
                 let Some(ticks) = self.cx.ticks_at(e.syntax().text_range()) else {
                     return self.bail("a tick duration that is not a compile-time constant");
@@ -1005,6 +1037,7 @@ impl Lowerer<'_, '_> {
             }
             args.push(reg);
         }
+        args.extend(keys.map(|(_, key)| key));
         let import = self.b.native(entry);
         Ok(Some((import, args)))
     }

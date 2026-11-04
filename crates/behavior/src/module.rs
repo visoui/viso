@@ -348,6 +348,29 @@ pub struct Migrator {
     pub chunk: u32,
 }
 
+/// A type of the package deriving a record derive of a native library
+/// ([`NativeDerive::record`](crate::native::NativeDerive::record)): its path
+/// and fields, so the library lays out its values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedType {
+    /// The derive's name.
+    pub derive: Text,
+    /// The type's full path, such as `game::Health`: its identity across
+    /// builds.
+    pub path: Text,
+    /// Its fields in declaration order.
+    pub fields: Box<[DerivedField]>,
+}
+
+/// A field of a [`DerivedType`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedField {
+    pub name: Text,
+    /// Its type, as an index into the derive's
+    /// [`fields`](crate::native::NativeDerive::fields).
+    pub ty: u8,
+}
+
 impl System {
     /// The action implementing hook `hook`.
     pub fn hook(&self, hook: NativeId) -> Option<u32> {
@@ -373,6 +396,9 @@ pub struct Module {
     pub(crate) determinism: Determinism,
     pub(crate) collision_delivery: CollisionDelivery,
     pub(crate) migrators: Box<[Migrator]>,
+    /// The package's types deriving library record derives, each derive's in
+    /// key order ([`SchemaTy::TypeKey`](crate::native::SchemaTy::TypeKey)).
+    pub(crate) derived: Box<[DerivedType]>,
     pub(crate) capabilities: Box<[Text]>,
     /// The native library whose session runs the systems.
     pub(crate) session: Option<Text>,
@@ -451,6 +477,7 @@ impl Module {
             determinism: Determinism::SameBinary,
             collision_delivery: CollisionDelivery::EventMajor,
             migrators: Box::new([]),
+            derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
             themes: Box::new([]),
@@ -756,6 +783,24 @@ impl Module {
     /// The `@migrate` functions a persisted value converts by.
     pub fn migrators(&self) -> &[Migrator] {
         &self.migrators
+    }
+
+    /// The module with `derived` as the package's types deriving library
+    /// record derives.
+    pub fn with_derived(mut self, derived: Vec<DerivedType>) -> Module {
+        self.derived = derived.into();
+        self
+    }
+
+    /// The package's types deriving library record derives.
+    pub fn derived(&self) -> &[DerivedType] {
+        &self.derived
+    }
+
+    /// The package's types deriving `derive`, in key order: a
+    /// [`TypeKey`](crate::native::TypeKey) is an index into them.
+    pub fn derived_of<'a>(&'a self, derive: &'a str) -> impl Iterator<Item = &'a DerivedType> {
+        self.derived.iter().filter(move |d| &*d.derive == derive)
     }
 
     /// The module granted `capabilities`, the package's grant a host links

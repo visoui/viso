@@ -35,4 +35,5 @@ pub use scope::{LocalSlot, ModuleSymbol, Namespace, ScopeStack, SymbolTable};
 pub(crate) use symbol::digest;
 pub use symbol::{
     FINGERPRINT_VERSION, SymbolId, SymbolIdentity, SymbolKind, fingerprint, native_enum,
+    native_type_param,
 };

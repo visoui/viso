@@ -108,6 +108,65 @@ impl NativeValue for Ticks {
     }
 }
 
+/// A value of a generic native's type parameter `I` ([`SchemaTy::Generic`]),
+/// untyped: the compiler checked it against the call's type argument.
+#[derive(Debug, Clone)]
+pub struct Generic<const I: u8>(pub Value);
+
+impl<const I: u8> NativeValue for Generic<I> {
+    const TY: SchemaTy = SchemaTy::Generic(I);
+
+    fn from_value(value: &Value) -> Option<Generic<I>> {
+        Some(Generic(value.clone()))
+    }
+
+    fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+/// The key of a generic native's type argument `I` ([`SchemaTy::TypeKey`]):
+/// its index among the package's types deriving the parameter's bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeKey<const I: u8>(pub usize);
+
+impl<const I: u8> NativeValue for TypeKey<I> {
+    const TY: SchemaTy = SchemaTy::TypeKey(I);
+
+    fn from_value(value: &Value) -> Option<TypeKey<I>> {
+        value
+            .as_int()
+            .and_then(|k| usize::try_from(k).ok())
+            .map(TypeKey)
+    }
+
+    fn into_value(self) -> Value {
+        Value::Int(i64::try_from(self.0).unwrap_or(i64::MAX))
+    }
+}
+
+/// A pair is an aggregate of its two values, as a `.vs` tuple is.
+impl<A: NativeValue, B: NativeValue> NativeValue for (A, B) {
+    const TY: SchemaTy = SchemaTy::Tuple(&[A::TY, B::TY]);
+
+    fn from_value(value: &Value) -> Option<(A, B)> {
+        let Value::Agg(agg) = value else {
+            return None;
+        };
+        match &*agg.fields {
+            [a, b] => Some((A::from_value(a)?, B::from_value(b)?)),
+            _ => None,
+        }
+    }
+
+    fn into_value(self) -> Value {
+        Value::Agg(Rc::new(Aggregate {
+            tag: 0,
+            fields: Box::new([self.0.into_value(), self.1.into_value()]),
+        }))
+    }
+}
+
 impl NativeValue for f64 {
     const TY: SchemaTy = SchemaTy::F64;
 

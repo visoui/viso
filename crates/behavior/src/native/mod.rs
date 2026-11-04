@@ -76,7 +76,9 @@ pub mod libraries {
 pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
-pub use value::{NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks};
+pub use value::{
+    Generic, NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks, TypeKey,
+};
 pub use vector::{VEC2_PATH, VEC3_PATH, Vec2, Vec3};
 pub use widget::{
     FlexAxis, MigratableState, NativeWidget, PropertyGroup, SlotCardinality, WidgetEvent,
@@ -221,6 +223,18 @@ pub enum SchemaTy {
     /// A value of the compiled package's enum deriving the [`NativeDerive`] of
     /// this name, or of the derive's fallback when the package derives none.
     Derived(&'static str),
+    /// A tuple of these types: an aggregate of them in order.
+    Tuple(&'static [SchemaTy]),
+    /// In a generic function ([`NativeFunction::generic`]), its type
+    /// parameter at this index: the compiler infers it at each call from
+    /// `::<..>`, the expected type or the arguments. The native sees the value
+    /// untyped.
+    Generic(u8),
+    /// The key of the type the generic parameter at this index is at a call:
+    /// its index among the package's types deriving the parameter's bound, in
+    /// [`Module::derived`](crate::Module) order. A parameter type only, which
+    /// the compiler fills: the call does not write it.
+    TypeKey(u8),
 }
 
 impl fmt::Display for SchemaTy {
@@ -240,6 +254,18 @@ impl fmt::Display for SchemaTy {
                 f.write_str(path.rsplit("::").next().unwrap_or(path))
             }
             SchemaTy::Param(i) => write!(f, "T{i}"),
+            SchemaTy::Tuple(tys) => {
+                f.write_str("(")?;
+                for (i, t) in tys.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                f.write_str(")")
+            }
+            SchemaTy::Generic(i) => write!(f, "G{i}"),
+            SchemaTy::TypeKey(i) => write!(f, "TypeKey{i}"),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }
@@ -253,6 +279,23 @@ pub struct Param {
     pub name: &'static str,
     /// Its type.
     pub ty: SchemaTy,
+}
+
+/// A generic native function's type parameter: its name in diagnostics and
+/// the library derive a type argument must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeParam {
+    /// Its name, such as `T`.
+    pub name: &'static str,
+    /// The [`NativeDerive`] its argument derives.
+    pub bound: &'static str,
+}
+
+impl TypeParam {
+    /// A parameter `name` whose argument derives `bound`.
+    pub const fn new(name: &'static str, bound: &'static str) -> TypeParam {
+        TypeParam { name, bound }
+    }
 }
 
 /// The Rust side of a native function: the host services and the argument
@@ -280,6 +323,9 @@ pub struct NativeFunction {
     pub kind: NativeKind,
     /// Its parameters.
     pub params: &'static [Param],
+    /// Its type parameters, which [`SchemaTy::Generic`] and
+    /// [`SchemaTy::TypeKey`] name; empty unless it is generic.
+    pub generics: &'static [TypeParam],
     /// Its return type.
     pub ret: SchemaTy,
     /// The capabilities a caller must be granted.
@@ -331,6 +377,7 @@ impl NativeFunction {
             name,
             kind,
             params,
+            generics: &[],
             ret,
             capabilities: &[],
             targets: &[],
@@ -346,6 +393,21 @@ impl NativeFunction {
             realtime_bound: false,
             call,
         }
+    }
+
+    /// Makes it generic over `params`: each call names a type of the
+    /// compiled package deriving the parameter's bound.
+    pub const fn generic(mut self, params: &'static [TypeParam]) -> NativeFunction {
+        self.generics = params;
+        self
+    }
+
+    /// The parameters a call writes: all but the [`SchemaTy::TypeKey`] ones,
+    /// which the compiler fills.
+    pub fn written_params(&self) -> impl Iterator<Item = &'static Param> + use<> {
+        self.params
+            .iter()
+            .filter(|p| !matches!(p.ty, SchemaTy::TypeKey(_)))
     }
 
     /// Requires `capabilities` of its callers.
@@ -440,6 +502,10 @@ impl NativeFunction {
         h.write(self.kind.keyword().as_bytes());
         for p in self.params {
             h.ty(&p.ty);
+        }
+        for g in self.generics {
+            h.write(g.bound.as_bytes());
+            h.write(b",");
         }
         h.write(b"->");
         h.ty(&self.ret);
@@ -750,6 +816,11 @@ pub struct NativeDerive {
     /// The schema enum a [`SchemaTy::Derived`] of it is in a package that
     /// derives none; `None` for `()`.
     pub fallback: Option<&'static str>,
+    /// For a derive records take ([`record`](Self::record)), instead of
+    /// enums: the types their fields may have. A
+    /// [`Module::derived`](crate::Module) field names its type by its index
+    /// here.
+    pub fields: Option<&'static [SchemaTy]>,
 }
 
 impl NativeDerive {
@@ -762,7 +833,21 @@ impl NativeDerive {
             max_variants: None,
             single: false,
             fallback: None,
+            fields: None,
         }
+    }
+
+    /// A derive `name` for records, many of them a package, each field of
+    /// one of the types `fields`.
+    pub const fn record(name: &'static str, fields: &'static [SchemaTy]) -> NativeDerive {
+        let mut d = NativeDerive::unit(name);
+        d.fields = Some(fields);
+        d
+    }
+
+    /// Whether records take it, rather than enums.
+    pub const fn is_record(&self) -> bool {
+        self.fields.is_some()
     }
 
     /// Lets its variants carry plain data of at most `tokens` tokens.
@@ -862,6 +947,11 @@ impl Fnv {
             SchemaTy::Result(t, e) => {
                 self.ty(t);
                 self.ty(e);
+            }
+            SchemaTy::Tuple(tys) => {
+                for t in *tys {
+                    self.ty(t);
+                }
             }
             _ => {}
         }

@@ -207,6 +207,8 @@ pub(crate) fn lower_with(
     traits::normalize_declarations(&mut decls);
     decls.input_action = Some(input::action_type(&decls));
     decls.derived_types = derives::types(&decls, graph.natives());
+    decls.derive_keys = derives::keys(&decls, graph.natives());
+
     decls.profile = profile.clone();
 
     // Second pass: lower each module against the package table. The capability call graph
@@ -308,6 +310,13 @@ pub(crate) fn lower_with(
     assets.sort();
     assets.dedup();
     drop(envs);
+    // The fields' types are settled once every module is lowered.
+    let package_types = PackageTypes {
+        action: decls.input_action.clone().unwrap_or(Ty::Unknown),
+        derived: decls.derived_types.clone(),
+    };
+    let derived = derives::table(&decls, graph.natives(), &package_types);
+    behavior.borrow_mut().derived(derived);
     shader::check_brushes(&shaders, &brushes, &decls, &mut per_module);
     traits::check_overlap(&decls, &mut per_module);
     lower_prelude_defaults(prelude, &prelude_scope, &decls, &behavior, graph.natives());
@@ -597,25 +606,28 @@ fn lower_module(
                 input::lower_map(&c, refs, env, diagnostics);
             }
             Item::Enum(e) => {
-                input::check_derives(&e, env, diagnostics);
+                input::check_derives(e.syntax(), e.derives(), env, diagnostics);
                 check_variant_payloads(&e, env, diagnostics);
                 check_variant_defaults(&e, refs, env, diagnostics, &mut percent, |_| true);
             }
-            Item::Record(r) => match env.scope.declared.get(&r.syntax().text_range()) {
-                Some(sym) if env.decls.shader_values.contains_key(sym) => {
-                    for field in r.fields() {
-                        if let Some(default) = field.default() {
-                            diagnostics.push(Diagnostic::error(
-                                "E8105",
-                                default.syntax().text_range(),
-                                "a `@shader_value` record field has no default",
-                            ));
+            Item::Record(r) => {
+                input::check_derives(r.syntax(), r.derives(), env, diagnostics);
+                match env.scope.declared.get(&r.syntax().text_range()) {
+                    Some(sym) if env.decls.shader_values.contains_key(sym) => {
+                        for field in r.fields() {
+                            if let Some(default) = field.default() {
+                                diagnostics.push(Diagnostic::error(
+                                    "E8105",
+                                    default.syntax().text_range(),
+                                    "a `@shader_value` record field has no default",
+                                ));
+                            }
                         }
+                        shader::check_record(*sym, env, diagnostics);
                     }
-                    shader::check_record(*sym, env, diagnostics);
+                    _ => check_field_defaults(&r, refs, env, diagnostics, &mut percent, |_| true),
                 }
-                _ => check_field_defaults(&r, refs, env, diagnostics, &mut percent, |_| true),
-            },
+            }
             Item::Shader(s) => {
                 let symbol = env.scope.declared.get(&s.syntax().text_range()).copied();
                 shaders.push(shader::check(&s, symbol, env, diagnostics));
@@ -1656,6 +1668,8 @@ struct Declarations {
     /// The type each library derive stands for, once every module is
     /// declared.
     derived_types: HashMap<Box<str>, Ty>,
+    /// The package's types deriving each record derive, in key order.
+    derive_keys: HashMap<Box<str>, Vec<SymbolId>>,
     /// What the package's targets are and how it is built.
     profile: TargetProfile,
     /// The place of each named node a component reaches as a `NodeRef` among
@@ -1900,6 +1914,14 @@ impl TypeEnv for ModuleEnv<'_> {
 
     fn record_fields(&self, ty: SymbolId) -> Option<&[FieldInfo]> {
         self.decls.types.records.get(&ty).map(Vec::as_slice)
+    }
+
+    fn derive_key(&self, derive: &str, ty: SymbolId) -> Option<usize> {
+        self.decls
+            .derive_keys
+            .get(derive)?
+            .iter()
+            .position(|s| *s == ty)
     }
 
     fn enum_variants(&self, ty: SymbolId) -> Option<&[VariantInfo]> {
@@ -2284,6 +2306,13 @@ impl ModuleScope {
                         scope.place(decls, sym);
                         scope.declared.insert(r.syntax().text_range(), sym);
                         decls.types.names.insert(sym, name_of(r.name()));
+                        let derives = r.derives().into_iter().flat_map(|(_, names)| names);
+                        for name in derives.flatten() {
+                            let text = name.text();
+                            if !input::STANDARD_DERIVES.contains(&text.as_str()) {
+                                derives::collect(&text, sym, name.text_range(), &scope, decls);
+                            }
+                        }
                     }
                 }
                 Item::Enum(e) => {
