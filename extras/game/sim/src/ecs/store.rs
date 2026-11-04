@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use viso_behavior::codec::{malformed, read_list, read_u32_varint, write_list};
 use viso_ende::{DecodeError, Decoder, Encoder};
 
-use super::command::{Commands, Op};
+use super::command::{Commands, Op, PENDING_FLOOR, resolve};
 use super::component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};
 use super::event::{EventId, EventQueue, Moment};
 use super::table::Table;
@@ -41,40 +41,30 @@ impl Entities {
         .then(|| self.location[slot])
     }
 
-    /// The id the `k`th spawn since the last commit gets.
-    pub(crate) fn reserve(&self, k: u32) -> Option<EntityId> {
-        let free = &self.free;
-        match free.len().checked_sub(1 + k as usize) {
-            Some(i) => {
-                let slot = free[i];
-                Some(EntityId::new(
-                    slot,
-                    self.generation[slot as usize].wrapping_add(1),
-                ))
+    /// Takes a slot: the last freed first, else a new one.
+    fn allocate(&mut self) -> EntityId {
+        match self.free.pop() {
+            Some(slot) => {
+                let g = &mut self.generation[slot as usize];
+                *g = next_generation(*g);
+                EntityId::new(slot, *g)
             }
             None => {
-                let index = u32::try_from(self.generation.len() + k as usize - free.len()).ok()?;
-                Some(EntityId::new(index, 0))
+                let slot = self.generation.len() as u32;
+                self.generation.push(0);
+                self.alive.push(false);
+                self.location.push(Location::default());
+                EntityId::new(slot, 0)
             }
         }
     }
+}
 
-    /// Takes the slots `count` reservations named, in order.
-    fn allocate(&mut self, count: u32) {
-        for _ in 0..count {
-            match self.free.pop() {
-                Some(slot) => {
-                    let g = &mut self.generation[slot as usize];
-                    *g = g.wrapping_add(1);
-                }
-                None => {
-                    self.generation.push(0);
-                    self.alive.push(false);
-                    self.location.push(Location::default());
-                }
-            }
-        }
-    }
+/// The generation after `g`: generations wrap below the ones pending ids
+/// take.
+fn next_generation(g: u32) -> u32 {
+    let next = g.wrapping_add(1);
+    if next >= PENDING_FLOOR { 0 } else { next }
 }
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -118,6 +108,9 @@ pub struct ComponentStore {
     /// starts over.
     pub(crate) epoch: u64,
     skipped: u64,
+    /// The ids the last commit's spawns took, writer by writer in issue
+    /// order: not state.
+    spawned: Vec<EntityId>,
     /// The row a migration copies through, and its change ticks.
     scratch: Vec<Token>,
     scratch_ticks: Vec<u32>,
@@ -139,6 +132,7 @@ impl Clone for ComponentStore {
             edges: self.edges.clone(),
             epoch: next_epoch(),
             skipped: self.skipped,
+            spawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         }
@@ -165,6 +159,7 @@ impl ComponentStore {
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,
+            spawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         }
@@ -389,15 +384,25 @@ impl ComponentStore {
     /// keeping its buffers.
     pub fn commit(&mut self, commands: &mut Commands, at: Moment) {
         let tick = at.tick as u32;
-        self.entities.allocate(commands.reserved);
-        commands.reserved = 0;
-        // The spawns a fault discarded leave their slots free.
+        self.spawned.clear();
         for buffer in &mut commands.buffers {
-            self.entities
-                .free
-                .extend(buffer.released.drain(..).map(EntityId::index));
-        }
-        for buffer in &mut commands.buffers {
+            // A writer's spawns take their slots before any of its commands
+            // applies, so every pending id it wrote resolves up front.
+            let base = self.spawned.len();
+            for _ in 0..buffer.spawned {
+                let id = self.entities.allocate();
+                self.spawned.push(id);
+            }
+            let ids = &self.spawned[base..];
+            let writer = buffer.writer;
+            for token in &mut buffer.tokens {
+                if let Token::Entity(id) = token {
+                    *id = resolve(ids, writer, *id);
+                }
+            }
+            for op in &mut buffer.ops {
+                op.resolve(|id| resolve(ids, writer, id));
+            }
             let tokens = core::mem::take(&mut buffer.tokens);
             let bundles = core::mem::take(&mut buffer.bundles);
             for op in buffer.ops.drain(..) {
@@ -407,7 +412,14 @@ impl ComponentStore {
             buffer.tokens.clear();
             buffer.bundles = bundles;
             buffer.bundles.clear();
+            buffer.spawned = 0;
         }
+    }
+
+    /// The ids the last commit's spawns took, writer by writer, each in
+    /// issue order: what the pending ids its writers were given became.
+    pub fn spawned(&self) -> &[EntityId] {
+        &self.spawned
     }
 
     fn apply(
@@ -741,6 +753,7 @@ impl ComponentStore {
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,
+            spawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         };

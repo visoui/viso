@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 
-use super::ecs::{self, Commands, ComponentStore, Hierarchy, Moment, Propagation, Writer};
+use super::ecs::{self, Commands, ComponentStore, Hierarchy, Moment, Propagation};
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
@@ -776,12 +776,19 @@ impl GameWorld {
         f(Rc::make_mut(&mut self.components.borrow_mut()))
     }
 
-    /// Runs `f` with writer `writer`'s component commands over the committed
-    /// components.
-    pub(super) fn write_components<R>(&self, writer: usize, f: impl FnOnce(Writer<'_>) -> R) -> R {
+    /// Discards what writer `writer` wrote of components since `mark`.
+    pub(super) fn discard_components(&self, writer: usize, mark: ecs::Mark) {
+        self.component_commands.borrow_mut().discard(writer, mark);
+    }
+
+    /// Runs `f` with the component commands over the committed components.
+    pub(super) fn with_commands<R>(
+        &self,
+        f: impl FnOnce(&ComponentStore, &mut Commands) -> R,
+    ) -> R {
         let store = self.components.borrow();
         let mut commands = self.component_commands.borrow_mut();
-        f(commands.writer(&store, writer))
+        f(&store, &mut commands)
     }
 
     pub(super) fn rng(&self) -> u64 {

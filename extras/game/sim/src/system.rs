@@ -1,15 +1,12 @@
 //! Systems written in Rust: they run on the scheduler beside the `.vs`
 //! systems, in the same phases, over the same world, snapshot and tape.
 
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use viso_behavior::native::Obj;
-
-use crate::InputSnapshot;
+use crate::TickInput;
 use crate::ecs::{Component, ComponentStore, EventId, Moment, Token, Writer};
-use crate::world::GameWorld;
 
 /// The phase of a tick a Rust system runs in, after the phase's `.vs`
 /// hooks.
@@ -48,7 +45,13 @@ impl SystemPhase {
 /// writes commands, which commit at the end of its phase after the `.vs`
 /// systems' and before those of the Rust systems registered after it. An
 /// error discards what it wrote that tick.
-pub trait RustSystem: 'static {
+///
+/// The Rust systems of one phase may run side by side on several threads
+/// ([`Scheduler::set_threads`](crate::Scheduler::set_threads)): each reads
+/// the same committed store and writes its own commands, spawns take
+/// pending ids and each draws from a random stream of its own, so the
+/// result is bit for bit the serial one.
+pub trait RustSystem: Send + Sync + 'static {
     /// Its name, which the build hash and its faults carry.
     fn name(&self) -> &str;
 
@@ -88,14 +91,15 @@ pub trait RustSystem: 'static {
 }
 
 /// What a Rust system runs with: the tick, the players' input, the
-/// committed components and its commands.
+/// committed components, its commands and its random stream.
 pub struct SystemCx<'a> {
     pub(crate) tick: u64,
     /// The commit point it runs before.
     pub(crate) point: u8,
     pub(crate) dt: f64,
-    pub(crate) players: &'a [Obj<InputSnapshot>],
-    pub(crate) world: &'a GameWorld,
+    pub(crate) players: &'a [TickInput],
+    /// Its random stream's state.
+    pub(crate) rng: u64,
     pub(crate) writer: Writer<'a>,
 }
 
@@ -115,9 +119,9 @@ impl<'a> SystemCx<'a> {
         self.players.len()
     }
 
-    /// Player `player`'s input of the tick.
-    pub fn input(&self, player: usize) -> Option<&InputSnapshot> {
-        self.players.get(player).map(|p| &**p)
+    /// Player `player`'s input of the tick: the first 64 actions.
+    pub fn input(&self, player: usize) -> Option<TickInput> {
+        self.players.get(player).copied()
     }
 
     /// The committed components.
@@ -143,24 +147,59 @@ impl<'a> SystemCx<'a> {
         &mut self.writer
     }
 
-    /// A uniform `F64` in `[0, 1)` from the world's random source.
-    pub fn random(&self) -> f64 {
-        self.world.random().expect("a Rust system runs open")
+    /// The next 64 bits of its random stream: seeded each run from the
+    /// world's random state, the tick, the phase and the system, and drawn
+    /// by it alone.
+    pub fn random_bits(&mut self) -> u64 {
+        splitmix(&mut self.rng)
     }
 
-    /// A uniform integer in `[low, high)` from the world's random source.
+    /// A uniform `F64` in `[0, 1)` from its random stream.
+    pub fn random(&mut self) -> f64 {
+        (self.random_bits() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+
+    /// A uniform integer in `[low, high)` from its random stream, without
+    /// bias.
     ///
     /// # Errors
     ///
     /// The range is empty.
-    pub fn random_range(&self, low: i64, high: i64) -> Result<i64, String> {
-        self.world.random_range(low, high).map_err(|e| e.message)
+    pub fn random_range(&mut self, low: i64, high: i64) -> Result<i64, String> {
+        if low >= high {
+            return Err(alloc::format!("the range {low}..{high} is empty"));
+        }
+        let span = (i128::from(high) - i128::from(low)) as u64;
+        let floor = span.wrapping_neg() % span;
+        loop {
+            let wide = u128::from(self.random_bits()) * u128::from(span);
+            if (wide as u64) >= floor {
+                return Ok((i128::from(low) + (wide >> 64) as i128) as i64);
+            }
+        }
     }
+}
+
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The seed of writer `writer`'s random stream at `point` of `tick`, from
+/// the world's random state `world`.
+pub(crate) fn stream_seed(world: u64, tick: u64, point: u8, writer: usize) -> u64 {
+    let mut state = world ^ tick.wrapping_mul(0xd6e8_feb8_6659_fd93);
+    let mixed = splitmix(&mut state) ^ (u64::from(point) << 56) ^ writer as u64;
+    let mut state = mixed;
+    splitmix(&mut state)
 }
 
 /// The hash of a build running `rust` beside `build`'s module: the module's
 /// own when there is none.
-pub(crate) fn build_with(build: u64, rust: &[Rc<dyn RustSystem>]) -> u64 {
+pub(crate) fn build_with(build: u64, rust: &[Arc<dyn RustSystem>]) -> u64 {
     if rust.is_empty() {
         return build;
     }

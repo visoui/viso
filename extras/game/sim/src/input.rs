@@ -279,6 +279,23 @@ impl TickInput {
         (f64::from_bits(self.axes[0]), f64::from_bits(self.axes[1]))
     }
 
+    /// Whether `action`, one of the first 64, is held.
+    pub fn held(&self, action: Action) -> bool {
+        action.0 < 64 && self.held >> action.0 & 1 == 1
+    }
+
+    /// Whether `action`, one of the first 64, went down since the previous
+    /// tick.
+    pub fn pressed(&self, action: Action) -> bool {
+        action.0 < 64 && self.pressed >> action.0 & 1 == 1
+    }
+
+    /// Whether `action`, one of the first 64, went up since the previous
+    /// tick.
+    pub fn released(&self, action: Action) -> bool {
+        action.0 < 64 && self.released >> action.0 & 1 == 1
+    }
+
     /// What the next tick most likely sees: the same actions held and the
     /// same move vector, without edges.
     pub fn held_on(self) -> TickInput {

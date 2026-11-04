@@ -37,6 +37,8 @@ struct Fixture {
     hp: ComponentId,
     tag: ComponentId,
     tick: u32,
+    /// The spawns of each writer the last commit applied.
+    writers: Vec<u32>,
 }
 
 fn fixture() -> Fixture {
@@ -51,6 +53,7 @@ fn fixture() -> Fixture {
         hp,
         tag,
         tick: 0,
+        writers: Vec::new(),
     }
 }
 
@@ -68,6 +71,7 @@ impl Fixture {
             hp: self.hp,
             tag: self.tag,
             tick: 0,
+            writers: Vec::new(),
         };
         let mut w = self.commands.writer(&self.store, writer);
         f(&mut w, &ids);
@@ -77,7 +81,16 @@ impl Fixture {
         self.tick = tick;
     }
 
+    /// What the pending `id` the last commit resolved became.
+    fn real(&self, id: EntityId) -> EntityId {
+        assert!(is_pending(id));
+        let writer = (u32::MAX - id.generation()) as usize;
+        let base: u32 = self.writers[..writer].iter().sum();
+        self.store.spawned()[(base + id.index()) as usize]
+    }
+
     fn commit(&mut self) {
+        self.writers = self.commands.buffers.iter().map(|b| b.spawned).collect();
         self.store
             .commit(&mut self.commands, Moment::new(u64::from(self.tick), 0));
         assert!(self.store.is_consistent());
@@ -95,9 +108,10 @@ fn spawn_reads_back_from_the_commit() {
                 .unwrap(),
         );
         ids.push(w.spawn(&[(f.pos, &pos(3.0, 4.0))]).unwrap());
-        assert!(!w.store().is_alive(ids[0]));
+        assert!(is_pending(ids[0]) && !w.store().is_alive(ids[0]));
     });
     f.commit();
+    let ids: Vec<EntityId> = ids.iter().map(|&id| f.real(id)).collect();
     assert_eq!(ids, vec![EntityId::new(0, 0), EntityId::new(1, 0)]);
     let x = f.store.field::<f32>(f.pos, "x").unwrap();
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
@@ -121,6 +135,7 @@ fn a_despawned_id_goes_stale_and_its_slot_is_reused() {
     let mut a = EntityId::default();
     f.write(0, |w, f| a = w.spawn(&[(f.hp, &[Token::I64(1)])]).unwrap());
     f.commit();
+    a = f.real(a);
     f.write(0, |w, _| w.despawn(a));
     f.commit();
     assert!(!f.store.is_alive(a));
@@ -132,6 +147,7 @@ fn a_despawned_id_goes_stale_and_its_slot_is_reused() {
         w.set(a, hp, 99);
     });
     f.commit();
+    b = f.real(b);
     assert_eq!(b, EntityId::new(a.index(), a.generation() + 1));
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
     assert_eq!(f.store.get(b, hp), Some(2));
@@ -139,7 +155,7 @@ fn a_despawned_id_goes_stale_and_its_slot_is_reused() {
 }
 
 #[test]
-fn ids_reserved_across_writers_match_the_commit() {
+fn pending_ids_resolve_writer_by_writer_and_name_each_other() {
     let mut f = fixture();
     let mut first = Vec::new();
     f.write(0, |w, f| {
@@ -148,32 +164,45 @@ fn ids_reserved_across_writers_match_the_commit() {
         }
     });
     f.commit();
+    let first: Vec<EntityId> = first.iter().map(|&id| f.real(id)).collect();
     f.write(0, |w, _| {
         w.despawn(first[0]);
         w.despawn(first[2]);
     });
     f.commit();
+    let link = f
+        .store
+        .register("Link", &[("to", FieldKind::Entity)])
+        .unwrap();
+    let to = f.store.field::<EntityId>(link, "to").unwrap();
     let mut got = Vec::new();
+    // Writer 1 runs first, but writer 0's spawns take their slots first.
     f.write(1, |w, f| got.push(w.spawn(&[(f.tag, &[])]).unwrap()));
     f.write(0, |w, f| {
-        got.push(w.spawn(&[(f.tag, &[])]).unwrap());
-        got.push(w.spawn(&[(f.tag, &[])]).unwrap());
+        let a = w.spawn(&[(f.tag, &[])]).unwrap();
+        let b = w.spawn(&[(link, &[Token::Entity(a)])]).unwrap();
+        w.set(b, to, b);
+        w.insert(a, link, &[Token::Entity(b)]).unwrap();
+        got.extend([a, b]);
     });
     f.commit();
+    let got: Vec<EntityId> = got.iter().map(|&id| f.real(id)).collect();
     // The last freed slot is reused first, then a new index.
     assert_eq!(
         got,
         vec![
+            EntityId::new(3, 0),
             EntityId::new(2, 1),
-            EntityId::new(0, 1),
-            EntityId::new(3, 0)
+            EntityId::new(0, 1)
         ]
     );
-    assert!(got.iter().all(|&id| f.store.has(id, f.tag)));
+    assert_eq!(f.store.spawned(), &[got[1], got[2], got[0]]);
+    assert_eq!(f.store.get(got[2], to), Some(got[2]));
+    assert_eq!(f.store.get(got[1], to), Some(got[2]));
 }
 
 #[test]
-fn a_discarded_spawn_leaves_its_slot_free() {
+fn a_discarded_spawn_takes_no_slot() {
     let mut f = fixture();
     let mut kept = EntityId::default();
     f.write(0, |w, f| {
@@ -183,12 +212,8 @@ fn a_discarded_spawn_leaves_its_slot_free() {
         kept = w.spawn(&[(f.tag, &[])]).unwrap();
     });
     f.commit();
-    assert_eq!(kept, EntityId::new(1, 0));
+    assert_eq!(f.real(kept), EntityId::new(0, 0));
     assert_eq!(f.store.len(), 1);
-    let mut next = EntityId::default();
-    f.write(0, |w, f| next = w.spawn(&[(f.tag, &[])]).unwrap());
-    f.commit();
-    assert_eq!(next, EntityId::new(0, 1));
 }
 
 #[test]
@@ -198,6 +223,7 @@ fn insert_and_remove_migrate_keeping_values_and_ticks() {
     f.set_tick(1);
     f.write(0, |w, f| id = w.spawn(&[(f.pos, &pos(5.0, 6.0))]).unwrap());
     f.commit();
+    id = f.real(id);
     f.set_tick(2);
     f.write(0, |w, f| w.insert(id, f.hp, &[Token::I64(7)]).unwrap());
     f.commit();
@@ -254,6 +280,7 @@ fn adds_from_every_writer_count_in_writer_order() {
         id = w.spawn(&[(f.hp, &[Token::I64(10)])]).unwrap()
     });
     f.commit();
+    let id = f.real(id);
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
     f.write(2, |w, _| w.add(id, hp, 5));
     f.write(1, |w, _| w.set(id, hp, 100));
@@ -298,6 +325,7 @@ fn changed_since_sees_spawns_and_changed_values_only() {
         }
     });
     f.commit();
+    let ids: Vec<EntityId> = ids.iter().map(|&id| f.real(id)).collect();
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
     f.set_tick(2);
     f.write(0, |w, _| {
@@ -404,7 +432,7 @@ fn random_commands_agree_with_a_model_and_round_trip() {
             match op {
                 Op::Spawn { id, .. } => {
                     let h = spawned.iter().find(|s| s.0 == id).unwrap().1;
-                    model.insert(key(id), (Some(h), Some(h as f32), false));
+                    model.insert(key(f.real(id)), (Some(h), Some(h as f32), false));
                 }
                 Op::Despawn(id) => {
                     model.remove(&key(id));
@@ -461,6 +489,7 @@ fn a_warm_tick_keeps_every_buffer() {
         }
     });
     f.commit();
+    let ids: Vec<EntityId> = ids.iter().map(|&id| f.real(id)).collect();
     let hp = f.store.field::<i64>(f.hp, "hp").unwrap();
     let tick = |f: &mut Fixture| {
         f.write(0, |w, _| {

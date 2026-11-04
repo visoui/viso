@@ -1,6 +1,8 @@
 //! The component store under load: 100k entities moved one tick, a system
 //! reading two components and writing position through commands, then the
-//! commit; against plain SoA vectors moved in place, the floor.
+//! commit; against plain SoA vectors moved in place, the floor; and four
+//! Rust systems moving a quarter each through the scheduler, on one thread
+//! and on four.
 //!
 //! Run release (`cargo bench -p viso-game --bench game_ecs`).
 
@@ -81,4 +83,111 @@ fn bench(c: &mut Criterion) {
 }
 
 criterion_group!(benches, bench);
-criterion_main!(benches);
+
+/// Moves `Pos` by `Vel` for the entities of its quarter of the swarm.
+struct Mover(u32);
+
+impl viso_game::RustSystem for Mover {
+    fn name(&self) -> &str {
+        ["M0", "M1", "M2", "M3"][self.0 as usize]
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        let fields = [("x", FieldKind::F32), ("y", FieldKind::F32)];
+        components
+            .register("Pos", &fields)
+            .map_err(|e| e.to_string())?;
+        components
+            .register("Vel", &fields)
+            .map_err(|e| e.to_string())?;
+        components
+            .register(&format!("Q{}", self.0), &[])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn start(&self, cx: &mut viso_game::SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let (pos, vel) = (
+            store.component("Pos").unwrap(),
+            store.component("Vel").unwrap(),
+        );
+        let q = store.component(&format!("Q{}", self.0)).unwrap();
+        for i in 0..N / 4 {
+            let f = i as f32;
+            cx.commands()
+                .spawn(&[
+                    (pos, &[Token::F32(f), Token::F32(0.0)]),
+                    (vel, &[Token::F32(1.0), Token::F32(f * 0.001)]),
+                    (q, &[]),
+                ])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn run(&self, cx: &mut viso_game::SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let (pos, vel) = (
+            store.component("Pos").unwrap(),
+            store.component("Vel").unwrap(),
+        );
+        let q = store.component(&format!("Q{}", self.0)).unwrap();
+        let (px, py) = (
+            store.field::<f32>(pos, "x").unwrap(),
+            store.field::<f32>(pos, "y").unwrap(),
+        );
+        let (vx, vy) = (
+            store.field::<f32>(vel, "x").unwrap(),
+            store.field::<f32>(vel, "y").unwrap(),
+        );
+        let mut query = Query::new(&[pos, vel, q], &[]);
+        for chunk in query.chunks(store) {
+            let (ids, dx, dy) = (
+                chunk.entities(),
+                chunk.get(vx).unwrap(),
+                chunk.get(vy).unwrap(),
+            );
+            for row in 0..chunk.len() {
+                cx.commands().add(ids[row], px, dx[row]);
+                cx.commands().add(ids[row], py, dy[row]);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn scheduler(threads: usize) -> viso_game::Scheduler {
+    use std::rc::Rc;
+    use viso_behavior::{Budget, Vm};
+    use viso_dsl::frontend::{Origin, compile_file_for};
+    let source = "import viso::game::{FixedUpdate, FixedFrame};\n\
+                  system Idle implements FixedUpdate {\n    action fixed_update(frame: FixedFrame) {}\n}\n";
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(source, &origin, viso_game::natives(), Default::default());
+    assert!(compiled.errors().next().is_none());
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    let mut vm = Vm::new(module, Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = viso_game::Scheduler::new(vm).expect("start");
+    game.set_threads(threads);
+    for k in 0..4 {
+        game.add_system(std::sync::Arc::new(Mover(k)))
+            .expect("added");
+    }
+    game
+}
+
+fn bench_systems(c: &mut Criterion) {
+    for threads in [1, 4] {
+        let mut game = scheduler(threads);
+        c.bench_function(&format!("ecs_move_100k/4_systems_{threads}_threads"), |b| {
+            b.iter(|| game.step(1));
+        });
+    }
+}
+
+criterion_group!(systems, bench_systems);
+criterion_main!(benches, systems);

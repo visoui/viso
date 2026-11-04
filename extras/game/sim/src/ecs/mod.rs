@@ -17,7 +17,8 @@ mod query;
 mod store;
 mod table;
 
-pub use command::{CommandError, Commands, Mark, Writer};
+pub(crate) use command::Buffer;
+pub use command::{CommandError, Commands, MAX_WRITERS, Mark, Writer, is_pending};
 pub use component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};
 pub use event::{EventId, Moment};
 pub use hierarchy::{GlobalTransform, Hierarchy, Parent, Pose, Propagation, Transform};

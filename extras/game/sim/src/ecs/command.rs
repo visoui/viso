@@ -7,6 +7,34 @@ use super::event::EventId;
 use super::store::ComponentStore;
 use crate::EntityId;
 
+/// The writers a commit can hold.
+pub const MAX_WRITERS: u32 = 1 << 16;
+
+/// The lowest generation a pending id takes: writer `w`'s `n`th spawn is
+/// `(n, PENDING_TOP - w)` until its commit.
+pub(crate) const PENDING_FLOOR: u32 = PENDING_TOP - MAX_WRITERS + 1;
+const PENDING_TOP: u32 = u32::MAX;
+
+/// Whether `id` is a spawn's id before its commit.
+pub fn is_pending(id: EntityId) -> bool {
+    id.generation() >= PENDING_FLOOR
+}
+
+/// What `id` names once writer `writer`'s spawns took `ids`: itself unless
+/// it is one of them pending; a pending id of another writer, which it
+/// cannot have seen, names no entity.
+pub(crate) fn resolve(ids: &[EntityId], writer: u32, id: EntityId) -> EntityId {
+    if !is_pending(id) {
+        return id;
+    }
+    if PENDING_TOP - id.generation() == writer
+        && let Some(&real) = ids.get(id.index() as usize)
+    {
+        return real;
+    }
+    EntityId::new(u32::MAX, 0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Op {
     /// `bundle` is the range of the writer's bundle parts.
@@ -44,16 +72,39 @@ pub(crate) enum Op {
     },
 }
 
+impl Op {
+    /// Maps every id it names, its token's among them.
+    pub(crate) fn resolve(&mut self, f: impl Fn(EntityId) -> EntityId) {
+        match self {
+            Op::Spawn { id, .. }
+            | Op::Despawn(id)
+            | Op::Insert { id, .. }
+            | Op::Remove { id, .. } => {
+                *id = f(*id);
+            }
+            Op::Set { id, token, .. } | Op::Add { id, token, .. } => {
+                *id = f(*id);
+                if let Token::Entity(e) = token {
+                    *e = f(*e);
+                }
+            }
+            Op::Emit { .. } => {}
+        }
+    }
+}
+
 /// One writer's commands, in issue order. Its buffers keep their capacity
 /// across commits.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Buffer {
+    /// Its index: the order it commits in.
+    pub(crate) writer: u32,
+    /// The spawns since the commit.
+    pub(crate) spawned: u32,
     pub(crate) ops: Vec<Op>,
     pub(crate) tokens: Vec<Token>,
     /// A spawn's components, each with where its tokens start.
     pub(crate) bundles: Vec<(ComponentId, u32)>,
-    /// The ids of spawns a fault discarded.
-    pub(crate) released: Vec<EntityId>,
 }
 
 /// The commands of every writer between two commits; writer `k` commits
@@ -61,8 +112,6 @@ pub(crate) struct Buffer {
 #[derive(Debug, Clone, Default)]
 pub struct Commands {
     pub(crate) buffers: Vec<Buffer>,
-    /// The spawns since the last commit.
-    pub(crate) reserved: u32,
 }
 
 impl Commands {
@@ -71,15 +120,52 @@ impl Commands {
     }
 
     /// The writer `writer` writes through, reading `store`.
+    ///
+    /// # Panics
+    ///
+    /// `writer` is [`MAX_WRITERS`] or more.
     pub fn writer<'a>(&'a mut self, store: &'a ComponentStore, writer: usize) -> Writer<'a> {
-        if self.buffers.len() <= writer {
-            self.buffers.resize_with(writer + 1, Buffer::default);
-        }
+        self.reserve(writer + 1);
         Writer {
             store,
             buffer: &mut self.buffers[writer],
-            reserved: &mut self.reserved,
         }
+    }
+
+    /// Makes room for writers `0..writers`.
+    ///
+    /// # Panics
+    ///
+    /// `writers` is over [`MAX_WRITERS`].
+    pub fn reserve(&mut self, writers: usize) {
+        assert!(
+            writers <= MAX_WRITERS as usize,
+            "at most {MAX_WRITERS} writers"
+        );
+        while self.buffers.len() < writers {
+            let writer = self.buffers.len() as u32;
+            self.buffers.push(Buffer {
+                writer,
+                ..Buffer::default()
+            });
+        }
+    }
+
+    /// A writer for each of `writers`, ascending and reserved, all at once:
+    /// what systems running side by side write through.
+    pub fn writers<'a>(
+        &'a mut self,
+        store: &'a ComponentStore,
+        writers: &'a [usize],
+    ) -> impl Iterator<Item = Writer<'a>> + 'a {
+        debug_assert!(writers.windows(2).all(|w| w[0] < w[1]), "ascending writers");
+        let mut wanted = writers.iter().copied().peekable();
+        self.buffers
+            .iter_mut()
+            .enumerate()
+            .filter_map(move |(at, buffer)| {
+                wanted.next_if_eq(&at).map(|_| Writer { store, buffer })
+            })
     }
 
     /// The point of writer `writer`'s commands a fault discards back to.
@@ -89,33 +175,26 @@ impl Commands {
             .map_or(Mark::default(), Buffer::mark)
     }
 
-    /// Discards what writer `writer` wrote since `mark`; the ids it spawned
-    /// stay unused.
+    /// Discards what writer `writer` wrote since `mark`.
     pub fn discard(&mut self, writer: usize, mark: Mark) {
         if let Some(buffer) = self.buffers.get_mut(writer) {
             buffer.discard(mark);
         }
     }
 
-    /// Drops every command, as a restored store does; spawned ids stay
-    /// unused.
+    /// Drops every command, as a restored store does.
     pub fn clear(&mut self) {
         for buffer in &mut self.buffers {
             buffer.ops.clear();
             buffer.tokens.clear();
             buffer.bundles.clear();
-            buffer.released.clear();
+            buffer.spawned = 0;
         }
-        self.reserved = 0;
     }
 
     /// Whether nothing waits to commit.
     pub fn is_empty(&self) -> bool {
-        self.reserved == 0
-            && self
-                .buffers
-                .iter()
-                .all(|b| b.ops.is_empty() && b.released.is_empty())
+        self.buffers.iter().all(|b| b.ops.is_empty())
     }
 }
 
@@ -152,18 +231,27 @@ pub struct Mark {
     ops: usize,
     tokens: usize,
     bundles: usize,
+    spawned: u32,
 }
 
 /// One system's commands: it reads the committed store and writes through
-/// here. A spawned entity's id is known at once; it is alive from the commit.
+/// here. A spawn returns a pending id ([`is_pending`]) the writer's later
+/// commands may name, in their targets and in the values they write; the
+/// commit gives the writer's spawns their slots in issue order, writer by
+/// writer, and every pending id becomes its entity's
+/// ([`ComponentStore::spawned`]). So the ids depend on the writers' order,
+/// not on the order they ran in.
 #[derive(Debug)]
 pub struct Writer<'a> {
     store: &'a ComponentStore,
     buffer: &'a mut Buffer,
-    reserved: &'a mut u32,
 }
 
 impl<'a> Writer<'a> {
+    pub(crate) fn over(store: &'a ComponentStore, buffer: &'a mut Buffer) -> Writer<'a> {
+        Writer { store, buffer }
+    }
+
     /// The committed store.
     pub fn store(&self) -> &'a ComponentStore {
         self.store
@@ -192,13 +280,10 @@ impl<'a> Writer<'a> {
         for &(c, value) in parts {
             self.check(c, value)?;
         }
-        let id = self
-            .store
-            .entities
-            .reserve(*self.reserved)
-            .ok_or(CommandError::Exhausted)?;
-        *self.reserved += 1;
         let b = &mut *self.buffer;
+        let n = b.spawned;
+        b.spawned = n.checked_add(1).ok_or(CommandError::Exhausted)?;
+        let id = EntityId::new(n, PENDING_TOP - b.writer);
         let start = b.bundles.len() as u32;
         for &(c, value) in parts {
             b.bundles.push((c, b.tokens.len() as u32));
@@ -347,8 +432,7 @@ impl<'a> Writer<'a> {
         self.buffer.mark()
     }
 
-    /// Discards what was written since `mark`; the ids it spawned stay
-    /// unused.
+    /// Discards what was written since `mark`.
     pub fn discard(&mut self, mark: Mark) {
         self.buffer.discard(mark);
     }
@@ -360,16 +444,13 @@ impl Buffer {
             ops: self.ops.len(),
             tokens: self.tokens.len(),
             bundles: self.bundles.len(),
+            spawned: self.spawned,
         }
     }
 
     fn discard(&mut self, mark: Mark) {
         let b = self;
-        for op in &b.ops[mark.ops..] {
-            if let Op::Spawn { id, .. } = *op {
-                b.released.push(id);
-            }
-        }
+        b.spawned = mark.spawned;
         b.ops.truncate(mark.ops);
         b.tokens.truncate(mark.tokens);
         b.bundles.truncate(mark.bundles);

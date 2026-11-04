@@ -2,10 +2,10 @@
 //! phase, their faults, and the components they write through snapshots,
 //! restores, rebuilds and reloads.
 
-use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use std::cell::RefCell;
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
@@ -62,13 +62,14 @@ const MOVERS: usize = 8;
 /// Spawns movers at the start and moves each by its velocity every tick;
 /// faults on `fail_at`.
 struct Move {
-    fail_at: Cell<Option<u64>>,
+    /// The tick it faults at, `u64::MAX` for never.
+    fail_at: AtomicU64,
 }
 
 impl Move {
-    fn new() -> Rc<Move> {
-        Rc::new(Move {
-            fail_at: Cell::new(None),
+    fn new() -> Arc<Move> {
+        Arc::new(Move {
+            fail_at: AtomicU64::new(u64::MAX),
         })
     }
 }
@@ -136,7 +137,7 @@ impl RustSystem for Move {
                 cx.commands().add(ids[row], py, dy[row]);
             }
         }
-        if self.fail_at.get() == Some(cx.tick()) {
+        if self.fail_at.load(Ordering::Relaxed) == cx.tick() {
             return Err("asked to fail".to_owned());
         }
         Ok(())
@@ -176,7 +177,7 @@ fn a_rust_system_starts_and_runs_every_tick_beside_the_module() {
 fn a_fault_discards_the_rust_systems_writes_of_its_tick() {
     let mut game = game();
     let mover = Move::new();
-    mover.fail_at.set(Some(2));
+    mover.fail_at.store(2, Ordering::Relaxed);
     game.add_system(mover).expect("added");
     game.step(4);
     // Ticks 0, 1 and 3 moved; tick 2 faulted.
@@ -208,7 +209,7 @@ fn a_failed_registration_adds_nothing() {
     let mut game = game();
     game.add_system(Move::new()).expect("added");
     let build = game.build();
-    let fault = game.add_system(Rc::new(Clash)).expect_err("conflicts");
+    let fault = game.add_system(Arc::new(Clash)).expect_err("conflicts");
     assert!(fault.fault.message.contains("Pos"));
     assert_eq!(game.rust_systems().len(), 1);
     assert_eq!(game.build(), build);
@@ -267,7 +268,7 @@ fn a_rebuild_starts_the_components_over_and_a_reload_keeps_them() {
 
 #[test]
 fn a_physics_phase_rust_system_runs_without_physics_hooks() {
-    struct Post(Rc<Cell<u32>>);
+    struct Post(Arc<AtomicU32>);
     impl RustSystem for Post {
         fn name(&self) -> &str {
             "Post"
@@ -276,15 +277,16 @@ fn a_physics_phase_rust_system_runs_without_physics_hooks() {
             SystemPhase::PostPhysics
         }
         fn run(&self, _: &mut SystemCx<'_>) -> Result<(), String> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
     }
-    let runs = Rc::new(Cell::new(0));
+    let runs = Arc::new(AtomicU32::new(0));
     let mut game = game();
-    game.add_system(Rc::new(Post(runs.clone()))).expect("added");
+    game.add_system(Arc::new(Post(runs.clone())))
+        .expect("added");
     game.step(3);
-    assert_eq!(runs.get(), 3);
+    assert_eq!(runs.load(Ordering::Relaxed), 3);
 }
 
 /// Sends `Ping { tick }` at its phase every tick.
@@ -319,7 +321,7 @@ impl RustSystem for Ping {
 }
 
 /// Records the `Ping`s it reads, by tick read.
-struct Listen(SystemPhase, Rc<RefCell<Vec<(u64, i64)>>>);
+struct Listen(SystemPhase, Arc<Mutex<Vec<(u64, i64)>>>);
 
 impl RustSystem for Listen {
     fn name(&self) -> &str {
@@ -335,7 +337,7 @@ impl RustSystem for Listen {
             let [Token::I64(sent)] = *value else {
                 return Err("not a ping".to_owned());
             };
-            self.1.borrow_mut().push((tick, sent));
+            self.1.lock().unwrap().push((tick, sent));
         }
         Ok(())
     }
@@ -350,12 +352,12 @@ fn every_reader_reads_each_event_once_whatever_the_phases() {
         (PrePhysics, PrePhysics),
     ] {
         let mut game = game();
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        game.add_system(Rc::new(Ping(send))).expect("added");
-        game.add_system(Rc::new(Listen(read, seen.clone())))
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        game.add_system(Arc::new(Ping(send))).expect("added");
+        game.add_system(Arc::new(Listen(read, seen.clone())))
             .expect("added");
         game.step(4);
-        let sent: Vec<i64> = seen.borrow().iter().map(|s| s.1).collect();
+        let sent: Vec<i64> = seen.lock().unwrap().iter().map(|s| s.1).collect();
         // Each ping once, in order; the last one waits for tick 4 when the
         // reader runs at or before the sender.
         let expected: Vec<i64> = if read.point() > send.point() {
@@ -371,19 +373,19 @@ fn every_reader_reads_each_event_once_whatever_the_phases() {
 #[test]
 fn events_restore_with_a_snapshot() {
     let mut game = game();
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    game.add_system(Rc::new(Ping(SystemPhase::PostPhysics)))
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    game.add_system(Arc::new(Ping(SystemPhase::PostPhysics)))
         .expect("added");
-    game.add_system(Rc::new(Listen(SystemPhase::Fixed, seen.clone())))
+    game.add_system(Arc::new(Listen(SystemPhase::Fixed, seen.clone())))
         .expect("added");
     game.step(2);
     let snapshot = game.snapshot();
     game.step(2);
-    let after: Vec<_> = seen.borrow()[..].to_vec();
+    let after: Vec<_> = seen.lock().unwrap()[..].to_vec();
     game.restore(&snapshot);
-    seen.borrow_mut().truncate(2);
+    seen.lock().unwrap().truncate(2);
     game.step(2);
-    assert_eq!(*seen.borrow(), after);
+    assert_eq!(*seen.lock().unwrap(), after);
     let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
     assert_eq!(back, snapshot);
 }
@@ -456,7 +458,7 @@ fn near(a: Vec3, b: Vec3) -> bool {
 #[test]
 fn global_transforms_propagate_parents_first_once_a_tick() {
     let mut game = game();
-    game.add_system(Rc::new(Arm)).expect("added");
+    game.add_system(Arc::new(Arm)).expect("added");
     // The quarter turn about y maps +x to -z; the scale doubles the offsets.
     assert!(near(global(&game, 0), Vec3::new(1.0, 0.0, 0.0)));
     assert!(
@@ -530,4 +532,109 @@ fn a_dead_parent_or_a_cycle_makes_a_root() {
     assert!(store.propagate(&h, &mut p, 1));
     assert_eq!(x(&store, a), 1.0);
     assert_eq!(store.changed_at(a, h.global), Some(1));
+}
+
+/// One of several systems each moving its own swarm: it spawns, despawns,
+/// links new entities to ones spawned the same tick, draws random numbers
+/// and sends events, so its result depends on every part a parallel run
+/// must keep serial.
+struct Swarm(usize);
+
+impl Swarm {
+    fn names(&self) -> (String, String) {
+        (format!("Swarm{}", self.0), format!("Born{}", self.0))
+    }
+}
+
+impl RustSystem for Swarm {
+    fn name(&self) -> &str {
+        ["S0", "S1", "S2", "S3", "S4", "S5"][self.0]
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        let (swarm, born) = self.names();
+        let fields = [
+            ("x", FieldKind::F32),
+            ("v", FieldKind::F32),
+            ("link", FieldKind::Entity),
+        ];
+        components
+            .register(&swarm, &fields)
+            .map_err(|e| e.to_string())?;
+        components
+            .register_event(&born, &[("who", FieldKind::Entity)])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let swarm = cx.components().component(&self.names().0).unwrap();
+        let mut last = EntityId::default();
+        for _ in 0..50 {
+            let v = cx.random() as f32;
+            last = cx
+                .commands()
+                .spawn(&[(
+                    swarm,
+                    &[Token::F32(0.0), Token::F32(v), Token::Entity(last)],
+                )])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let (swarm_name, born_name) = self.names();
+        let store = cx.components();
+        let swarm = store.component(&swarm_name).unwrap();
+        let born = store.event(&born_name).unwrap();
+        let x = store.field::<f32>(swarm, "x").unwrap();
+        let v = store.field::<f32>(swarm, "v").unwrap();
+        let mut query = Query::new(&[swarm], &[]);
+        let mut members = Vec::new();
+        for chunk in query.chunks(store) {
+            let (ids, vs) = (chunk.entities(), chunk.get(v).unwrap());
+            for row in 0..chunk.len() {
+                cx.commands().add(ids[row], x, vs[row]);
+                members.push(ids[row]);
+            }
+        }
+        let doomed = cx.random_range(0, members.len() as i64)? as usize;
+        cx.commands().despawn(members[doomed]);
+        let v0 = cx.random() as f32;
+        let a = cx
+            .commands()
+            .spawn(&[(
+                swarm,
+                &[Token::F32(0.0), Token::F32(v0), Token::Entity(members[0])],
+            )])
+            .map_err(|e| e.to_string())?;
+        let b = cx
+            .commands()
+            .spawn(&[(swarm, &[Token::F32(1.0), Token::F32(-v0), Token::Entity(a)])])
+            .map_err(|e| e.to_string())?;
+        cx.commands()
+            .emit(born, &[Token::Entity(b)])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[test]
+fn parallel_rust_systems_match_the_serial_run_bit_for_bit() {
+    let run = |threads: usize| -> Vec<u64> {
+        let mut game = game();
+        game.set_threads(threads);
+        for k in 0..6 {
+            game.add_system(Arc::new(Swarm(k))).expect("added");
+        }
+        (0..20)
+            .map(|_| {
+                game.step(1);
+                assert!(game.faults().is_empty());
+                game.snapshot().hash()
+            })
+            .collect()
+    };
+    let serial = run(1);
+    assert_eq!(run(4), serial);
+    assert_eq!(run(3), serial);
+    assert_eq!(run(8), serial);
 }

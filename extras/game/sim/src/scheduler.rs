@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::string::ToString;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Ref, RefCell, RefMut};
@@ -16,14 +17,16 @@ pub use viso_schema::game::Rebuild;
 use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
-use super::ecs::Propagation;
+use super::ecs::{Buffer, ComponentStore, Mark, Propagation, Writer};
 use super::history::{History, ReplayError, Replayed};
 use super::input::InputLatch;
 use super::kit::{Kit, Stage};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::snapshot::{GameSnapshot, Restored, SystemState};
-use super::system::{COLLISION_POINT, RustSystem, START_POINT, SystemCx, SystemPhase, build_with};
+use super::system::{
+    COLLISION_POINT, RustSystem, START_POINT, SystemCx, SystemPhase, build_with, stream_seed,
+};
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
 use super::world::Bodies;
 use super::{
@@ -264,9 +267,15 @@ pub struct Scheduler {
     linker: Option<Linker>,
     /// The Rust systems, in registration order, each writing after the
     /// module's systems.
-    rust: Vec<Rc<dyn RustSystem>>,
+    rust: Vec<Arc<dyn RustSystem>>,
     /// What the hierarchy propagates through, not state.
     propagation: Propagation,
+    /// The threads a phase's Rust systems may run on.
+    threads: usize,
+    /// What a phase's Rust systems run through, not state.
+    rust_run: Vec<usize>,
+    rust_inputs: Vec<TickInput>,
+    rust_results: Vec<Result<(), String>>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -372,6 +381,10 @@ impl Scheduler {
             linker: None,
             rust: Vec::new(),
             propagation: Propagation::default(),
+            threads: default_threads(),
+            rust_run: Vec::new(),
+            rust_inputs: Vec::new(),
+            rust_results: Vec::new(),
             instances,
         })
     }
@@ -761,11 +774,7 @@ impl Scheduler {
             }
         }
         if self.faults.len() == faults {
-            for k in 0..self.rust.len() {
-                if !self.run_rust(k, true) {
-                    break;
-                }
-            }
+            self.run_rust_systems(Which::Start(None));
         }
         self.vm.defer_presentation(false);
         if let Some(fault) = self.faults.drain(faults..).next() {
@@ -1485,14 +1494,14 @@ impl Scheduler {
             }
         }
         if running {
-            self.run_rust_phase(SystemPhase::Fixed);
+            self.run_rust_systems(Which::Phase(SystemPhase::Fixed));
         }
         self.world.commit();
         if running && (!self.hooks.pre.is_empty() || self.runs_rust(SystemPhase::PrePhysics)) {
             self.world.enter(SystemPhase::PrePhysics.point());
             running = self.run_phase(Around::Pre, &mut left);
             if running {
-                self.run_rust_phase(SystemPhase::PrePhysics);
+                self.run_rust_systems(Which::Phase(SystemPhase::PrePhysics));
             }
             self.world.commit();
         }
@@ -1506,7 +1515,7 @@ impl Scheduler {
         if running && (!self.hooks.post.is_empty() || self.runs_rust(SystemPhase::PostPhysics)) {
             self.world.enter(SystemPhase::PostPhysics.point());
             if self.run_phase(Around::Post, &mut left) {
-                self.run_rust_phase(SystemPhase::PostPhysics);
+                self.run_rust_systems(Which::Phase(SystemPhase::PostPhysics));
             }
             self.world.commit();
         }
@@ -1528,7 +1537,7 @@ impl Scheduler {
     ///
     /// Its registration or start failed: it is not added and the world is
     /// as it was.
-    pub fn add_system(&mut self, system: Rc<dyn RustSystem>) -> Result<(), SystemFault> {
+    pub fn add_system(&mut self, system: Arc<dyn RustSystem>) -> Result<(), SystemFault> {
         let components = self.world.component_store();
         let mark = self.world.mark();
         self.rust.push(system);
@@ -1536,7 +1545,7 @@ impl Scheduler {
         let faults = self.faults.len();
         let started = self.init_rust(k).and_then(|()| {
             self.world.stamp(self.clock.tick(), START_POINT);
-            self.run_rust(k, true);
+            self.run_rust_systems(Which::Start(Some(k)));
             self.faults.drain(faults..).next().map_or(Ok(()), Err)
         });
         if let Err(fault) = started {
@@ -1552,7 +1561,7 @@ impl Scheduler {
     }
 
     /// The Rust systems, in registration order.
-    pub fn rust_systems(&self) -> &[Rc<dyn RustSystem>] {
+    pub fn rust_systems(&self) -> &[Arc<dyn RustSystem>] {
         &self.rust
     }
 
@@ -1587,50 +1596,69 @@ impl Scheduler {
         self.rust.iter().any(|s| s.phase() == phase)
     }
 
-    /// Runs the Rust systems of `phase`, in registration order.
-    fn run_rust_phase(&mut self, phase: SystemPhase) {
-        for k in 0..self.rust.len() {
-            if self.rust[k].phase() == phase {
-                self.run_rust(k, false);
-            }
-        }
+    /// The threads a phase's Rust systems may run on: the machine's, at most
+    /// eight, by default; one where threads are not available.
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 
-    /// Runs Rust system `k` once, its start or its tick; a fault discards
-    /// what it wrote and is recorded. Whether it ran clean.
-    fn run_rust(&mut self, k: usize, start: bool) -> bool {
-        let system = self.rust[k].clone();
-        let writer = self.rust_writer(k);
-        let mark = self.world.mark_for(writer);
-        self.world.open(writer);
+    /// Sets the threads a phase's Rust systems may run on; one runs them in
+    /// turn. Either way the result is the same, bit for bit.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads.max(1);
+    }
+
+    /// Runs the Rust systems `which` names, side by side when there are
+    /// threads to; a fault discards what its system wrote and is recorded,
+    /// in registration order.
+    fn run_rust_systems(&mut self, which: Which) {
+        let mut ks = mem::take(&mut self.rust_run);
+        ks.clear();
+        let start = !matches!(which, Which::Phase(_));
+        ks.extend((0..self.rust.len()).filter(|&k| match which {
+            Which::Phase(phase) => self.rust[k].phase() == phase,
+            Which::Start(only) => only.is_none_or(|o| o == k),
+        }));
+        if ks.is_empty() {
+            self.rust_run = ks;
+            return;
+        }
         let frame = object::<FixedFrame>(&self.cx.fixed_frame);
-        let players = &frame.players[..self.players as usize];
-        let (tick, dt) = (self.clock.tick(), self.clock.fixed_dt());
-        let point = self.world.moment().point;
-        let world = &*self.world;
-        let result = world.write_components(writer, |writer| {
-            let mut cx = SystemCx {
-                tick,
-                point,
-                dt,
-                players,
-                world,
-                writer,
-            };
-            if start {
-                system.start(&mut cx)
-            } else {
-                system.run(&mut cx)
-            }
-        });
-        self.world.close();
-        let Err(message) = result else {
-            return true;
+        self.rust_inputs.clear();
+        self.rust_inputs.extend(
+            frame.players[..self.players as usize]
+                .iter()
+                .map(|p| p.read()),
+        );
+        let mut results = mem::take(&mut self.rust_results);
+        results.clear();
+        results.resize(ks.len(), Ok(()));
+        let base = self.vm.module().systems().len();
+        let run = RustRun {
+            tick: self.clock.tick(),
+            point: self.world.moment().point,
+            dt: self.clock.fixed_dt(),
+            rng: self.world.rng(),
+            base,
+            start,
+            inputs: &self.rust_inputs,
+            rust: &self.rust,
         };
-        self.world.rollback(mark);
-        let fault = self.rust_fault(k, message);
-        self.faults.push(fault);
-        false
+        let threads = self.threads.min(ks.len());
+        self.world.with_commands(|store, commands| {
+            commands.reserve(base + run.rust.len());
+            let buffers = &mut commands.buffers[base..base + run.rust.len()];
+            run.all(store, buffers, &ks, &mut results, threads);
+        });
+        for (i, &k) in ks.iter().enumerate() {
+            if let Err(message) = mem::replace(&mut results[i], Ok(())) {
+                self.world.discard_components(base + k, Mark::default());
+                let fault = self.rust_fault(k, message);
+                self.faults.push(fault);
+            }
+        }
+        self.rust_results = results;
+        self.rust_run = ks;
     }
 
     /// Runs the `PrePhysics` or `PostPhysics` hooks in system order; false
@@ -1861,6 +1889,110 @@ impl Scheduler {
             fault,
         });
         !exhausted
+    }
+}
+
+/// Which Rust systems a run runs.
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    /// The start of every one, or of the one added.
+    Start(Option<usize>),
+    /// The ones of a phase.
+    Phase(SystemPhase),
+}
+
+/// What a phase's Rust systems run with.
+struct RustRun<'a> {
+    tick: u64,
+    point: u8,
+    dt: f64,
+    /// The world's random state the streams are seeded from.
+    rng: u64,
+    /// The first Rust system's writer.
+    base: usize,
+    start: bool,
+    inputs: &'a [TickInput],
+    rust: &'a [Arc<dyn RustSystem>],
+}
+
+impl RustRun<'_> {
+    /// Runs Rust system `k` writing into `buffer`, its own.
+    fn one(&self, store: &ComponentStore, buffer: &mut Buffer, k: usize) -> Result<(), String> {
+        let writer = self.base + k;
+        let mut cx = SystemCx {
+            tick: self.tick,
+            point: self.point,
+            dt: self.dt,
+            players: self.inputs,
+            rng: stream_seed(self.rng, self.tick, self.point, writer),
+            writer: Writer::over(store, buffer),
+        };
+        let system = &self.rust[k];
+        if self.start {
+            system.start(&mut cx)
+        } else {
+            system.run(&mut cx)
+        }
+    }
+
+    /// Runs the Rust systems `ks`, ascending, each into its buffer of
+    /// `buffers` (the Rust systems', by index), on up to `threads` threads,
+    /// each taking a contiguous run of them and so its own buffers.
+    fn all(
+        &self,
+        store: &ComponentStore,
+        buffers: &mut [Buffer],
+        ks: &[usize],
+        results: &mut [Result<(), String>],
+        threads: usize,
+    ) {
+        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+        if threads > 1 {
+            let per = ks.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let (mut buffers, mut results, mut ks, mut offset) = (buffers, results, ks, 0);
+                let mut here = None;
+                while !ks.is_empty() {
+                    let take = per.min(ks.len());
+                    let (chunk, rest) = ks.split_at(take);
+                    let end = chunk[take - 1] + 1 - offset;
+                    let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
+                    let (res, more_res) = mem::take(&mut results).split_at_mut(take);
+                    let first = offset;
+                    let job = move || {
+                        for (i, &k) in chunk.iter().enumerate() {
+                            res[i] = self.one(store, &mut bufs[k - first], k);
+                        }
+                    };
+                    if here.is_none() {
+                        here = Some(job);
+                    } else {
+                        scope.spawn(job);
+                    }
+                    (buffers, results, ks, offset) = (more, more_res, rest, offset + end);
+                }
+                if let Some(mut job) = here {
+                    job();
+                }
+            });
+            return;
+        }
+        let _ = threads;
+        for (i, &k) in ks.iter().enumerate() {
+            results[i] = self.one(store, &mut buffers[k], k);
+        }
+    }
+}
+
+/// The threads a phase's Rust systems run on by default.
+fn default_threads() -> usize {
+    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+    {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    }
+    #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+    {
+        1
     }
 }
 
