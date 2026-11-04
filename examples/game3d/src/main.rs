@@ -43,16 +43,15 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use viso::__private::viso_behavior::game::{EntityId, Extracted, InputTape, Scheduler};
-    use viso::__private::viso_behavior::native::Natives;
     use viso::__private::viso_behavior::persist::PERSIST_CAPABILITY;
     use viso::__private::viso_behavior::{Budget, Module, Value, Vm};
-    use viso::__private::viso_view::game_session;
     use viso::__private::viso_view::headless::{GameSheet, HeadlessSurface};
-    use viso::__test_support::{DrivenApp, drive_scripted_frames, render_game_sheet};
+    use viso::__test_support::{DrivenApp, drive_scripted_frames};
     use viso::platform::{KeyCode, Modifiers, RawEvent, RawKey, WindowId};
     use viso_dsl::frontend::{Origin, compile_file_for};
     use viso_dsl::hir::{CapabilitySet, TargetProfile};
+    use viso_game_view::viso_game::{EntityId, Extracted, InputTape, Scheduler};
+    use viso_game_view::{game_session, render_sheet};
     use viso_image::snapshot::{Image, compare};
 
     thread_local! {
@@ -84,7 +83,7 @@ mod tests {
                 language: None,
                 ..Default::default()
             },
-            Natives::standard(),
+            viso_game_view::viso_game::natives(),
             TargetProfile {
                 capabilities,
                 ..TargetProfile::default()
@@ -98,7 +97,7 @@ mod tests {
     /// The game on `seed`, played by the text tape `tape`.
     fn game(tape: &str) -> Scheduler {
         let mut vm = Vm::new(module(), Budget::default());
-        vm.link(&Natives::standard(), &[PERSIST_CAPABILITY])
+        vm.link(&viso_game_view::viso_game::natives(), &[PERSIST_CAPABILITY])
             .expect("links");
         let mut game = Scheduler::with_seed(vm, SEED).expect("the game starts");
         game.play(InputTape::parse(tape, SEED, 60).expect("a tape"))
@@ -399,7 +398,7 @@ mod tests {
             },
             output: String::new(),
         };
-        let image = render_game_sheet(&sheet).expect("the sheet draws");
+        let image = render_sheet(&sheet).expect("the sheet draws");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/opening.png");
         if std::env::var_os("BLESS").is_some() {
             std::fs::write(&path, image.to_png()).unwrap();

@@ -30,12 +30,8 @@ pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::appearance", "APPEARANCE"),
     ("viso::i18n", "I18N"),
     ("viso::input", "INPUT"),
-    ("viso::game", "GAME"),
-    ("viso::game::session", "SESSION"),
     ("viso::event", "EVENT"),
     ("viso::nav", "NAV"),
-    ("viso::game::quick", "QUICK"),
-    ("viso::game::kit", "KIT"),
     ("viso::widgets", "WIDGETS"),
 ];
 
@@ -61,12 +57,8 @@ pub static STANDARD: &[&NativeLibrary] = &[
     &APPEARANCE,
     &crate::i18n::I18N,
     &crate::input::INPUT,
-    &crate::game::GAME,
-    &crate::game::SESSION,
     &crate::event::EVENT,
     &crate::nav::NAV,
-    &crate::game::quick::QUICK,
-    &crate::game::kit::KIT,
     &super::widgets::WIDGETS,
 ];
 

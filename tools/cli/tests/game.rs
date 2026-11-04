@@ -144,7 +144,7 @@ fn a_peek_prints_the_state_the_session_answers() {
 #[test]
 fn a_recording_without_patches_is_written_as_text() {
     let s = Scratch::new("record");
-    let tape = viso_dsl::scenario::read_tape(b"seed 7\nticks 3\n1: press jump\n", 0, 60).unwrap();
+    let tape = viso_game::scenario::read_tape(b"seed 7\nticks 3\n1: press jump\n", 0, 60).unwrap();
     let mut reply = Encoder::new();
     reply.write_u8(1);
     reply.write_bytes(b"src/main.vs");

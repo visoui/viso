@@ -3007,6 +3007,7 @@ dependencies = [
  "viso-dom",
  "viso-dsl",
  "viso-ende",
+ "viso-game-view",
  "viso-gpu",
  "viso-image",
  "viso-macros",
@@ -3068,6 +3069,7 @@ dependencies = [
  "viso-dev-protocol",
  "viso-dsl",
  "viso-ende",
+ "viso-game",
  "viso-image",
  "viso-package",
  "viso-project",
@@ -3128,6 +3130,8 @@ dependencies = [
  "viso-dev-protocol",
  "viso-diag",
  "viso-ende",
+ "viso-game",
+ "viso-game-view",
  "viso-lexer",
  "viso-math",
  "viso-schema",
@@ -3202,6 +3206,7 @@ name = "viso-example-game2d"
 version = "0.0.0"
 dependencies = [
  "viso",
+ "viso-game-view",
  "viso-image",
 ]
 
@@ -3211,6 +3216,7 @@ version = "0.0.0"
 dependencies = [
  "viso",
  "viso-dsl",
+ "viso-game-view",
  "viso-image",
 ]
 
@@ -3323,6 +3329,38 @@ name = "viso-footprint"
 version = "0.0.0"
 dependencies = [
  "viso",
+]
+
+[[package]]
+name = "viso-game"
+version = "0.0.0"
+dependencies = [
+ "criterion",
+ "libm",
+ "viso-behavior",
+ "viso-dsl",
+ "viso-ende",
+ "viso-game",
+ "viso-math",
+ "viso-schema",
+]
+
+[[package]]
+name = "viso-game-view"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-behavior",
+ "viso-dev-protocol",
+ "viso-dsl",
+ "viso-game",
+ "viso-gpu",
+ "viso-image",
+ "viso-platform",
+ "viso-render",
+ "viso-schema",
+ "viso-ui",
+ "viso-view",
 ]
 
 [[package]]

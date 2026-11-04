@@ -9,7 +9,7 @@
 //! minted per package, so binding edges are compared by source name.
 
 use viso_dsl::frontend::{Compiled, Origin, compile_component, compile_file, compile_fragment};
-use viso_dsl::ir::{BindingKind, DirtyClass, NodeKey};
+use viso_dsl::ir::{BindingKind, DirtyClass, LengthIr, NodeKey, UiItem};
 
 const FILE: &str = "\
 component Counter {
@@ -122,13 +122,29 @@ fn component_and_file_lower_to_the_same_ui_and_binding_ir() {
 
 #[test]
 fn a_fragment_lowers_to_the_ui_ir_of_a_stateless_component() {
-    let fragment = clean(compile_fragment(FRAGMENT));
+    let mut fragment = clean(compile_fragment(FRAGMENT));
     let file = clean(compile_file(
         &stateless_file(fragment.base.to_u32() as usize),
         &origin(),
     ));
 
     assert!(!file.tree.items.is_empty());
+    // The one difference: a view's root fills what holds it, and a fragment's
+    // root sizes as any node.
+    fn height(items: &mut [UiItem]) -> &mut Option<LengthIr> {
+        match &mut items[0] {
+            UiItem::Node(node) => &mut node.style.height,
+            _ => panic!("the root is a node"),
+        }
+    }
+    let mut file_items = file.tree.items.clone();
+    assert_eq!(
+        *height(&mut file_items),
+        Some(LengthIr::Fill { weight: 1.0 })
+    );
+    let fragment_height = height(&mut fragment.tree.items);
+    assert_eq!(*fragment_height, Some(LengthIr::Fit));
+    *fragment_height = Some(LengthIr::Fill { weight: 1.0 });
     assert_eq!(fragment.tree, file.tree);
     assert_eq!(fragment.bindings.edges, []);
     assert_eq!(fragment.bindings.dynamic_fallback_nodes, 0);

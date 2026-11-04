@@ -1391,19 +1391,6 @@ pub(crate) fn pages(d: &mut Delivery<'_, '_>) {
     store.set_page(d.node, page, page_transition(paging));
 }
 
-/// The game of the view's root fills the scene each frame.
-pub(crate) fn viewport(d: &mut Delivery<'_, '_>) {
-    let [value] = shown!(d.showing, Value);
-    let store = &mut *d.cx.store;
-    if let Some(slot) = store.set_scene(d.node) {
-        let rig =
-            <viso_behavior::game::kit::CameraRig as viso_behavior::native::NativeValue>::from_value(
-                value,
-            );
-        crate::world_scene::set_viewport_rig(store, slot, rig);
-    }
-}
-
 /// A shader the view's table lacks, or a value that is not its parameters,
 /// leaves the node as it is.
 pub(crate) fn shader(d: &mut Delivery<'_, '_>) {

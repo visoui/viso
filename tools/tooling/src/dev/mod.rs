@@ -2428,6 +2428,22 @@ mod tests {
         path: PathBuf,
     }
 
+    /// Makes `root` a package whose `.vs` code sees the game's libraries,
+    /// as one depending on `viso-game-view` does: its own natives are their
+    /// schema.
+    fn game_package(root: &Path) {
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                        [lib]\npath = \"lib.rs\"\n\n\
+                        [package.metadata.viso.natives]\nschema = \"natives.json\"\nlibrary = \"NATIVES\"\n";
+        std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        std::fs::write(root.join("lib.rs"), "").unwrap();
+        std::fs::write(
+            root.join("natives.json"),
+            include_str!("../../../../extras/game/view/natives.json"),
+        )
+        .unwrap();
+    }
+
     impl Fixture {
         fn new(name: &str) -> Self {
             Fixture::with(name, true, VIEW)
@@ -2459,6 +2475,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
+            if built.contains("viso::game") {
+                game_package(&root);
+            }
             let lock = LockGuard::acquire(
                 &Layout::new(&root),
                 LockKind::DevSession {
@@ -2627,7 +2646,33 @@ mod tests {
             language: None,
             ..Default::default()
         };
-        viso_dsl::hotreload::plan_view_for(text, &origin, Default::default()).unwrap()
+        if !text.contains("viso::game") {
+            return viso_dsl::hotreload::plan_view_for(text, &origin, Default::default()).unwrap();
+        }
+        let compiled =
+            viso_dsl::frontend::compile_file_for(text, &origin, game_natives(), Default::default());
+        viso_dsl::hotreload::plan_compiled(compiled).unwrap()
+    }
+
+    /// What a package depending on `viso-game-view` compiles against: the
+    /// standard libraries and the game's, read from their schema.
+    fn game_natives() -> std::sync::Arc<viso_dsl::schema::Natives> {
+        static NATIVES: std::sync::OnceLock<std::sync::Arc<viso_dsl::schema::Natives>> =
+            std::sync::OnceLock::new();
+        NATIVES
+            .get_or_init(|| {
+                let root =
+                    std::env::temp_dir().join(format!("viso-dev-{}-natives", std::process::id()));
+                let _ = std::fs::remove_dir_all(&root);
+                std::fs::create_dir_all(&root).unwrap();
+                game_package(&root);
+                let packages =
+                    viso_dsl::native_package::discover(&root.join("Cargo.toml")).unwrap();
+                let natives = viso_dsl::native_package::registry(&packages).unwrap();
+                let _ = std::fs::remove_dir_all(&root);
+                natives
+            })
+            .clone()
     }
 
     /// The revisions of `message`, a patch, and what it sets file 0 to.
@@ -2809,10 +2854,7 @@ mod tests {
             replaces_assets(),
             &[("icons/star.svg", STAR, false)],
         );
-        let named = VIEW.replace(
-            "Text { width: 120dp; }",
-            "Svg(asset(\"icons/star.svg\"))",
-        );
+        let named = VIEW.replace("Text { width: 120dp; }", "Svg(asset(\"icons/star.svg\"))");
         f.save(&named);
         let sent = f.settle();
         let (blobs, patch) = resources(&sent);
@@ -3899,7 +3941,8 @@ mod tests {
         let i18n = f.path.parent().unwrap().join("i18n");
         std::fs::create_dir_all(&i18n).unwrap();
         let i18n = i18n.canonicalize().unwrap();
-        let view = "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";
+        let view =
+            "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";
         let catalog = Some(("en".to_owned(), i18n.display().to_string()));
         f.dev.change(
             Change {
@@ -3939,7 +3982,8 @@ mod tests {
         std::fs::create_dir_all(root.join("i18n")).unwrap();
         let root = root.canonicalize().unwrap();
         let (path, catalog) = (root.join("view.vs"), root.join("i18n/en.toml"));
-        let view = "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";
+        let view =
+            "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";
         std::fs::write(&path, view).unwrap();
         std::fs::write(&catalog, "title = \"Inbox\"\n").unwrap();
         let lock = LockGuard::acquire(

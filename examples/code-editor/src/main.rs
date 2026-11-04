@@ -21,7 +21,7 @@ use viso::ui::Key;
 use viso_code_editor::service::LanguageService;
 use viso_code_editor::{EditorSlot, code_editor};
 
-const SAMPLE: &str = include_str!("../../../crates/dsl/tests/native/colony.vs");
+const SAMPLE: &str = include_str!("../../../extras/game/sim/tests/native/colony.vs");
 
 struct Editor {
     path: Option<PathBuf>,

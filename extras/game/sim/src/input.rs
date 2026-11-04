@@ -1,0 +1,441 @@
+//! Game input per tick: the [`InputLatch`] that turns device events into
+//! action edges through a package's bindings, and the frozen `InputSnapshot`
+//! each tick reads.
+//!
+//! An action's `pressed`/`released` edge belongs to the first tick that runs
+//! after it and is seen by that tick only: a frame that runs no tick keeps it
+//! for the next, a frame that runs several delivers it once. `held` and the
+//! move axes hold one value for every tick of a frame. A snapshot keeps only
+//! action and axis values, never raw keys, so a recorded input tape does not
+//! depend on the bindings.
+
+use alloc::boxed::Box;
+use alloc::vec;
+use core::cell::Cell;
+
+use viso_behavior::input::{
+    Action, InputAxis, InputBindings, InputSchema, Key, PadButton, PadStick, TouchButton, set_bit,
+};
+use viso_behavior::native::{NativeFunction, NativeObject, Obj};
+
+use super::tape::TapeChange;
+
+/// A set of action bits.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Bits(Box<[u64]>);
+
+impl Bits {
+    fn new(len: usize) -> Bits {
+        Bits(vec![0; len.div_ceil(64)].into())
+    }
+
+    fn set(&mut self, i: u32) {
+        let i = i as usize;
+        if let Some(w) = self.0.get_mut(i / 64) {
+            *w |= 1 << (i % 64);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0.fill(0);
+    }
+
+    fn put(&mut self, i: u32, on: bool) {
+        let i = i as usize;
+        if let Some(w) = self.0.get_mut(i / 64) {
+            set_bit(w, (i % 64) as u32, on);
+        }
+    }
+}
+
+/// The device state the host reports and the action edges it implies since
+/// the last tick.
+#[derive(Debug, Clone)]
+pub(crate) struct InputLatch {
+    bindings: InputBindings,
+    keys: u64,
+    pads: u32,
+    touches: u8,
+    sticks: [(f64, f64); 2],
+    held: Bits,
+    scratch: Bits,
+    pressed: Bits,
+    released: Bits,
+    /// The move vector a tape set, once a tape feeds the latch: device state
+    /// then moves nothing.
+    fed: Option<(f64, f64)>,
+}
+
+impl InputLatch {
+    /// A latch over `schema`, nothing held.
+    pub(crate) fn new(schema: &InputSchema) -> InputLatch {
+        let len = schema.actions.len();
+        InputLatch {
+            bindings: schema.bindings.clone(),
+            keys: 0,
+            pads: 0,
+            touches: 0,
+            sticks: [(0.0, 0.0); 2],
+            held: Bits::new(len),
+            scratch: Bits::new(len),
+            pressed: Bits::new(len),
+            released: Bits::new(len),
+            fed: None,
+        }
+    }
+
+    /// Applies a tape's change, its action an index of this latch's schema;
+    /// from then on the tape alone moves the latch.
+    pub(crate) fn apply(&mut self, change: TapeChange) {
+        let moved = self.fed.unwrap_or_default();
+        self.fed = Some(moved);
+        match change {
+            TapeChange::Press(a) => {
+                self.held.put(a, true);
+                self.pressed.set(a);
+            }
+            TapeChange::Release(a) => {
+                self.held.put(a, false);
+                self.released.set(a);
+            }
+            TapeChange::Set(a, on) => self.held.put(a, on),
+            TapeChange::Move(x, y) => self.fed = Some((x, y)),
+        }
+    }
+
+    /// Whether the bindings use `key`.
+    pub(crate) fn binds_key(&self, key: Key) -> bool {
+        self.bindings.binds_key(key)
+    }
+
+    pub(crate) fn key(&mut self, key: Key, down: bool) {
+        set_bit(&mut self.keys, key as u32, down);
+        self.update();
+    }
+
+    pub(crate) fn pad(&mut self, button: PadButton, down: bool) {
+        set_bit(&mut self.pads, button as u32, down);
+        self.update();
+    }
+
+    pub(crate) fn pads(&mut self, held: u32) {
+        let held = held & ((1 << PadButton::VARIANTS.len()) - 1);
+        if held != self.pads {
+            self.pads = held;
+            self.update();
+        }
+    }
+
+    pub(crate) fn touch(&mut self, button: TouchButton, down: bool) {
+        set_bit(&mut self.touches, button as u32, down);
+        self.update();
+    }
+
+    pub(crate) fn stick(&mut self, stick: PadStick, x: f64, y: f64) {
+        let finite = |v: f64| {
+            if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        self.sticks[stick as usize] = (finite(x), finite(y));
+    }
+
+    /// Maps the same device state through `schema` from now on: what is down
+    /// is held under the new map, without an edge.
+    pub(crate) fn remap(&mut self, schema: &InputSchema) {
+        let held = (self.keys, self.pads, self.touches, self.sticks);
+        *self = InputLatch::new(schema);
+        (self.keys, self.pads, self.touches, self.sticks) = held;
+        self.update();
+        self.pressed.clear();
+    }
+
+    /// Releases every key, button and stick, as when the game loses focus.
+    pub(crate) fn release_all(&mut self) {
+        self.keys = 0;
+        self.pads = 0;
+        self.touches = 0;
+        self.sticks = [(0.0, 0.0); 2];
+        self.update();
+    }
+
+    /// Recomputes which actions are held, latching each change as an edge;
+    /// nothing while a tape feeds the latch.
+    fn update(&mut self) {
+        if self.fed.is_some() {
+            return;
+        }
+        let next = &mut self.scratch;
+        next.clear();
+        let b = &self.bindings;
+        let keys = b.keys.iter().filter(|k| self.keys >> k.0 as u32 & 1 == 1);
+        let pads = b.pads.iter().filter(|p| self.pads >> p.0 as u32 & 1 == 1);
+        let touches = b
+            .touches
+            .iter()
+            .filter(|t| self.touches >> t.0 as u32 & 1 == 1);
+        keys.map(|k| k.1)
+            .chain(pads.map(|p| p.1))
+            .chain(touches.map(|t| t.1))
+            .for_each(|a| next.set(a.0));
+        for (i, (new, old)) in next.0.iter().zip(self.held.0.iter_mut()).enumerate() {
+            self.pressed.0[i] |= new & !*old;
+            self.released.0[i] |= *old & !new;
+            *old = *new;
+        }
+    }
+
+    /// The move vector: the keys plus the stick past its dead zone, no longer
+    /// than 1.
+    fn move_axes(&self) -> (f64, f64) {
+        if let Some(fed) = self.fed {
+            return fed;
+        }
+        let Some(source) = self.bindings.move_axes else {
+            return (0.0, 0.0);
+        };
+        let key = |k: Key| f64::from(u8::from(self.keys >> k as u32 & 1 == 1));
+        let keys = source.keys;
+        let (kx, ky) = (
+            key(keys.right) - key(keys.left),
+            key(keys.up) - key(keys.down),
+        );
+        let (sx, sy) = self.sticks[source.stick as usize];
+        let dead = self.bindings.dead_zone;
+        let length = libm::hypot(sx, sy);
+        let scale = if length <= dead {
+            0.0
+        } else {
+            ((length - dead) / (1.0 - dead)).min(1.0) / length
+        };
+        let (x, y) = (kx + sx * scale, ky + sy * scale);
+        let length = libm::hypot(x, y);
+        if length > 1.0 {
+            (x / length, y / length)
+        } else {
+            (x, y)
+        }
+    }
+
+    /// Freezes the state into `snapshot` for one tick, handing it the edges
+    /// latched since the last.
+    pub(crate) fn deliver(&mut self, snapshot: &InputSnapshot) {
+        let words = snapshot
+            .held
+            .iter()
+            .zip(&snapshot.pressed)
+            .zip(&snapshot.released);
+        for (i, ((held, pressed), released)) in words.enumerate() {
+            held.set(self.held.0[i]);
+            pressed.set(self.pressed.0[i]);
+            released.set(self.released.0[i]);
+        }
+        let (x, y) = self.move_axes();
+        snapshot.axes.x.set(x);
+        snapshot.axes.y.set(y);
+        self.pressed.clear();
+        self.released.clear();
+    }
+}
+
+impl InputLatch {
+    /// The state frozen for one tick as one player's [`TickInput`] (the
+    /// first 64 actions), handing it the edges latched since the last.
+    pub(crate) fn take(&mut self) -> TickInput {
+        let word = |b: &Bits| b.0.first().copied().unwrap_or(0);
+        let (x, y) = self.move_axes();
+        let input = TickInput {
+            held: word(&self.held),
+            pressed: word(&self.pressed),
+            released: word(&self.released),
+            axes: [x.to_bits(), y.to_bits()],
+        };
+        self.pressed.clear();
+        self.released.clear();
+        input
+    }
+}
+
+/// One player's input in one tick, as a rollback session exchanges it: the
+/// actions held, pressed and released, one bit per action of the package's
+/// input schema (at most 64), and the move vector by its bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct TickInput {
+    /// The actions held.
+    pub held: u64,
+    /// The actions that went down since the previous tick.
+    pub pressed: u64,
+    /// The actions that went up since the previous tick.
+    pub released: u64,
+    /// The move vector's x and y, by their bits.
+    pub axes: [u64; 2],
+}
+
+impl TickInput {
+    /// The move vector.
+    pub fn move_axes(&self) -> (f64, f64) {
+        (f64::from_bits(self.axes[0]), f64::from_bits(self.axes[1]))
+    }
+
+    /// What the next tick most likely sees: the same actions held and the
+    /// same move vector, without edges.
+    pub fn held_on(self) -> TickInput {
+        TickInput {
+            pressed: 0,
+            released: 0,
+            ..self
+        }
+    }
+}
+
+/// The input one tick sees, behind a borrowed `viso::game::InputSnapshot`
+/// handle.
+#[derive(Debug)]
+pub struct InputSnapshot {
+    held: Box<[Cell<u64>]>,
+    pressed: Box<[Cell<u64>]>,
+    released: Box<[Cell<u64>]>,
+    axes: Obj<MoveAxes>,
+}
+
+impl InputSnapshot {
+    /// A snapshot of `actions` actions, nothing held.
+    pub(crate) fn new(actions: usize) -> InputSnapshot {
+        let words = || (0..actions.div_ceil(64)).map(|_| Cell::new(0)).collect();
+        InputSnapshot {
+            held: words(),
+            pressed: words(),
+            released: words(),
+            axes: Obj::new(MoveAxes::default()),
+        }
+    }
+
+    fn bit(words: &[Cell<u64>], action: Action) -> bool {
+        let i = action.0 as usize;
+        words
+            .get(i / 64)
+            .is_some_and(|w| w.get() >> (i % 64) & 1 == 1)
+    }
+
+    /// Whether `action` is held.
+    pub fn held(&self, action: Action) -> bool {
+        Self::bit(&self.held, action)
+    }
+
+    /// Whether `action` went down since the previous tick.
+    pub fn pressed(&self, action: Action) -> bool {
+        Self::bit(&self.pressed, action)
+    }
+
+    /// Whether `action` went up since the previous tick.
+    pub fn released(&self, action: Action) -> bool {
+        Self::bit(&self.released, action)
+    }
+
+    /// The move vector.
+    pub fn move_axes(&self) -> (f64, f64) {
+        (self.axes.x.get(), self.axes.y.get())
+    }
+
+    /// Sets it to `input`: the first 64 actions, nothing beyond.
+    pub(crate) fn set(&self, input: &TickInput) {
+        let words = [input.held, input.pressed, input.released];
+        for (bits, word) in [&self.held, &self.pressed, &self.released]
+            .into_iter()
+            .zip(words)
+        {
+            for (i, w) in bits.iter().enumerate() {
+                w.set(if i == 0 { word } else { 0 });
+            }
+        }
+        let (x, y) = input.move_axes();
+        self.axes.x.set(x);
+        self.axes.y.set(y);
+    }
+
+    /// What it holds, as one player's [`TickInput`] (the first 64 actions).
+    pub fn read(&self) -> TickInput {
+        let word = |bits: &[Cell<u64>]| bits.first().map_or(0, Cell::get);
+        let (x, y) = self.move_axes();
+        TickInput {
+            held: word(&self.held),
+            pressed: word(&self.pressed),
+            released: word(&self.released),
+            axes: [x.to_bits(), y.to_bits()],
+        }
+    }
+}
+
+impl NativeObject for InputSnapshot {
+    const PATH: &'static str = "viso::game::InputSnapshot";
+}
+
+/// A move vector, behind a borrowed `viso::game::MoveAxes` handle.
+#[derive(Debug, Default)]
+pub struct MoveAxes {
+    x: Cell<f64>,
+    y: Cell<f64>,
+}
+
+impl NativeObject for MoveAxes {
+    const PATH: &'static str = "viso::game::MoveAxes";
+}
+
+pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
+    viso_behavior::native!(fn "pressed" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
+        Ok(this.pressed(action))
+    })
+    .deterministic()
+    .realtime_safe(),
+    viso_behavior::native!(fn "released" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
+        Ok(this.released(action))
+    })
+    .deterministic()
+    .realtime_safe(),
+    viso_behavior::native!(fn "held" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
+        Ok(this.held(action))
+    })
+    .deterministic()
+    .realtime_safe(),
+    viso_behavior::native!(fn "axis" |_cx, this: Obj<InputSnapshot>, axis: InputAxis| -> f64 {
+        let (x, z) = this.move_axes();
+        Ok(match axis {
+            InputAxis::MoveX => x,
+            InputAxis::MoveZ => z,
+        })
+    })
+    .deterministic()
+    .realtime_safe(),
+    viso_behavior::native!(fn "move_axes" |_cx, this: Obj<InputSnapshot>| -> Obj<MoveAxes> {
+        Ok(this.axes.clone())
+    })
+    .deterministic()
+    .realtime_safe(),
+];
+
+pub(super) static MOVE_AXES_METHODS: [NativeFunction; 4] = [
+    viso_behavior::native!(fn "x" |_cx, this: Obj<MoveAxes>| -> f64 { Ok(this.x.get()) })
+        .deterministic()
+        .realtime_safe()
+        .property(),
+    viso_behavior::native!(fn "y" |_cx, this: Obj<MoveAxes>| -> f64 { Ok(this.y.get()) })
+        .deterministic()
+        .realtime_safe()
+        .property(),
+    viso_behavior::native!(fn "length" |_cx, this: Obj<MoveAxes>| -> f64 {
+        Ok(libm::hypot(this.x.get(), this.y.get()))
+    })
+    .deterministic()
+    .realtime_safe(),
+    viso_behavior::native!(fn "relative_to" |_cx, this: Obj<MoveAxes>, yaw: f64| -> Obj<MoveAxes> {
+        let (sin, cos) = libm::sincos(yaw);
+        let (x, y) = (this.x.get(), this.y.get());
+        Ok(Obj::new(MoveAxes {
+            x: Cell::new(x * cos - y * sin),
+            y: Cell::new(x * sin + y * cos),
+        }))
+    })
+    .deterministic(),
+];

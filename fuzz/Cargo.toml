@@ -19,6 +19,7 @@ viso-dev-protocol = { path = "../crates/dev-protocol" }
 viso-view = { path = "../crates/view", features = ["hot-reload"] }
 viso-behavior = { path = "../crates/behavior" }
 viso-dsl = { path = "../crates/dsl" }
+viso-game = { path = "../extras/game/sim" }
 viso-ende = { path = "../crates/ende" }
 viso-image = { path = "../crates/image" }
 viso-render = { path = "../crates/render" }

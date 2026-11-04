@@ -29,6 +29,7 @@ use crate::syntax::TextRange;
 /// effects and resources, the browser's environment, then the page's
 /// transactions over the states its functions read and its regions.
 const RUNTIME: &str = concat!(
+    include_str!("controls.js"),
     include_str!("values.js"),
     include_str!("easing.js"),
     include_str!("dom.js"),
@@ -41,6 +42,7 @@ const RUNTIME: &str = concat!(
 /// The runtime of a page whose behavior runs on the Viso VM: the same, its
 /// transactions the VM's.
 const VM_RUNTIME: &str = concat!(
+    include_str!("controls.js"),
     include_str!("values.js"),
     include_str!("easing.js"),
     include_str!("dom.js"),
@@ -1548,6 +1550,40 @@ mod tests {
         assert_eq!(
             binary(BinaryOp::Mul(Num::F32), "r0", "r1"),
             "Math.fround(r0 * r1)"
+        );
+    }
+}
+
+/// The table `controls.js` holds: each control kind's number by its name,
+/// which the runtime's `control` arguments are.
+#[cfg(test)]
+fn controls_table() -> String {
+    let mut out = String::from(
+        "// The control kinds, generated from the schema. Do not edit; rerun with VISO_BLESS=1.\n\
+         const CONTROL = Object.freeze({",
+    );
+    for (at, kind) in ControlKind::ALL.iter().enumerate() {
+        let sep = if at == 0 { " " } else { ", " };
+        let _ = write!(out, "{sep}{kind:?}: {}", *kind as u8);
+    }
+    out.push_str(" });\n");
+    out
+}
+
+#[cfg(test)]
+mod control_table {
+    #[test]
+    fn the_runtime_names_the_schema_control_kinds() {
+        let table = super::controls_table();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/export/controls.js");
+        if std::env::var_os("VISO_BLESS").is_some() {
+            std::fs::write(path, &table).expect("writes the table");
+            return;
+        }
+        assert_eq!(
+            include_str!("controls.js"),
+            table,
+            "src/export/controls.js is stale: rerun with VISO_BLESS=1"
         );
     }
 }

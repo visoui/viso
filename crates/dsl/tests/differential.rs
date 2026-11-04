@@ -28,7 +28,7 @@ use viso_behavior::native::{NativeError, Natives, Timers};
 use viso_behavior::{
     Aggregate, Budget, ChunkKind, Fault, Fiber, Instance, Module, Outcome, TaskStep, Value, Vm,
 };
-use viso_dsl::frontend::{Origin, compile_file};
+use viso_dsl::frontend::{Origin, compile_file_in};
 
 #[rustfmt::skip]
 #[path = "differential/core.rs"]
@@ -44,6 +44,15 @@ mod doc_blocks;
 
 const CORE: &str = include_str!("differential/core.vs");
 const TASKS: &str = include_str!("differential/tasks.vs");
+
+/// The standard libraries and the game's, which some examples import.
+fn natives() -> std::sync::Arc<Natives> {
+    viso_game::natives()
+}
+
+fn compile_file(source: &str, origin: &Origin) -> viso_dsl::frontend::Compiled {
+    compile_file_in(source, origin, natives())
+}
 
 fn origin() -> Origin {
     Origin {
@@ -230,7 +239,7 @@ impl Pair {
         let side = |install: bool| {
             let module = if install { &shipped } else { &module };
             let mut vm = Vm::new(module.clone(), Budget::default());
-            vm.link(&Natives::standard(), &[]).expect("link");
+            vm.link(&natives(), &[]).expect("link");
             vm.services_mut()
                 .insert::<Box<dyn Timers>>(Box::new(Frozen));
             if install {

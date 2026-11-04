@@ -1,0 +1,38 @@
+[package]
+name = "viso-game-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The game runtime on a view: the session a view root runs, the
+# `GameViewport` widget, the World as a 3D scene, the audio on the app's
+# output device and the headless sheet of a run. An app depends on it to run
+# games; `viso-game` is the headless runtime beneath it.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-dev-protocol = { workspace = true }
+viso-game = { workspace = true }
+viso-gpu = { workspace = true }
+viso-image = { workspace = true }
+viso-platform = { workspace = true }
+viso-render = { workspace = true }
+viso-schema = { workspace = true }
+viso-ui = { workspace = true }
+viso-view = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+# What a package compiling `.vs` sees of the game without building Rust,
+# the viewport implementing its widget and the host starting its session.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"
+sessions = "SESSIONS"
+
+[lints]
+workspace = true

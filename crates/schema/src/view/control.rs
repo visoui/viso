@@ -53,94 +53,90 @@ pub enum ControlKind {
     /// lets the pointer through outside its content; it has no built-in
     /// response.
     Toast = 11,
-    /// `GameViewport`: shows the World of the view root's game through the
-    /// stage's camera or its `camera` rig; a press focuses it, and while
-    /// focused the keys reach the game.
-    Viewport = 12,
     /// `NumberField`: a text field holding a number within `min..=max` that
     /// a drag scrubs and the arrows and the wheel step by `step`; reports
     /// each number its text comes to read as.
-    Number = 13,
+    Number = 12,
     /// `NavigationStack`: shows the child at `current`, the pages trading
     /// places as its `page_transition` says; a back gesture (Escape or
     /// Backspace while it is focused, or the system back action) reports
     /// `current` one lower.
-    Pages = 14,
+    Pages = 13,
     /// `Button`: shows the text of its `text` as a [`Label`](Self::Label)
     /// does, and takes the focus; Space or Enter on it, or its access key,
     /// reports `click` as a release on it does.
-    Button = 15,
+    Button = 14,
     /// `InteractiveViewer`: a drag pans its content and a pinch zooms it,
     /// within `min_scale..=max_scale` and bounds `pan_margin` widens; a
     /// double tap zooms to its `double_tap` scale and back.
-    Viewer = 16,
+    Viewer = 15,
     /// `SwipeRow`: a drag across slides its content aside to show the
     /// `SwipeActions` among its children; a full swipe toward an edge its
     /// `full_swipe` names reports `full_swiped`.
-    SwipeRow = 17,
+    SwipeRow = 16,
     /// `SwipeActions`: the panel of a `SwipeRow`'s actions on its `edge`.
-    SwipeActions = 18,
+    SwipeActions = 17,
     /// A `ReorderHandle`: the grip a reorderable row is carried by.
-    ReorderHandle = 19,
+    ReorderHandle = 18,
     /// `Sheet`: a layer whose child, its panel, slides in from its `edge`
     /// over the scrim its `background` dims, while `open`, to its `detent`
     /// among its `detents`; a drag carries it between them and reports
     /// `detent_changed`, or off, and a drag off, a press on the scrim or
     /// Escape reports `open` false. It traps the focus while open.
-    Sheet = 20,
+    Sheet = 19,
     /// `DragPreview`: a layer, put away until its parent, a drag source, is
     /// carried, then shown following the pointer with its content at its
     /// top start corner.
-    DragPreview = 21,
+    DragPreview = 20,
     /// `ProgressBar`: a track filled from its start as far as its `value`
     /// stands in `min..=max`; with no value, a stretch of fill sweeps along
     /// it while work of unknown length runs.
-    Progress = 22,
+    Progress = 21,
     /// `ProgressRing`: a ring drawn round clockwise from the top as far as
     /// its `value` stands; with no value, an arc chases round it.
-    Ring = 23,
+    Ring = 22,
     /// `Spinner`: the system's spinner, turning while it shows.
-    Spinner = 24,
+    Spinner = 23,
     /// `Badge`: its `count`, up to its `max`, centred on a pill; with no
     /// count, a dot.
-    Badge = 25,
+    Badge = 24,
     /// `Avatar`: its `image` cropped to a circle, or the initials of its
     /// `name` on the color the name picks.
-    Avatar = 26,
+    Avatar = 25,
     /// `Chip`: its `label` on a rounded body. With a `selected`, a release
     /// on it or Space/Enter flips `selected` as a [`Check`](Self::Check)
     /// does, a tick growing in before the caption while selected; without
     /// one, Space/Enter reports `click` as a release on it does. A
     /// `removable` one draws a cross at its end edge: a release on the
     /// cross, or Delete/Backspace, reports `removed`.
-    Chip = 27,
+    Chip = 26,
     /// `Stepper`: a minus and a plus that step `value` by `step` within
     /// `min..=max`, coming round past a bound when it `wrap`s; a held press
     /// steps on, the arrows step it, Page Up/Down by ten, Home/End to the
     /// bounds. Reports each number it steps to.
-    Stepper = 28,
+    Stepper = 27,
     /// `SegmentedControl`: a [`Select`](Self::Select) laid out as a row of
     /// segments on one track, a thumb sliding under the selected one; a
     /// child that is one caption is centred with room round it.
-    Segmented = 29,
+    Segmented = 28,
     /// `Knob`: a [`Slider`](Self::Slider) drawn as a ring round a face, a
     /// drag up or right turning it.
-    Knob = 30,
+    Knob = 29,
     /// `ColorPicker`: a colour picked on a square of tones (or a ring of
     /// hues round one, with `wheel`), a hue bar, an opacity bar (with
     /// `alpha`) and a hex field, parts the framework builds inside it.
     /// Reports each colour picked.
-    ColorPicker = 31,
+    ColorPicker = 30,
     /// `ComboBox`: a text field over a list of its `options` it filters as
     /// the user types, choosing one of them or, with `free_text`, taking
     /// any text; parts the framework builds inside it. Reports each value
     /// it takes.
-    ComboBox = 32,
+    ComboBox = 31,
     /// `SearchField`: a text field that reports its query as the user
     /// types, after a `debounce`, and shows its `suggestions` below it;
     /// parts the framework builds inside it. Reports each query, and a
     /// search submitted by Enter or a suggestion chosen.
-    SearchField = 33,
+    SearchField = 32,
     /// `Video`: plays the video of its `source` or its `url` through the
     /// platform's player, fitted and tinted, as its `playing`, `looping`,
     /// `muted`, `volume` and `rate` ask, full screen while `fullscreen`,
@@ -148,40 +144,40 @@ pub enum ControlKind {
     /// `controls`; reports `playing_changed` when it stops at its end or its
     /// controls play or pause it, `fullscreen_changed`, and where it is as it
     /// plays.
-    Video = 34,
+    Video = 33,
     /// `CameraView`: a [`Video`](Self::Video) of what the camera its
     /// `facing` or `device` names captures, capturing while `playing` (from
     /// the start unless it says otherwise), a camera facing the user
     /// mirrored unless its `mirror` says otherwise.
-    Camera = 35,
+    Camera = 34,
     /// `BlurView`: a column whose box is glass, blurring and tinting what
     /// lies behind it as its `backdrop` says, the standard glass without
     /// one; it has no built-in response.
-    Glass = 36,
+    Glass = 35,
     /// `RouterView`: shows the Rust router view behind its `navigator` —
     /// parts the framework builds inside it, once — and reports
     /// `back_requested` before a system back action pops a page.
-    Router = 37,
+    Router = 36,
     /// A widget its library builds in Rust: its implementation builds the
     /// node's content once, takes the values of the widget's own properties
     /// the view binds ([`RustEntries`]) and raises the widget's own events.
-    Rust = 38,
+    Rust = 37,
     /// `KeyShortcut`: an invisible node offered each key press no focused
     /// node took, while the focus is in its parent's subtree or, with
     /// `scope: window`, anywhere in the window; a press that is its `chord`
     /// reports `triggered`.
-    Shortcut = 39,
+    Shortcut = 38,
     /// `FocusScope`: a column that, while its `trap` holds, keeps Tab
     /// cycling among the focusable nodes in it, the focus taken in when it
     /// is outside; when it goes away it gives the focus back to where it was
     /// before, unless its `restore_focus` says not to. It has no built-in
     /// response.
-    Scope = 40,
+    Scope = 39,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 41] = [
+    pub const ALL: [ControlKind; 40] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -194,7 +190,6 @@ impl ControlKind {
         ControlKind::Disclosure,
         ControlKind::Dialog,
         ControlKind::Toast,
-        ControlKind::Viewport,
         ControlKind::Number,
         ControlKind::Pages,
         ControlKind::Button,
@@ -243,7 +238,6 @@ impl ControlKind {
             "Button" => ControlKind::Button,
             "Image" | "Svg" => ControlKind::Asset,
             "ShaderView" => ControlKind::Shader,
-            "GameViewport" => ControlKind::Viewport,
             "NavigationStack" => ControlKind::Pages,
             "InteractiveViewer" => ControlKind::Viewer,
             "SwipeRow" => ControlKind::SwipeRow,
@@ -532,8 +526,7 @@ impl ControlKind {
             )
             | (ControlKind::Label | ControlKind::Button, "text")
             | (ControlKind::Asset | ControlKind::Video, "source")
-            | (ControlKind::Shader, "shader")
-            | (ControlKind::Viewport, "camera") => ControlInput::Value,
+            | (ControlKind::Shader, "shader") => ControlInput::Value,
             (
                 ControlKind::TextInput | ControlKind::ComboBox | ControlKind::SearchField,
                 "placeholder",
@@ -662,7 +655,6 @@ impl ControlKind {
             ControlKind::Plain => "Plain",
             ControlKind::Asset => "Asset",
             ControlKind::Shader => "Shader",
-            ControlKind::Viewport => "Viewport",
             ControlKind::Number => "Number",
             ControlKind::Pages => "Pages",
             ControlKind::Button => "Button",
@@ -713,7 +705,7 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "NumberField" | "Stepper" => Role::SpinButton,
         "Tabs" => Role::TabList,
         "Text" | "LinkLabel" | "Badge" => Role::Label,
-        "Image" | "Svg" | "Video" | "CameraView" | "GameViewport" | "Avatar" => Role::Image,
+        "Image" | "Svg" | "Video" | "CameraView" | "Avatar" => Role::Image,
         "VirtualList" => Role::List,
         "NavigationStack" | "RouterView" => Role::Navigation,
         "Modal" | "Sheet" => Role::Dialog,

@@ -22,7 +22,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use viso_behavior::game::{RollbackSession, Scheduler, SessionConfig};
 use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Vm};
 use viso_dev_protocol::profile::{Count, FrameSample, Span, Timed, read_frames, write_frames};
@@ -34,6 +33,7 @@ use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
 use viso_dsl::hotreload::{CandidatePlan, plan_view, view_patch};
 use viso_ende::{Decoder, Encode, Encoder};
+use viso_game::{RollbackSession, Scheduler, SessionConfig};
 use viso_schema::aot::{AotEdge, AotNode, AotNodeKind, AotPackage, AotStyle, AotView};
 use viso_schema::layout::{BoxRules, GridPlacement, Placement, SpanInset};
 use viso_schema::{DirtyClass, LengthTerms, NodeLengths, StateKey};

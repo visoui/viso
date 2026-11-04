@@ -6,11 +6,10 @@
 use std::rc::Rc;
 
 use libfuzzer_sys::fuzz_target;
-use viso_behavior::game::{RollbackSession, Scheduler, SessionConfig};
-use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
+use viso_game::{RollbackSession, Scheduler, SessionConfig};
 
 thread_local! {
     static MODULE: Rc<Module> = compile();
@@ -29,7 +28,7 @@ fn compile() -> Rc<Module> {
     let compiled = compile_file_for(
         include_str!("../game.vs"),
         &origin,
-        Natives::standard(),
+        viso_game::natives(),
         profile,
     );
     assert!(compiled.errors().next().is_none(), "the fuzz game compiles");
@@ -38,7 +37,7 @@ fn compile() -> Rc<Module> {
 
 fn session(module: &Rc<Module>) -> RollbackSession {
     let mut vm = Vm::new(module.clone(), Budget::default());
-    vm.link(&Natives::standard(), &[]).expect("link");
+    vm.link(&viso_game::natives(), &[]).expect("link");
     let game = Scheduler::with_seed(vm, 1).expect("a started game");
     RollbackSession::new(game, SessionConfig::new(2, 0)).expect("a session")
 }

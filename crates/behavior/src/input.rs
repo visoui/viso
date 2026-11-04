@@ -23,6 +23,10 @@ pub const INPUT_ACTION_DERIVE: &str = "InputAction";
 /// The default radius below which a stick reads as centred.
 pub const DEFAULT_DEAD_ZONE: f64 = 0.2;
 
+/// A unit enum a native library declares as a schema enum at `path`: its
+/// variants in index order, `PATH`, `VARIANTS`, `from_index` and its
+/// [`NativeValue`](crate::native::NativeValue) as the variant index.
+#[macro_export]
 macro_rules! schema_enum {
     (@name $variant:ident) => { stringify!($variant) };
     (@name $variant:ident $schema:literal) => { $schema };
@@ -44,7 +48,7 @@ macro_rules! schema_enum {
             pub const PATH: &'static str = $path;
             /// Its schema variant names, in index order.
             pub const VARIANTS: &'static [&'static str] =
-                &[$(schema_enum!(@name $variant $($schema)?)),*];
+                &[$($crate::schema_enum!(@name $variant $($schema)?)),*];
             const ALL: &'static [$name] = &[$($name::$variant),*];
 
             /// The variant at `index`.
@@ -53,20 +57,19 @@ macro_rules! schema_enum {
             }
         }
 
-        impl NativeValue for $name {
-            const TY: SchemaTy = SchemaTy::Enum($path);
+        impl $crate::native::NativeValue for $name {
+            const TY: $crate::native::SchemaTy = $crate::native::SchemaTy::Enum($path);
 
-            fn from_value(value: &Value) -> Option<$name> {
+            fn from_value(value: &$crate::Value) -> Option<$name> {
                 value.as_int().and_then($name::from_index)
             }
 
-            fn into_value(self) -> Value {
-                Value::Int(self as i64)
+            fn into_value(self) -> $crate::Value {
+                $crate::Value::Int(self as i64)
             }
         }
     };
 }
-pub(crate) use schema_enum;
 
 schema_enum! {
     /// A keyboard key, by its position on a US layout.
@@ -313,7 +316,8 @@ fn edited(map: &InputMap, edit: impl FnOnce(&mut InputBindings)) -> Obj<InputMap
     Obj::new(InputMap { bindings })
 }
 
-pub(crate) fn set_bit<T>(bits: &mut T, i: u32, on: bool)
+/// Sets or clears bit `i` of `bits`.
+pub fn set_bit<T>(bits: &mut T, i: u32, on: bool)
 where
     T: Copy + From<u8> + core::ops::Shl<u32, Output = T> + core::ops::BitOrAssign,
     T: core::ops::BitAndAssign + core::ops::Not<Output = T>,

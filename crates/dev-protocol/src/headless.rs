@@ -12,9 +12,10 @@
 //! against its first window, each step once the app has settled, and writes
 //! one [`Reported`] line per step.
 //!
-//! A run handed a [`GameSheet`] ([`GAME_SHEET_ENV`]) mounts no view: it runs
-//! the sheet's game on its tape and writes the frames the sheet asks for as
-//! one image.
+//! A run handed a [`GameSheet`] ([`GAME_SHEET_ENV`]) builds its first window
+//! and has the host of the session its views run draw the sheet: the
+//! sheet's game run on its tape, the frames it asks for written as one
+//! image.
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, JsonValue, JsonWriter};
 use viso_schema::Role;
@@ -786,7 +787,8 @@ impl Reported {
 }
 
 /// The environment variable the path of a [`GameSheet`] is passed in: the
-/// run renders the sheet and ends, mounting no view.
+/// run builds its first window, whose views register the host of the session
+/// they run, has that host draw the sheet, and ends.
 pub const GAME_SHEET_ENV: &str = "VISO_HEADLESS_GAME_SHEET";
 
 /// How many frames a sheet shows by default.

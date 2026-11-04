@@ -14,12 +14,13 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use reload::{LiveRuntime, hot_reload_view};
+#[allow(unused_imports)]
+pub use reload::{link_libraries, natives};
 use viso_behavior::native::Timers;
-use viso_dsl::aot::{build_view_package, build_view_package_for};
-use viso_dsl::frontend::{Compiled, Origin, compile_file, compile_file_for};
+use viso_dsl::aot::{build_view_package, build_view_package_for, build_view_package_in};
+use viso_dsl::frontend::{Compiled, Origin, compile_file_for, compile_file_in};
 use viso_dsl::hir::{CapabilitySet, TargetProfile};
 use viso_dsl::hotreload::CandidatePlan;
-use viso_dsl::schema::Natives;
 use viso_dsl::view_behavior::view_behavior;
 use viso_ui::adaptive::Environment;
 use viso_ui::context::UpdateCx;
@@ -29,7 +30,7 @@ use viso_ui::{
     PointerEvent, PointerPhase, PointerRouter, Rect, SETTLE_ROUNDS, SemanticProjector, StateStore,
     TextEdits, run_effects, settle_states,
 };
-use viso_view::{Value, ViewHost, load_view};
+use viso_view::{Value, ViewHost, ViewLoad, load_view_with};
 
 pub fn origin() -> Origin {
     Origin {
@@ -111,6 +112,10 @@ impl Timers for Clock {
     }
 }
 
+fn compile_file(source: &str, origin: &Origin) -> Compiled {
+    compile_file_in(source, origin, natives())
+}
+
 /// A mounted view, the stores it runs over and its clock.
 #[derive(Default)]
 pub struct Rt {
@@ -148,7 +153,7 @@ impl Rt {
             capabilities: granted,
             ..TargetProfile::default()
         };
-        let compiled = compile_file_for(source, &origin(), Natives::standard(), profile);
+        let compiled = compile_file_for(source, &origin(), natives(), profile);
         Rt::mount_compiled(source, compiled)
     }
 
@@ -173,7 +178,20 @@ impl Rt {
         let view = view_behavior(&compiled)
             .expect("mounts")
             .expect("has behavior");
-        let mut host = ViewHost::new(Rc::clone(&view.module), &view.component).expect("links");
+        let mut host = match reload::libraries() {
+            [] => ViewHost::new(Rc::clone(&view.module), &view.component),
+            _ => {
+                let grant: Vec<&str> = view.module.capabilities().iter().map(|c| &**c).collect();
+                ViewHost::linked(
+                    Rc::clone(&view.module),
+                    &view.component,
+                    natives(),
+                    &grant,
+                    None,
+                )
+            }
+        }
+        .expect("links");
         let mut rt = Rt {
             origin,
             ..Rt::default()
@@ -187,7 +205,11 @@ impl Rt {
 
     /// `source` loaded from its release package, with the test clock.
     pub fn packaged(source: &str) -> Self {
-        let blob = build_view_package(source, &origin()).expect("packages");
+        let blob = match reload::libraries() {
+            [] => build_view_package(source, &origin()),
+            _ => build_view_package_in(source, &origin(), natives(), TargetProfile::default()),
+        }
+        .expect("packages");
         Rt::load(&blob)
     }
 
@@ -204,18 +226,32 @@ impl Rt {
 
     /// `source` loaded from its release package built for `profile`.
     pub fn packaged_for(source: &str, profile: TargetProfile) -> Self {
-        let blob = build_view_package_for(source, &origin(), profile).expect("packages");
+        let blob = match reload::libraries() {
+            [] => build_view_package_for(source, &origin(), profile),
+            _ => build_view_package_in(source, &origin(), natives(), profile),
+        }
+        .expect("packages");
         Rt::load(&blob)
     }
 
     fn load(blob: &[u8]) -> Self {
         let mut rt = Rt::default();
-        let view = load_view(
+        let libraries = [reload::libraries()];
+        let load = ViewLoad {
+            libraries: if libraries[0].is_empty() {
+                &[]
+            } else {
+                &libraries
+            },
+            ..ViewLoad::default()
+        };
+        let view = load_view_with(
             blob,
             &mut rt.store,
             &mut rt.states,
             &mut rt.bindings,
             &mut rt.lists,
+            load,
         )
         .expect("loads");
         rt.root = view.root;

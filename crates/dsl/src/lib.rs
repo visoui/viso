@@ -34,7 +34,6 @@ pub mod ir;
 pub mod native_package;
 pub mod package;
 pub mod resolve;
-pub mod scenario;
 pub mod schema;
 pub mod syntax;
 pub mod view_behavior;

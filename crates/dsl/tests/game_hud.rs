@@ -7,8 +7,8 @@
 mod support;
 
 use support::{Rt, origin};
-use viso_dsl::frontend::compile_file;
-use viso_view::game_session;
+use viso_dsl::frontend::compile_file_in;
+use viso_game_view::game_session;
 
 const TICK: f64 = 1.0 / 60.0;
 
@@ -60,6 +60,12 @@ fn tick(rt: &mut Rt) {
     rt.frame();
 }
 
+/// Has this thread's views link the game's libraries and start its session.
+fn link_game() {
+    support::link_libraries(viso_game_view::NATIVES);
+    viso_view::register_session_host(&viso_game_view::HOST);
+}
+
 fn plays(mut rt: Rt) {
     assert!(viso_view::take_session_faults().is_empty());
     assert_eq!(text(&rt, 1), "Score: 0", "the first frame reads the game");
@@ -90,16 +96,19 @@ fn plays(mut rt: Rt) {
 
 #[test]
 fn a_hud_reads_and_pauses_its_game_under_hot_reload() {
+    link_game();
     plays(Rt::mount(SOURCE));
 }
 
 #[test]
 fn a_packaged_hud_reads_and_pauses_its_game() {
+    link_game();
     plays(Rt::packaged(SOURCE));
 }
 
 #[test]
 fn a_reload_keeps_the_hud_on_the_running_game() {
+    link_game();
     let mut rt = Rt::mount(SOURCE);
     for _ in 0..4 {
         tick(&mut rt);
@@ -113,7 +122,7 @@ fn a_reload_keeps_the_hud_on_the_running_game() {
 }
 
 fn codes(source: &str) -> Vec<String> {
-    compile_file(source, &origin())
+    compile_file_in(source, &origin(), support::natives())
         .errors()
         .map(|d| d.code.to_string())
         .collect()
@@ -121,6 +130,7 @@ fn codes(source: &str) -> Vec<String> {
 
 #[test]
 fn a_misused_query_or_game_is_reported() {
+    link_game();
     let with = |system: &str, view: &str| {
         format!(
             "import viso::game::{{FixedUpdate, FixedFrame}};\n{system}\n\

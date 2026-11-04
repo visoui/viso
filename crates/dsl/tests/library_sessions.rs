@@ -40,6 +40,7 @@ static DIALS: NativeLibrary = NativeLibrary {
 fn compile(source: &str) -> Compiled {
     let mut natives = Natives::new();
     natives.extend(STANDARD).expect("standard");
+    natives.extend(viso_game::NATIVES).expect("game");
     natives.register(&DIALS).expect("dials");
     let origin = Origin {
         package: "app".to_owned(),

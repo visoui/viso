@@ -1424,9 +1424,14 @@ version = "0.0.0"
 dependencies = [
  "viso-ende",
  "viso-gpu-abi",
+ "viso-macros",
  "viso-math",
  "viso-schema",
 ]
+
+[[package]]
+name = "viso-diag"
+version = "0.0.0"
 
 [[package]]
 name = "viso-dsl"
@@ -1438,6 +1443,7 @@ dependencies = [
  "toml_edit",
  "viso-behavior",
  "viso-dev-protocol",
+ "viso-diag",
  "viso-ende",
  "viso-lexer",
  "viso-math",
@@ -1458,12 +1464,24 @@ dependencies = [
  "viso-dev-protocol",
  "viso-dsl",
  "viso-ende",
+ "viso-game",
  "viso-image",
  "viso-render",
  "viso-schema",
  "viso-svg",
  "viso-text",
  "viso-view",
+]
+
+[[package]]
+name = "viso-game"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "viso-behavior",
+ "viso-ende",
+ "viso-math",
+ "viso-schema",
 ]
 
 [[package]]
@@ -1530,6 +1548,7 @@ name = "viso-lexer"
 version = "0.0.0"
 dependencies = [
  "icu_properties",
+ "viso-diag",
 ]
 
 [[package]]
@@ -1614,6 +1633,7 @@ name = "viso-shader"
 version = "0.0.0"
 dependencies = [
  "naga",
+ "viso-diag",
  "viso-ende",
  "viso-gpu-abi",
 ]

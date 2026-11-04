@@ -31,7 +31,6 @@ mod control;
 pub mod dev;
 mod effects;
 mod env;
-mod game;
 mod host;
 mod input;
 pub mod inspect;
@@ -55,7 +54,6 @@ mod theme;
 mod timers;
 mod values;
 mod widget;
-mod world_scene;
 
 pub use appearance::{HostAppearance, install_appearance};
 pub use attach::{Route, attach, attach_node};
@@ -67,10 +65,6 @@ pub use control::{
 };
 pub use effects::{__mount_effects, mount_effects, release_effects};
 pub use env::{__link_env, env_value};
-pub use game::{
-    GameAudioDevice, GameAudioStart, GameReloadError, GameSession, StartedAudio, describe_fault,
-    game_session, install_game_audio, mount_game,
-};
 pub use host::{__Links, __embedded, HostError, StateCells, ViewHost, cell_value, vm_value};
 pub use input::{
     __Route, __mount_input, __mount_navigator, __pushed_input, MountedInput, ViewInput, input_kind,
@@ -83,7 +77,8 @@ pub use package::{
     ViewPackageView, ViewShader, ViewState, load_static_view, load_view, load_view_with,
 };
 pub use persistence::{
-    __load_persisted, __mount_persisted, install_persistence, take_persist_reports,
+    __load_persisted, __mount_persisted, install_persistence, installed_persistence,
+    queue_persist_reports, take_persist_reports,
 };
 pub use regions::{
     __mount_embedded, ArmTemplate, CLOSED, CellRef, EffectTemplate, EnvTemplate, GroupTemplate,
@@ -93,10 +88,10 @@ pub use regions::{
 pub use route::{EventRoute, PAYLOAD_ENUMS, PAYLOAD_RECORDS};
 pub use scope::Scope;
 pub use session::{
-    __link_session, MountCx, Proved, SessionHost, SessionRestore, SessionSwap, SharedSession,
-    Staged, ViewSession, keep_session_history, mount_session, mount_view_session,
-    queue_fault as queue_session_fault, register_session_host, running_session, session_history,
-    session_host, take_session_faults,
+    __link_session, DrawSheet, MountCx, Proved, SessionHost, SessionRestore, SessionSwap,
+    SharedSession, Staged, ViewSession, allow_session_devices, keep_session_history, mount_session,
+    mount_view_session, queue_fault as queue_session_fault, register_session_host, running_session,
+    session_devices_allowed, session_history, session_host, sheet_hosts, take_session_faults,
 };
 pub use shaders::{__embedded_shader, load_shader, load_shaders};
 pub use timers::{MakeTimers, install_timers};
@@ -108,7 +103,6 @@ pub use values::{__mount_values, mount_values};
 pub use viso_behavior::{Fault, Module, Value};
 pub use viso_ui::shader::__per_backend;
 pub use widget::{RustWidget, WidgetEvents, WidgetImpl, check_widgets};
-pub use world_scene::{WorldScene, game_viewport};
 /// The stores a view's `@persist` states persist through.
 pub mod persist {
     #[cfg(not(target_family = "wasm"))]

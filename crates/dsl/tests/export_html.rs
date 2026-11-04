@@ -1223,7 +1223,7 @@ fn what_changes_is_driven_by_the_page_script() {
         "{script}"
     );
     assert!(
-        script.contains("on(e[1], 0, false, 15, (p) => f"),
+        script.contains("on(e[1], 0, false, 14, (p) => f"),
         "{script}"
     );
     assert!(script.contains("$.ck(\"i64\", "), "{script}");
@@ -1935,7 +1935,7 @@ export component Pages {
     let script = page.script.clone().unwrap();
     assert!(script.contains("P.page(e["), "{script}");
     assert!(
-        script.contains(", 22, false, 14, (p) =>"),
+        script.contains(", 22, false, 13, (p) =>"),
         "the stack hears its back gesture: {script}"
     );
     let Some(chrome) = chrome() else {

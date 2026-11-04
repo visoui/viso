@@ -41,12 +41,10 @@ pub mod alloc;
 mod app_menu;
 mod assets;
 pub use assets::ImageLoader;
-pub mod audio;
 pub mod cursor;
 mod edit_menu;
 mod environment;
 mod footprint;
-mod game_sheet;
 #[cfg(feature = "headless")]
 mod headless;
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
@@ -116,21 +114,12 @@ pub mod __private {
     #[cfg(any(feature = "web-dom", feature = "web-hybrid"))]
     pub use viso_dom;
 
-    /// [`viso_view::__link_session`], with the games' audio linked first.
-    pub fn __link_session(
-        cx: &mut viso_ui::BuildCx<'_>,
-        host: &std::rc::Rc<std::cell::RefCell<viso_view::ViewHost>>,
-        root: viso_ui::NodeId,
-        reads: &[(usize, u8, &str, &str)],
-    ) {
-        crate::audio::link();
-        viso_view::__link_session(cx, host, root, reads);
-    }
     pub use viso_ende;
     pub use viso_platform;
     pub use viso_shader;
     pub use viso_ui;
     pub use viso_view;
+    pub use viso_view::__link_session;
 }
 
 mod behavior;

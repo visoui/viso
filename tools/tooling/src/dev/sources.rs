@@ -1170,7 +1170,8 @@ mod tests {
         let i18n = dir.join("i18n");
         std::fs::create_dir_all(&i18n).unwrap();
         let i18n = i18n.canonicalize().unwrap();
-        let view = "import viso::i18n::tr;\ncomponent Title {\n    view { Text(tr(\"title\")) }\n}\n";
+        let view =
+            "import viso::i18n::tr;\ncomponent Title {\n    view { Text(tr(\"title\")) }\n}\n";
         let mut sources = Sources::default();
         let mut mounts = Mounts::default();
         sources.change(&i18n.join("en.toml"), "title = \"Title\"\n".into());

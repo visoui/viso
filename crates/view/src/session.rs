@@ -6,9 +6,9 @@
 //! the session raises when the value changes, and the view's actions reach
 //! what the session [lends](ViewSession::lend) the view's VM.
 //!
-//! A host is a plain function table, registered once for the process
-//! ([`register_session_host`]); the session it starts is the root's own and
-//! lives as long as the root does.
+//! A host is a plain function table, registered for the process by the
+//! views whose modules run its session ([`register_session_host`]); the
+//! session it starts is the root's own and lives as long as the root does.
 //!
 //! A reload swaps a session's build as one transaction across every session
 //! running the reloaded file: each is [staged](ViewSession::stage) when the
@@ -27,6 +27,7 @@ use std::sync::{Arc, RwLock};
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::{Module, Value};
+use viso_dev_protocol::headless::GameSheet;
 use viso_dev_protocol::wire::{GameRefusal, GameTier, RecordSpan};
 use viso_schema::view::SessionRead;
 use viso_ui::{NodeId, NodeStore, StateId};
@@ -230,12 +231,24 @@ pub struct SessionHost {
     /// Links a reloaded build against the libraries for the session of a
     /// view whose session is not running yet: [`ViewSession::stage`].
     pub stage: fn(&Rc<Module>, &Natives) -> Result<Staged, String>,
+    /// Draws a headless run of a module as a sheet of its frames, the PNG
+    /// it writes; `None` for a session that draws none.
+    pub sheet: Option<DrawSheet>,
 }
+
+/// Draws a headless run as a sheet of its frames: the PNG it writes, or why
+/// it drew none.
+pub type DrawSheet = fn(&GameSheet) -> Result<Vec<u8>, String>;
 
 static HOSTS: RwLock<Vec<&'static SessionHost>> = RwLock::new(Vec::new());
 
 /// Registers `host` for its binding, replacing the one registered before.
 pub fn register_session_host(host: &'static SessionHost) {
+    let registered = HOSTS.read().unwrap_or_else(|e| e.into_inner());
+    if registered.iter().any(|h| std::ptr::eq(*h, host)) {
+        return;
+    }
+    drop(registered);
     let mut hosts = HOSTS.write().unwrap_or_else(|e| e.into_inner());
     hosts.retain(|h| h.binding != host.binding);
     hosts.push(host);
@@ -250,10 +263,33 @@ pub fn session_host(module: &Module, natives: &Natives) -> Option<&'static Sessi
         .as_ref()?
         .binding;
     let hosts = HOSTS.read().unwrap_or_else(|e| e.into_inner());
-    if let Some(host) = hosts.iter().find(|h| h.binding == binding) {
-        return Some(*host);
-    }
-    (crate::game::HOST.binding == binding).then_some(&crate::game::HOST)
+    hosts.iter().find(|h| h.binding == binding).copied()
+}
+
+/// The registered hosts that draw sheets.
+pub fn sheet_hosts() -> Vec<&'static SessionHost> {
+    let hosts = HOSTS.read().unwrap_or_else(|e| e.into_inner());
+    hosts
+        .iter()
+        .filter(|h| h.sheet.is_some())
+        .copied()
+        .collect()
+}
+
+thread_local! {
+    static DEVICES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lets the sessions this thread starts open the app's devices, such as
+/// the default audio output: what an app's own window does, and a headless
+/// run does not.
+pub fn allow_session_devices() {
+    DEVICES.set(true);
+}
+
+/// Whether a session starting on this thread may open the app's devices.
+pub fn session_devices_allowed() -> bool {
+    DEVICES.get()
 }
 
 /// Starts the session `module` makes on `owner` through the host of the

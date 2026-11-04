@@ -33,6 +33,8 @@ members = [
     "extras/charts",
     "extras/map",
     "extras/code-editor",
+    "extras/game/sim",
+    "extras/game/view",
     "tools/project",
     "tools/package",
     "tools/tooling",
@@ -112,6 +114,8 @@ viso-widgets = { path = "crates/widgets", version = "0.0.0" }
 viso-charts = { path = "extras/charts", version = "0.0.0" }
 viso-map = { path = "extras/map", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
+viso-game = { path = "extras/game/sim", version = "0.0.0" }
+viso-game-view = { path = "extras/game/view", version = "0.0.0" }
 viso-behavior = { path = "crates/behavior", version = "0.0.0", default-features = false }
 viso-view = { path = "crates/view", version = "0.0.0", default-features = false }
 viso-dom = { path = "crates/dom", version = "0.0.0" }

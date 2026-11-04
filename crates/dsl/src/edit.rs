@@ -22,7 +22,7 @@ use std::str::FromStr;
 
 use crate::ast::{AstNode, ComponentDecl};
 use crate::diag::{Diagnostic, Severity, TextEdit};
-use crate::frontend::{Origin, compile_file};
+use crate::frontend::{Origin, compile_file_in};
 use crate::resolve::{
     ModuleGraph, ModulePath, NameInterner, SourceUnit, SymbolDecl, SymbolId, resolve,
 };
@@ -317,6 +317,8 @@ pub struct Document {
     origin: Origin,
     root: SyntaxNode,
     decls: Vec<SymbolDecl>,
+    /// The libraries it is checked against.
+    natives: std::sync::Arc<crate::schema::Natives>,
     diagnostics: OnceCell<Vec<Diagnostic>>,
 }
 
@@ -357,6 +359,16 @@ impl Plan {
 impl Document {
     /// Parses and resolves `source` as the module `origin` names.
     pub fn new(source: impl Into<String>, origin: &Origin) -> Document {
+        Document::new_in(source, origin, crate::schema::Natives::standard())
+    }
+
+    /// [`new`](Self::new), checked against `natives`: the standard libraries
+    /// and those of the native packages the module imports.
+    pub fn new_in(
+        source: impl Into<String>,
+        origin: &Origin,
+        natives: std::sync::Arc<crate::schema::Natives>,
+    ) -> Document {
         let source = source.into();
         let parse = parse_entry(&tokenize(&source), &source, Entry::CompilationUnit);
         let root = SyntaxNode::new_root(parse.root.clone());
@@ -374,6 +386,7 @@ impl Document {
             origin: origin.clone(),
             root,
             decls,
+            natives,
             diagnostics: OnceCell::new(),
         }
     }
@@ -385,8 +398,9 @@ impl Document {
 
     /// Every diagnostic of the file, of every stage, compiled once.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        self.diagnostics
-            .get_or_init(|| compile_file(&self.source, &self.origin).diagnostics)
+        self.diagnostics.get_or_init(|| {
+            compile_file_in(&self.source, &self.origin, self.natives.clone()).diagnostics
+        })
     }
 
     /// The symbol of the declaration at `path`, outermost first, e.g.
@@ -492,7 +506,7 @@ impl Document {
     pub fn apply(&self, edit: &StructuredEdit) -> Result<Applied, EditError> {
         let (edits, focus) = self.plan(edit)?.sorted();
         let source = splice(&self.source, &edits);
-        let edited = Document::new(source, &self.origin);
+        let edited = Document::new_in(source, &self.origin, self.natives.clone());
         let introduced = introduced(self.diagnostics(), edited.diagnostics());
         if !introduced.is_empty() {
             return Err(EditError::Rejected(introduced));

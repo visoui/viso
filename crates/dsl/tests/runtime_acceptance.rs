@@ -103,9 +103,11 @@ fn a_keyed_reorder_keeps_focus_and_a_key_change_cancels_the_row_task() {
     let rows = rt.region(2);
     assert_eq!(rows.len(), 3);
     assert_eq!(rt.store.task_count(), 3, "each row started its task");
+    // A press on a node that takes no focus blurs, so the row is focused
+    // between the press and the frame that reorders the keys.
+    rt.press(0);
     rt.store.set_focused(Some(rows[2]));
-
-    rt.click(0);
+    rt.frame();
     assert_eq!(rt.region(2), [rows[2], rows[0], rows[1]]);
     assert_eq!(
         rt.store.focused(),
@@ -115,7 +117,9 @@ fn a_keyed_reorder_keeps_focus_and_a_key_change_cancels_the_row_task() {
     assert_eq!(rt.store.task_count(), 3, "a move cancels nothing");
     assert_eq!(rt.fault(), None);
 
-    rt.click(1);
+    rt.press(1);
+    rt.store.set_focused(Some(rows[2]));
+    rt.frame();
     let after = rt.region(2);
     assert_eq!(&after[..2], [rows[2], rows[0]]);
     assert!(!rows.contains(&after[2]), "key 4 is a new row");

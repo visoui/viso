@@ -78,9 +78,9 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                     "viso-math",
                 ],
                 // The DSL tests compile `.vs` sources themselves and reload
-                // them with the patch the dev link carries; an app links
-                // neither.
-                dev: &["viso-dsl", "viso-dev-protocol"],
+                // them with the patch the dev link carries, a game's among
+                // them on the official session; an app links none.
+                dev: &["viso-dsl", "viso-dev-protocol", "viso-game-view"],
             },
         ),
         // The proc macro bakes glyphs with the rasterizer the text runtime
@@ -255,7 +255,9 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                     "viso-shader",
                     "viso-math",
                 ],
-                dev: &["viso-ui", "viso-view"],
+                // The simulation rules and the session reads are checked on
+                // the official game, headless and on a view.
+                dev: &["viso-ui", "viso-view", "viso-game", "viso-game-view"],
             },
         ),
         // The runtime a compiled view's behavior runs in: a component instance on
@@ -517,12 +519,53 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                     "viso-project",
                     "viso-package",
                     "viso-dsl",
+                    "viso-game",
                     "viso-dev-protocol",
                     "viso-schema",
                     "viso-ende",
                     "viso-image",
                 ],
                 dev: &[],
+            },
+        ),
+        // The official game extension, headless: the `viso::game` libraries,
+        // the scheduler, world, physics, netcode, tapes and kit on the VM.
+        // Its `dsl` feature, which tools link, runs scenarios and swaps
+        // reloaded builds on the compiler's Behavior IR.
+        (
+            "viso-game",
+            Allowed {
+                dir: "extras/game/sim",
+                deps: &[
+                    "viso-behavior",
+                    "viso-math",
+                    "viso-schema",
+                    "viso-ende",
+                    "viso-dsl",
+                ],
+                dev: &["viso-game", "viso-dsl"],
+            },
+        ),
+        // The game on a view: the session host, `GameViewport`, the World as
+        // a scene, the audio device and the headless sheet. Its tests drive
+        // the facade headless.
+        (
+            "viso-game-view",
+            Allowed {
+                dir: "extras/game/view",
+                deps: &[
+                    "viso-behavior",
+                    "viso-dev-protocol",
+                    "viso-game",
+                    "viso-gpu",
+                    "viso-image",
+                    "viso-platform",
+                    "viso-render",
+                    "viso-schema",
+                    "viso-ui",
+                    "viso-view",
+                ],
+                dev: &["viso", "viso-dsl", "viso-game"],
             },
         ),
     ])
@@ -564,6 +607,13 @@ const NEVER: &[(&str, &str)] = &[
     ("viso-dom", "viso-render"),
     ("viso-dom", "viso-gpu"),
     ("viso-dom", "viso-text"),
+    // The game is an extension: no core crate builds with it.
+    ("viso", "viso-game-view"),
+    ("viso", "viso-game"),
+    ("viso-view", "viso-game"),
+    ("viso-dsl", "viso-game"),
+    ("viso-behavior", "viso-game"),
+    ("viso-tooling", "viso-game"),
 ];
 
 /// Crates on the compiler and tooling side whose dependency

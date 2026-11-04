@@ -13,7 +13,7 @@ const LINES: usize = 100_000;
 
 /// `n` lines of `.vs`, a sample's over and over.
 fn large(n: usize) -> String {
-    let sample = include_str!("../../../crates/dsl/tests/native/colony.vs");
+    let sample = include_str!("../../../extras/game/sim/tests/native/colony.vs");
     let lines: Vec<&str> = sample.lines().collect();
     let mut out = String::with_capacity(n * 40);
     for i in 0..n {

@@ -125,7 +125,7 @@ const APP_FILES: &[File] = &[
 ];
 
 const GAME_FILES: &[File] = &[
-    CARGO,
+    File::filled("Cargo.toml", template!("game/Cargo.toml.in")),
     File::filled("Viso.toml", template!("game/Viso.toml")),
     GITIGNORE,
     MAIN,
@@ -205,12 +205,22 @@ pub fn run(ctx: &Context<'_>, args: &NewArgs, out: &mut Output) -> u8 {
     if let Some(why) = invalid_name(&name) {
         return name_failure(&name, &why, given, &args.path, out);
     }
+    // The game package sits in the checkout beside the facade, and is
+    // released at the framework's version.
+    let mut game = format!("{{ version = {} }}", toml_string(VISO_VERSION));
     let viso = match &args.framework {
         Some(path) => match framework(&normalized(&cwd.join(path))) {
-            Ok(dir) => format!(
-                "{{ path = {}, default-features = false }}",
-                toml_path(&relative(&resolved(&root), &resolved(&dir)))
-            ),
+            Ok(dir) => {
+                let extras = dir.join("../../extras/game/view");
+                game = format!(
+                    "{{ path = {} }}",
+                    toml_path(&relative(&resolved(&root), &resolved(&extras)))
+                );
+                format!(
+                    "{{ path = {}, default-features = false }}",
+                    toml_path(&relative(&resolved(&root), &resolved(&dir)))
+                )
+            }
             Err(why) => {
                 return out.failure(
                     NEW_FRAMEWORK,
@@ -236,6 +246,7 @@ pub fn run(ctx: &Context<'_>, args: &NewArgs, out: &mut Output) -> u8 {
                 text.replace("{name}", &name)
                     .replace("{edition}", args.edition.as_str())
                     .replace("{viso}", &viso)
+                    .replace("{game}", &game)
                     .replace("{language}", viso_dsl::frontend::LANGUAGE_VERSION)
                     .into_bytes(),
             ),

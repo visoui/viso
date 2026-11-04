@@ -1825,6 +1825,8 @@ pub struct __Links<'a> {
     pub libraries: &'a [&'static [&'static NativeLibrary]],
     /// The implementations of the Rust widgets its nodes name, by package.
     pub widgets: &'a [&'static [crate::widget::WidgetImpl]],
+    /// The hosts of the session its systems run under, by package.
+    pub sessions: &'a [&'static [&'static crate::session::SessionHost]],
     /// The kinds of control its nodes are.
     pub kinds: &'static [&'static Kind],
 }
@@ -1902,6 +1904,9 @@ pub fn __embedded(
     match host {
         Ok(mut host) => {
             host.link_widgets(links.widgets);
+            for &host in links.sessions.iter().flat_map(|hosts| hosts.iter()) {
+                crate::session::register_session_host(host);
+            }
             for (slot, (_, input)) in slots.iter().zip(&inputs) {
                 if let Some(slot) = *slot {
                     host.link_input(slot, input);

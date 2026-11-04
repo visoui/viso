@@ -561,12 +561,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             .unwrap_or_default();
         let kind = node.control;
         match (node.kind, kind) {
-            (_, ControlKind::Shader | ControlKind::Viewport) => {
-                let what = if kind == ControlKind::Shader {
-                    "paints with a shader"
-                } else {
-                    "draws a 3D scene"
-                };
+            (_, ControlKind::Shader) => {
+                let what = "paints with a shader";
                 self.need(
                     Need::GpuOnly,
                     self.own(node.instance, node.origin),
@@ -2627,7 +2623,6 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Plain
             | ControlKind::Glass
             | ControlKind::Shader
-            | ControlKind::Viewport
             | ControlKind::Router
             | ControlKind::Rust => {}
         }

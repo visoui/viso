@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 viso = { workspace = true }
+# The game runtime its view runs: the session, the viewport, the audio.
+viso-game-view = { workspace = true }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }

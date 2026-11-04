@@ -748,6 +748,8 @@ fn mount<'a>(
             .map_err(|message| report.at(component.schema.view, message))?;
         let widgets = package_widgets(behavior, packages)
             .map_err(|message| report.at(component.schema.view, message))?;
+        let sessions = package_sessions(behavior, packages)
+            .map_err(|message| report.at(component.schema.view, message))?;
         allocations.extend(platform_gates(behavior, packages));
         module = module_tokens(behavior);
         let name = &behavior.component;
@@ -767,7 +769,7 @@ fn mount<'a>(
             (error.clone(), error)
         };
         allocations.extend(host_tokens(
-            behavior, &idents, &tracked, embedded, libraries, widgets, &given,
+            behavior, &idents, &tracked, embedded, libraries, widgets, sessions, &given,
         ));
     }
     let record = record.map(|(file, origin, build)| {
@@ -864,6 +866,7 @@ fn module_tokens(behavior: &ViewBehavior) -> TokenStream {
 /// module `__viso_module` binds, decoded once per thread, borrowing it,
 /// mirrored into the states the expansion allocated, and tracking the
 /// `tracked` ones through their revision cells.
+#[allow(clippy::too_many_arguments)]
 fn host_tokens(
     behavior: &ViewBehavior,
     idents: &HashMap<SymbolId, Ident>,
@@ -871,6 +874,7 @@ fn host_tokens(
     assets: TokenStream,
     libraries: TokenStream,
     widgets: TokenStream,
+    sessions: TokenStream,
     inputs: &[GivenInput],
 ) -> TokenStream {
     let given = inputs.iter().map(|input| {
@@ -898,6 +902,7 @@ fn host_tokens(
                 standard: #standard,
                 libraries: #libraries,
                 widgets: #widgets,
+                sessions: #sessions,
                 kinds: #kinds,
             },
             ::std::vec![#(#given),*],
@@ -919,7 +924,12 @@ fn compile_linked(
     report: &Report<'_>,
     compile: impl Fn(Arc<Natives>) -> Compiled,
 ) -> syn::Result<(Compiled, Arc<[NativePackage]>)> {
-    let linked = native_package::compile_linked(Some(&root.join("Cargo.toml")), compile);
+    // The crate's tests, benches and examples name its dev dependencies.
+    let linked = native_package::compile_linked_in(
+        Some(&root.join("Cargo.toml")),
+        native_package::Deps::WithDev,
+        compile,
+    );
     if let Some(why) = linked.unlinked {
         let mut error = report.at(None, format!("the native packages are not known: {why}"));
         if let Err(errors) = report.check(&linked.made) {
@@ -1042,6 +1052,39 @@ fn platform_gates(behavior: &ViewBehavior, packages: &[NativePackage]) -> TokenS
         });
     }
     gates
+}
+
+/// The session hosts of the package whose library runs the module's
+/// systems, as the crate names them: `&[::viso_game_view::SESSIONS]`.
+fn package_sessions(
+    behavior: &ViewBehavior,
+    packages: &[NativePackage],
+) -> Result<TokenStream, String> {
+    let krate = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    let Some(session) = behavior.module.session() else {
+        return Ok(quote! { &[] });
+    };
+    let mut sessions = Vec::new();
+    for package in packages {
+        if !package.libraries.iter().any(|l| l.path == session) {
+            continue;
+        }
+        let Some(path) = package.sessions_in(&krate) else {
+            return Err(format!(
+                "`{}` declares the session `{session}` but its manifest names no \
+                 `sessions` starting it",
+                package.name
+            ));
+        };
+        let tokens: TokenStream = path.parse().map_err(|_| {
+            format!(
+                "the sessions of `{}` are not a Rust path: `{path}`",
+                package.name
+            )
+        })?;
+        sessions.push(tokens);
+    }
+    Ok(quote! { &[#(#sessions),*] })
 }
 
 /// The Rust widget implementations of each of `packages` whose widgets the

@@ -6,14 +6,13 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use viso_behavior::game::{RollbackSession, Scheduler, SessionConfig};
-use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::aot::{emit_package, emit_view_package};
 use viso_dsl::frontend::{Origin, compile_file, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
 use viso_dsl::hotreload::plan_view;
 use viso_ende::Encode;
+use viso_game::{RollbackSession, Scheduler, SessionConfig};
 
 const VIEW: &str = r#"
 component Card {
@@ -82,7 +81,7 @@ fn game_module() -> Rc<Module> {
         ..TargetProfile::default()
     };
     let source = std::fs::read_to_string(root().join("fuzz/game.vs")).unwrap();
-    let compiled = compile_file_for(&source, &origin("game"), Natives::standard(), profile);
+    let compiled = compile_file_for(&source, &origin("game"), viso_game::natives(), profile);
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
@@ -90,7 +89,7 @@ fn game_module() -> Rc<Module> {
 
 fn session(module: &Rc<Module>, local: u32) -> RollbackSession {
     let mut vm = Vm::new(module.clone(), Budget::default());
-    vm.link(&Natives::standard(), &[]).expect("link");
+    vm.link(&viso_game::natives(), &[]).expect("link");
     let game = Scheduler::with_seed(vm, 1).expect("a started game");
     RollbackSession::new(game, SessionConfig::new(2, local)).expect("a session")
 }

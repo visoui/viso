@@ -151,6 +151,8 @@ complex-line-break = ["viso-text/complex-line-break"]
 # and reload them in process with the patch the dev link carries.
 viso-dsl = { workspace = true }
 viso-dev-protocol = { workspace = true }
+# The dev runtime's tests reload a game a view runs, on the official session.
+viso-game-view = { workspace = true }
 # The shader goldens draw a program on Vulkan from the SPIR-V its code writes.
 viso-shader = { workspace = true, features = ["spirv"] }
 # The CoreText provider's sfnt-reassembly tests parse their output to prove the

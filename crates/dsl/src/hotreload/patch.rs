@@ -8,11 +8,11 @@
 //! `StateKey`, the runtime twin of the identity the plan matched it by. The
 //! candidate travels in its release form.
 
-use viso_behavior::game::Rebuild;
 use viso_dev_protocol::wire::{
     FileId, GamePatch, GameTier, NodeCarry, NodeRef, ReloadPlan, RetypePlan,
     StateAction as PatchAction, StatePlan, StructuralOp, ViewPatch,
 };
+use viso_schema::Rebuild;
 use viso_schema::StateKey;
 use viso_schema::aot::AotNode;
 use viso_schema::view::ViewPackage;

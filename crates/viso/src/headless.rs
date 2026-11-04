@@ -15,8 +15,9 @@
 //! ([`crate::tape`]) on the surface it was recorded on, its frame clock held
 //! to the recorded times, and reports the revisions it crossed.
 //!
-//! A run handed a game sheet ([`GAME_SHEET_ENV`]) draws it and ends
-//! ([`crate::game_sheet`]), opening no window.
+//! A run handed a game sheet ([`GAME_SHEET_ENV`]) builds its first window,
+//! whose views register the hosts of the sessions they run, has the host
+//! that draws sheets draw it, writes it and ends.
 //!
 //! A run handed a view package ([`VIEW_ENV`]) mounts it alone in its first
 //! window, with no caption and none of the app's own view, so a tool
@@ -34,8 +35,9 @@ use viso_platform::backend::headless::HeadlessApp;
 use viso_runtime::{FixedStepClock, Scheduler};
 use viso_ui::{DirtyClass, NodeId};
 use viso_view::headless::{
-    CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, FRAMES_ENV, GAME_SHEET_ENV, GRANT_ENV, HeadlessSurface,
-    REPORT_ENV, Reported, SCRIPT_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV, VIEW_ENV,
+    CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, FRAMES_ENV, GAME_SHEET_ENV, GRANT_ENV, GameSheet,
+    HeadlessSurface, REPORT_ENV, Reported, SCRIPT_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV,
+    VIEW_ENV,
 };
 use viso_view::inspect::{self, CensusView, WindowCensus, static_nodes};
 use viso_view::profile::{PROFILE_ENV, Trace};
@@ -48,9 +50,6 @@ use crate::tape::{HeadlessClock, STEP, TapeClock, TapePlayer};
 use crate::{Application, services};
 
 pub(crate) fn run<A: Application>() {
-    if let Some(path) = viso_platform::launch_var(GAME_SHEET_ENV) {
-        crate::game_sheet::run(&path);
-    }
     let tape = viso_platform::launch_var(TAPE_ENV).map(|path| {
         if viso_platform::launch_var(SCRIPT_ENV).is_some() {
             eprintln!("viso: a run replays a tape or plays a scenario, not both");
@@ -144,6 +143,31 @@ pub(crate) fn run<A: Application>() {
     }
 }
 
+/// Draws the sheet a run is handed at `path` through the host of a session
+/// the views of its first window run, writes its image and ends the
+/// process: 0 once written, 2 when it cannot be.
+fn draw_sheet(path: &str) -> ! {
+    let fail = |message: String| -> ! {
+        eprintln!("viso: {message}");
+        std::process::exit(2);
+    };
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|error| fail(format!("cannot read the sheet `{path}`: {error}")));
+    let sheet = GameSheet::from_bytes(&bytes)
+        .unwrap_or_else(|error| fail(format!("the sheet `{path}` does not decode: {error}")));
+    let Some(draw) = viso_view::sheet_hosts()
+        .into_iter()
+        .find_map(|host| host.sheet)
+    else {
+        fail("no session the app's first window runs draws a sheet".into());
+    };
+    let png = draw(&sheet).unwrap_or_else(|message| fail(message));
+    if let Err(error) = std::fs::write(&sheet.output, png) {
+        fail(format!("cannot write `{}`: {error}", sheet.output));
+    }
+    std::process::exit(0);
+}
+
 /// The view package a run mounts alone, and once it is mounted the instance
 /// that runs it; the views the first window's build mounted.
 #[derive(Default)]
@@ -168,6 +192,9 @@ impl Harness {
             ws.states.bind_key(id, key);
         }
         if *self.first.get_or_insert(ws.window) == ws.window {
+            if let Some(path) = viso_platform::launch_var(GAME_SHEET_ENV) {
+                draw_sheet(&path);
+            }
             self.mounts.append(&mut records);
             // A run asked for its journal keeps it from its first frame.
             if ws.journal.is_none() && viso_platform::launch_var(EVENTS_ENV).is_some() {
@@ -209,8 +236,6 @@ impl Harness {
         let Some(package) = self.package.take() else {
             return;
         };
-        // The package may run a game.
-        crate::audio::link();
         let grant = viso_platform::launch_var(GRANT_ENV);
         let grant: Option<Vec<&str>> = grant.as_deref().map(|added| {
             let mut grant = viso_behavior::native::PREVIEW_CAPABILITIES.to_vec();

@@ -391,7 +391,7 @@ mod tests {
         );
         for source in [
             include_str!("../../../../crates/dsl/tests/usability/04-search.vs"),
-            include_str!("../../../../crates/dsl/tests/native/colony.vs"),
+            include_str!("../../../../extras/game/sim/tests/native/colony.vs"),
             include_str!("../../../../crates/dsl/src/resolve/prelude.vs"),
         ] {
             agrees(source);

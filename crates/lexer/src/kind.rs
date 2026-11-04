@@ -621,7 +621,6 @@ pub enum SyntaxKind {
     /// impl.
     AssocTypeDecl,
 
-
     /// The component-member fragment entry: `ComponentMember* EOF` — members
     /// written without their component, as documentation and tooling quote them.
     MemberFragment,

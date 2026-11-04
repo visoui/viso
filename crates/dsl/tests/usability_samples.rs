@@ -11,13 +11,12 @@ mod support;
 use std::rc::Rc;
 
 use support::{Rt, origin};
-use viso_behavior::game::Scheduler;
 use viso_behavior::input::{Key, PadStick};
-use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::edit::Document;
 use viso_dsl::frontend::compile_file;
 use viso_dsl::view_behavior::view_behavior;
+use viso_game::Scheduler;
 use viso_view::{EventRoute, Scope};
 
 /// Every sample, by file name.
@@ -67,7 +66,7 @@ fn sample(name: &str) -> &'static str {
 #[test]
 fn every_sample_compiles_without_a_diagnostic() {
     for (name, source) in SAMPLES {
-        let document = Document::new(source, &origin());
+        let document = Document::new_in(source, &origin(), viso_game::natives());
         let found: Vec<_> = document
             .diagnostics()
             .iter()
@@ -199,13 +198,13 @@ fn a_local_scope_reads_its_own_width_not_the_window() {
 
 /// A game `source` declares, started.
 fn game(source: &str) -> Scheduler {
-    let compiled = compile_file(source, &origin());
+    let compiled = viso_dsl::frontend::compile_file_in(source, &origin(), viso_game::natives());
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("verified bytecode");
     let module = Rc::new(module.with_tick_rate(10).expect("a tick rate"));
     let mut vm = Vm::new(module, Budget::default());
-    vm.link(&Natives::standard(), &[]).expect("link");
+    vm.link(&viso_game::natives(), &[]).expect("link");
     Scheduler::new(vm).expect("the game starts")
 }
 

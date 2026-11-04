@@ -90,6 +90,21 @@ pub fn build_view_package_for(
     package_plan(&plan_view_for(source, origin, profile)?, dir, &langs)
 }
 
+/// [`build_view_package_for`] compiled against `natives`, the standard
+/// libraries and those of the native packages the view calls.
+pub fn build_view_package_in(
+    source: &str,
+    origin: &Origin,
+    natives: std::sync::Arc<crate::schema::Natives>,
+    profile: TargetProfile,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    let (dir, langs) = packed(&profile);
+    let plan = crate::hotreload::plan_compiled(crate::frontend::compile_file_for(
+        source, origin, natives, profile,
+    ))?;
+    package_plan(&plan, dir, &langs)
+}
+
 /// [`build_view_package_for`] mounting the component named `component`,
 /// exported or not.
 pub fn build_mount_package_for(

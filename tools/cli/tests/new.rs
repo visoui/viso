@@ -132,12 +132,23 @@ fn an_app_has_its_files_and_says_what_to_run_next() {
 #[test]
 fn every_template_passes_strict_checks_as_created() {
     let s = Scratch::new("check");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let framework = checkout.to_str().unwrap();
     for template in TEMPLATES {
-        let out = viso(&s.0, &["new", template, "--template", template, "--no-git"]);
+        let args = [
+            "new",
+            template,
+            "--template",
+            template,
+            "--no-git",
+            "--framework",
+            framework,
+        ];
+        let out = viso(&s.0, &args);
         assert_eq!(code(&out), 0, "{template}: {}", stderr(&out));
         let out = viso(
             &s.0.join(template),
-            &["check", "--a11y", "strict", "--i18n", "strict"],
+            &["--offline", "check", "--a11y", "strict", "--i18n", "strict"],
         );
         assert_eq!(code(&out), 0, "{template}: {}", stderr(&out));
         assert_eq!(stderr(&out), "", "{template}");

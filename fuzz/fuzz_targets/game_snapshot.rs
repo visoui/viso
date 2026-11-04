@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use viso_behavior::game::GameSnapshot;
+use viso_game::GameSnapshot;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(snapshot) = GameSnapshot::decode(data) {

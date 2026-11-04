@@ -26,8 +26,6 @@ mod support;
 use std::rc::Rc;
 
 use support::{Rt, origin};
-use viso_behavior::game::Scheduler;
-use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::ast::{AstNode, ViewFor, ViewIf};
 use viso_dsl::edit::Document;
@@ -35,6 +33,7 @@ use viso_dsl::frontend::compile_file;
 use viso_dsl::syntax::grammar::{Entry, parse, parse_entry, parse_expr};
 use viso_dsl::syntax::{SyntaxElement, SyntaxKind, SyntaxNode, tokenize};
 use viso_dsl::{Severity, diag::Applicability};
+use viso_game::Scheduler;
 
 const SPEC: &str = include_str!("../../../Viso_DSL_1.0.md");
 
@@ -407,13 +406,13 @@ fn a_system_runs_on_a_fixed_tick() {
     let src = "import viso::game::{FixedUpdate, FixedFrame};\n\
                export system Ticks implements FixedUpdate {\n    state ticks = 0;\n    \
                action fixed_update(frame: FixedFrame) { ticks += 1; }\n}\n";
-    let compiled = compile_file(src, &origin());
+    let compiled = viso_dsl::frontend::compile_file_in(src, &origin(), viso_game::natives());
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("verified bytecode");
     let module = Rc::new(module.with_tick_rate(8).expect("a tick rate"));
     let mut vm = Vm::new(module, Budget::default());
-    vm.link(&Natives::standard(), &[]).expect("link");
+    vm.link(&viso_game::natives(), &[]).expect("link");
     let mut game = Scheduler::new(vm).expect("starts");
     let component = game.vm().module().component("Ticks").expect("system");
     let slot = game

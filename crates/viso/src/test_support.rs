@@ -10,7 +10,6 @@
 //! the driver after the pump exits so a test can inspect the settled retained
 //! tree — world rects, per-frame recompute counts, and whether the loop halted.
 
-pub use crate::game_sheet::render as render_game_sheet;
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
 pub use viso_view::tape::UiTape;
 

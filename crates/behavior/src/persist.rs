@@ -431,6 +431,24 @@ pub(crate) struct Stored {
     pub(crate) value: Value,
 }
 
+/// Converts `value`, which `before` held in an older build, into the type of
+/// `slot` of `module`: defaults and `@migrate` functions run on `vm`
+/// against `instance`.
+///
+/// # Errors
+///
+/// Why it does not convert.
+pub fn carry(
+    before: &PersistSlot,
+    value: Value,
+    slot: &PersistSlot,
+    module: &Module,
+    vm: &mut Vm,
+    instance: &mut Instance,
+) -> Result<Value, String> {
+    Stored::of(before, value).into_slot(slot, module, vm, instance)
+}
+
 impl Stored {
     /// The value of `slot`.
     pub(crate) fn of(slot: &PersistSlot, value: Value) -> Stored {
@@ -592,6 +610,23 @@ impl Persistence {
             .store(&slot.key, Stored::of(slot, value.clone()).encode());
         self.written.insert(slot.key.clone(), value.clone());
         true
+    }
+
+    /// Whether a write is due at this boundary: at once when `now`, else once
+    /// the interval since the last write is over.
+    pub fn due(&mut self, now: bool) -> bool {
+        if !now && self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        self.wait = self.interval.saturating_sub(1);
+        true
+    }
+
+    /// Writes at most every `ticks` boundaries.
+    pub fn set_interval(&mut self, ticks: u64) {
+        self.interval = ticks.max(1);
+        self.wait = self.wait.min(self.interval - 1);
     }
 
     /// Blocks until every value stored so far is durable.

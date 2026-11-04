@@ -10,7 +10,7 @@ use viso_dev_protocol::wire::RESET_NOTICE;
 use viso_dsl::aot::{ShaderLang, emit_view_package, package_shaders, static_shape};
 use viso_dsl::diag::Diagnostic;
 use viso_dsl::frontend::Origin;
-use viso_dsl::hotreload::{CandidatePlan, plan, plan_view, reload_plan};
+use viso_dsl::hotreload::{CandidatePlan, plan, reload_plan};
 use viso_dsl::resolve::SymbolId;
 use viso_dsl::syntax::{TextRange, TextSize};
 use viso_dsl::view_regions::has_regions;
@@ -82,6 +82,28 @@ pub struct HotReload {
     pub candidate: CandidatePlan,
 }
 
+thread_local! {
+    static LIBRARIES: std::cell::Cell<&'static [&'static viso_behavior::native::NativeLibrary]> =
+        const { std::cell::Cell::new(&[]) };
+}
+
+/// Has the views this thread mounts from now on link `libraries`, a native
+/// package's, beside the standard ones.
+pub fn link_libraries(libraries: &'static [&'static viso_behavior::native::NativeLibrary]) {
+    LIBRARIES.set(libraries);
+}
+
+/// The libraries [`link_libraries`] named.
+pub fn libraries() -> &'static [&'static viso_behavior::native::NativeLibrary] {
+    LIBRARIES.get()
+}
+
+/// The standard libraries and those [`link_libraries`] named.
+pub fn natives() -> std::sync::Arc<viso_dsl::schema::Natives> {
+    viso_dsl::schema::Natives::shared(LIBRARIES.get())
+        .expect("the libraries register beside the standard ones")
+}
+
 /// Run one hot reload transaction: recompile `source`, diff it against the
 /// last-good template, plan the state/focus/scroll migration, and atomically commit
 /// it to the live runtime.
@@ -117,7 +139,11 @@ pub fn hot_reload_view(
     source: &str,
     origin: &Origin,
 ) -> Result<HotReload, Vec<Diagnostic>> {
-    let candidate = plan_view(source, origin)?;
+    let candidate = viso_dsl::hotreload::plan_compiled(viso_dsl::frontend::compile_file_in(
+        source,
+        origin,
+        natives(),
+    ))?;
     Ok(transact(rt, last_good, candidate))
 }
 

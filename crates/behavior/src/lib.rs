@@ -54,7 +54,6 @@ mod arith;
 pub mod event;
 #[cfg(not(feature = "std"))]
 mod float;
-pub mod game;
 pub mod i18n;
 pub mod input;
 mod memo;
@@ -82,3 +81,13 @@ pub use vm::{
     Outcome, Start, TaskStep, Vm, animation_of,
 };
 pub use wire::LoadError;
+
+/// The building blocks of the module wire form, for a crate encoding the
+/// values and lists its runtime state holds the same way.
+pub mod codec {
+    pub use crate::wire::{
+        canonical_f32_bits, malformed, read_list, read_u32_varint, read_value, write_list,
+        write_value,
+    };
+    pub use viso_schema::id::{read_stable_id, write_stable_id};
+}

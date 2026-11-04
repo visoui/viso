@@ -11,9 +11,9 @@ use std::time::Instant;
 
 use sha2::{Digest, Sha256};
 use viso_dev_protocol::headless::{GameSheet, SHEET_TILE, SHEET_TILES};
-use viso_dsl::scenario::{self, DEFAULT_SEED, GameRun, RunError, Scenario, read_tape};
 use viso_dsl::{Diagnostic, TextRange, TextSize};
 use viso_ende::JsonWriter;
+use viso_game::scenario::{self, DEFAULT_SEED, GameRun, RunError, Scenario, read_tape};
 
 use super::{Run, TAPE, invalid, line_range, relative, report, scenarios};
 use crate::command::check::{self, Checked};

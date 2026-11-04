@@ -15,6 +15,9 @@ repository.workspace = true
 # client, devices and toolchains, delivery and deployment.
 viso-tooling = { workspace = true }
 viso-dsl = { workspace = true }
+# The game runtime `viso test game` and `viso game` run scenarios and tapes
+# on, headless.
+viso-game = { workspace = true, features = ["dsl"] }
 # The dev channel's wire protocol and the inspection, profile and scenario
 # data a running app reports, which it renders.
 viso-dev-protocol = { workspace = true }

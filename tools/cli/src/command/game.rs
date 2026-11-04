@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use viso_dev_protocol::wire::{GameAsk, MAX_RECORD_TICKS, RecordSpan};
-use viso_dsl::scenario::read_tape;
+use viso_game::scenario::read_tape;
 use viso_project::{LockGuard, LockKind, Target};
 
 use crate::args::{GameCommand, PeekArgs, RecordArgs, ReplayArgs};

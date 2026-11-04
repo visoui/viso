@@ -80,7 +80,6 @@ impl Drive for Control {
             ControlKind::Pages => pages(self, host, scope, cx),
             ControlKind::TextInput => text_input(self, host, scope, cx),
             ControlKind::Number => number(self, host, scope, cx),
-            ControlKind::Viewport => viewport(cx),
             ControlKind::Viewer => double_tap(self, host, scope, cx),
             ControlKind::Label => {
                 let selectable = read(host, self.text.selectable, scope, cx);
@@ -318,18 +317,6 @@ fn click(cx: &mut EventCx<'_>) -> Option<(EventRoute, Value)> {
     };
     cx.stop_propagation();
     Some((EventRoute::Click, crate::route::key_click(cx, held)))
-}
-
-/// A game viewport's response: a press on it takes the keyboard focus, so
-/// the keys reach the game.
-fn viewport(cx: &mut EventCx<'_>) -> Option<(EventRoute, Value)> {
-    if cx.phase() == DispatchPhase::Target
-        && cx.pointer().is_some_and(|p| p.phase == PointerPhase::Down)
-        && let Some(node) = cx.node()
-    {
-        cx.request_focus(node);
-    }
-    None
 }
 
 /// A viewer's response: the second press of a double tap zooms it to its

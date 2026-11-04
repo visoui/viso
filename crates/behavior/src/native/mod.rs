@@ -69,9 +69,6 @@ pub mod libraries {
     pub use super::standard::{APPEARANCE, CLIPBOARD, MATH, TEXT, TIME};
     pub use super::widgets::WIDGETS;
     pub use crate::event::EVENT;
-    pub use crate::game::kit::KIT;
-    pub use crate::game::quick::QUICK;
-    pub use crate::game::{GAME, SESSION};
     pub use crate::i18n::I18N;
     pub use crate::input::INPUT;
     pub use crate::nav::NAV;

@@ -321,8 +321,6 @@ const SHADER_VIEW: &[WidgetProperty] = &[prop("shader", "Shader")];
 
 /// The rig a `GameViewport` sees the World through; the stage's camera
 /// without one.
-const GAME_VIEWPORT: &[WidgetProperty] = &[prop("camera", "Option<viso::game::kit::CameraRig>")];
-
 /// An `Image`'s raster, from `asset("…")`, or the `url` the app's image
 /// loader fetches in its place, how it fills the box, and whether an
 /// animated one plays.
@@ -859,13 +857,6 @@ pub const STANDARD: &[NativeWidget] = &[
         WidgetNode::Leaf,
         &[SHADER_VIEW, LAYOUT, TRANSFORM, FOCUS],
     ),
-    layout(
-        "GameViewport",
-        WidgetNode::Leaf,
-        &[GAME_VIEWPORT, LAYOUT, TRANSFORM, FOCUS],
-    )
-    .fills()
-    .interactive(),
     layout("Tabs", ROW, &[SELECTED, LAYOUT, TRANSFORM, FOCUS])
         .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
         .slots(CHILDREN)

@@ -1,0 +1,47 @@
+[package]
+name = "viso-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The game runtime, headless: the `viso::game` libraries, the fixed-step
+# scheduler, the world and its physics, input tapes, snapshots, rollback
+# netcode and the kit. It links no runtime, platform or GPU, so tools and
+# tests run games without a window; `viso-game-view` shows them.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-math = { workspace = true, features = ["std"] }
+viso-schema = { workspace = true }
+viso-ende = { workspace = true }
+libm = { workspace = true }
+viso-dsl = { workspace = true, optional = true }
+
+[features]
+default = ["std"]
+# The audio host and its cross-thread link.
+std = ["viso-behavior/std"]
+# What a tool runs games with: the headless scenario runner and the swap of
+# a reloaded build, on the compiler's Behavior IR.
+dsl = ["std", "dep:viso-dsl"]
+
+# What a package compiling `.vs` against the game sees of it without
+# building Rust.
+[dev-dependencies]
+viso-game = { path = ".", features = ["dsl"] }
+viso-behavior = { workspace = true, features = ["dates"] }
+viso-dsl = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = "0.7"
+
+[[bench]]
+name = "game_world"
+harness = false
+
+[[bench]]
+name = "game_native"
+harness = false
+
+[lints]
+workspace = true

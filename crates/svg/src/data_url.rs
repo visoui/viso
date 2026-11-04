@@ -23,7 +23,11 @@ pub(crate) fn decode(href: &str) -> Option<DataUrl> {
     let mime = parts.next().unwrap_or("").to_ascii_lowercase();
     let base64 = parts.any(|p| p.eq_ignore_ascii_case("base64"));
     let raw = percent_decode(payload);
-    let bytes = if base64 { viso_ende::base64::decode(&raw)? } else { raw };
+    let bytes = if base64 {
+        viso_ende::base64::decode(&raw)?
+    } else {
+        raw
+    };
     Some(DataUrl { mime, bytes })
 }
 

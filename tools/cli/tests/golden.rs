@@ -386,7 +386,18 @@ fn dumps() {
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    // The game file's libraries come from the game package it depends on.
+    let game = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extras/game/view");
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             [lib]\npath = \"src/lib.rs\"\n[dependencies]\nviso-game-view = {{ path = {game:?} }}\n[workspace]\n"
+        ),
+    )
+    .unwrap();
     fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "").unwrap();
     fs::write(dir.join("src/counter.vs"), DUMP_COUNTER).unwrap();
     fs::write(dir.join("src/game.vs"), DUMP_GAME).unwrap();
     fs::write(dir.join("src/model.vs"), DUMP_MODEL).unwrap();

@@ -31,7 +31,9 @@ pub fn install_persistence(store: Option<SharedStore>) {
     STORE.with(|installed| *installed.borrow_mut() = store);
 }
 
-pub(crate) fn installed() -> Option<SharedStore> {
+/// The store the views of this thread persist through, for a session to
+/// persist its own states through as well.
+pub fn installed_persistence() -> Option<SharedStore> {
     STORE.with(|installed| installed.borrow().clone())
 }
 
@@ -42,11 +44,11 @@ pub fn take_persist_reports() -> Vec<PersistReport> {
 }
 
 fn queue(host: &mut ViewHost) {
-    queue_reports(host.take_persist_reports());
+    queue_persist_reports(host.take_persist_reports());
 }
 
 /// Queues `reports` for [`take_persist_reports`].
-pub(crate) fn queue_reports(reports: Vec<PersistReport>) {
+pub fn queue_persist_reports(reports: Vec<PersistReport>) {
     if !reports.is_empty() {
         REPORTS.with(|queued| queued.borrow_mut().extend(reports));
     }
@@ -66,7 +68,7 @@ pub fn __mount_persisted(
     let first = !view.persist_decided();
     if first
         && view.services_mut().get_mut::<Persist>().is_none()
-        && let Some(shared) = installed()
+        && let Some(shared) = installed_persistence()
     {
         view.services_mut().insert(Persist::new(shared));
     }

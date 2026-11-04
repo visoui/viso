@@ -42,6 +42,10 @@ icu_locale_fallback = { workspace = true }
 viso-ui = { workspace = true }
 viso-view = { workspace = true, features = ["hot-reload", "vm"] }
 viso-behavior = { workspace = true, features = ["dates"] }
+# The game the simulation-language checks and samples run, headless, and
+# the session a view reading a game runs.
+viso-game = { workspace = true }
+viso-game-view = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = "0.7"
@@ -63,14 +67,6 @@ harness = false
 
 [[bench]]
 name = "cpu_shader"
-harness = false
-
-[[bench]]
-name = "game_world"
-harness = false
-
-[[bench]]
-name = "game_native"
 harness = false
 
 [[bench]]

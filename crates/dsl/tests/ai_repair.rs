@@ -12,13 +12,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use support::{Rt, origin};
-use viso_behavior::game::Scheduler;
 use viso_behavior::input::PadStick;
-use viso_behavior::native::Natives;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::Severity;
 use viso_dsl::edit::Document;
-use viso_dsl::frontend::compile_file;
+use viso_game::Scheduler;
 
 /// The most fix rounds a case may take.
 const MAX_ROUNDS: usize = 8;
@@ -48,7 +46,7 @@ fn repair(broken: &str) -> Repair {
     let mut applied = Vec::new();
     let (mut parsed, mut checked) = (true, true);
     for round in 0..=MAX_ROUNDS {
-        let document = Document::new(source.as_str(), &origin());
+        let document = Document::new_in(source.as_str(), &origin(), viso_game::natives());
         let errors: Vec<_> = document
             .diagnostics()
             .iter()
@@ -276,11 +274,11 @@ export system Runner implements QuickGame {
 
 /// `x` of `Runner` after each frame of a stick tape.
 fn tape(source: &str) -> Vec<Value> {
-    let compiled = compile_file(source, &origin());
+    let compiled = viso_dsl::frontend::compile_file_in(source, &origin(), viso_game::natives());
     let module = compiled.behavior.bytecode().expect("verified bytecode");
     let module = Rc::new(module.with_tick_rate(10).expect("a tick rate"));
     let mut vm = Vm::new(module, Budget::default());
-    vm.link(&Natives::standard(), &[]).expect("link");
+    vm.link(&viso_game::natives(), &[]).expect("link");
     let mut game = Scheduler::new(vm).expect("the game starts");
     let component = game.vm().module().component("Runner").expect("system");
     let slot = game
@@ -330,7 +328,7 @@ fn the_loop_metrics_over_the_set() {
     assert_eq!(check_rate, 0.0, "every case starts broken");
     assert!(rounds <= 2.0, "mean rounds {rounds}");
     for repair in &repairs {
-        let document = Document::new(repair.source.as_str(), &origin());
+        let document = Document::new_in(repair.source.as_str(), &origin(), viso_game::natives());
         assert!(
             document
                 .diagnostics()

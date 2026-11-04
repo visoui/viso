@@ -31,7 +31,9 @@ impl Scratch {
             "Viso.toml",
             "[package]\nname = \"demo\"\nlanguage = \"1.0\"\n",
         )
-        .write("src/main.vs", GAME);
+        .write("src/main.vs", GAME)
+        .write("src/lib.rs", "")
+        .write("Cargo.toml", &game_manifest());
         s
     }
 
@@ -41,6 +43,17 @@ impl Scratch {
         fs::write(path, text).unwrap();
         self
     }
+}
+
+/// The manifest of a package whose code sees the game's libraries: it
+/// depends on the game package.
+fn game_manifest() -> String {
+    let game = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extras/game/view");
+    format!(
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [lib]\npath = \"src/lib.rs\"\n[dependencies]\nviso-game-view = {{ path = {game:?} }}\n\
+         [workspace]\n"
+    )
 }
 
 impl Drop for Scratch {

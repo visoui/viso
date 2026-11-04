@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use viso_dsl::diag::codes::{CODES, Example, lookup, nearest};
-use viso_dsl::frontend::{Origin, compile_file};
+use viso_dsl::frontend::{Origin, compile_file_in};
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -49,6 +49,14 @@ fn the_registry_is_the_codes_the_sources_raise() {
     let mut raised = BTreeSet::new();
     for entry in fs::read_dir(&crates).unwrap().flatten() {
         raised_in(&entry.path().join("src"), &registry, &mut raised);
+    }
+    // The official extensions raise the codes of the rules they run, as
+    // the game's scheduler raises its budget's.
+    for entry in fs::read_dir(workspace().join("extras")).unwrap().flatten() {
+        raised_in(&entry.path().join("src"), &registry, &mut raised);
+        for member in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            raised_in(&member.path().join("src"), &registry, &mut raised);
+        }
     }
     let unregistered: Vec<_> = raised.iter().filter(|c| lookup(c).is_none()).collect();
     assert!(
@@ -142,7 +150,8 @@ fn each_source_example_raises_its_code() {
         let Example::Source(source) = info.example else {
             continue;
         };
-        let compiled = compile_file(source, &origin);
+        // The simulation rules' examples import the game's libraries.
+        let compiled = compile_file_in(source, &origin, viso_game::natives());
         let raised: Vec<&str> = compiled.diagnostics.iter().map(|d| d.code).collect();
         match compiled.diagnostics.iter().find(|d| d.code == info.code) {
             Some(d) if d.severity == info.severity => {}

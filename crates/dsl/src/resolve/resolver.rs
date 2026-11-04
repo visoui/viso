@@ -1217,8 +1217,6 @@ const ENV: &str = "env";
 /// The name of the theme a view reads.
 const THEME: &str = "theme";
 
-/// The name of the game a view's root runs.
-
 /// The code of a read of `env` or `theme` outside the View execution domain.
 const ENV_OUTSIDE_VIEW: &str = "E2111";
 

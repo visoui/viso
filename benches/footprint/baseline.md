@@ -2,8 +2,8 @@
 
 Written by `cargo xtask footprint --record`.
 
-- Date: 2026-10-29
-- Machine: Apple M4, 16 GiB, macOS 27.0.1 (26A434)
+- Date: 2026-11-04
+- Machine: Apple M4, 16 GiB, macOS 27.2 (26B123)
 - Toolchain: rustc 1.99.1 (58cf8f9c3 2026-10-13)
 - Makepad: 70c90b7c0bc0 (2026-09-12)
 - Board (the `-board` rows): aarch64, 5 CPUs, 1.9 GiB, Linux 6.16.10-200.fc42.aarch64 (aarch64-unknown-linux-gnu)
@@ -37,10 +37,10 @@ Written by `cargo xtask footprint --record`.
 | viso/desktop/list | 8.45 MiB | 7.83 MiB | 331.1 KiB | 6.9 KiB | 139.2 | 90.03 MiB | 89.72 MiB | 88.50 MiB | 37.94 MiB | 14.17 MiB | — | 1.67 MiB | 1.67 MiB | 0.0 | 0.0 | — | — | — | — |
 | viso/embedded-cpu/counter | 3.94 MiB | 3.70 MiB | 153.7 KiB | 5.7 KiB | 123.5 | 93.91 MiB | 92.45 MiB | 29.41 MiB | 27.94 MiB | 80.0 KiB | — | 4.96 MiB | 6.37 MiB | 0.0 | 0.0 | — | — | — | — |
 | viso/embedded-cpu/list | 3.94 MiB | 3.70 MiB | 153.7 KiB | 5.7 KiB | 116.6 | 111.81 MiB | 107.81 MiB | 47.28 MiB | 43.28 MiB | 80.0 KiB | — | 10.08 MiB | 13.92 MiB | 0.0 | 0.0 | — | — | — | — |
-| viso/headless/counter | 9.03 MiB | 8.41 MiB | 343.3 KiB | 1.6 KiB | 5.5 | 14.95 MiB | — | 4.56 MiB | — | — | 1.07 MiB | 3.00 MiB | 3.00 MiB | — | — | 20 | 24 | — | — |
-| viso/headless/list | 9.03 MiB | 8.41 MiB | 343.3 KiB | 1.6 KiB | 5.8 | 16.50 MiB | — | 6.03 MiB | — | — | 1.12 MiB | 4.21 MiB | 4.22 MiB | — | — | 25 | 29 | 22 | 286 |
-| viso/embedded-cpu-headless/counter | 7.28 MiB | 6.77 MiB | 251.7 KiB | 1.3 KiB | 5.3 | 14.98 MiB | — | 4.75 MiB | — | — | 328.6 KiB | 2.78 MiB | 2.78 MiB | — | — | 19 | 23 | — | — |
-| viso/embedded-cpu-headless/list | 7.28 MiB | 6.77 MiB | 251.7 KiB | 1.3 KiB | 5.8 | 16.61 MiB | — | 6.30 MiB | — | — | 375.8 KiB | 3.97 MiB | 3.98 MiB | — | — | 25 | 30 | 24 | 309 |
+| viso/headless/counter | 8.76 MiB | 8.17 MiB | 326.6 KiB | 1.6 KiB | 5.7 | 14.42 MiB | — | 4.34 MiB | — | — | 1.07 MiB | 3.01 MiB | 3.01 MiB | — | — | 19 | 23 | — | — |
+| viso/headless/list | 8.76 MiB | 8.17 MiB | 326.6 KiB | 1.6 KiB | 6.1 | 15.81 MiB | — | 5.64 MiB | — | — | 1.12 MiB | 4.13 MiB | 4.14 MiB | — | — | 25 | 29 | 27 | 263 |
+| viso/embedded-cpu-headless/counter | 7.00 MiB | 6.53 MiB | 232.7 KiB | 1.3 KiB | 5.8 | 14.47 MiB | — | 4.44 MiB | — | — | 327.1 KiB | 2.79 MiB | 2.79 MiB | — | — | 20 | 23 | — | — |
+| viso/embedded-cpu-headless/list | 7.00 MiB | 6.53 MiB | 232.7 KiB | 1.3 KiB | 6.2 | 15.88 MiB | — | 5.77 MiB | — | — | 375.8 KiB | 3.89 MiB | 3.90 MiB | — | — | 24 | 29 | 32 | 265 |
 | makepad/desktop/counter | 12.24 MiB | 11.38 MiB | 425.4 KiB | 13.8 KiB | 2178.6 | 346.28 MiB | 281.55 MiB | 318.89 MiB | 165.59 MiB | 18.91 MiB | — | 103.22 MiB | 137.58 MiB | 3.3 | 0.3 | — | — | — | — |
 | makepad/desktop/list | 12.29 MiB | 11.41 MiB | 426.4 KiB | 13.8 KiB | 2231.6 | 348.02 MiB | 285.31 MiB | 325.52 MiB | 172.19 MiB | 21.39 MiB | — | 103.61 MiB | 137.64 MiB | 0.0 | 0.3 | — | — | — | — |
 | makepad/desktop-stock/counter | 11.67 MiB | 10.81 MiB | 425.2 KiB | 13.7 KiB | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |

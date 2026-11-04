@@ -9,6 +9,7 @@
 //! library = "NATIVES"       # the `&'static [&'static NativeLibrary]` they are, in the crate
 //! feature = "dsl"           # the feature that builds them, where one does
 //! widgets = "WIDGETS"       # the `&'static [WidgetImpl]` of its Rust widgets, where it has any
+//! sessions = "SESSIONS"     # the `&'static [&'static SessionHost]` starting its sessions, where it declares any
 //! ```
 //!
 //! The schema is the libraries as [`schema::write`] writes them, lossless
@@ -56,6 +57,9 @@ pub struct NativePackage {
     /// The item beside them implementing their Rust widgets, `WIDGETS`,
     /// where they declare any.
     pub widgets: Option<String>,
+    /// The item beside them starting the sessions they declare, `SESSIONS`,
+    /// where they declare any.
+    pub sessions: Option<String>,
 }
 
 /// The native libraries of the app's own package.
@@ -83,10 +87,19 @@ impl NativePackage {
     /// The Rust path of its Rust widget implementations as crate `krate`
     /// names them, beside its libraries: `::gauge::WIDGETS`.
     pub fn widgets_in(&self, krate: &str) -> Option<String> {
-        let widgets = self.widgets.as_deref()?;
+        self.beside(krate, self.widgets.as_deref()?)
+    }
+
+    /// The Rust path of its session hosts as crate `krate` names them,
+    /// beside its libraries: `::viso_game_view::SESSIONS`.
+    pub fn sessions_in(&self, krate: &str) -> Option<String> {
+        self.beside(krate, self.sessions.as_deref()?)
+    }
+
+    fn beside(&self, krate: &str, item: &str) -> Option<String> {
         let library = self.library_in(krate);
         let module = library.rsplit_once("::").map_or("crate", |(m, _)| m);
-        Some(format!("{module}::{widgets}"))
+        Some(format!("{module}::{item}"))
     }
 
     /// Whether one of its libraries declares the Rust widget `name`.
@@ -110,8 +123,20 @@ impl NativePackage {
 /// makes it again.
 type Stamp = (Option<SystemTime>, Option<SystemTime>);
 
-/// Each manifest's packages, with what they were found from.
-type Found = HashMap<PathBuf, (Stamp, Arc<[NativePackage]>)>;
+/// Each manifest's packages, by whether its dev dependencies count, with
+/// what they were found from.
+type Found = HashMap<(PathBuf, Deps), (Stamp, Arc<[NativePackage]>)>;
+
+/// The dependencies of the package whose native packages count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Deps {
+    /// Its normal dependencies: what the app builds with.
+    Normal,
+    /// Its normal and dev dependencies: what its tests, benches and
+    /// examples build with, which name both. A view links a package's code
+    /// only where it calls its natives.
+    WithDev,
+}
 
 /// The native packages among the direct dependencies of the Cargo package
 /// whose manifest is `manifest`, as `cargo metadata` resolves them, the
@@ -121,8 +146,17 @@ type Found = HashMap<PathBuf, (Stamp, Arc<[NativePackage]>)>;
 ///
 /// Cargo not running or failing, or a package's schema missing or not one.
 pub fn discover(manifest: &Path) -> Result<Arc<[NativePackage]>, String> {
+    discover_in(manifest, Deps::Normal)
+}
+
+/// [`discover`] among `deps`.
+///
+/// # Errors
+///
+/// As [`discover`].
+pub fn discover_in(manifest: &Path, deps: Deps) -> Result<Arc<[NativePackage]>, String> {
     let stamp = stamp(manifest);
-    if let Some(packages) = known(manifest, stamp) {
+    if let Some(packages) = known(manifest, deps, stamp) {
         return Ok(packages);
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -139,14 +173,14 @@ pub fn discover(manifest: &Path) -> Result<Arc<[NativePackage]>, String> {
     }
     let metadata = JsonValue::parse(&String::from_utf8_lossy(&output.stdout))
         .map_err(|error| format!("`cargo metadata` wrote no JSON: {error}"))?;
-    let packages: Arc<[NativePackage]> = packages(&metadata, |path| {
+    let packages: Arc<[NativePackage]> = packages(&metadata, deps, |path| {
         std::fs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))
     })?
     .into();
     found()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(manifest.to_owned(), (stamp, packages.clone()));
+        .insert((manifest.to_owned(), deps), (stamp, packages.clone()));
     Ok(packages)
 }
 
@@ -168,9 +202,9 @@ fn stamp(manifest: &Path) -> Stamp {
 }
 
 /// What [`discover`] found for `manifest` as it is at `stamp`, if it looked.
-fn known(manifest: &Path, stamp: Stamp) -> Option<Arc<[NativePackage]>> {
+fn known(manifest: &Path, deps: Deps, stamp: Stamp) -> Option<Arc<[NativePackage]>> {
     let found = found().lock().unwrap_or_else(PoisonError::into_inner);
-    let (was, packages) = found.get(manifest)?;
+    let (was, packages) = found.get(&(manifest.to_owned(), deps))?;
     (*was == stamp).then(|| packages.clone())
 }
 
@@ -202,7 +236,16 @@ pub fn compile_linked(
     manifest: Option<&Path>,
     compile: impl Fn(Arc<Natives>) -> Compiled,
 ) -> Linked<Compiled> {
-    link_with(manifest, compile, |compiled, visit| {
+    compile_linked_in(manifest, Deps::Normal, compile)
+}
+
+/// [`compile_linked`] against the native packages among `deps`.
+pub fn compile_linked_in(
+    manifest: Option<&Path>,
+    deps: Deps,
+    compile: impl Fn(Arc<Natives>) -> Compiled,
+) -> Linked<Compiled> {
+    link_in(manifest, deps, compile, |compiled, visit| {
         compiled.diagnostics.iter_mut().for_each(visit);
     })
 }
@@ -217,6 +260,15 @@ pub fn compile_linked(
 /// note on each `E2001` it keeps.
 pub fn link_with<T>(
     manifest: Option<&Path>,
+    make: impl Fn(Arc<Natives>) -> T,
+    each: impl Fn(&mut T, &mut dyn FnMut(&mut Diagnostic)),
+) -> Linked<T> {
+    link_in(manifest, Deps::Normal, make, each)
+}
+
+fn link_in<T>(
+    manifest: Option<&Path>,
+    deps: Deps,
     make: impl Fn(Arc<Natives>) -> T,
     each: impl Fn(&mut T, &mut dyn FnMut(&mut Diagnostic)),
 ) -> Linked<T> {
@@ -249,14 +301,14 @@ pub fn link_with<T>(
             unlinked: Some(why),
         }
     };
-    let packages = match known(manifest, stamp(manifest)) {
+    let packages = match known(manifest, deps, stamp(manifest)) {
         Some(packages) => packages,
         None => {
             let mut made = make(Natives::standard());
             if !unresolved(&mut made) {
                 return alone(made);
             }
-            match discover(manifest) {
+            match discover_in(manifest, deps) {
                 Ok(packages) => packages,
                 Err(why) => return unlinked(made, why),
             }
@@ -276,14 +328,20 @@ pub fn link_with<T>(
 }
 
 /// A package's declared libraries: its name, their item, their schemas, and
-/// the item of its Rust widgets.
-type Declared = (String, String, Vec<&'static NativeLibrary>, Option<String>);
+/// the items of its Rust widgets and of its session hosts.
+type Declared = (
+    String,
+    String,
+    Vec<&'static NativeLibrary>,
+    (Option<String>, Option<String>),
+);
 
 /// The native packages of `metadata`: the root package itself when it
 /// declares libraries, then those it depends on directly, each schema read
 /// through `read_file`.
 fn packages(
     metadata: &JsonValue,
+    counted: Deps,
     read_file: impl Fn(&Path) -> Result<String, String>,
 ) -> Result<Vec<NativePackage>, String> {
     let Some(resolve) = metadata.get("resolve").filter(|r| !r.is_null()) else {
@@ -348,14 +406,15 @@ fn packages(
         let library = member("library")?.to_owned();
         let libraries =
             schema::read(&read_file(&file)?).map_err(|e| format!("`{}`: {e}", file.display()))?;
-        let widgets = match declared.get("widgets") {
-            Some(_) => Some(member("widgets")?.to_owned()),
-            None => None,
+        let item = |key: &str| match declared.get(key) {
+            Some(_) => member(key).map(|item| Some(item.to_owned())),
+            None => Ok(None),
         };
-        Ok(Some((name, library, libraries, widgets)))
+        let beside = (item("widgets")?, item("sessions")?);
+        Ok(Some((name, library, libraries, beside)))
     };
     let mut found = Vec::new();
-    if let Some((name, item, libraries, widgets)) = declared(root)? {
+    if let Some((name, item, libraries, (widgets, sessions))) = declared(root)? {
         // The crate of its library target, which its other targets name.
         let krate = package(root)
             .and_then(|p| p.get("targets"))
@@ -379,6 +438,7 @@ fn packages(
             own: Some(OwnLibraries { krate, item }),
             libraries,
             widgets,
+            sessions,
         });
     }
     let deps = node(root)
@@ -386,14 +446,18 @@ fn packages(
         .and_then(JsonValue::as_array)
         .unwrap_or(&[]);
     for dep in deps {
-        // A normal dependency: a kind of `null`, for any platform.
+        // A normal dependency, for any platform: a kind of `null`; or a
+        // dev one, `dev`, where those count.
         let normal = dep
             .get("dep_kinds")
             .and_then(JsonValue::as_array)
             .is_some_and(|kinds| {
-                kinds
-                    .iter()
-                    .any(|k| k.get("kind").is_none_or(JsonValue::is_null))
+                kinds.iter().any(|k| match k.get("kind") {
+                    None => true,
+                    Some(kind) => {
+                        kind.is_null() || (counted == Deps::WithDev && kind.as_str() == Some("dev"))
+                    }
+                })
             });
         let (Some(id), Some(extern_name)) = (
             dep.get("pkg").and_then(JsonValue::as_str),
@@ -404,7 +468,7 @@ fn packages(
         if !normal {
             continue;
         }
-        let Some((name, item, libraries, widgets)) = declared(id)? else {
+        let Some((name, item, libraries, (widgets, sessions))) = declared(id)? else {
             continue;
         };
         found.push(NativePackage {
@@ -413,6 +477,7 @@ fn packages(
             own: None,
             libraries,
             widgets,
+            sessions,
         });
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -482,7 +547,7 @@ mod tests {
         )
         .unwrap();
         let schema = write(&[&LIBRARY]).unwrap();
-        let found = packages(&metadata, |path| {
+        let found = packages(&metadata, Deps::Normal, |path| {
             assert_eq!(path, Path::new("/w/net/natives.json"));
             Ok(schema.clone())
         })
@@ -492,6 +557,10 @@ mod tests {
         assert_eq!(found[0].library, "::net2::NATIVES");
         assert_eq!(found[0].widgets_in("app"), None);
         assert!(found[0].holds("net::get") && !found[0].holds("network::get"));
+        // A test, a bench or an example names the dev dependency too.
+        let with_dev = packages(&metadata, Deps::WithDev, |_| Ok(schema.clone())).unwrap();
+        let names: Vec<&str> = with_dev.iter().map(|p| &*p.name).collect();
+        assert_eq!(names, ["dev", "viso-net"]);
         let natives = registry(&found).unwrap();
         assert!(
             natives.function("net::get").is_some()
@@ -538,6 +607,7 @@ mod tests {
                 r#"[{"name": "my-app", "kind": ["lib"]}, {"name": "my-app", "kind": ["bin"]},
                     {"name": "routes", "kind": ["test"]}]"#,
             ),
+            Deps::Normal,
             read,
         )
         .unwrap();
@@ -553,7 +623,12 @@ mod tests {
             found[0].widgets_in("routes").as_deref(),
             Some("::my_app::WIDGETS")
         );
-        let bins = packages(&own(r#"[{"name": "my-app", "kind": ["bin"]}]"#), read).unwrap();
+        let bins = packages(
+            &own(r#"[{"name": "my-app", "kind": ["bin"]}]"#),
+            Deps::Normal,
+            read,
+        )
+        .unwrap();
         assert_eq!(bins[0].library_in("my_app"), "crate::NATIVES");
     }
 }

@@ -24,8 +24,8 @@ use super::window_state::{
 };
 use super::{AppDriver, PANEL_ONLY, PasteTo, SessionFonts, WindowState};
 use crate::{
-    Application, Lifecycle, accessibility, audio, edit_menu, environment, footprint, persist,
-    services, shell,
+    Application, Lifecycle, accessibility, edit_menu, environment, footprint, persist, services,
+    shell,
 };
 
 impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
@@ -64,12 +64,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             // app's data; a session handed its services (a headless test)
             // persists nothing unless it installs a store itself.
             persist::install(&app);
-            // The games the views run play their audio on the default
-            // output device. It links when a view mounts a game, and at once
-            // in a development session, whose reloads may mount one.
-            audio::allow();
-            #[cfg(feature = "hot-reload")]
-            audio::link();
+            // The sessions the views run may open the app's devices, such as
+            // the default audio output; a headless run's do not.
+            viso_view::allow_session_devices();
         }
         // Open the initial window with the app's declared configuration
         // (`window_config`, defaulting to a self-drawn, captioned window). Later

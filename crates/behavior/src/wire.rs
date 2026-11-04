@@ -299,25 +299,21 @@ pub(crate) fn read_text<'a>(
     Ok(keep.text(dec.read_str()?))
 }
 
-pub(crate) fn write_list<T>(
-    enc: &mut Encoder,
-    items: &[T],
-    mut write: impl FnMut(&mut Encoder, &T),
-) {
+pub fn write_list<T>(enc: &mut Encoder, items: &[T], mut write: impl FnMut(&mut Encoder, &T)) {
     enc.write_varint(items.len() as u64);
     for item in items {
         write(enc, item);
     }
 }
 
-pub(crate) fn read_list<'a, T>(
+pub fn read_list<'a, T>(
     dec: &mut Decoder<'a>,
     read: impl FnMut(&mut Decoder<'a>) -> Result<T, DecodeError>,
 ) -> Result<Vec<T>, DecodeError> {
     dec.read_list(usize::MAX, read)
 }
 
-pub(crate) fn malformed(dec: &Decoder<'_>) -> DecodeError {
+pub fn malformed(dec: &Decoder<'_>) -> DecodeError {
     DecodeError::Malformed {
         offset: dec.position(),
     }
@@ -432,7 +428,7 @@ fn read_input(dec: &mut Decoder<'_>) -> Result<InputSchema, DecodeError> {
     })
 }
 
-pub(crate) fn read_u32_varint(dec: &mut Decoder<'_>) -> Result<u32, DecodeError> {
+pub fn read_u32_varint(dec: &mut Decoder<'_>) -> Result<u32, DecodeError> {
     let n = dec.read_varint()?;
     u32::try_from(n).map_err(|_| malformed(dec))
 }
@@ -628,7 +624,7 @@ pub(crate) fn canonical_f64(v: f64) -> f64 {
 }
 
 /// The bits of `v`, with every NaN the one quiet NaN (see [`canonical_f64`]).
-pub(crate) fn canonical_f32_bits(v: f32) -> u32 {
+pub fn canonical_f32_bits(v: f32) -> u32 {
     if v.is_nan() {
         f32::NAN.to_bits()
     } else {
@@ -658,7 +654,7 @@ impl Value {
     }
 }
 
-pub(crate) fn write_value(enc: &mut Encoder, value: &Value) {
+pub fn write_value(enc: &mut Encoder, value: &Value) {
     match value {
         Value::Nil | Value::Closure(_) | Value::Handle(_) => enc.write_u8(VALUE_NIL),
         Value::Int(i) => {
@@ -685,7 +681,7 @@ pub(crate) fn write_value(enc: &mut Encoder, value: &Value) {
     }
 }
 
-pub(crate) fn read_value(dec: &mut Decoder<'_>) -> Result<Value, DecodeError> {
+pub fn read_value(dec: &mut Decoder<'_>) -> Result<Value, DecodeError> {
     read_value_kept(dec, Copied)
 }
 

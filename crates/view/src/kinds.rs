@@ -50,7 +50,6 @@ kinds! {
     SwipeActions: None, Some(values::swipe_actions);
     ReorderHandle: None, Some(values::reorder_handle);
     Pages: None, Some(values::pages);
-    Viewport: None, Some(values::viewport);
     Shader: None, Some(values::shader);
     Asset: None, Some(values::asset);
     Camera: None, Some(values::camera);

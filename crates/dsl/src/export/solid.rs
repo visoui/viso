@@ -26,6 +26,7 @@ use crate::syntax::TextRange;
 /// effects and resources, the browser's environment, and the store and
 /// region components.
 const RUNTIME: &str = concat!(
+    include_str!("controls.js"),
     include_str!("values.js"),
     include_str!("easing.js"),
     include_str!("dom.js"),

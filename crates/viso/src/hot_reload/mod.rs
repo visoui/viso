@@ -2142,8 +2142,9 @@ mod tests {
 
     use super::link::fake::{self, Host};
     use super::*;
+    use viso_game_view::viso_game;
+    use viso_game_view::{GameSession, game_session};
     use viso_view::dev::wire::RecordSpan;
-    use viso_view::{GameSession, game_session};
 
     /// [`str::replace`] that cannot aim at a snippet the source lacks, so a
     /// fixture that moves on fails the edit instead of making it a no-op.
@@ -2325,6 +2326,21 @@ mod tests {
 
     /// The host's side of one file: its edits compiled and planned the way
     /// `viso run` does, against the view the runtime last ACKed.
+    /// The plan of `source` as a build linking the game's libraries
+    /// compiles it.
+    fn plan_with_game(
+        source: &str,
+        origin: &Origin,
+        profile: TargetProfile,
+    ) -> Result<CandidatePlan, Vec<viso_dsl::Diagnostic>> {
+        viso_dsl::hotreload::plan_compiled(viso_dsl::frontend::compile_file_for(
+            source,
+            origin,
+            viso_game::natives(),
+            profile,
+        ))
+    }
+
     struct Edits {
         file: FileId,
         origin: Origin,
@@ -2353,7 +2369,7 @@ mod tests {
             };
             assert_eq!(entry.source_hash, source_hash(source));
             let last_good =
-                plan_view_for(source, &origin, profile.clone()).expect("the build compiles");
+                plan_with_game(source, &origin, profile.clone()).expect("the build compiles");
             Edits {
                 file: entry.file,
                 origin,
@@ -2365,7 +2381,7 @@ mod tests {
 
         /// The `ui` section moving this file to `source`.
         fn section(&mut self, source: &str) -> PatchSection {
-            let candidate = plan_view_for(source, &self.origin, self.profile.clone())
+            let candidate = plan_with_game(source, &self.origin, self.profile.clone())
                 .expect("the edit compiles");
             let langs = [LANG, ShaderLang::None];
             let view = view_patch(self.file, Some(&self.last_good), &candidate, &langs)
@@ -4752,11 +4768,11 @@ mod tests {
 
         use super::*;
 
-        const GAME: &str = include_str!("../../tests/fixtures/game.vs");
+        const GAME: &str = include_str!("../../../../extras/game/view/tests/fixtures/game.vs");
         const TICK: f64 = 1.0 / 60.0;
 
         fn mount_game(cx: &mut BuildCx<'_>) -> NodeId {
-            viso_ui_macros::view!("../../tests/fixtures/game.vs")(cx).id()
+            viso_ui_macros::view!("../../../../extras/game/view/tests/fixtures/game.vs")(cx).id()
         }
 
         /// A patch moving the game file to `source`: its view, and its game
@@ -5029,9 +5045,9 @@ mod tests {
             let mut ws = mounted(mount_game);
             let (mut session, mut host, mut edits) = session(&mut ws, GAME);
             let game = game_session(&ws.store, ws.root.expect("built")).expect("a game");
-            let tape = viso_behavior::game::InputTape {
+            let tape = viso_game::InputTape {
                 ticks: 600,
-                ..viso_behavior::game::InputTape::new(0, 60)
+                ..viso_game::InputTape::new(0, 60)
             };
             game.borrow_mut().scheduler_mut().play(tape).expect("plays");
             ws.store.run_frame_clients(TICK);
@@ -5220,15 +5236,14 @@ mod tests {
             let Ok(GameReply::Tape { tape }) = answer.reply else {
                 panic!("no tape: {answer:?}");
             };
-            let tape = viso_behavior::game::InputTape::decode(&tape).expect("a tape");
+            let tape = viso_game::InputTape::decode(&tape).expect("a tape");
             assert_eq!((answer.id, tape.ticks), (1, 3));
             assert!(!game.borrow().scheduler().recording());
 
             // The tape replays the run on a fresh game of the same build.
             let module = Rc::clone(game.borrow().module());
-            let vm = GameSession::stage(&module, &Natives::standard()).expect("links");
-            let mut replay =
-                viso_behavior::game::Scheduler::with_seed(vm, tape.seed).expect("starts");
+            let vm = GameSession::stage(&module, &viso_game::natives()).expect("links");
+            let mut replay = viso_game::Scheduler::with_seed(vm, tape.seed).expect("starts");
             replay.play(tape).expect("fits");
             replay.step(3);
             let jumps = replay.instance(0).states()[1].clone();

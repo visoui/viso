@@ -2023,22 +2023,22 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route <= 8) {
     el.addEventListener(DOM[route], live((e) => fire(rec([key(e), bool(e.repeat), mods(e)]))), capture);
   } else if (route === 9) {
-    if (control === 0 || control === 8) el.addEventListener("change", () => fire(rec([bool(el.checked)])), capture);
-    else if (control === 28) stepper(el, (n) => fire(rec([n])), capture);
-    else if (control === 27) el.addEventListener("click", live((e) => {
+    if (control === CONTROL.Check || control === CONTROL.Switch) el.addEventListener("change", () => fire(rec([bool(el.checked)])), capture);
+    else if (control === CONTROL.Stepper) stepper(el, (n) => fire(rec([n])), capture);
+    else if (control === CONTROL.Chip) el.addEventListener("click", live((e) => {
       if (!crossed(el, e)) fire(rec([bool(el.getAttribute("aria-pressed") !== "true")]));
     }), capture);
-    else if (control === 9) el.addEventListener("toggle", () => fire(rec([bool(el.open)])), capture);
-    else if (control === 10 || control === 20) {
+    else if (control === CONTROL.Disclosure) el.addEventListener("toggle", () => fire(rec([bool(el.open)])), capture);
+    else if (control === CONTROL.Dialog || control === CONTROL.Sheet) {
       // Escape and a press on the scrim, the dialog's own box, and a
       // sheet's drag off ask it to close; the view decides.
       el.addEventListener("cancel", (e) => { e.preventDefault(); fire(rec([bool(false)])); }, capture);
       el.addEventListener("pointerdown", (e) => { if (e.target === el && el.open) fire(rec([bool(false)])); }, capture);
-      if (control === 20) el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
+      if (control === CONTROL.Sheet) el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
-    else if (control === 1 || control === 30) el.addEventListener("input", () => { knob(el); fire(rec([Number(el.value)])); }, capture);
-    else if (control === 31) el.addEventListener("input", (e) => { if (e.target !== el) fire(rec([picked(el)])); }, capture);
-    else if (control === 32) {
+    else if (control === CONTROL.Slider || control === CONTROL.Knob) el.addEventListener("input", () => { knob(el); fire(rec([Number(el.value)])); }, capture);
+    else if (control === CONTROL.ColorPicker) el.addEventListener("input", (e) => { if (e.target !== el) fire(rec([picked(el)])); }, capture);
+    else if (control === CONTROL.ComboBox) {
       // Free text is taken on Enter or as the focus leaves; otherwise only
       // an option is, and any other text goes back to the one held.
       const [input] = listed(el);
@@ -2051,11 +2051,11 @@ const listen = (el, route, capture, control, fire) => {
         else if (!offered(el, input.value)) input.value = el.$held ?? input.defaultValue;
       }, capture);
     }
-    else if (control === 33) {
+    else if (control === CONTROL.SearchField) {
       searching(el);
       el.addEventListener("viso-query", (e) => fire(rec([e.detail])), capture);
     }
-    else if (control === 13) {
+    else if (control === CONTROL.Number) {
       // Each number the text reads as within the bounds; Enter and the
       // focus leaving settle the text, the arrows step it.
       const held = (n) => { const [lo, hi] = bounds(el); return n >= lo && n <= hi; };
@@ -2075,7 +2075,7 @@ const listen = (el, route, capture, control, fire) => {
       }, capture);
     }
     else el.addEventListener("input", () => fire(rec([el.value])), capture);
-  } else if (route === 10 && control === 33) {
+  } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);
   } else if (route === 10) {
@@ -2256,13 +2256,13 @@ const listen = (el, route, capture, control, fire) => {
 
 const sync = (el, control, value) => {
   const v = value ? value() : null;
-  if (control === 0 || control === 8) el.checked = truth(v);
-  else if (control === 9) el.open = truth(v);
-  else if (control === 10 || control === 11 || control === 20) P.layer(el, v);
-  else if (control === 1) el.value = v === null ? el.min : String(v);
-  else if (control === 13) P.number(el, v);
-  else if (control === 2 || control === 29) select(el, v === null ? 0n : v, el.$radio);
-  else if (control === 14) page(el, v);
+  if (control === CONTROL.Check || control === CONTROL.Switch) el.checked = truth(v);
+  else if (control === CONTROL.Disclosure) el.open = truth(v);
+  else if (control === CONTROL.Dialog || control === CONTROL.Toast || control === CONTROL.Sheet) P.layer(el, v);
+  else if (control === CONTROL.Slider) el.value = v === null ? el.min : String(v);
+  else if (control === CONTROL.Number) P.number(el, v);
+  else if (control === CONTROL.Select || control === CONTROL.Segmented) select(el, v === null ? 0n : v, el.$radio);
+  else if (control === CONTROL.Pages) page(el, v);
   else if (v !== null) P.input(el, v);
 };
 

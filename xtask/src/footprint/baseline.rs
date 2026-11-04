@@ -400,7 +400,12 @@ pub(super) fn check_paired(rev: &str, base: &[Row], rows: &[Row]) -> Result<(), 
     let mut worse = Vec::new();
     for row in rows {
         match base.iter().find(|r| r.id() == row.id()) {
-            Some(old) => worse.extend(regressions(old, row, true, |_| true)),
+            Some(old) => {
+                if let Some(line) = size_change(old, row) {
+                    println!("footprint: {line}");
+                }
+                worse.extend(regressions(old, row, true, |_| true));
+            }
             None => println!("footprint: {} is not in {rev}", row.id()),
         }
     }
@@ -414,6 +419,25 @@ pub(super) fn check_paired(rev: &str, base: &[Row], rows: &[Row]) -> Result<(), 
             worse.join("\n  ")
         ))
     }
+}
+
+/// How `row`'s binary size moved from `old`'s: both sizes and the change.
+fn size_change(old: &Row, row: &Row) -> Option<String> {
+    let at = super::metric_index("binary_bytes")?;
+    let (Some(before), Some(after)) = (old.values[at], row.values[at]) else {
+        return None;
+    };
+    let unit = METRICS[at].unit;
+    let delta = after - before;
+    let sign = if delta < 0.0 { "-" } else { "+" };
+    Some(format!(
+        "{} binary {} -> {} ({sign}{}, {sign}{:.1}%)",
+        row.id(),
+        shown(Some(before), unit),
+        shown(Some(after), unit),
+        shown(Some(delta.abs()), unit),
+        (delta.abs() / before.max(1.0)) * 100.0
+    ))
 }
 
 /// Holds the sizes of `rows` to `recorded`, wherever it was taken: a size
