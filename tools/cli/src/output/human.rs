@@ -22,7 +22,7 @@ use std::fmt::{self, Write as _};
 use std::io::Write as _;
 use std::ops::Range;
 
-use viso_dev_protocol::wire::GameTier;
+use viso_dev_protocol::wire::SessionTier;
 
 use crate::dev::report::{Outcome, RebuildEvent, ReloadEvent};
 
@@ -75,7 +75,7 @@ pub(super) fn dev(file: &str, event: &ReloadEvent) -> String {
                     line.push_str(&format!(", {n} character{} kept", plural(n)));
                 }
                 // The new logic can run the last seconds of play again.
-                if matches!(game.tier, GameTier::Logic | GameTier::LogicMigration) {
+                if matches!(game.tier, SessionTier::Logic | SessionTier::LogicMigration) {
                     line.push_str(&format!("   (replay: viso game replay {file})"));
                 }
             }
@@ -533,14 +533,14 @@ mod tests {
 
     #[test]
     fn a_patch_that_swapped_a_game_names_its_tier_and_first_tick() {
-        use viso_dev_protocol::wire::{FileId, GameCommit, GameTier, Rebuild};
+        use viso_dev_protocol::wire::{FileId, Rebuild, SessionSwapped, SessionTier};
         let mut event = reload_event(
             Outcome::Applied,
             viso_dev_protocol::wire::Stage::RuntimeCommit,
         );
-        event.game = Some(GameCommit {
+        event.game = Some(SessionSwapped {
             file: FileId(0),
-            tier: GameTier::LogicMigration,
+            tier: SessionTier::LogicMigration,
             sessions: 1,
             tick: 312,
             carried: 4,
@@ -551,8 +551,8 @@ mod tests {
             dev("game.vs", &event),
             "✓ game.vs patch r41 -> r42   37 ms   game logic+state-migration from tick 312, 1 state reset   (replay: viso game replay game.vs)"
         );
-        event.game = Some(GameCommit {
-            tier: GameTier::WorldRebuild {
+        event.game = Some(SessionSwapped {
+            tier: SessionTier::WorldRebuild {
                 keep: Rebuild::KeepCharacters,
             },
             tick: 0,

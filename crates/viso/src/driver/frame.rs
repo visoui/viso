@@ -1287,7 +1287,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 // it is attached, to stderr otherwise.
                 let faults = viso_view::take_session_faults();
                 #[cfg(feature = "hot-reload")]
-                let faults = self.hot_reload.forward_game_faults(faults);
+                let faults = self.hot_reload.forward_session_faults(faults);
                 for line in faults {
                     eprintln!("[viso] {line}");
                 }

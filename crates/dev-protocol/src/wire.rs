@@ -30,13 +30,14 @@ pub use viso_gpu_abi::ShaderLang;
 
 use crate::inspect::{InspectAsk, InspectorCaps};
 pub use crate::patch::{
-    GamePatch, GameTier, MAX_PLAN_ENTRIES, NodeCarry, NodeRef, RESET_NOTICE, ReloadPlan,
-    RetypePlan, StateAction, StatePlan, StructuralOp, SystemPatch, UiPatch, ViewPatch,
+    MAX_PLAN_ENTRIES, NodeCarry, NodeRef, RESET_NOTICE, ReloadPlan, RetypePlan, SessionPatch,
+    SessionTier, StateAction, StatePlan, StructuralOp, SystemPatch, UiPatch, ViewPatch,
 };
 use crate::patch::{read_systems, read_tier, read_ui, write_systems, write_tier, write_ui};
 use crate::profile::{FrameSample, ProfileDrive, read_frames, write_frames};
 pub use crate::query::{
-    GameAnswer, GameAsk, GameQuery, GameRefusal, GameReply, MAX_RECORD_TICKS, RecordSpan,
+    MAX_RECORD_TICKS, RecordSpan, SessionAnswer, SessionAsk, SessionQuery, SessionRefusal,
+    SessionReply,
 };
 use crate::query::{read_answer, read_query, write_answer, write_query};
 pub use crate::resource::{
@@ -438,7 +439,7 @@ pub enum PatchSection {
     /// The `ui` domain: each view the host compiled, validated and planned,
     /// which the runtime commits.
     Ui(UiPatch),
-    /// The `system` domain: each game the patch swaps, at the tier the host
+    /// The `system` domain: each file whose systems the patch swaps, at the tier the host
     /// classified, its candidate the behavior of its file's view in the
     /// `ui` section.
     System(SystemPatch),
@@ -652,20 +653,20 @@ pub struct PatchAck {
     /// Every state cell a commit reset, by its own owning key. At most
     /// [`MAX_SCOPED_RESETS`]; [`PatchAck::scoped_resets`] is the total.
     pub state_resets: Vec<ScopedReset>,
-    /// What the swap of each game the patch's `system` section named kept,
+    /// What the swap of each file the patch's `system` section named kept,
     /// over every session of its file.
-    pub games: Vec<GameCommit>,
+    pub swapped: Vec<SessionSwapped>,
     /// What replacing each asset the patch's `resource` section named touched.
     pub resources: Vec<ResourceCommit>,
     pub timings: PatchTimings,
 }
 
-/// What swapping a file's game kept, over every session running it.
+/// What swapping a file's systems kept, over every session running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GameCommit {
+pub struct SessionSwapped {
     pub file: FileId,
     /// The tier it swapped at.
-    pub tier: GameTier,
+    pub tier: SessionTier,
     /// The sessions it swapped.
     pub sessions: u32,
     /// The first tick the new build ran: the old one completed every tick
@@ -717,14 +718,14 @@ pub const NACK_UNKNOWN_FILE: &str = "NACK_UNKNOWN_FILE";
 /// A view of the patch does not load: its behavior module does not decode,
 /// verify or hold the component the view mounts.
 pub const NACK_UNLOADABLE_VIEW: &str = "NACK_UNLOADABLE_VIEW";
-/// A game of the patch does not load: its file has no view in the `ui`
+/// A system file of the patch does not load: it has no view in the `ui`
 /// section, or its module does not link.
 pub const NACK_UNLOADABLE_SYSTEM: &str = "NACK_UNLOADABLE_SYSTEM";
-/// A game's candidate faulted creating its systems, in its start or in its
+/// A session's candidate faulted creating its systems, in its start or in its
 /// smoke tick, or its physics tier does not hold: the whole revision is
-/// refused with every game and view at its last good.
+/// refused with every session and view at its last good.
 pub const NACK_SYSTEM_FAULT: &str = "NACK_SYSTEM_FAULT";
-/// A game of the patch replays a tape: deterministic replay takes no live
+/// A session the patch swaps replays a tape: deterministic replay takes no live
 /// patch, so the tape reproduces the run it recorded.
 pub const NACK_REPLAYING: &str = "NACK_REPLAYING";
 /// An asset of the patch does not load: its bytes did not arrive whole, or do
@@ -801,7 +802,7 @@ pub struct RestoreReport {
     pub notices: Vec<Notice>,
     /// At most [`MAX_SCOPED_RESETS`].
     pub state_resets: Vec<ScopedReset>,
-    pub games: Vec<GameRestore>,
+    pub restored: Vec<SessionRestored>,
     /// The view mounts of the snapshot no mount took.
     pub views_lost: u32,
     /// The extensions restored, and those the snapshot held that the app no
@@ -816,12 +817,12 @@ pub struct RestoreReport {
     pub restore_us: u64,
 }
 
-/// What restoring a file's games carried, over every session running it.
+/// What restoring a file's sessions carried, over every one running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GameRestore {
+pub struct SessionRestored {
     pub file: FileId,
     pub sessions: u32,
-    /// The tick the restored game resumes at.
+    /// The tick the restored sessions resume at.
     pub tick: u64,
     /// The Simulation states set from the snapshot, and those that kept
     /// their initial value: absent from it or of another schema.
@@ -862,8 +863,8 @@ pub enum HostMessage {
         file: FileId,
         lines: Vec<String>,
     },
-    /// A question about the game a file's mounts run, for `viso game`.
-    Game(GameQuery),
+    /// A question about the session a file's mounts run, for `viso game`.
+    Session(SessionQuery),
     /// Bytes of an asset the next patch replaces, or of the snapshot the
     /// next restore carries.
     Blob(BlobChunk),
@@ -963,8 +964,8 @@ pub enum RuntimeMessage {
     },
     /// Files mounted since the last inventory message.
     Mounts(Vec<MountEntry>),
-    /// The answer to a [`HostMessage::Game`].
-    Game(GameAnswer),
+    /// The answer to a [`HostMessage::Session`].
+    Session(SessionAnswer),
     /// Bytes of the snapshot that follows.
     Blob(BlobChunk),
     /// The answer to a [`HostMessage::Snapshot`]: the snapshot, its bytes in
@@ -1273,7 +1274,7 @@ const HOST_HELLO: u8 = 0;
 const HOST_REJECT: u8 = 1;
 const HOST_PATCH: u8 = 2;
 const HOST_FAILURE: u8 = 3;
-const HOST_GAME: u8 = 4;
+const HOST_SESSION: u8 = 4;
 const HOST_BLOB: u8 = 5;
 const HOST_SNAPSHOT: u8 = 6;
 const HOST_RESTORE: u8 = 7;
@@ -1289,7 +1290,7 @@ const RUNTIME_LOG: u8 = 3;
 const RUNTIME_DROPPED: u8 = 4;
 // 5 was version 2's in-app reload report.
 const RUNTIME_MOUNTS: u8 = 6;
-const RUNTIME_GAME: u8 = 7;
+const RUNTIME_SESSION: u8 = 7;
 const RUNTIME_BLOB: u8 = 8;
 const RUNTIME_SNAPSHOT: u8 = 9;
 const RUNTIME_RESTORED: u8 = 10;
@@ -1706,8 +1707,8 @@ impl Message for HostMessage {
                 enc.write_varint(u64::from(file.0));
                 write_strings(enc, lines);
             }
-            HostMessage::Game(query) => {
-                enc.write_u8(HOST_GAME);
+            HostMessage::Session(query) => {
+                enc.write_u8(HOST_SESSION);
                 write_query(enc, query);
             }
             HostMessage::Blob(chunk) => {
@@ -1841,7 +1842,7 @@ impl Message for HostMessage {
                     read_string(dec, MAX_LINE, "failure line")
                 })?,
             }),
-            HOST_GAME => Ok(HostMessage::Game(read_query(dec)?)),
+            HOST_SESSION => Ok(HostMessage::Session(read_query(dec)?)),
             HOST_BLOB => Ok(HostMessage::Blob(read_chunk(dec)?)),
             HOST_SNAPSHOT => {
                 if !dec.read_bool()? {
@@ -1922,13 +1923,13 @@ impl Message for RuntimeMessage {
                 write_revision(enc, ack.revision);
                 enc.write_varint(u64::from(ack.applied_domains.0));
                 write_commits(enc, &ack.files, &ack.notices, &ack.state_resets);
-                enc.write_varint(ack.games.len() as u64);
-                for game in &ack.games {
-                    enc.write_varint(u64::from(game.file.0));
-                    write_tier(enc, game.tier);
-                    enc.write_varint(u64::from(game.sessions));
-                    enc.write_varint(game.tick);
-                    for count in [game.carried, game.reset, game.characters] {
+                enc.write_varint(ack.swapped.len() as u64);
+                for swap in &ack.swapped {
+                    enc.write_varint(u64::from(swap.file.0));
+                    write_tier(enc, swap.tier);
+                    enc.write_varint(u64::from(swap.sessions));
+                    enc.write_varint(swap.tick);
+                    for count in [swap.carried, swap.reset, swap.characters] {
                         enc.write_varint(u64::from(count));
                     }
                 }
@@ -1969,8 +1970,8 @@ impl Message for RuntimeMessage {
                     write_mount(enc, entry);
                 }
             }
-            RuntimeMessage::Game(answer) => {
-                enc.write_u8(RUNTIME_GAME);
+            RuntimeMessage::Session(answer) => {
+                enc.write_u8(RUNTIME_SESSION);
                 write_answer(enc, answer);
             }
             RuntimeMessage::Blob(chunk) => {
@@ -2002,14 +2003,14 @@ impl Message for RuntimeMessage {
             RuntimeMessage::Restored(report) => {
                 enc.write_u8(RUNTIME_RESTORED);
                 write_commits(enc, &report.files, &report.notices, &report.state_resets);
-                enc.write_varint(report.games.len() as u64);
-                for game in &report.games {
-                    enc.write_varint(u64::from(game.file.0));
-                    enc.write_varint(u64::from(game.sessions));
-                    enc.write_varint(game.tick);
-                    enc.write_varint(u64::from(game.states));
-                    enc.write_varint(u64::from(game.reset));
-                    enc.write_bool(game.degraded);
+                enc.write_varint(report.restored.len() as u64);
+                for restore in &report.restored {
+                    enc.write_varint(u64::from(restore.file.0));
+                    enc.write_varint(u64::from(restore.sessions));
+                    enc.write_varint(restore.tick);
+                    enc.write_varint(u64::from(restore.states));
+                    enc.write_varint(u64::from(restore.reset));
+                    enc.write_bool(restore.degraded);
                 }
                 for count in [
                     report.views_lost,
@@ -2103,8 +2104,8 @@ impl Message for RuntimeMessage {
                     files,
                     notices,
                     state_resets,
-                    games: read_list(dec, MAX_FILES, "swapped games", |dec| {
-                        Ok(GameCommit {
+                    swapped: read_list(dec, MAX_FILES, "swapped sessions", |dec| {
+                        Ok(SessionSwapped {
                             file: read_file(dec)?,
                             tier: read_tier(dec)?,
                             sessions: read_u32(dec)?,
@@ -2168,7 +2169,7 @@ impl Message for RuntimeMessage {
                 "mount entries",
                 read_mount,
             )?)),
-            RUNTIME_GAME => Ok(RuntimeMessage::Game(read_answer(dec)?)),
+            RUNTIME_SESSION => Ok(RuntimeMessage::Session(read_answer(dec)?)),
             RUNTIME_BLOB => Ok(RuntimeMessage::Blob(read_chunk(dec)?)),
             RUNTIME_SNAPSHOT => Ok(RuntimeMessage::Snapshot {
                 blob: BlobRef::read(dec)?,
@@ -2182,8 +2183,8 @@ impl Message for RuntimeMessage {
             }),
             RUNTIME_RESTORED => {
                 let (files, notices, state_resets) = read_commits(dec)?;
-                let games = read_list(dec, MAX_FILES, "restored games", |dec| {
-                    Ok(GameRestore {
+                let restored = read_list(dec, MAX_FILES, "restored sessions", |dec| {
+                    Ok(SessionRestored {
                         file: read_file(dec)?,
                         sessions: read_u32(dec)?,
                         tick: dec.read_varint()?,
@@ -2196,7 +2197,7 @@ impl Message for RuntimeMessage {
                     files,
                     notices,
                     state_resets,
-                    games,
+                    restored,
                     views_lost: read_u32(dec)?,
                     extensions: read_u32(dec)?,
                     extensions_lost: read_u32(dec)?,
@@ -2382,39 +2383,39 @@ mod tests {
                 file: FileId(2),
                 lines: Vec::new(),
             },
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: 1,
                 file: FileId(2),
-                ask: GameAsk::Peek {
+                ask: SessionAsk::Peek {
                     system: "Player".into(),
                     state: "score".into(),
                 },
             }),
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: u32::MAX,
                 file: FileId(0),
-                ask: GameAsk::Record {
+                ask: SessionAsk::Record {
                     span: RecordSpan::Ticks(MAX_RECORD_TICKS),
                 },
             }),
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: 0,
                 file: FileId(0),
-                ask: GameAsk::Record {
+                ask: SessionAsk::Record {
                     span: RecordSpan::Millis(10_000),
                 },
             }),
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: 5,
                 file: FileId(3),
-                ask: GameAsk::Replay {
+                ask: SessionAsk::Replay {
                     millis: Some(4_000),
                 },
             }),
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: 6,
                 file: FileId(3),
-                ask: GameAsk::Replay { millis: None },
+                ask: SessionAsk::Replay { millis: None },
             }),
         ]
     }
@@ -2422,20 +2423,20 @@ mod tests {
     fn systems() -> SystemPatch {
         use viso_schema::Rebuild;
         SystemPatch {
-            games: [
-                GameTier::Presentation,
-                GameTier::Logic,
-                GameTier::LogicMigration,
-                GameTier::WorldRebuild {
+            swaps: [
+                SessionTier::Presentation,
+                SessionTier::Logic,
+                SessionTier::LogicMigration,
+                SessionTier::WorldRebuild {
                     keep: Rebuild::Fresh,
                 },
-                GameTier::WorldRebuild {
+                SessionTier::WorldRebuild {
                     keep: Rebuild::KeepCharacters,
                 },
             ]
             .into_iter()
             .enumerate()
-            .map(|(i, tier)| GamePatch {
+            .map(|(i, tier)| SessionPatch {
                 file: FileId(i as u32),
                 tier,
             })
@@ -2646,9 +2647,9 @@ mod tests {
                     owner: StateKey::from_parts(5, 6),
                     code: "E5101".into(),
                 }],
-                games: vec![GameCommit {
+                swapped: vec![SessionSwapped {
                     file: FileId(1),
-                    tier: GameTier::WorldRebuild {
+                    tier: SessionTier::WorldRebuild {
                         keep: Rebuild::KeepCharacters,
                     },
                     sessions: 2,
@@ -2696,23 +2697,23 @@ mod tests {
                     ..mount(7)
                 },
             ]),
-            RuntimeMessage::Game(GameAnswer {
+            RuntimeMessage::Session(SessionAnswer {
                 id: 1,
-                reply: Ok(GameReply::State {
+                reply: Ok(SessionReply::State {
                     value: vec![1, 6],
                     tick: 600,
                     sessions: 2,
                 }),
             }),
-            RuntimeMessage::Game(GameAnswer {
+            RuntimeMessage::Session(SessionAnswer {
                 id: 2,
-                reply: Ok(GameReply::Tape {
+                reply: Ok(SessionReply::Tape {
                     tape: vec![0xAB; 300],
                 }),
             }),
-            RuntimeMessage::Game(GameAnswer {
+            RuntimeMessage::Session(SessionAnswer {
                 id: 5,
-                reply: Ok(GameReply::Replayed {
+                reply: Ok(SessionReply::Replayed {
                     from: 360,
                     ticks: 240,
                     sessions: 1,
@@ -2812,7 +2813,7 @@ mod tests {
                     owner: StateKey::from_parts(4, 5),
                     code: RESET_NOTICE.into(),
                 }],
-                games: vec![GameRestore {
+                restored: vec![SessionRestored {
                     file: FileId(1),
                     sessions: 1,
                     tick: 900,
@@ -2831,17 +2832,17 @@ mod tests {
         .into_iter()
         .chain(
             [
-                GameRefusal::NotRunning,
-                GameRefusal::UnknownState,
-                GameRefusal::Replaying,
-                GameRefusal::Recording,
-                GameRefusal::Ended,
-                GameRefusal::Fault("`Player` faulted at tick 0: overflow".into()),
-                GameRefusal::TooLarge,
-                GameRefusal::NoHistory,
+                SessionRefusal::NotRunning,
+                SessionRefusal::UnknownState,
+                SessionRefusal::Replaying,
+                SessionRefusal::Recording,
+                SessionRefusal::Ended,
+                SessionRefusal::Fault("`Player` faulted at tick 0: overflow".into()),
+                SessionRefusal::TooLarge,
+                SessionRefusal::NoHistory,
             ]
             .map(|refusal| {
-                RuntimeMessage::Game(GameAnswer {
+                RuntimeMessage::Session(SessionAnswer {
                     id: 3,
                     reply: Err(refusal),
                 })
@@ -3212,7 +3213,7 @@ mod tests {
             }],
             notices: Vec::new(),
             state_resets: Vec::new(),
-            games: Vec::new(),
+            swapped: Vec::new(),
             resources: Vec::new(),
             timings: PatchTimings {
                 decode_us: 1,
@@ -3464,10 +3465,10 @@ mod tests {
     fn system_bounds_are_checked() {
         let many = HostMessage::Patch(Box::new(PatchBundle {
             sections: vec![PatchSection::System(SystemPatch {
-                games: vec![
-                    GamePatch {
+                swaps: vec![
+                    SessionPatch {
                         file: FileId(0),
-                        tier: GameTier::Logic,
+                        tier: SessionTier::Logic,
                     };
                     MAX_FILES + 1
                 ],
@@ -3477,16 +3478,16 @@ mod tests {
         assert_eq!(
             HostMessage::from_frame(&encode(&many)),
             Err(WireError::Bound {
-                what: "patched games"
+                what: "patched sessions"
             })
         );
         // An unknown tier, and an unknown World Rebuild policy.
         for (at, byte) in [(1, 4), (2, 2)] {
             let one = HostMessage::Patch(Box::new(PatchBundle {
                 sections: vec![PatchSection::System(SystemPatch {
-                    games: vec![GamePatch {
+                    swaps: vec![SessionPatch {
                         file: FileId(0),
-                        tier: GameTier::WorldRebuild {
+                        tier: SessionTier::WorldRebuild {
                             keep: viso_schema::Rebuild::Fresh,
                         },
                     }],
@@ -3505,12 +3506,12 @@ mod tests {
     }
 
     #[test]
-    fn game_query_bounds_are_checked() {
+    fn session_query_bounds_are_checked() {
         let peek = |system: String| {
-            HostMessage::Game(GameQuery {
+            HostMessage::Session(SessionQuery {
                 id: 0,
                 file: FileId(0),
-                ask: GameAsk::Peek {
+                ask: SessionAsk::Peek {
                     system,
                     state: "score".into(),
                 },
@@ -3522,10 +3523,10 @@ mod tests {
                 what: "system name"
             })
         );
-        let long = HostMessage::Game(GameQuery {
+        let long = HostMessage::Session(SessionQuery {
             id: 0,
             file: FileId(0),
-            ask: GameAsk::Record {
+            ask: SessionAsk::Record {
                 span: RecordSpan::Ticks(MAX_RECORD_TICKS + 1),
             },
         });
@@ -3541,9 +3542,9 @@ mod tests {
             HostMessage::from_frame(&body),
             Err(WireError::Malformed(_))
         ));
-        let refused = RuntimeMessage::Game(GameAnswer {
+        let refused = RuntimeMessage::Session(SessionAnswer {
             id: 0,
-            reply: Err(GameRefusal::TooLarge),
+            reply: Err(SessionRefusal::TooLarge),
         });
         let body = body_with(&refused, |body| *body.last_mut().unwrap() = 8);
         assert!(matches!(

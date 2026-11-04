@@ -5,7 +5,8 @@
 //! check against its own build: per mounted view its state cells by durable
 //! key, its behavior's states by slot as plain data, and the focus, scroll
 //! offset, text and selection, and active child of each node that holds one,
-//! by its node in the view; per game its [`GameSnapshot`] bytes; per window
+//! by its node in the view; per session what its
+//! [`ViewSession::snapshot`](crate::ViewSession::snapshot) wrote; per window
 //! the state cells its build allocated outside any view, by the key of
 //! where they were allocated; and the bytes each extension the app
 //! registered captured. Where the windows were
@@ -19,8 +20,6 @@
 //! carry: the same compatibility rules, conversions and `@migrate` functions,
 //! applied by [`restore`](super::commit::restore) with the snapshot as the
 //! last-good. The wire form is ende binary, bounded on decode.
-//!
-//! [`GameSnapshot`]: viso_behavior::game::GameSnapshot
 
 use viso_behavior::Value;
 use viso_behavior::native::MigratableState;
@@ -44,13 +43,13 @@ pub const SNAPSHOT_VERSION: u32 = 2;
 
 const MAGIC: &[u8; 4] = b"VDS1";
 
-/// The most views, nodes, states, games or extensions a snapshot
+/// The most views, nodes, states, sessions or extensions a snapshot
 /// lists, and the longest path or name it holds.
 const MAX_ENTRIES: usize = 1 << 20;
 const MAX_NAME: usize = 4096;
 
 /// The longest text a field's snapshot holds, and the most bytes an
-/// extension or a game's snapshot does.
+/// extension or a session's snapshot does.
 const MAX_TEXT: usize = 16 << 20;
 const MAX_BLOB: usize = 256 << 20;
 
@@ -64,7 +63,7 @@ pub struct DevSnapshot {
     /// The revision the app matched: the views it ran.
     pub revision: Revision,
     pub views: Vec<ViewSnapshot>,
-    pub games: Vec<GameEntry>,
+    pub sessions: Vec<SessionEntry>,
     pub cells: Vec<WindowCells>,
     pub extensions: Vec<Extension>,
 }
@@ -129,11 +128,11 @@ pub struct NodeState {
     pub active_child: Option<u32>,
 }
 
-/// The snapshot of the game a view mount runs.
+/// The snapshot of the session a view mount runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameEntry {
+pub struct SessionEntry {
     pub mount: MountRef,
-    /// Its [`GameSnapshot`](viso_behavior::game::GameSnapshot), encoded.
+    /// What its [`ViewSession::snapshot`](crate::ViewSession::snapshot) wrote.
     pub snapshot: Vec<u8>,
 }
 
@@ -363,10 +362,10 @@ impl DevSnapshot {
         for view in &self.views {
             write_view(&mut enc, view);
         }
-        enc.write_varint(self.games.len() as u64);
-        for game in &self.games {
-            write_mount(&mut enc, &game.mount);
-            enc.write_bytes(&game.snapshot);
+        enc.write_varint(self.sessions.len() as u64);
+        for session in &self.sessions {
+            write_mount(&mut enc, &session.mount);
+            enc.write_bytes(&session.snapshot);
         }
         enc.write_varint(self.cells.len() as u64);
         for window in &self.cells {
@@ -406,10 +405,10 @@ impl DevSnapshot {
         let app_schema = SchemaFingerprint::decode(&mut dec)?;
         let revision = Revision(dec.read_varint()?);
         let views = read_list(&mut dec, MAX_ENTRIES, "snapshot views", read_view)?;
-        let games = read_list(&mut dec, MAX_ENTRIES, "snapshot games", |dec| {
-            Ok(GameEntry {
+        let sessions = read_list(&mut dec, MAX_ENTRIES, "snapshot sessions", |dec| {
+            Ok(SessionEntry {
                 mount: read_mount(dec)?,
-                snapshot: read_blob(dec, "game snapshot")?,
+                snapshot: read_blob(dec, "session snapshot")?,
             })
         })?;
         let cells = read_list(&mut dec, MAX_ENTRIES, "snapshot windows", |dec| {
@@ -436,7 +435,7 @@ impl DevSnapshot {
             app_schema,
             revision,
             views,
-            games,
+            sessions,
             cells,
             extensions,
         })
@@ -645,7 +644,7 @@ mod tests {
                     active_child: Some(1),
                 }],
             }],
-            games: vec![GameEntry {
+            sessions: vec![SessionEntry {
                 mount,
                 snapshot: vec![1, 2, 3],
             }],

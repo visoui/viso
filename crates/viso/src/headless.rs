@@ -15,7 +15,7 @@
 //! ([`crate::tape`]) on the surface it was recorded on, its frame clock held
 //! to the recorded times, and reports the revisions it crossed.
 //!
-//! A run handed a game sheet ([`GAME_SHEET_ENV`]) builds its first window,
+//! A run handed a game sheet ([`SESSION_SHEET_ENV`]) builds its first window,
 //! whose views register the hosts of the sessions they run, has the host
 //! that draws sheets draw it, writes it and ends.
 //!
@@ -35,8 +35,8 @@ use viso_platform::backend::headless::HeadlessApp;
 use viso_runtime::{FixedStepClock, Scheduler};
 use viso_ui::{DirtyClass, NodeId};
 use viso_view::headless::{
-    CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, FRAMES_ENV, GAME_SHEET_ENV, GRANT_ENV, GameSheet,
-    HeadlessSurface, REPORT_ENV, Reported, SCRIPT_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV,
+    CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, FRAMES_ENV, GRANT_ENV, HeadlessSurface, REPORT_ENV,
+    Reported, SCRIPT_ENV, SESSION_SHEET_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV, SessionSheet,
     VIEW_ENV,
 };
 use viso_view::inspect::{self, CensusView, WindowCensus, static_nodes};
@@ -153,7 +153,7 @@ fn draw_sheet(path: &str) -> ! {
     };
     let bytes = std::fs::read(path)
         .unwrap_or_else(|error| fail(format!("cannot read the sheet `{path}`: {error}")));
-    let sheet = GameSheet::from_bytes(&bytes)
+    let sheet = SessionSheet::from_bytes(&bytes)
         .unwrap_or_else(|error| fail(format!("the sheet `{path}` does not decode: {error}")));
     let Some(draw) = viso_view::sheet_hosts()
         .into_iter()
@@ -192,7 +192,7 @@ impl Harness {
             ws.states.bind_key(id, key);
         }
         if *self.first.get_or_insert(ws.window) == ws.window {
-            if let Some(path) = viso_platform::launch_var(GAME_SHEET_ENV) {
+            if let Some(path) = viso_platform::launch_var(SESSION_SHEET_ENV) {
                 draw_sheet(&path);
             }
             self.mounts.append(&mut records);

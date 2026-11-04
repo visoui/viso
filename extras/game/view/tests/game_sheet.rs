@@ -7,9 +7,9 @@ use viso_dsl::hir::TargetProfile;
 use viso_game::InputTape;
 use viso_game_view::render_sheet as render_game_sheet;
 use viso_image::snapshot::{Image, compare};
-use viso_view::headless::{GameSheet, HeadlessSurface};
+use viso_view::headless::{HeadlessSurface, SessionSheet};
 
-fn sheet() -> GameSheet {
+fn sheet() -> SessionSheet {
     let compiled = compile_file_for(
         include_str!("fixtures/sheet.vs"),
         &Origin {
@@ -23,7 +23,7 @@ fn sheet() -> GameSheet {
     );
     assert!(!compiled.has_errors(), "{:#?}", compiled.diagnostics);
     let module = compiled.behavior.bytecode().expect("bytecode");
-    GameSheet {
+    SessionSheet {
         module: module.encode(),
         tape: InputTape::new(7, 60).encode(),
         frames: 48,

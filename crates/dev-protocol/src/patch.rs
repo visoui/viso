@@ -229,26 +229,26 @@ pub struct RetypePlan {
     pub at: (u32, u32),
 }
 
-/// The `system` section of a patch: each game file whose systems it swaps.
-/// A game's candidate module is the behavior of its file's view in the same
+/// The `system` section of a patch: each file whose systems it swaps in the
+/// sessions running them. A session's candidate module is the behavior of its file's view in the same
 /// patch's `ui` section, so the section carries only how to swap it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SystemPatch {
-    pub games: Vec<GamePatch>,
+    pub swaps: Vec<SessionPatch>,
 }
 
-/// One game file's swap.
+/// One file's swap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GamePatch {
+pub struct SessionPatch {
     pub file: FileId,
     /// The layer the host classified the candidate's changes at.
-    pub tier: GameTier,
+    pub tier: SessionTier,
 }
 
-/// The layer a running game swaps a candidate in at. An unchanged game has
-/// no entry.
+/// The layer a running session swaps a candidate in at. A file whose
+/// systems did not change has no entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GameTier {
+pub enum SessionTier {
     /// Only Presentation code or `@local` states changed.
     Presentation,
     /// Simulation code, the input map, the tick rate or the system order
@@ -258,19 +258,19 @@ pub enum GameTier {
     /// retyped or given a new initializer: states carry by identity and
     /// schema, the rest take their initializers.
     LogicMigration,
-    /// The start changed: the World is built again in a shadow game,
+    /// The start changed: the World is built again in a shadow session,
     /// keeping what `keep` says.
     WorldRebuild { keep: Rebuild },
 }
 
-impl GameTier {
+impl SessionTier {
     /// The spelling of the `dev` event and the ACK report.
     pub fn as_str(self) -> &'static str {
         match self {
-            GameTier::Presentation => "presentation-only",
-            GameTier::Logic => "logic-only",
-            GameTier::LogicMigration => "logic+state-migration",
-            GameTier::WorldRebuild { .. } => "world-rebuild",
+            SessionTier::Presentation => "presentation-only",
+            SessionTier::Logic => "logic-only",
+            SessionTier::LogicMigration => "logic+state-migration",
+            SessionTier::WorldRebuild { .. } => "world-rebuild",
         }
     }
 
@@ -278,36 +278,36 @@ impl GameTier {
     /// running World.
     pub fn rebuild(self) -> Option<Rebuild> {
         match self {
-            GameTier::WorldRebuild { keep } => Some(keep),
+            SessionTier::WorldRebuild { keep } => Some(keep),
             _ => None,
         }
     }
 }
 
 pub(super) fn write_systems(enc: &mut Encoder, systems: &SystemPatch) {
-    enc.write_varint(systems.games.len() as u64);
-    for game in &systems.games {
-        enc.write_varint(u64::from(game.file.0));
-        write_tier(enc, game.tier);
+    enc.write_varint(systems.swaps.len() as u64);
+    for swap in &systems.swaps {
+        enc.write_varint(u64::from(swap.file.0));
+        write_tier(enc, swap.tier);
     }
 }
 
 pub(super) fn read_systems(dec: &mut Decoder<'_>) -> Result<SystemPatch, WireError> {
-    let games = read_list(dec, MAX_FILES, "patched games", |dec| {
-        Ok(GamePatch {
+    let swaps = read_list(dec, MAX_FILES, "patched sessions", |dec| {
+        Ok(SessionPatch {
             file: read_file(dec)?,
             tier: read_tier(dec)?,
         })
     })?;
-    Ok(SystemPatch { games })
+    Ok(SystemPatch { swaps })
 }
 
-pub(super) fn write_tier(enc: &mut Encoder, tier: GameTier) {
+pub(super) fn write_tier(enc: &mut Encoder, tier: SessionTier) {
     match tier {
-        GameTier::Presentation => enc.write_u8(0),
-        GameTier::Logic => enc.write_u8(1),
-        GameTier::LogicMigration => enc.write_u8(2),
-        GameTier::WorldRebuild { keep } => {
+        SessionTier::Presentation => enc.write_u8(0),
+        SessionTier::Logic => enc.write_u8(1),
+        SessionTier::LogicMigration => enc.write_u8(2),
+        SessionTier::WorldRebuild { keep } => {
             enc.write_u8(3);
             enc.write_u8(match keep {
                 Rebuild::Fresh => 0,
@@ -317,12 +317,12 @@ pub(super) fn write_tier(enc: &mut Encoder, tier: GameTier) {
     }
 }
 
-pub(super) fn read_tier(dec: &mut Decoder<'_>) -> Result<GameTier, WireError> {
+pub(super) fn read_tier(dec: &mut Decoder<'_>) -> Result<SessionTier, WireError> {
     Ok(match dec.read_u8()? {
-        0 => GameTier::Presentation,
-        1 => GameTier::Logic,
-        2 => GameTier::LogicMigration,
-        3 => GameTier::WorldRebuild {
+        0 => SessionTier::Presentation,
+        1 => SessionTier::Logic,
+        2 => SessionTier::LogicMigration,
+        3 => SessionTier::WorldRebuild {
             keep: match dec.read_u8()? {
                 0 => Rebuild::Fresh,
                 1 => Rebuild::KeepCharacters,

@@ -23,7 +23,7 @@ use std::time::Duration;
 use viso_dev_protocol::inspect::{InspectAsk, InspectorCaps};
 use viso_dev_protocol::profile::ProfileDrive;
 use viso_dev_protocol::wire::{
-    DEV_PROTOCOL_VERSION, GameAsk, MAX_RECORD_TICKS, Message, RecordSpan, WireError, read_frame,
+    DEV_PROTOCOL_VERSION, MAX_RECORD_TICKS, Message, RecordSpan, SessionAsk, WireError, read_frame,
     same_token, write_frame,
 };
 use viso_ende::{Decode, Decoder, Encode, Encoder};
@@ -68,7 +68,7 @@ pub struct ControlRequest {
 pub enum ControlAsk {
     /// About the game of a `.vs` file: a path from the project root, with or
     /// without the extension, or the file's stem.
-    Game { game: String, ask: GameAsk },
+    Game { game: String, ask: SessionAsk },
     /// For what the app's inspector answers `ask` with.
     Inspect(InspectAsk),
     /// To play the UI scenario `script` against the app's first window.
@@ -310,24 +310,24 @@ impl Message for ControlRequest {
             ControlAsk::Game { game, ask } => (game, ask),
         };
         match ask {
-            GameAsk::Peek { system, state } => {
+            SessionAsk::Peek { system, state } => {
                 enc.write_u8(0);
                 write_string(enc, system);
                 write_string(enc, state);
             }
-            GameAsk::Record {
+            SessionAsk::Record {
                 span: RecordSpan::Ticks(n),
             } => {
                 enc.write_u8(1);
                 enc.write_varint(*n);
             }
-            GameAsk::Record {
+            SessionAsk::Record {
                 span: RecordSpan::Millis(n),
             } => {
                 enc.write_u8(2);
                 enc.write_varint(*n);
             }
-            GameAsk::Replay { millis } => {
+            SessionAsk::Replay { millis } => {
                 enc.write_u8(6);
                 match millis {
                     Some(ms) => {
@@ -348,12 +348,12 @@ impl Message for ControlRequest {
         }
         let token = read_string(dec, "control token")?;
         let ask = match dec.read_u8()? {
-            0 => GameAsk::Peek {
+            0 => SessionAsk::Peek {
                 system: read_string(dec, "system name")?,
                 state: read_string(dec, "state name")?,
             },
             1 => match dec.read_varint()? {
-                n if n <= MAX_RECORD_TICKS => GameAsk::Record {
+                n if n <= MAX_RECORD_TICKS => SessionAsk::Record {
                     span: RecordSpan::Ticks(n),
                 },
                 _ => {
@@ -362,7 +362,7 @@ impl Message for ControlRequest {
                     });
                 }
             },
-            2 => GameAsk::Record {
+            2 => SessionAsk::Record {
                 span: RecordSpan::Millis(dec.read_varint()?),
             },
             3 => {
@@ -395,7 +395,7 @@ impl Message for ControlRequest {
                     },
                 });
             }
-            6 => GameAsk::Replay {
+            6 => SessionAsk::Replay {
                 millis: match dec.read_u8()? {
                     0 => None,
                     1 => Some(dec.read_varint()?),
@@ -563,7 +563,7 @@ mod tests {
                 &endpoint,
                 ControlAsk::Game {
                     game: "movement".into(),
-                    ask: GameAsk::Peek {
+                    ask: SessionAsk::Peek {
                         system: "Player".into(),
                         state: "score".into(),
                     },
@@ -594,7 +594,7 @@ mod tests {
     fn a_wrong_token_is_dropped_unanswered() {
         let (control, calls, deliver) = served("secret");
         let endpoint = control.endpoint().unwrap().replace("secret", "guess!");
-        let ask = GameAsk::Record {
+        let ask = SessionAsk::Record {
             span: RecordSpan::Ticks(60),
         };
         let ask = ControlAsk::Game {
@@ -615,7 +615,7 @@ mod tests {
     fn an_unanswered_call_is_refused_when_the_session_lets_it_go() {
         let (control, calls, deliver) = served("t");
         let endpoint = control.endpoint().unwrap();
-        let ask = GameAsk::Record {
+        let ask = SessionAsk::Record {
             span: RecordSpan::Millis(1000),
         };
         let ask = ControlAsk::Game {
@@ -644,7 +644,7 @@ mod tests {
                 token: "t".into(),
                 ask: ControlAsk::Game {
                     game: "src/a.vs".into(),
-                    ask: GameAsk::Peek {
+                    ask: SessionAsk::Peek {
                         system: "S".into(),
                         state: "s".into(),
                     },
@@ -698,7 +698,7 @@ mod tests {
                 token: "t".into(),
                 ask: ControlAsk::Game {
                     game: "src/a.vs".into(),
-                    ask: GameAsk::Peek {
+                    ask: SessionAsk::Peek {
                         system: "S".into(),
                         state: "s".into(),
                     },
@@ -708,7 +708,7 @@ mod tests {
                 token: "t".into(),
                 ask: ControlAsk::Game {
                     game: "a".into(),
-                    ask: GameAsk::Record {
+                    ask: SessionAsk::Record {
                         span: RecordSpan::Millis(5),
                     },
                 },
@@ -742,14 +742,14 @@ mod tests {
                 token: "t".into(),
                 ask: ControlAsk::Game {
                     game: "a".into(),
-                    ask: GameAsk::Replay { millis: Some(3000) },
+                    ask: SessionAsk::Replay { millis: Some(3000) },
                 },
             },
             ControlRequest {
                 token: "t".into(),
                 ask: ControlAsk::Game {
                     game: "a".into(),
-                    ask: GameAsk::Replay { millis: None },
+                    ask: SessionAsk::Replay { millis: None },
                 },
             },
         ] {

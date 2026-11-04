@@ -9,7 +9,7 @@
 //! candidate travels in its release form.
 
 use viso_dev_protocol::wire::{
-    FileId, GamePatch, GameTier, NodeCarry, NodeRef, ReloadPlan, RetypePlan,
+    FileId, NodeCarry, NodeRef, ReloadPlan, RetypePlan, SessionPatch, SessionTier,
     StateAction as PatchAction, StatePlan, StructuralOp, ViewPatch,
 };
 use viso_schema::Rebuild;
@@ -66,21 +66,21 @@ pub fn game_patch(
     last_good: Option<&CandidatePlan>,
     candidate: &CandidatePlan,
     keep: Rebuild,
-) -> Option<(GamePatch, Option<GameReload>)> {
+) -> Option<(SessionPatch, Option<GameReload>)> {
     let new = candidate.game.as_ref()?;
     let Some(last_good) = last_good else {
-        let tier = GameTier::WorldRebuild { keep };
-        return Some((GamePatch { file, tier }, None));
+        let tier = SessionTier::WorldRebuild { keep };
+        return Some((SessionPatch { file, tier }, None));
     };
     let reload = classify(last_good.game.as_ref()?, new);
     let tier = match reload.tier {
         ReloadTier::Unchanged => return None,
-        ReloadTier::Presentation => GameTier::Presentation,
-        ReloadTier::Logic => GameTier::Logic,
-        ReloadTier::LogicMigration => GameTier::LogicMigration,
-        ReloadTier::WorldRebuild => GameTier::WorldRebuild { keep },
+        ReloadTier::Presentation => SessionTier::Presentation,
+        ReloadTier::Logic => SessionTier::Logic,
+        ReloadTier::LogicMigration => SessionTier::LogicMigration,
+        ReloadTier::WorldRebuild => SessionTier::WorldRebuild { keep },
     };
-    Some((GamePatch { file, tier }, Some(reload)))
+    Some((SessionPatch { file, tier }, Some(reload)))
 }
 
 /// How a mount moves from `last_good` to `candidate`: the structural diff,

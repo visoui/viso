@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 
 use viso_dev_protocol::headless::GRANT_ENV;
 use viso_dev_protocol::headless::{
-    Action, CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, Expectation, FRAMES_ENV, GAME_SHEET_ENV, GameSheet,
-    HeadlessSurface, REPORT_ENV, Reported, SCRIPT_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV,
-    Script, Selector, VIEW_ENV, is_snapshot_name,
+    Action, CENSUS_ENV, DETAIL_ENV, EVENTS_ENV, Expectation, FRAMES_ENV, HeadlessSurface,
+    REPORT_ENV, Reported, SCRIPT_ENV, SESSION_SHEET_ENV, SNAPSHOT_ENV, SOURCES_ENV, SURFACE_ENV,
+    Script, Selector, SessionSheet, VIEW_ENV, is_snapshot_name,
 };
 use viso_dev_protocol::inspect::SourceTable;
 use viso_dev_protocol::profile::PROFILE_ENV;
@@ -68,7 +68,7 @@ const WITHHELD: &[&str] = &[
     DETAIL_ENV,
     EVENTS_ENV,
     PROFILE_ENV,
-    GAME_SHEET_ENV,
+    SESSION_SHEET_ENV,
 ];
 
 /// The name of the file a played scenario is written to when it differs
@@ -486,7 +486,11 @@ pub(super) fn build(
 /// # Errors
 ///
 /// Why the run did not write the sheet, and what it wrote.
-pub(super) fn sheet(build: &Build, name: &str, sheet: &GameSheet) -> Result<(), (String, String)> {
+pub(super) fn sheet(
+    build: &Build,
+    name: &str,
+    sheet: &SessionSheet,
+) -> Result<(), (String, String)> {
     let dir = build.work.join("sheets").join(name);
     let request = dir.join("sheet.bin");
     let log = dir.join("output.log");
@@ -510,7 +514,7 @@ pub(super) fn sheet(build: &Build, name: &str, sheet: &GameSheet) -> Result<(), 
         command.env_remove(name);
     }
     let status = command
-        .env(GAME_SHEET_ENV, &request)
+        .env(SESSION_SHEET_ENV, &request)
         .current_dir(&dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(output.0))

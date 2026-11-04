@@ -12,9 +12,9 @@
 //! against its first window, each step once the app has settled, and writes
 //! one [`Reported`] line per step.
 //!
-//! A run handed a [`GameSheet`] ([`GAME_SHEET_ENV`]) builds its first window
+//! A run handed a [`SessionSheet`] ([`SESSION_SHEET_ENV`]) builds its first window
 //! and has the host of the session its views run draw the sheet: the
-//! sheet's game run on its tape, the frames it asks for written as one
+//! sheet's module run on its tape, the frames it asks for written as one
 //! image.
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, JsonValue, JsonWriter};
@@ -786,10 +786,10 @@ impl Reported {
     }
 }
 
-/// The environment variable the path of a [`GameSheet`] is passed in: the
+/// The environment variable the path of a [`SessionSheet`] is passed in: the
 /// run builds its first window, whose views register the host of the session
 /// they run, has that host draw the sheet, and ends.
-pub const GAME_SHEET_ENV: &str = "VISO_HEADLESS_GAME_SHEET";
+pub const SESSION_SHEET_ENV: &str = "VISO_HEADLESS_SESSION_SHEET";
 
 /// How many frames a sheet shows by default.
 pub const SHEET_TILES: u32 = 12;
@@ -801,12 +801,12 @@ pub const SHEET_TILE: HeadlessSurface = HeadlessSurface {
     scale: 1.0,
 };
 
-/// A game run drawn as a sheet of frames: the game's module, run on its
+/// A session's run drawn as a sheet of frames: the module, run on its
 /// tape for `frames` frames of one fixed tick each, with `tiles` of the
 /// frames, evenly spaced and ending on the last, laid out in rows.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GameSheet {
-    /// The game's behavior module, in its wire form.
+pub struct SessionSheet {
+    /// The behavior module, in its wire form.
     pub module: Vec<u8>,
     /// The input tape it runs, in its binary form: its seed and tick rate.
     pub tape: Vec<u8>,
@@ -818,7 +818,7 @@ pub struct GameSheet {
     pub output: String,
 }
 
-impl GameSheet {
+impl SessionSheet {
     /// The ticks the tiles show, in order: the frame after each.
     pub fn ticks(&self) -> impl Iterator<Item = u64> + '_ {
         let n = u64::from(self.tiles).min(self.frames);
@@ -838,12 +838,12 @@ impl GameSheet {
     /// # Errors
     ///
     /// When `bytes` is not a sheet this protocol writes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<GameSheet, DecodeError> {
-        GameSheet::decode_from_slice(bytes)
+    pub fn from_bytes(bytes: &[u8]) -> Result<SessionSheet, DecodeError> {
+        SessionSheet::decode_from_slice(bytes)
     }
 }
 
-impl Encode for GameSheet {
+impl Encode for SessionSheet {
     fn encode(&self, enc: &mut Encoder) {
         enc.write_bytes(&self.module);
         enc.write_bytes(&self.tape);
@@ -854,7 +854,7 @@ impl Encode for GameSheet {
     }
 }
 
-impl Decode for GameSheet {
+impl Decode for SessionSheet {
     fn decode(dec: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         let module = dec.read_bytes()?.to_vec();
         let tape = dec.read_bytes()?.to_vec();
@@ -868,7 +868,7 @@ impl Decode for GameSheet {
         let tile =
             HeadlessSurface::from_env(dec.read_str()?).ok_or(DecodeError::Malformed { offset })?;
         let output = dec.read_str()?.to_owned();
-        Ok(GameSheet {
+        Ok(SessionSheet {
             module,
             tape,
             frames,
@@ -884,8 +884,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_game_sheet_round_trips_and_spaces_its_ticks() {
-        let sheet = GameSheet {
+    fn a_session_sheet_round_trips_and_spaces_its_ticks() {
+        let sheet = SessionSheet {
             module: vec![1, 2, 3],
             tape: vec![4, 5],
             frames: 120,
@@ -893,18 +893,21 @@ mod tests {
             tile: SHEET_TILE,
             output: "out/sheet.png".into(),
         };
-        assert_eq!(GameSheet::from_bytes(&sheet.to_bytes()), Ok(sheet.clone()));
+        assert_eq!(
+            SessionSheet::from_bytes(&sheet.to_bytes()),
+            Ok(sheet.clone())
+        );
         let ticks: Vec<u64> = sheet.ticks().collect();
         assert_eq!(ticks, [9, 19, 29, 39, 49, 59, 69, 79, 89, 99, 109, 119]);
         assert_eq!(sheet.columns(), 4);
 
-        let short = GameSheet {
+        let short = SessionSheet {
             frames: 5,
             ..sheet.clone()
         };
         assert_eq!(short.ticks().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
         assert_eq!(short.columns(), 3);
-        let uneven = GameSheet {
+        let uneven = SessionSheet {
             frames: 100,
             tiles: 3,
             ..sheet.clone()
@@ -913,7 +916,7 @@ mod tests {
 
         let mut bad = sheet.clone();
         bad.tiles = 0;
-        assert!(GameSheet::from_bytes(&bad.to_bytes()).is_err());
+        assert!(SessionSheet::from_bytes(&bad.to_bytes()).is_err());
     }
 
     #[test]

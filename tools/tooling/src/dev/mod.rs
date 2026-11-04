@@ -75,12 +75,12 @@ use std::time::{Duration, Instant};
 use viso_dev_protocol::headless::Reported;
 use viso_dev_protocol::inspect::{InspectAsk, SourceTable};
 use viso_dev_protocol::wire::{
-    BlobRef, Blobs, BuildId, CommitCounts, Domain, FileId, GameAnswer, GameAsk, GameQuery,
-    GameRefusal, GameReply, HostMessage, MAX_FRAME, MAX_REDACTED, PatchAck, PatchBundle, PatchNack,
-    PatchSection, Rebuild, Redaction, ResourceAsset, ResourcePatch, RestoreBundle, RestoreReport,
-    Revision, RuntimeDiagnostic, RuntimeHello, RuntimeLabel, RuntimeMessage, RuntimeSessionId,
-    RuntimeTarget, ShaderLang, SourceAt, Stage, SystemPatch, UiPatch, WindowGeometry, blob_chunks,
-    source_hash,
+    BlobRef, Blobs, BuildId, CommitCounts, Domain, FileId, HostMessage, MAX_FRAME, MAX_REDACTED,
+    PatchAck, PatchBundle, PatchNack, PatchSection, Rebuild, Redaction, ResourceAsset,
+    ResourcePatch, RestoreBundle, RestoreReport, Revision, RuntimeDiagnostic, RuntimeHello,
+    RuntimeLabel, RuntimeMessage, RuntimeSessionId, RuntimeTarget, SessionAnswer, SessionAsk,
+    SessionQuery, SessionRefusal, SessionReply, ShaderLang, SourceAt, Stage, SystemPatch, UiPatch,
+    WindowGeometry, blob_chunks, source_hash,
 };
 use viso_dsl::Diagnostic;
 use viso_dsl::assets::{ASSET_ERROR, ResourceId};
@@ -254,7 +254,7 @@ struct Asked {
     id: u32,
     /// The view of the game asked about, by its index in the source graph.
     at: usize,
-    ask: GameAsk,
+    ask: SessionAsk,
     reply: std::sync::mpsc::Sender<ControlReply>,
 }
 
@@ -1113,7 +1113,7 @@ impl DevSession {
                 "tool",
                 &format!("the app dropped {count} dev messages: `viso run` read too slowly"),
             ),
-            RuntimeMessage::Game(answer) => self.answer(at, answer),
+            RuntimeMessage::Session(answer) => self.answer(at, answer),
             RuntimeMessage::Inspect { id, answer } => self.inspected(at, id, answer),
             RuntimeMessage::Scenario { id, line } => self.played(at, id, line),
             RuntimeMessage::Profile {
@@ -1193,7 +1193,7 @@ impl DevSession {
                 elapsed_us: elapsed,
                 counts,
                 codes,
-                game: ack.games.iter().find(|game| game.file == file).copied(),
+                game: ack.swapped.iter().find(|game| game.file == file).copied(),
             };
             out.dev(source.name(), &ids, &event);
         }
@@ -1530,7 +1530,7 @@ impl DevSession {
             migrated += file.counts.migrated;
             reset += file.counts.reset;
         }
-        let games: u32 = report.games.iter().map(|game| game.sessions).sum();
+        let games: u32 = report.restored.iter().map(|game| game.sessions).sum();
         out.log(
             "info",
             "tool",
@@ -1734,7 +1734,7 @@ impl DevSession {
     fn game(
         &mut self,
         game: &str,
-        ask: GameAsk,
+        ask: SessionAsk,
         reply: Sender<ControlReply>,
         out: &mut dyn Reporter,
     ) {
@@ -1776,7 +1776,7 @@ impl DevSession {
         };
         let runtime = &mut self.runtimes[at];
         let file = runtime.mounts.views[&view].file;
-        if let GameAsk::Record { .. } = ask {
+        if let SessionAsk::Record { .. } = ask {
             let name = Source::new(&self.sources.views[view].path, &self.root, "")
                 .name()
                 .to_owned();
@@ -1788,12 +1788,12 @@ impl DevSession {
         }
         let id = self.next_query;
         self.next_query = self.next_query.wrapping_add(1);
-        let query = GameQuery {
+        let query = SessionQuery {
             id,
             file,
             ask: ask.clone(),
         };
-        if runtime.writer.send(HostMessage::Game(query)).is_err() {
+        if runtime.writer.send(HostMessage::Session(query)).is_err() {
             return refuse(
                 control::GAME_NOT_RUNNING,
                 "the app is not connected to `viso run`".into(),
@@ -1845,7 +1845,7 @@ impl DevSession {
     }
 
     /// Hands runtime `at`'s answer to the `viso game` that asked.
-    fn answer(&mut self, at: usize, answer: GameAnswer) {
+    fn answer(&mut self, at: usize, answer: SessionAnswer) {
         let runtime = &mut self.runtimes[at];
         let Some(index) = runtime.asked.iter().position(|a| a.id == answer.id) else {
             return;
@@ -1860,12 +1860,12 @@ impl DevSession {
             .and_then(|plan| plan.game.as_ref());
         let reply = match (answer.reply, &asked.ask) {
             (
-                Ok(GameReply::State {
+                Ok(SessionReply::State {
                     value,
                     tick,
                     sessions,
                 }),
-                GameAsk::Peek { system, state },
+                SessionAsk::Peek { system, state },
             ) => match state_json(program, system, state, &value) {
                 Ok(json) => ControlReply::State {
                     file,
@@ -1878,16 +1878,16 @@ impl DevSession {
                     format!("the app sent a malformed state: {error}"),
                 ),
             },
-            (Ok(GameReply::Tape { tape }), GameAsk::Record { .. }) => {
+            (Ok(SessionReply::Tape { tape }), SessionAsk::Record { .. }) => {
                 ControlReply::Tape { file, tape }
             }
             (
-                Ok(GameReply::Replayed {
+                Ok(SessionReply::Replayed {
                     from,
                     ticks,
                     sessions,
                 }),
-                GameAsk::Replay { .. },
+                SessionAsk::Replay { .. },
             ) => ControlReply::Replayed {
                 file,
                 from,
@@ -2206,7 +2206,7 @@ impl DevSession {
                     notes.push(note.code.to_owned());
                 }
                 if swaps_games {
-                    systems.games.push(entry);
+                    systems.swaps.push(entry);
                 } else {
                     out.log(
                         "warn",
@@ -2229,7 +2229,7 @@ impl DevSession {
         if !ui.views.is_empty() {
             sections.push(PatchSection::Ui(ui));
         }
-        if !systems.games.is_empty() {
+        if !systems.swaps.is_empty() {
             sections.push(PatchSection::System(systems));
         }
         if !assets.is_empty() {
@@ -2309,23 +2309,23 @@ fn ids<'a>(
 /// What `viso game` is told when the app refused its question about the
 /// game of `file`.
 fn refusal_reply(
-    refusal: &GameRefusal,
+    refusal: &SessionRefusal,
     file: &str,
-    ask: &GameAsk,
+    ask: &SessionAsk,
     program: Option<&viso_dsl::behavior::Program>,
 ) -> ControlReply {
     let code = match refusal {
-        GameRefusal::NotRunning => control::GAME_NOT_RUNNING,
-        GameRefusal::UnknownState => control::GAME_UNKNOWN_STATE,
-        GameRefusal::Replaying | GameRefusal::Recording => control::GAME_BUSY,
-        GameRefusal::Ended => control::GAME_ENDED,
-        GameRefusal::Fault(_) => control::GAME_FAULT,
-        GameRefusal::TooLarge => control::GAME_ANSWER_INVALID,
-        GameRefusal::NoHistory => control::GAME_NO_HISTORY,
+        SessionRefusal::NotRunning => control::GAME_NOT_RUNNING,
+        SessionRefusal::UnknownState => control::GAME_UNKNOWN_STATE,
+        SessionRefusal::Replaying | SessionRefusal::Recording => control::GAME_BUSY,
+        SessionRefusal::Ended => control::GAME_ENDED,
+        SessionRefusal::Fault(_) => control::GAME_FAULT,
+        SessionRefusal::TooLarge => control::GAME_ANSWER_INVALID,
+        SessionRefusal::NoHistory => control::GAME_NO_HISTORY,
     };
     let mut notes = Vec::new();
     let message = match (refusal, ask) {
-        (GameRefusal::UnknownState, GameAsk::Peek { system, state }) => {
+        (SessionRefusal::UnknownState, SessionAsk::Peek { system, state }) => {
             if let Some(program) = program {
                 let systems = || program.systems.iter();
                 let name = |s: &viso_dsl::behavior::ir::SystemLayout| {
@@ -2593,7 +2593,7 @@ mod tests {
                 }],
                 notices: Vec::new(),
                 state_resets: Vec::new(),
-                games: Vec::new(),
+                swapped: Vec::new(),
                 resources: Vec::new(),
                 timings: PatchTimings::default(),
             }));
@@ -2737,7 +2737,7 @@ mod tests {
             files: Vec::new(),
             notices: Vec::new(),
             state_resets: Vec::new(),
-            games: Vec::new(),
+            swapped: Vec::new(),
             resources: paths
                 .iter()
                 .map(|path| viso_dev_protocol::wire::ResourceCommit {
@@ -3100,7 +3100,7 @@ mod tests {
     fn ask(
         f: &mut Fixture,
         game: &str,
-        ask: GameAsk,
+        ask: SessionAsk,
     ) -> (Vec<HostMessage>, Receiver<ControlReply>) {
         let (reply, answer) = mpsc::channel();
         let call = ControlCall {
@@ -3114,8 +3114,8 @@ mod tests {
         (f.sent.try_iter().collect(), answer)
     }
 
-    fn peek(system: &str, state: &str) -> GameAsk {
-        GameAsk::Peek {
+    fn peek(system: &str, state: &str) -> SessionAsk {
+        SessionAsk::Peek {
             system: system.into(),
             state: state.into(),
         }
@@ -3334,17 +3334,17 @@ mod tests {
         let _ = f.settle();
 
         let (sent, answer) = ask(&mut f, "view", peek("Runner", "steps"));
-        let [HostMessage::Game(query)] = &sent[..] else {
+        let [HostMessage::Session(query)] = &sent[..] else {
             panic!("not asked: {sent:?}");
         };
         assert_eq!(
             (query.file, &query.ask),
             (FileId(0), &peek("Runner", "steps"))
         );
-        f.runtime(RuntimeMessage::Game(GameAnswer {
+        f.runtime(RuntimeMessage::Session(SessionAnswer {
             id: query.id,
             // `Int(4)`: its tag, then the zig-zag varint.
-            reply: Ok(GameReply::State {
+            reply: Ok(SessionReply::State {
                 value: vec![1, 8],
                 tick: 4,
                 sessions: 1,
@@ -3362,12 +3362,12 @@ mod tests {
 
         // A state the game lacks is refused with the ones it has.
         let (sent, answer) = ask(&mut f, "view.vs", peek("Runner", "speed"));
-        let [HostMessage::Game(query)] = &sent[..] else {
+        let [HostMessage::Session(query)] = &sent[..] else {
             panic!("not asked: {sent:?}");
         };
-        f.runtime(RuntimeMessage::Game(GameAnswer {
+        f.runtime(RuntimeMessage::Session(SessionAnswer {
             id: query.id,
-            reply: Err(GameRefusal::UnknownState),
+            reply: Err(SessionRefusal::UnknownState),
         }));
         let Ok(ControlReply::Refused { code, notes, .. }) = answer.try_recv() else {
             panic!("not refused");
@@ -3381,16 +3381,16 @@ mod tests {
         );
 
         // A recording's tape comes back as the app wrote it.
-        let record = GameAsk::Record {
+        let record = SessionAsk::Record {
             span: viso_dev_protocol::wire::RecordSpan::Ticks(60),
         };
         let (sent, answer) = ask(&mut f, "./view", record);
-        let [HostMessage::Game(query)] = &sent[..] else {
+        let [HostMessage::Session(query)] = &sent[..] else {
             panic!("not asked: {sent:?}");
         };
-        f.runtime(RuntimeMessage::Game(GameAnswer {
+        f.runtime(RuntimeMessage::Session(SessionAnswer {
             id: query.id,
-            reply: Ok(GameReply::Tape { tape: vec![7; 9] }),
+            reply: Ok(SessionReply::Tape { tape: vec![7; 9] }),
         }));
         assert_eq!(
             answer.try_recv(),
@@ -3451,10 +3451,10 @@ mod tests {
         let sent = f.settle();
         patches(&sent[0], (1, 2), GAME, &faster);
         assert_eq!(
-            systems(&sent[0]).expect("a system section").games,
-            [viso_dev_protocol::wire::GamePatch {
+            systems(&sent[0]).expect("a system section").swaps,
+            [viso_dev_protocol::wire::SessionPatch {
                 file: FileId(0),
-                tier: viso_dev_protocol::wire::GameTier::Logic,
+                tier: viso_dev_protocol::wire::SessionTier::Logic,
             }]
         );
         f.ack(2);
@@ -3472,8 +3472,8 @@ mod tests {
         f.save(&jumps);
         let sent = f.settle();
         assert_eq!(
-            systems(&sent[0]).expect("a system section").games[0].tier,
-            viso_dev_protocol::wire::GameTier::LogicMigration
+            systems(&sent[0]).expect("a system section").swaps[0].tier,
+            viso_dev_protocol::wire::SessionTier::LogicMigration
         );
     }
 
@@ -3484,8 +3484,8 @@ mod tests {
         let f = &mut Fixture::app("game-unread", true, &unread, GAME, swaps);
         let sent = f.settle();
         assert_eq!(
-            systems(&sent[0]).expect("a system section").games[0].tier,
-            viso_dev_protocol::wire::GameTier::WorldRebuild {
+            systems(&sent[0]).expect("a system section").swaps[0].tier,
+            viso_dev_protocol::wire::SessionTier::WorldRebuild {
                 keep: Rebuild::KeepCharacters
             }
         );
@@ -3817,7 +3817,7 @@ mod tests {
             }],
             notices: Vec::new(),
             state_resets: Vec::new(),
-            games: Vec::new(),
+            swapped: Vec::new(),
             resources: Vec::new(),
             timings: PatchTimings::default(),
         })

@@ -33,7 +33,7 @@ use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Budget, Module, Value, Vm};
-use viso_dev_protocol::wire::{GameRefusal, GameTier, MAX_RECORD_TICKS, RecordSpan};
+use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
 use viso_game::kit::Cue;
 use viso_game::{
     AudioLink, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap, Rebuild,
@@ -975,7 +975,7 @@ impl ViewSession for GameSession {
         ))
     }
 
-    fn prepare(&mut self, staged: Staged, tier: GameTier) -> Result<Proved, String> {
+    fn prepare(&mut self, staged: Staged, tier: SessionTier) -> Result<Proved, String> {
         let build = staged
             .downcast::<GameBuild>()
             .map_err(|_| "the build was staged by another session host".to_owned())?;
@@ -1025,17 +1025,19 @@ impl ViewSession for GameSession {
         })
     }
 
-    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), GameRefusal> {
-        let value = self.state(system, state).ok_or(GameRefusal::UnknownState)?;
+    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), SessionRefusal> {
+        let value = self
+            .state(system, state)
+            .ok_or(SessionRefusal::UnknownState)?;
         Ok((value, self.scheduler.clock().tick()))
     }
 
-    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, GameRefusal> {
+    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, SessionRefusal> {
         if self.scheduler.replaying() {
-            return Err(GameRefusal::Replaying);
+            return Err(SessionRefusal::Replaying);
         }
         if self.scheduler.recording() {
-            return Err(GameRefusal::Recording);
+            return Err(SessionRefusal::Recording);
         }
         let ticks = match span {
             RecordSpan::Ticks(ticks) => ticks,
@@ -1044,24 +1046,24 @@ impl ViewSession for GameSession {
                 .div_ceil(1000),
         };
         if let Err(fault) = self.record() {
-            return Err(GameRefusal::Fault(describe_fault(&self.module, &fault)));
+            return Err(SessionRefusal::Fault(describe_fault(&self.module, &fault)));
         }
         Ok(ticks.clamp(1, MAX_RECORD_TICKS))
     }
 
-    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, GameRefusal>> {
+    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, SessionRefusal>> {
         if self.scheduler.clock().tick() < until {
             return None;
         }
         Some(
             self.stop_recording()
                 .map(|tape| tape.encode())
-                .ok_or(GameRefusal::Ended),
+                .ok_or(SessionRefusal::Ended),
         )
     }
 
-    fn replay_start(&self, millis: Option<u64>) -> Result<u64, GameRefusal> {
-        let (oldest, _) = self.scheduler.history().ok_or(GameRefusal::NoHistory)?;
+    fn replay_start(&self, millis: Option<u64>) -> Result<u64, SessionRefusal> {
+        let (oldest, _) = self.scheduler.history().ok_or(SessionRefusal::NoHistory)?;
         let now = self.scheduler.clock().tick();
         let back = millis.map_or(u64::MAX, |ms| {
             ms.saturating_mul(u64::from(self.module.tick_rate()))
@@ -1070,11 +1072,11 @@ impl ViewSession for GameSession {
         Ok(now.saturating_sub(back).max(oldest).min(now))
     }
 
-    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), GameRefusal> {
+    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), SessionRefusal> {
         let replayed = self
             .scheduler
             .replay_from(tick)
-            .map_err(|_| GameRefusal::NoHistory)?;
+            .map_err(|_| SessionRefusal::NoHistory)?;
         Ok((replayed.from, replayed.ticks))
     }
 }

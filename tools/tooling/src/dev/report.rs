@@ -5,7 +5,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use viso_dev_protocol::wire::{CommitCounts, GameCommit, Stage};
+use viso_dev_protocol::wire::{CommitCounts, SessionSwapped, Stage};
 use viso_dsl::{Diagnostic, Severity};
 
 /// How a candidate ended.
@@ -77,7 +77,7 @@ pub struct ReloadEvent {
     /// The codes of its diagnostics and notices, or of the runtime's NACK.
     pub codes: Vec<String>,
     /// What swapping the file's game kept, when the commit swapped it.
-    pub game: Option<GameCommit>,
+    pub game: Option<SessionSwapped>,
 }
 
 impl ReloadEvent {

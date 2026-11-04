@@ -45,7 +45,7 @@ mod tests {
 
     use viso::__private::viso_behavior::persist::PERSIST_CAPABILITY;
     use viso::__private::viso_behavior::{Budget, Module, Value, Vm};
-    use viso::__private::viso_view::headless::{GameSheet, HeadlessSurface};
+    use viso::__private::viso_view::headless::{HeadlessSurface, SessionSheet};
     use viso::__test_support::{DrivenApp, drive_scripted_frames};
     use viso::platform::{KeyCode, Modifiers, RawEvent, RawKey, WindowId};
     use viso_dsl::frontend::{Origin, compile_file_for};
@@ -386,7 +386,7 @@ mod tests {
             60,
         )
         .expect("a tape");
-        let sheet = GameSheet {
+        let sheet = SessionSheet {
             module: module().encode(),
             tape: tape.encode(),
             frames: 72,

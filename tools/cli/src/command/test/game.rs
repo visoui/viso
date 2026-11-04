@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
-use viso_dev_protocol::headless::{GameSheet, SHEET_TILE, SHEET_TILES};
+use viso_dev_protocol::headless::{SHEET_TILE, SHEET_TILES, SessionSheet};
 use viso_dsl::{Diagnostic, TextRange, TextSize};
 use viso_ende::JsonWriter;
 use viso_game::scenario::{self, DEFAULT_SEED, GameRun, RunError, Scenario, read_tape};
@@ -174,7 +174,7 @@ fn draw(
     out: &mut Output,
 ) -> Result<Drawn, u8> {
     let path = sheets.path(name);
-    let sheet = GameSheet {
+    let sheet = SessionSheet {
         module,
         tape: scenario.tape.encode(),
         frames,

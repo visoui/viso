@@ -18,7 +18,7 @@ use viso_gpu::{CpuRaster, GpuBackend, TextureDesc, TextureFormat};
 use viso_image::snapshot::Image;
 use viso_render::scene3d::SceneFrame;
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
-use viso_view::headless::GameSheet;
+use viso_view::headless::SessionSheet;
 
 use crate::WorldScene;
 
@@ -33,7 +33,7 @@ const GROUND: [u8; 4] = [0x1c, 0x18, 0x16, 0xff];
 ///
 /// When the module or the tape does not decode, the module does not link,
 /// the start faults or the tape does not fit the build.
-pub fn render(sheet: &GameSheet) -> Result<Image, String> {
+pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
     let module =
         Module::decode(&sheet.module).map_err(|e| format!("the module does not load: {e}"))?;
     let tape =
@@ -113,7 +113,7 @@ pub fn render(sheet: &GameSheet) -> Result<Image, String> {
 }
 
 /// [`render`]s `sheet` as the PNG a headless run writes.
-pub(crate) fn draw(sheet: &GameSheet) -> Result<Vec<u8>, String> {
+pub(crate) fn draw(sheet: &SessionSheet) -> Result<Vec<u8>, String> {
     render(sheet).map(|image| image.to_png())
 }
 

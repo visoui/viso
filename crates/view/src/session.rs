@@ -27,8 +27,8 @@ use std::sync::{Arc, RwLock};
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::{Module, Value};
-use viso_dev_protocol::headless::GameSheet;
-use viso_dev_protocol::wire::{GameRefusal, GameTier, RecordSpan};
+use viso_dev_protocol::headless::SessionSheet;
+use viso_dev_protocol::wire::{RecordSpan, SessionRefusal, SessionTier};
 use viso_schema::view::SessionRead;
 use viso_ui::{NodeId, NodeStore, StateId};
 
@@ -68,7 +68,7 @@ pub trait ViewSession: Any {
     /// # Errors
     ///
     /// Why the build was not swapped; the running session is unchanged.
-    fn prepare(&mut self, staged: Staged, tier: GameTier) -> Result<Proved, String>;
+    fn prepare(&mut self, staged: Staged, tier: SessionTier) -> Result<Proved, String>;
 
     /// Commits the swap [`prepare`](Self::prepare) proved, as dev revision
     /// `revision`.
@@ -102,9 +102,9 @@ pub trait ViewSession: Any {
     /// # Errors
     ///
     /// When it holds no such state.
-    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), GameRefusal> {
+    fn peek(&self, system: &str, state: &str) -> Result<(Value, u64), SessionRefusal> {
         let _ = (system, state);
-        Err(GameRefusal::UnknownState)
+        Err(SessionRefusal::UnknownState)
     }
 
     /// Starts recording `span` of play from a restarted world; the tick the
@@ -113,16 +113,16 @@ pub trait ViewSession: Any {
     /// # Errors
     ///
     /// When it cannot record now.
-    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, GameRefusal> {
+    fn start_recording(&mut self, span: RecordSpan) -> Result<u64, SessionRefusal> {
         let _ = span;
-        Err(GameRefusal::NotRunning)
+        Err(SessionRefusal::NotRunning)
     }
 
     /// The tape of the recording started for `until`, once the session ran
     /// to it: `None` until then.
-    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, GameRefusal>> {
+    fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, SessionRefusal>> {
         let _ = until;
-        Some(Err(GameRefusal::Ended))
+        Some(Err(SessionRefusal::Ended))
     }
 
     /// The tick a replay of the last `millis` of play, or all its history
@@ -131,9 +131,9 @@ pub trait ViewSession: Any {
     /// # Errors
     ///
     /// When it keeps no history.
-    fn replay_start(&self, millis: Option<u64>) -> Result<u64, GameRefusal> {
+    fn replay_start(&self, millis: Option<u64>) -> Result<u64, SessionRefusal> {
         let _ = millis;
-        Err(GameRefusal::NoHistory)
+        Err(SessionRefusal::NoHistory)
     }
 
     /// Runs the play since `tick` again on the code running now: where it
@@ -142,9 +142,9 @@ pub trait ViewSession: Any {
     /// # Errors
     ///
     /// When its history does not reach `tick`.
-    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), GameRefusal> {
+    fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), SessionRefusal> {
         let _ = tick;
-        Err(GameRefusal::NoHistory)
+        Err(SessionRefusal::NoHistory)
     }
 }
 
@@ -238,7 +238,7 @@ pub struct SessionHost {
 
 /// Draws a headless run as a sheet of its frames: the PNG it writes, or why
 /// it drew none.
-pub type DrawSheet = fn(&GameSheet) -> Result<Vec<u8>, String>;
+pub type DrawSheet = fn(&SessionSheet) -> Result<Vec<u8>, String>;
 
 static HOSTS: RwLock<Vec<&'static SessionHost>> = RwLock::new(Vec::new());
 

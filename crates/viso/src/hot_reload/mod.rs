@@ -16,17 +16,17 @@
 //! it (a window opened later) is rebuilt from the view the file now runs. An
 //! edit the host rejected arrives as a failure, shown over the last-good UI of
 //! each window mounting the file until the host clears it or a patch commits
-//! the file. A patch's `system` section names the files whose games swap
-//! with their views: staging links each candidate module, and the commit
+//! the file. A patch's `system` section names the files whose sessions swap
+//! their systems with their views: staging links each candidate module, and the commit
 //! proves the swap on every session running the file before anything else
 //! commits — systems first, so a candidate whose start or smoke tick faults
-//! refuses the whole revision with every game and view at its last good —
+//! refuses the whole revision with every session and view at its last good —
 //! then commits the views and the swaps together at the tick boundary the
-//! frame is at. The faults the games raise reach the host as log lines.
-//! The host's questions about a running game (`viso game peek` and `record`)
+//! frame is at. The faults the sessions raise reach the host as log lines.
+//! The host's questions about a running session (`viso game peek`, `record`, `replay`)
 //! are answered at the frame boundary from the first session running the
 //! file; a recording restarts the World and answers with its tape once the
-//! game ran the ticks asked for.
+//! session ran the ticks asked for.
 //! A patch's `resource` section names the assets it replaces, whose bytes
 //! the link assembled and decoded off the loop: one that did not load
 //! refuses the revision with the old resource kept, and the commit — after
@@ -41,7 +41,7 @@
 //! compiling and the old pipelines retire through the fence.
 //! Across a Rust warm restart the host asks for a [`DevSnapshot`], captured
 //! at the next frame boundary after the patches commit: every view mount's
-//! states, cells and node state, every game's snapshot, every window's size
+//! states, cells and node state, every session's snapshot, every window's size
 //! and position, and what the app registered with `AppCx::dev_state`. The
 //! channel opens with the launch window, so an app that mounts no view
 //! carries its windows and extensions too. The process `viso run` launches
@@ -49,7 +49,7 @@
 //! the mounts of the launch window: each mount of a window opened
 //! before the first frame boundary then takes the view of the snapshot at
 //! the same file, window and mount ordinal through the host's plan from the
-//! view the old process ran, and its game the game's snapshot, and the
+//! view the old process ran, and its session the session's snapshot, and the
 //! first frame boundary reports what carried.
 //! Without `viso run` there is no session: the mounts are dropped.
 //! Without the feature this module is not compiled and a `view!` records
@@ -81,19 +81,19 @@ use viso_ui::{AssetBytes, AssetPayload};
 use viso_view::dev::commit::dirty_counts;
 use viso_view::dev::commit::{Candidate, CommitReport, LiveRuntime, commit, restore, static_nodes};
 use viso_view::dev::snapshot::{
-    DevSnapshot, Extension, GameEntry, MountRef, Redact, RustCell, ViewSnapshot, WindowCells,
+    DevSnapshot, Extension, MountRef, Redact, RustCell, SessionEntry, ViewSnapshot, WindowCells,
     capture_view,
 };
 use viso_view::dev::wire::{
     CommitCounts, DEV_RESTORE_ENV, DEV_WINDOW_ENV, DirtyCounts, Domain, Domains, FileCommit,
-    FileId, GameAnswer, GameAsk, GameCommit, GameQuery, GameRefusal, GameReply, GameRestore,
-    GameTier, LogLevel, MAX_FRAME, MAX_NOTICES, MAX_SCOPED_RESETS, MountEntry, NACK_SYSTEM_FAULT,
+    FileId, LogLevel, MAX_FRAME, MAX_NOTICES, MAX_SCOPED_RESETS, MountEntry, NACK_SYSTEM_FAULT,
     NACK_UNBINDABLE_SHADER, NACK_UNCOMPILABLE_SHADER, NACK_UNKNOWN_FILE, NACK_UNKNOWN_SESSION,
     NACK_UNLOADABLE_ASSET, NACK_UNLOADABLE_SYSTEM, NACK_UNLOADABLE_VIEW,
     NACK_UNRESTORABLE_SNAPSHOT, Notice, PatchAck, PatchBundle, PatchNack, PatchSection,
     PatchTimings, RESET_NOTICE, Redaction, ReloadPlan, ResourceCommit, RestoreBundle,
     RestoreReport, Revision, RuntimeIdentity, RuntimeMessage, SchemaFingerprint, ScopedReset,
-    Stage, WindowGeometry,
+    SessionAnswer, SessionAsk, SessionQuery, SessionRefusal, SessionReply, SessionRestored,
+    SessionSwapped, SessionTier, Stage, WindowGeometry,
 };
 use viso_view::headless::Reported;
 use viso_view::inspect::{
@@ -168,9 +168,9 @@ pub(crate) struct HotReloadSession {
     records: Vec<MountRecord>,
     /// Scratch a commit frees subtrees with.
     scratch: Vec<NodeId>,
-    /// The host's questions about games, answered at the frame boundary.
-    queries: Vec<GameQuery>,
-    /// The games being recorded for the host.
+    /// The host's questions about sessions, answered at the frame boundary.
+    queries: Vec<SessionQuery>,
+    /// The sessions being recorded for the host.
     recordings: Vec<Recording>,
     /// What wakes the loop, kept from the launch window.
     waker: Option<LoopWaker>,
@@ -240,7 +240,7 @@ struct Restoring {
     spent: Duration,
 }
 
-/// A game recorded for the host's query `id` until it ran `until` ticks.
+/// A session recorded for the host's query `id` until it ran `until` ticks.
 struct Recording {
     id: u32,
     session: Weak<RefCell<dyn viso_view::ViewSession>>,
@@ -253,7 +253,7 @@ struct StagedPatch {
     next_revision: Revision,
     domains: Domains,
     views: Vec<StagedView>,
-    games: Vec<StagedGame>,
+    swaps: Vec<StagedSwap>,
     assets: Vec<StagedAsset>,
     fonts: Vec<StagedFont>,
     decode: Duration,
@@ -282,9 +282,9 @@ struct StagedFont {
 
 /// A session build of a staged patch: its file, the tier it swaps at, and
 /// the candidate module its view carries, linked once at stage time.
-struct StagedGame {
+struct StagedSwap {
     file: usize,
-    tier: GameTier,
+    tier: SessionTier,
     module: Rc<Module>,
     /// The build staging linked, for the first session; each other session
     /// of the file links its own at commit.
@@ -297,7 +297,7 @@ const DEV_HISTORY_SECONDS: u32 = 10;
 
 /// A session's swap proved at commit, waiting for the rest of the revision.
 struct ProvedSwap {
-    game: usize,
+    swap: usize,
     session: viso_view::SharedSession,
     proved: viso_view::Proved,
 }
@@ -380,7 +380,7 @@ impl HotReloadSession {
             self.link = DevLink::from_launch(waker, SCHEMA, APPLIES);
             self.awaiting_restore =
                 self.link.is_some() && viso_platform::launch_var(DEV_RESTORE_ENV).is_some();
-            // A dev session's games keep the last seconds of play, for the
+            // The sessions of a dev run keep the last seconds of play, for the
             // replay a logic reload offers.
             if self.link.is_some() {
                 viso_view::keep_session_history(Some(DEV_HISTORY_SECONDS));
@@ -751,8 +751,8 @@ impl HotReloadSession {
 
     /// Restores the mounts `ws`'s build just made, `self.views[first..]`:
     /// each takes the view of the snapshot at its file, window ordinal and
-    /// mount ordinal through its file's plan, and its game the game's
-    /// snapshot. A mount with no counterpart, or of a file the restore has no
+    /// mount ordinal through its file's plan, and its session the
+    /// session's snapshot. A mount with no counterpart, or of a file the restore has no
     /// view for, runs fresh.
     fn restore_window(&mut self, ws: &mut WindowState, first: usize) {
         let Some(restoring) = &mut self.restoring else {
@@ -805,20 +805,20 @@ impl HotReloadSession {
                 file,
                 committed,
             );
-            let Some(game) = restoring.snapshot.games.iter().find(|g| g.mount == at) else {
+            let Some(entry) = restoring.snapshot.sessions.iter().find(|g| g.mount == at) else {
                 continue;
             };
             let Some(session) = live.host.as_ref().and_then(|h| h.borrow().session()) else {
                 continue;
             };
-            let Some(restored) = session.borrow_mut().restore(&game.snapshot) else {
+            let Some(restored) = session.borrow_mut().restore(&entry.snapshot) else {
                 continue;
             };
             let file = FileId(file as u32);
-            let game = match report.games.iter().position(|g| g.file == file) {
-                Some(index) => &mut report.games[index],
+            let total = match report.restored.iter().position(|g| g.file == file) {
+                Some(index) => &mut report.restored[index],
                 None => {
-                    report.games.push(GameRestore {
+                    report.restored.push(SessionRestored {
                         file,
                         sessions: 0,
                         tick: restored.tick,
@@ -826,13 +826,13 @@ impl HotReloadSession {
                         reset: 0,
                         degraded: false,
                     });
-                    report.games.last_mut().expect("pushed")
+                    report.restored.last_mut().expect("pushed")
                 }
             };
-            game.sessions += 1;
-            game.states += restored.states;
-            game.reset += restored.reset;
-            game.degraded |= restored.degraded;
+            total.sessions += 1;
+            total.states += restored.states;
+            total.reset += restored.reset;
+            total.degraded |= restored.degraded;
         }
         restoring.spent += started.elapsed();
     }
@@ -855,7 +855,7 @@ impl HotReloadSession {
 
     /// The app's development state now, at the frame boundary, to the host:
     /// each window that mounts a view, in the order they opened, with its
-    /// mounts in the order they were adopted and their games, then each
+    /// mounts in the order they were adopted and their sessions, then each
     /// extension the app registered. With `redactions`, for the disk, a view
     /// leaves out its secure fields' text and what its file's redaction
     /// names, and a view of a file none names every state and text.
@@ -920,7 +920,7 @@ impl HotReloadSession {
                 ));
                 let session = live.host.as_ref().and_then(|h| h.borrow().session());
                 if let Some(bytes) = session.and_then(|s| s.borrow().snapshot()) {
-                    snapshot.games.push(GameEntry {
+                    snapshot.sessions.push(SessionEntry {
                         mount: at,
                         snapshot: bytes,
                     });
@@ -1094,7 +1094,7 @@ impl HotReloadSession {
                         changed = true;
                     }
                 }
-                Incoming::Game(query) => {
+                Incoming::Session(query) => {
                     self.queries.push(query);
                     changed = true;
                 }
@@ -1221,7 +1221,7 @@ impl HotReloadSession {
     /// Commits the staged patches in revision order at the frame boundary
     /// before the windows flush, answering each, up to the first whose
     /// shaders still compile; shows the failures that changed, and answers the
-    /// host's questions about games. A mount recorded since the last adoption
+    /// host's questions about sessions. A mount recorded since the last adoption
     /// is not a window's build (a list row) and is not tracked.
     pub(crate) fn reload(&mut self, windows: &mut [WindowState], assets: &mut Assets) {
         #[cfg(target_arch = "wasm32")]
@@ -1252,7 +1252,7 @@ impl HotReloadSession {
             if let Some(answer) = self.ask(query, windows)
                 && let Some(link) = &mut self.link
             {
-                link.send(RuntimeMessage::Game(answer));
+                link.send(RuntimeMessage::Session(answer));
             }
         }
         if !self.recordings.is_empty() {
@@ -1368,28 +1368,28 @@ impl HotReloadSession {
 
     /// Answers `query` from the first session running its file; a recording
     /// it starts is answered once the session ran the ticks asked for.
-    fn ask(&mut self, query: GameQuery, windows: &[WindowState]) -> Option<GameAnswer> {
+    fn ask(&mut self, query: SessionQuery, windows: &[WindowState]) -> Option<SessionAnswer> {
         let answer = |reply| {
-            Some(GameAnswer {
+            Some(SessionAnswer {
                 id: query.id,
                 reply,
             })
         };
         let sessions = self.file_sessions(query.file.0 as usize, windows);
         let Some(session) = sessions.first() else {
-            return answer(Err(GameRefusal::NotRunning));
+            return answer(Err(SessionRefusal::NotRunning));
         };
         match query.ask {
-            GameAsk::Peek { system, state } => {
+            SessionAsk::Peek { system, state } => {
                 answer(session.borrow().peek(&system, &state).map(|(value, tick)| {
-                    GameReply::State {
+                    SessionReply::State {
                         value: value.encode(),
                         tick,
                         sessions: sessions.len() as u32,
                     }
                 }))
             }
-            GameAsk::Record { span } => match session.borrow_mut().start_recording(span) {
+            SessionAsk::Record { span } => match session.borrow_mut().start_recording(span) {
                 Ok(until) => {
                     self.recordings.push(Recording {
                         id: query.id,
@@ -1400,7 +1400,7 @@ impl HotReloadSession {
                 }
                 Err(refusal) => answer(Err(refusal)),
             },
-            GameAsk::Replay { millis } => answer(replay(&sessions, millis)),
+            SessionAsk::Replay { millis } => answer(replay(&sessions, millis)),
         }
     }
 
@@ -1413,13 +1413,15 @@ impl HotReloadSession {
                     None => return true,
                     // What the frame holds besides the tape fits in a few
                     // bytes.
-                    Some(Ok(tape)) if tape.len() <= MAX_FRAME - 64 => Ok(GameReply::Tape { tape }),
-                    Some(Ok(_)) => Err(GameRefusal::TooLarge),
+                    Some(Ok(tape)) if tape.len() <= MAX_FRAME - 64 => {
+                        Ok(SessionReply::Tape { tape })
+                    }
+                    Some(Ok(_)) => Err(SessionRefusal::TooLarge),
                     Some(Err(refusal)) => Err(refusal),
                 },
-                None => Err(GameRefusal::Ended),
+                None => Err(SessionRefusal::Ended),
             };
-            answers.push(GameAnswer {
+            answers.push(SessionAnswer {
                 id: recording.id,
                 reply,
             });
@@ -1427,7 +1429,7 @@ impl HotReloadSession {
         });
         if let Some(link) = &mut self.link {
             for answer in answers {
-                link.send(RuntimeMessage::Game(answer));
+                link.send(RuntimeMessage::Session(answer));
             }
         }
     }
@@ -1454,12 +1456,12 @@ impl HotReloadSession {
             });
         }
         let last_good = identity.current_revision;
-        let mut games = staged.games;
+        let mut swaps = staged.swaps;
         // Systems first: every session's swap is proved before anything
         // commits, so a fault refuses the revision with nothing changed.
-        // A game replaying a tape is deterministic replay: a live patch would
+        // A session replaying a tape is deterministic replay: a live patch would
         // change what the tape reproduces.
-        if let Some((path, code, why)) = self.refusing(&games, windows) {
+        if let Some((path, code, why)) = self.refusing(&swaps, windows) {
             let line = format!("{path}: {why}");
             if let Some(link) = &mut self.link {
                 link.send(RuntimeMessage::Log {
@@ -1475,7 +1477,7 @@ impl HotReloadSession {
                 last_good_revision: last_good,
             });
         }
-        let proved = match self.prove_games(&mut games, windows) {
+        let proved = match self.prove_swaps(&mut swaps, windows) {
             Ok(proved) => proved,
             Err(line) => {
                 if let Some(link) = &mut self.link {
@@ -1607,18 +1609,18 @@ impl HotReloadSession {
             self.scratch.clear();
             resources.push(commit);
         }
-        // The views committed: the games swap with them.
-        let mut swapped: Vec<GameCommit> = Vec::with_capacity(games.len());
+        // The views committed: the sessions swap with them.
+        let mut swapped: Vec<SessionSwapped> = Vec::with_capacity(swaps.len());
         for proof in proved {
-            let game = &games[proof.game];
+            let swap = &swaps[proof.swap];
             let swap = proof.session.borrow_mut().commit(proof.proved, revision.0);
-            let file = FileId(game.file as u32);
+            let file = FileId(swap.file as u32);
             let commit = match swapped.iter_mut().find(|c| c.file == file) {
                 Some(commit) => commit,
                 None => {
-                    swapped.push(GameCommit {
+                    swapped.push(SessionSwapped {
                         file,
-                        tier: game.tier,
+                        tier: swap.tier,
                         sessions: 0,
                         tick: swap.tick,
                         carried: 0,
@@ -1639,7 +1641,7 @@ impl HotReloadSession {
             files,
             notices,
             state_resets,
-            games: swapped,
+            swaps: swapped,
             resources,
             timings: PatchTimings {
                 decode_us: micros(staged.decode),
@@ -1668,46 +1670,46 @@ impl HotReloadSession {
         sessions
     }
 
-    /// The path of a file of `games` one of whose sessions takes no live
+    /// The path of a file of `swaps` one of whose sessions takes no live
     /// patch now, with the refusal code and reason.
     fn refusing(
         &self,
-        games: &[StagedGame],
+        swaps: &[StagedSwap],
         windows: &[WindowState],
     ) -> Option<(&str, &'static str, &'static str)> {
-        games.iter().find_map(|game| {
+        swaps.iter().find_map(|swap| {
             let (code, why) = self
-                .file_sessions(game.file, windows)
+                .file_sessions(swap.file, windows)
                 .iter()
                 .find_map(|session| session.borrow().refuses_patch())?;
-            Some((&*self.files[game.file].entry.path, code, why))
+            Some((&*self.files[swap.file].entry.path, code, why))
         })
     }
 
-    /// Proves the swap of each game of a patch on every session running its
+    /// Proves each swap of a patch on every session running its
     /// file, in the windows' order: the proved swaps, or the line saying
-    /// which game faulted, every swap proved before it put back.
-    fn prove_games(
+    /// which session faulted, every swap proved before it put back.
+    fn prove_swaps(
         &self,
-        games: &mut [StagedGame],
+        swaps: &mut [StagedSwap],
         windows: &[WindowState],
     ) -> Result<Vec<ProvedSwap>, String> {
         let mut proved: Vec<ProvedSwap> = Vec::new();
-        for (index, game) in games.iter_mut().enumerate() {
+        for (index, swap) in swaps.iter_mut().enumerate() {
             // A mount whose session did not start gets one with its view.
-            for session in self.file_sessions(game.file, windows) {
+            for session in self.file_sessions(swap.file, windows) {
                 if proved.iter().any(|p| Rc::ptr_eq(&p.session, &session)) {
                     continue;
                 }
-                let staged = match game.staged.take() {
+                let staged = match swap.staged.take() {
                     Some(staged) => Ok(staged),
-                    None => session.borrow().stage(&game.module),
+                    None => session.borrow().stage(&swap.module),
                 };
                 let result =
-                    staged.and_then(|staged| session.borrow_mut().prepare(staged, game.tier));
+                    staged.and_then(|staged| session.borrow_mut().prepare(staged, swap.tier));
                 match result {
                     Ok(proof) => proved.push(ProvedSwap {
-                        game: index,
+                        swap: index,
                         session,
                         proved: proof,
                     }),
@@ -1715,8 +1717,8 @@ impl HotReloadSession {
                         for proof in proved.into_iter().rev() {
                             proof.session.borrow_mut().abort(proof.proved);
                         }
-                        let path = &self.files[game.file].entry.path;
-                        return Err(format!("{path}: the game was not swapped: {why}"));
+                        let path = &self.files[swap.file].entry.path;
+                        return Err(format!("{path}: the session was not swapped: {why}"));
                     }
                 }
             }
@@ -1724,9 +1726,9 @@ impl HotReloadSession {
         Ok(proved)
     }
 
-    /// Sends the host `lines`, the faults the games raised this frame: the
+    /// Sends the host `lines`, the faults the sessions raised this frame: the
     /// lines it could not send, there being no dev channel.
-    pub(crate) fn forward_game_faults(&mut self, lines: Vec<String>) -> Vec<String> {
+    pub(crate) fn forward_session_faults(&mut self, lines: Vec<String>) -> Vec<String> {
         let Some(link) = &mut self.link else {
             return lines;
         };
@@ -1781,7 +1783,7 @@ fn stage(
         .iter()
         .fold(Domains::NONE, |domains, s| domains.with(s.domain()));
     let mut views = Vec::new();
-    let mut games = Vec::new();
+    let mut swaps = Vec::new();
     for section in bundle.sections {
         match section {
             PatchSection::Ui(ui) => {
@@ -1802,19 +1804,19 @@ fn stage(
             // Loaded above, from the blobs the link assembled.
             PatchSection::Resource(_) => {}
             PatchSection::System(systems) => {
-                for game in systems.games {
-                    let file = game.file.0 as usize;
+                for swap in systems.swaps {
+                    let file = swap.file.0 as usize;
                     if file >= files.len() {
                         return Err(refuse(NACK_UNKNOWN_FILE));
                     }
-                    // A game swaps with its view, whose behavior is its
+                    // A file's systems swap with its view, whose behavior is its
                     // candidate module.
                     let module = views
                         .iter()
                         .find(|view| view.file == file)
                         .and_then(|view| view.candidate.module())
                         .filter(|module| !module.systems().is_empty())
-                        .filter(|_| !games.iter().any(|g: &StagedGame| g.file == file))
+                        .filter(|_| !swaps.iter().any(|g: &StagedSwap| g.file == file))
                         .cloned()
                         .ok_or_else(|| refuse(NACK_UNLOADABLE_SYSTEM))?;
                     // Linked as the file's live view is: a patch cannot reach a
@@ -1824,9 +1826,9 @@ fn stage(
                         .ok_or(())
                         .and_then(|host| (host.stage)(&module, &natives).map_err(|_| ()))
                         .map_err(|()| refuse(NACK_UNLOADABLE_SYSTEM))?;
-                    games.push(StagedGame {
+                    swaps.push(StagedSwap {
                         file,
-                        tier: game.tier,
+                        tier: swap.tier,
                         module,
                         staged: Some(staged),
                     });
@@ -1839,7 +1841,7 @@ fn stage(
         next_revision: bundle.next_revision,
         domains,
         views,
-        games,
+        swaps,
         assets,
         fonts,
         decode: Duration::ZERO,
@@ -1910,18 +1912,18 @@ fn shader_work(
 fn replay(
     sessions: &[viso_view::SharedSession],
     millis: Option<u64>,
-) -> Result<GameReply, GameRefusal> {
+) -> Result<SessionReply, SessionRefusal> {
     let starts = sessions
         .iter()
         .map(|session| session.borrow().replay_start(millis))
-        .collect::<Result<Vec<u64>, GameRefusal>>()?;
+        .collect::<Result<Vec<u64>, SessionRefusal>>()?;
     let mut first = None;
     for (session, tick) in sessions.iter().zip(starts) {
         let replayed = session.borrow_mut().replay_from(tick)?;
         first.get_or_insert(replayed);
     }
-    let (from, ticks) = first.ok_or(GameRefusal::NotRunning)?;
-    Ok(GameReply::Replayed {
+    let (from, ticks) = first.ok_or(SessionRefusal::NotRunning)?;
+    Ok(SessionReply::Replayed {
         from,
         ticks,
         sessions: sessions.len() as u32,
@@ -4764,7 +4766,7 @@ mod tests {
     mod games {
         use viso_behavior::Value;
         use viso_dsl::hotreload::game_patch;
-        use viso_view::dev::wire::{GameTier, Rebuild, SystemPatch};
+        use viso_view::dev::wire::{Rebuild, SessionTier, SystemPatch};
 
         use super::*;
 
@@ -4795,7 +4797,7 @@ mod tests {
             ) {
                 patch
                     .sections
-                    .push(PatchSection::System(SystemPatch { games: vec![entry] }));
+                    .push(PatchSection::System(SystemPatch { swaps: vec![entry] }));
             }
             HostMessage::Patch(patch)
         }
@@ -4860,12 +4862,12 @@ mod tests {
                 ack.applied_domains,
                 Domains::NONE.with(Domain::Ui).with(Domain::System)
             );
-            let [commit] = ack.games[..] else {
-                panic!("one game: {:?}", ack.games);
+            let [commit] = ack.swapped[..] else {
+                panic!("one game: {:?}", ack.swapped);
             };
             assert_eq!(
                 (commit.tier, commit.sessions, commit.tick, commit.reset),
-                (GameTier::Logic, 1, 3, 0)
+                (SessionTier::Logic, 1, 3, 0)
             );
             assert_eq!(commit.carried, 3, "steps, jumps and pauses");
             assert_eq!(
@@ -4928,8 +4930,8 @@ mod tests {
             };
             edits.acked();
             assert_eq!(
-                (ack.games[0].tier, ack.games[0].tick),
-                (GameTier::Logic, 31)
+                (ack.swapped[0].tier, ack.swapped[0].tick),
+                (SessionTier::Logic, 31)
             );
             let mut fast = 0.0;
             for _ in 0..30 {
@@ -5031,12 +5033,12 @@ mod tests {
                 panic!("not applied");
             };
             assert_eq!(
-                ack.games[0].tier,
-                GameTier::WorldRebuild {
+                ack.swapped[0].tier,
+                SessionTier::WorldRebuild {
                     keep: Rebuild::KeepCharacters
                 }
             );
-            assert_eq!((ack.games[0].tick, ack.games[0].characters), (0, 1));
+            assert_eq!((ack.swapped[0].tick, ack.swapped[0].characters), (0, 1));
             assert_eq!(state(&ws, "steps"), Value::Int(0), "the World starts over");
         }
 
@@ -5085,16 +5087,16 @@ mod tests {
             session: &mut HotReloadSession,
             host: &mut Host,
             ws: &mut WindowState,
-            query: GameQuery,
+            query: SessionQuery,
         ) {
-            host.send(&HostMessage::Game(query));
+            host.send(&HostMessage::Session(query));
             until(session, |s| !s.queries.is_empty());
             session.reload(std::slice::from_mut(ws), &mut Assets::default());
         }
 
-        fn answered(host: &mut Host) -> GameAnswer {
+        fn answered(host: &mut Host) -> SessionAnswer {
             match host.read() {
-                Some(RuntimeMessage::Game(answer)) => answer,
+                Some(RuntimeMessage::Session(answer)) => answer,
                 other => panic!("not an answer: {other:?}"),
             }
         }
@@ -5106,10 +5108,10 @@ mod tests {
             for _ in 0..3 {
                 ws.store.run_frame_clients(TICK);
             }
-            let peek = |id, system: &str, state: &str| GameQuery {
+            let peek = |id, system: &str, state: &str| SessionQuery {
                 id,
                 file: edits.file,
-                ask: GameAsk::Peek {
+                ask: SessionAsk::Peek {
                     system: system.into(),
                     state: state.into(),
                 },
@@ -5117,7 +5119,7 @@ mod tests {
             ask(&mut session, &mut host, &mut ws, peek(7, "Runner", "steps"));
             let answer = answered(&mut host);
             assert_eq!(answer.id, 7);
-            let Ok(GameReply::State {
+            let Ok(SessionReply::State {
                 value,
                 tick,
                 sessions,
@@ -5129,13 +5131,13 @@ mod tests {
             assert_eq!((tick, sessions), (3, 1));
 
             ask(&mut session, &mut host, &mut ws, peek(8, "Runner", "speed"));
-            assert_eq!(answered(&mut host).reply, Err(GameRefusal::UnknownState));
-            let elsewhere = GameQuery {
+            assert_eq!(answered(&mut host).reply, Err(SessionRefusal::UnknownState));
+            let elsewhere = SessionQuery {
                 file: FileId(9),
                 ..peek(9, "Runner", "steps")
             };
             ask(&mut session, &mut host, &mut ws, elsewhere);
-            assert_eq!(answered(&mut host).reply, Err(GameRefusal::NotRunning));
+            assert_eq!(answered(&mut host).reply, Err(SessionRefusal::NotRunning));
         }
 
         /// After a logic reload, a replay runs the play the game kept again
@@ -5159,13 +5161,13 @@ mod tests {
             assert!(matches!(host.read(), Some(RuntimeMessage::Ack(_))));
             assert_eq!(state(&ws, "steps"), Value::Int(20), "the old code ran");
 
-            let replay = |id, millis| GameQuery {
+            let replay = |id, millis| SessionQuery {
                 id,
                 file: edits.file,
-                ask: GameAsk::Replay { millis },
+                ask: SessionAsk::Replay { millis },
             };
             ask(&mut session, &mut host, &mut ws, replay(1, None));
-            let Ok(GameReply::Replayed {
+            let Ok(SessionReply::Replayed {
                 from,
                 ticks,
                 sessions,
@@ -5186,12 +5188,12 @@ mod tests {
             ask(&mut session, &mut host, &mut ws, replay(2, Some(60_000)));
             assert!(matches!(
                 answered(&mut host).reply,
-                Ok(GameReply::Replayed { from: f, .. }) if f == from
+                Ok(SessionReply::Replayed { from: f, .. }) if f == from
             ));
 
             game.borrow_mut().scheduler_mut().drop_history();
             ask(&mut session, &mut host, &mut ws, replay(3, Some(1000)));
-            assert_eq!(answered(&mut host).reply, Err(GameRefusal::NoHistory));
+            assert_eq!(answered(&mut host).reply, Err(SessionRefusal::NoHistory));
         }
 
         #[test]
@@ -5202,10 +5204,10 @@ mod tests {
             for _ in 0..5 {
                 ws.store.run_frame_clients(TICK);
             }
-            let record = |id, span| GameQuery {
+            let record = |id, span| SessionQuery {
                 id,
                 file: edits.file,
-                ask: GameAsk::Record { span },
+                ask: SessionAsk::Record { span },
             };
             // 50 ms at 60 Hz: three ticks.
             ask(
@@ -5221,7 +5223,7 @@ mod tests {
                 &mut ws,
                 record(2, RecordSpan::Ticks(9)),
             );
-            assert_eq!(answered(&mut host).reply, Err(GameRefusal::Recording));
+            assert_eq!(answered(&mut host).reply, Err(SessionRefusal::Recording));
 
             ws.store.run_frame_clients(TICK);
             ws.store.frame_clients_key(viso_ui::input::Key::Space, true);
@@ -5233,7 +5235,7 @@ mod tests {
             ws.store.run_frame_clients(TICK);
             session.reload(std::slice::from_mut(&mut ws), &mut Assets::default());
             let answer = answered(&mut host);
-            let Ok(GameReply::Tape { tape }) = answer.reply else {
+            let Ok(SessionReply::Tape { tape }) = answer.reply else {
                 panic!("no tape: {answer:?}");
             };
             let tape = viso_game::InputTape::decode(&tape).expect("a tape");
@@ -5272,7 +5274,7 @@ mod tests {
             let Some(RuntimeMessage::Restored(report)) = host.read() else {
                 panic!("no restore report");
             };
-            let [game] = report.games[..] else {
+            let [game] = report.restored[..] else {
                 panic!("{report:?}");
             };
             assert_eq!((game.sessions, game.reset), (1, 0), "{game:?}");
@@ -5287,9 +5289,9 @@ mod tests {
                 unreachable!()
             };
             patch.sections = vec![PatchSection::System(SystemPatch {
-                games: vec![viso_view::dev::wire::GamePatch {
+                swaps: vec![viso_view::dev::wire::SessionPatch {
                     file: edits.file,
-                    tier: GameTier::Logic,
+                    tier: SessionTier::Logic,
                 }],
             })];
             let answer = apply(&mut session, &mut host, &mut ws, &HostMessage::Patch(patch));

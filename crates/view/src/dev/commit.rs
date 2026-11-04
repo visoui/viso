@@ -440,7 +440,7 @@ fn rebuild(
     if let (Some((parent, before)), Some(root)) = (placement, new_root) {
         rt.store.arena_insert_before(parent, root, before);
     }
-    // The game the view runs is the root's: it carries over to the rebuilt
+    // The session the view runs is the root's: it carries over to the rebuilt
     // root rather than starting again.
     if let (Some(old), Some(new)) = (old_root, new_root) {
         rt.store.move_frame_client(old, new);
@@ -1291,7 +1291,7 @@ fn mount_behavior(
     if host.is_none()
         && let Some(root) = rt.root
     {
-        // A view without behavior runs no game.
+        // A view without behavior runs no session.
         rt.store.remove_frame_client(root);
     }
     if let Some(host) = &host {

@@ -2,8 +2,8 @@
 //! dev runtime.
 //!
 //! The host and the runtime speak the framed messages of [`wire`]; a patch
-//! carries the typed UI and game sections of [`patch`] and the asset blobs of
-//! [`resource`]; a game answers the queries of [`query`]. What a running app
+//! carries the typed UI and system sections of [`patch`] and the asset blobs of
+//! [`resource`]; a session answers the queries of [`query`]. What a running app
 //! reports to a tool is data here too: its [`inspect`]ion census and node
 //! details, its [`profile`] frames, the headless scenario a run follows
 //! ([`headless`]) and the UI input [`tape`] it records or replays. The runtime

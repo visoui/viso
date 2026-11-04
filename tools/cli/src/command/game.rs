@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use viso_dev_protocol::wire::{GameAsk, MAX_RECORD_TICKS, RecordSpan};
+use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionAsk};
 use viso_game::scenario::read_tape;
 use viso_project::{LockGuard, LockKind, Target};
 
@@ -80,7 +80,7 @@ fn peek(ctx: &Context<'_>, args: &PeekArgs, out: &mut Output) -> u8 {
         Ok(endpoint) => endpoint,
         Err(code) => return code,
     };
-    let ask = GameAsk::Peek {
+    let ask = SessionAsk::Peek {
         system: system.to_owned(),
         state: state.to_owned(),
     };
@@ -162,7 +162,7 @@ fn record(ctx: &Context<'_>, args: &RecordArgs, out: &mut Output) -> u8 {
     );
     let ask = ControlAsk::Game {
         game: args.game.clone(),
-        ask: GameAsk::Record { span },
+        ask: SessionAsk::Record { span },
     };
     let reply = control::call(&endpoint, ask, None);
     let (file, bytes) = match reply {
@@ -249,7 +249,7 @@ fn replay(ctx: &Context<'_>, args: &ReplayArgs, out: &mut Output) -> u8 {
     };
     let ask = ControlAsk::Game {
         game: args.game.clone(),
-        ask: GameAsk::Replay { millis },
+        ask: SessionAsk::Replay { millis },
     };
     match control::call(&endpoint, ask, Some(PEEK_WAIT)) {
         Ok(ControlReply::Replayed {
