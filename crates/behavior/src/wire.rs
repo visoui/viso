@@ -555,7 +555,7 @@ fn write_chunk(enc: &mut Encoder, c: &Chunk) {
             enc.write_u8(BODY_COMPILED);
             write_list(enc, &compiled.consts, write_value);
             let reads = &compiled.reads;
-            for slots in [&reads.states, &reads.inputs, &reads.calls] {
+            for slots in [&reads.states, &reads.inputs, &reads.calls, &reads.natives] {
                 write_list(enc, slots, |enc, w| enc.write_varint(u64::from(*w)));
             }
             enc.write_bool(reads.opaque);
@@ -604,12 +604,14 @@ fn read_chunk<'a>(dec: &mut Decoder<'a>, keep: impl Keep<'a>) -> Result<Chunk, D
                 }
             };
             let (states, inputs, calls) = (slots(dec)?, slots(dec)?, slots(dec)?);
+            let natives = slots(dec)?;
             Body::Compiled(Compiled {
                 consts,
                 reads: BodyReads {
                     states,
                     inputs,
                     calls,
+                    natives,
                     opaque: dec.read_bool()?,
                 },
             })

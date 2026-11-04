@@ -581,7 +581,7 @@ impl Vm {
     pub fn new(module: Rc<Module>, budget: Budget) -> Vm {
         Vm {
             linked: vec![None; module.natives().len()].into(),
-            graph: Rc::new(ReadGraph::new(&module)),
+            graph: Rc::new(ReadGraph::new(&module, |_| false)),
             memo: false,
             module,
             budget,
@@ -735,6 +735,17 @@ impl Vm {
             .collect::<Result<_, _>>()?;
         self.linked = linked;
         self.granted = capabilities.iter().map(|&c| c.into()).collect();
+        // The `@const` natives are known now: constants calling them cache.
+        let graph = ReadGraph::new(&self.module, |i| {
+            self.linked
+                .get(i as usize)
+                .copied()
+                .flatten()
+                .is_some_and(|l| l.function.constant && l.denied.is_none())
+        });
+        if graph != *self.graph {
+            self.graph = Rc::new(graph);
+        }
         Ok(())
     }
 

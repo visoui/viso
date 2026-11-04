@@ -47,5 +47,9 @@ harness = false
 name = "game_ecs"
 harness = false
 
+[[bench]]
+name = "game_const"
+harness = false
+
 [lints]
 workspace = true

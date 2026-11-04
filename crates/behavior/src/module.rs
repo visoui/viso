@@ -164,8 +164,8 @@ pub struct Compiled {
 }
 
 /// What one body reads directly: the operands of its `LoadState` and
-/// `LoadInput` instructions, the chunks it calls or makes closures of, and
-/// whether it calls a closure value.
+/// `LoadInput` instructions, the chunks it calls or makes closures of, the
+/// natives it calls, and whether it calls a closure value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BodyReads {
     /// The state slots, ascending.
@@ -174,6 +174,8 @@ pub struct BodyReads {
     pub inputs: Box<[u32]>,
     /// The chunks called or closed over, ascending.
     pub calls: Box<[u32]>,
+    /// The native imports called, ascending.
+    pub natives: Box<[u32]>,
     /// Whether it calls a closure value, whose reads are not known.
     pub opaque: bool,
 }
@@ -184,6 +186,7 @@ impl BodyReads {
         let mut states = alloc::collections::BTreeSet::new();
         let mut inputs = alloc::collections::BTreeSet::new();
         let mut calls = alloc::collections::BTreeSet::new();
+        let mut natives = alloc::collections::BTreeSet::new();
         let mut opaque = false;
         for op in code.ops.iter() {
             match *op {
@@ -196,6 +199,9 @@ impl BodyReads {
                 Op::Call { ext, .. } | Op::Closure { ext, .. } => {
                     calls.insert(code.ext[ext as usize]);
                 }
+                Op::Native { ext, .. } => {
+                    natives.insert(code.ext[ext as usize]);
+                }
                 Op::CallValue { .. } => opaque = true,
                 _ => {}
             }
@@ -204,6 +210,7 @@ impl BodyReads {
             states: states.into_iter().collect(),
             inputs: inputs.into_iter().collect(),
             calls: calls.into_iter().collect(),
+            natives: natives.into_iter().collect(),
             opaque,
         }
     }
@@ -1056,6 +1063,7 @@ fn verify_chunk(index: u32, chunk: &Chunk, limits: &Limits) -> Result<(), Verify
             if !within(&reads.states, limits.states)
                 || !within(&reads.inputs, limits.inputs)
                 || !within(&reads.calls, limits.chunks.len())
+                || !within(&reads.natives, limits.natives.len())
             {
                 return Err(fail(None, "the compiled body reads out of range".into()));
             }

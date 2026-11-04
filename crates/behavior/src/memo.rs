@@ -12,6 +12,10 @@
 //!
 //! A computed whose body, or anything it calls, invokes a closure value is not
 //! cached: the callee is not known statically, so neither are its reads.
+//!
+//! A zero-argument `const` that reads no slot and calls only `@const`
+//! natives is cached the same way, with no slot invalidating it: an instance
+//! evaluates it once, on its first read.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
@@ -29,6 +33,8 @@ pub struct Reads {
     pub states: Vec<u32>,
     /// The input slots, ascending.
     pub inputs: Vec<u32>,
+    /// The native imports it calls, ascending.
+    pub natives: Vec<u32>,
     /// Whether it calls a closure value, whose reads are not known statically.
     pub opaque: bool,
 }
@@ -37,6 +43,7 @@ pub struct Reads {
 pub(crate) fn reads(module: &Module, chunk: u32) -> Reads {
     let mut states = BTreeSet::new();
     let mut inputs = BTreeSet::new();
+    let mut natives = BTreeSet::new();
     let mut opaque = false;
     let mut seen = vec![false; module.chunks().len()];
     let mut pending = vec![chunk];
@@ -61,6 +68,9 @@ pub(crate) fn reads(module: &Module, chunk: u32) -> Reads {
                         Op::Call { ext, .. } | Op::Closure { ext, .. } => {
                             pending.push(code.ext[ext as usize]);
                         }
+                        Op::Native { ext, .. } => {
+                            natives.insert(code.ext[ext as usize]);
+                        }
                         Op::CallValue { .. } => opaque = true,
                         _ => {}
                     }
@@ -71,6 +81,7 @@ pub(crate) fn reads(module: &Module, chunk: u32) -> Reads {
                 states.extend(reads.states.iter().copied());
                 inputs.extend(reads.inputs.iter().copied());
                 pending.extend(reads.calls.iter().copied());
+                natives.extend(reads.natives.iter().copied());
                 opaque |= reads.opaque;
             }
             Body::Missing(_) => {}
@@ -79,6 +90,7 @@ pub(crate) fn reads(module: &Module, chunk: u32) -> Reads {
     Reads {
         states: states.into_iter().collect(),
         inputs: inputs.into_iter().collect(),
+        natives: natives.into_iter().collect(),
         opaque,
     }
 }
@@ -101,14 +113,16 @@ pub(crate) struct ReadGraph {
 }
 
 impl ReadGraph {
-    /// The read graph of `module`. Cold: it walks every computed's calls once.
-    pub(crate) fn new(module: &Module) -> ReadGraph {
+    /// The read graph of `module`, whose native import `i` is `@const` when
+    /// `constant(i)`. Cold: it walks every computed's and constant's calls
+    /// once.
+    pub(crate) fn new(module: &Module, constant: impl Fn(u32) -> bool) -> ReadGraph {
         let mut entry = vec![UNCACHED; module.chunks().len()];
         let mut by_state: Vec<Vec<u32>> = Vec::new();
         let mut by_input: Vec<Vec<u32>> = Vec::new();
         let mut entries = 0;
         for (index, chunk) in module.chunks().iter().enumerate() {
-            let cacheable = chunk.kind == ChunkKind::Computed
+            let cacheable = matches!(chunk.kind, ChunkKind::Computed | ChunkKind::Const)
                 && chunk.params == 0
                 && chunk.captures.is_empty()
                 && chunk.body.exists();
@@ -117,6 +131,14 @@ impl ReadGraph {
             }
             let read = reads(module, index as u32);
             if read.opaque {
+                continue;
+            }
+            // A constant is cached when its value cannot change: it reads no
+            // slot and calls only `@const` natives. Nothing invalidates it.
+            let fixed = read.states.is_empty()
+                && read.inputs.is_empty()
+                && read.natives.iter().all(|&i| constant(i));
+            if chunk.kind == ChunkKind::Const && !fixed {
                 continue;
             }
             let id = entries as u32;

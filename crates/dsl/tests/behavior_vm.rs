@@ -1071,3 +1071,51 @@ fn a_member_const_is_a_constant_of_its_owner() {
     vm.call(&mut c, go, &[]).expect("go");
     assert_eq!(c.states(), &[Value::Int(9)]);
 }
+
+const CONSTS: &str = r#"
+import viso::input::KeySet;
+import viso::text::upper;
+
+const KEYS: KeySet = KeySet::wasd();
+const SIX: I64 = 2 * 3;
+const LOUD: String = upper("a");
+
+component K {
+    state n = 0;
+    state s = "";
+    action go() {
+        let k = KEYS;
+        n = SIX;
+        s = LOUD;
+    }
+    view { Text("x") }
+}
+"#;
+
+#[test]
+fn a_constant_of_const_natives_is_evaluated_once() {
+    let module = module(CONSTS);
+    let index = module.component("K").expect("component");
+    let chunk = |name: &str| {
+        module
+            .chunks()
+            .iter()
+            .position(|c| c.kind == viso_behavior::ChunkKind::Const && c.name.ends_with(name))
+            .expect("the constant's chunk") as u32
+    };
+    let (keys, six, loud) = (chunk("KEYS"), chunk("SIX"), chunk("LOUD"));
+    let mut vm = Vm::new(Rc::clone(&module), Budget::default());
+    vm.link(&Natives::standard(), &[]).expect("link");
+    let mut k = vm.instantiate(index, []).expect("instantiate");
+    call(&mut vm, &mut k, "go", &[]).expect("go");
+    let first = vm.cost().instructions;
+    assert!(k.is_cached(keys) && k.is_cached(six));
+    // `upper` is no `@const` native: its constant runs on every read.
+    assert!(!k.is_cached(loud));
+    assert_eq!(k.states()[0], Value::Int(6));
+    call(&mut vm, &mut k, "go", &[]).expect("go");
+    assert!(
+        vm.cost().instructions < first,
+        "the cached reads run no code"
+    );
+}
