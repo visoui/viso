@@ -5,7 +5,7 @@
 //! Run release (`cargo bench -p viso-game --bench game_ecs`).
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use viso_game::ecs::{Commands, ComponentStore, FieldKind, Query, Token};
+use viso_game::ecs::{Commands, ComponentStore, FieldKind, Moment, Query, Token};
 
 const N: usize = 100_000;
 
@@ -29,7 +29,7 @@ fn store() -> (ComponentStore, Commands) {
             .unwrap();
         }
     }
-    store.commit(&mut commands, 0);
+    store.commit(&mut commands, Moment::default());
     (store, commands)
 }
 
@@ -64,7 +64,7 @@ fn bench(c: &mut Criterion) {
                     }
                 }
             }
-            store.commit(&mut commands, tick);
+            store.commit(&mut commands, Moment::new(tick, 0));
         });
     });
     let (mut x, mut y) = (vec![0.0f32; N], vec![0.0f32; N]);

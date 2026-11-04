@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use super::component::{Component, ComponentId, Field, FieldType, Token};
+use super::event::EventId;
 use super::store::ComponentStore;
 use crate::EntityId;
 
@@ -29,6 +30,11 @@ pub(crate) enum Op {
         component: ComponentId,
         field: u16,
         token: Token,
+    },
+    /// The event's tokens start at `start`.
+    Emit {
+        event: EventId,
+        start: u32,
     },
     Add {
         id: EntityId,
@@ -120,6 +126,10 @@ pub enum CommandError {
     UnknownComponent(ComponentId),
     /// The value is not one of the component's fields, in order.
     Mismatch(ComponentId),
+    /// No event type of the store has this id.
+    UnknownEvent(EventId),
+    /// The value is not one of the event's fields, in order.
+    EventMismatch(EventId),
     /// Every entity index is taken.
     Exhausted,
 }
@@ -129,6 +139,8 @@ impl core::fmt::Display for CommandError {
         match self {
             CommandError::UnknownComponent(c) => write!(f, "no component type {}", c.index()),
             CommandError::Mismatch(c) => write!(f, "the value is not a component {}", c.index()),
+            CommandError::UnknownEvent(e) => write!(f, "no event type {}", e.index()),
+            CommandError::EventMismatch(e) => write!(f, "the value is not an event {}", e.index()),
             CommandError::Exhausted => f.write_str("every entity index is taken"),
         }
     }
@@ -249,6 +261,56 @@ impl<'a> Writer<'a> {
         self.buffer.ops.push(Op::Insert {
             id,
             component,
+            start: start as u32,
+        });
+        Ok(())
+    }
+
+    /// Sends the `event` `value`: it lands at the commit.
+    ///
+    /// # Errors
+    ///
+    /// `value` is no value of `event`.
+    pub fn emit(&mut self, event: EventId, value: &[Token]) -> Result<(), CommandError> {
+        let queue = self
+            .store
+            .events
+            .get(event.0 as usize)
+            .ok_or(CommandError::UnknownEvent(event))?;
+        if !queue.info.accepts(value) {
+            return Err(CommandError::EventMismatch(event));
+        }
+        let b = &mut *self.buffer;
+        let start = b.tokens.len() as u32;
+        b.tokens.extend_from_slice(value);
+        b.ops.push(Op::Emit { event, start });
+        Ok(())
+    }
+
+    /// Sends the Rust record `value` as an `event`.
+    ///
+    /// # Errors
+    ///
+    /// `event` is not `T`'s.
+    pub fn emit_type<T: Component>(
+        &mut self,
+        event: EventId,
+        value: &T,
+    ) -> Result<(), CommandError> {
+        let queue = self
+            .store
+            .events
+            .get(event.0 as usize)
+            .ok_or(CommandError::UnknownEvent(event))?;
+        let b = &mut *self.buffer;
+        let start = b.tokens.len();
+        value.write(&mut b.tokens);
+        if !queue.info.accepts(&b.tokens[start..]) {
+            b.tokens.truncate(start);
+            return Err(CommandError::EventMismatch(event));
+        }
+        b.ops.push(Op::Emit {
+            event,
             start: start as u32,
         });
         Ok(())

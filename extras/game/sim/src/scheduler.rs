@@ -22,7 +22,7 @@ use super::kit::{Kit, Stage};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::snapshot::{GameSnapshot, Restored, SystemState};
-use super::system::{RustSystem, SystemCx, SystemPhase, build_with};
+use super::system::{COLLISION_POINT, RustSystem, START_POINT, SystemCx, SystemPhase, build_with};
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
 use super::world::Bodies;
 use super::{
@@ -739,7 +739,7 @@ impl Scheduler {
         }
         let tick = self.clock.tick();
         let mark = self.world.mark();
-        self.world.stamp(tick);
+        self.world.stamp(tick, START_POINT);
         self.sequences.fill(0);
         object::<GameStart>(&self.cx.game_start).tick.set(tick);
         let mut left = self.budget;
@@ -1461,7 +1461,7 @@ impl Scheduler {
             };
             history.input_mut().observe(tick, bits, input.move_axes());
         }
-        self.world.begin_tick(tick);
+        self.world.begin_tick(tick, SystemPhase::Fixed.point());
         mem::swap(&mut self.collisions, &mut self.delivering);
         let mut left = self.budget;
         self.sequences.fill(0);
@@ -1484,6 +1484,7 @@ impl Scheduler {
         }
         self.world.commit();
         if running && (!self.hooks.pre.is_empty() || self.runs_rust(SystemPhase::PrePhysics)) {
+            self.world.enter(SystemPhase::PrePhysics.point());
             running = self.run_phase(Around::Pre, &mut left);
             if running {
                 self.run_rust_phase(SystemPhase::PrePhysics);
@@ -1493,10 +1494,12 @@ impl Scheduler {
         self.world
             .step(self.clock.fixed_dt() as f32, &mut self.delivering);
         if running && !self.hooks.collision.is_empty() {
+            self.world.enter(COLLISION_POINT);
             running = self.deliver_collisions(tick, &mut left);
             self.world.commit();
         }
         if running && (!self.hooks.post.is_empty() || self.runs_rust(SystemPhase::PostPhysics)) {
+            self.world.enter(SystemPhase::PostPhysics.point());
             if self.run_phase(Around::Post, &mut left) {
                 self.run_rust_phase(SystemPhase::PostPhysics);
             }
@@ -1526,7 +1529,7 @@ impl Scheduler {
         let k = self.rust.len() - 1;
         let faults = self.faults.len();
         let started = self.init_rust(k).and_then(|()| {
-            self.world.stamp(self.clock.tick());
+            self.world.stamp(self.clock.tick(), START_POINT);
             self.run_rust(k, true);
             self.faults.drain(faults..).next().map_or(Ok(()), Err)
         });
@@ -1596,10 +1599,12 @@ impl Scheduler {
         let frame = object::<FixedFrame>(&self.cx.fixed_frame);
         let players = &frame.players[..self.players as usize];
         let (tick, dt) = (self.clock.tick(), self.clock.fixed_dt());
+        let point = self.world.moment().point;
         let world = &*self.world;
         let result = world.write_components(writer, |writer| {
             let mut cx = SystemCx {
                 tick,
+                point,
                 dt,
                 players,
                 world,

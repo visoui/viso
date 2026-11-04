@@ -78,7 +78,8 @@ impl Fixture {
     }
 
     fn commit(&mut self) {
-        self.store.commit(&mut self.commands, self.tick);
+        self.store
+            .commit(&mut self.commands, Moment::new(u64::from(self.tick), 0));
         assert!(self.store.is_consistent());
         assert!(self.commands.is_empty());
     }
@@ -427,7 +428,7 @@ fn random_commands_agree_with_a_model_and_round_trip() {
                         }
                     }
                 }
-                Op::Set { .. } => unreachable!(),
+                Op::Set { .. } | Op::Emit { .. } => unreachable!(),
             }
         }
         assert_eq!(f.store.len(), model.len());
@@ -478,4 +479,78 @@ fn a_warm_tick_keeps_every_buffer() {
     assert_eq!(f.commands.buffers[0].ops.capacity(), capacity);
     assert_eq!(f.store.tables.len(), tables);
     assert_eq!(f.store.get(ids[3], hp), Some(3 + 11));
+}
+
+#[test]
+fn events_land_in_writer_then_issue_order_and_are_read_by_window() {
+    let mut f = fixture();
+    let hit = f
+        .store
+        .register_event("Hit", &[("damage", FieldKind::I64)])
+        .unwrap();
+    assert_eq!(
+        f.store.register_event("Hit", &[("damage", FieldKind::I64)]),
+        Ok(hit)
+    );
+    assert!(f.store.register_event("Hit", &[]).is_err());
+    {
+        let mut w = f.commands.writer(&f.store, 1);
+        w.emit(hit, &[Token::I64(3)]).unwrap();
+        assert_eq!(
+            w.emit(hit, &[Token::F32(1.0)]),
+            Err(CommandError::EventMismatch(hit))
+        );
+    }
+    {
+        let mut w = f.commands.writer(&f.store, 0);
+        w.emit(hit, &[Token::I64(1)]).unwrap();
+        w.emit(hit, &[Token::I64(2)]).unwrap();
+    }
+    f.store.commit(&mut f.commands, Moment::new(5, 1));
+    f.write(0, |w, _| w.emit(hit, &[Token::I64(4)]).unwrap());
+    f.store.commit(&mut f.commands, Moment::new(5, 4));
+    let read = |store: &ComponentStore, from: Moment, to: Moment| -> Vec<i64> {
+        store
+            .events(hit, from, to)
+            .map(|t| match t {
+                [Token::I64(d)] => *d,
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    assert_eq!(
+        read(&f.store, Moment::new(4, 1), Moment::new(5, 1)),
+        Vec::<i64>::new()
+    );
+    assert_eq!(
+        read(&f.store, Moment::new(4, 2), Moment::new(5, 2)),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        read(&f.store, Moment::new(5, 1), Moment::new(6, 1)),
+        vec![1, 2, 3, 4]
+    );
+    assert_eq!(
+        read(&f.store, Moment::new(5, 4), Moment::new(6, 4)),
+        vec![4]
+    );
+    assert!(f.store.is_consistent());
+    let mut enc = Encoder::new();
+    f.store.encode(&mut enc);
+    let bytes = enc.into_bytes();
+    let back = ComponentStore::decode(&mut Decoder::new(&bytes)).unwrap();
+    assert_eq!(back, f.store);
+    assert!(f.store.has_events_before(Moment::new(5, 2)));
+    f.store.prune_events(Moment::new(5, 2));
+    assert_eq!(
+        read(&f.store, Moment::default(), Moment::new(9, 0)),
+        vec![4]
+    );
+}
+
+#[test]
+fn moments_order_by_tick_then_point() {
+    assert!(Moment::new(1, 4) < Moment::new(2, 0));
+    assert_eq!(Moment::new(3, 2).tick_before(), Moment::new(2, 2));
+    assert_eq!(Moment::new(0, 2).tick_before(), Moment::default());
 }

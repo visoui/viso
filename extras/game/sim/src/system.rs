@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use viso_behavior::native::Obj;
 
 use crate::InputSnapshot;
-use crate::ecs::{ComponentStore, Writer};
+use crate::ecs::{Component, ComponentStore, EventId, Moment, Token, Writer};
 use crate::world::GameWorld;
 
 /// The phase of a tick a Rust system runs in, after the phase's `.vs`
@@ -22,6 +22,22 @@ pub enum SystemPhase {
     PrePhysics,
     /// With the `PostPhysics` hooks, after the step and its collisions.
     PostPhysics,
+}
+
+/// The commit point of a game's start.
+pub(crate) const START_POINT: u8 = 0;
+/// The commit point of the collision listeners.
+pub(crate) const COLLISION_POINT: u8 = 3;
+
+impl SystemPhase {
+    /// Its commit point within a tick.
+    pub fn point(self) -> u8 {
+        match self {
+            SystemPhase::Fixed => 1,
+            SystemPhase::PrePhysics => 2,
+            SystemPhase::PostPhysics => 4,
+        }
+    }
 }
 
 /// A system written in Rust.
@@ -75,6 +91,8 @@ pub trait RustSystem: 'static {
 /// committed components and its commands.
 pub struct SystemCx<'a> {
     pub(crate) tick: u64,
+    /// The commit point it runs before.
+    pub(crate) point: u8,
     pub(crate) dt: f64,
     pub(crate) players: &'a [Obj<InputSnapshot>],
     pub(crate) world: &'a GameWorld,
@@ -105,6 +123,19 @@ impl<'a> SystemCx<'a> {
     /// The committed components.
     pub fn components(&self) -> &'a ComponentStore {
         self.writer.store()
+    }
+
+    /// The `event`s it reads this run: those that landed since the same
+    /// point of the previous tick, so each exactly once, in landing order.
+    pub fn events(&self, event: EventId) -> impl Iterator<Item = &'a [Token]> + 'a {
+        let now = Moment::new(self.tick, self.point);
+        self.components().events(event, now.tick_before(), now)
+    }
+
+    /// The `event`s it reads this run as the Rust record `T`; a value of
+    /// another shape is skipped.
+    pub fn events_of<T: Component + 'a>(&self, event: EventId) -> impl Iterator<Item = T> + 'a {
+        self.events(event).filter_map(T::read)
     }
 
     /// Its component commands.

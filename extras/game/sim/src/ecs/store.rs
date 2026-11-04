@@ -11,6 +11,7 @@ use viso_ende::{DecodeError, Decoder, Encoder};
 
 use super::command::{Commands, Op};
 use super::component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};
+use super::event::{EventId, EventQueue, Moment};
 use super::table::Table;
 use crate::EntityId;
 
@@ -109,6 +110,7 @@ pub struct ComponentStore {
     pub(crate) components: Vec<ComponentInfo>,
     pub(crate) tables: Vec<Table>,
     pub(crate) entities: Entities,
+    pub(crate) events: Vec<EventQueue>,
     /// The table adding (`true`) or removing a component from a table
     /// reaches: a cache, rebuilt on demand.
     edges: BTreeMap<(u32, u32, bool), u32>,
@@ -133,6 +135,7 @@ impl Clone for ComponentStore {
             components: self.components.clone(),
             tables: self.tables.clone(),
             entities: self.entities.clone(),
+            events: self.events.clone(),
             edges: self.edges.clone(),
             epoch: next_epoch(),
             skipped: self.skipped,
@@ -147,6 +150,7 @@ impl PartialEq for ComponentStore {
         self.components == other.components
             && self.tables == other.tables
             && self.entities == other.entities
+            && self.events == other.events
     }
 }
 
@@ -157,6 +161,7 @@ impl ComponentStore {
             components: Vec::new(),
             tables: alloc::vec![Table::new(Vec::new(), |_| Vec::new())],
             entities: Entities::default(),
+            events: Vec::new(),
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,
@@ -205,6 +210,86 @@ impl ComponentStore {
     /// Its name is registered with other fields.
     pub fn register_type<T: Component>(&mut self) -> Result<ComponentId, ComponentConflict> {
         self.register(T::NAME, T::FIELDS)
+    }
+
+    /// Registers the event type `name` of `fields`, or finds the one
+    /// registered so.
+    ///
+    /// # Errors
+    ///
+    /// `name` is registered with other fields.
+    pub fn register_event(
+        &mut self,
+        name: &str,
+        fields: &[(&str, FieldKind)],
+    ) -> Result<EventId, ComponentConflict> {
+        if let Some(at) = self.events.iter().position(|e| e.info.name == name) {
+            let known = &self.events[at].info.fields;
+            let same = known.len() == fields.len()
+                && known
+                    .iter()
+                    .zip(fields)
+                    .all(|((n, k), (m, l))| n == m && k == l);
+            return if same {
+                Ok(EventId(at as u32))
+            } else {
+                Err(ComponentConflict {
+                    name: name.to_string(),
+                })
+            };
+        }
+        self.events.push(EventQueue::new(ComponentInfo {
+            name: name.to_string(),
+            fields: fields.iter().map(|&(n, k)| (n.to_string(), k)).collect(),
+        }));
+        Ok(EventId(self.events.len() as u32 - 1))
+    }
+
+    /// Registers the Rust record `T` as an event type.
+    ///
+    /// # Errors
+    ///
+    /// Its name is registered with other fields.
+    pub fn register_event_type<T: Component>(&mut self) -> Result<EventId, ComponentConflict> {
+        self.register_event(T::NAME, T::FIELDS)
+    }
+
+    /// The event type named `name`.
+    pub fn event(&self, name: &str) -> Option<EventId> {
+        self.events
+            .iter()
+            .position(|e| e.info.name == name)
+            .map(|at| EventId(at as u32))
+    }
+
+    /// The type of `event`.
+    pub fn event_info(&self, event: EventId) -> &ComponentInfo {
+        &self.events[event.0 as usize].info
+    }
+
+    /// The `event`s that landed in `[from, to)`, in landing order, each its
+    /// tokens.
+    pub fn events(
+        &self,
+        event: EventId,
+        from: Moment,
+        to: Moment,
+    ) -> impl Iterator<Item = &[Token]> {
+        self.events[event.0 as usize].between(from, to)
+    }
+
+    /// Whether an event landed before `before`.
+    pub fn has_events_before(&self, before: Moment) -> bool {
+        self.events
+            .iter()
+            .any(|q| q.landed.first().is_some_and(|&m| m < before))
+    }
+
+    /// Drops every event that landed before `before`.
+    pub fn prune_events(&mut self, before: Moment) {
+        for queue in &mut self.events {
+            queue.prune(before);
+        }
     }
 
     /// The component type named `name`.
@@ -299,9 +384,11 @@ impl ComponentStore {
     }
 
     /// Applies what every writer of `commands` wrote, writer by writer, each
-    /// in issue order, stamping what changes with `tick`, and empties it,
+    /// in issue order, at `at`: what changes is stamped with its tick, which
+    /// wraps after 2^32, and the events land at it. Empties `commands`,
     /// keeping its buffers.
-    pub fn commit(&mut self, commands: &mut Commands, tick: u32) {
+    pub fn commit(&mut self, commands: &mut Commands, at: Moment) {
+        let tick = at.tick as u32;
         self.entities.allocate(commands.reserved);
         commands.reserved = 0;
         // The spawns a fault discarded leave their slots free.
@@ -314,7 +401,7 @@ impl ComponentStore {
             let tokens = core::mem::take(&mut buffer.tokens);
             let bundles = core::mem::take(&mut buffer.bundles);
             for op in buffer.ops.drain(..) {
-                self.apply(op, &tokens, &bundles, tick);
+                self.apply(op, &tokens, &bundles, tick, at);
             }
             buffer.tokens = tokens;
             buffer.tokens.clear();
@@ -323,8 +410,21 @@ impl ComponentStore {
         }
     }
 
-    fn apply(&mut self, op: Op, tokens: &[Token], bundles: &[(ComponentId, u32)], tick: u32) {
+    fn apply(
+        &mut self,
+        op: Op,
+        tokens: &[Token],
+        bundles: &[(ComponentId, u32)],
+        tick: u32,
+        at: Moment,
+    ) {
         match op {
+            Op::Emit { event, start } => {
+                let queue = &mut self.events[event.0 as usize];
+                let start = start as usize;
+                let end = start + queue.info.fields.len();
+                queue.push(at, &tokens[start..end]);
+            }
             Op::Spawn { id, bundle } => {
                 let parts = &bundles[bundle.0 as usize..bundle.1 as usize];
                 let mut table = 0u32;
@@ -536,7 +636,7 @@ impl ComponentStore {
     /// Whether it is as [`new`](Self::new) made it: no component type and no
     /// entity ever.
     pub fn is_pristine(&self) -> bool {
-        self.components.is_empty() && self.entities.generation.is_empty()
+        self.components.is_empty() && self.events.is_empty() && self.entities.generation.is_empty()
     }
 
     /// Checks the tables and the slots agree.
@@ -546,7 +646,9 @@ impl ComponentStore {
         if e.alive.len() != n || e.location.len() != n {
             return false;
         }
-        if !self.tables.iter().all(Table::is_consistent) {
+        if !self.tables.iter().all(Table::is_consistent)
+            || !self.events.iter().all(EventQueue::is_consistent)
+        {
             return false;
         }
         let mut live = 0;
@@ -599,6 +701,7 @@ impl ComponentStore {
             enc.write_varint(u64::from(l.row));
         });
         write_list(enc, &e.free, |enc, &s| enc.write_varint(u64::from(s)));
+        write_list(enc, &self.events, |enc, q| q.encode(enc));
     }
 
     /// Reads a store [`encode`](Self::encode) wrote, checking it agrees.
@@ -629,10 +732,12 @@ impl ComponentStore {
             })?,
             free: read_list(dec, read_u32_varint)?,
         };
+        let events = read_list(dec, EventQueue::decode)?;
         let store = ComponentStore {
             components,
             tables,
             entities,
+            events,
             edges: BTreeMap::new(),
             epoch: next_epoch(),
             skipped: 0,

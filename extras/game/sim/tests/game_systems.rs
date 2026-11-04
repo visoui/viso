@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use std::cell::RefCell;
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
@@ -279,4 +280,105 @@ fn a_physics_phase_rust_system_runs_without_physics_hooks() {
     game.add_system(Rc::new(Post(runs.clone()))).expect("added");
     game.step(3);
     assert_eq!(runs.get(), 3);
+}
+
+/// Sends `Ping { tick }` at its phase every tick.
+struct Ping(SystemPhase);
+
+impl RustSystem for Ping {
+    fn name(&self) -> &str {
+        "Ping"
+    }
+    fn phase(&self) -> SystemPhase {
+        self.0
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        components
+            .register_event("Ping", &[("tick", FieldKind::I64)])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let ping = cx.components().event("Ping").unwrap();
+        cx.commands()
+            .emit(ping, &[Token::I64(-1)])
+            .map_err(|e| e.to_string())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let ping = cx.components().event("Ping").unwrap();
+        let tick = cx.tick() as i64;
+        cx.commands()
+            .emit(ping, &[Token::I64(tick)])
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Records the `Ping`s it reads, by tick read.
+struct Listen(SystemPhase, Rc<RefCell<Vec<(u64, i64)>>>);
+
+impl RustSystem for Listen {
+    fn name(&self) -> &str {
+        "Listen"
+    }
+    fn phase(&self) -> SystemPhase {
+        self.0
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let ping = cx.components().event("Ping").unwrap();
+        let tick = cx.tick();
+        for value in cx.events(ping) {
+            let [Token::I64(sent)] = *value else {
+                return Err("not a ping".to_owned());
+            };
+            self.1.borrow_mut().push((tick, sent));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn every_reader_reads_each_event_once_whatever_the_phases() {
+    use SystemPhase::{Fixed, PostPhysics, PrePhysics};
+    for (send, read) in [
+        (Fixed, PostPhysics),
+        (PostPhysics, Fixed),
+        (PrePhysics, PrePhysics),
+    ] {
+        let mut game = game();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        game.add_system(Rc::new(Ping(send))).expect("added");
+        game.add_system(Rc::new(Listen(read, seen.clone())))
+            .expect("added");
+        game.step(4);
+        let sent: Vec<i64> = seen.borrow().iter().map(|s| s.1).collect();
+        // Each ping once, in order; the last one waits for tick 4 when the
+        // reader runs at or before the sender.
+        let expected: Vec<i64> = if read.point() > send.point() {
+            (-1..4).collect()
+        } else {
+            (-1..3).collect()
+        };
+        assert_eq!(sent, expected, "{send:?} -> {read:?}");
+        assert!(game.faults().is_empty());
+    }
+}
+
+#[test]
+fn events_restore_with_a_snapshot() {
+    let mut game = game();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    game.add_system(Rc::new(Ping(SystemPhase::PostPhysics)))
+        .expect("added");
+    game.add_system(Rc::new(Listen(SystemPhase::Fixed, seen.clone())))
+        .expect("added");
+    game.step(2);
+    let snapshot = game.snapshot();
+    game.step(2);
+    let after: Vec<_> = seen.borrow()[..].to_vec();
+    game.restore(&snapshot);
+    seen.borrow_mut().truncate(2);
+    game.step(2);
+    assert_eq!(*seen.borrow(), after);
+    let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
+    assert_eq!(back, snapshot);
 }

@@ -413,7 +413,7 @@ fn a_character_lands_on_a_block_and_stands() {
     world.commit();
     let mut began = Vec::new();
     for _ in 0..240 {
-        world.begin_tick(0);
+        world.begin_tick(0, 1);
         world.step(1.0 / 240.0, &mut began);
     }
     assert_eq!(world.position(player), Some(Vec3::new(0.0, 0.5 + 0.9, 0.0)));
@@ -467,7 +467,7 @@ fn a_character_walks_up_a_terrace_but_not_a_wall() {
                 .expect("open");
             world.close();
             world.commit();
-            world.begin_tick(0);
+            world.begin_tick(0, 1);
             world.step(1.0 / 60.0, &mut began);
         }
         world.position(player).expect("alive")
@@ -654,7 +654,7 @@ fn the_grid_step_equals_testing_every_pair() {
                 }
                 world.close();
                 world.commit();
-                world.begin_tick(0);
+                world.begin_tick(0, 1);
             }
             fast.step(1.0 / 60.0, &mut began_fast);
             slow.with_bodies(|b| reference_step(b, 1.0 / 60.0, &mut began_slow));

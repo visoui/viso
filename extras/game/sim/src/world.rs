@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 
-use super::ecs::{self, Commands, ComponentStore, Writer};
+use super::ecs::{self, Commands, ComponentStore, Moment, Writer};
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
@@ -576,8 +576,9 @@ pub struct GameWorld {
     /// The committed components, shared with the snapshots holding them.
     components: RefCell<Rc<ComponentStore>>,
     component_commands: RefCell<Commands>,
-    /// The tick a commit stamps the components it changes with.
-    tick: Cell<u32>,
+    /// The moment a commit lands at: what it changes is stamped with its
+    /// tick, the events it sends land at it.
+    moment: Cell<Moment>,
 }
 
 impl Default for GameWorld {
@@ -634,7 +635,7 @@ impl GameWorld {
             contacts: RefCell::default(),
             components: RefCell::default(),
             component_commands: RefCell::default(),
-            tick: Cell::new(0),
+            moment: Cell::new(Moment::default()),
         }
     }
 
@@ -947,16 +948,33 @@ impl GameWorld {
         }
     }
 
-    /// Makes the next commits stamp the components they change with `tick`.
-    pub(super) fn stamp(&self, tick: u64) {
-        // A change tick wraps after 2^32 ticks, over two years at 60 Hz.
-        self.tick.set(tick as u32);
+    /// Makes the next commits land at `point` of `tick`.
+    pub(super) fn stamp(&self, tick: u64, point: u8) {
+        self.moment.set(Moment::new(tick, point));
+    }
+
+    /// Makes the next commits land at `point` of the tick running.
+    pub(super) fn enter(&self, point: u8) {
+        let tick = self.moment.get().tick;
+        self.moment.set(Moment::new(tick, point));
+    }
+
+    /// The moment the next commit lands at.
+    pub(super) fn moment(&self) -> Moment {
+        self.moment.get()
     }
 
     /// Starts tick `tick`: every body's previous position becomes its
     /// current one.
-    pub(super) fn begin_tick(&self, tick: u64) {
-        self.stamp(tick);
+    pub(super) fn begin_tick(&self, tick: u64, point: u8) {
+        self.stamp(tick, point);
+        // No reader reads an event older than a tick.
+        let oldest = Moment::new(tick, 0).tick_before();
+        let mut components = self.components.borrow_mut();
+        if components.has_events_before(oldest) {
+            Rc::make_mut(&mut components).prune_events(oldest);
+        }
+        drop(components);
         let mut bodies = self.bodies.borrow_mut();
         if bodies.prev != bodies.pos {
             let bodies = Rc::make_mut(&mut bodies);
@@ -970,7 +988,7 @@ impl GameWorld {
             let mut commands = self.component_commands.borrow_mut();
             if !commands.is_empty() {
                 let mut store = self.components.borrow_mut();
-                Rc::make_mut(&mut store).commit(&mut commands, self.tick.get());
+                Rc::make_mut(&mut store).commit(&mut commands, self.moment.get());
             }
         }
         let mut commands = self.commands.borrow_mut();
