@@ -429,3 +429,113 @@ fn restoring_an_older_snapshot_migrates_it_to_the_current_records() {
             .all(|(_, t)| matches!(t[..], [Token::F64(_), Token::I64(0)]))
     );
 }
+
+/// Writes `field` of every `component` holder in place, by `by` each tick,
+/// and spawns a `Mark` entity through commands, drawing from its stream.
+struct InPlace {
+    name: &'static str,
+    component: &'static str,
+    field: &'static str,
+    by: f32,
+}
+
+impl RustSystem for InPlace {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn init(&self, components: &mut viso_game::ecs::ComponentStore) -> Result<(), String> {
+        let fields = [(self.field, viso_game::ecs::FieldKind::F32)];
+        if components.component(self.component).is_none() {
+            components
+                .register(self.component, &fields)
+                .map_err(|e| e.to_string())?;
+        }
+        components
+            .register(
+                &format!("Mark{}", self.name),
+                &[("r", viso_game::ecs::FieldKind::F64)],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn access(&self, components: &viso_game::ecs::ComponentStore) -> viso_game::ecs::Access {
+        viso_game::ecs::Access::new().write(components.component(self.component).unwrap())
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let c = cx.components().component(self.component).unwrap();
+        if cx.components().component("main::Health") != Some(c) {
+            for _ in 0..8 {
+                cx.commands()
+                    .spawn(&[(c, &[Token::F32(0.0)])])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let store = cx.components();
+        let c = store.component(self.component).unwrap();
+        let field = store.field::<f32>(c, self.field).unwrap();
+        let mark = store.component(&format!("Mark{}", self.name)).unwrap();
+        let mut query = Query::new(&[c], &[]);
+        for chunk in query.chunks(store) {
+            for x in cx.write(&chunk, field).ok_or("not lent")? {
+                *x += self.by;
+            }
+        }
+        let r = cx.random();
+        cx.commands()
+            .spawn(&[(mark, &[Token::F64(r)])])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// A tick's snapshot hash and `Health` values.
+type Tick = (u64, Vec<(EntityId, Vec<Token>)>);
+
+#[test]
+fn rust_systems_beside_the_vs_hooks_match_the_serial_run() {
+    // Hooks heavy enough for the Rust systems to run beside them.
+    let busy = format!(
+        "{SOURCE}\nsystem Busy implements FixedUpdate {{\n    state n = 0\n    \
+         action fixed_update(frame: FixedFrame) {{ for i in 0..3000 {{ n = (n + i) % 1000 }} }}\n}}\n"
+    );
+    let run = |threads: usize| -> Vec<Tick> {
+        let mut game = Scheduler::new(vm(module(&busy))).expect("start");
+        game.set_threads(threads);
+        // Its own component: it runs beside `Combat`.
+        game.add_system(Arc::new(InPlace {
+            name: "Spin",
+            component: "Spin",
+            field: "a",
+            by: 0.25,
+        }))
+        .expect("added");
+        // A component `Combat` reads: it runs after the hooks.
+        game.add_system(Arc::new(InPlace {
+            name: "Regen",
+            component: "main::Health",
+            field: "regen",
+            by: 1.0,
+        }))
+        .expect("added");
+        (0..12)
+            .map(|_| {
+                game.step(1);
+                assert!(game.faults().is_empty(), "{:?}", game.faults());
+                (game.snapshot().hash(), healths(&game))
+            })
+            .collect()
+    };
+    let serial = run(1);
+    assert_eq!(run(4), serial);
+    assert_eq!(run(2), serial);
+    // `Regen` wrote what `Combat` then read and kept.
+    let (_, last) = serial.last().unwrap();
+    assert!(
+        last.iter()
+            .any(|(_, t)| matches!(t[1], Token::F32(r) if r >= 5.0)),
+        "{last:?}"
+    );
+}

@@ -302,6 +302,16 @@ impl GameWorld {
         Ok(())
     }
 
+    /// The components the module's records are bound to.
+    pub(crate) fn record_components(&self) -> Vec<ComponentId> {
+        self.records
+            .borrow()
+            .components
+            .iter()
+            .map(|&(id, _)| id)
+            .collect()
+    }
+
     fn component_of(&self, key: usize) -> Result<(ComponentId, Rc<Layout>), NativeError> {
         self.records
             .borrow()

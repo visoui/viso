@@ -267,6 +267,23 @@ fn bench_vs(c: &mut Criterion) {
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
+    // The `.vs` herd and four Rust systems moving their own 100k through
+    // commands: on four threads the Rust systems run beside the hooks.
+    for threads in [1, 4] {
+        let mut game = herd(false);
+        game.set_threads(threads);
+        for k in 0..4 {
+            game.add_system(std::sync::Arc::new(Mover(k, false)))
+                .expect("added");
+        }
+        c.bench_function(
+            &format!("ecs_move_100k/vs_and_rust_{threads}_threads"),
+            |b| {
+                b.iter(|| game.step(1));
+            },
+        );
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
 }
 
 criterion_group!(systems, bench_systems);

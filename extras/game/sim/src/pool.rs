@@ -113,16 +113,19 @@ impl Pool {
         self.workers.len() + 1
     }
 
-    /// Runs every job, on the workers and the calling thread, and returns
-    /// when all are done.
+    /// Runs `beside` on the calling thread while the workers start on the
+    /// jobs, then helps them finish; returns what `beside` returned once
+    /// every job is done.
     ///
     /// # Panics
     ///
-    /// A job panicked: once every job is done.
-    pub(crate) fn run<F: FnMut() + Send>(&self, jobs: &mut [Option<F>]) {
-        if jobs.is_empty() {
-            return;
-        }
+    /// A job panicked: once every job is done. A panic of `beside` waits
+    /// for the jobs too before it unwinds.
+    pub(crate) fn run_beside<F: FnMut() + Send, R>(
+        &self,
+        jobs: &mut [Option<F>],
+        beside: impl FnOnce() -> R,
+    ) -> R {
         let s = &*self.shared;
         {
             let mut batch = s.batch.lock().expect("the pool's batch");
@@ -130,8 +133,9 @@ impl Pool {
             batch.next = 0;
             for job in jobs.iter_mut().flatten() {
                 let job: &mut (dyn FnMut() + Send + '_) = job;
-                // SAFETY: only the lifetime is erased; `run` waits below
-                // until every job finished, so the borrow outlives each use.
+                // SAFETY: only the lifetime is erased; `Join` below waits
+                // until every job finished, even on a panic, so the borrow
+                // outlives each use.
                 let job: *mut (dyn FnMut() + Send + 'static) =
                     unsafe { core::mem::transmute(job as *mut (dyn FnMut() + Send + '_)) };
                 batch.jobs.push(Job(job));
@@ -143,12 +147,25 @@ impl Pool {
             let _sleep = s.sleep.lock().expect("the pool's sleep lock");
             s.wake.notify_all();
         }
-        s.work();
-        while s.left.load(Ordering::Acquire) != 0 {
-            core::hint::spin_loop();
-        }
+        let join = Join(s);
+        let out = beside();
+        drop(join);
         if s.panicked.swap(false, Ordering::AcqRel) {
             panic!("a game system thread panicked");
+        }
+        out
+    }
+}
+
+/// Helps run the posted jobs and waits for them when dropped, as `beside`
+/// returns or unwinds.
+struct Join<'a>(&'a Shared);
+
+impl Drop for Join<'_> {
+    fn drop(&mut self) {
+        self.0.work();
+        while self.0.left.load(Ordering::Acquire) != 0 {
+            core::hint::spin_loop();
         }
     }
 }
@@ -209,12 +226,28 @@ mod tests {
                 .enumerate()
                 .map(|(i, sum)| Some(move || *sum += round * i as u64))
                 .collect();
-            pool.run(&mut jobs);
+            pool.run_beside(&mut jobs, || ());
         }
         let total: u64 = (0..200).sum();
         for (i, sum) in sums.iter().enumerate() {
             assert_eq!(*sum, total * i as u64);
         }
+    }
+
+    #[test]
+    fn beside_runs_on_the_caller_while_the_jobs_run() {
+        let pool = Pool::new(2);
+        let mut sums = [0u64; 4];
+        let caller = std::thread::current().id();
+        let mut jobs: Vec<_> = sums
+            .iter_mut()
+            .enumerate()
+            .map(|(i, sum)| Some(move || *sum = i as u64 + 1))
+            .collect();
+        let on = pool.run_beside(&mut jobs, || std::thread::current().id());
+        drop(jobs);
+        assert_eq!(on, caller);
+        assert_eq!(sums, [1, 2, 3, 4]);
     }
 
     #[test]
@@ -231,14 +264,14 @@ mod tests {
                     }) as Box<dyn FnMut() + Send>)
                 })
                 .collect();
-            pool.run(&mut jobs);
+            pool.run_beside(&mut jobs, || ());
         }));
         assert!(result.is_err());
         assert_eq!(done.load(Ordering::Relaxed), 4);
         // The pool keeps working.
         let mut ran = [false; 3];
         let mut jobs: Vec<_> = ran.iter_mut().map(|r| Some(move || *r = true)).collect();
-        pool.run(&mut jobs);
+        pool.run_beside(&mut jobs, || ());
         assert_eq!(ran, [true; 3]);
     }
 }

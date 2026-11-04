@@ -53,8 +53,12 @@ impl SystemPhase {
 /// The Rust systems of one phase may run side by side on several threads
 /// ([`Scheduler::set_threads`](crate::Scheduler::set_threads)): each reads
 /// the same committed store and writes its own commands, spawns take
-/// pending ids and each draws from a random stream of its own, so the
-/// result is bit for bit the serial one.
+/// pending ids and each draws from a random stream of its own, seeded
+/// before the phase's `.vs` hooks draw, so the result is bit for bit the
+/// serial one. With threads to spare they also run beside those hooks,
+/// which read the same committed world: all but a system writing in place a
+/// record component the hooks may read. A phase's Rust systems run even when
+/// its hooks ran out of the tick's budget.
 pub trait RustSystem: Send + Sync + 'static {
     /// Its name, which the build hash and its faults carry.
     fn name(&self) -> &str;

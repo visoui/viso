@@ -286,6 +286,17 @@ pub struct Scheduler {
     rust_bodies: Vec<Vec<world::Command>>,
     /// The worker threads beside the caller's, with more than one thread.
     pool: Option<Workers>,
+    /// Each Rust system's command buffer while it runs.
+    rust_buffers: Vec<Buffer>,
+    /// Which systems of a run run beside the hooks.
+    rust_beside: Vec<bool>,
+    /// Whether each phase's hooks may read a record component, asked again
+    /// when `None`.
+    vs_reads: Option<[bool; 3]>,
+    /// The instructions every hook run spent, and each phase's hooks the
+    /// last time they ran: whether running Rust systems beside them pays.
+    hook_fuel: u64,
+    phase_fuel: [u64; 3],
     batch: Vec<usize>,
 }
 
@@ -402,6 +413,11 @@ impl Scheduler {
             lent: Vec::new(),
             rust_bodies: Vec::new(),
             pool: None,
+            rust_buffers: Vec::new(),
+            rust_beside: Vec::new(),
+            hook_fuel: 0,
+            phase_fuel: [0; 3],
+            vs_reads: None,
             batch: Vec::new(),
             instances,
         })
@@ -778,6 +794,7 @@ impl Scheduler {
             self.init_rust(k)?;
         }
         self.access = None;
+        self.vs_reads = None;
         if self.hooks.start.is_empty() && self.rust.is_empty() {
             return Ok(());
         }
@@ -1272,6 +1289,7 @@ impl Scheduler {
         );
         self.put_components(snapshot.components.clone());
         self.access = None;
+        self.vs_reads = None;
         restored.degraded = snapshot.physics.is_none() || loaded.is_err();
         self.rewind_to(snapshot.tick);
         restored
@@ -1508,29 +1526,26 @@ impl Scheduler {
         let mut left = self.budget;
         self.sequences.fill(0);
         self.vm.defer_presentation(true);
-        let mut running = true;
-        for i in 0..self.hooks.fixed.len() {
-            let hook = self.hooks.fixed[i];
-            let arg = if hook.quick {
-                self.cx.quick_frame.clone()
-            } else {
-                self.cx.fixed_frame.clone()
-            };
-            if !self.run_hook(hook, arg, &mut left, Phase::Tick) {
-                running = false;
-                break;
+        let mut running = self.run_phase_systems(SystemPhase::Fixed, |this| {
+            for i in 0..this.hooks.fixed.len() {
+                let hook = this.hooks.fixed[i];
+                let arg = if hook.quick {
+                    this.cx.quick_frame.clone()
+                } else {
+                    this.cx.fixed_frame.clone()
+                };
+                if !this.run_hook(hook, arg, &mut left, Phase::Tick) {
+                    return false;
+                }
             }
-        }
-        if running {
-            self.run_rust_systems(Which::Phase(SystemPhase::Fixed));
-        }
+            true
+        });
         self.world.commit();
         if running && (!self.hooks.pre.is_empty() || self.runs_rust(SystemPhase::PrePhysics)) {
             self.world.enter(SystemPhase::PrePhysics.point());
-            running = self.run_phase(Around::Pre, &mut left);
-            if running {
-                self.run_rust_systems(Which::Phase(SystemPhase::PrePhysics));
-            }
+            running = self.run_phase_systems(SystemPhase::PrePhysics, |this| {
+                this.run_phase(Around::Pre, &mut left)
+            });
             self.world.commit();
         }
         self.world
@@ -1542,9 +1557,9 @@ impl Scheduler {
         }
         if running && (!self.hooks.post.is_empty() || self.runs_rust(SystemPhase::PostPhysics)) {
             self.world.enter(SystemPhase::PostPhysics.point());
-            if self.run_phase(Around::Post, &mut left) {
-                self.run_rust_systems(Which::Phase(SystemPhase::PostPhysics));
-            }
+            self.run_phase_systems(SystemPhase::PostPhysics, |this| {
+                this.run_phase(Around::Post, &mut left)
+            });
             self.world.commit();
         }
         self.vm.defer_presentation(false);
@@ -1572,6 +1587,7 @@ impl Scheduler {
         let k = self.rust.len() - 1;
         let faults = self.faults.len();
         self.access = None;
+        self.vs_reads = None;
         let started = self.init_rust(k).and_then(|()| {
             self.world.stamp(self.clock.tick(), START_POINT);
             self.run_rust_systems(Which::Start(Some(k)));
@@ -1678,6 +1694,63 @@ impl Scheduler {
     /// threads to; a fault discards what its system wrote and is recorded,
     /// in registration order.
     fn run_rust_systems(&mut self, which: Which) {
+        self.run_rust(which, None::<fn(&mut Scheduler) -> bool>);
+    }
+
+    /// Runs `hooks`, then the phase's Rust systems, and returns what `hooks`
+    /// returned: whether the tick's budget lasted. The Rust systems read the
+    /// committed world and write their own commands, and their random
+    /// streams are seeded before the hooks draw, so with threads to spare
+    /// they run beside the hooks, on the workers: unless one writes in place
+    /// a record component the hooks may read, or two of them conflict.
+    fn run_phase_systems(
+        &mut self,
+        phase: SystemPhase,
+        hooks: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let fuel = self.hook_fuel;
+        let running = self.run_rust(Which::Phase(phase), Some(hooks));
+        self.phase_fuel[phase.point() as usize / 2] = self.hook_fuel.wrapping_sub(fuel);
+        running
+    }
+
+    /// Whether the hooks of `phase` may read a record component: one reaches
+    /// `get`, `has` or `each`, or calls a closure value, whose callee is not
+    /// known.
+    fn hooks_read_records(&mut self, phase: SystemPhase) -> bool {
+        let at = phase.point() as usize / 2;
+        if let Some(reads) = self.vs_reads {
+            return reads[at];
+        }
+        let module = self.vm.module();
+        let readers: Vec<bool> = module
+            .natives()
+            .iter()
+            .map(|n| {
+                n.path
+                    .strip_prefix(GameWorld::PATH)
+                    .is_some_and(|m| matches!(m, "::get" | "::has" | "::each"))
+            })
+            .collect();
+        let reads = |hooks: &[Hook]| {
+            hooks.iter().any(|h| {
+                let r = self.vm.reads(h.chunk);
+                r.opaque || r.natives.iter().any(|&i| readers[i as usize])
+            })
+        };
+        let all = [
+            reads(&self.hooks.fixed),
+            reads(&self.hooks.pre),
+            reads(&self.hooks.post),
+        ];
+        self.vs_reads = Some(all);
+        all[at]
+    }
+
+    /// Runs `hooks`, if any, and the Rust systems `which` names; see
+    /// [`run_phase_systems`](Self::run_phase_systems).
+    fn run_rust<F: FnOnce(&mut Self) -> bool>(&mut self, which: Which, hooks: Option<F>) -> bool {
+        let rng = self.world.rng();
         let mut ks = mem::take(&mut self.rust_run);
         ks.clear();
         let start = !matches!(which, Which::Phase(_));
@@ -1687,7 +1760,7 @@ impl Scheduler {
         }));
         if ks.is_empty() {
             self.rust_run = ks;
-            return;
+            return hooks.is_none_or(|h| h(self));
         }
         let frame = object::<FixedFrame>(&self.cx.fixed_frame);
         self.rust_inputs.clear();
@@ -1696,87 +1769,151 @@ impl Scheduler {
                 .iter()
                 .map(|p| p.read()),
         );
-        let mut results = mem::take(&mut self.rust_results);
-        results.clear();
-        results.resize(ks.len(), Ok(()));
-        let base = self.vm.module().systems().len();
-        let run = RustRun {
-            tick: self.clock.tick(),
-            point: self.world.moment().point,
-            dt: self.clock.fixed_dt(),
-            rng: self.world.rng(),
-            base,
-            start,
-            inputs: &self.rust_inputs,
-            rust: &self.rust,
-        };
         if self.access.is_none() {
             let store = self.world.components();
             self.access = Some(self.rust.iter().map(|r| r.access(&store)).collect());
         }
-        let access = self.access.as_deref().unwrap_or_default();
-        self.lent.resize_with(self.rust.len(), Lent::default);
-        self.rust_bodies.resize_with(self.rust.len(), Vec::new);
-        let bodies = self.world.bodies();
+        let n = self.rust.len();
+        self.lent.resize_with(n, Lent::default);
+        self.rust_bodies.resize_with(n, Vec::new);
         // Each system's batch: one past the last earlier one it conflicts with.
-        self.batch.clear();
-        for (i, &k) in ks.iter().enumerate() {
-            let after = ks[..i]
-                .iter()
-                .zip(&self.batch)
-                .filter(|&(&j, _)| access[j].conflicts(&access[k]))
-                .map(|(_, &b)| b + 1)
-                .max()
-                .unwrap_or(0);
-            self.batch.push(after);
-        }
-        let batches = self.batch.iter().max().map_or(0, |&b| b + 1);
-        let tick = run.tick as u32;
-        for b in 0..batches {
-            let lends = ks
-                .iter()
-                .zip(&self.batch)
-                .any(|(&k, &kb)| kb == b && !access[k].writes.is_empty());
-            if lends {
-                self.world.with_components_mut(|store| {
-                    for (&k, _) in ks.iter().zip(&self.batch).filter(|&(_, &kb)| kb == b) {
-                        store.lend(&access[k].writes, &mut self.lent[k], tick);
-                    }
-                });
+        let mut batch = mem::take(&mut self.batch);
+        batch.clear();
+        {
+            let access = self.access.as_deref().unwrap_or_default();
+            for (i, &k) in ks.iter().enumerate() {
+                let after = ks[..i]
+                    .iter()
+                    .zip(&batch)
+                    .filter(|&(&j, _)| access[j].conflicts(&access[k]))
+                    .map(|(_, &b)| b + 1)
+                    .max()
+                    .unwrap_or(0);
+                batch.push(after);
             }
-            let mut in_batch = mem::take(&mut self.rust_run_batch);
+        }
+        let batches = batch.iter().max().map_or(0, |&b| b + 1);
+        // The systems of the first batch that may run beside the hooks: all
+        // but those writing in place a record component the hooks may read.
+        let mut beside = mem::take(&mut self.rust_beside);
+        beside.clear();
+        beside.resize(ks.len(), false);
+        if let Which::Phase(phase) = which
+            && hooks.is_some()
+            && self.pool.is_some()
+            && self.phase_fuel[phase.point() as usize / 2] >= BESIDE_FUEL
+        {
+            // `true` first marks a system writing a record component.
+            let records = self.world.record_components();
+            let access = self.access.as_deref().unwrap_or_default();
+            for (i, &k) in ks.iter().enumerate() {
+                beside[i] = access[k].writes.iter().any(|c| records.contains(c));
+            }
+            let read = beside.contains(&true) && self.hooks_read_records(phase);
+            for (i, by) in beside.iter_mut().enumerate() {
+                *by = batch[i] == 0 && !(*by && read);
+            }
+        }
+        let rounds = usize::from(beside.contains(&true)) + batches;
+        let base = self.vm.module().systems().len();
+        let tick = self.clock.tick();
+        let mut results = mem::take(&mut self.rust_results);
+        results.clear();
+        results.resize(ks.len(), Ok(()));
+        // What the systems run with leaves `self` while they run, so the
+        // hooks may run beside them.
+        let rust = mem::take(&mut self.rust);
+        let inputs = mem::take(&mut self.rust_inputs);
+        let access = self.access.take().unwrap_or_default();
+        let mut lent = mem::take(&mut self.lent);
+        let mut rust_bodies = mem::take(&mut self.rust_bodies);
+        let mut buffers = mem::take(&mut self.rust_buffers);
+        let pool = self.pool.take();
+        let run = RustRun {
+            tick,
+            point: self.world.moment().point,
+            dt: self.clock.fixed_dt(),
+            rng,
+            base,
+            start,
+            inputs: &inputs,
+            rust: &rust,
+        };
+        let mut running = true;
+        let mut hooks = hooks;
+        let besides = rounds > batches;
+        if !besides && let Some(hooks) = hooks.take() {
+            running = hooks(self);
+        }
+        let bodies = self.world.bodies();
+        buffers.resize_with(n, Buffer::default);
+        let mut in_batch = mem::take(&mut self.rust_run_batch);
+        let mut batch_results = mem::take(&mut self.rust_batch_results);
+        for round in 0..rounds {
+            // A round beside the hooks first, if any, then each batch's rest.
+            let (first, b) = (
+                besides && round == 0,
+                round.saturating_sub(usize::from(besides)),
+            );
             in_batch.clear();
             in_batch.extend(
                 ks.iter()
-                    .zip(&self.batch)
-                    .filter(|&(_, &kb)| kb == b)
-                    .map(|(&k, _)| k),
+                    .zip(&batch)
+                    .zip(&beside)
+                    .filter(|&((_, &kb), &by)| if first { by } else { kb == b && !by })
+                    .map(|((&k, _), _)| k),
             );
-            let mut batch_results = mem::take(&mut self.rust_batch_results);
+            if in_batch.is_empty() {
+                continue;
+            }
+            let lends = in_batch.iter().any(|&k| !access[k].writes.is_empty());
+            if lends {
+                self.world.with_components_mut(|store| {
+                    for &k in &in_batch {
+                        store.lend(&access[k].writes, &mut lent[k], tick as u32);
+                    }
+                });
+            }
             batch_results.clear();
             batch_results.resize(in_batch.len(), Ok(()));
+            // The systems' buffers come out of the world's commands while
+            // they run, so the hooks beside them write their own.
+            self.world.with_commands(|_, commands| {
+                commands.reserve(base + n);
+                for &k in &in_batch {
+                    mem::swap(&mut commands.buffers[base + k], &mut buffers[k]);
+                }
+            });
+            let store = self.world.component_store();
+            let pool = pool.as_ref().filter(|_| first || in_batch.len() > 1);
             let own = Own {
-                lent: &mut self.lent,
-                bodies: &mut self.rust_bodies,
+                lent: &mut lent,
+                bodies: &mut rust_bodies,
             };
-            let pool = self.pool.as_ref();
-            self.world.with_commands(|store, commands| {
-                commands.reserve(base + run.rust.len());
-                let buffers = &mut commands.buffers[base..base + run.rust.len()];
-                run.all(
-                    store,
-                    &bodies,
-                    buffers,
-                    own,
-                    &in_batch,
-                    &mut batch_results,
-                    pool,
-                );
+            let beside_hooks = hooks.take();
+            let ran = run.all(
+                &store,
+                &bodies,
+                &mut buffers,
+                own,
+                &in_batch,
+                &mut batch_results,
+                pool,
+                || beside_hooks.map(|h| h(self)),
+            );
+            if let Some(ran) = ran {
+                running = ran;
+            }
+            drop(store);
+            self.world.with_commands(|_, commands| {
+                for &k in &in_batch {
+                    mem::swap(&mut commands.buffers[base + k], &mut buffers[k]);
+                }
             });
             if lends {
                 self.world.with_components_mut(|store| {
                     for &k in &in_batch {
-                        store.take_back(&mut self.lent[k]);
+                        store.take_back(&mut lent[k]);
                     }
                 });
             }
@@ -1784,9 +1921,13 @@ impl Scheduler {
                 let at = ks.iter().position(|&j| j == k).expect("in the run");
                 results[at] = result;
             }
-            self.rust_run_batch = in_batch;
-            self.rust_batch_results = batch_results;
         }
+        (self.rust, self.rust_inputs, self.lent, self.rust_bodies) =
+            (rust, inputs, lent, rust_bodies);
+        (self.rust_buffers, self.pool, self.access) = (buffers, pool, Some(access));
+        (self.rust_run_batch, self.rust_batch_results, self.batch) =
+            (in_batch, batch_results, batch);
+        self.rust_beside = beside;
         for (i, &k) in ks.iter().enumerate() {
             if results[i].is_ok() {
                 self.world
@@ -1802,6 +1943,7 @@ impl Scheduler {
         }
         self.rust_results = results;
         self.rust_run = ks;
+        running
     }
 
     /// Runs the `PrePhysics` or `PostPhysics` hooks in system order; false
@@ -1998,6 +2140,7 @@ impl Scheduler {
             .call(&mut self.instances[hook.system], hook.chunk, &[arg]);
         self.world.close();
         let cost = self.vm.cost();
+        self.hook_fuel = self.hook_fuel.wrapping_add(cost.instructions);
         left.instructions = left.instructions.saturating_sub(cost.instructions);
         left.native_calls = left.native_calls.saturating_sub(cost.native_calls);
         if phase != Phase::Frame {
@@ -2060,6 +2203,11 @@ struct RustRun<'a> {
 
 /// The most threads a phase's Rust systems run on.
 pub const MAX_THREADS: usize = 32;
+
+/// The instructions a phase's hooks spent last time for its Rust systems to
+/// run beside them, on the workers: below it, waking the workers while the
+/// caller runs the hooks costs more than the overlap saves.
+const BESIDE_FUEL: u64 = 4096;
 
 /// The worker threads Rust systems run on.
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
@@ -2129,7 +2277,7 @@ impl RustRun<'_> {
     /// there is one, each taking a contiguous run of them and so its own
     /// buffers.
     #[allow(clippy::too_many_arguments)]
-    fn all(
+    fn all<R>(
         &self,
         store: &ComponentStore,
         bodies: &Bodies,
@@ -2138,11 +2286,10 @@ impl RustRun<'_> {
         ks: &[usize],
         results: &mut [Result<(), String>],
         pool: Option<&Workers>,
-    ) {
+        beside: impl FnOnce() -> R,
+    ) -> R {
         #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-        if let Some(pool) = pool
-            && ks.len() > 1
-        {
+        if let Some(pool) = pool {
             let threads = pool.threads().min(ks.len()).min(MAX_THREADS);
             let per = ks.len().div_ceil(threads);
             let mut jobs: [Option<_>; MAX_THREADS] = core::array::from_fn(|_| None);
@@ -2174,10 +2321,10 @@ impl RustRun<'_> {
                 (buffers, own, results, ks, offset) =
                     (more, more_own, more_res, rest, offset + end);
             }
-            pool.run(&mut jobs[..n]);
-            return;
+            return pool.run_beside(&mut jobs[..n], beside);
         }
         let _ = pool;
+        let out = beside();
         for (i, &k) in ks.iter().enumerate() {
             results[i] = self.one(
                 store,
@@ -2188,6 +2335,7 @@ impl RustRun<'_> {
                 k,
             );
         }
+        out
     }
 }
 
