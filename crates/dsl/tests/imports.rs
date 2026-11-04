@@ -523,3 +523,43 @@ export component Page {
         .collect();
     assert_eq!(errors, [("E3711", "[Grow]".to_owned())], "{errors:?}");
 }
+
+#[test]
+fn a_full_native_path_resolves_and_an_unknown_root_is_e2001_at_its_head() {
+    const PAGE: &str = "export component P { view { Column {} } }\n";
+    for source in [
+        "fn f(v: viso::math::Vec2F32) -> F32 { v.x }\n",
+        "fn f() -> F32 { let v = viso::math::Vec2F32::new(1.0f32, 2.0f32)\n v.x }\n",
+        "record R { at: viso::math::Vec2F32 }\nfn f(r: R) -> F32 { r.at.x }\n",
+        "import viso::math::Vec2F32\nfn f(v: Vec2F32) -> F32 { v.x }\n",
+    ] {
+        let compiled = compile_file(&format!("{source}{PAGE}"), &origin());
+        let errors: Vec<_> = compiled.errors().collect();
+        assert!(errors.is_empty(), "{source}: {errors:#?}");
+    }
+    for (source, head) in [
+        ("fn f(v: nolib::Thing) -> I64 { 1 }\n", "nolib"),
+        ("record R { at: nolib::Thing }\n", "nolib"),
+        ("fn f() -> I64 { nolib::count() }\n", "nolib"),
+    ] {
+        let compiled = compile_file(&format!("{source}{PAGE}"), &origin());
+        let errors: Vec<_> = compiled.errors().collect();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == "E2001"
+                    && d.message.contains(&format!("`{head}` is not in scope"))),
+            "{source}: {errors:#?}"
+        );
+    }
+    // A full path into a library naming nothing in it is the library's `E2001`.
+    let compiled = compile_file(
+        &format!("fn f(v: viso::math::Nope) -> I64 {{ 1 }}\n{PAGE}"),
+        &origin(),
+    );
+    assert!(
+        compiled.errors().any(|d| d.code == "E2001"),
+        "{:#?}",
+        compiled.diagnostics
+    );
+}

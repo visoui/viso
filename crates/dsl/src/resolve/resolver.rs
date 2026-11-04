@@ -1630,6 +1630,17 @@ impl<'a> ModulePass<'a> {
             .or_else(|| imports.natives.get(&name))
     }
 
+    /// Whether `head` is the first segment of a native library's path, so a
+    /// full path such as `viso::math::Vec3F32` starts at it.
+    fn is_native_root(&self, head: &str) -> bool {
+        self.natives.libraries().iter().any(|l| {
+            l.path == head
+                || l.path
+                    .strip_prefix(head)
+                    .is_some_and(|rest| rest.starts_with("::"))
+        })
+    }
+
     /// Looks `name` up among the members of `owner`.
     fn member(&self, owner: Option<SymbolId>, name: NameId, ns: Namespace) -> Option<SymbolId> {
         let table = self.members.get(&owner?)?;
@@ -2311,16 +2322,23 @@ impl<'a> ModulePass<'a> {
         if path.segments().nth(1).is_some() {
             let text = head.text();
             if !self.resolve_type_token(&head)
-                && is_user_type_name(&text)
                 && !self.defer_unresolved_types
                 && !self.imports.unresolved.contains(&name)
             {
-                let at = head.text_range();
-                let mut diagnostic =
-                    ResolveErrorKind::UnresolvedType.to_diagnostic(Some(at), &text);
-                let suggestions = self.nearest_types(&text);
-                suggest::attach(&mut diagnostic, at, &suggestions);
-                self.errors.push(diagnostic);
+                if is_user_type_name(&text) {
+                    let at = head.text_range();
+                    let mut diagnostic =
+                        ResolveErrorKind::UnresolvedType.to_diagnostic(Some(at), &text);
+                    let suggestions = self.nearest_types(&text);
+                    suggest::attach(&mut diagnostic, at, &suggestions);
+                    self.errors.push(diagnostic);
+                } else if self.is_native_root(&text) {
+                    let rest: Vec<_> = path.segments().skip(1).collect();
+                    self.resolve_native(&head, &text, &rest, false);
+                } else if is_module_name(&text) {
+                    let segments: Vec<_> = path.segments().map(|s| s.text()).collect();
+                    self.errors.push(unresolved_path_head(&head, &segments));
+                }
             }
             return;
         }
@@ -2640,13 +2658,23 @@ impl<'a> ModulePass<'a> {
         // by a user declaration, so only a name that looks user-defined is flagged.
         // In a fragment there is no compilation unit to declare it and no import, so
         // the name is a native/schema widget type — deferred, never diagnosed here.
-        if is_user_type_name(&text) && !defer_unresolved && !self.imports.unresolved.contains(&name)
-        {
+        if ty.segments().nth(1).is_some() && self.is_native_root(&text) {
+            let rest: Vec<_> = ty.segments().skip(1).collect();
+            self.resolve_native(&head, &text, &rest, true);
+            return;
+        }
+        if defer_unresolved || self.imports.unresolved.contains(&name) {
+            return;
+        }
+        if is_user_type_name(&text) {
             let at = head.text_range();
             let mut diagnostic = ResolveErrorKind::UnresolvedType.to_diagnostic(Some(at), &text);
             let suggestions = self.nearest_types(&text);
             suggest::attach(&mut diagnostic, at, &suggestions);
             self.errors.push(diagnostic);
+        } else if is_module_name(&text) && ty.segments().nth(1).is_some() {
+            let segments: Vec<_> = ty.segments().map(|s| s.text()).collect();
+            self.errors.push(unresolved_path_head(&head, &segments));
         }
     }
 
@@ -2731,6 +2759,41 @@ impl<'a> ModulePass<'a> {
 /// ([`Ty::from_builtin_name`], which also reports the removed `Float` itself) nor a
 /// structural head are flagged, so a missing user type surfaces while built-ins stay
 /// quiet.
+/// The `E2001` of a qualified path `segments` whose head `head` names no
+/// module, type or value in scope, nor a native library's root: a path
+/// starts at a name its module imports or declares, or at a library's full
+/// path.
+fn unresolved_path_head(head: &crate::syntax::SyntaxToken, segments: &[String]) -> Diagnostic {
+    let text = head.text();
+    let mut diagnostic = Diagnostic::error(
+        "E2001",
+        head.text_range(),
+        format!(
+            "`{text}` is not in scope: a path starts at a name the module imports or at a \
+             native library"
+        ),
+    );
+    if let [module @ .., last] = segments
+        && !module.is_empty()
+    {
+        diagnostic.notes.push(format!(
+            "write `import {}` and name it `{last}`, or import `{}` and write `{}::{last}`",
+            segments.join("::"),
+            module.join("::"),
+            module[module.len() - 1],
+        ));
+    }
+    diagnostic
+}
+
+/// Whether `text` is spelled as a module or library name: a lower-case
+/// head, never a type's.
+fn is_module_name(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || c == '_')
+}
+
 fn is_user_type_name(text: &str) -> bool {
     const STRUCTURAL: &[&str] = &[
         "Int",

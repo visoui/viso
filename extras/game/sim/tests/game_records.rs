@@ -338,3 +338,29 @@ fn turbofish_on_a_native_that_is_not_generic_is_e2103() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn a_field_typed_by_its_full_path_binds_and_runs() {
+    const FULL: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, SpawnDesc}
+
+@derive(Component)
+record Spot { at: viso::math::Vec3F32 }
+
+system Place implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        let id = world.spawn(SpawnDesc::player())
+        world.set(id, Spot { at: viso::math::Vec3F32::new(1.0f32, 2.0f32, 3.0f32) })
+    }
+}
+"#;
+    let mut game = Scheduler::new(vm(module(FULL))).expect("start");
+    game.step(2);
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+    let store = game.world().components();
+    let spot = store.component("main::Spot").expect("Spot");
+    assert_eq!(store.info(spot).fields.len(), 3);
+    assert_eq!(Query::new(&[spot], &[]).count(&store), 2);
+}
