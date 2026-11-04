@@ -364,3 +364,68 @@ system Place implements FixedUpdate {
     assert_eq!(store.info(spot).fields.len(), 3);
     assert_eq!(Query::new(&[spot], &[]).count(&store), 2);
 }
+
+const RETYPED: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame}
+
+@derive(Component)
+record Health { hp: F64; shield: I64 }
+
+system Combat implements FixedUpdate {
+    state ticks = 0
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1
+    }
+}
+"#;
+
+fn health_fields(game: &Scheduler) -> Vec<String> {
+    let store = game.world().components();
+    let health = store.component("main::Health").expect("Health");
+    store
+        .info(health)
+        .fields
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+#[test]
+fn a_reload_changing_a_record_migrates_its_values_by_field_name() {
+    let mut game = game();
+    game.step(2);
+    let before = healths(&game);
+    game.reload(vm(module(RETYPED))).expect("reloads");
+    assert_eq!(health_fields(&game), ["hp", "shield"]);
+    let after = healths(&game);
+    assert_eq!(after.len(), before.len());
+    for ((id, old), (same, new)) in before.iter().zip(&after) {
+        assert_eq!(id, same);
+        let Token::I64(hp) = old[0] else {
+            panic!("an I64 hp")
+        };
+        assert_eq!(new, &[Token::F64(hp as f64), Token::I64(0)]);
+    }
+    game.step(2);
+    assert!(game.take_faults().is_empty());
+}
+
+#[test]
+fn restoring_an_older_snapshot_migrates_it_to_the_current_records() {
+    let mut game = game();
+    game.step(2);
+    let old = game.snapshot();
+    let before = healths(&game);
+    game.reload(vm(module(RETYPED))).expect("reloads");
+    game.step(3);
+    game.restore(&old);
+    assert_eq!(health_fields(&game), ["hp", "shield"]);
+    let after = healths(&game);
+    assert_eq!(after.len(), before.len());
+    assert!(
+        after
+            .iter()
+            .all(|(_, t)| matches!(t[..], [Token::F64(_), Token::I64(0)]))
+    );
+}

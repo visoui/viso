@@ -237,29 +237,39 @@ impl Records {
         Ok(Some(records))
     }
 
-    /// Registers the records of `module` `store` lacks, in key order.
+    /// Registers the records of `module` `store` lacks, in key order, and
+    /// retypes the ones it holds with other fields: a field keeps the old
+    /// field of its name ([`ComponentStore::retype`]).
     fn register(module: &Module, store: &mut ComponentStore) -> Result<(), String> {
-        let conflict = |path: &str| {
-            format!(
-                "`{path}` changed its fields while the store holds it: a World Rebuild starts it \
-                 over"
-            )
-        };
         for d in module.derived_of(COMPONENT_DERIVE) {
             let columns = Layout::columns(d, &Layout::of(d)?);
             let fields: Vec<(&str, FieldKind)> =
                 columns.iter().map(|(n, k)| (n.as_str(), *k)).collect();
-            store
-                .register(&d.path, &fields)
-                .map_err(|_| conflict(&d.path))?;
+            match store.component(&d.path) {
+                Some(id) if !same(&store.info(id).fields, &columns) => store.retype(id, &fields),
+                Some(_) => {}
+                None => {
+                    store
+                        .register(&d.path, &fields)
+                        .map_err(|_| format!("`{}` is registered twice", d.path))?;
+                }
+            }
         }
         for d in module.derived_of(EVENT_DERIVE) {
             let columns = Layout::columns(d, &Layout::of(d)?);
             let fields: Vec<(&str, FieldKind)> =
                 columns.iter().map(|(n, k)| (n.as_str(), *k)).collect();
-            store
-                .register_event(&d.path, &fields)
-                .map_err(|_| conflict(&d.path))?;
+            match store.event(&d.path) {
+                Some(id) if !same(&store.event_info(id).fields, &columns) => {
+                    store.retype_event(id, &fields)
+                }
+                Some(_) => {}
+                None => {
+                    store
+                        .register_event(&d.path, &fields)
+                        .map_err(|_| format!("`{}` is registered twice", d.path))?;
+                }
+            }
         }
         Ok(())
     }
@@ -271,12 +281,13 @@ fn same(registered: &[(String, FieldKind)], columns: &[(String, FieldKind)]) -> 
 
 impl GameWorld {
     /// Binds `module`'s component and event records to the store,
-    /// registering the ones it lacks: a store already holding them all is
-    /// left untouched.
+    /// registering the ones it lacks and retyping the ones whose fields
+    /// changed: a store already holding them all as they are is left
+    /// untouched.
     ///
     /// # Errors
     ///
-    /// A record whose fields differ from the ones the store holds it with.
+    /// A record field of a type a component cannot hold.
     pub(crate) fn bind_records(&self, module: &Module) -> Result<(), String> {
         let found = Records::find(module, &self.components.borrow())?;
         let records = match found {

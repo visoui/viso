@@ -15,6 +15,7 @@ mod component;
 mod event;
 mod hierarchy;
 mod query;
+mod retype;
 mod store;
 mod table;
 
