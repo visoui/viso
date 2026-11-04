@@ -16,6 +16,7 @@ pub use viso_schema::game::Rebuild;
 use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
+use super::ecs::Propagation;
 use super::history::{History, ReplayError, Replayed};
 use super::input::InputLatch;
 use super::kit::{Kit, Stage};
@@ -264,6 +265,8 @@ pub struct Scheduler {
     /// The Rust systems, in registration order, each writing after the
     /// module's systems.
     rust: Vec<Rc<dyn RustSystem>>,
+    /// What the hierarchy propagates through, not state.
+    propagation: Propagation,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -368,6 +371,7 @@ impl Scheduler {
             players: 1,
             linker: None,
             rust: Vec::new(),
+            propagation: Propagation::default(),
             instances,
         })
     }
@@ -770,6 +774,7 @@ impl Scheduler {
             return Err(fault);
         }
         self.world.commit();
+        self.world.propagate(&mut self.propagation);
         Ok(())
     }
 
@@ -1506,6 +1511,7 @@ impl Scheduler {
             self.world.commit();
         }
         self.vm.defer_presentation(false);
+        self.world.propagate(&mut self.propagation);
         self.delivering.clear();
         self.deliver_commands(tick);
         self.clock.finish_tick();
@@ -1540,6 +1546,7 @@ impl Scheduler {
             return Err(fault);
         }
         self.world.commit();
+        self.world.propagate(&mut self.propagation);
         self.build = build_with(build_hash(self.vm.module()), &self.rust);
         Ok(())
     }

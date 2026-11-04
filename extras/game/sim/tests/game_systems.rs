@@ -9,8 +9,13 @@ use std::cell::RefCell;
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
-use viso_game::ecs::{ComponentStore, FieldKind, Query, Token};
+use viso_game::EntityId;
+use viso_game::ecs::{
+    Component, ComponentStore, FieldKind, GlobalTransform, Hierarchy, Moment, Pose, Propagation,
+    Query, Token, Transform,
+};
 use viso_game::{GameSnapshot, Rebuild, RustSystem, Scheduler, SystemCx, SystemPhase};
+use viso_math::{Quat, Vec3};
 
 const SOURCE: &str = r#"
 import viso::game::{FixedUpdate, FixedFrame};
@@ -381,4 +386,148 @@ fn events_restore_with_a_snapshot() {
     assert_eq!(*seen.borrow(), after);
     let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
     assert_eq!(back, snapshot);
+}
+
+/// Spawns a parent at x = 1 turning about y, and a child 2 along x from it,
+/// then a grandchild; moves the parent along z each tick.
+struct Arm;
+
+impl RustSystem for Arm {
+    fn name(&self) -> &str {
+        "Arm"
+    }
+    fn init(&self, components: &mut ComponentStore) -> Result<(), String> {
+        Hierarchy::register(components)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let h = Hierarchy::find(cx.components()).unwrap();
+        let turn = Pose {
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2),
+            scale: 2.0,
+            ..Pose::at(Vec3::new(1.0, 0.0, 0.0))
+        };
+        let w = cx.commands();
+        let mut tokens = Vec::new();
+        let mut spawn =
+            |w: &mut viso_game::ecs::Writer<'_>, pose: Pose, parent: Option<EntityId>| {
+                tokens.clear();
+                Transform(pose).write(&mut tokens);
+                let local = tokens.clone();
+                tokens.clear();
+                GlobalTransform::default().write(&mut tokens);
+                let mut parts = vec![(h.transform, &local[..]), (h.global, &tokens[..])];
+                let up = parent.map(|p| [Token::Entity(p)]);
+                if let Some(up) = &up {
+                    parts.push((h.parent, &up[..]));
+                }
+                w.spawn(&parts).unwrap()
+            };
+        let root = spawn(w, turn, None);
+        let child = spawn(w, Pose::at(Vec3::new(2.0, 0.0, 0.0)), Some(root));
+        // Spawned before its parent's commit lands, named by its reserved id.
+        spawn(w, Pose::at(Vec3::new(1.0, 0.0, 0.0)), Some(child));
+        Ok(())
+    }
+    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
+        let h = Hierarchy::find(cx.components()).unwrap();
+        let z = cx.components().field::<f32>(h.transform, "z").unwrap();
+        let root = EntityId::new(0, 0);
+        cx.commands().add(root, z, 1.0);
+        Ok(())
+    }
+}
+
+fn global(game: &Scheduler, slot: u32) -> Vec3 {
+    let store = game.world().components();
+    let h = Hierarchy::find(&store).unwrap();
+    store
+        .get_type::<GlobalTransform>(EntityId::new(slot, 0), h.global)
+        .unwrap()
+        .0
+        .translation
+}
+
+fn near(a: Vec3, b: Vec3) -> bool {
+    (a - b).length() < 1e-5
+}
+
+#[test]
+fn global_transforms_propagate_parents_first_once_a_tick() {
+    let mut game = game();
+    game.add_system(Rc::new(Arm)).expect("added");
+    // The quarter turn about y maps +x to -z; the scale doubles the offsets.
+    assert!(near(global(&game, 0), Vec3::new(1.0, 0.0, 0.0)));
+    assert!(
+        near(global(&game, 1), Vec3::new(1.0, 0.0, -4.0)),
+        "{:?}",
+        global(&game, 1)
+    );
+    assert!(
+        near(global(&game, 2), Vec3::new(1.0, 0.0, -6.0)),
+        "{:?}",
+        global(&game, 2)
+    );
+    game.step(3);
+    assert!(
+        near(global(&game, 2), Vec3::new(1.0, 0.0, -3.0)),
+        "{:?}",
+        global(&game, 2)
+    );
+    let snapshot = game.snapshot();
+    game.step(1);
+    assert_ne!(game.snapshot().hash(), snapshot.hash());
+    game.restore(&snapshot);
+    assert!(near(global(&game, 2), Vec3::new(1.0, 0.0, -3.0)));
+}
+
+#[test]
+fn a_dead_parent_or_a_cycle_makes_a_root() {
+    let mut store = ComponentStore::new();
+    let h = Hierarchy::register(&mut store).unwrap();
+    let mut commands = viso_game::ecs::Commands::new();
+    let pose = |x: f32| {
+        let mut t = Vec::new();
+        Transform(Pose::at(Vec3::new(x, 0.0, 0.0))).write(&mut t);
+        t
+    };
+    let g = {
+        let mut t = Vec::new();
+        GlobalTransform::default().write(&mut t);
+        t
+    };
+    let (a, b) = (EntityId::new(0, 0), EntityId::new(1, 0));
+    {
+        let mut w = commands.writer(&store, 0);
+        let (pa, pb) = (pose(1.0), pose(10.0));
+        let (to_b, to_a) = ([Token::Entity(b)], [Token::Entity(a)]);
+        w.spawn(&[(h.transform, &pa), (h.global, &g), (h.parent, &to_b)])
+            .unwrap();
+        w.spawn(&[(h.transform, &pb), (h.global, &g), (h.parent, &to_a)])
+            .unwrap();
+    }
+    store.commit(&mut commands, Moment::default());
+    let mut p = Propagation::default();
+    assert!(store.propagate(&h, &mut p, 0));
+    let x = |store: &ComponentStore, id| {
+        store
+            .get_type::<GlobalTransform>(id, h.global)
+            .unwrap()
+            .0
+            .translation
+            .x
+    };
+    // The walk starts at `a` and climbs to `b`, whose parent closes the
+    // cycle: `b` is the root.
+    assert_eq!((x(&store, a), x(&store, b)), (11.0, 10.0));
+    assert!(!store.propagate(&h, &mut p, 0), "nothing changes twice");
+    {
+        let mut w = commands.writer(&store, 0);
+        w.despawn(b);
+    }
+    store.commit(&mut commands, Moment::new(1, 0));
+    assert!(store.propagate(&h, &mut p, 1));
+    assert_eq!(x(&store, a), 1.0);
+    assert_eq!(store.changed_at(a, h.global), Some(1));
 }

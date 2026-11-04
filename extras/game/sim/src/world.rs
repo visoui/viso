@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 
-use super::ecs::{self, Commands, ComponentStore, Moment, Writer};
+use super::ecs::{self, Commands, ComponentStore, Hierarchy, Moment, Propagation, Writer};
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
@@ -957,6 +957,19 @@ impl GameWorld {
     pub(super) fn enter(&self, point: u8) {
         let tick = self.moment.get().tick;
         self.moment.set(Moment::new(tick, point));
+    }
+
+    /// Recomputes the global poses of the entity hierarchy, if the
+    /// components hold one, stamped with the tick running.
+    pub(super) fn propagate(&self, p: &mut Propagation) {
+        let mut components = self.components.borrow_mut();
+        let Some(h) = Hierarchy::find(&components) else {
+            return;
+        };
+        if components.globals_differ(&h, p) {
+            let tick = self.moment.get().tick as u32;
+            Rc::make_mut(&mut components).apply_globals(&h, p, tick);
+        }
     }
 
     /// The moment the next commit lands at.

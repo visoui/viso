@@ -12,6 +12,7 @@
 mod command;
 mod component;
 mod event;
+mod hierarchy;
 mod query;
 mod store;
 mod table;
@@ -19,6 +20,7 @@ mod table;
 pub use command::{CommandError, Commands, Mark, Writer};
 pub use component::{Component, ComponentId, ComponentInfo, Field, FieldKind, FieldType, Token};
 pub use event::{EventId, Moment};
+pub use hierarchy::{GlobalTransform, Hierarchy, Parent, Pose, Propagation, Transform};
 pub use query::{Chunk, Query};
 pub use store::{ComponentConflict, ComponentStore};
 
