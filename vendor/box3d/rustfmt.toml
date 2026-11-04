@@ -1,0 +1,2 @@
+# The port keeps its upstream layout, so a diff against it lands hunk for hunk.
+disable_all_formatting = true

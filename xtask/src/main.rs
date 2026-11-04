@@ -546,6 +546,26 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-game", "viso-dsl"],
             },
         ),
+        // The WOFF2 decompressor, a standalone library its callers run
+        // before they hand a font over.
+        (
+            "viso-woff2",
+            Allowed {
+                dir: "extras/woff2",
+                deps: &[],
+                dev: &[],
+            },
+        ),
+        // The rigid-body engine behind the game's `Physics`: a port of
+        // Box3D, std only, no internal or external dependency.
+        (
+            "viso-box3d",
+            Allowed {
+                dir: "vendor/box3d",
+                deps: &[],
+                dev: &[],
+            },
+        ),
         // The game on a view: the session host, `GameViewport`, the World as
         // a scene, the audio device and the headless sheet. Its tests drive
         // the facade headless.
@@ -808,11 +828,13 @@ const MATH_OWNED: &[&str] = &[
     "Plane",
 ];
 
-/// Public geometry types declared outside `crates/math`.
+/// Public geometry types declared outside `crates/math`. A third-party
+/// fork under `vendor/` keeps its own types: its arithmetic is the
+/// upstream's, operation for operation.
 fn duplicate_geometry(root: &Path, allowed: &BTreeMap<&'static str, Allowed>) -> Vec<String> {
     let mut out = Vec::new();
     for entry in allowed.values() {
-        if entry.dir == "crates/math" {
+        if entry.dir == "crates/math" || entry.dir.starts_with("vendor/") {
             continue;
         }
         let mut files = Vec::new();
@@ -928,15 +950,11 @@ fn unlisted_members(root: &Path, allowed: &BTreeMap<&'static str, Allowed>) -> V
 ///
 /// Examples and the apps under `benches/` are applications: they consume the
 /// facade and nothing consumes them, so an allowlist entry would only
-/// restate that. `libs/` holds standalone libraries with no framework dependency
-/// of their own, and `xtask` is the checker itself. None of them can weaken the
+/// restate that, and `xtask` is the checker itself. None of them can weaken the
 /// DAG, because a framework crate that named one would still fail the allowlist
 /// above.
 fn outside_the_dag(dir: &str) -> bool {
-    dir == "xtask"
-        || dir.starts_with("examples/")
-        || dir.starts_with("benches/")
-        || dir.starts_with("libs/")
+    dir == "xtask" || dir.starts_with("examples/") || dir.starts_with("benches/")
 }
 
 /// Member paths from `[workspace] members = [...]`.

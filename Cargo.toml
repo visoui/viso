@@ -35,6 +35,7 @@ members = [
     "extras/code-editor",
     "extras/game/sim",
     "extras/game/view",
+    "vendor/box3d",
     "tools/project",
     "tools/package",
     "tools/tooling",
