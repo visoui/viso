@@ -323,7 +323,7 @@ fn spawns_reserve_ids_in_call_order_and_commit_in_system_order() {
     assert!(world.bodies().is_consistent());
 
     world.open(0);
-    world.push(world::Command::Remove(early)).expect("open");
+    world.remove(early).expect("open");
     world.close();
     world.commit();
     let reused = spawn_block(&world, 0, [0.0; 3]);
@@ -608,6 +608,7 @@ fn the_grid_step_equals_testing_every_pair() {
             // jumps, teleports into the level and removals.
             let ids = fast.entities();
             let mut commands = Vec::new();
+            let mut removes = Vec::new();
             let spawns = if tick < 3 {
                 40
             } else {
@@ -632,7 +633,7 @@ fn the_grid_step_equals_testing_every_pair() {
                             rng.range(-20.0, 20.0),
                         ],
                     ))),
-                    22 => commands.push(Some(world::Command::Remove(id))),
+                    22 => removes.push(id),
                     _ => {}
                 }
             }
@@ -651,6 +652,9 @@ fn the_grid_step_equals_testing_every_pair() {
                         (None, Some(desc)) => drop(world.spawn(*desc).expect("open")),
                         (None, None) => unreachable!(),
                     }
+                }
+                for &id in &removes {
+                    world.remove(id).expect("open");
                 }
                 world.close();
                 world.commit();

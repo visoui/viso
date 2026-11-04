@@ -112,6 +112,8 @@ pub(crate) struct Buffer {
 #[derive(Debug, Clone, Default)]
 pub struct Commands {
     pub(crate) buffers: Vec<Buffer>,
+    /// The spawns [`spawn_now`](Self::spawn_now) reserved since the commit.
+    pub(crate) reserved: u32,
 }
 
 impl Commands {
@@ -130,6 +132,42 @@ impl Commands {
             store,
             buffer: &mut self.buffers[writer],
         }
+    }
+
+    /// Spawns an entity holding `parts` as writer `writer`, its id known
+    /// at once: the next free slot as the commit will take it, ahead of
+    /// every pending spawn. What a serial writer that keeps ids (a `.vs`
+    /// system's state) spawns with; a fault rolls [`reserved`](Self::reserved)
+    /// back with its commands.
+    ///
+    /// # Errors
+    ///
+    /// A part is no value of its component, or no index is left.
+    pub fn spawn_now(
+        &mut self,
+        store: &ComponentStore,
+        writer: usize,
+        parts: &[(ComponentId, &[Token])],
+    ) -> Result<EntityId, CommandError> {
+        let id = store
+            .entities
+            .reserve(self.reserved)
+            .ok_or(CommandError::Exhausted)?;
+        let mut w = self.writer(store, writer);
+        w.bundle(id, parts)?;
+        self.reserved += 1;
+        Ok(id)
+    }
+
+    /// The spawns [`spawn_now`](Self::spawn_now) reserved since the commit.
+    pub fn reserved(&self) -> u32 {
+        self.reserved
+    }
+
+    /// Puts the reservations back to `reserved`, as a fault discarding the
+    /// spawns after it does.
+    pub fn set_reserved(&mut self, reserved: u32) {
+        self.reserved = reserved;
     }
 
     /// Makes room for writers `0..writers`.
@@ -190,6 +228,7 @@ impl Commands {
             buffer.bundles.clear();
             buffer.spawned = 0;
         }
+        self.reserved = 0;
     }
 
     /// Whether nothing waits to commit.
@@ -277,13 +316,25 @@ impl<'a> Writer<'a> {
     ///
     /// A part is no value of its component, or no index is left.
     pub fn spawn(&mut self, parts: &[(ComponentId, &[Token])]) -> Result<EntityId, CommandError> {
+        let b = &*self.buffer;
+        let n = b.spawned;
+        let id = EntityId::new(n, PENDING_TOP - b.writer);
+        n.checked_add(1).ok_or(CommandError::Exhausted)?;
+        self.bundle(id, parts)?;
+        self.buffer.spawned = n + 1;
+        Ok(id)
+    }
+
+    /// Buffers the spawn of `id` holding `parts`.
+    fn bundle(
+        &mut self,
+        id: EntityId,
+        parts: &[(ComponentId, &[Token])],
+    ) -> Result<(), CommandError> {
         for &(c, value) in parts {
             self.check(c, value)?;
         }
         let b = &mut *self.buffer;
-        let n = b.spawned;
-        b.spawned = n.checked_add(1).ok_or(CommandError::Exhausted)?;
-        let id = EntityId::new(n, PENDING_TOP - b.writer);
         let start = b.bundles.len() as u32;
         for &(c, value) in parts {
             b.bundles.push((c, b.tokens.len() as u32));
@@ -293,7 +344,7 @@ impl<'a> Writer<'a> {
             id,
             bundle: (start, b.bundles.len() as u32),
         });
-        Ok(id)
+        Ok(())
     }
 
     /// Despawns `id`.

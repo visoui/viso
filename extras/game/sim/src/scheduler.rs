@@ -434,7 +434,7 @@ impl Scheduler {
         let collisions = mem::take(&mut self.collisions);
         // A fresh world: the engine starts afresh too.
         let _ = self.world.restore(Rc::default(), self.seed, None);
-        self.world.restore_components(Rc::default());
+        self.world.reset_components();
         self.clock.rewind(0);
         self.delivered = 0;
         match self.prove_start(&bodies, keep) {

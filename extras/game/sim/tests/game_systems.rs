@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
-use viso_game::EntityId;
 use viso_game::ecs::{
     Component, ComponentStore, FieldKind, GlobalTransform, Hierarchy, Moment, Pose, Propagation,
     Query, Token, Transform,
 };
+use viso_game::{BODY, BODY_COMPONENT, EntityId};
 use viso_game::{GameSnapshot, Rebuild, RustSystem, Scheduler, SystemCx, SystemPhase};
 use viso_math::{Quat, Vec3};
 
@@ -237,10 +237,12 @@ fn components_restore_with_a_snapshot_and_rerun_tick_for_tick() {
 }
 
 #[test]
-fn a_game_without_components_snapshots_as_before() {
+fn a_game_without_systems_holds_only_its_bodies() {
     let game = game();
     let snapshot = game.snapshot();
-    assert!(snapshot.components().is_pristine());
+    let store = snapshot.components();
+    assert_eq!(store.component(BODY_COMPONENT), Some(BODY));
+    assert_eq!(store.len(), game.world().entities().len());
     let back = GameSnapshot::decode(&snapshot.encode()).expect("decodes");
     assert_eq!(back, snapshot);
 }

@@ -74,7 +74,7 @@ pub struct Restored {
 }
 
 /// The tag a snapshot blob starts with after its protocol header.
-const MAGIC: [u8; 4] = *b"GSN3";
+const MAGIC: [u8; 4] = *b"GSN4";
 
 impl GameSnapshot {
     /// A hash of the build that took it.
@@ -138,11 +138,7 @@ impl GameSnapshot {
                 write_value(enc, value);
             });
         });
-        // A game with no component writes none, so its blob and hash are
-        // those of a world of bodies alone.
-        if !self.components.is_pristine() {
-            self.components.encode(&mut enc);
-        }
+        self.components.encode(&mut enc);
         enc.into_bytes()
     }
 
@@ -183,15 +179,17 @@ impl GameSnapshot {
         if systems.windows(2).any(|w| w[0].id >= w[1].id) {
             return Err(malformed(&dec));
         }
-        let components = if dec.is_empty() {
-            ComponentStore::new()
-        } else {
-            let store = ComponentStore::decode(&mut dec)?;
-            if store.is_pristine() {
-                return Err(malformed(&dec));
-            }
-            store
-        };
+        let components = ComponentStore::decode(&mut dec)?;
+        // Every body is a live entity of the store holding the body
+        // component, and the store has a slot for every body slot.
+        let bodies_agree = world.slots() <= components.slots()
+            && world.order.iter().all(|&slot| {
+                let id = world.id(slot as usize);
+                components.is_alive(id) && components.has(id, super::world::BODY)
+            });
+        if !bodies_agree {
+            return Err(malformed(&dec));
+        }
         dec.finish()?;
         Ok(GameSnapshot {
             build,

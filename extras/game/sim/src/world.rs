@@ -38,7 +38,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 use core::fmt;
 
-use super::ecs::{self, Commands, ComponentStore, Hierarchy, Moment, Propagation};
+use super::ecs::{self, Commands, ComponentId, ComponentStore, Hierarchy, Moment, Propagation};
 use super::kit::Model;
 use super::kit::steer::{self, Control};
 use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
@@ -283,7 +283,10 @@ impl NativeValue for SpawnDesc {
 /// The committed state of a world, column by slot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Bodies {
-    pub(super) generation: Vec<u32>,
+    /// The entity each slot's body is, or was: the slot is the entity's
+    /// index, which the component store allocates.
+    pub(super) ids: Vec<EntityId>,
+    /// Whether the slot holds a live body.
     pub(super) alive: Vec<bool>,
     pub(super) kind: Vec<BodyKind>,
     pub(super) tags: Vec<u64>,
@@ -300,8 +303,6 @@ pub(super) struct Bodies {
     pub(super) facing: Vec<[f32; 2]>,
     /// What steers each body besides its systems' `walk`.
     pub(super) control: Vec<Control>,
-    /// Free slots; the last is reused first.
-    pub(super) free: Vec<u32>,
     /// Live slots in allocation order.
     pub(super) order: Vec<u32>,
     /// The pairs in contact after the last step, ascending.
@@ -310,20 +311,35 @@ pub(super) struct Bodies {
 
 impl Bodies {
     pub(super) fn slots(&self) -> usize {
-        self.generation.len()
+        self.ids.len()
     }
 
     /// The slot of `id` if it names a live entity.
     fn live(&self, id: EntityId) -> Option<usize> {
         let slot = id.index as usize;
-        (slot < self.slots() && self.alive[slot] && self.generation[slot] == id.generation)
-            .then_some(slot)
+        (slot < self.slots() && self.alive[slot] && self.ids[slot] == id).then_some(slot)
     }
 
     pub(super) fn id(&self, slot: usize) -> EntityId {
-        EntityId {
-            index: slot as u32,
-            generation: self.generation[slot],
+        self.ids[slot]
+    }
+
+    /// Makes room for `slots` entity slots, the new ones empty.
+    pub(super) fn grow(&mut self, slots: usize) {
+        for slot in self.slots()..slots {
+            self.ids.push(EntityId::new(slot as u32, 0));
+            self.alive.push(false);
+            self.kind.push(BodyKind::Character);
+            self.tags.push(0);
+            self.half.push([0.0; 3]);
+            self.pos.push([0.0; 3]);
+            self.prev.push([0.0; 3]);
+            self.vel.push([0.0; 3]);
+            self.push.push([0.0; 3]);
+            self.floor.push(false);
+            self.model.push(Model::Auto);
+            self.facing.push(FORWARD);
+            self.control.push(Control::None);
         }
     }
 
@@ -394,8 +410,8 @@ impl Bodies {
         (0..3).all(|i| (self.pos[a][i] - self.pos[b][i]).abs() < self.half[a][i] + self.half[b][i])
     }
 
-    /// Checks the columns agree: equal lengths, live slots in order exactly
-    /// once and free slots exactly once, every other slot neither.
+    /// Checks the columns agree: equal lengths, each slot's entity of its
+    /// index, and every live slot in order exactly once.
     pub(super) fn is_consistent(&self) -> bool {
         let n = self.slots();
         let lengths = [
@@ -416,16 +432,19 @@ impl Bodies {
             return false;
         }
         let mut seen = vec![false; n];
-        for &slot in self.order.iter().chain(&self.free) {
+        for &slot in &self.order {
             let slot = slot as usize;
-            if slot >= n || seen[slot] {
+            if slot >= n || seen[slot] || !self.alive[slot] {
                 return false;
             }
             seen[slot] = true;
         }
-        seen.iter().all(|&s| s)
-            && self.order.iter().all(|&s| self.alive[s as usize])
-            && self.free.iter().all(|&s| !self.alive[s as usize])
+        seen == self.alive
+            && self
+                .ids
+                .iter()
+                .enumerate()
+                .all(|(slot, id)| id.index as usize == slot)
             && self.contacts.windows(2).all(|w| w[0] < w[1])
     }
 }
@@ -440,7 +459,7 @@ impl Bodies {
         };
         enc.write_varint(self.slots() as u64);
         for slot in 0..self.slots() {
-            enc.write_varint(u64::from(self.generation[slot]));
+            enc.write_varint(u64::from(self.ids[slot].generation));
             enc.write_bool(self.alive[slot]);
             enc.write_u8(self.kind[slot] as u8);
             enc.write_u64(self.tags[slot]);
@@ -460,7 +479,6 @@ impl Bodies {
             enc.write_varint(u64::from(id.index));
             enc.write_varint(u64::from(id.generation));
         };
-        write_list(enc, &self.free, |enc, &s| enc.write_varint(u64::from(s)));
         write_list(enc, &self.order, |enc, &s| enc.write_varint(u64::from(s)));
         write_list(enc, &self.contacts, |enc, (a, b)| {
             id(enc, a);
@@ -484,8 +502,9 @@ impl Bodies {
             })
         }
         let mut b = Bodies::default();
-        for _ in 0..dec.read_varint()? {
-            b.generation.push(read_u32_varint(dec)?);
+        for slot in 0..dec.read_varint()? {
+            let slot = u32::try_from(slot).map_err(|_| malformed(dec))?;
+            b.ids.push(EntityId::new(slot, read_u32_varint(dec)?));
             b.alive.push(dec.read_bool()?);
             let kind = BodyKind::from_index(i64::from(dec.read_u8()?));
             b.kind.push(kind.ok_or_else(|| malformed(dec))?);
@@ -505,7 +524,6 @@ impl Bodies {
             b.facing.push(facing);
             b.control.push(Control::decode(dec)?);
         }
-        b.free = read_list(dec, read_u32_varint)?;
         b.order = read_list(dec, read_u32_varint)?;
         b.contacts = read_list(dec, |dec| Ok((id(dec)?, id(dec)?)))?;
         if !b.is_consistent() {
@@ -522,7 +540,6 @@ pub(super) enum Command {
     Walk(EntityId, f32, f32),
     Jump(EntityId, f32),
     Teleport(EntityId, [f32; 3]),
-    Remove(EntityId),
     /// Steers the entity by a behavior from the commit on, or stops one.
     Control(EntityId, Control),
     /// Adds to a vehicle's throttle and steer, making the entity one.
@@ -564,8 +581,6 @@ pub struct Extracted {
 pub struct GameWorld {
     bodies: RefCell<Rc<Bodies>>,
     commands: RefCell<Vec<(usize, Command)>>,
-    /// Slots `spawn` reserved since the last commit.
-    reserved: Cell<u32>,
     rng: Cell<u64>,
     /// The system whose hook is running, while one may write.
     writer: Cell<Option<usize>>,
@@ -573,12 +588,31 @@ pub struct GameWorld {
     /// The engine stepping the bodies.
     physics: RefCell<Box<dyn Physics>>,
     contacts: RefCell<ContactScratch>,
-    /// The committed components, shared with the snapshots holding them.
+    /// The component every body entity holds, which queries filter by.
+    body: ComponentId,
+    /// The committed components, shared with the snapshots holding them;
+    /// the store allocates every entity, a body's among them.
     components: RefCell<Rc<ComponentStore>>,
     component_commands: RefCell<Commands>,
     /// The moment a commit lands at: what it changes is stamped with its
     /// tick, the events it sends land at it.
     moment: Cell<Moment>,
+}
+
+/// The component every body entity holds.
+pub const BODY: ComponentId = ComponentId(0);
+
+/// The component type every body entity holds.
+pub const BODY_COMPONENT: &str = "viso::game::Body";
+
+/// A store holding no entity, with the body component registered first.
+fn fresh_components() -> ComponentStore {
+    let mut store = ComponentStore::new();
+    let body = store
+        .register(BODY_COMPONENT, &[])
+        .expect("an empty store registers anything");
+    debug_assert_eq!(body, BODY);
+    store
 }
 
 impl Default for GameWorld {
@@ -627,13 +661,13 @@ impl GameWorld {
         GameWorld {
             bodies: RefCell::default(),
             commands: RefCell::default(),
-            reserved: Cell::new(0),
             rng: Cell::new(seed),
             writer: Cell::new(None),
             skipped: Cell::new(0),
             physics: RefCell::new(physics),
             contacts: RefCell::default(),
-            components: RefCell::default(),
+            body: BODY,
+            components: RefCell::new(Rc::new(fresh_components())),
             component_commands: RefCell::default(),
             moment: Cell::new(Moment::default()),
         }
@@ -657,7 +691,7 @@ impl GameWorld {
 
     /// Whether `id` names a live entity.
     pub fn is_alive(&self, id: EntityId) -> bool {
-        self.bodies.borrow().live(id).is_some()
+        self.components.borrow().is_alive(id)
     }
 
     /// The position of `id` at the last tick, if it is alive.
@@ -710,7 +744,7 @@ impl GameWorld {
     /// Commands skipped because the entity they named was not alive at their
     /// commit.
     pub fn skipped_commands(&self) -> u64 {
-        self.skipped.get()
+        self.skipped.get() + self.components.borrow().skipped()
     }
 
     /// Lets `system`'s hook write.
@@ -727,7 +761,7 @@ impl GameWorld {
     pub(super) fn mark(&self) -> Mark {
         Mark {
             commands: self.commands.borrow().len(),
-            reserved: self.reserved.get(),
+            reserved: self.component_commands.borrow().reserved(),
             rng: self.rng.get(),
             components: None,
         }
@@ -744,9 +778,9 @@ impl GameWorld {
     /// Discards the commands and draws since `mark`.
     pub(super) fn rollback(&self, mark: Mark) {
         self.commands.borrow_mut().truncate(mark.commands);
-        self.reserved.set(mark.reserved);
         self.rng.set(mark.rng);
         let mut components = self.component_commands.borrow_mut();
+        components.set_reserved(mark.reserved);
         match mark.components {
             Some((writer, at)) => components.discard(writer, at),
             None => components.clear(),
@@ -756,6 +790,12 @@ impl GameWorld {
     /// The committed components.
     pub fn components(&self) -> Ref<'_, ComponentStore> {
         Ref::map(self.components.borrow(), |c| &**c)
+    }
+
+    /// Starts the components afresh, as a rebuilt world does: only the
+    /// body component registered.
+    pub(super) fn reset_components(&self) {
+        self.restore_components(Rc::new(fresh_components()));
     }
 
     /// The committed components, shared.
@@ -836,7 +876,6 @@ impl GameWorld {
         *self.bodies.borrow_mut() = bodies;
         self.rng.set(rng);
         self.commands.borrow_mut().clear();
-        self.reserved.set(0);
         self.component_commands.borrow_mut().clear();
         loaded
     }
@@ -894,31 +933,28 @@ impl GameWorld {
     /// Reserves the next free slot and buffers its spawn.
     pub(super) fn spawn(&self, desc: SpawnDesc) -> Result<EntityId, NativeError> {
         let system = self.writer()?;
-        let bodies = self.bodies.borrow();
-        let k = self.reserved.get();
-        let free = &bodies.free;
-        let id = match free.len().checked_sub(1 + k as usize) {
-            Some(i) => {
-                let slot = free[i];
-                EntityId {
-                    index: slot,
-                    generation: bodies.generation[slot as usize].wrapping_add(1),
-                }
-            }
-            None => {
-                let index = u32::try_from(bodies.slots() + k as usize - free.len())
-                    .map_err(|_| NativeError::new("the world has no free entity slot"))?;
-                EntityId {
-                    index,
-                    generation: 0,
-                }
-            }
+        let id = {
+            let store = self.components.borrow();
+            let mut commands = self.component_commands.borrow_mut();
+            commands
+                .spawn_now(&store, system, &[(self.body, &[])])
+                .map_err(|_| NativeError::new("the world has no free entity slot"))?
         };
-        self.reserved.set(k + 1);
         self.commands
             .borrow_mut()
             .push((system, Command::Spawn(id, desc)));
         Ok(id)
+    }
+
+    /// Ends `id`, its body and its components, at the commit.
+    pub(super) fn remove(&self, id: EntityId) -> Result<(), NativeError> {
+        let system = self.writer()?;
+        let store = self.components.borrow();
+        self.component_commands
+            .borrow_mut()
+            .writer(&store, system)
+            .despawn(id);
+        Ok(())
     }
 
     /// The next random 64 bits.
@@ -1004,54 +1040,48 @@ impl GameWorld {
 
     /// Commits the buffered commands in `(system, sequence)` order.
     pub(super) fn commit(&self) {
-        {
+        let committed = {
             let mut commands = self.component_commands.borrow_mut();
-            if !commands.is_empty() {
+            let any = !commands.is_empty();
+            if any {
                 let mut store = self.components.borrow_mut();
                 Rc::make_mut(&mut store).commit(&mut commands, self.moment.get());
             }
-        }
+            any
+        };
+        let store = self.components.borrow();
+        let despawned = if committed { store.despawned() } else { &[] };
         let mut commands = self.commands.borrow_mut();
-        let reserved = self.reserved.replace(0);
-        if commands.is_empty() {
+        if commands.is_empty() && despawned.is_empty() {
             return;
         }
         // A stable sort keeps each system's issue order.
         commands.sort_by_key(|&(system, _)| system);
         let mut bodies = self.bodies.borrow_mut();
         let b = Rc::make_mut(&mut bodies);
-        for _ in 0..reserved {
-            match b.free.pop() {
-                Some(slot) => {
-                    let slot = slot as usize;
-                    b.generation[slot] = b.generation[slot].wrapping_add(1);
-                }
-                None => {
-                    b.generation.push(0);
-                    b.alive.push(false);
-                    b.kind.push(BodyKind::Character);
-                    b.tags.push(0);
-                    b.half.push([0.0; 3]);
-                    b.pos.push([0.0; 3]);
-                    b.prev.push([0.0; 3]);
-                    b.vel.push([0.0; 3]);
-                    b.push.push([0.0; 3]);
-                    b.floor.push(false);
-                    b.model.push(Model::Auto);
-                    b.facing.push(FORWARD);
-                    b.control.push(Control::None);
-                }
-            }
-        }
+        b.grow(store.slots());
         let mut removed = false;
         let mut blocks_moved = false;
         let mut skipped = 0;
+        // An entity the commit ended takes its body with it.
+        for &id in despawned {
+            if let Some(slot) = b.live(id) {
+                blocks_moved |= b.kind[slot] == BodyKind::Block;
+                b.alive[slot] = false;
+                b.control[slot] = Control::None;
+                removed = true;
+            }
+        }
         for (_, command) in commands.drain(..) {
             let target = match command {
                 Command::Spawn(id, desc) => {
+                    // Spawned and ended in one commit, it never lives.
+                    if !store.is_alive(id) {
+                        continue;
+                    }
                     blocks_moved |= desc.kind == BodyKind::Block;
                     let slot = id.index as usize;
-                    debug_assert_eq!(b.generation[slot], id.generation);
+                    b.ids[slot] = id;
                     b.alive[slot] = true;
                     b.kind[slot] = desc.kind;
                     b.tags[slot] = desc.tags;
@@ -1070,7 +1100,6 @@ impl GameWorld {
                 Command::Walk(id, ..)
                 | Command::Jump(id, _)
                 | Command::Teleport(id, _)
-                | Command::Remove(id)
                 | Command::Control(id, _)
                 | Command::Drive(id, ..) => id,
             };
@@ -1078,7 +1107,7 @@ impl GameWorld {
                 skipped += 1;
                 continue;
             };
-            if matches!(command, Command::Teleport(..) | Command::Remove(_)) {
+            if matches!(command, Command::Teleport(..)) {
                 blocks_moved |= b.kind[slot] == BodyKind::Block;
             }
             match command {
@@ -1094,12 +1123,6 @@ impl GameWorld {
                     b.vel[slot] = [0.0; 3];
                     b.floor[slot] = false;
                     b.control[slot].halt();
-                }
-                Command::Remove(_) => {
-                    b.alive[slot] = false;
-                    b.control[slot] = Control::None;
-                    b.free.push(target.index);
-                    removed = true;
                 }
                 Command::Control(_, control) => {
                     b.control[slot] = control.anchored(b.pos[slot]);
@@ -1300,7 +1323,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 14] = [
     ),
     world(
         viso_behavior::native!(action "remove" |_cx, this: Obj<GameWorld>, id: EntityId| -> () {
-            this.push(Command::Remove(id))
+            this.remove(id)
         }),
     ),
     world(

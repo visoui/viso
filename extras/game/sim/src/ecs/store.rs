@@ -41,6 +41,24 @@ impl Entities {
         .then(|| self.location[slot])
     }
 
+    /// The id the `k`th reservation since the commit takes: the slots the
+    /// commit's [`allocate`](Self::allocate)s take, in order.
+    pub(crate) fn reserve(&self, k: u32) -> Option<EntityId> {
+        match self.free.len().checked_sub(1 + k as usize) {
+            Some(i) => {
+                let slot = self.free[i];
+                Some(EntityId::new(
+                    slot,
+                    next_generation(self.generation[slot as usize]),
+                ))
+            }
+            None => {
+                let index = self.generation.len() + k as usize - self.free.len();
+                u32::try_from(index).ok().map(|i| EntityId::new(i, 0))
+            }
+        }
+    }
+
     /// Takes a slot: the last freed first, else a new one.
     fn allocate(&mut self) -> EntityId {
         match self.free.pop() {
@@ -108,9 +126,10 @@ pub struct ComponentStore {
     /// starts over.
     pub(crate) epoch: u64,
     skipped: u64,
-    /// The ids the last commit's spawns took, writer by writer in issue
-    /// order: not state.
+    /// The ids the last commit's pending spawns took, writer by writer in
+    /// issue order, and the entities it despawned: not state.
     spawned: Vec<EntityId>,
+    despawned: Vec<EntityId>,
     /// The row a migration copies through, and its change ticks.
     scratch: Vec<Token>,
     scratch_ticks: Vec<u32>,
@@ -133,6 +152,7 @@ impl Clone for ComponentStore {
             epoch: next_epoch(),
             skipped: self.skipped,
             spawned: Vec::new(),
+            despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         }
@@ -160,6 +180,7 @@ impl ComponentStore {
             epoch: next_epoch(),
             skipped: 0,
             spawned: Vec::new(),
+            despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         }
@@ -392,6 +413,10 @@ impl ComponentStore {
     pub fn commit(&mut self, commands: &mut Commands, at: Moment) {
         let tick = at.tick as u32;
         self.spawned.clear();
+        self.despawned.clear();
+        for _ in 0..core::mem::take(&mut commands.reserved) {
+            self.entities.allocate();
+        }
         for buffer in &mut commands.buffers {
             // A writer's spawns take their slots before any of its commands
             // applies, so every pending id it wrote resolves up front.
@@ -423,10 +448,21 @@ impl ComponentStore {
         }
     }
 
-    /// The ids the last commit's spawns took, writer by writer, each in
-    /// issue order: what the pending ids its writers were given became.
+    /// The ids the last commit's pending spawns took, writer by writer,
+    /// each in issue order: what the pending ids its writers were given
+    /// became.
     pub fn spawned(&self) -> &[EntityId] {
         &self.spawned
+    }
+
+    /// The entities the last commit despawned, in order.
+    pub fn despawned(&self) -> &[EntityId] {
+        &self.despawned
+    }
+
+    /// The entity slots, live or free: an index below it may name one.
+    pub fn slots(&self) -> usize {
+        self.entities.generation.len()
     }
 
     fn apply(
@@ -486,6 +522,7 @@ impl ComponentStore {
                 let slot = id.index() as usize;
                 self.entities.alive[slot] = false;
                 self.entities.free.push(id.index());
+                self.despawned.push(id);
             }
             Op::Insert {
                 id,
@@ -652,12 +689,6 @@ impl ComponentStore {
         to
     }
 
-    /// Whether it is as [`new`](Self::new) made it: no component type and no
-    /// entity ever.
-    pub fn is_pristine(&self) -> bool {
-        self.components.is_empty() && self.events.is_empty() && self.entities.generation.is_empty()
-    }
-
     /// Checks the tables and the slots agree.
     pub fn is_consistent(&self) -> bool {
         let e = &self.entities;
@@ -761,6 +792,7 @@ impl ComponentStore {
             epoch: next_epoch(),
             skipped: 0,
             spawned: Vec::new(),
+            despawned: Vec::new(),
             scratch: Vec::new(),
             scratch_ticks: Vec::new(),
         };
