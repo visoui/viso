@@ -131,6 +131,8 @@ pub struct Schedule {
     faults: Vec<Fault>,
     /// Worker threads besides the caller's, if more than one thread runs.
     pool: Option<Pool>,
+    /// The workers are held spinning between phases.
+    held: bool,
 }
 
 impl Schedule {
@@ -142,7 +144,27 @@ impl Schedule {
     /// systems side by side, a system alone in its batch spreading its
     /// `par_pages` over them. The results are those of one thread.
     pub fn set_threads(&mut self, threads: usize) {
+        let held = self.held;
+        self.hold_awake(false);
         self.pool = (threads > 1).then(|| Pool::new(threads - 1));
+        self.hold_awake(held);
+    }
+
+    /// Keeps the idle workers spinning between phases, as a tick's phases
+    /// run back to back; off, the default, they sleep after each phase.
+    /// A tick's driver holds them for the tick and lets them sleep between
+    /// ticks.
+    pub fn hold_awake(&mut self, on: bool) {
+        if on == self.held {
+            return;
+        }
+        self.held = on;
+        if let Some(pool) = &self.pool {
+            match on {
+                true => pool.hold(),
+                false => pool.release(),
+            }
+        }
     }
 
     pub fn threads(&self) -> usize {
@@ -309,6 +331,9 @@ impl Schedule {
         let p = &mut self.phases[phase];
         let shared: &Store = store;
         let pool = self.pool.as_ref();
+        // The workers spin between the phase's batches, and sleep after
+        // unless held.
+        let _awake = pool.map(Pool::awake);
         for batch in &p.plan.batches {
             let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
                 tick,

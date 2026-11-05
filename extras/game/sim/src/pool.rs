@@ -1,7 +1,8 @@
 //! A persistent pool of worker threads a phase's Rust systems run on: the
 //! threads start once and wait between batches, so a batch costs a wake,
-//! not a thread spawn. A worker spins briefly before it sleeps, so the
-//! batches of one tick usually find it awake.
+//! not a thread spawn. While a phase holds the pool [`awake`](Pool::awake),
+//! an idle worker spins briefly so the phase's next batch finds it running;
+//! otherwise, between ticks, it sleeps at once.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -9,8 +10,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::vec::Vec;
 
-/// How long an idle worker spins before it sleeps, in polls.
+/// How long an idle worker spins while the pool is held awake, in polls.
 const SPIN: u32 = 1 << 14;
+
+/// How long the caller spins for the last jobs of its batch before it
+/// sleeps, in polls: they are running, so they usually finish first.
+const JOIN_SPIN: u32 = 1 << 14;
 
 /// A job with its borrow erased: valid until the batch posting it returns.
 #[derive(Clone, Copy)]
@@ -37,9 +42,17 @@ struct Shared {
     /// A job of the batch panicked.
     panicked: AtomicBool,
     quit: AtomicBool,
+    /// The holds keeping idle workers spinning.
+    awake: AtomicUsize,
+    /// Workers asleep, or about to be: a post wakes them only if any is.
+    sleeping: AtomicUsize,
     /// Wakes sleeping workers.
     wake: Condvar,
     sleep: Mutex<()>,
+    /// The caller sleeps on it for the last jobs.
+    joining: AtomicBool,
+    done: Condvar,
+    done_lock: Mutex<()>,
 }
 
 impl Shared {
@@ -62,8 +75,29 @@ impl Shared {
             if panic::catch_unwind(AssertUnwindSafe(job)).is_err() {
                 self.panicked.store(true, Ordering::Release);
             }
-            self.left.fetch_sub(1, Ordering::AcqRel);
+            if self.left.fetch_sub(1, Ordering::SeqCst) == 1 && self.joining.load(Ordering::SeqCst)
+            {
+                // Under the lock, so the caller is waiting or sees zero.
+                let _done = self.done_lock.lock().expect("the pool's done lock");
+                self.done.notify_one();
+            }
         }
+    }
+
+    /// Waits for the batch's last jobs: spins briefly, then sleeps.
+    fn join(&self) {
+        for _ in 0..JOIN_SPIN {
+            if self.left.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+        let mut done = self.done_lock.lock().expect("the pool's done lock");
+        self.joining.store(true, Ordering::SeqCst);
+        while self.left.load(Ordering::SeqCst) != 0 {
+            done = self.done.wait(done).expect("the pool's done lock");
+        }
+        self.joining.store(false, Ordering::Relaxed);
     }
 }
 
@@ -81,6 +115,15 @@ impl core::fmt::Debug for Pool {
     }
 }
 
+/// Keeps a pool's idle workers spinning between batches while it lives.
+pub(crate) struct Awake<'a>(&'a Shared);
+
+impl Drop for Awake<'_> {
+    fn drop(&mut self) {
+        self.0.awake.fetch_sub(1, Ordering::Release);
+    }
+}
+
 impl Pool {
     /// A pool of `workers` threads besides the caller's.
     pub(crate) fn new(workers: usize) -> Pool {
@@ -93,8 +136,13 @@ impl Pool {
             posted: AtomicU64::new(0),
             panicked: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            awake: AtomicUsize::new(0),
+            sleeping: AtomicUsize::new(0),
             wake: Condvar::new(),
             sleep: Mutex::new(()),
+            joining: AtomicBool::new(false),
+            done: Condvar::new(),
+            done_lock: Mutex::new(()),
         });
         let workers = (0..workers)
             .map(|k| {
@@ -111,6 +159,22 @@ impl Pool {
     /// Its threads, the caller's among them.
     pub(crate) fn threads(&self) -> usize {
         self.workers.len() + 1
+    }
+
+    /// Holds the idle workers spinning between batches, as a phase's
+    /// batches follow one another; they sleep once every hold is dropped.
+    pub(crate) fn awake(&self) -> Awake<'_> {
+        self.hold();
+        Awake(&self.shared)
+    }
+
+    /// [`awake`](Self::awake) without a guard: until [`release`](Self::release).
+    pub(crate) fn hold(&self) {
+        self.shared.awake.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn release(&self) {
+        self.shared.awake.fetch_sub(1, Ordering::Release);
     }
 
     /// Runs `beside` on the calling thread while the workers start on the
@@ -141,9 +205,11 @@ impl Pool {
                 batch.jobs.push(Job(job));
             }
             s.left.store(batch.jobs.len(), Ordering::Release);
-            s.posted.fetch_add(1, Ordering::AcqRel);
+            s.posted.fetch_add(1, Ordering::SeqCst);
         }
-        {
+        // A worker counts itself sleeping before it checks `posted` again,
+        // so either it sees this post or this sees it.
+        if s.sleeping.load(Ordering::SeqCst) != 0 {
             let _sleep = s.sleep.lock().expect("the pool's sleep lock");
             s.wake.notify_all();
         }
@@ -164,9 +230,7 @@ struct Join<'a>(&'a Shared);
 impl Drop for Join<'_> {
     fn drop(&mut self) {
         self.0.work();
-        while self.0.left.load(Ordering::Acquire) != 0 {
-            core::hint::spin_loop();
-        }
+        self.0.join();
     }
 }
 
@@ -181,15 +245,18 @@ fn worker(s: &Shared) {
             if s.posted.load(Ordering::Acquire) != seen {
                 break;
             }
-            if spins < SPIN {
+            if spins < SPIN && s.awake.load(Ordering::Relaxed) != 0 {
                 spins += 1;
                 core::hint::spin_loop();
                 continue;
             }
             let sleep = s.sleep.lock().expect("the pool's sleep lock");
-            if s.posted.load(Ordering::Acquire) == seen && !s.quit.load(Ordering::Acquire) {
+            s.sleeping.fetch_add(1, Ordering::SeqCst);
+            if s.posted.load(Ordering::SeqCst) == seen && !s.quit.load(Ordering::Acquire) {
                 drop(s.wake.wait(sleep).expect("the pool's sleep lock"));
             }
+            s.sleeping.fetch_sub(1, Ordering::Relaxed);
+            spins = 0;
         }
         seen = s.posted.load(Ordering::Acquire);
         s.work();
@@ -198,7 +265,7 @@ fn worker(s: &Shared) {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.shared.quit.store(true, Ordering::Release);
+        self.shared.quit.store(true, Ordering::SeqCst);
         {
             let _sleep = self.shared.sleep.lock().expect("the pool's sleep lock");
             self.shared.wake.notify_all();
@@ -232,6 +299,37 @@ mod tests {
         for (i, sum) in sums.iter().enumerate() {
             assert_eq!(*sum, total * i as u64);
         }
+    }
+
+    /// The workers asleep, waiting up to a second for `n`.
+    fn asleep(pool: &Pool, n: usize) -> usize {
+        let start = std::time::Instant::now();
+        loop {
+            let asleep = pool.shared.sleeping.load(Ordering::SeqCst);
+            if asleep == n || start.elapsed() > std::time::Duration::from_secs(1) {
+                return asleep;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn idle_workers_sleep_unless_held() {
+        let pool = Pool::new(3);
+        let mut jobs: Vec<_> = (0..6).map(|_| Some(|| ())).collect();
+        pool.run_beside(&mut jobs, || ());
+        assert_eq!(asleep(&pool, 3), 3);
+        // Held, they spin a while, then sleep anyway.
+        pool.hold();
+        pool.run_beside(&mut jobs, || ());
+        assert_eq!(asleep(&pool, 3), 3);
+        pool.release();
+        // A post wakes them.
+        let mut ran = [false; 5];
+        let mut jobs: Vec<_> = ran.iter_mut().map(|r| Some(move || *r = true)).collect();
+        pool.run_beside(&mut jobs, || ());
+        drop(jobs);
+        assert_eq!(ran, [true; 5]);
     }
 
     #[test]

@@ -35,6 +35,21 @@ fn movement_pages(mut q: Query<(&mut Pos, &Vel)>) {
     }
 }
 
+fn sum_iter(q: Query<(&Pos, &Vel)>, mut out: viso_game::schedule::ResMut<Out>) {
+    let mut acc = [0.0f32; 4];
+    for (k, (p, v)) in q.iter().enumerate() {
+        acc[k & 3] += p.at.x + v.v.y;
+    }
+    out.0 = acc.iter().sum();
+}
+
+#[derive(Clone, Default)]
+struct Out(f32);
+
+impl viso_game::storage::Resource for Out {
+    const NAME: &'static str = "bench::Out";
+}
+
 fn movement_par(mut q: Query<(&mut Pos, &Vel)>) {
     q.par_pages(|page| {
         for (mut p, v) in page.iter_mut() {
@@ -221,17 +236,38 @@ fn bench(c: &mut Criterion) {
             })
         });
     }
-    for threads in [1, 4, 8] {
+    s.insert_resource(Out(0.0));
+    {
         let mut sched = Schedule::new();
-        sched.set_threads(threads);
-        sched.add_systems(FixedUpdate, movement_par);
+        sched.add_systems(FixedUpdate, sum_iter);
         let mut tick = 1;
-        c.bench_function(&format!("schedule/move_all_par_pages_{threads}"), |b| {
+        c.bench_function("schedule/read_all_iter", |b| {
             b.iter(|| {
                 tick += 1;
                 sched.run::<FixedUpdate>(&mut s, tick).unwrap();
             })
         });
+    }
+    for threads in [1, 4, 8] {
+        let mut sched = Schedule::new();
+        sched.set_threads(threads);
+        sched.add_systems(FixedUpdate, movement_par);
+        let mut tick = 1;
+        // Held awake, as between the phases of a tick; parked, as the
+        // first phase of a tick finds the workers.
+        for held in [true, false] {
+            sched.hold_awake(held);
+            let name = match held {
+                true => format!("schedule/move_all_par_pages_{threads}"),
+                false => format!("schedule/move_all_par_pages_{threads}_parked"),
+            };
+            c.bench_function(&name, |b| {
+                b.iter(|| {
+                    tick += 1;
+                    sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+                })
+            });
+        }
     }
     let pos = s.component::<Pos>().unwrap();
     let mut log = UndoLog::new();
@@ -261,6 +297,18 @@ fn bench(c: &mut Criterion) {
             let mut txn = s.transaction(&mut log, Stamp(stamp));
             txn.update::<()>(pos, |_, _, new| {
                 new[4] ^= 1;
+                Ok(())
+            })
+            .unwrap();
+            txn.commit();
+        })
+    });
+    c.bench_function("txn/update_all_as", |b| {
+        b.iter(|| {
+            stamp += 1;
+            let mut txn = s.transaction(&mut log, Stamp(stamp));
+            txn.update_as::<Pos, ()>(|_, _, new| {
+                new.at.y += 1.0;
                 Ok(())
             })
             .unwrap();
