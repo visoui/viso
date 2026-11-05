@@ -31,7 +31,7 @@ mod tests;
 pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
 pub use registry::{MAX_RECORD, RegisterError, Resource};
-pub use store::{Store, TableView};
+pub use store::{Mut, Store, TableView};
 
 /// When something was written: the scheduler hands out increasing stamps,
 /// one per system run in tick and system order, so a reader that ran at

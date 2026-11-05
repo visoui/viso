@@ -25,9 +25,12 @@ pub const MAX_RECORD: u32 = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
     /// The store knows the name by another layout.
-    Conflict { known: Layout, new: Layout },
+    Conflict {
+        known: Box<Layout>,
+        new: Box<Layout>,
+    },
     /// The record is over [`MAX_RECORD`] bytes.
-    TooLarge(Layout),
+    TooLarge(Box<Layout>),
 }
 
 impl fmt::Display for RegisterError {
@@ -58,14 +61,14 @@ pub(crate) struct Kinds {
 impl Kinds {
     fn register(&mut self, layout: Layout, ty: Option<TypeId>) -> Result<u32, RegisterError> {
         if layout.size > MAX_RECORD {
-            return Err(RegisterError::TooLarge(layout));
+            return Err(RegisterError::TooLarge(Box::new(layout)));
         }
         let id = match self.names.get(&*layout.name) {
             Some(&id) if self.layouts[id as usize] == layout => id,
             Some(&id) => {
                 return Err(RegisterError::Conflict {
-                    known: self.layouts[id as usize].clone(),
-                    new: layout,
+                    known: Box::new(self.layouts[id as usize].clone()),
+                    new: Box::new(layout),
                 });
             }
             None => {
@@ -94,6 +97,8 @@ impl Kinds {
 pub(crate) struct Registry {
     pub(crate) components: Kinds,
     pub(crate) events: Kinds,
+    /// The components whose rows carry stamps.
+    pub(crate) tracked: Vec<bool>,
     /// Each resource's name.
     pub(crate) resources: Vec<&'static str>,
     resource_types: BTreeMap<TypeId, u32>,
@@ -146,6 +151,17 @@ impl Registry {
             .get(&TypeId::of::<R>())
             .copied()
             .map(ResourceId)
+    }
+
+    pub(crate) fn is_tracked(&self, c: ComponentId) -> bool {
+        self.tracked.get(c.0 as usize).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn track(&mut self, c: ComponentId) {
+        if self.tracked.len() <= c.0 as usize {
+            self.tracked.resize(c.0 as usize + 1, false);
+        }
+        self.tracked[c.0 as usize] = true;
     }
 
     pub(crate) fn layout(&self, c: ComponentId) -> &Layout {

@@ -3,8 +3,11 @@
 
 use alloc::vec::Vec;
 
-use super::layout::{FieldKind, Layout, canonical};
-use super::page::Page;
+#[cfg(test)]
+use super::layout::FieldKind;
+use super::layout::{HashPlan, Layout, canonical};
+use super::page::PageRef;
+use crate::EntityId;
 
 const P0: u64 = 0xa076_1d64_78bd_642f;
 const P1: u64 = 0xe703_7ed1_a0b4_28db;
@@ -60,78 +63,76 @@ impl Hasher {
     }
 }
 
-/// Whether a record's raw bytes are its canonical bytes: no padding and no
-/// float to fold, on a little-endian platform.
-fn raw_is_canonical(layout: &Layout) -> bool {
-    cfg!(target_endian = "little")
-        && !layout.has_padding()
-        && layout.fields.iter().all(|f| {
-            !matches!(
-                f.kind,
-                FieldKind::F32
-                    | FieldKind::F64
-                    | FieldKind::Vec2
-                    | FieldKind::Vec3
-                    | FieldKind::Vec4
-                    | FieldKind::Quat
-            )
-        })
-}
-
-/// For a layout of 4-byte lanes without padding, which lanes are floats.
-fn float_lanes(layout: &Layout) -> Option<Vec<u32>> {
-    if !cfg!(target_endian = "little") || layout.has_padding() {
-        return None;
-    }
-    let mut mask = Vec::with_capacity(layout.size as usize / 4);
-    for f in &layout.fields {
-        let float = match f.kind {
-            FieldKind::F32
-            | FieldKind::Vec2
-            | FieldKind::Vec3
-            | FieldKind::Vec4
-            | FieldKind::Quat => true,
-            FieldKind::I32 | FieldKind::U32 | FieldKind::Entity | FieldKind::Asset => false,
-            _ => return None,
-        };
-        mask.extend((0..f.kind.size() / 4).map(|_| if float { u32::MAX } else { 0 }));
-    }
-    Some(mask)
-}
-
 /// The hash of the first `rows` records of `layout` on `page`, cached in
 /// it. `scratch` holds the canonical bytes while they are hashed.
-pub(crate) fn page_hash(page: &Page, layout: &Layout, rows: usize, scratch: &mut Vec<u8>) -> u64 {
+pub(crate) fn page_hash(
+    page: &PageRef,
+    layout: &Layout,
+    rows: usize,
+    scratch: &mut Vec<u8>,
+) -> u64 {
     if let Some(h) = page.cached_hash() {
         return h;
     }
-    let size = layout.size as usize;
+    // SAFETY: the page's first `rows` records are written.
+    page.cache_hash(unsafe { records_hash(page.ptr(), layout, rows, scratch) })
+}
+
+/// The hash of the first `rows` entity ids on `page`, cached in it.
+pub(crate) fn ids_hash(page: &PageRef, rows: usize) -> u64 {
+    if let Some(h) = page.cached_hash() {
+        return h;
+    }
     let mut h = Hasher::new(rows as u64);
-    if raw_is_canonical(layout) {
-        // SAFETY: the first `rows` records are written and have no padding.
-        h.bytes(unsafe { core::slice::from_raw_parts(page.ptr(), rows * size) });
-    } else if let Some(mask) = float_lanes(layout) {
-        // SAFETY: the first `rows` records are written 4-byte lanes, aligned.
-        let words =
-            unsafe { core::slice::from_raw_parts(page.ptr().cast::<u32>(), rows * size / 4) };
-        scratch.clear();
-        scratch.reserve(rows * size);
-        for record in words.chunks_exact(mask.len()) {
-            for (&w, &float) in record.iter().zip(&mask) {
-                let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
-                scratch.extend_from_slice(&((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes());
-            }
-        }
-        h.bytes(scratch);
-    } else {
-        scratch.clear();
-        for r in 0..rows {
-            // SAFETY: record `r` is written.
-            unsafe { canonical(layout, page.ptr().add(r * size), scratch) };
-        }
-        h.bytes(scratch);
+    // SAFETY: the first `rows` ids are written, aligned.
+    let ids = unsafe { core::slice::from_raw_parts(page.ptr().cast::<EntityId>(), rows) };
+    for id in ids {
+        h.word(u64::from(id.index()) | (u64::from(id.generation()) << 32));
     }
     page.cache_hash(h.finish())
+}
+
+/// The hash of the `rows` records of `layout` at `at`.
+///
+/// # Safety
+///
+/// `at` is 16-aligned and holds `rows` records whose fields are written.
+pub(crate) unsafe fn records_hash(
+    at: *const u8,
+    layout: &Layout,
+    rows: usize,
+    scratch: &mut Vec<u8>,
+) -> u64 {
+    let size = layout.size as usize;
+    let mut h = Hasher::new(rows as u64);
+    match &layout.plan {
+        HashPlan::Raw => {
+            // SAFETY: the records are written and have no padding.
+            h.bytes(unsafe { core::slice::from_raw_parts(at, rows * size) });
+        }
+        HashPlan::Lanes(mask) => {
+            // SAFETY: the records are written 4-byte lanes, aligned.
+            let words = unsafe { core::slice::from_raw_parts(at.cast::<u32>(), rows * size / 4) };
+            scratch.clear();
+            scratch.reserve(rows * size);
+            for record in words.chunks_exact(mask.len()) {
+                for (&w, &float) in record.iter().zip(mask.iter()) {
+                    let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
+                    scratch.extend_from_slice(&((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes());
+                }
+            }
+            h.bytes(scratch);
+        }
+        HashPlan::Fields => {
+            scratch.clear();
+            for r in 0..rows {
+                // SAFETY: record `r` is written.
+                unsafe { canonical(layout, at.add(r * size), scratch) };
+            }
+            h.bytes(scratch);
+        }
+    }
+    h.finish()
 }
 
 #[cfg(test)]
@@ -142,9 +143,15 @@ mod tests {
     fn the_lane_path_hashes_as_the_canonical_bytes() {
         let layout = Layout::new("v", &[("a", FieldKind::Vec3), ("n", FieldKind::U32)]);
         let words: [u32; 8] = [0xffc0_0001, 0x8000_0000, 3, 0x7fc0_0005, 1, 2, 3, 4];
-        let mut page = Page::new(32, crate::storage::Stamp(0));
+        let mut page = PageRef::new(&Default::default(), 32, crate::storage::Stamp(0));
         // SAFETY: two records of 16 bytes fit the page.
-        unsafe { core::ptr::copy_nonoverlapping(words.as_ptr().cast(), page.ptr_mut(), 32) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                words.as_ptr().cast(),
+                page.write(crate::storage::Stamp(0)).ptr_mut(),
+                32,
+            )
+        };
         let lanes = page_hash(&page, &layout, 2, &mut Vec::new());
         let mut scratch = Vec::new();
         for r in 0..2 {

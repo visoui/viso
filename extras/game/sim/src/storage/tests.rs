@@ -345,3 +345,64 @@ fn a_small_table_starts_with_a_small_page_and_records_are_capped() {
         Err(RegisterError::TooLarge(_))
     ));
 }
+
+fn changed(s: &Store, since: u64) -> Vec<f32> {
+    let mut out = Vec::new();
+    s.each_changed::<Pos>(Stamp(since), |_, p| out.push(p.at.x));
+    out
+}
+
+#[test]
+fn changed_rows_are_exactly_the_values_that_changed() {
+    let mut s = Store::new();
+    let ids: Vec<_> = (0..1500).map(|i| s.spawn(pos(i as f32))).collect();
+    let c = s.component::<Pos>().unwrap();
+    s.track(c);
+    // Rows written before tracking count as changed at their page's stamp.
+    assert_eq!(changed(&s, 0), Vec::<f32>::new());
+
+    s.set_stamp(Stamp(5));
+    // The same value is no change, by any path.
+    s.get_mut::<Pos>(ids[3]).unwrap().at.x = 3.0;
+    s.insert(ids[4], pos(4.0));
+    assert_eq!(s.layout(c).field("at").unwrap().offset, 0);
+    assert!(s.set_field::<Vec3>(ids[5], c, 0, Vec3::new(5.0, 0.0, 0.0)));
+    s.each_mut::<Pos>(|_, p| p.at.y += 0.0);
+    assert_eq!(changed(&s, 4), Vec::<f32>::new());
+
+    s.get_mut::<Pos>(ids[10]).unwrap().at.x = -10.0;
+    s.insert(ids[700], pos(-700.0));
+    assert!(s.set_field::<Vec3>(ids[1400], c, 0, Vec3::new(-1400.0, 0.0, 0.0)));
+    assert_eq!(changed(&s, 4), vec![-10.0, -700.0, -1400.0]);
+
+    s.set_stamp(Stamp(6));
+    s.each_mut::<Pos>(|_, p| {
+        if p.at.x == 20.0 {
+            p.at.x = -20.0;
+        }
+    });
+    assert_eq!(changed(&s, 5), vec![-20.0]);
+    assert_eq!(changed(&s, 4).len(), 4);
+    let t = s.matching(&[c], &[]).next().unwrap();
+    assert!(s.column_mut::<Pos>(t, 0).is_none());
+
+    // A spawn is a change; a move to another table and a swap-remove carry
+    // a row's stamp with it.
+    s.set_stamp(Stamp(7));
+    s.spawn(pos(9999.0));
+    s.insert(ids[10], Hp { alive: true, hp: 1 });
+    s.despawn(ids[0]);
+    let mut got = changed(&s, 6);
+    got.sort_by(f32::total_cmp);
+    assert_eq!(got, vec![9999.0]);
+    let mut got = changed(&s, 4);
+    got.sort_by(f32::total_cmp);
+    assert_eq!(got, vec![-1400.0, -700.0, -20.0, -10.0, 9999.0]);
+
+    // The row stamps are part of the revision.
+    let before = s.clone();
+    s.set_stamp(Stamp(8));
+    s.get_mut::<Pos>(ids[30]).unwrap().at.x = -30.0;
+    assert_ne!(s.hash(), before.hash());
+    assert_eq!(changed(&before, 7), Vec::<f32>::new());
+}

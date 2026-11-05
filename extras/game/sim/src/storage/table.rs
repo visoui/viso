@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::page::{self, Page};
+use super::page::{PageMut, PageRef, Pool};
 use super::{ComponentId, Stamp};
 use crate::EntityId;
 
@@ -76,26 +76,104 @@ impl TableMeta {
 
 /// A table's rows: its entities and columns, page by page. Rows `0..len`
 /// are written; page `p` holds rows `p·R..(p+1)·R`.
-#[derive(Clone)]
 pub(crate) struct Table {
     pub(crate) meta: Arc<TableMeta>,
     len: u32,
     /// The rows the first page has room for.
     first: u32,
-    entities: Vec<Arc<Page>>,
-    columns: Vec<Vec<Arc<Page>>>,
+    entities: Vec<PageRef>,
+    columns: Vec<Vec<PageRef>>,
+    /// Per column, whether its rows carry stamps, and their pages: the
+    /// stamp of each row's last change of value.
+    tracked: Vec<bool>,
+    stamps: Vec<Vec<PageRef>>,
+}
+
+const STAMP: u32 = core::mem::size_of::<Stamp>() as u32;
+
+impl Clone for Table {
+    fn clone(&self) -> Table {
+        Table {
+            meta: self.meta.clone(),
+            len: self.len,
+            first: self.first,
+            entities: self.entities.clone(),
+            columns: self.columns.clone(),
+            tracked: self.tracked.clone(),
+            stamps: self.stamps.clone(),
+        }
+    }
+
+    /// Reuses `self`'s page tables, so a revision ring allocates nothing.
+    fn clone_from(&mut self, other: &Table) {
+        self.meta.clone_from(&other.meta);
+        self.len = other.len;
+        self.first = other.first;
+        self.entities.clone_from(&other.entities);
+        self.columns.clone_from(&other.columns);
+        self.tracked.clone_from(&other.tracked);
+        self.stamps.clone_from(&other.stamps);
+    }
 }
 
 impl Table {
-    pub(crate) fn new(meta: Arc<TableMeta>) -> Table {
-        let columns = (0..meta.columns.len()).map(|_| Vec::new()).collect();
+    /// An empty table; `tracked` says which components carry row stamps.
+    pub(crate) fn new(meta: Arc<TableMeta>, tracked: impl Fn(ComponentId) -> bool) -> Table {
+        let n = meta.columns.len();
         Table {
+            tracked: meta.columns.iter().map(|&(c, _)| tracked(c)).collect(),
+            columns: (0..n).map(|_| Vec::new()).collect(),
+            stamps: (0..n).map(|_| Vec::new()).collect(),
             meta,
             len: 0,
             first: 0,
             entities: Vec::new(),
-            columns,
         }
+    }
+
+    pub(crate) fn is_tracked(&self, column: usize) -> bool {
+        self.tracked[column]
+    }
+
+    /// Gives `column` row stamps, each row's the stamp of its page: what is
+    /// known of when it last changed.
+    pub(crate) fn track(&mut self, pool: &Pool, column: usize) {
+        if self.tracked[column] {
+            return;
+        }
+        self.tracked[column] = true;
+        let pages: Vec<PageRef> = (0..self.pages())
+            .map(|p| {
+                let page = &self.columns[column][p];
+                let at = page.stamp();
+                let rows = page.bytes() / self.meta.columns[column].1 as usize;
+                let mut stamps = PageRef::new(pool, rows * STAMP as usize, at);
+                let ptr = stamps.write(at).ptr_mut().cast::<Stamp>();
+                for r in 0..rows {
+                    // SAFETY: the page has room for `rows` stamps.
+                    unsafe { ptr.add(r).write(at) };
+                }
+                stamps
+            })
+            .collect();
+        self.stamps[column] = pages;
+    }
+
+    /// The row stamps of page `p` of a tracked `column`.
+    pub(crate) fn row_stamps(&self, column: usize, p: usize) -> Option<&[Stamp]> {
+        let page = self.stamps[column]
+            .get(p)
+            .filter(|_| self.tracked[column])?;
+        // SAFETY: the page's first `page_len` stamps are written.
+        Some(unsafe { core::slice::from_raw_parts(page.ptr().cast(), self.page_len(p)) })
+    }
+
+    /// Records that `row` of a tracked `column` changed at `stamp`.
+    pub(crate) fn mark(&mut self, column: usize, row: u32, stamp: Stamp) {
+        let (p, at) = self.split(row);
+        let mut page = self.stamps[column][p].write(stamp);
+        // SAFETY: room for `R` stamps.
+        unsafe { page.ptr_mut().cast::<Stamp>().add(at).write(stamp) };
     }
 
     pub(crate) fn len(&self) -> u32 {
@@ -136,37 +214,44 @@ impl Table {
         self.entities(p)[at]
     }
 
-    pub(crate) fn entity_page(&self, p: usize) -> &Page {
+    pub(crate) fn entity_page(&self, p: usize) -> &PageRef {
         &self.entities[p]
     }
 
-    pub(crate) fn column_page(&self, column: usize, p: usize) -> &Page {
+    pub(crate) fn column_page(&self, column: usize, p: usize) -> &PageRef {
         &self.columns[column][p]
     }
 
     /// Page `p` of `column` for a write at `stamp`.
-    pub(crate) fn column_page_mut(&mut self, column: usize, p: usize, stamp: Stamp) -> &mut Page {
-        page::write(&mut self.columns[column][p], stamp)
+    pub(crate) fn column_page_mut(&mut self, column: usize, p: usize, stamp: Stamp) -> PageMut<'_> {
+        self.columns[column][p].write(stamp)
     }
 
-    /// The entities of page `p` and the page of `column` for a write at
-    /// `stamp`.
-    pub(crate) fn entities_and_column_mut(
+    /// For a write of page `p` of `column` at `stamp`: the page's entities,
+    /// the column's page, and its row stamps if tracked.
+    pub(crate) fn page_parts(
         &mut self,
         column: usize,
         p: usize,
         stamp: Stamp,
-    ) -> (&[EntityId], &mut Page) {
+    ) -> (&[EntityId], PageMut<'_>, Option<PageMut<'_>>) {
         let len = self.page_len(p);
         // SAFETY: as in `entities`.
         let ids = unsafe { core::slice::from_raw_parts(self.entities[p].ptr().cast(), len) };
-        (ids, page::write(&mut self.columns[column][p], stamp))
+        let stamps = match self.tracked[column] {
+            true => Some(self.stamps[column][p].write(stamp)),
+            false => None,
+        };
+        (ids, self.columns[column][p].write(stamp), stamps)
     }
 
     /// Every page of the table: its entities and columns, for comparing
     /// revisions.
-    pub(crate) fn all_pages(&self) -> impl Iterator<Item = &Arc<Page>> {
-        self.entities.iter().chain(self.columns.iter().flatten())
+    pub(crate) fn all_pages(&self) -> impl Iterator<Item = &PageRef> {
+        self.entities
+            .iter()
+            .chain(self.columns.iter().flatten())
+            .chain(self.stamps.iter().flatten())
     }
 
     /// Where `row` of `column` is.
@@ -181,14 +266,14 @@ impl Table {
     pub(crate) fn row_ptr_mut(&mut self, column: usize, row: u32, stamp: Stamp) -> *mut u8 {
         let (p, at) = self.split(row);
         let size = self.meta.columns[column].1 as usize;
-        let page = page::write(&mut self.columns[column][p], stamp);
+        let mut page = self.columns[column][p].write(stamp);
         // SAFETY: `at < R` rows of `size` bytes fit the page.
         unsafe { page.ptr_mut().add(at * size) }
     }
 
     /// Adds a row for `id` and returns it. The caller writes every column of
     /// it before anything reads the table.
-    pub(crate) fn push(&mut self, id: EntityId, stamp: Stamp) -> u32 {
+    pub(crate) fn push(&mut self, pool: &Pool, id: EntityId, stamp: Stamp) -> u32 {
         let row = self.len;
         let r = self.rows_per_page();
         let (p, at) = self.split(row);
@@ -198,22 +283,44 @@ impl Table {
                 self.first = rows;
             }
             self.entities
-                .push(Arc::new(Page::new((rows * ID) as usize, stamp)));
+                .push(PageRef::new(pool, (rows * ID) as usize, stamp));
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
-                c.push(Arc::new(Page::new((rows * size) as usize, stamp)));
+                c.push(PageRef::new(pool, (rows * size) as usize, stamp));
+            }
+            for (s, _) in self
+                .stamps
+                .iter_mut()
+                .zip(&self.tracked)
+                .filter(|(_, t)| **t)
+            {
+                s.push(PageRef::new(pool, (rows * STAMP) as usize, stamp));
             }
         } else if p == 0 && at as u32 == self.first {
             self.first = (self.first * 2).min(r);
             let rows = self.first;
-            page::write(&mut self.entities[0], stamp).grow((rows * ID) as usize);
+            self.entities[0].write(stamp).grow((rows * ID) as usize);
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
-                page::write(&mut c[0], stamp).grow((rows * size) as usize);
+                c[0].write(stamp).grow((rows * size) as usize);
+            }
+            for (s, _) in self
+                .stamps
+                .iter_mut()
+                .zip(&self.tracked)
+                .filter(|(_, t)| **t)
+            {
+                s[0].write(stamp).grow((rows * STAMP) as usize);
             }
         }
-        let page = page::write(&mut self.entities[p], stamp);
+        let mut page = self.entities[p].write(stamp);
         // SAFETY: row `at` of the page has room for an id, aligned.
         unsafe { page.ptr_mut().cast::<EntityId>().add(at).write(id) };
         self.len += 1;
+        // A new row is a change of every tracked column.
+        for column in 0..self.tracked.len() {
+            if self.tracked[column] {
+                self.mark(column, row, stamp);
+            }
+        }
         row
     }
 
@@ -227,19 +334,29 @@ impl Table {
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
                 move_row(c, (lp, lat), (p, at), size as usize, stamp);
             }
+            for (s, _) in self
+                .stamps
+                .iter_mut()
+                .zip(&self.tracked)
+                .filter(|(_, t)| **t)
+            {
+                move_row(s, (lp, lat), (p, at), STAMP as usize, stamp);
+            }
             move_row(&mut self.entities, (lp, lat), (p, at), ID as usize, stamp);
             self.entity(row)
         });
         self.len = last;
         if lat == 0 && lp > 0 {
             self.entities.pop();
-            for c in &mut self.columns {
+            for c in self.columns.iter_mut().chain(&mut self.stamps) {
                 c.pop();
             }
         } else {
-            page::write(&mut self.entities[lp], stamp);
-            for c in &mut self.columns {
-                page::write(&mut c[lp], stamp);
+            self.entities[lp].write(stamp);
+            for c in self.columns.iter_mut().chain(&mut self.stamps) {
+                if let Some(page) = c.get_mut(lp) {
+                    page.write(stamp);
+                }
             }
         }
         moved
@@ -254,6 +371,12 @@ impl Table {
                 let dst = into.row_ptr_mut(target, to, stamp);
                 // SAFETY: both are records of `size` bytes in distinct pages.
                 unsafe { core::ptr::copy_nonoverlapping(src, dst, size as usize) };
+                // Moving tables changes no value: the row keeps its stamp.
+                if into.tracked[target] && self.tracked[column] {
+                    let (p, at) = self.split(from);
+                    let kept = self.row_stamps(column, p).expect("tracked")[at];
+                    into.mark(target, to, kept);
+                }
             }
         }
     }
@@ -262,22 +385,21 @@ impl Table {
 /// Moves the record at `from` (page, row) of a column of `size`-byte
 /// records into `to`.
 fn move_row(
-    pages: &mut [Arc<Page>],
+    pages: &mut [PageRef],
     from: (usize, usize),
     to: (usize, usize),
     size: usize,
     stamp: Stamp,
 ) {
     if from.0 == to.0 {
-        let page = page::write(&mut pages[to.0], stamp);
-        let base = page.ptr_mut();
+        let base = pages[to.0].write(stamp).ptr_mut();
         // SAFETY: two distinct rows of the page.
         unsafe {
             core::ptr::copy_nonoverlapping(base.add(from.1 * size), base.add(to.1 * size), size)
         };
     } else {
         let src = pages[from.0].ptr();
-        let dst = page::write(&mut pages[to.0], stamp).ptr_mut();
+        let dst = pages[to.0].write(stamp).ptr_mut();
         // SAFETY: rows of two distinct pages; `src`'s page is not written,
         // so its allocation stays.
         unsafe {

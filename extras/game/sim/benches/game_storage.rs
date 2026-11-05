@@ -44,6 +44,14 @@ fn bench(c: &mut Criterion) {
     let (mut s, ids) = world();
     let mut stamp = 1;
     c.bench_function("storage/revision", |b| b.iter(|| s.clone()));
+    c.bench_function("storage/revision_kept", |b| {
+        b.iter_with_large_drop(|| s.clone())
+    });
+    let mut slot = s.clone();
+    c.bench_function("storage/revision_into_ring_slot", |b| {
+        b.iter(|| slot.clone_from(&s))
+    });
+    drop(slot);
     c.bench_function("storage/revision_then_write_one", |b| {
         b.iter(|| {
             let kept = s.clone();
@@ -98,6 +106,52 @@ fn bench(c: &mut Criterion) {
             s.set_stamp(Stamp(stamp));
             s.each_mut::<Pos>(|_, p| p.at.y += 1.0 / 60.0);
             s.hash()
+        })
+    });
+    // The same full write while the main thread holds the two latest
+    // published revisions, as in the threaded mode: every written page is
+    // copied once per tick.
+    let mut published = (s.clone(), s.clone());
+    c.bench_function("storage/move_all_threaded", |b| {
+        b.iter(|| {
+            published = (std::mem::replace(&mut published.1, s.clone()), s.clone());
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            s.each_mut::<Pos>(|_, p| p.at.y += 1.0 / 60.0);
+        })
+    });
+    drop(published);
+    // A read whose rows are independent, and the column slices read with
+    // four accumulators: what `each` costs per row, apart from the latency
+    // of one float sum chained through every row.
+    c.bench_function("storage/each_count", |b| {
+        b.iter(|| {
+            let mut n = 0u32;
+            s.each::<Pos>(|_, p| n += u32::from(p.at.x > 50_000.0));
+            n
+        })
+    });
+    c.bench_function("storage/pages_sum4", |b| {
+        b.iter(|| {
+            let mut acc = [0.0f32; 4];
+            let t = s
+                .matching(&[s.component::<Pos>().unwrap()], &[])
+                .next()
+                .unwrap();
+            let table = s.table(t);
+            for p in 0..table.pages() {
+                let col = table.column::<Pos>(p).unwrap();
+                let (quads, rest) = col.as_chunks::<4>();
+                for q in quads {
+                    for (a, v) in acc.iter_mut().zip(q) {
+                        *a += v.at.x;
+                    }
+                }
+                for v in rest {
+                    acc[0] += v.at.x;
+                }
+            }
+            acc.iter().sum::<f32>()
         })
     });
     c.bench_function("storage/each", |b| {

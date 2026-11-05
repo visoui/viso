@@ -9,8 +9,9 @@ use core::any::Any;
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
 use super::event::EventQueue;
-use super::hash::{Hasher, page_hash};
-use super::layout::{Component, FieldKind, FieldType, Layout, valid_record};
+use super::hash::{Hasher, ids_hash, page_hash};
+use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
+use super::page::Pool;
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
 use super::{Bundle, BundleSink, ComponentId, EventId, Stamp, TableId};
@@ -32,8 +33,8 @@ struct Index {
 
 /// One revision of a world's storage. Cloning it is a revision: O(pages),
 /// sharing every page until one of the two writes it.
-#[derive(Clone)]
 pub struct Store {
+    pool: Pool,
     registry: Arc<Registry>,
     directory: Directory,
     tables: Vec<Table>,
@@ -52,6 +53,38 @@ unsafe impl Send for Store {}
 // SAFETY: as above; `&Store` never reads `scratch`.
 unsafe impl Sync for Store {}
 
+impl Clone for Store {
+    fn clone(&self) -> Store {
+        let mut store = Store {
+            pool: self.pool.clone(),
+            registry: self.registry.clone(),
+            directory: Directory::default(),
+            tables: Vec::new(),
+            index: self.index.clone(),
+            resources: Vec::new(),
+            events: Vec::new(),
+            stamp: self.stamp,
+            scratch: Vec::new(),
+            set: Vec::new(),
+        };
+        store.clone_from(self);
+        store
+    }
+
+    /// Takes `other`'s revision into `self`, reusing its buffers: a ring of
+    /// revisions taken this way allocates nothing once warm.
+    fn clone_from(&mut self, other: &Store) {
+        self.pool.clone_from(&other.pool);
+        self.registry.clone_from(&other.registry);
+        self.directory.clone_from(&other.directory);
+        self.tables.clone_from(&other.tables);
+        self.index.clone_from(&other.index);
+        self.resources.clone_from(&other.resources);
+        self.events.clone_from(&other.events);
+        self.stamp = other.stamp;
+    }
+}
+
 impl Default for Store {
     fn default() -> Store {
         Store::new()
@@ -69,6 +102,7 @@ impl Store {
     /// An empty store, at stamp 0.
     pub fn new() -> Store {
         let mut store = Store {
+            pool: Pool::default(),
             registry: Arc::default(),
             directory: Directory::default(),
             tables: Vec::new(),
@@ -236,8 +270,8 @@ impl Store {
         let t = self.table_for_set();
         let stamp = self.stamp;
         let table = &mut self.tables[t as usize];
-        let id = self.directory.alloc(t, table.len());
-        let row = table.push(id, stamp);
+        let id = self.directory.alloc(&self.pool, t, table.len());
+        let row = table.push(&self.pool, id, stamp);
         for &(c, src) in &self.scratch {
             if let Some(column) = table.meta.column(c) {
                 let size = table.meta.columns[column].1 as usize;
@@ -305,6 +339,14 @@ impl Store {
         let table = &mut self.tables[at.table as usize];
         if let Some(column) = table.meta.column(component) {
             let size = table.meta.columns[column].1 as usize;
+            if table.is_tracked(column) {
+                let layout = self.registry.layout(component);
+                // SAFETY: both are records of `component`.
+                if unsafe { same_fields(layout, src, table.row_ptr(column, at.row)) } {
+                    return true;
+                }
+                table.mark(column, at.row, stamp);
+            }
             let dst = table.row_ptr_mut(column, at.row, stamp);
             // SAFETY: the caller's record, into `id`'s row.
             unsafe { core::ptr::copy(src, dst, size) };
@@ -340,7 +382,7 @@ impl Store {
             .tables
             .get_disjoint_mut([at.table as usize, to as usize])
             .expect("two tables");
-        let row = into.push(id, stamp);
+        let row = into.push(&self.pool, id, stamp);
         from.copy_shared(at.row, into, row, stamp);
         if let Some(moved) = from.swap_remove(at.row, stamp) {
             self.directory.place(moved.index(), at.table, at.row);
@@ -358,7 +400,8 @@ impl Store {
         let set: Box<[ComponentId]> = self.set.as_slice().into();
         let registry = &self.registry;
         let meta = TableMeta::new(set.clone(), |c| registry.layout(c).size);
-        self.tables.push(Table::new(Arc::new(meta)));
+        self.tables
+            .push(Table::new(Arc::new(meta), |c| registry.is_tracked(c)));
         Arc::make_mut(&mut self.index).tables.insert(set, t);
         t
     }
@@ -458,8 +501,9 @@ impl Store {
         })
     }
 
-    /// `id`'s `T` for a write in place, stamping its page.
-    pub fn get_mut<T: Component>(&mut self, id: EntityId) -> Option<&mut T> {
+    /// `id`'s `T` for a write in place, stamping its page; a tracked
+    /// component's row is stamped when the guard drops, if its value changed.
+    pub fn get_mut<T: Component>(&mut self, id: EntityId) -> Option<Mut<'_, T>> {
         let c = self.component::<T>()?;
         let at = self.at(id)?;
         let stamp = self.stamp;
@@ -467,12 +511,20 @@ impl Store {
         if !table.meta.has(c) {
             return None;
         }
-        Some(match table.meta.column(c) {
-            // SAFETY: the row is a written record of `T`, aligned, in a page
-            // this revision owns.
-            Some(column) => unsafe { &mut *table.row_ptr_mut(column, at.row, stamp).cast::<T>() },
-            // SAFETY: a marker is zero-sized.
-            None => unsafe { &mut *core::ptr::NonNull::<T>::dangling().as_ptr() },
+        let Some(column) = table.meta.column(c) else {
+            return Some(Mut {
+                value: core::ptr::NonNull::<T>::dangling().as_ptr(),
+                old: None,
+                table: None,
+            });
+        };
+        let value = table.row_ptr_mut(column, at.row, stamp).cast::<T>();
+        let tracked = table.is_tracked(column);
+        Some(Mut {
+            value,
+            // SAFETY: the row is a written record of `T`.
+            old: tracked.then(|| unsafe { value.read() }),
+            table: tracked.then_some((table, column, at.row, stamp, self.registry.layout(c))),
         })
     }
 
@@ -550,6 +602,14 @@ impl Store {
         let Some(column) = table.meta.column(c) else {
             return false;
         };
+        if table.is_tracked(column) {
+            // SAFETY: the field is a written `F`, aligned for its kind.
+            let old = unsafe { table.row_ptr(column, at.row).add(offset).cast::<F>().read() };
+            if bytes_of_field(&old) == bytes_of_field(&value) {
+                return true;
+            }
+            table.mark(column, at.row, stamp);
+        }
         // SAFETY: the field is an `F`, aligned for its kind.
         unsafe {
             table
@@ -592,13 +652,18 @@ impl Store {
     }
 
     /// Page `p` of table `t`'s `T` column for a write in place, stamping it.
+    /// None for a tracked component, whose writes are compared row by row
+    /// ([`get_mut`](Self::get_mut), [`each_mut`](Self::each_mut)).
     pub fn column_mut<T: Component>(&mut self, t: TableId, p: usize) -> Option<&mut [T]> {
         let c = self.component::<T>()?;
         let stamp = self.stamp;
         let table = &mut self.tables[t.0 as usize];
         let column = table.meta.column(c)?;
+        if table.is_tracked(column) {
+            return None;
+        }
         let len = table.page_len(p);
-        let page = table.column_page_mut(column, p, stamp);
+        let mut page = table.column_page_mut(column, p, stamp);
         // SAFETY: the page's first `len` rows are written records of `T`.
         Some(unsafe { core::slice::from_raw_parts_mut(page.ptr_mut().cast::<T>(), len) })
     }
@@ -623,7 +688,8 @@ impl Store {
     }
 
     /// Calls `f` with every entity holding a `T` for a write in place,
-    /// stamping every page.
+    /// stamping every page, and for a tracked component the rows whose value
+    /// changed.
     pub fn each_mut<T: Component>(&mut self, mut f: impl FnMut(EntityId, &mut T)) {
         let Some(c) = self.component::<T>() else {
             return;
@@ -633,14 +699,86 @@ impl Store {
             let Some(column) = table.meta.column(c) else {
                 continue;
             };
+            let layout = self.registry.layout(c);
             for p in 0..table.pages() {
                 let len = table.page_len(p);
-                let (ids, page) = table.entities_and_column_mut(column, p, stamp);
+                let (ids, mut page, stamps) = table.page_parts(column, p, stamp);
                 // SAFETY: the page's first `len` rows are written records of `T`.
                 let values =
                     unsafe { core::slice::from_raw_parts_mut(page.ptr_mut().cast::<T>(), len) };
-                for (&id, value) in ids.iter().zip(values) {
-                    f(id, value);
+                match stamps {
+                    None => {
+                        for (&id, value) in ids.iter().zip(values) {
+                            f(id, value);
+                        }
+                    }
+                    Some(mut stamps) => {
+                        let stamps = stamps.ptr_mut().cast::<Stamp>();
+                        for (r, (&id, value)) in ids.iter().zip(values).enumerate() {
+                            let old = *value;
+                            f(id, value);
+                            // SAFETY: both are records of `T`; row `r`'s
+                            // stamp is in the page.
+                            unsafe {
+                                if !same_fields(
+                                    layout,
+                                    (&raw const old).cast(),
+                                    (&raw const *value).cast(),
+                                ) {
+                                    stamps.add(r).write(stamp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gives component `c` row stamps, so [`each_changed`](Self::each_changed)
+    /// is exact for it. Rows written before have their page's stamp.
+    pub fn track(&mut self, c: ComponentId) {
+        if self.registry.is_tracked(c) {
+            return;
+        }
+        Arc::make_mut(&mut self.registry).track(c);
+        for table in &mut self.tables {
+            if let Some(column) = table.meta.column(c) {
+                table.track(&self.pool, column);
+            }
+        }
+    }
+
+    /// How many pages this world took from the allocator, and how many it
+    /// reused from its pool.
+    pub fn page_counters(&self) -> (u64, u64) {
+        self.pool.counters()
+    }
+
+    pub fn is_tracked(&self, c: ComponentId) -> bool {
+        self.registry.is_tracked(c)
+    }
+
+    /// Calls `f` with every entity whose tracked `T` changed value after
+    /// `since`, in query order. Pages written no later than `since` are
+    /// skipped whole.
+    pub fn each_changed<T: Component>(&self, since: Stamp, mut f: impl FnMut(EntityId, &T)) {
+        let Some(c) = self.component::<T>() else {
+            return;
+        };
+        assert!(self.is_tracked(c), "`{}` is not tracked", T::NAME);
+        for t in self.matching(&[c], &[]) {
+            let table = self.table(t);
+            for p in 0..table.pages() {
+                if table.stamp(c, p).is_none_or(|s| s <= since) {
+                    continue;
+                }
+                let stamps = table.row_stamps(c, p).expect("tracked");
+                let values = table.column::<T>(p).expect("a column");
+                for ((&id, value), &s) in table.entities(p).iter().zip(values).zip(stamps) {
+                    if s > since {
+                        f(id, value);
+                    }
                 }
             }
         }
@@ -705,7 +843,7 @@ impl Store {
     /// Sends `event`, stamped with the current stamp.
     pub fn send<E: Component>(&mut self, event: E) {
         let e = self.register_event::<E>().unwrap_or_else(|e| panic!("{e}"));
-        let dst = self.events[e.0 as usize].push(self.stamp);
+        let dst = self.events[e.0 as usize].push(&self.pool, self.stamp);
         // SAFETY: room for a record of `E`, aligned.
         unsafe { dst.cast::<E>().write(event) };
     }
@@ -715,7 +853,7 @@ impl Store {
         if !valid_record(self.registry.event_layout(e), bytes) {
             return Err(InvalidRecord(ComponentId(e.0)));
         }
-        let dst = self.events[e.0 as usize].push(self.stamp);
+        let dst = self.events[e.0 as usize].push(&self.pool, self.stamp);
         // SAFETY: room for the record.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
         Ok(())
@@ -753,11 +891,12 @@ impl Store {
     /// page's hash is cached in it, so after a tick only the pages it wrote
     /// are hashed again.
     pub fn hash(&self) -> u64 {
-        let ids = Layout::new(
-            "",
-            &[("index", FieldKind::U32), ("generation", FieldKind::U32)],
-        );
-        let mut scratch = Vec::new();
+        self.hash_with(&mut Vec::new())
+    }
+
+    /// [`hash`](Self::hash) with the caller's scratch buffer, which keeps
+    /// its capacity across calls.
+    pub fn hash_with(&self, scratch: &mut Vec<u8>) -> u64 {
         let mut h = Hasher::new(0x5649_534f_5354_4f52);
         self.directory.hash(&mut h);
         h.word(self.tables.len() as u64);
@@ -770,12 +909,17 @@ impl Store {
             for p in 0..table.pages() {
                 let rows = table.page_len(p);
                 let page = table.entity_page(p);
-                h.word(page_hash(page, &ids, rows, &mut scratch));
+                h.word(ids_hash(page, rows));
                 h.word(page.stamp().0);
                 for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
                     let page = table.column_page(column, p);
-                    h.word(page_hash(page, self.registry.layout(c), rows, &mut scratch));
+                    h.word(page_hash(page, self.registry.layout(c), rows, scratch));
                     h.word(page.stamp().0);
+                    if let Some(stamps) = table.row_stamps(column, p) {
+                        for s in stamps {
+                            h.word(s.0);
+                        }
+                    }
                 }
             }
         }
@@ -784,7 +928,7 @@ impl Store {
             q.hash(
                 self.registry.event_layout(EventId(e as u32)),
                 &mut h,
-                &mut scratch,
+                scratch,
             );
         }
         h.finish()
@@ -796,15 +940,13 @@ impl Store {
         let mut shared = 0;
         let mut total = 0;
         for (t, table) in self.tables.iter().enumerate() {
-            let theirs = other.tables.get(t);
-            for (i, page) in table.all_pages().enumerate() {
-                total += 1;
-                if theirs
-                    .and_then(|o| o.all_pages().nth(i))
-                    .is_some_and(|o| Arc::ptr_eq(page, o))
-                {
-                    shared += 1;
-                }
+            total += table.all_pages().count();
+            if let Some(theirs) = other.tables.get(t) {
+                shared += table
+                    .all_pages()
+                    .zip(theirs.all_pages())
+                    .filter(|(a, b)| a.ptr_eq(b))
+                    .count();
             }
         }
         (shared, total)
@@ -876,8 +1018,65 @@ impl<'a> TableView<'a> {
         })
     }
 
+    /// The row stamps of page `p` of a tracked `c`: when each row's value
+    /// last changed.
+    pub fn row_stamps(&self, c: ComponentId, p: usize) -> Option<&'a [Stamp]> {
+        self.table.row_stamps(self.table.meta.column(c)?, p)
+    }
+
     /// When page `p`'s rows last changed: an entity came, left or moved.
     pub fn rows_stamp(&self, p: usize) -> Stamp {
         self.table.entity_page(p).stamp()
+    }
+}
+
+/// The bytes of a field value, for comparing.
+fn bytes_of_field<F: FieldType>(value: &F) -> &[u8] {
+    // SAFETY: field types are plain scalars and vectors of them, without
+    // padding (`bool` is one initialized byte).
+    unsafe {
+        core::slice::from_raw_parts((value as *const F).cast::<u8>(), core::mem::size_of::<F>())
+    }
+}
+
+/// A component borrowed for a write. For a tracked component it keeps the
+/// old value and stamps the row on drop if the value changed.
+pub struct Mut<'a, T: Component> {
+    value: *mut T,
+    old: Option<T>,
+    table: Option<(&'a mut Table, usize, u32, Stamp, &'a Layout)>,
+}
+
+impl<T: Component> core::ops::Deref for Mut<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the row is a written `T` this guard borrows.
+        unsafe { &*self.value }
+    }
+}
+
+impl<T: Component> core::ops::DerefMut for Mut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above, uniquely.
+        unsafe { &mut *self.value }
+    }
+}
+
+impl<T: Component> Drop for Mut<'_, T> {
+    fn drop(&mut self) {
+        if let (Some(old), Some((table, column, row, stamp, layout))) =
+            (&self.old, self.table.as_mut())
+        {
+            // SAFETY: both are records of `T`.
+            if !unsafe {
+                same_fields(
+                    layout,
+                    (old as *const T).cast(),
+                    self.value.cast_const().cast(),
+                )
+            } {
+                table.mark(*column, *row, *stamp);
+            }
+        }
     }
 }

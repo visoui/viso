@@ -1,12 +1,12 @@
 //! The entity directory: for each slot its generation and where its row is,
 //! in chunks a revision shares and a write copies.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::Stamp;
 use super::command::PENDING_FLOOR;
 use super::hash::Hasher;
+use super::page::{PageRef, Pool};
 use crate::EntityId;
 
 const CHUNK: usize = 1024;
@@ -22,31 +22,34 @@ pub(crate) struct Slot {
     pub(crate) row: u32,
 }
 
-/// [`CHUNK`] slots and their hash once computed (0 until then).
-#[derive(Debug)]
-struct Chunk {
-    hash: AtomicU64,
-    slots: Vec<Slot>,
-}
-
-impl Clone for Chunk {
-    fn clone(&self) -> Chunk {
-        Chunk {
-            hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
-            slots: self.slots.clone(),
-        }
-    }
-}
-
 /// The slots in chunks of [`CHUNK`]. Free slots chain through their `row`,
 /// the last freed first, so the next spawn's id is a function of the
 /// history.
-#[derive(Debug, Clone)]
+/// Each chunk is a page of [`CHUNK`] slots, its hash cached in it; slots
+/// from `len` on are unwritten.
 pub(crate) struct Directory {
-    chunks: Vec<Arc<Chunk>>,
+    chunks: Vec<PageRef>,
     len: u32,
     free: u32,
     live: u32,
+}
+
+impl Clone for Directory {
+    fn clone(&self) -> Directory {
+        Directory {
+            chunks: self.chunks.clone(),
+            len: self.len,
+            free: self.free,
+            live: self.live,
+        }
+    }
+
+    fn clone_from(&mut self, other: &Directory) {
+        self.chunks.clone_from(&other.chunks);
+        self.len = other.len;
+        self.free = other.free;
+        self.live = other.live;
+    }
 }
 
 impl Default for Directory {
@@ -61,14 +64,24 @@ impl Default for Directory {
 }
 
 impl Directory {
+    /// Slot `index`, below `len`.
     fn slot(&self, index: u32) -> &Slot {
-        &self.chunks[index as usize / CHUNK].slots[index as usize % CHUNK]
+        let chunk = &self.chunks[index as usize / CHUNK];
+        // SAFETY: slots below `len` are written, and a chunk holds `CHUNK`.
+        unsafe { &*chunk.ptr().cast::<Slot>().add(index as usize % CHUNK) }
     }
 
+    /// Where slot `index` is, for a write.
+    fn slot_ptr(&mut self, index: u32) -> *mut Slot {
+        let mut chunk = self.chunks[index as usize / CHUNK].write(Stamp(0));
+        // SAFETY: the chunk holds `CHUNK` slots.
+        unsafe { chunk.ptr_mut().cast::<Slot>().add(index as usize % CHUNK) }
+    }
+
+    /// Written slot `index`, below `len`, for a write.
     fn slot_mut(&mut self, index: u32) -> &mut Slot {
-        let chunk = Arc::make_mut(&mut self.chunks[index as usize / CHUNK]);
-        *chunk.hash.get_mut() = 0;
-        &mut chunk.slots[index as usize % CHUNK]
+        // SAFETY: the slot is written and its chunk unique to this revision.
+        unsafe { &mut *self.slot_ptr(index) }
     }
 
     /// Where live `id`'s row is.
@@ -86,7 +99,7 @@ impl Directory {
     }
 
     /// A new entity in `table` at `row`: the last freed slot, else a new one.
-    pub(crate) fn alloc(&mut self, table: u32, row: u32) -> EntityId {
+    pub(crate) fn alloc(&mut self, pool: &Pool, table: u32, row: u32) -> EntityId {
         self.live += 1;
         if self.free != NONE {
             let index = self.free;
@@ -101,22 +114,20 @@ impl Directory {
         let index = self.len;
         assert!(index < u32::MAX, "entity slots exhausted");
         if index as usize == self.chunks.len() * CHUNK {
-            let empty = Slot {
-                generation: 0,
-                table: FREE,
-                row: NONE,
-            };
-            self.chunks.push(Arc::new(Chunk {
-                hash: AtomicU64::new(0),
-                slots: alloc::vec![empty; CHUNK],
-            }));
+            self.chunks.push(PageRef::new(
+                pool,
+                CHUNK * core::mem::size_of::<Slot>(),
+                Stamp(0),
+            ));
         }
         self.len += 1;
-        *self.slot_mut(index) = Slot {
+        let slot = Slot {
             generation: 0,
             table,
             row,
         };
+        // SAFETY: room for the new slot, written whole.
+        unsafe { self.slot_ptr(index).write(slot) };
         EntityId::new(index, 0)
     }
 
@@ -148,20 +159,16 @@ impl Directory {
         h.word(u64::from(self.len));
         h.word(u64::from(self.free));
         for (i, chunk) in self.chunks.iter().enumerate() {
-            let cached = chunk.hash.load(Ordering::Relaxed);
-            let hash = if cached != 0 {
-                cached
-            } else {
+            let hash = chunk.cached_hash().unwrap_or_else(|| {
                 let used = (self.len as usize - i * CHUNK).min(CHUNK);
                 let mut c = Hasher::new(used as u64);
-                for s in &chunk.slots[..used] {
-                    c.word(u64::from(s.generation) | u64::from(s.table) << 32);
+                for k in 0..used {
+                    let s = self.slot((i * CHUNK + k) as u32);
+                    c.word(u64::from(s.generation) | (u64::from(s.table) << 32));
                     c.word(u64::from(s.row));
                 }
-                let hash = c.finish().max(1);
-                chunk.hash.store(hash, Ordering::Relaxed);
-                hash
-            };
+                chunk.cache_hash(c.finish())
+            });
             h.word(hash);
         }
     }

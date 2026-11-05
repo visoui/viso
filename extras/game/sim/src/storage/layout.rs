@@ -72,6 +72,58 @@ pub struct Layout {
     pub fields: Box<[FieldDesc]>,
     pub size: u32,
     pub align: u32,
+    /// How its records hash, derived from the fields.
+    pub(crate) plan: HashPlan,
+}
+
+/// How a layout's records become canonical bytes for hashing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HashPlan {
+    /// Its bytes are canonical: no padding, no float, little-endian.
+    Raw,
+    /// 4-byte lanes without padding, each float lane's mask all ones.
+    Lanes(Box<[u32]>),
+    /// Field by field.
+    Fields,
+}
+
+impl HashPlan {
+    fn of(fields: &[FieldDesc], size: u32) -> HashPlan {
+        let covered: u32 = fields.iter().map(|f| f.kind.size()).sum();
+        if !cfg!(target_endian = "little") || covered != size {
+            return HashPlan::Fields;
+        }
+        let float = |k: FieldKind| {
+            matches!(
+                k,
+                FieldKind::F32
+                    | FieldKind::F64
+                    | FieldKind::Vec2
+                    | FieldKind::Vec3
+                    | FieldKind::Vec4
+                    | FieldKind::Quat
+            )
+        };
+        if !fields.iter().any(|f| float(f.kind)) {
+            return HashPlan::Raw;
+        }
+        let mut mask = Vec::with_capacity(size as usize / 4);
+        for f in fields {
+            if matches!(
+                f.kind,
+                FieldKind::Bool
+                    | FieldKind::Enum
+                    | FieldKind::I64
+                    | FieldKind::U64
+                    | FieldKind::F64
+            ) {
+                return HashPlan::Fields;
+            }
+            let m = if float(f.kind) { u32::MAX } else { 0 };
+            mask.extend((0..f.kind.size() / 4).map(|_| m));
+        }
+        HashPlan::Lanes(mask.into())
+    }
 }
 
 impl Layout {
@@ -81,7 +133,7 @@ impl Layout {
     pub fn new(name: &str, fields: &[(&str, FieldKind)]) -> Layout {
         let mut offset = 0u32;
         let mut align = 1u32;
-        let fields = fields
+        let fields: Box<[FieldDesc]> = fields
             .iter()
             .map(|&(name, kind)| {
                 offset = offset.next_multiple_of(kind.align());
@@ -95,10 +147,12 @@ impl Layout {
                 field
             })
             .collect();
+        let size = offset.next_multiple_of(align);
         Layout {
             name: name.into(),
+            plan: HashPlan::of(&fields, size),
             fields,
-            size: offset.next_multiple_of(align),
+            size,
             align,
         }
     }
@@ -113,10 +167,12 @@ impl Layout {
                 offset: f.offset,
             })
             .collect();
+        let size = core::mem::size_of::<T>() as u32;
         Layout {
             name: T::NAME.into(),
+            plan: HashPlan::of(&fields, size),
             fields,
-            size: core::mem::size_of::<T>() as u32,
+            size,
             align: core::mem::align_of::<T>() as u32,
         }
     }
@@ -133,6 +189,7 @@ impl Layout {
 
     /// Whether some bytes are no field's: padding, which a typed write may
     /// leave uninitialized and which hashes and encodings skip.
+    #[cfg(test)]
     pub(crate) fn has_padding(&self) -> bool {
         let covered: u32 = self.fields.iter().map(|f| f.kind.size()).sum();
         covered != self.size
@@ -286,6 +343,22 @@ pub(crate) unsafe fn canonical(layout: &Layout, row: *const u8, out: &mut Vec<u8
             }
         }
     }
+}
+
+/// Whether the records of `layout` at `a` and `b` have the same bytes in
+/// every field.
+///
+/// # Safety
+///
+/// Both point at records of `layout` whose fields are initialized.
+pub(crate) unsafe fn same_fields(layout: &Layout, a: *const u8, b: *const u8) -> bool {
+    layout.fields.iter().all(|f| {
+        let (at, n) = (f.offset as usize, f.kind.size() as usize);
+        // SAFETY: the field lies in both records and is initialized.
+        unsafe {
+            core::slice::from_raw_parts(a.add(at), n) == core::slice::from_raw_parts(b.add(at), n)
+        }
+    })
 }
 
 /// Whether the `Bool` fields of the record at `bytes` are each 0 or 1: what
