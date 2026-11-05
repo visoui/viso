@@ -16,7 +16,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Model;
-use crate::world::{BodyKind, SpawnDesc};
+use crate::world::{BodyKind, Bundle};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeError, NativeValue, SchemaTy, Vec3};
@@ -92,10 +92,10 @@ impl Terrain {
     ///
     /// A size, height, cell, step or feature size that is not finite and
     /// positive (a height may be zero).
-    pub fn blocks(&self) -> Result<Vec<SpawnDesc>, NativeError> {
+    pub fn blocks(&self) -> Result<Vec<Bundle>, NativeError> {
         self.check()?;
         let block = |at: [f32; 3], size: [f32; 3]| {
-            SpawnDesc::new(BodyKind::Block, Vec3::new(size[0], size[1], size[2]))
+            Bundle::new(BodyKind::Block, Vec3::new(size[0], size[1], size[2]))
                 .at(Vec3::from_array(at))
                 .model(Model::Ground)
         };
@@ -362,7 +362,7 @@ mod tests {
             let under = blocks
                 .iter()
                 .filter_map(|desc| {
-                    let Value::Agg(agg) = desc.into_value() else {
+                    let Value::Agg(agg) = desc.clone().into_value() else {
                         return None;
                     };
                     // The centre, then the half extents.

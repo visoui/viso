@@ -4,10 +4,11 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::any::TypeId;
 use core::fmt;
 use core::mem::MaybeUninit;
 
-use super::layout::{Component, valid_record};
+use super::layout::{Component, Layout, valid_record};
 use super::registry::Registry;
 use super::{Bundle, BundleSink, ComponentId};
 use crate::EntityId;
@@ -23,6 +24,10 @@ pub(crate) const PENDING_FLOOR: u32 = PENDING_TOP - MAX_WRITERS + 1;
 pub fn is_pending(id: EntityId) -> bool {
     id.generation() >= PENDING_FLOOR
 }
+
+/// The first id a component the registry lacks takes in a writer's
+/// commands until the commit registers it.
+const UNREGISTERED: u32 = u32::MAX - 0xffff;
 
 /// No entity: what a pending id of another writer resolves to.
 pub(crate) const NOBODY: EntityId = EntityId::new(u32::MAX, 0);
@@ -72,6 +77,9 @@ pub struct Commands {
     pub(crate) spawns: u32,
     /// What the last commit made of each spawn.
     pub(crate) spawned: Vec<EntityId>,
+    /// The Rust components its commands name that the registry lacked, the
+    /// `k`th as `ComponentId(UNREGISTERED + k)`: the commit registers them.
+    pub(crate) unregistered: Vec<(TypeId, Layout)>,
 }
 
 impl Commands {
@@ -85,6 +93,7 @@ impl Commands {
             bytes: Vec::new(),
             spawns: 0,
             spawned: Vec::new(),
+            unregistered: Vec::new(),
         }
     }
 
@@ -113,10 +122,67 @@ impl Commands {
         at as u32
     }
 
-    fn component<T: Component>(&self) -> ComponentId {
-        self.registry
-            .component::<T>()
-            .unwrap_or_else(|| panic!("component `{}` is not registered", T::NAME))
+    /// `T`'s id: the registry's, or a placeholder the commit registers.
+    fn component<T: Component>(&mut self) -> ComponentId {
+        if let Some(c) = self.registry.component::<T>() {
+            return c;
+        }
+        let ty = TypeId::of::<T>();
+        let k = match self.unregistered.iter().position(|u| u.0 == ty) {
+            Some(k) => k,
+            None => {
+                self.unregistered.push((ty, Layout::of::<T>()));
+                self.unregistered.len() - 1
+            }
+        };
+        ComponentId(UNREGISTERED + k as u32)
+    }
+
+    fn layout_of(&self, c: ComponentId) -> &Layout {
+        match c.0.checked_sub(UNREGISTERED) {
+            Some(k) => &self.unregistered[k as usize].1,
+            None => self.registry.layout(c),
+        }
+    }
+
+    /// Registers in `registry` the components its commands named before
+    /// it had them, and renames them to their ids there.
+    ///
+    /// # Panics
+    ///
+    /// If one's name is registered with another layout.
+    pub(crate) fn register_unregistered(&mut self, registry: &mut Arc<Registry>) {
+        if self.unregistered.is_empty() {
+            return;
+        }
+        let ids: Vec<ComponentId> = self
+            .unregistered
+            .drain(..)
+            .map(|(ty, layout)| {
+                if let Some(c) = registry.component_typed(ty) {
+                    return c;
+                }
+                let name = layout.name.clone();
+                Arc::make_mut(registry)
+                    .register_component(layout, Some(ty))
+                    .unwrap_or_else(|e| panic!("component `{name}`: {e}"))
+            })
+            .collect();
+        self.registry = registry.clone();
+        let real = |c: &mut ComponentId| {
+            if let Some(k) = c.0.checked_sub(UNREGISTERED) {
+                *c = ids[k as usize];
+            }
+        };
+        for (c, _) in &mut self.parts {
+            real(c);
+        }
+        for op in &mut self.ops {
+            match op {
+                Op::Insert { component, .. } | Op::Remove { component, .. } => real(component),
+                Op::Spawn { .. } | Op::Despawn(_) => {}
+            }
+        }
     }
 
     /// Spawns an entity holding `bundle`. Its id is pending until the commit:
@@ -180,12 +246,57 @@ impl Commands {
         Ok(())
     }
 
+    /// The `T` its commands give `id` at the commit: the last insert of
+    /// one, or the part of the spawn of reservation `id`.
+    pub fn pending_part<T: Component>(&self, id: EntityId) -> Option<T> {
+        let c = self.registry.component::<T>()?;
+        let at = self.ops.iter().rev().find_map(|op| match *op {
+            Op::Insert {
+                id: i,
+                component,
+                at,
+            } if i == id && component == c => Some(at),
+            Op::Spawn { from, to, reserved } if reserved == id => self.parts
+                [from as usize..to as usize]
+                .iter()
+                .find(|p| p.0 == c)
+                .map(|p| p.1),
+            _ => None,
+        })?;
+        // SAFETY: the buffer holds a record of `T` at `at`, initialized
+        // but for its padding; the read is unaligned.
+        Some(unsafe {
+            self.bytes
+                .as_ptr()
+                .add(at as usize)
+                .cast::<T>()
+                .read_unaligned()
+        })
+    }
+
     /// The reservations its spawns hold, in spawn order.
     pub fn reservations(&self) -> impl DoubleEndedIterator<Item = EntityId> + '_ {
         self.ops.iter().filter_map(|op| match *op {
             Op::Spawn { reserved, .. } if reserved != NOBODY => Some(reserved),
             _ => None,
         })
+    }
+
+    /// The reservations of its spawns from the `len`th command on, in spawn
+    /// order: what a faulting writer gives back, newest first.
+    pub fn reservations_from(&self, len: usize) -> impl DoubleEndedIterator<Item = EntityId> + '_ {
+        self.ops[len.min(self.ops.len())..]
+            .iter()
+            .filter_map(|op| match *op {
+                Op::Spawn { reserved, .. } if reserved != NOBODY => Some(reserved),
+                _ => None,
+            })
+    }
+
+    /// Takes `store`'s registry, a later one of the build it was made in,
+    /// so its commands may name what was registered since.
+    pub fn rebind(&mut self, store: &super::Store) {
+        self.registry = store.registry.clone();
     }
 
     /// How many commands it holds: what [`truncate`](Self::truncate) takes.
@@ -200,7 +311,7 @@ impl Commands {
             return;
         }
         self.ops.truncate(len);
-        let size = |c: ComponentId| self.registry.layout(c).size as usize;
+        let size = |c: ComponentId| self.layout_of(c).size as usize;
         let (mut parts, mut end, mut spawns) = (0, 0, 0);
         for op in &self.ops {
             match *op {
@@ -272,6 +383,36 @@ impl Commands {
         self.parts.clear();
         self.bytes.clear();
         self.spawns = 0;
+        self.unregistered.clear();
+    }
+
+    /// Resolves the pending ids in the `EntityId` fields of the record of
+    /// `c` at byte `at`, as [`resolve`](Self::resolve) does: a spawn may
+    /// name an earlier spawn of its writer, as a child its parent.
+    pub(crate) fn resolve_fields(&mut self, c: ComponentId, at: u32) {
+        let layout = self.registry.layout(c);
+        if !layout.has_entities() {
+            return;
+        }
+        for f in layout
+            .fields
+            .iter()
+            .filter(|f| f.kind == super::FieldKind::Entity)
+        {
+            // SAFETY: the record lies in the buffer and its `EntityId`
+            // field is initialized; the read and write are unaligned.
+            unsafe {
+                let field = self
+                    .bytes
+                    .as_mut_ptr()
+                    .add((at + f.offset) as usize)
+                    .cast::<EntityId>();
+                let id = field.read_unaligned();
+                if is_pending(id) {
+                    field.write_unaligned(self.resolve(id));
+                }
+            }
+        }
     }
 
     /// What `id` names after this writer's spawns took `spawned`: itself

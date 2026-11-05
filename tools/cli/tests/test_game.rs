@@ -266,14 +266,14 @@ fn a_run_is_drawn_as_a_sheet_of_its_frames() {
             (
                 "src/game.vs",
                 b"import viso::game::quick::{QuickGame, QuickStart, QuickFrame};\n\
-                  import viso::game::{SpawnDesc};\nimport viso::input::InputAxis;\n\
+                  import viso::game::{Bundle};\nimport viso::input::InputAxis;\n\
                   import viso::game::kit::{CameraRig, Terrain, Prefab};\n\
                   import viso::math::Vec3F32;\n\
                   export system Walk implements QuickGame {\n    \
                   @probe state ticks = 0;\n    \
                   action start(cx: QuickStart) {\n        \
                   cx.kit.terrain(Terrain::flat(40.0));\n        \
-                  let h = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)));\n        \
+                  let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)));\n        \
                   cx.kit.camera(CameraRig::third_person(h).distance(6.0));\n    }\n    \
                   action fixed(frame: QuickFrame) { ticks += 1; }\n}\n",
             ),

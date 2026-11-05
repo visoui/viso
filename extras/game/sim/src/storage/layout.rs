@@ -137,6 +137,11 @@ impl HashPlan {
 }
 
 impl Layout {
+    /// Whether a field is an `EntityId`.
+    pub fn has_entities(&self) -> bool {
+        self.fields.iter().any(|f| f.kind == FieldKind::Entity)
+    }
+
     /// The `#[repr(C)]` layout of `fields` in order: each field at the next
     /// offset of its alignment, the size rounded up to the largest one. A
     /// layout without fields is a marker, of size zero.

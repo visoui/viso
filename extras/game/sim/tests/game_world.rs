@@ -79,7 +79,7 @@ fn dt() -> f32 {
 }
 
 const IMPORTS: &str = "
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, CollisionListener, CollisionEvent, EntityId, SpawnDesc, GameTag};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, CollisionListener, CollisionEvent, EntityId, Bundle, GameTag};
 import viso::input::InputAction;
 import viso::math::Vec3F32;
 ";
@@ -93,7 +93,7 @@ fn what_the_start_spawns_exists_at_the_first_tick() {
     let mut game = start(
         r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc};
+import viso::game::{EntityId, Bundle};
 import viso::math::Vec3F32;
 
 export system Tiny implements QuickGame {
@@ -102,8 +102,8 @@ export system Tiny implements QuickGame {
     state floor = false;
 
     action start(cx: QuickStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player().at(Vec3F32::new(0.0f32, 3.0f32, 0.0f32))));
-        cx.world.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 3.0f32, 0.0f32))));
+        cx.world.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)));
     }
 
     action fixed(frame: QuickFrame) {
@@ -139,8 +139,8 @@ const COMMANDS: &str = r#"
 system Setup implements Startup {
     state player: Option<EntityId> = Option::None;
     action startup(cx: GameStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player().tag(GameTag::player)));
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().tag(GameTag::player)));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
     }
 }
 
@@ -206,18 +206,16 @@ fn the_last_teleport_wins_and_puts_the_body_at_rest() {
 }
 
 #[test]
-fn a_removal_voids_the_later_commands_naming_the_entity() {
+fn a_removal_ends_the_entity_at_the_commit_after_the_later_walk() {
     let source = COMMANDS.replace("state mode = 0;", "state mode = 2;");
     let mut game = play(&source);
     let player = entity(&state(&game, "Setup", "player"));
     game.step(1);
     assert!(!game.world().is_alive(player));
     assert_eq!(game.world().entities().len(), 1, "the block remains");
-    assert_eq!(
-        game.world().skipped_commands(),
-        1,
-        "Late's walk found no entity"
-    );
+    // Late's walk wrote the still living player in place; the removal ended
+    // it at the commit, with every component.
+    assert_eq!(game.world().skipped_commands(), 0);
 }
 
 #[test]
@@ -232,9 +230,9 @@ system Spawner implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         let w = frame.world;
         if frame.tick() == 0 {
-            let a = w.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
-            let b = w.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)));
-            let c = w.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
+            let a = w.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
+            let b = w.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)));
+            let c = w.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
             seen_at_once = w.is_alive(a);
             first = Option::Some(b);
             ids = [a, b, c];
@@ -243,7 +241,7 @@ system Spawner implements FixedUpdate {
             w.remove(ids[1]);
         }
         if frame.tick() == 2 {
-            let d = w.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
+            let d = w.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
             ids = [ids[0], ids[2], d];
         }
     }
@@ -279,9 +277,9 @@ system Census implements Startup + FixedUpdate {
 
     action startup(cx: GameStart) {
         let size = Vec3F32::new(1.0f32, 1.0f32, 1.0f32);
-        cx.spawn(SpawnDesc::sensor(size).tag(GameTag::coin));
-        cx.spawn(SpawnDesc::sensor(size).tag(GameTag::hazard));
-        cx.spawn(SpawnDesc::sensor(size).tag(GameTag::hazard).tag(GameTag::coin));
+        cx.spawn(Bundle::sensor(size).tag(GameTag::coin));
+        cx.spawn(Bundle::sensor(size).tag(GameTag::hazard));
+        cx.spawn(Bundle::sensor(size).tag(GameTag::hazard).tag(GameTag::coin));
     }
 
     action fixed_update(frame: FixedFrame) {
@@ -305,7 +303,7 @@ system Census implements Startup + FixedUpdate {
 #[test]
 fn a_package_derives_its_own_tags() {
     let source = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, EntityId, SpawnDesc};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, EntityId, Bundle};
 import viso::math::Vec3F32;
 
 @derive(Eq, GameTag)
@@ -315,7 +313,7 @@ system Level implements Startup + FixedUpdate {
     state spikes = 0;
 
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(Kind::Spike));
+        cx.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(Kind::Spike));
     }
 
     action fixed_update(frame: FixedFrame) {
@@ -328,7 +326,7 @@ system Level implements Startup + FixedUpdate {
     assert_eq!(state(&game, "Level", "spikes"), Value::Int(1));
 
     let standard = source
-        .replace("SpawnDesc};", "SpawnDesc, GameTag};")
+        .replace("Bundle};", "Bundle, GameTag};")
         .replace("query(Kind::Spike)", "query(GameTag::hazard)");
     assert!(
         codes(&standard).contains(&"E2103".to_owned()),
@@ -368,10 +366,10 @@ system Collector implements Startup + FixedUpdate + CollisionListener {
     state events = 0;
 
     action startup(cx: GameStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player()));
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
-        cx.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(2.0f32, 0.0f32, 0.0f32)).tag(GameTag::coin));
-        cx.spawn(SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(4.0f32, 0.0f32, 0.0f32)).tag(GameTag::hazard));
+        player = Option::Some(cx.spawn(Bundle::player()));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
+        cx.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(2.0f32, 0.0f32, 0.0f32)).tag(GameTag::coin));
+        cx.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(4.0f32, 0.0f32, 0.0f32)).tag(GameTag::hazard));
     }
 
     action fixed_update(frame: FixedFrame) {
@@ -420,7 +418,7 @@ system Gambler implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         let r = frame.world.random();
         if frame.tick() == 0 {
-            frame.world.spawn(SpawnDesc::player());
+            frame.world.spawn(Bundle::player());
             frame.world.random();
             let xs = [1];
             n = xs[5];
@@ -536,7 +534,7 @@ fn the_frame_reads_the_world_interpolated_and_cannot_write_it() {
 system Setup implements Startup {
     state player: Option<EntityId> = Option::None;
     action startup(cx: GameStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player()));
+        player = Option::Some(cx.spawn(Bundle::player()));
     }
 }
 
@@ -578,7 +576,7 @@ export system Camera implements FrameUpdate {
 fn the_specification_games_run() {
     let tiny = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc};
+import viso::game::{EntityId, Bundle};
 import viso::input::{InputAction, InputAxis};
 
 export system TinyGame implements QuickGame {
@@ -586,7 +584,7 @@ export system TinyGame implements QuickGame {
     state score: I64 = 0;
 
     action start(cx: QuickStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player()));
+        player = Option::Some(cx.spawn(Bundle::player()));
     }
 
     action fixed(frame: QuickFrame) {
@@ -612,7 +610,7 @@ export system TinyGame implements QuickGame {
     assert!(at(&game, player)[0] > 0.0);
 
     let full = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent, EntityId, SpawnDesc, GameTag};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent, EntityId, Bundle, GameTag};
 import viso::input::InputAction;
 import viso::math::Vec3F32;
 
@@ -624,10 +622,10 @@ export system PlayerController implements Startup + FixedUpdate + CollisionListe
     state respawn_point: Vec3F32 = Vec3F32::new(0.0f32, 4.0f32, 0.0f32);
 
     action startup(cx: GameStart) {
-        player = Option::Some(cx.spawn(SpawnDesc::player().at(respawn_point).tag(GameTag::player)));
-        cx.spawn(SpawnDesc::block(Vec3F32::new(20.0f32, 1.0f32, 20.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().at(respawn_point).tag(GameTag::player)));
+        cx.spawn(Bundle::block(Vec3F32::new(20.0f32, 1.0f32, 20.0f32)));
         cx.spawn(
-            SpawnDesc::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32))
+            Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32))
                 .at(Vec3F32::new(3.0f32, 1.4f32, 0.0f32))
                 .tag(GameTag::coin),
         );
@@ -687,14 +685,14 @@ export system PlayerController implements Startup + FixedUpdate + CollisionListe
 
 const LIFE: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::SpawnDesc;
+import viso::game::Bundle;
 
 export system Life implements QuickGame {
     state ticks = 0;
     state roll = 0;
 
     action start(cx: QuickStart) {
-        cx.spawn(SpawnDesc::player());
+        cx.spawn(Bundle::player());
         roll = cx.world.random_range(0, 1000000);
     }
 
@@ -778,8 +776,8 @@ fn a_world_rebuild_reruns_the_start_from_tick_zero() {
     // A build whose start faults reloads, since a reload does not start, but
     // cannot rebuild: the last good game stays.
     let broken = module(&LIFE.replace(
-        "cx.spawn(SpawnDesc::player());",
-        "cx.spawn(SpawnDesc::player()); let xs = [1]; roll = xs[3];",
+        "cx.spawn(Bundle::player());",
+        "cx.spawn(Bundle::player()); let xs = [1]; roll = xs[3];",
     ));
     game.reload(linked(broken)).expect("reloads");
     game.step(3);
@@ -839,8 +837,8 @@ const ARENA: &str = r#"
 system Setup implements Startup {
     state player: Option<EntityId> = Option::None;
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
-        player = Option::Some(cx.spawn(SpawnDesc::player().tag(GameTag::player).at(Vec3F32::new(0.0f32, 2.0f32, 0.0f32))));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -1.4f32, 0.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().tag(GameTag::player).at(Vec3F32::new(0.0f32, 2.0f32, 0.0f32))));
     }
 }
 
@@ -870,7 +868,7 @@ fn a_rebuild_swaps_the_build_and_keeps_characters_by_stable_key() {
         "{IMPORTS}{}",
         ARENA.replace(
             "        player = Option::Some(",
-            "        cx.spawn(SpawnDesc::sensor(Vec3F32::new(0.5f32, 0.5f32, 0.5f32)).tag(GameTag::coin));\n        player = Option::Some(",
+            "        cx.spawn(Bundle::sensor(Vec3F32::new(0.5f32, 0.5f32, 0.5f32)).tag(GameTag::coin));\n        player = Option::Some(",
         )
         .replace("0.0f32, 2.0f32, 0.0f32", "9.0f32, 2.0f32, 0.0f32")
     );

@@ -63,7 +63,7 @@ fn by_model(game: &Scheduler, model: Model) -> Extracted {
 
 const IMPORTS: &str = "\
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::game::{EntityId, Bundle, GameTag};
 import viso::input::InputAxis;
 import viso::game::kit::{CameraRig, Terrain, Prefab, Particle, Sfx, Wave};
 import viso::math::Vec3F32;
@@ -76,13 +76,13 @@ export system Arena implements QuickGame {
 
     action start(cx: QuickStart) {
         cx.kit.terrain(Terrain::hills(64.0, 3.0).seed(5));
-        let h = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player));
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player));
         hero = Option::Some(h);
-        let m = cx.spawn(SpawnDesc::prefab(Prefab::monster).at(Vec3F32::new(6.0f32, 0.8f32, 0.0f32)));
+        let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(6.0f32, 0.8f32, 0.0f32)));
         cx.kit.chase(m, GameTag::player, 20.0, 3.0);
-        let v = cx.spawn(SpawnDesc::prefab(Prefab::villager).at(Vec3F32::new(-4.0f32, 0.85f32, 4.0f32)));
+        let v = cx.spawn(Bundle::prefab(Prefab::villager).at(Vec3F32::new(-4.0f32, 0.85f32, 4.0f32)));
         cx.kit.wander(v, 3.0, 1.5, 500ms);
-        let g = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, -6.0f32)).model(Model::robot));
+        let g = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, -6.0f32)).model(Model::robot));
         cx.kit.patrol(g, [Vec3F32::new(3.0f32, 0.0f32, -6.0f32), Vec3F32::new(-3.0f32, 0.0f32, -6.0f32)], 2.0);
         cx.kit.camera(CameraRig::third_person(h).distance(8.0));
         cx.kit.sound(Sfx::powerup);
@@ -239,7 +239,7 @@ export system Driver implements QuickGame {
 
     action start(cx: QuickStart) {
         cx.kit.terrain(Terrain::flat(200.0));
-        car = Option::Some(cx.spawn(SpawnDesc::prefab(Prefab::car).at(Vec3F32::new(0.0f32, 0.6f32, 0.0f32))));
+        car = Option::Some(cx.spawn(Bundle::prefab(Prefab::car).at(Vec3F32::new(0.0f32, 0.6f32, 0.0f32))));
     }
 
     action fixed(frame: QuickFrame) {
@@ -284,7 +284,7 @@ export system Placer implements QuickGame {
             }
         }
         let top = land.height_at(-19.0, 9.0);
-        cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(-19.0f32, top + 0.9f32, 9.0f32)));
+        cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(-19.0f32, top + 0.9f32, 9.0f32)));
     }
 
     action fixed(frame: QuickFrame) {}
@@ -346,7 +346,7 @@ fn a_misspelled_kit_method_or_variant_suggests_the_nearest() {
     // Only methods returning what the call must produce are suggested.
     assert_eq!(
         errors(&quick(
-            "let at: Vec3F32 = cx.kit.facin(cx.spawn(SpawnDesc::player()));"
+            "let at: Vec3F32 = cx.kit.facin(cx.spawn(Bundle::player()));"
         )),
         [("E2001".to_owned(), vec!["replace with `facing`".to_owned()])]
     );
@@ -358,7 +358,7 @@ fn the_kit_tags_its_methods_by_layer() {
     // method returns nothing and may be called from the Simulation too.
     assert!(
         errors(&quick(
-            "let e = cx.spawn(SpawnDesc::player()); cx.kit.wander(e, 2.0, 1.0, 1s); \
+            "let e = cx.spawn(Bundle::player()); cx.kit.wander(e, 2.0, 1.0, 1s); \
          cx.kit.beep(Wave::saw, 220.0, 440.0, 0.2); cx.kit.emit(e, Particle::smoke);"
         ))
         .is_empty()
@@ -429,7 +429,7 @@ export system Side implements QuickGame {
     state ticks = 0;
 
     action start(cx: QuickStart) {
-        let h = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(3.0f32, 0.9f32, 0.0f32)));
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(3.0f32, 0.9f32, 0.0f32)));
         cx.kit.camera(CameraRig::follow(h).pitch(0.0).distance(30.0).ortho(18.0).flat().lag(0.0));
     }
 

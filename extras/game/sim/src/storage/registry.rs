@@ -172,6 +172,10 @@ impl Registry {
         self.components.typed(TypeId::of::<T>()).map(ComponentId)
     }
 
+    pub(crate) fn component_typed(&self, ty: TypeId) -> Option<ComponentId> {
+        self.components.typed(ty).map(ComponentId)
+    }
+
     pub(crate) fn component_named(&self, name: &str) -> Option<ComponentId> {
         self.components.named(name).map(ComponentId)
     }

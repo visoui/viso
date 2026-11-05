@@ -419,13 +419,77 @@ impl Store {
     /// registry and pool, the snapshot's components, events and resources
     /// mapped by name and converted where their layout changed.
     pub fn restore(&self, bytes: &[u8]) -> Result<(Store, Restored), DecodeError> {
+        restore_into(Store::new_like(self), bytes, false)
+    }
+
+    /// The revision `bytes` encodes, as it was: every component and event
+    /// it holds registered with its layout. Resources come back only as the
+    /// built-in ones the caller registered in `like`; the rest are dropped.
+    pub fn adopt(like: &Store, bytes: &[u8]) -> Result<Store, DecodeError> {
+        restore_into(Store::new_like(like), bytes, true).map(|(s, _)| s)
+    }
+
+    /// This revision with the components and events of `components` and
+    /// `events` laid out anew, by name, or added: each record converted
+    /// field by field as a restore into another build converts it. The
+    /// resources that do not save are kept as they are.
+    pub fn retype(&self, components: &[Layout], events: &[Layout]) -> Result<Store, DecodeError> {
+        let mut registry = (*self.registry).clone();
+        let refused = |_| DecodeError::Malformed { offset: 0 };
+        for l in components {
+            match registry.component_named(&l.name) {
+                Some(c) => registry.components.layouts[c.0 as usize] = l.clone(),
+                None => {
+                    registry
+                        .register_component(l.clone(), None)
+                        .map_err(refused)?;
+                }
+            }
+        }
+        for l in events {
+            match registry.event_named(&l.name) {
+                Some(e) => registry.events.layouts[e.0 as usize] = l.clone(),
+                None => {
+                    registry.register_event(l.clone(), None).map_err(refused)?;
+                }
+            }
+        }
+        let mut shell = Store::new_like(self);
+        shell.registry = alloc::sync::Arc::new(registry);
+        shell.events = shell
+            .registry
+            .events
+            .layouts
+            .iter()
+            .map(|l| super::cell::WriteCell::new(super::event::EventQueue::new(l.size)))
+            .collect();
+        let (mut out, _) = restore_into(shell, &self.encode(), false)?;
+        // What does not save is no part of the encoding: carry it over.
+        if out.resources.len() < self.resources.len() {
+            out.resources
+                .resize_with(self.resources.len(), Default::default);
+        }
+        for (to, from) in out.resources.iter_mut().zip(&self.resources) {
+            if to.get().is_none() {
+                *to.get_mut() = from.get().clone();
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn restore_into(
+    mut out: Store,
+    bytes: &[u8],
+    adopt: bool,
+) -> Result<(Store, Restored), DecodeError> {
+    {
         let mut dec = Decoder::new(bytes);
         if dec.read_array::<4>()? != MAGIC {
             return Err(malformed(&dec));
         }
         let stamp = Stamp(dec.read_varint()?);
         let mut report = Restored::default();
-        let mut out = Store::new_like(self);
         out.stamp = stamp;
 
         let n = dec.read_count(1 << 16)?;
@@ -438,6 +502,16 @@ impl Store {
                 Some(c) => {
                     report.converted.push(layout.name.to_string());
                     Map::Convert(c.0)
+                }
+                None if adopt => {
+                    let reg = alloc::sync::Arc::make_mut(&mut out.registry);
+                    let c = reg
+                        .register_component(layout.clone(), None)
+                        .map_err(|_| malformed(&dec))?;
+                    if tracked {
+                        reg.track(c);
+                    }
+                    Map::Same(c.0)
                 }
                 None => {
                     report.dropped.push(layout.name.to_string());
@@ -455,6 +529,18 @@ impl Store {
                 Some(e) => {
                     report.converted.push(layout.name.to_string());
                     Map::Convert(e.0)
+                }
+                None if adopt => {
+                    let size = layout.size;
+                    let e = alloc::sync::Arc::make_mut(&mut out.registry)
+                        .register_event(layout.clone(), None)
+                        .map_err(|_| malformed(&dec))?;
+                    out.events
+                        .push(super::cell::WriteCell::new(super::event::EventQueue::new(
+                            size,
+                        )));
+                    debug_assert_eq!(out.events.len(), e.0 as usize + 1);
+                    Map::Same(e.0)
                 }
                 None => {
                     report.dropped.push(layout.name.to_string());

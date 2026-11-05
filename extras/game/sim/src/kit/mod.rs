@@ -19,7 +19,7 @@
 //!   game's [`Stage`].
 //!
 //! Models, prefabs, particles, sounds and waves are schema enums, never
-//! strings: `SpawnDesc::prefab(Prefab::car)`, `kit.sound(Sfx::coin)`.
+//! strings: `Bundle::prefab(Prefab::car)`, `kit.sound(Sfx::coin)`.
 
 pub mod camera;
 mod particles;
@@ -33,7 +33,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::world::{BodyKind, EntityId, GameWorld, SpawnDesc, Tag};
+use super::world::{BodyKind, Bundle, EntityId, GameWorld, Tag};
 use viso_behavior::native::{
     Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj, Ticks,
     Vec3,
@@ -112,7 +112,7 @@ impl Model {
 
 impl Prefab {
     /// What it spawns, at the origin and without tags.
-    pub fn desc(self) -> SpawnDesc {
+    pub fn bundle(self) -> Bundle {
         let (kind, size, model) = match self {
             Prefab::Hero => (BodyKind::Character, [0.8, 1.8, 0.8], Model::Hero),
             Prefab::Villager => (BodyKind::Character, [0.8, 1.7, 0.8], Model::Villager),
@@ -128,7 +128,7 @@ impl Prefab {
             Prefab::Gem => (BodyKind::Sensor, [0.5, 0.5, 0.5], Model::Gem),
             Prefab::Goal => (BodyKind::Sensor, [2.0, 3.0, 2.0], Model::Flag),
         };
-        SpawnDesc::new(kind, Vec3::from_array(size)).model(model)
+        Bundle::new(kind, Vec3::from_array(size)).model(model)
     }
 }
 
@@ -182,7 +182,7 @@ static KIT_METHODS: [NativeFunction; 18] = [
             terrain
                 .blocks()?
                 .into_iter()
-                .map(|desc| this.world.spawn(desc))
+                .map(|bundle| this.world.spawn(bundle))
                 .collect()
         }),
     ),
@@ -223,6 +223,7 @@ static KIT_METHODS: [NativeFunction; 18] = [
             }
             let patrol = Patrol {
                 route,
+                id: 0,
                 speed: amount("speed", speed)?,
                 next: 0,
             };
@@ -478,10 +479,10 @@ mod tests {
     fn every_prefab_resolves_a_model() {
         for i in 0..Prefab::VARIANTS.len() {
             let prefab = Prefab::from_index(i as i64).expect("a variant");
-            let Value::Agg(desc) = prefab.desc().into_value() else {
+            let Value::Agg(desc) = prefab.bundle().into_value() else {
                 panic!("a spawn description is an aggregate");
             };
-            assert_ne!(desc.fields[8], Value::Int(0), "{prefab:?} draws as `auto`");
+            assert_ne!(desc.fields[9], Value::Int(0), "{prefab:?} draws as `auto`");
         }
     }
 }

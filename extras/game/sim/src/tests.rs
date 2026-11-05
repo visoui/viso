@@ -302,13 +302,19 @@ fn timer_values_round_trip_and_are_schema_value_types() {
     );
 }
 
+/// Runs `f` as system `system`'s hook, keeping what it wrote.
+fn hook<R>(world: &GameWorld, system: usize, f: impl FnOnce(&GameWorld) -> R) -> R {
+    let mark = world.open(system, system as u16);
+    let out = f(world);
+    world.close(mark, true);
+    out
+}
+
 fn spawn_block(world: &GameWorld, system: usize, at: [f32; 3]) -> EntityId {
-    world.open(system);
-    let id = world
-        .spawn(SpawnDesc::new(BodyKind::Block, Vec3::new(1.0, 1.0, 1.0)).at(Vec3::from_array(at)))
-        .expect("open");
-    world.close();
-    id
+    hook(world, system, |w| {
+        w.spawn(Bundle::new(BodyKind::Block, Vec3::new(1.0, 1.0, 1.0)).at(Vec3::from_array(at)))
+            .expect("open")
+    })
 }
 
 #[test]
@@ -320,41 +326,49 @@ fn spawns_reserve_ids_in_call_order_and_commit_in_system_order() {
     assert!(!world.is_alive(late));
     world.commit();
     assert_eq!(world.entities(), [early, late], "system 0 commits first");
-    assert!(world.bodies().is_consistent());
 
-    world.open(0);
-    world.remove(early).expect("open");
-    world.close();
+    hook(&world, 0, |w| w.remove(early).expect("open"));
     world.commit();
     let reused = spawn_block(&world, 0, [0.0; 3]);
     world.commit();
     assert_eq!((reused.index(), reused.generation()), (1, 1));
     assert_eq!(world.entities(), [late, reused]);
-    assert!(world.bodies().is_consistent());
 }
 
 #[test]
-fn a_rollback_returns_reservations_and_draws() {
+fn a_faulting_hook_returns_its_reservations_draws_and_writes() {
     let world = GameWorld::new(9);
-    let mark = world.mark();
-    let first = spawn_block(&world, 0, [0.0; 3]);
-    world.open(0);
-    let draw = world.random().expect("open");
-    world.close();
-    world.rollback(mark);
-    let again = spawn_block(&world, 0, [0.0; 3]);
-    world.open(0);
-    assert_eq!(world.random().expect("open"), draw);
-    world.close();
-    assert_eq!(first, again);
+    let block = spawn_block(&world, 0, [0.0; 3]);
+    let player = hook(&world, 0, |w| w.spawn(Bundle::player()).expect("open"));
     world.commit();
-    assert_eq!(world.entities(), [again]);
+    let mark = world.open(1, 1);
+    let first = world.spawn(Bundle::player()).expect("open");
+    let draw = world.random().expect("open");
+    world.walk(player, 3.0, 0.0).expect("open");
+    world.teleport(block, [5.0, 0.0, 0.0]).expect("open");
+    world.close(mark, false);
+    assert_eq!(
+        world.position(block),
+        Some(Vec3::ZERO),
+        "the write is undone"
+    );
+    let walk = world.store().get::<Character>(player).map(|c| c.walk);
+    assert_eq!(walk, Some(Vec3::ZERO));
+    let (again, redraw) = hook(&world, 1, |w| {
+        (
+            w.spawn(Bundle::player()).expect("open"),
+            w.random().expect("open"),
+        )
+    });
+    assert_eq!((first, draw), (again, redraw));
+    world.commit();
+    assert_eq!(world.entities().len(), 3);
 }
 
 #[test]
 fn writes_outside_a_hook_fail() {
     let world = GameWorld::new(0);
-    assert!(world.spawn(SpawnDesc::player()).is_err());
+    assert!(world.spawn(Bundle::player()).is_err());
     assert!(world.random().is_err());
     world.commit();
     assert!(world.entities().is_empty());
@@ -363,61 +377,55 @@ fn writes_outside_a_hook_fail() {
 #[test]
 fn random_ranges_cover_their_bounds_without_overflow() {
     let world = GameWorld::new(3);
-    world.open(0);
-    for _ in 0..64 {
-        let x = world.random_range(i64::MIN, i64::MAX).expect("range");
-        assert!(x < i64::MAX);
-        assert_eq!(world.random_range(5, 6).expect("one value"), 5);
-        let unit = world.random().expect("draw");
-        assert!((0.0..1.0).contains(&unit));
-    }
-    assert!(world.random_range(2, 2).is_err());
-    world.close();
+    hook(&world, 0, |world| {
+        for _ in 0..64 {
+            let x = world.random_range(i64::MIN, i64::MAX).expect("range");
+            assert!(x < i64::MAX);
+            assert_eq!(world.random_range(5, 6).expect("one value"), 5);
+            let unit = world.random().expect("draw");
+            assert!((0.0..1.0).contains(&unit));
+        }
+        assert!(world.random_range(2, 2).is_err());
+    });
 }
 
 #[test]
-fn bodies_round_trip_canonically_and_reject_inconsistency() {
+fn a_revision_round_trips_canonically() {
     let world = GameWorld::new(0);
     spawn_block(&world, 0, [1.5, -2.0, 0.25]);
-    world.open(0);
-    world.spawn(SpawnDesc::player().tag(Tag(3))).expect("open");
-    world.close();
+    hook(&world, 0, |w| {
+        w.spawn(Bundle::player().tag(Tag(3))).expect("open")
+    });
     world.commit();
     world.step(1.0 / 60.0, &mut Vec::new());
-    let bodies = world.bodies();
-    let mut enc = viso_ende::Encoder::new();
-    bodies.encode(&mut enc);
-    let bytes = enc.into_bytes();
-    let mut dec = viso_ende::Decoder::new(&bytes);
-    assert_eq!(world::Bodies::decode(&mut dec).expect("decodes"), *bodies);
-
-    let mut broken = (*bodies).clone();
-    broken.order.push(0);
-    let mut enc = viso_ende::Encoder::new();
-    broken.encode(&mut enc);
-    let bytes = enc.into_bytes();
-    assert!(world::Bodies::decode(&mut viso_ende::Decoder::new(&bytes)).is_err());
+    let store = world.revision();
+    let bytes = store.encode();
+    let (like, _) = world::fresh_store();
+    let back = storage::Store::adopt(&like, &bytes).expect("decodes");
+    assert_eq!(back.hash(), store.hash());
+    assert_eq!(back.encode(), bytes);
 }
 
 #[test]
 fn a_character_lands_on_a_block_and_stands() {
     let world = GameWorld::new(0);
-    world.open(0);
-    let floor = world
-        .spawn(SpawnDesc::new(BodyKind::Block, Vec3::new(10.0, 1.0, 10.0)))
-        .expect("open");
-    let player = world
-        .spawn(SpawnDesc::player().at(Vec3::new(0.0, 2.0, 0.0)))
-        .expect("open");
-    world.close();
+    let (floor, player) = hook(&world, 0, |w| {
+        let floor = w
+            .spawn(Bundle::new(BodyKind::Block, Vec3::new(10.0, 1.0, 10.0)))
+            .expect("open");
+        let player = w
+            .spawn(Bundle::player().at(Vec3::new(0.0, 2.0, 0.0)))
+            .expect("open");
+        (floor, player)
+    });
     world.commit();
     let mut began = Vec::new();
-    for _ in 0..240 {
-        world.begin_tick(0, 1);
+    for tick in 0..240 {
+        world.begin_tick(tick);
         world.step(1.0 / 240.0, &mut began);
     }
     assert_eq!(world.position(player), Some(Vec3::new(0.0, 0.5 + 0.9, 0.0)));
-    assert!(world.bodies().floor[player.index() as usize]);
+    assert!(world.store().get::<Character>(player).unwrap().on_floor);
     assert!(began.is_empty(), "blocks report no contacts: {floor}");
 }
 
@@ -427,47 +435,25 @@ fn a_character_lands_on_a_block_and_stands() {
 fn a_character_walks_up_a_terrace_but_not_a_wall() {
     let walk = |ledge: f32, ceiling: bool| {
         let world = GameWorld::new(0);
-        world.open(0);
-        world
-            .spawn(
-                SpawnDesc::new(BodyKind::Block, Vec3::new(20.0, 1.0, 20.0))
-                    .at(Vec3::new(0.0, -0.5, 0.0)),
-            )
-            .expect("open");
-        world
-            .spawn(
-                SpawnDesc::new(BodyKind::Block, Vec3::new(4.0, ledge, 4.0)).at(Vec3::new(
-                    4.0,
-                    ledge * 0.5,
-                    0.0,
-                )),
-            )
-            .expect("open");
-        if ceiling {
-            world
-                .spawn(
-                    SpawnDesc::new(BodyKind::Block, Vec3::new(4.0, 1.0, 4.0)).at(Vec3::new(
-                        4.0,
-                        ledge + 1.5,
-                        0.0,
-                    )),
-                )
-                .expect("open");
-        }
-        let player = world
-            .spawn(SpawnDesc::player().at(Vec3::new(0.0, 0.9, 0.0)))
-            .expect("open");
-        world.close();
+        let player = hook(&world, 0, |w| {
+            let block = |size: Vec3, at: Vec3| {
+                w.spawn(Bundle::new(BodyKind::Block, size).at(at))
+                    .expect("open")
+            };
+            block(Vec3::new(20.0, 1.0, 20.0), Vec3::new(0.0, -0.5, 0.0));
+            block(Vec3::new(4.0, ledge, 4.0), Vec3::new(4.0, ledge * 0.5, 0.0));
+            if ceiling {
+                block(Vec3::new(4.0, 1.0, 4.0), Vec3::new(4.0, ledge + 1.5, 0.0));
+            }
+            w.spawn(Bundle::player().at(Vec3::new(0.0, 0.9, 0.0)))
+                .expect("open")
+        });
         world.commit();
         let mut began = Vec::new();
-        for _ in 0..60 {
-            world.open(0);
-            world
-                .push(world::Command::Walk(player, 4.0, 0.0))
-                .expect("open");
-            world.close();
+        for tick in 0..60 {
+            world.begin_tick(tick);
+            hook(&world, 0, |w| w.walk(player, 4.0, 0.0).expect("open"));
             world.commit();
-            world.begin_tick(0, 1);
             world.step(1.0 / 60.0, &mut began);
         }
         world.position(player).expect("alive")
@@ -485,7 +471,7 @@ fn a_character_walks_up_a_terrace_but_not_a_wall() {
 }
 
 /// The physics step without a broadphase: every character against every
-/// block in allocation order, every pair tested for contact.
+/// block in query order, every pair tested for contact.
 fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
     let order = b.order.clone();
     for &slot in &order {
@@ -546,6 +532,14 @@ fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, Ent
     b.contacts = contacts;
 }
 
+/// A write the grid test makes to both worlds.
+#[derive(Debug, Clone, Copy)]
+enum Command {
+    Walk(EntityId, f32, f32),
+    Jump(EntityId, f32),
+    Teleport(EntityId, [f32; 3]),
+}
+
 /// A deterministic test source of numbers.
 struct Lcg(u64);
 
@@ -567,7 +561,7 @@ impl Lcg {
     }
 }
 
-fn random_desc(rng: &mut Lcg) -> SpawnDesc {
+fn random_desc(rng: &mut Lcg) -> Bundle {
     let kind = [
         BodyKind::Character,
         BodyKind::Block,
@@ -592,7 +586,7 @@ fn random_desc(rng: &mut Lcg) -> SpawnDesc {
         rng.range(-3.0, 6.0),
         rng.range(-20.0, 20.0),
     );
-    SpawnDesc::new(kind, size).at(at)
+    Bundle::new(kind, size).at(at)
 }
 
 #[test]
@@ -619,13 +613,13 @@ fn the_grid_step_equals_testing_every_pair() {
             }
             for &id in &ids {
                 match rng.pick(40) {
-                    0..=19 => commands.push(Some(world::Command::Walk(
+                    0..=19 => commands.push(Some(Command::Walk(
                         id,
                         rng.range(-8.0, 8.0),
                         rng.range(-8.0, 8.0),
                     ))),
-                    20 => commands.push(Some(world::Command::Jump(id, rng.range(2.0, 12.0)))),
-                    21 => commands.push(Some(world::Command::Teleport(
+                    20 => commands.push(Some(Command::Jump(id, rng.range(2.0, 12.0)))),
+                    21 => commands.push(Some(Command::Teleport(
                         id,
                         [
                             rng.range(-20.0, 20.0),
@@ -645,24 +639,34 @@ fn the_grid_step_equals_testing_every_pair() {
                 })
                 .collect();
             for world in [&fast, &slow] {
-                world.open(0);
-                for (command, desc) in commands.iter().zip(&descs) {
-                    match (command, desc) {
-                        (Some(command), _) => world.push(command.clone()).expect("open"),
-                        (None, Some(desc)) => drop(world.spawn(*desc).expect("open")),
-                        (None, None) => unreachable!(),
+                world.begin_tick(tick);
+                hook(world, 0, |world| {
+                    for (command, desc) in commands.iter().zip(&descs) {
+                        match (command, desc) {
+                            (Some(Command::Walk(id, x, z)), _) => {
+                                world.walk(*id, *x, *z).expect("open")
+                            }
+                            (Some(Command::Jump(id, v)), _) => world.jump(*id, *v).expect("open"),
+                            (Some(Command::Teleport(id, to)), _) => {
+                                world.teleport(*id, *to).expect("open")
+                            }
+                            (None, Some(desc)) => drop(world.spawn(desc.clone()).expect("open")),
+                            (None, None) => unreachable!(),
+                        }
                     }
-                }
-                for &id in &removes {
-                    world.remove(id).expect("open");
-                }
-                world.close();
+                    for &id in &removes {
+                        world.remove(id).expect("open");
+                    }
+                });
                 world.commit();
-                world.begin_tick(0, 1);
             }
             fast.step(1.0 / 60.0, &mut began_fast);
             slow.with_bodies(|b| reference_step(b, 1.0 / 60.0, &mut began_slow));
-            assert_eq!(fast.bodies(), slow.bodies(), "seed {seed}, tick {tick}");
+            assert_eq!(
+                fast.revision().hash(),
+                slow.revision().hash(),
+                "seed {seed}, tick {tick}"
+            );
             assert_eq!(began_fast, began_slow, "seed {seed}, tick {tick}");
         }
         assert!(!began_fast.is_empty(), "seed {seed} met no contact");

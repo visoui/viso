@@ -10,7 +10,7 @@
 //! over the same world. What `start` spawns exists before the first tick.
 
 use super::kit::Kit;
-use super::{EntityId, FixedFrame, GameStart, GameWorld, InputSnapshot, SpawnDesc, signed};
+use super::{Bundle, EntityId, FixedFrame, GameStart, GameWorld, InputSnapshot, signed};
 use viso_behavior::native::{
     Determinism, HookDomain, NativeFunction, NativeHook, NativeId, NativeLibrary, NativeObject,
     NativeTrait, NativeType, Obj, Param, SchemaTy,
@@ -59,8 +59,8 @@ static QUICK_START_METHODS: [NativeFunction; 4] = [
         .deterministic()
         .realtime_safe()
         .property(),
-    viso_behavior::native!(action "spawn" |_cx, this: Obj<QuickStart>, desc: SpawnDesc| -> EntityId {
-        this.start.world.spawn(desc)
+    viso_behavior::native!(action "spawn" |_cx, this: Obj<QuickStart>, bundle: Bundle| -> EntityId {
+        this.start.world.spawn(bundle)
     })
     .reproducible(Determinism::CrossPlatform),
 ];

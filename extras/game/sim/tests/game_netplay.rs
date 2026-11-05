@@ -14,7 +14,7 @@ use viso_game::{PacketError, RollbackSession, Scheduler, SessionConfig, TickInpu
 
 const DUEL: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, CollisionListener, FixedFrame, CollisionEvent};
-import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::game::{EntityId, Bundle, GameTag};
 import viso::input::{InputAction, InputAxis};
 import viso::game::kit::Sfx;
 import viso::math::Vec3F32;
@@ -26,12 +26,12 @@ export system Duel implements Startup + FixedUpdate + CollisionListener {
     state touches = 0;
 
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
-        let a = cx.spawn(SpawnDesc::player().at(Vec3F32::new(-3.0f32, 0.9f32, 0.0f32)));
-        let b = cx.spawn(SpawnDesc::player().at(Vec3F32::new(3.0f32, 0.9f32, 0.0f32)));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        let a = cx.spawn(Bundle::player().at(Vec3F32::new(-3.0f32, 0.9f32, 0.0f32)));
+        let b = cx.spawn(Bundle::player().at(Vec3F32::new(3.0f32, 0.9f32, 0.0f32)));
         heroes = [a, b];
         for i in 0..6 {
-            cx.spawn(SpawnDesc::sensor(Vec3F32::new(0.6f32, 0.6f32, 0.6f32)).at(Vec3F32::new(-5.0f32 + 2.0f32 * (i as F32), 0.6f32, 0.0f32)).tag(GameTag::coin));
+            cx.spawn(Bundle::sensor(Vec3F32::new(0.6f32, 0.6f32, 0.6f32)).at(Vec3F32::new(-5.0f32 + 2.0f32 * (i as F32), 0.6f32, 0.0f32)).tag(GameTag::coin));
         }
     }
 

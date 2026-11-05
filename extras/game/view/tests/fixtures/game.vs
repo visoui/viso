@@ -1,4 +1,4 @@
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc}
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle}
 import viso::input::InputAction
 import viso::math::Vec3F32
 
@@ -8,7 +8,7 @@ system Runner implements Startup + FixedUpdate {
     state pauses = 0
 
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::player().at(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)))
+        cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)))
     }
 
     action fixed_update(frame: FixedFrame) {

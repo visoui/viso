@@ -39,7 +39,7 @@ fn program(source: &str) -> Program {
 }
 
 const GAME: &str = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, SpawnDesc};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, RenderFrame, Bundle};
 import viso::input::InputAction;
 import viso::math::Vec3F32;
 
@@ -49,7 +49,7 @@ fn glow(x: F32) -> F32 { x * 0.5f32 }
 
 system Setup implements Startup {
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::player().at(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)));
+        cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)));
     }
 }
 
@@ -325,8 +325,8 @@ fn a_swap_applies_each_tier_to_the_running_game() {
     assert_eq!(game.world().position(player).expect("alive").to_array(), at);
 
     let broken = program(&GAME.replace(
-        "cx.spawn(SpawnDesc::player()",
-        "let xs = [1]; let _ = xs[2]; cx.spawn(SpawnDesc::player()",
+        "cx.spawn(Bundle::player()",
+        "let xs = [1]; let _ = xs[2]; cx.spawn(Bundle::player()",
     ));
     game.step(3);
     let before = game.snapshot();

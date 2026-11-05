@@ -6,7 +6,6 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::string::ToString;
-use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Ref, RefCell, RefMut};
@@ -17,18 +16,19 @@ pub use viso_schema::game::Rebuild;
 use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
-use super::ecs::{Access, Buffer, ComponentStore, Lent, Mark, Propagation, Writer};
 use super::history::{History, ReplayError, Replayed};
 use super::input::InputLatch;
 use super::kit::{Kit, Stage};
 use super::physics::{Kinematic, Physics, PhysicsTier};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
-use super::snapshot::{GameSnapshot, Restored, SystemState};
-use super::system::{
-    COLLISION_POINT, RustSystem, START_POINT, SystemCx, SystemPhase, build_with, stream_seed,
+use super::schedule::{
+    Collision, FixedUpdate, IntoConfig, PhaseLabel, Physics as PhysicsPhase, PostPhysics,
+    PrePhysics, Schedule, Startup,
 };
+use super::snapshot::{GameSnapshot, Restored, SystemState};
+use super::storage::{Resource, Store};
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
-use super::world::{self, Bodies};
+use super::world::{COLLISION_PHASE, PHYSICS_PHASE, POST_PHASE, PRE_PHASE};
 use super::{
     COLLISION, Clock, CollisionDelivery, CollisionEvent, EntityId, FIXED_UPDATE, FRAME_UPDATE,
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
@@ -127,6 +127,8 @@ pub const DEFAULT_SEED: u64 = 0x5eed_5eed_5eed_5eed;
 enum Phase {
     Start,
     Tick,
+    /// A tick's collision hooks, each delivery at its own order.
+    Collision,
     Frame,
 }
 
@@ -265,39 +267,10 @@ pub struct Scheduler {
     /// What links a module a replayed tape swaps in, as the host links the
     /// game's own.
     linker: Option<Linker>,
-    /// The Rust systems, in registration order, each writing after the
-    /// module's systems.
-    rust: Vec<Arc<dyn RustSystem>>,
-    /// What the hierarchy propagates through, not state.
-    propagation: Propagation,
-    /// The threads a phase's Rust systems may run on.
-    threads: usize,
-    /// What a phase's Rust systems run through, not state.
-    rust_run: Vec<usize>,
-    rust_inputs: Vec<TickInput>,
-    rust_results: Vec<Result<(), String>>,
-    rust_run_batch: Vec<usize>,
-    rust_batch_results: Vec<Result<(), String>>,
-    /// Each Rust system's access, asked again when `None`.
-    access: Option<Vec<Access>>,
-    /// Each Rust system's lent columns, and its batch in a run.
-    lent: Vec<Lent>,
-    /// Each Rust system's body commands of a run.
-    rust_bodies: Vec<Vec<world::Command>>,
-    /// The worker threads beside the caller's, with more than one thread.
-    pool: Option<Workers>,
-    /// Each Rust system's command buffer while it runs.
-    rust_buffers: Vec<Buffer>,
-    /// Which systems of a run run beside the hooks.
-    rust_beside: Vec<bool>,
-    /// Whether each phase's hooks may read a record component, asked again
-    /// when `None`.
-    vs_reads: Option<[bool; 3]>,
-    /// The instructions every hook run spent, and each phase's hooks the
-    /// last time they ran: whether running Rust systems beside them pays.
-    hook_fuel: u64,
-    phase_fuel: [u64; 3],
-    batch: Vec<usize>,
+    /// The Rust systems, each running after its phase's `.vs` systems.
+    systems: Schedule,
+    /// The delivery a collision hook runs at, in the tick's collision phase.
+    deliveries: u16,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -401,24 +374,8 @@ impl Scheduler {
             persist_reports: Vec::new(),
             players: 1,
             linker: None,
-            rust: Vec::new(),
-            propagation: Propagation::default(),
-            threads: 1,
-            rust_run: Vec::new(),
-            rust_inputs: Vec::new(),
-            rust_results: Vec::new(),
-            rust_run_batch: Vec::new(),
-            rust_batch_results: Vec::new(),
-            access: None,
-            lent: Vec::new(),
-            rust_bodies: Vec::new(),
-            pool: None,
-            rust_buffers: Vec::new(),
-            rust_beside: Vec::new(),
-            hook_fuel: 0,
-            phase_fuel: [0; 3],
-            vs_reads: None,
-            batch: Vec::new(),
+            systems: Schedule::new(),
+            deliveries: 0,
             instances,
         })
     }
@@ -449,17 +406,16 @@ impl Scheduler {
                 &mut self.persist_reports,
             );
         }
-        let (bodies, rng) = (self.world.bodies(), self.world.rng());
-        let components = self.world.component_store();
+        let (store, rng) = (self.world.revision(), self.world.rng());
         let physics = self.world.save_physics();
         let (tick, delivered) = (self.clock.tick(), self.delivered);
         let collisions = mem::take(&mut self.collisions);
         // A fresh world: the engine starts afresh too.
-        let _ = self.world.restore(Rc::default(), self.seed, None);
-        self.world.reset_components();
+        self.world.reset(self.seed);
+        self.systems.reset();
         self.clock.rewind(0);
         self.delivered = 0;
-        match self.prove_start(&bodies, keep) {
+        match self.prove_start(&store, keep) {
             Ok(carried) => {
                 self.restart_tapes();
                 self.stage.borrow_mut().reset();
@@ -468,8 +424,9 @@ impl Scheduler {
             }
             Err(fault) => {
                 self.instances = instances;
-                let _ = self.world.restore(bodies, rng, physics.as_deref());
-                self.put_components(components);
+                let _ = self.world.restore(store, rng, physics.as_deref());
+                let _ = self.bind_records();
+                self.systems.reset();
                 self.clock.rewind(tick);
                 self.delivered = delivered;
                 self.collisions = collisions;
@@ -534,11 +491,11 @@ impl Scheduler {
         );
         shadow.set_players(self.players);
         shadow.linker = self.linker.clone();
-        shadow.rust = self.rust.clone();
-        shadow.build = build_with(shadow.build, &shadow.rust);
+        shadow.systems = self.systems.fork();
+        shadow.build = build_with(shadow.build, &shadow.systems);
         shadow.input = self.input.clone();
         shadow.input.remap(&input_schema(&module));
-        match shadow.prove_start(&self.world.bodies(), keep) {
+        match shadow.prove_start(&self.world.revision(), keep) {
             Ok(characters) => Ok(PreparedSwap(Prepared::Rebuild {
                 shadow: Box::new(shadow),
                 incoming,
@@ -624,7 +581,7 @@ impl Scheduler {
     /// of `old` when `keep` says so, and runs one smoke tick on a copy whose
     /// state, input and commands are then put back; the start's commands
     /// stay queued.
-    fn prove_start(&mut self, old: &Bodies, keep: Rebuild) -> Result<u32, SystemFault> {
+    fn prove_start(&mut self, old: &Store, keep: Rebuild) -> Result<u32, SystemFault> {
         self.run_start()?;
         let carried = match keep {
             Rebuild::Fresh => 0,
@@ -657,7 +614,6 @@ impl Scheduler {
             started.rng,
             started.physics.as_deref(),
         );
-        self.put_components(started.components.clone());
         self.clock.rewind(started.tick);
         self.commands = held;
         self.input = input;
@@ -740,7 +696,10 @@ impl Scheduler {
         self.input.remap(&schema);
         let old = Box::new(OldBuild {
             hooks: mem::replace(&mut self.hooks, Hooks::of(&module)),
-            build: mem::replace(&mut self.build, build_with(build_hash(&module), &self.rust)),
+            build: mem::replace(
+                &mut self.build,
+                build_with(build_hash(&module), &self.systems),
+            ),
             budget: mem::replace(&mut self.budget, vm.budget()),
             sequences: mem::replace(&mut self.sequences, vec![0; module.systems().len()].into()),
             instances: mem::replace(&mut self.instances, instances),
@@ -790,17 +749,14 @@ impl Scheduler {
     /// issued queued; the first fault ends the start and discards both.
     fn run_start(&mut self) -> Result<(), SystemFault> {
         self.bind_records()?;
-        for k in 0..self.rust.len() {
-            self.init_rust(k)?;
-        }
-        self.access = None;
-        self.vs_reads = None;
-        if self.hooks.start.is_empty() && self.rust.is_empty() {
+        self.name_vs_systems();
+        if self.hooks.start.is_empty() && !self.systems.runs(Startup::PHASE) {
             return Ok(());
         }
         let tick = self.clock.tick();
-        let mark = self.world.mark();
-        self.world.stamp(tick, START_POINT);
+        let before = self.world.revision();
+        let rng = self.world.rng();
+        self.world.begin_start(tick);
         self.sequences.fill(0);
         object::<GameStart>(&self.cx.game_start).tick.set(tick);
         let mut left = self.budget;
@@ -818,16 +774,17 @@ impl Scheduler {
             }
         }
         if self.faults.len() == faults {
-            self.run_rust_systems(Which::Start(None));
+            self.run_systems(Startup::PHASE);
+        } else {
+            self.world.commit();
         }
         self.vm.defer_presentation(false);
         if let Some(fault) = self.faults.drain(faults..).next() {
             self.commands.clear();
-            self.world.rollback(mark);
+            let _ = self.world.restore(before, rng, None);
             return Err(fault);
         }
-        self.world.commit();
-        self.world.propagate(&mut self.propagation);
+        self.world.propagate();
         Ok(())
     }
 
@@ -1263,10 +1220,10 @@ impl Scheduler {
             build: self.build,
             tick: self.clock.tick(),
             rng: self.world.rng(),
-            world: self.world.bodies(),
+            world: self.world.revision(),
+            blob: None,
             physics: self.world.save_physics(),
             systems: systems.into(),
-            components: self.world.component_store(),
         }
     }
 
@@ -1282,14 +1239,20 @@ impl Scheduler {
     /// in [`Restored::degraded`].
     pub fn restore(&mut self, snapshot: &GameSnapshot) -> Restored {
         let mut restored = self.restore_states(snapshot);
-        let loaded = self.world.restore(
-            snapshot.world.clone(),
-            snapshot.rng,
-            snapshot.physics.as_deref(),
-        );
-        self.put_components(snapshot.components.clone());
-        self.access = None;
-        self.vs_reads = None;
+        let store = match &snapshot.blob {
+            // A decoded snapshot restores into this build by name.
+            Some(blob) => self
+                .world
+                .store()
+                .restore(blob)
+                .map(|(s, _)| s)
+                .unwrap_or_else(|_| snapshot.world.clone()),
+            None => self.world.adopt(&snapshot.world),
+        };
+        let loaded = self
+            .world
+            .restore(store, snapshot.rng, snapshot.physics.as_deref());
+        let _ = self.bind_records();
         restored.degraded = snapshot.physics.is_none() || loaded.is_err();
         self.rewind_to(snapshot.tick);
         restored
@@ -1521,112 +1484,171 @@ impl Scheduler {
             };
             history.input_mut().observe(tick, bits, input.move_axes());
         }
-        self.world.begin_tick(tick, SystemPhase::Fixed.point());
+        self.world.begin_tick(tick);
         mem::swap(&mut self.collisions, &mut self.delivering);
         let mut left = self.budget;
         self.sequences.fill(0);
         self.vm.defer_presentation(true);
-        let mut running = self.run_phase_systems(SystemPhase::Fixed, |this| {
-            for i in 0..this.hooks.fixed.len() {
-                let hook = this.hooks.fixed[i];
-                let arg = if hook.quick {
-                    this.cx.quick_frame.clone()
-                } else {
-                    this.cx.fixed_frame.clone()
-                };
-                if !this.run_hook(hook, arg, &mut left, Phase::Tick) {
-                    return false;
-                }
+        self.systems.hold_awake(true);
+        let mut running = true;
+        for i in 0..self.hooks.fixed.len() {
+            let hook = self.hooks.fixed[i];
+            let arg = if hook.quick {
+                self.cx.quick_frame.clone()
+            } else {
+                self.cx.fixed_frame.clone()
+            };
+            if !self.run_hook(hook, arg, &mut left, Phase::Tick) {
+                running = false;
+                break;
             }
-            true
-        });
-        self.world.commit();
-        if running && (!self.hooks.pre.is_empty() || self.runs_rust(SystemPhase::PrePhysics)) {
-            self.world.enter(SystemPhase::PrePhysics.point());
-            running = self.run_phase_systems(SystemPhase::PrePhysics, |this| {
-                this.run_phase(Around::Pre, &mut left)
-            });
+        }
+        if running {
+            self.run_systems(FixedUpdate::PHASE);
+        } else {
             self.world.commit();
+        }
+        if running && (!self.hooks.pre.is_empty() || self.systems.runs(PrePhysics::PHASE)) {
+            self.world.enter(PRE_PHASE);
+            running = self.run_phase(Around::Pre, &mut left);
+            match running {
+                true => self.run_systems(PrePhysics::PHASE),
+                false => self.world.commit(),
+            }
         }
         self.world
             .step(self.clock.fixed_dt() as f32, &mut self.delivering);
-        if running && !self.hooks.collision.is_empty() {
-            self.world.enter(COLLISION_POINT);
+        if running && self.systems.runs(PhysicsPhase::PHASE) {
+            self.world.enter(PHYSICS_PHASE);
+            self.run_systems(PhysicsPhase::PHASE);
+        }
+        self.world.propagate();
+        if running && (!self.hooks.collision.is_empty() || self.systems.runs(Collision::PHASE)) {
+            self.world.enter(COLLISION_PHASE);
             running = self.deliver_collisions(tick, &mut left);
-            self.world.commit();
+            match running {
+                true => self.run_systems(Collision::PHASE),
+                false => self.world.commit(),
+            }
         }
-        if running && (!self.hooks.post.is_empty() || self.runs_rust(SystemPhase::PostPhysics)) {
-            self.world.enter(SystemPhase::PostPhysics.point());
-            self.run_phase_systems(SystemPhase::PostPhysics, |this| {
-                this.run_phase(Around::Post, &mut left)
-            });
-            self.world.commit();
+        if running && (!self.hooks.post.is_empty() || self.systems.runs(PostPhysics::PHASE)) {
+            self.world.enter(POST_PHASE);
+            running = self.run_phase(Around::Post, &mut left);
+            match running {
+                true => self.run_systems(PostPhysics::PHASE),
+                false => self.world.commit(),
+            }
         }
+        self.systems.hold_awake(false);
         self.vm.defer_presentation(false);
-        self.world.propagate(&mut self.propagation);
+        self.world.propagate();
         self.delivering.clear();
         self.deliver_commands(tick);
         self.clock.finish_tick();
         self.write_persisted(false);
     }
 
-    /// Adds the Rust system `system`, before the first tick: it registers its
-    /// component types and runs its start over the world as it is, which
-    /// commits; it then runs every tick in its phase, after the module's
-    /// systems and the Rust systems added before it. The build hash takes
-    /// its name, so a tape records the systems it ran with.
-    ///
-    /// # Errors
-    ///
-    /// Its registration or start failed: it is not added and the world is
-    /// as it was.
-    pub fn add_system(&mut self, system: Arc<dyn RustSystem>) -> Result<(), SystemFault> {
-        let components = self.world.component_store();
-        let mark = self.world.mark();
-        self.rust.push(system);
-        let k = self.rust.len() - 1;
-        let faults = self.faults.len();
-        self.access = None;
-        self.vs_reads = None;
-        let started = self.init_rust(k).and_then(|()| {
-            self.world.stamp(self.clock.tick(), START_POINT);
-            self.run_rust_systems(Which::Start(Some(k)));
-            self.faults.drain(faults..).next().map_or(Ok(()), Err)
+    /// Adds Rust systems to phase `phase` (one of
+    /// [`schedule`](crate::schedule)'s phase labels): they run after the
+    /// phase's `.vs` systems, in batches by their access sets, and their
+    /// commands commit after the `.vs` systems' at the phase's commit point.
+    /// A system of `Startup` runs in every start from the next on. The build
+    /// hash takes their names, so a tape records the systems it ran with.
+    pub fn add_systems<P: PhaseLabel, M>(&mut self, phase: P, systems: impl IntoConfig<M>) {
+        self.systems.add_systems(phase, systems);
+        self.build = build_with(build_hash(self.vm.module()), &self.systems);
+    }
+
+    /// The Rust systems.
+    pub fn systems(&self) -> &Schedule {
+        &self.systems
+    }
+
+    /// Runs phase `phase`'s Rust systems over the world after its hooks,
+    /// then commits the hooks' commands and theirs; a fault is recorded
+    /// with what the system did kept, a panic as a fatal fault.
+    fn run_systems(&mut self, phase: u8) {
+        let base = self.vm.module().systems().len();
+        let tick = self.clock.tick();
+        if !self.systems.is_empty() {
+            let frame = object::<FixedFrame>(&self.cx.fixed_frame);
+            let players = &frame.players[..self.players as usize];
+            let time = FixedTime {
+                tick,
+                dt: self.clock.fixed_dt(),
+            };
+            // In place once there, so a warm tick allocates nothing.
+            self.world.with_store(|store| {
+                if store.resource::<FixedTime>() != Some(&time) {
+                    match store.resource_mut::<FixedTime>() {
+                        Some(t) => *t = time,
+                        None => store.insert_resource(time),
+                    }
+                }
+                let same = store.resource::<Players>().is_some_and(|p| {
+                    p.0.len() == players.len()
+                        && p.0.iter().zip(players).all(|(a, b)| *a == b.read())
+                });
+                if !same {
+                    match store.resource_mut::<Players>() {
+                        Some(p) => {
+                            p.0.clear();
+                            p.0.extend(players.iter().map(|p| p.read()));
+                        }
+                        None => store
+                            .insert_resource(Players(players.iter().map(|p| p.read()).collect())),
+                    }
+                }
+            });
+        }
+        // The Physics phase's systems come after the step, which writes at
+        // the phase's first order.
+        let first = base + usize::from(phase == PHYSICS_PHASE);
+        let world = &self.world;
+        let ran = world.with_store(|store| {
+            self.systems
+                .run_at(phase, store, tick, first as u16, |store| {
+                    world.commit_into(store)
+                })
         });
-        if let Err(fault) = started {
-            self.rust.pop();
-            self.world.rollback(mark);
-            self.put_components(components);
-            return Err(fault);
+        world.rebind_commands();
+        for fault in self.systems.take_faults() {
+            let kind = FaultKind::NativeFailure;
+            self.faults.push(SystemFault {
+                system: base + fault.index,
+                tick,
+                code: kind.code(),
+                fault: Fault {
+                    kind,
+                    at: None,
+                    message: format!("`{}`: {}", fault.system, fault.error),
+                },
+            });
         }
-        self.world.commit();
-        self.world.propagate(&mut self.propagation);
-        self.build = build_with(build_hash(self.vm.module()), &self.rust);
-        Ok(())
-    }
-
-    /// The Rust systems, in registration order.
-    pub fn rust_systems(&self) -> &[Arc<dyn RustSystem>] {
-        &self.rust
-    }
-
-    /// The writer index of Rust system `k`: after every module system.
-    fn rust_writer(&self, k: usize) -> usize {
-        self.vm.module().systems().len() + k
-    }
-
-    fn rust_fault(&self, k: usize, message: String) -> SystemFault {
-        let kind = FaultKind::NativeFailure;
-        SystemFault {
-            system: self.rust_writer(k),
-            tick: self.clock.tick(),
-            code: kind.code(),
-            fault: Fault {
-                kind,
-                at: None,
-                message: format!("`{}`: {message}", self.rust[k].name()),
-            },
+        if let Err(e) = ran {
+            let kind = FaultKind::NativeFailure;
+            self.faults.push(SystemFault {
+                system: base,
+                tick,
+                code: kind.code(),
+                fault: Fault {
+                    kind,
+                    at: None,
+                    message: e.to_string(),
+                },
+            });
         }
+    }
+
+    /// Names the module's systems to the Rust systems' constraints.
+    fn name_vs_systems(&mut self) {
+        let module = self.vm.module().clone();
+        let names = module
+            .systems()
+            .iter()
+            .map(|s| String::from(&*module.components()[s.component as usize].name))
+            .collect();
+        self.systems.set_vs_systems(names);
     }
 
     /// Binds the module's component and event records to the world's
@@ -1649,301 +1671,19 @@ impl Scheduler {
             })
     }
 
-    /// Puts `components` in the world's place, its records bound again.
-    fn put_components(&self, components: Rc<ComponentStore>) {
-        self.world.restore_components(components);
-        // A store of an earlier build gets the records it lacks registered.
-        let _ = self.world.bind_records(self.vm.module());
-    }
-
-    /// Registers Rust system `k`'s component types.
-    fn init_rust(&mut self, k: usize) -> Result<(), SystemFault> {
-        let system = self.rust[k].clone();
-        self.world
-            .with_components_mut(|store| system.init(store))
-            .map_err(|message| self.rust_fault(k, message))
-    }
-
-    fn runs_rust(&self, phase: SystemPhase) -> bool {
-        self.rust.iter().any(|s| s.phase() == phase)
-    }
-
-    /// The threads a phase's Rust systems may run on; one by default.
+    /// The threads the Rust systems may run on; one by default.
     pub fn threads(&self) -> usize {
-        self.threads
+        self.systems.threads()
     }
 
-    /// Sets the threads a phase's Rust systems may run on, at most
+    /// Sets the threads the Rust systems may run on, at most
     /// [`MAX_THREADS`]; one runs them in turn, and so does a target without
-    /// threads. Either way the result is the same, bit for bit. More than one
-    /// starts that many worker threads less the caller's, kept until the
-    /// count changes: a batch wakes them rather than spawning threads.
+    /// threads. Either way the result is the same, bit for bit.
     pub fn set_threads(&mut self, threads: usize) {
         let threads = threads.clamp(1, MAX_THREADS);
-        if threads == self.threads {
-            return;
+        if threads != self.systems.threads() {
+            self.systems.set_threads(threads);
         }
-        self.threads = threads;
-        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-        {
-            self.pool = (threads > 1).then(|| Workers::new(threads - 1));
-        }
-    }
-
-    /// Runs the Rust systems `which` names, side by side when there are
-    /// threads to; a fault discards what its system wrote and is recorded,
-    /// in registration order.
-    fn run_rust_systems(&mut self, which: Which) {
-        self.run_rust(which, None::<fn(&mut Scheduler) -> bool>);
-    }
-
-    /// Runs `hooks`, then the phase's Rust systems, and returns what `hooks`
-    /// returned: whether the tick's budget lasted. The Rust systems read the
-    /// committed world and write their own commands, and their random
-    /// streams are seeded before the hooks draw, so with threads to spare
-    /// they run beside the hooks, on the workers: unless one writes in place
-    /// a record component the hooks may read, or two of them conflict.
-    fn run_phase_systems(
-        &mut self,
-        phase: SystemPhase,
-        hooks: impl FnOnce(&mut Self) -> bool,
-    ) -> bool {
-        let fuel = self.hook_fuel;
-        let running = self.run_rust(Which::Phase(phase), Some(hooks));
-        self.phase_fuel[phase.point() as usize / 2] = self.hook_fuel.wrapping_sub(fuel);
-        running
-    }
-
-    /// Whether the hooks of `phase` may read a record component: one reaches
-    /// `get`, `has` or `each`, or calls a closure value, whose callee is not
-    /// known.
-    fn hooks_read_records(&mut self, phase: SystemPhase) -> bool {
-        let at = phase.point() as usize / 2;
-        if let Some(reads) = self.vs_reads {
-            return reads[at];
-        }
-        let module = self.vm.module();
-        let readers: Vec<bool> = module
-            .natives()
-            .iter()
-            .map(|n| {
-                n.path
-                    .strip_prefix(GameWorld::PATH)
-                    .is_some_and(|m| matches!(m, "::get" | "::has" | "::each"))
-            })
-            .collect();
-        let reads = |hooks: &[Hook]| {
-            hooks.iter().any(|h| {
-                let r = self.vm.reads(h.chunk);
-                r.opaque || r.natives.iter().any(|&i| readers[i as usize])
-            })
-        };
-        let all = [
-            reads(&self.hooks.fixed),
-            reads(&self.hooks.pre),
-            reads(&self.hooks.post),
-        ];
-        self.vs_reads = Some(all);
-        all[at]
-    }
-
-    /// Runs `hooks`, if any, and the Rust systems `which` names; see
-    /// [`run_phase_systems`](Self::run_phase_systems).
-    fn run_rust<F: FnOnce(&mut Self) -> bool>(&mut self, which: Which, hooks: Option<F>) -> bool {
-        let rng = self.world.rng();
-        let mut ks = mem::take(&mut self.rust_run);
-        ks.clear();
-        let start = !matches!(which, Which::Phase(_));
-        ks.extend((0..self.rust.len()).filter(|&k| match which {
-            Which::Phase(phase) => self.rust[k].phase() == phase,
-            Which::Start(only) => only.is_none_or(|o| o == k),
-        }));
-        if ks.is_empty() {
-            self.rust_run = ks;
-            return hooks.is_none_or(|h| h(self));
-        }
-        let frame = object::<FixedFrame>(&self.cx.fixed_frame);
-        self.rust_inputs.clear();
-        self.rust_inputs.extend(
-            frame.players[..self.players as usize]
-                .iter()
-                .map(|p| p.read()),
-        );
-        if self.access.is_none() {
-            let store = self.world.components();
-            self.access = Some(self.rust.iter().map(|r| r.access(&store)).collect());
-        }
-        let n = self.rust.len();
-        self.lent.resize_with(n, Lent::default);
-        self.rust_bodies.resize_with(n, Vec::new);
-        // Each system's batch: one past the last earlier one it conflicts with.
-        let mut batch = mem::take(&mut self.batch);
-        batch.clear();
-        {
-            let access = self.access.as_deref().unwrap_or_default();
-            for (i, &k) in ks.iter().enumerate() {
-                let after = ks[..i]
-                    .iter()
-                    .zip(&batch)
-                    .filter(|&(&j, _)| access[j].conflicts(&access[k]))
-                    .map(|(_, &b)| b + 1)
-                    .max()
-                    .unwrap_or(0);
-                batch.push(after);
-            }
-        }
-        let batches = batch.iter().max().map_or(0, |&b| b + 1);
-        // The systems of the first batch that may run beside the hooks: all
-        // but those writing in place a record component the hooks may read.
-        let mut beside = mem::take(&mut self.rust_beside);
-        beside.clear();
-        beside.resize(ks.len(), false);
-        if let Which::Phase(phase) = which
-            && hooks.is_some()
-            && self.pool.is_some()
-            && self.phase_fuel[phase.point() as usize / 2] >= BESIDE_FUEL
-        {
-            // `true` first marks a system writing a record component.
-            let records = self.world.record_components();
-            let access = self.access.as_deref().unwrap_or_default();
-            for (i, &k) in ks.iter().enumerate() {
-                beside[i] = access[k].writes.iter().any(|c| records.contains(c));
-            }
-            let read = beside.contains(&true) && self.hooks_read_records(phase);
-            for (i, by) in beside.iter_mut().enumerate() {
-                *by = batch[i] == 0 && !(*by && read);
-            }
-        }
-        let rounds = usize::from(beside.contains(&true)) + batches;
-        let base = self.vm.module().systems().len();
-        let tick = self.clock.tick();
-        let mut results = mem::take(&mut self.rust_results);
-        results.clear();
-        results.resize(ks.len(), Ok(()));
-        // What the systems run with leaves `self` while they run, so the
-        // hooks may run beside them.
-        let rust = mem::take(&mut self.rust);
-        let inputs = mem::take(&mut self.rust_inputs);
-        let access = self.access.take().unwrap_or_default();
-        let mut lent = mem::take(&mut self.lent);
-        let mut rust_bodies = mem::take(&mut self.rust_bodies);
-        let mut buffers = mem::take(&mut self.rust_buffers);
-        let pool = self.pool.take();
-        let run = RustRun {
-            tick,
-            point: self.world.moment().point,
-            dt: self.clock.fixed_dt(),
-            rng,
-            base,
-            start,
-            inputs: &inputs,
-            rust: &rust,
-        };
-        let mut running = true;
-        let mut hooks = hooks;
-        let besides = rounds > batches;
-        if !besides && let Some(hooks) = hooks.take() {
-            running = hooks(self);
-        }
-        let bodies = self.world.bodies();
-        buffers.resize_with(n, Buffer::default);
-        let mut in_batch = mem::take(&mut self.rust_run_batch);
-        let mut batch_results = mem::take(&mut self.rust_batch_results);
-        for round in 0..rounds {
-            // A round beside the hooks first, if any, then each batch's rest.
-            let (first, b) = (
-                besides && round == 0,
-                round.saturating_sub(usize::from(besides)),
-            );
-            in_batch.clear();
-            in_batch.extend(
-                ks.iter()
-                    .zip(&batch)
-                    .zip(&beside)
-                    .filter(|&((_, &kb), &by)| if first { by } else { kb == b && !by })
-                    .map(|((&k, _), _)| k),
-            );
-            if in_batch.is_empty() {
-                continue;
-            }
-            let lends = in_batch.iter().any(|&k| !access[k].writes.is_empty());
-            if lends {
-                self.world.with_components_mut(|store| {
-                    for &k in &in_batch {
-                        store.lend(&access[k].writes, &mut lent[k], tick as u32);
-                    }
-                });
-            }
-            batch_results.clear();
-            batch_results.resize(in_batch.len(), Ok(()));
-            // The systems' buffers come out of the world's commands while
-            // they run, so the hooks beside them write their own.
-            self.world.with_commands(|_, commands| {
-                commands.reserve(base + n);
-                for &k in &in_batch {
-                    mem::swap(&mut commands.buffers[base + k], &mut buffers[k]);
-                }
-            });
-            let store = self.world.component_store();
-            let pool = pool.as_ref().filter(|_| first || in_batch.len() > 1);
-            let own = Own {
-                lent: &mut lent,
-                bodies: &mut rust_bodies,
-            };
-            let beside_hooks = hooks.take();
-            let ran = run.all(
-                &store,
-                &bodies,
-                &mut buffers,
-                own,
-                &in_batch,
-                &mut batch_results,
-                pool,
-                || beside_hooks.map(|h| h(self)),
-            );
-            if let Some(ran) = ran {
-                running = ran;
-            }
-            drop(store);
-            self.world.with_commands(|_, commands| {
-                for &k in &in_batch {
-                    mem::swap(&mut commands.buffers[base + k], &mut buffers[k]);
-                }
-            });
-            if lends {
-                self.world.with_components_mut(|store| {
-                    for &k in &in_batch {
-                        store.take_back(&mut lent[k]);
-                    }
-                });
-            }
-            for (&k, result) in in_batch.iter().zip(batch_results.drain(..)) {
-                let at = ks.iter().position(|&j| j == k).expect("in the run");
-                results[at] = result;
-            }
-        }
-        (self.rust, self.rust_inputs, self.lent, self.rust_bodies) =
-            (rust, inputs, lent, rust_bodies);
-        (self.rust_buffers, self.pool, self.access) = (buffers, pool, Some(access));
-        (self.rust_run_batch, self.rust_batch_results, self.batch) =
-            (in_batch, batch_results, batch);
-        self.rust_beside = beside;
-        for (i, &k) in ks.iter().enumerate() {
-            if results[i].is_ok() {
-                self.world
-                    .extend_commands(base + k, &mut self.rust_bodies[k]);
-            } else {
-                self.rust_bodies[k].clear();
-            }
-            if let Err(message) = mem::replace(&mut results[i], Ok(())) {
-                self.world.discard_components(base + k, Mark::default());
-                let fault = self.rust_fault(k, message);
-                self.faults.push(fault);
-            }
-        }
-        self.rust_results = results;
-        self.rust_run = ks;
-        running
     }
 
     /// Runs the `PrePhysics` or `PostPhysics` hooks in system order; false
@@ -1970,6 +1710,7 @@ impl Scheduler {
     /// module's [`CollisionDelivery`] order; false when the tick's budget ran
     /// out.
     fn deliver_collisions(&mut self, tick: u64, left: &mut Budget) -> bool {
+        self.deliveries = 0;
         let (events, listeners) = (self.delivering.len(), self.hooks.collision.len());
         let major = self.vm.module().collision_delivery();
         let (outer, inner) = match major {
@@ -1988,7 +1729,7 @@ impl Scheduler {
                 event.first.set(first);
                 event.second.set(second);
                 let arg = self.cx.collision_event.clone();
-                if !self.run_hook(self.hooks.collision[l], arg, left, Phase::Tick) {
+                if !self.run_hook(self.hooks.collision[l], arg, left, Phase::Collision) {
                     return false;
                 }
             }
@@ -2131,19 +1872,26 @@ impl Scheduler {
     /// budget ran out.
     fn run_hook(&mut self, hook: Hook, arg: Value, left: &mut Budget, phase: Phase) -> bool {
         self.vm.set_budget(*left);
-        let mark = self.world.mark_for(hook.system);
-        if phase != Phase::Frame {
-            self.world.open(hook.system);
-        }
+        let mark = (phase != Phase::Frame).then(|| {
+            let order = match phase {
+                Phase::Collision => {
+                    self.deliveries = self.deliveries.saturating_add(1).min(0xfffe);
+                    self.deliveries
+                }
+                _ => hook.system.min(0xfffe) as u16,
+            };
+            self.world.open(hook.system, order)
+        });
         let result = self
             .vm
             .call(&mut self.instances[hook.system], hook.chunk, &[arg]);
-        self.world.close();
+        if let Some(mark) = mark {
+            self.world.close(mark, result.is_ok());
+        }
         let cost = self.vm.cost();
-        self.hook_fuel = self.hook_fuel.wrapping_add(cost.instructions);
         left.instructions = left.instructions.saturating_sub(cost.instructions);
         left.native_calls = left.native_calls.saturating_sub(cost.native_calls);
-        if phase != Phase::Frame {
+        if mark.is_some() {
             let tick = self.clock.tick();
             let sequence = &mut self.sequences[hook.system];
             for command in self.vm.deferred_mut().drain(..) {
@@ -2159,13 +1907,12 @@ impl Scheduler {
         let Err(fault) = result else {
             return true;
         };
-        self.world.rollback(mark);
         let exhausted = matches!(
             fault.kind,
             FaultKind::InstructionBudget | FaultKind::NativeCallBudget
         );
         let code = match phase {
-            Phase::Tick if exhausted => "E9102",
+            Phase::Tick | Phase::Collision if exhausted => "E9102",
             _ => fault.kind.code(),
         };
         self.faults.push(SystemFault {
@@ -2178,165 +1925,43 @@ impl Scheduler {
     }
 }
 
-/// Which Rust systems a run runs.
-#[derive(Debug, Clone, Copy)]
-enum Which {
-    /// The start of every one, or of the one added.
-    Start(Option<usize>),
-    /// The ones of a phase.
-    Phase(SystemPhase),
-}
-
-/// What a phase's Rust systems run with.
-struct RustRun<'a> {
-    tick: u64,
-    point: u8,
-    dt: f64,
-    /// The world's random state the streams are seeded from.
-    rng: u64,
-    /// The first Rust system's writer.
-    base: usize,
-    start: bool,
-    inputs: &'a [TickInput],
-    rust: &'a [Arc<dyn RustSystem>],
-}
-
-/// The most threads a phase's Rust systems run on.
+/// The most threads the Rust systems run on.
 pub const MAX_THREADS: usize = 32;
 
-/// The instructions a phase's hooks spent last time for its Rust systems to
-/// run beside them, on the workers: below it, waking the workers while the
-/// caller runs the hooks costs more than the overlap saves.
-const BESIDE_FUEL: u64 = 4096;
-
-/// The worker threads Rust systems run on.
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-type Workers = crate::pool::Pool;
-
-/// No worker threads: a target without them.
-#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
-#[derive(Debug)]
-struct Workers;
-
-/// What each Rust system of a run owns besides its command buffer, by
-/// system index.
-struct Own<'a> {
-    lent: &'a mut [Lent],
-    bodies: &'a mut [Vec<world::Command>],
+/// The tick a phase's Rust systems run in and its step: a resource they read
+/// with `Res<FixedTime>`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FixedTime {
+    pub tick: u64,
+    /// Seconds.
+    pub dt: f64,
 }
 
-impl<'a> Own<'a> {
-    /// Its first `at` systems' and the rest.
-    fn split_at(self, at: usize) -> (Own<'a>, Own<'a>) {
-        let (lent, more_lent) = self.lent.split_at_mut(at);
-        let (bodies, more_bodies) = self.bodies.split_at_mut(at);
-        (
-            Own { lent, bodies },
-            Own {
-                lent: more_lent,
-                bodies: more_bodies,
-            },
-        )
-    }
+impl Resource for FixedTime {
+    const NAME: &'static str = "viso::game::FixedTime";
 }
 
-impl RustRun<'_> {
-    /// Runs Rust system `k` writing into `buffer` and `body_commands`, its
-    /// own.
-    fn one(
-        &self,
-        store: &ComponentStore,
-        bodies: &Bodies,
-        buffer: &mut Buffer,
-        lent: &mut Lent,
-        body_commands: &mut Vec<world::Command>,
-        k: usize,
-    ) -> Result<(), String> {
-        let writer = self.base + k;
-        let mut cx = SystemCx {
-            tick: self.tick,
-            point: self.point,
-            dt: self.dt,
-            players: self.inputs,
-            rng: stream_seed(self.rng, self.tick, self.point, writer),
-            writer: Writer::over(store, buffer),
-            lent,
-            bodies: world::BodyView::new(bodies),
-            body_commands,
-        };
-        let system = &self.rust[k];
-        if self.start {
-            system.start(&mut cx)
-        } else {
-            system.run(&mut cx)
-        }
-    }
+/// Each player's input of the tick, by player: a resource the Rust systems
+/// read with `Res<Players>`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Players(pub Vec<TickInput>);
 
-    /// Runs the Rust systems `ks`, ascending, each into its buffer of
-    /// `buffers` (the Rust systems', by index), on `pool`'s threads when
-    /// there is one, each taking a contiguous run of them and so its own
-    /// buffers.
-    #[allow(clippy::too_many_arguments)]
-    fn all<R>(
-        &self,
-        store: &ComponentStore,
-        bodies: &Bodies,
-        buffers: &mut [Buffer],
-        own: Own<'_>,
-        ks: &[usize],
-        results: &mut [Result<(), String>],
-        pool: Option<&Workers>,
-        beside: impl FnOnce() -> R,
-    ) -> R {
-        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-        if let Some(pool) = pool {
-            let threads = pool.threads().min(ks.len()).min(MAX_THREADS);
-            let per = ks.len().div_ceil(threads);
-            let mut jobs: [Option<_>; MAX_THREADS] = core::array::from_fn(|_| None);
-            let (mut buffers, mut own, mut results, mut ks, mut offset) =
-                (buffers, own, results, ks, 0);
-            let mut n = 0;
-            while !ks.is_empty() {
-                let take = per.min(ks.len());
-                let (chunk, rest) = ks.split_at(take);
-                let end = chunk[take - 1] + 1 - offset;
-                let (bufs, more) = mem::take(&mut buffers).split_at_mut(end);
-                let (mine, more_own) = own.split_at(end);
-                let (res, more_res) = mem::take(&mut results).split_at_mut(take);
-                let first = offset;
-                jobs[n] = Some(move || {
-                    for (i, &k) in chunk.iter().enumerate() {
-                        let j = k - first;
-                        res[i] = self.one(
-                            store,
-                            bodies,
-                            &mut bufs[j],
-                            &mut mine.lent[j],
-                            &mut mine.bodies[j],
-                            k,
-                        );
-                    }
-                });
-                n += 1;
-                (buffers, own, results, ks, offset) =
-                    (more, more_own, more_res, rest, offset + end);
-            }
-            return pool.run_beside(&mut jobs[..n], beside);
-        }
-        let _ = pool;
-        let out = beside();
-        for (i, &k) in ks.iter().enumerate() {
-            results[i] = self.one(
-                store,
-                bodies,
-                &mut buffers[k],
-                &mut own.lent[k],
-                &mut own.bodies[k],
-                k,
-            );
-        }
-        out
+impl Resource for Players {
+    const NAME: &'static str = "viso::game::Players";
+}
+
+/// The build hash `build` with the Rust systems' names in it.
+pub(crate) fn build_with(build: u64, systems: &Schedule) -> u64 {
+    let names = systems.names();
+    if names.is_empty() {
+        return build;
     }
+    let mut bytes: Vec<u8> = build.to_le_bytes().to_vec();
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+    viso_ende::content_hash(&bytes)
 }
 
 /// The physics phase a tick runs hooks around the step in.

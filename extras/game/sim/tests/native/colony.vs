@@ -1,5 +1,5 @@
 import viso::game::{Startup, GameStart, FixedUpdate, PrePhysics, PostPhysics, CollisionListener}
-import viso::game::{FixedFrame, CollisionEvent, EntityId, SpawnDesc, GameTag}
+import viso::game::{FixedFrame, CollisionEvent, EntityId, Bundle, GameTag}
 import viso::input::{InputAction, InputAxis}
 import viso::game::kit::{Prefab, Sfx}
 import viso::math::Vec3F32
@@ -51,16 +51,16 @@ export system Level implements Startup {
     state spawned = 0
 
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::block(Vec3F32::new(60.0f32, 1.0f32, 60.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)))
-        cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player))
+        cx.spawn(Bundle::block(Vec3F32::new(60.0f32, 1.0f32, 60.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)))
+        cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player))
         for i in 0..8 {
             let x = 2.0f32 + 1.5f32 * (i as F32)
-            cx.spawn(SpawnDesc::prefab(Prefab::coin).at(Vec3F32::new(x, 0.6f32, 0.0f32)).tag(GameTag::coin))
+            cx.spawn(Bundle::prefab(Prefab::coin).at(Vec3F32::new(x, 0.6f32, 0.0f32)).tag(GameTag::coin))
             spawned += 1
         }
         for i in 0..4 {
             let x = 6.0f32 + 3.0f32 * (i as F32)
-            let m = cx.spawn(SpawnDesc::prefab(Prefab::monster).at(Vec3F32::new(x, 0.8f32, 3.0f32)).tag(GameTag::enemy))
+            let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(x, 0.8f32, 3.0f32)).tag(GameTag::enemy))
             if i % 2 == 0 {
                 cx.kit.chase(m, GameTag::player, 20.0, 3.0)
             } else {

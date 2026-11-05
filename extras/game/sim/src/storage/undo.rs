@@ -103,6 +103,17 @@ impl Store {
         // SAFETY: `&mut self` grants everything.
         unsafe { Txn::shared(self, log, stamp) }
     }
+
+    /// A transaction continuing the one `log` holds: its writes join the
+    /// ones logged, and an abort undoes them all. A hook calls each native
+    /// through one; dropping it keeps the log for the next.
+    pub fn resume<'a>(&'a mut self, log: &'a mut UndoLog, stamp: Stamp) -> Txn<'a> {
+        Txn {
+            store: self,
+            log,
+            stamp,
+        }
+    }
 }
 
 impl<'a> Txn<'a> {
@@ -188,6 +199,31 @@ impl<'a> Txn<'a> {
         let old = self.log.bytes[old..].as_ptr();
         self.settle(t, column, row, layout, old);
         true
+    }
+
+    /// Writes `id`'s `T`, component `c`, through `f`; `None` if `id` lacks
+    /// it.
+    pub fn write<T: Component, R>(
+        &mut self,
+        id: EntityId,
+        c: ComponentId,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let layout = self.store.registry.layout(c);
+        debug_assert_eq!(
+            &*layout.name,
+            T::NAME,
+            "component {c:?} is no `{}`",
+            T::NAME
+        );
+        let (t, column, row) = self.locate(id, c)?;
+        let dst = self.row_for_write(t, column, row).cast::<T>();
+        let old = self.log.bytes.len() - core::mem::size_of::<T>();
+        // SAFETY: the row is a written record of `T`, aligned.
+        let out = f(unsafe { &mut *dst });
+        let old = self.log.bytes[old..].as_ptr();
+        self.settle(t, column, row, layout, old);
+        Some(out)
     }
 
     /// Sets field `field` of `id`'s `c`, if it is an `F`.

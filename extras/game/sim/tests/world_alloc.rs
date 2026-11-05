@@ -1,0 +1,152 @@
+//! A warm world tick allocates nothing: the `.vs` start spawns blocks and
+//! characters, a Rust system walks the characters every tick, and the
+//! tick's physics sync, step, write-back, propagation and the frame's
+//! extraction all keep their buffers.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use viso_behavior::{Budget, Vm};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_game::schedule::{FixedUpdate, Query, Res, Startup, With, Without};
+use viso_game::storage::Commands;
+use viso_game::{Character, FixedTime, GlobalTransform, Parent, Rebuild, Scheduler, Transform};
+use viso_math::Vec3;
+
+struct Counting;
+
+thread_local! {
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count() {
+    let _ = MEASURING.try_with(|measuring| {
+        if measuring.get() {
+            let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+        }
+    });
+}
+
+// SAFETY: every call is forwarded to the system allocator unchanged; the
+// counting touches only `const`-initialized thread locals.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        // SAFETY: the caller's contract, forwarded.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's contract, forwarded.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count();
+        // SAFETY: the caller's contract, forwarded.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+const LEVEL: &str = r#"
+import viso::game::{Startup, GameStart, Bundle, GameTag}
+import viso::math::Vec3F32
+
+export system Level implements Startup {
+    action startup(cx: GameStart) {
+        let tile = Vec3F32::new(1.0f32, 1.0f32, 1.0f32)
+        for i in 0..2000 {
+            cx.spawn(Bundle::block(tile).at(Vec3F32::new((i % 50) as F32, 0.0f32, (i / 50) as F32)))
+        }
+        for i in 0..40 {
+            let at = Vec3F32::new(((i * 7) % 50) as F32 + 0.25f32, 1.4f32, ((i * 11) % 40) as F32)
+            cx.spawn(Bundle::player().at(at).tag(GameTag::enemy))
+        }
+    }
+}
+"#;
+
+fn walk(mut q: Query<&mut Character>, time: Res<FixedTime>) {
+    let speed = if time.tick % 120 < 60 { 1.5 } else { -1.5 };
+    for mut c in q.iter_mut() {
+        c.walk += Vec3::new(speed, 0.0, speed * 0.5);
+    }
+}
+
+/// A chain of poses, each child of the one before: what propagation walks.
+fn arm(cmds: &mut Commands) {
+    let global = GlobalTransform {
+        at: Vec3::ZERO,
+        rot: viso_math::Quat::IDENTITY,
+        scale: 1.0,
+    };
+    let mut parent = cmds.spawn((Transform::at(Vec3::ZERO), global));
+    for _ in 0..16 {
+        parent = cmds.spawn((Transform::at(Vec3::X), global, Parent { entity: parent }));
+    }
+}
+
+/// Swings the chain's root, so every pose below it changes each tick.
+fn swing(
+    mut q: Query<&mut Transform, (With<GlobalTransform>, Without<Parent>)>,
+    time: Res<FixedTime>,
+) {
+    for mut t in q.iter_mut() {
+        t.at.y = (time.tick % 30) as f32 * 0.1;
+    }
+}
+
+fn game() -> Scheduler {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(LEVEL, &origin, viso_game::natives(), Default::default());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    let budget = Budget {
+        instructions: 1 << 32,
+        native_calls: u32::MAX,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(module, budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = Scheduler::new(vm).expect("start");
+    game.add_systems(Startup, arm);
+    game.add_systems(FixedUpdate, walk);
+    game.add_systems(FixedUpdate, swing);
+    game.rebuild_world(Rebuild::Fresh).expect("restarts");
+    game
+}
+
+#[test]
+fn a_warm_world_tick_and_frame_extraction_allocate_nothing() {
+    let mut game = game();
+    let mut drawn = Vec::new();
+    for _ in 0..240 {
+        game.step(1);
+        game.world().extract(0.5, &mut drawn);
+    }
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    MEASURING.with(|m| m.set(true));
+    for _ in 0..120 {
+        game.step(1);
+        game.world().extract(0.5, &mut drawn);
+    }
+    MEASURING.with(|m| m.set(false));
+    let n = ALLOCATIONS.with(Cell::get);
+    assert_eq!(n, 0, "{n} allocations over 120 warm ticks");
+    assert_eq!(drawn.len(), 2040);
+    let store = game.world().store();
+    let mut tip = 0.0;
+    store.each::<GlobalTransform>(|_, g| tip = g.at.x.max(tip));
+    assert_eq!(tip, 16.0, "the chain's poses propagated");
+}

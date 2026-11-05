@@ -1,0 +1,531 @@
+//! The bodies as the physics step sees them: a mirror of the body
+//! components (`Transform`, `Body`, `Collider`, `Velocity`, `Character`,
+//! `Tags`, `Facing`, `Steer`), one slot per body, kept in sync with the
+//! store page by page. A page whose rows and columns kept their stamps since
+//! the last step is not read again, so a world at rest costs its step
+//! little more than walking the bodies; after the step only the bodies the
+//! step may move (characters and sensors, and any slot an engine moved) are
+//! written back, and only where a value changed. The store is the state;
+//! this is derived, rebuilt whole after a restore.
+
+use alloc::vec::Vec;
+
+use viso_math::{Vec2, Vec3};
+
+use super::components::{Body, Character, Collider, Facing, Tags, Transform, Velocity};
+use super::{BodyKind, EntityId, FORWARD, Ids, SKIN, STEP_UP};
+use crate::kit::steer::{Control, Routes, Steer};
+use crate::storage::{Component, Stamp, Store, TableId, TableView};
+
+/// The columns a page's sync compares the stamps of, in this order.
+const COLUMNS: usize = 8;
+/// The stamp of a column a table lacks.
+const ABSENT: Stamp = Stamp(u64::MAX);
+/// No body: an entity slot without one.
+const NONE: u32 = u32::MAX;
+
+/// A page of the bodies as last synced: its rows' and columns' stamps and
+/// where its bodies are in `order`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PageSync {
+    table: TableId,
+    page: u32,
+    rows: Stamp,
+    cols: [Stamp; COLUMNS],
+    from: u32,
+    len: u32,
+}
+
+/// The bodies of a step, column by body slot.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Bodies {
+    pub(crate) ids: Vec<EntityId>,
+    pub(crate) alive: Vec<bool>,
+    pub(crate) kind: Vec<BodyKind>,
+    pub(crate) tags: Vec<u64>,
+    pub(crate) half: Vec<[f32; 3]>,
+    pub(crate) pos: Vec<[f32; 3]>,
+    pub(crate) vel: Vec<[f32; 3]>,
+    /// The `walk` (x, z) and `jump` (y) the step consumes.
+    pub(crate) push: Vec<[f32; 3]>,
+    pub(crate) floor: Vec<bool>,
+    pub(crate) facing: Vec<[f32; 2]>,
+    pub(crate) control: Vec<Control>,
+    /// Whether the body holds a `Character`, `Velocity`, `Facing`, `Steer`.
+    pub(crate) has: Vec<[bool; 4]>,
+    /// Each body's page in `pages` and row in it.
+    place: Vec<(u32, u32)>,
+    /// The sync that last found each body.
+    seen: Vec<u32>,
+    epoch: u32,
+    /// Each entity slot's body slot, [`NONE`] without one.
+    index: Vec<u32>,
+    free: Vec<u32>,
+    /// The bodies in query order.
+    pub(crate) order: Vec<u32>,
+    /// The bodies a step may move, characters and sensors, in query order.
+    movers: Vec<u32>,
+    /// The bodies an engine moved through [`StepBodies`](crate::StepBodies)
+    /// besides the movers, once each.
+    touched: Vec<u32>,
+    is_touched: Vec<bool>,
+    pages: Vec<PageSync>,
+    /// Whether `pages` describes the store: false until the first sync and
+    /// after a restore.
+    synced: bool,
+    /// Whether the last sync found a block added, removed or changed.
+    pub(crate) statics_changed: bool,
+    /// The pairs in contact after the last step, ascending.
+    pub(crate) contacts: Vec<(EntityId, EntityId)>,
+    // Scratch.
+    tables: Vec<TableId>,
+    next_order: Vec<u32>,
+    next_pages: Vec<PageSync>,
+    removed: Vec<u32>,
+    written: Vec<u32>,
+}
+
+/// The stamps of the body columns of page `p`.
+fn stamps(table: &TableView<'_>, ids: Ids, p: usize) -> [Stamp; COLUMNS] {
+    let cols = [
+        ids.transform,
+        ids.body,
+        ids.collider,
+        ids.velocity,
+        ids.character,
+        ids.tags,
+        ids.facing,
+        ids.steer,
+    ];
+    cols.map(|c| table.stamp(c, p).unwrap_or(ABSENT))
+}
+
+impl Bodies {
+    pub(crate) fn slots(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub(crate) fn id(&self, slot: usize) -> EntityId {
+        self.ids[slot]
+    }
+
+    /// Forgets what it mirrors: the next sync reads the store whole.
+    pub(crate) fn invalidate(&mut self) {
+        self.synced = false;
+    }
+
+    /// Marks `slot` as moved by the engine, to be written back.
+    pub(crate) fn touch_slot(&mut self, slot: usize) {
+        if !self.is_touched[slot] {
+            self.is_touched[slot] = true;
+            self.touched.push(slot as u32);
+        }
+    }
+
+    /// A body slot for `id`.
+    fn alloc(&mut self, id: EntityId) -> u32 {
+        let b = match self.free.pop() {
+            Some(b) => b,
+            None => {
+                self.ids.push(id);
+                self.alive.push(false);
+                self.kind.push(BodyKind::Character);
+                self.tags.push(0);
+                self.half.push([0.0; 3]);
+                self.pos.push([0.0; 3]);
+                self.vel.push([0.0; 3]);
+                self.push.push([0.0; 3]);
+                self.floor.push(false);
+                self.facing.push(FORWARD);
+                self.control.push(Control::None);
+                self.has.push([false; 4]);
+                self.place.push((0, 0));
+                self.seen.push(0);
+                self.is_touched.push(false);
+                (self.ids.len() - 1) as u32
+            }
+        };
+        let s = b as usize;
+        self.ids[s] = id;
+        self.alive[s] = true;
+        // A place no block holds, so a new block counts as a change.
+        self.pos[s] = [f32::NAN; 3];
+        self.control[s] = Control::None;
+        self.index[id.index() as usize] = b;
+        b
+    }
+
+    fn release(&mut self, b: u32) {
+        let s = b as usize;
+        if self.kind[s] == BodyKind::Block {
+            self.statics_changed = true;
+        }
+        self.alive[s] = false;
+        self.control[s] = Control::None;
+        let e = self.ids[s].index() as usize;
+        if self.index.get(e) == Some(&b) {
+            self.index[e] = NONE;
+        }
+        self.free.push(b);
+    }
+
+    /// The body slot of the live `id`, if one was synced.
+    fn slot_of(&self, id: EntityId) -> Option<u32> {
+        let b = *self.index.get(id.index() as usize)?;
+        (b != NONE && self.alive[b as usize] && self.ids[b as usize] == id).then_some(b)
+    }
+
+    /// Brings the bodies in line with `store`: the pages whose rows or
+    /// body columns changed since the last sync are read again, the rest
+    /// kept. Reads the contacts it holds.
+    pub(crate) fn load(&mut self, store: &Store, ids: Ids) {
+        self.statics_changed = false;
+        if !self.synced {
+            for b in 0..self.slots() as u32 {
+                if self.alive[b as usize] {
+                    self.release(b);
+                }
+            }
+            self.pages.clear();
+            self.order.clear();
+            self.statics_changed = true;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.fill(0);
+            self.epoch = 1;
+        }
+        self.index
+            .resize(store.slot_count().max(self.index.len()), NONE);
+        self.tables.clear();
+        self.tables
+            .extend(store.matching(&[ids.transform, ids.body, ids.collider], &[]));
+        let routes = store.resource::<Routes>();
+        let old = core::mem::take(&mut self.pages);
+        let tables = core::mem::take(&mut self.tables);
+        self.next_order.clear();
+        self.next_pages.clear();
+        self.removed.clear();
+        let mut structural = !self.synced;
+        let mut kinds = false;
+        let mut k = 0;
+        for &t in &tables {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let key = (t, p as u32);
+                while k < old.len() && (old[k].table, old[k].page) < key {
+                    let o = old[k];
+                    self.removed
+                        .extend_from_slice(&self.order[o.from as usize..(o.from + o.len) as usize]);
+                    structural = true;
+                    k += 1;
+                }
+                let prev = (k < old.len() && (old[k].table, old[k].page) == key).then(|| {
+                    k += 1;
+                    (k - 1, old[k - 1])
+                });
+                let rows = table.rows_stamp(p);
+                let cols = stamps(&table, ids, p);
+                let len = table.page_len(p) as u32;
+                let from = self.next_order.len() as u32;
+                let pk = self.next_pages.len() as u32;
+                match prev {
+                    Some((ok, o)) if o.rows == rows && o.len == len => {
+                        let range = o.from as usize..(o.from + o.len) as usize;
+                        self.next_order.extend_from_slice(&self.order[range]);
+                        if ok as u32 != pk {
+                            for r in 0..len {
+                                let b = self.next_order[(from + r) as usize];
+                                self.place[b as usize] = (pk, r);
+                            }
+                        }
+                        if o.cols != cols {
+                            kinds |= self.load_page(&table, p, from, routes);
+                        }
+                    }
+                    _ => {
+                        if let Some((_, o)) = prev {
+                            self.removed.extend_from_slice(
+                                &self.order[o.from as usize..(o.from + o.len) as usize],
+                            );
+                        }
+                        structural = true;
+                        for (r, &id) in table.entities(p).iter().enumerate() {
+                            let b = match self.slot_of(id) {
+                                Some(b) => b,
+                                None => self.alloc(id),
+                            };
+                            self.seen[b as usize] = self.epoch;
+                            self.place[b as usize] = (pk, r as u32);
+                            self.next_order.push(b);
+                        }
+                        self.load_page(&table, p, from, routes);
+                    }
+                }
+                self.next_pages.push(PageSync {
+                    table: t,
+                    page: p as u32,
+                    rows,
+                    cols,
+                    from,
+                    len,
+                });
+            }
+        }
+        for o in &old[k..] {
+            self.removed
+                .extend_from_slice(&self.order[o.from as usize..(o.from + o.len) as usize]);
+            structural = true;
+        }
+        let removed = core::mem::take(&mut self.removed);
+        for &b in &removed {
+            if self.alive[b as usize] && self.seen[b as usize] != self.epoch {
+                self.release(b);
+            }
+        }
+        self.removed = removed;
+        self.tables = tables;
+        core::mem::swap(&mut self.order, &mut self.next_order);
+        self.pages = core::mem::replace(&mut self.next_pages, old);
+        if structural || kinds {
+            self.movers.clear();
+            for &b in &self.order {
+                if self.kind[b as usize] != BodyKind::Block {
+                    self.movers.push(b);
+                }
+            }
+        }
+        self.synced = true;
+        self.contacts.clear();
+        if let Some(contacts) = store.resource::<super::Contacts>() {
+            self.contacts.extend_from_slice(&contacts.0);
+        }
+    }
+
+    /// Reads page `p`'s bodies, whose slots are `next_order[from..]`;
+    /// whether a body's kind changed.
+    fn load_page(
+        &mut self,
+        table: &TableView<'_>,
+        p: usize,
+        from: u32,
+        routes: Option<&Routes>,
+    ) -> bool {
+        let n = table.page_len(p);
+        let transform = table.column::<Transform>(p).unwrap_or_default();
+        let body = table.column::<Body>(p).unwrap_or_default();
+        let collider = table.column::<Collider>(p).unwrap_or_default();
+        let velocity = table.column::<Velocity>(p);
+        let character = table.column::<Character>(p);
+        let tags = table.column::<Tags>(p);
+        let facing = table.column::<Facing>(p);
+        let steer = table.column::<Steer>(p);
+        let mut kinds = false;
+        for r in 0..n {
+            let s = self.next_order[from as usize + r] as usize;
+            let kind = BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
+            let (pos, half) = (transform[r].at.to_array(), collider[r].half.to_array());
+            let block = kind == BodyKind::Block || self.kind[s] == BodyKind::Block;
+            if block && (kind != self.kind[s] || pos != self.pos[s] || half != self.half[s]) {
+                self.statics_changed = true;
+            }
+            kinds |= kind != self.kind[s];
+            self.kind[s] = kind;
+            self.pos[s] = pos;
+            self.half[s] = half;
+            self.tags[s] = tags.map_or(0, |t| t[r].bits);
+            self.vel[s] = velocity.map_or([0.0; 3], |v| v[r].linear.to_array());
+            let (push, floor) = character.map_or(([0.0; 3], false), |c| {
+                let c = &c[r];
+                ([c.walk.x, c.jump, c.walk.z], c.on_floor)
+            });
+            self.push[s] = push;
+            self.floor[s] = floor;
+            self.facing[s] = facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]);
+            self.control[s] = steer
+                .and_then(|st| Control::from_steer(&st[r], routes))
+                .unwrap_or(Control::None);
+            self.has[s] = [
+                character.is_some(),
+                velocity.is_some(),
+                facing.is_some(),
+                steer.is_some(),
+            ];
+        }
+        kinds
+    }
+
+    /// Writes back what the step changed, in place: the moved bodies'
+    /// `Transform` and `Velocity`, each character's floor contact and
+    /// consumed `walk` and `jump`, the facings and steering, and the
+    /// contacts. Only the movers and the bodies the engine touched are
+    /// compared; the pages written take their new stamps, so the next sync
+    /// does not read them again.
+    pub(crate) fn store_back(&mut self, store: &mut Store, ids: Ids) {
+        let movers = core::mem::take(&mut self.movers);
+        let touched = core::mem::take(&mut self.touched);
+        self.written.clear();
+        for &b in movers.iter().chain(&touched) {
+            let s = b as usize;
+            if !self.alive[s] {
+                continue;
+            }
+            let (pk, r) = self.place[s];
+            let page = self.pages[pk as usize];
+            let (t, p, r) = (page.table, page.page as usize, r as usize);
+            let id = self.ids[s];
+            let [has_character, has_velocity, has_facing, has_steer] = self.has[s];
+            let mut wrote = false;
+            let pos = Vec3::from_array(self.pos[s]);
+            if read::<Transform>(store, t, p, r).is_some_and(|c| c.at != pos) {
+                write(store, t, p, r, id, |c: &mut Transform| c.at = pos);
+                wrote = true;
+            }
+            if has_velocity {
+                let vel = Vec3::from_array(self.vel[s]);
+                if read::<Velocity>(store, t, p, r).is_some_and(|c| c.linear != vel) {
+                    write(store, t, p, r, id, |c: &mut Velocity| c.linear = vel);
+                    wrote = true;
+                }
+            }
+            if has_character {
+                let floor = self.floor[s];
+                let stale = read::<Character>(store, t, p, r)
+                    .is_some_and(|c| c.walk != Vec3::ZERO || c.jump != 0.0 || c.on_floor != floor);
+                if stale {
+                    write(store, t, p, r, id, |c: &mut Character| {
+                        c.walk = Vec3::ZERO;
+                        c.jump = 0.0;
+                        c.on_floor = floor;
+                    });
+                    wrote = true;
+                }
+            }
+            if has_facing {
+                let dir = Vec2::new(self.facing[s][0], self.facing[s][1]);
+                if read::<Facing>(store, t, p, r).is_some_and(|c| c.dir != dir) {
+                    write(store, t, p, r, id, |c: &mut Facing| c.dir = dir);
+                    wrote = true;
+                }
+            }
+            if has_steer {
+                let steer = self.control[s].to_steer();
+                if read::<Steer>(store, t, p, r).is_some_and(|c| c != steer) {
+                    write(store, t, p, r, id, |c: &mut Steer| *c = steer);
+                    wrote = true;
+                }
+            }
+            if wrote && self.written.last() != Some(&pk) {
+                self.written.push(pk);
+            }
+        }
+        for &b in &touched {
+            self.is_touched[b as usize] = false;
+        }
+        self.movers = movers;
+        self.touched = touched;
+        self.touched.clear();
+        for i in 0..self.written.len() {
+            let page = &mut self.pages[self.written[i] as usize];
+            page.cols = stamps(&store.table(page.table), ids, page.page as usize);
+        }
+        if store
+            .resource::<super::Contacts>()
+            .is_none_or(|c| c.0 != self.contacts)
+        {
+            store.insert_resource(super::Contacts(self.contacts.clone()));
+        }
+    }
+
+    /// Whether the slots overlap by more than nothing on `axis` and more than
+    /// [`SKIN`] on the others.
+    pub(crate) fn overlap(&self, a: usize, b: usize, axis: usize) -> bool {
+        (0..3).all(|i| {
+            let reach = self.half[a][i] + self.half[b][i];
+            let reach = if i == axis { reach } else { reach - SKIN };
+            (self.pos[a][i] - self.pos[b][i]).abs() < reach
+        })
+    }
+
+    /// Stops `slot`, moving at `speed` along `axis`, at the face of block
+    /// `other`; a block below sets `on_floor`.
+    pub(crate) fn resolve(&mut self, slot: usize, other: usize, axis: usize, speed: f32) {
+        let reach = self.half[slot][axis] + self.half[other][axis];
+        if speed > 0.0 {
+            self.pos[slot][axis] = self.pos[other][axis] - reach;
+        } else {
+            self.pos[slot][axis] = self.pos[other][axis] + reach;
+            if axis == 1 {
+                self.floor[slot] = true;
+            }
+        }
+        self.vel[slot][axis] = 0.0;
+    }
+
+    /// Lifts `slot`, standing on the floor and moving along the horizontal
+    /// `axis` into block `other`, onto the block's top when the ledge is no
+    /// higher than [`STEP_UP`] (or half the character's height) and no block
+    /// in `order` would overlap it there; whether it did.
+    pub(crate) fn step_up(
+        &mut self,
+        slot: usize,
+        other: usize,
+        axis: usize,
+        order: &[u32],
+    ) -> bool {
+        // Over the ledge by no more than the skin, it would not stand on it.
+        let reach = self.half[slot][axis] + self.half[other][axis];
+        let depth = reach - (self.pos[slot][axis] - self.pos[other][axis]).abs();
+        if !self.floor[slot] || depth <= SKIN {
+            return false;
+        }
+        let half = self.half[slot][1];
+        let feet = self.pos[slot][1] - half;
+        let rise = self.pos[other][1] + self.half[other][1] - feet;
+        if !(rise > 0.0 && rise <= STEP_UP.min(half)) {
+            return false;
+        }
+        let from = self.pos[slot][1];
+        self.pos[slot][1] = self.pos[other][1] + (half + self.half[other][1]);
+        let blocked = order.iter().any(|&o| {
+            let o = o as usize;
+            self.kind[o] == BodyKind::Block && self.overlap(slot, o, axis)
+        });
+        if blocked {
+            self.pos[slot][1] = from;
+            return false;
+        }
+        self.vel[slot][1] = 0.0;
+        true
+    }
+
+    /// Whether the slots overlap at all.
+    pub(crate) fn touch(&self, a: usize, b: usize) -> bool {
+        (0..3).all(|i| (self.pos[a][i] - self.pos[b][i]).abs() < self.half[a][i] + self.half[b][i])
+    }
+}
+
+/// Row `r` of page `p` of table `t`'s `T`.
+fn read<T: Component + Copy>(store: &Store, t: TableId, p: usize, r: usize) -> Option<T> {
+    store.table(t).column::<T>(p).map(|c| c[r])
+}
+
+/// Writes row `r` of page `p` of table `t`'s `T` in place, or, for a
+/// tracked `T`, through the entity `id` so the row's stamp records it.
+fn write<T: Component>(
+    store: &mut Store,
+    t: TableId,
+    p: usize,
+    r: usize,
+    id: EntityId,
+    f: impl FnOnce(&mut T),
+) {
+    match store.column_mut::<T>(t, p) {
+        Some(column) => f(&mut column[r]),
+        None => {
+            if let Some(mut c) = store.get_mut::<T>(id) {
+                f(&mut c);
+            }
+        }
+    }
+}

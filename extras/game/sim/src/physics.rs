@@ -148,14 +148,15 @@ pub struct StepBodies<'a> {
 }
 
 impl<'a> StepBodies<'a> {
-    /// The live slots, in allocation order; the slice outlives a borrow of
+    /// The live slots, in query order; the slice outlives a borrow of
     /// the bodies, so an engine can walk it while it moves them.
     #[inline]
     pub fn order(&self) -> &'a [u32] {
         self.order
     }
 
-    /// How many slots there are, live or free.
+    /// How many slots there are, live or free: one per body, kept while it
+    /// lives.
     #[inline]
     pub fn slots(&self) -> usize {
         self.b.slots()
@@ -194,6 +195,7 @@ impl<'a> StepBodies<'a> {
     /// Moves its centre to `to`.
     #[inline]
     pub fn set_position(&mut self, slot: usize, to: [f32; 3]) {
+        self.b.touch_slot(slot);
         self.b.pos[slot] = to;
     }
 
@@ -206,6 +208,7 @@ impl<'a> StepBodies<'a> {
     /// Sets its velocity.
     #[inline]
     pub fn set_velocity(&mut self, slot: usize, to: [f32; 3]) {
+        self.b.touch_slot(slot);
         self.b.vel[slot] = to;
     }
 
@@ -213,6 +216,7 @@ impl<'a> StepBodies<'a> {
     /// leaving none for the next.
     #[inline]
     pub fn take_push(&mut self, slot: usize) -> [f32; 3] {
+        self.b.touch_slot(slot);
         core::mem::take(&mut self.b.push[slot])
     }
 
@@ -225,6 +229,7 @@ impl<'a> StepBodies<'a> {
     /// Sets whether a block holds it up.
     #[inline]
     pub fn set_on_floor(&mut self, slot: usize, on: bool) {
+        self.b.touch_slot(slot);
         self.b.floor[slot] = on;
     }
 }

@@ -113,6 +113,10 @@ pub trait System: Send + Sync + 'static {
 
     /// Its command buffer, if it has one.
     fn commands(&mut self) -> Option<&mut Commands>;
+
+    /// A fresh one of the same function, not set up: what a shadow game
+    /// runs.
+    fn fork(&self) -> Box<dyn System>;
 }
 
 /// A function whose arguments are system parameters.
@@ -160,7 +164,7 @@ pub struct FnSystem<M, F: SystemFn<M>> {
     marker: PhantomData<fn() -> M>,
 }
 
-impl<M: 'static, F: SystemFn<M>> System for FnSystem<M, F> {
+impl<M: 'static, F: SystemFn<M> + Clone> System for FnSystem<M, F> {
     fn name(&self) -> &'static str {
         core::any::type_name::<F>()
     }
@@ -185,6 +189,14 @@ impl<M: 'static, F: SystemFn<M>> System for FnSystem<M, F> {
     fn commands(&mut self) -> Option<&mut Commands> {
         F::Param::commands(self.state.as_mut()?)
     }
+
+    fn fork(&self) -> Box<dyn System> {
+        Box::new(FnSystem::<M, F> {
+            f: self.f.clone(),
+            state: None,
+            marker: PhantomData,
+        })
+    }
 }
 
 /// What becomes a system.
@@ -193,7 +205,7 @@ pub trait IntoSystem<M> {
     fn into_system(self) -> Self::System;
 }
 
-impl<M: 'static, F: SystemFn<M>> IntoSystem<M> for F {
+impl<M: 'static, F: SystemFn<M> + Clone> IntoSystem<M> for F {
     type System = FnSystem<M, F>;
     fn into_system(self) -> FnSystem<M, F> {
         FnSystem {

@@ -4,17 +4,16 @@
 //! Rust system reading them by path.
 
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Compiled, Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
-use viso_game::ecs::{Query, Token};
-use viso_game::{EntityId, GameSnapshot, RustSystem, Scheduler, SystemCx, SystemPhase};
+use viso_game::schedule::{Events, FixedUpdate, PostPhysics, Query, Res, ResMut, Startup};
+use viso_game::storage::{Commands, ComponentId, FieldKind, Resource, Store};
+use viso_game::{EntityId, FixedTime, GameSnapshot, Rebuild, Scheduler};
 
 const SOURCE: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, EntityId, SpawnDesc}
+import viso::game::{FixedUpdate, FixedFrame, EntityId, Bundle}
 import viso::math::Vec3F32
 
 @derive(Component)
@@ -36,8 +35,8 @@ system Combat implements FixedUpdate {
         let world = frame.world
         ticks += 1
         if ticks == 1 {
-            let a = world.spawn(SpawnDesc::player())
-            let b = world.spawn(SpawnDesc::player())
+            let a = world.spawn(Bundle::player())
+            let b = world.spawn(Bundle::player())
             world.set(a, Health { hp: 10, regen: 0.5f32, alive: true })
             world.set(b, Health { hp: 3, regen: 0.0f32, alive: true })
             world.set(b, Seek { target: a, at: Vec3F32::new(1.0f32, 2.0f32, 3.0f32) })
@@ -105,36 +104,85 @@ fn game() -> Scheduler {
     Scheduler::new(vm(module(SOURCE))).expect("start")
 }
 
-/// Every entity's `Health` value, in query order.
-fn healths(game: &Scheduler) -> Vec<(EntityId, Vec<Token>)> {
-    let store = game.world().components();
-    let health = store.component("main::Health").expect("Health");
-    let mut query = Query::new(&[health], &[]);
+/// A field's value, as a test compares it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token {
+    Bool(bool),
+    I64(i64),
+    F32(f32),
+    F64(f64),
+    Entity(EntityId),
+    Vec3([f32; 3]),
+}
+
+/// `id`'s record of `c`, field by field.
+fn record(store: &Store, id: EntityId, c: ComponentId) -> Option<Vec<Token>> {
+    if !store.has_component(id, c) {
+        return None;
+    }
+    let layout = store.layout(c);
+    Some(
+        layout
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| match f.kind {
+                FieldKind::Bool => Token::Bool(store.field::<bool>(id, c, i).unwrap()),
+                FieldKind::I64 => Token::I64(store.field::<i64>(id, c, i).unwrap()),
+                FieldKind::F32 => Token::F32(store.field::<f32>(id, c, i).unwrap()),
+                FieldKind::F64 => Token::F64(store.field::<f64>(id, c, i).unwrap()),
+                FieldKind::Entity => Token::Entity(store.field::<EntityId>(id, c, i).unwrap()),
+                FieldKind::Vec3 => {
+                    Token::Vec3(store.field::<viso_math::Vec3>(id, c, i).unwrap().to_array())
+                }
+                k => panic!("a field of kind {k:?}"),
+            })
+            .collect(),
+    )
+}
+
+/// The holders of component `name`, in query order.
+fn holders(store: &Store, name: &str) -> Vec<EntityId> {
+    let c = store.component_named(name).expect("registered");
     let mut out = Vec::new();
-    for chunk in query.chunks(&store) {
-        for &id in chunk.entities() {
-            let mut tokens = Vec::new();
-            assert!(store.read(id, health, &mut tokens));
-            out.push((id, tokens));
+    for t in store.matching(&[c], &[]).collect::<Vec<_>>() {
+        let table = store.table(t);
+        for p in 0..table.pages() {
+            out.extend_from_slice(table.entities(p));
         }
     }
     out
 }
 
+/// Every entity's `Health` value, in query order.
+fn healths(game: &Scheduler) -> Vec<(EntityId, Vec<Token>)> {
+    let store = game.world().store();
+    let health = store.component_named("main::Health").expect("Health");
+    holders(&store, "main::Health")
+        .into_iter()
+        .map(|id| (id, record(&store, id, health).unwrap()))
+        .collect()
+}
+
 #[test]
-fn records_register_by_path_with_flattened_fields() {
+fn records_register_by_path_with_their_fields() {
     let game = game();
-    let store = game.world().components();
-    let seek = store.component("main::Seek").expect("registered by path");
-    let fields: Vec<&str> = store
-        .info(seek)
+    let store = game.world().store();
+    let seek = store
+        .component_named("main::Seek")
+        .expect("registered by path");
+    let fields: Vec<(&str, FieldKind)> = store
+        .layout(seek)
         .fields
         .iter()
-        .map(|(n, _)| n.as_str())
+        .map(|f| (&*f.name, f.kind))
         .collect();
-    assert_eq!(fields, ["target", "at.x", "at.y", "at.z"]);
-    assert!(store.event("main::Hit").is_some());
-    assert!(store.component("main::Hit").is_none());
+    assert_eq!(
+        fields,
+        [("target", FieldKind::Entity), ("at", FieldKind::Vec3)]
+    );
+    assert!(store.event_named("main::Hit").is_some());
+    assert!(store.component_named("main::Hit").is_none());
 }
 
 #[test]
@@ -148,18 +196,11 @@ fn vs_systems_set_read_and_unset_components() {
     assert_eq!(h[0].1, [Token::I64(10), Token::F32(0.5), Token::Bool(true)]);
     assert_eq!(h[1].1, [Token::I64(3), Token::F32(0.0), Token::Bool(true)]);
     {
-        let store = game.world().components();
-        let seek = store.component("main::Seek").expect("Seek");
-        let mut tokens = Vec::new();
-        assert!(store.read(h[1].0, seek, &mut tokens));
+        let store = game.world().store();
+        let seek = store.component_named("main::Seek").expect("Seek");
         assert_eq!(
-            tokens,
-            [
-                Token::Entity(h[0].0),
-                Token::F32(1.0),
-                Token::F32(2.0),
-                Token::F32(3.0)
-            ]
+            record(&store, h[1].0, seek).unwrap(),
+            [Token::Entity(h[0].0), Token::Vec3([1.0, 2.0, 3.0])]
         );
     }
     // Each tick lowers every living entity's hp by one; at zero it dies,
@@ -168,9 +209,9 @@ fn vs_systems_set_read_and_unset_components() {
     let h = healths(&game);
     assert_eq!(h[0].1[0], Token::I64(6));
     assert_eq!(h[1].1, [Token::I64(0), Token::F32(0.0), Token::Bool(false)]);
-    let store = game.world().components();
-    let seek = store.component("main::Seek").expect("Seek");
-    assert!(!store.has(h[1].0, seek));
+    let store = game.world().store();
+    let seek = store.component_named("main::Seek").expect("Seek");
+    assert!(!store.has_component(h[1].0, seek));
 }
 
 #[test]
@@ -188,54 +229,53 @@ fn record_components_snapshot_and_rerun() {
     assert_eq!(back, snapshot);
 }
 
-/// Reads the `.vs` `Health` records and `Hit` events by path: the living
-/// after each tick, and every hit once.
-#[derive(Default)]
-struct Census {
-    living: AtomicUsize,
-    hits: AtomicUsize,
+viso_game::component! {
+    "main::Health",
+    /// The `.vs` `Health` record, read by path.
+    pub struct Health { pub hp: i64, pub regen: f32, pub alive: bool }
 }
 
-impl RustSystem for Census {
-    fn name(&self) -> &str {
-        "census"
-    }
+viso_game::component! {
+    "main::Hit",
+    /// The `.vs` `Hit` event, read by path.
+    pub struct Hit { pub target: EntityId, pub damage: i64 }
+}
 
-    fn phase(&self) -> SystemPhase {
-        SystemPhase::PostPhysics
-    }
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Census {
+    living: usize,
+    hits: usize,
+}
 
-    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
-        let store = cx.components();
-        let health = store.component("main::Health").ok_or("no Health")?;
-        let hit = store.event("main::Hit").ok_or("no Hit")?;
-        let alive = store.field::<bool>(health, "alive").ok_or("no alive")?;
-        let mut query = Query::new(&[health], &[]);
-        let living = query
-            .chunks(store)
-            .filter_map(|c| c.get(alive))
-            .flatten()
-            .filter(|&&a| a)
-            .count();
-        self.living.store(living, Ordering::Relaxed);
-        self.hits
-            .fetch_add(cx.events(hit).count(), Ordering::Relaxed);
-        Ok(())
-    }
+impl Resource for Census {
+    const NAME: &'static str = "test::Census";
+}
+
+/// Reads the `.vs` `Health` records and `Hit` events by path: the living
+/// after each tick, and every hit once.
+fn census(q: Query<&Health>, hits: Events<Hit>, mut out: ResMut<Census>) {
+    out.living = q.iter().filter(|h| h.alive).count();
+    out.hits += hits.iter().count();
 }
 
 #[test]
 fn a_rust_system_reads_vs_components_and_events_by_path() {
     let mut game = game();
-    let census = Arc::new(Census::default());
-    game.add_system(census.clone()).expect("added");
+    game.world().insert_resource(Census::default());
+    game.add_systems(PostPhysics, census);
+    let read = |game: &Scheduler| game.world().store().resource::<Census>().unwrap().clone();
     game.step(1);
-    assert_eq!(census.living.load(Ordering::Relaxed), 2);
-    assert_eq!(census.hits.load(Ordering::Relaxed), 0);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    assert_eq!(read(&game), Census { living: 2, hits: 0 });
     // Ticks 2..=5 hit both while they live: the second dies at tick 4.
     game.step(4);
-    assert_eq!(census.living.load(Ordering::Relaxed), 1);
-    assert_eq!(census.hits.load(Ordering::Relaxed), 4 + 3);
+    assert_eq!(
+        read(&game),
+        Census {
+            living: 1,
+            hits: 4 + 3
+        }
+    );
 }
 
 fn errors(source: &str) -> Vec<(String, String)> {
@@ -246,7 +286,7 @@ fn errors(source: &str) -> Vec<(String, String)> {
 }
 
 const PRELUDE: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, SpawnDesc}
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
 "#;
 
 #[test]
@@ -292,7 +332,7 @@ fn in_system(body: &str) -> String {
     format!(
         "{PRELUDE}@derive(Component)\nrecord Hp {{ hp: I64 }}\nrecord Plain {{ x: I64 }}\n\
          system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        \
-         let world = frame.world\n        let id = world.spawn(SpawnDesc::player())\n        \
+         let world = frame.world\n        let id = world.spawn(Bundle::player())\n        \
          {body}\n    }}\n}}\n"
     )
 }
@@ -342,7 +382,7 @@ fn turbofish_on_a_native_that_is_not_generic_is_e2103() {
 #[test]
 fn a_field_typed_by_its_full_path_binds_and_runs() {
     const FULL: &str = r#"
-import viso::game::{FixedUpdate, FixedFrame, SpawnDesc}
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
 
 @derive(Component)
 record Spot { at: viso::math::Vec3F32 }
@@ -350,7 +390,7 @@ record Spot { at: viso::math::Vec3F32 }
 system Place implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         let world = frame.world
-        let id = world.spawn(SpawnDesc::player())
+        let id = world.spawn(Bundle::player())
         world.set(id, Spot { at: viso::math::Vec3F32::new(1.0f32, 2.0f32, 3.0f32) })
     }
 }
@@ -359,10 +399,10 @@ system Place implements FixedUpdate {
     game.step(2);
     let faults = game.take_faults();
     assert!(faults.is_empty(), "{faults:#?}");
-    let store = game.world().components();
-    let spot = store.component("main::Spot").expect("Spot");
-    assert_eq!(store.info(spot).fields.len(), 3);
-    assert_eq!(Query::new(&[spot], &[]).count(&store), 2);
+    let store = game.world().store();
+    let spot = store.component_named("main::Spot").expect("Spot");
+    assert_eq!(store.layout(spot).fields.len(), 1);
+    assert_eq!(holders(&store, "main::Spot").len(), 2);
 }
 
 const RETYPED: &str = r#"
@@ -381,13 +421,13 @@ system Combat implements FixedUpdate {
 "#;
 
 fn health_fields(game: &Scheduler) -> Vec<String> {
-    let store = game.world().components();
-    let health = store.component("main::Health").expect("Health");
+    let store = game.world().store();
+    let health = store.component_named("main::Health").expect("Health");
     store
-        .info(health)
+        .layout(health)
         .fields
         .iter()
-        .map(|(n, _)| n.clone())
+        .map(|f| f.name.to_string())
         .collect()
 }
 
@@ -430,64 +470,38 @@ fn restoring_an_older_snapshot_migrates_it_to_the_current_records() {
     );
 }
 
-/// Writes `field` of every `component` holder in place, by `by` each tick,
-/// and spawns a `Mark` entity through commands, drawing from its stream.
-struct InPlace {
-    name: &'static str,
-    component: &'static str,
-    field: &'static str,
-    by: f32,
+viso_game::component! {
+    "test::Spin",
+    /// A Rust system's own component.
+    pub struct Spin { pub a: f32 }
 }
 
-impl RustSystem for InPlace {
-    fn name(&self) -> &str {
-        self.name
+viso_game::component! {
+    "test::Mark",
+    /// What a Rust system spawns each tick.
+    pub struct Mark { pub r: f64 }
+}
+
+fn spin_start(cmds: &mut Commands) {
+    for _ in 0..8 {
+        cmds.spawn(Spin { a: 0.0 });
     }
-    fn init(&self, components: &mut viso_game::ecs::ComponentStore) -> Result<(), String> {
-        let fields = [(self.field, viso_game::ecs::FieldKind::F32)];
-        if components.component(self.component).is_none() {
-            components
-                .register(self.component, &fields)
-                .map_err(|e| e.to_string())?;
-        }
-        components
-            .register(
-                &format!("Mark{}", self.name),
-                &[("r", viso_game::ecs::FieldKind::F64)],
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+}
+
+/// Its own component: it runs in a batch of its own.
+fn spin(mut q: Query<&mut Spin>, cmds: &mut Commands, time: Res<FixedTime>) {
+    for mut s in q.iter_mut() {
+        s.a += 0.25;
     }
-    fn access(&self, components: &viso_game::ecs::ComponentStore) -> viso_game::ecs::Access {
-        viso_game::ecs::Access::new().write(components.component(self.component).unwrap())
-    }
-    fn start(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
-        let c = cx.components().component(self.component).unwrap();
-        if cx.components().component("main::Health") != Some(c) {
-            for _ in 0..8 {
-                cx.commands()
-                    .spawn(&[(c, &[Token::F32(0.0)])])
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
-    }
-    fn run(&self, cx: &mut SystemCx<'_>) -> Result<(), String> {
-        let store = cx.components();
-        let c = store.component(self.component).unwrap();
-        let field = store.field::<f32>(c, self.field).unwrap();
-        let mark = store.component(&format!("Mark{}", self.name)).unwrap();
-        let mut query = Query::new(&[c], &[]);
-        for chunk in query.chunks(store) {
-            for x in cx.write(&chunk, field).ok_or("not lent")? {
-                *x += self.by;
-            }
-        }
-        let r = cx.random();
-        cx.commands()
-            .spawn(&[(mark, &[Token::F64(r)])])
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    cmds.spawn(Mark {
+        r: time.tick as f64,
+    });
+}
+
+/// A component `Combat` reads, written in place after the hooks.
+fn regen(mut q: Query<&mut Health>) {
+    for mut h in q.iter_mut() {
+        h.regen += 1.0;
     }
 }
 
@@ -495,8 +509,7 @@ impl RustSystem for InPlace {
 type Tick = (u64, Vec<(EntityId, Vec<Token>)>);
 
 #[test]
-fn rust_systems_beside_the_vs_hooks_match_the_serial_run() {
-    // Hooks heavy enough for the Rust systems to run beside them.
+fn rust_systems_on_any_thread_count_match_the_serial_run() {
     let busy = format!(
         "{SOURCE}\nsystem Busy implements FixedUpdate {{\n    state n = 0\n    \
          action fixed_update(frame: FixedFrame) {{ for i in 0..3000 {{ n = (n + i) % 1000 }} }}\n}}\n"
@@ -504,22 +517,10 @@ fn rust_systems_beside_the_vs_hooks_match_the_serial_run() {
     let run = |threads: usize| -> Vec<Tick> {
         let mut game = Scheduler::new(vm(module(&busy))).expect("start");
         game.set_threads(threads);
-        // Its own component: it runs beside `Combat`.
-        game.add_system(Arc::new(InPlace {
-            name: "Spin",
-            component: "Spin",
-            field: "a",
-            by: 0.25,
-        }))
-        .expect("added");
-        // A component `Combat` reads: it runs after the hooks.
-        game.add_system(Arc::new(InPlace {
-            name: "Regen",
-            component: "main::Health",
-            field: "regen",
-            by: 1.0,
-        }))
-        .expect("added");
+        game.add_systems(Startup, spin_start);
+        game.add_systems(FixedUpdate, spin);
+        game.add_systems(FixedUpdate, regen);
+        game.rebuild_world(Rebuild::Fresh).expect("restarts");
         (0..12)
             .map(|_| {
                 game.step(1);
@@ -531,7 +532,7 @@ fn rust_systems_beside_the_vs_hooks_match_the_serial_run() {
     let serial = run(1);
     assert_eq!(run(4), serial);
     assert_eq!(run(2), serial);
-    // `Regen` wrote what `Combat` then read and kept.
+    // `regen` wrote what `Combat` then read and kept.
     let (_, last) = serial.last().unwrap();
     assert!(
         last.iter()

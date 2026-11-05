@@ -44,13 +44,13 @@
 //! [`Scheduler::rebuild`] starts a new build over in a shadow game, either
 //! keeping the running characters by stable key.
 //!
-//! The world also holds components ([`ecs`]): entities in archetype tables,
-//! a column per field, changed only by commands committed with the world's.
-//! A [`RustSystem`] runs in a tick phase after the phase's `.vs` hooks
-//! ([`Scheduler::add_system`]), reads the committed components and writes
-//! commands; it keeps its state in components, so snapshots, restores,
-//! rebuilds and reloads carry it as they carry the world, and the build hash
-//! names it.
+//! The world is one entity space in a paged, versioned store
+//! ([`storage`]): the bodies' physics state is components like any other.
+//! Rust systems ([`schedule`]) run in a tick phase after the phase's `.vs`
+//! hooks ([`Scheduler::add_systems`]), their argument types their access
+//! sets; they keep their state in components and resources, so snapshots,
+//! restores, rebuilds and reloads carry it as they carry the world, and the
+//! build hash names them.
 //!
 //! A dev host keeps the recent past ([`Scheduler::keep_history`]): a ring of
 //! snapshots and the input each tick read, so after a logic reload
@@ -78,7 +78,6 @@ extern crate alloc;
 mod audio;
 mod clock;
 mod control;
-pub mod ecs;
 mod entity;
 mod grid;
 mod history;
@@ -97,7 +96,6 @@ pub mod schedule;
 mod scheduler;
 mod snapshot;
 pub mod storage;
-mod system;
 mod tape;
 mod timer;
 mod world;
@@ -132,17 +130,17 @@ pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use scheduler::{
-    CommandKey, Committed, DEFAULT_SEED, GameError, Linker, MAX_THREADS, PreparedSwap, Rebuild,
-    Scheduler, SystemFault,
+    CommandKey, Committed, DEFAULT_SEED, FixedTime, GameError, Linker, MAX_THREADS, Players,
+    PreparedSwap, Rebuild, Scheduler, SystemFault,
 };
 pub use snapshot::{GameSnapshot, Restored};
-pub use system::{RustSystem, SystemCx, SystemPhase};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;
 pub use world::{
-    BODY, BODY_COMPONENT, BodyKind, BodyView, COMPONENT_DERIVE, EVENT_DERIVE, EntityId, Extracted,
-    GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, SpawnDesc, Tag,
+    Appearance, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider, EVENT_DERIVE,
+    EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, GlobalTransform,
+    Joint, NOBODY, Parent, STEP_UP, Tag, Tags, Transform, Velocity,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
@@ -296,8 +294,8 @@ static GAME_START_METHODS: [NativeFunction; 4] = [
         .deterministic()
         .realtime_safe()
         .property(),
-    viso_behavior::native!(action "spawn" |_cx, this: Obj<GameStart>, desc: SpawnDesc| -> EntityId {
-        this.world.spawn(desc)
+    viso_behavior::native!(action "spawn" |_cx, this: Obj<GameStart>, bundle: Bundle| -> EntityId {
+        this.world.spawn(bundle)
     })
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
 ];
@@ -407,7 +405,7 @@ pub static GAME: NativeLibrary = NativeLibrary {
         NativeType::new("AudioBlock", &audio::AUDIO_BLOCK_METHODS).borrowed(),
         NativeType::new("GameWorld", &world::GAME_WORLD_METHODS).borrowed(),
         NativeType::value("EntityId", &[]),
-        NativeType::value("SpawnDesc", &world::SPAWN_DESC_METHODS),
+        NativeType::value("Bundle", &world::BUNDLE_METHODS),
         NativeType::enumeration("GameTag", GameTag::VARIANTS),
         NativeType::new("InputSnapshot", &input::INPUT_SNAPSHOT_METHODS).borrowed(),
         NativeType::new("MoveAxes", &input::MOVE_AXES_METHODS).borrowed(),

@@ -21,7 +21,7 @@ fn game(decl: &str, ty: &str, hoist: bool) -> Scheduler {
     };
     let source = format!(
         r#"
-import viso::game::{{FixedUpdate, FixedFrame, SpawnDesc}};
+import viso::game::{{FixedUpdate, FixedFrame, Bundle}};
 
 const C: {ty} = {decl};
 
@@ -62,7 +62,7 @@ fn read(c: &mut Criterion) {
     for (name, ty, decl) in [
         ("literal", "F64", "1.5"),
         ("arith", "F64", "1.5 * 2.0 + 0.25 * 4.0 - 1.0"),
-        ("native", "SpawnDesc", "SpawnDesc::player()"),
+        ("native", "Bundle", "Bundle::player()"),
     ] {
         for (mode, hoist) in [("read", false), ("local", true)] {
             let mut game = game(decl, ty, hoist);

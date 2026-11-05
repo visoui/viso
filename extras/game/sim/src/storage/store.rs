@@ -112,6 +112,34 @@ impl Clone for Store {
     }
 }
 
+impl Store {
+    /// Takes into `into` a revision of only the columns `keep` names, with
+    /// the directory and every table's rows: what reads those components
+    /// as they were, by entity or by page, while a write of any other
+    /// column copies nothing. Its other columns hold no pages and it holds
+    /// no resource or event: read nothing else from it.
+    pub fn columns_into(&self, keep: &[ComponentId], into: &mut Store) {
+        into.pool.clone_from(&self.pool);
+        into.registry.clone_from(&self.registry);
+        into.directory.clone_from(&self.directory);
+        into.index.clone_from(&self.index);
+        into.resources.clear();
+        into.events.clear();
+        into.stamp = self.stamp;
+        into.tables.truncate(self.tables.len());
+        for (i, table) in self.tables.iter().enumerate() {
+            match into.tables.get_mut(i) {
+                Some(to) => to.clone_columns_from(table, keep),
+                None => {
+                    let mut to = Table::new(table.meta.clone(), |_| false);
+                    to.clone_columns_from(table, keep);
+                    into.tables.push(to);
+                }
+            }
+        }
+    }
+}
+
 impl Default for Store {
     fn default() -> Store {
         Store::new()
@@ -260,6 +288,12 @@ impl Store {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The entity slots the directory holds, live or free: every id's
+    /// index is below it.
+    pub fn slot_count(&self) -> usize {
+        self.directory.slot_count() as usize
     }
 
     pub fn contains(&self, id: EntityId) -> bool {
@@ -598,10 +632,15 @@ impl Store {
     pub fn commit<'a>(&mut self, writers: impl IntoIterator<Item = &'a mut Commands>) -> u32 {
         let mut skipped = 0;
         for w in writers {
+            w.register_unregistered(&mut self.registry);
             w.spawned.clear();
             for i in 0..w.ops.len() {
                 let ok = match w.ops[i] {
                     Op::Spawn { from, to, reserved } => {
+                        for k in from..to {
+                            let (c, at) = w.parts[k as usize];
+                            w.resolve_fields(c, at);
+                        }
                         self.scratch.clear();
                         let base = w.bytes.as_ptr().cast::<u8>();
                         let parts = &w.parts[from as usize..to as usize];
@@ -622,6 +661,7 @@ impl Store {
                     Op::Despawn(id) => self.despawn(w.resolve(id)),
                     Op::Insert { id, component, at } => {
                         let id = w.resolve(id);
+                        w.resolve_fields(component, at);
                         // SAFETY: the buffer holds a record of `component` at `at`.
                         id != NOBODY
                             && unsafe {
@@ -714,16 +754,11 @@ impl Store {
             "a record of `{}`",
             layout.name
         );
-        out.fill(0);
         if let Some(column) = table.meta.column(c) {
-            let row = table.row_ptr(column, at.row);
-            for f in &layout.fields {
-                let (at, n) = (f.offset as usize, f.kind.size() as usize);
-                // SAFETY: the field's bytes are written.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(row.add(at), out[at..at + n].as_mut_ptr(), n)
-                };
-            }
+            // SAFETY: the row is a written record of the layout.
+            unsafe { copy_fields(layout, table.row_ptr(column, at.row), out) };
+        } else {
+            out.fill(0);
         }
         true
     }
@@ -1069,6 +1104,33 @@ impl Store {
         })
     }
 
+    pub fn event_named(&self, name: &str) -> Option<EventId> {
+        self.registry.event_named(name)
+    }
+
+    pub fn event_layout(&self, e: EventId) -> &Layout {
+        self.registry.event_layout(e)
+    }
+
+    /// Calls `f` with each record of event type `e` sent after `after`,
+    /// oldest first, and its stamp; the record is copied into `scratch`,
+    /// padding as zeros.
+    pub fn read_events(
+        &self,
+        e: EventId,
+        after: Stamp,
+        scratch: &mut Vec<u8>,
+        mut f: impl FnMut(Stamp, &[u8]),
+    ) {
+        let layout = self.registry.event_layout(e);
+        scratch.resize(layout.size as usize, 0);
+        for (s, p) in self.events[e.0 as usize].get().since(after) {
+            // SAFETY: a written record of the event's layout.
+            unsafe { copy_fields(layout, p, scratch) };
+            f(s, scratch);
+        }
+    }
+
     /// The events of type `e` kept.
     pub fn events_kept(&self, e: EventId) -> usize {
         self.events[e.0 as usize].get().len()
@@ -1225,6 +1287,20 @@ impl<'a> TableView<'a> {
         Some(unsafe { core::slice::from_raw_parts(page.ptr().cast::<T>(), self.table.page_len(p)) })
     }
 
+    /// Copies the record of `c` in row `r` of page `p` into `out`, padding
+    /// as zeros; false for a marker or a component the table lacks.
+    pub fn read_record(&self, c: ComponentId, p: usize, r: usize, out: &mut [u8]) -> bool {
+        let Some(column) = self.table.meta.column(c) else {
+            return false;
+        };
+        let layout = self.registry.layout(c);
+        assert!(r < self.table.page_len(p) && out.len() == layout.size as usize);
+        let page = self.table.column_page(column, p);
+        // SAFETY: row `r` of the page is a written record of the layout.
+        unsafe { copy_fields(layout, page.ptr().add(r * layout.size as usize), out) };
+        true
+    }
+
     /// When page `p` of `c`'s column was last written; for a marker, when
     /// its rows were.
     pub fn stamp(&self, c: ComponentId, p: usize) -> Option<Stamp> {
@@ -1246,6 +1322,46 @@ impl<'a> TableView<'a> {
     /// When page `p`'s rows last changed: an entity came, left or moved.
     pub fn rows_stamp(&self, p: usize) -> Stamp {
         self.table.entity_page(p).stamp()
+    }
+
+    /// Whether `other`, the same table in another revision, holds page `p`
+    /// with the same rows: the very same page of entities.
+    pub fn same_rows(&self, other: &TableView<'_>, p: usize) -> bool {
+        p < other.pages()
+            && self.page_len(p) == other.page_len(p)
+            && self.table.entity_page(p).ptr_eq(other.table.entity_page(p))
+    }
+
+    /// Whether `other`, the same table in another revision, holds page `p`
+    /// of `c`'s column unchanged: the very same page.
+    pub fn same_column(&self, other: &TableView<'_>, c: ComponentId, p: usize) -> bool {
+        match (self.table.meta.column(c), other.table.meta.column(c)) {
+            (Some(a), Some(b)) => {
+                p < other.pages()
+                    && other.table.col(b).pages.len() > p
+                    && self
+                        .table
+                        .column_page(a, p)
+                        .ptr_eq(other.table.column_page(b, p))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Copies the fields of the record of `layout` at `src` into `out`, its
+/// padding as zeros.
+///
+/// # Safety
+///
+/// `src` is a record of `layout` whose fields are written; `out` is as
+/// long as the record.
+pub(crate) unsafe fn copy_fields(layout: &Layout, src: *const u8, out: &mut [u8]) {
+    out.fill(0);
+    for f in &layout.fields {
+        let (at, n) = (f.offset as usize, f.kind.size() as usize);
+        // SAFETY: the field's bytes are written and lie in both records.
+        unsafe { core::ptr::copy_nonoverlapping(src.add(at), out[at..at + n].as_mut_ptr(), n) };
     }
 }
 

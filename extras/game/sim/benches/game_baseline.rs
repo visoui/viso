@@ -22,7 +22,7 @@ use viso_game::Scheduler;
 mod herd;
 
 const STATICS: &str = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc, GameTag};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag};
 import viso::math::Vec3F32;
 
 export system Level implements Startup + FixedUpdate {
@@ -30,11 +30,11 @@ export system Level implements Startup + FixedUpdate {
         let tile = Vec3F32::new(1.0f32, 1.0f32, 1.0f32);
         for i in 0..100000 {
             let at = Vec3F32::new((i % 317) as F32, 0.0f32, (i / 317) as F32);
-            cx.spawn(SpawnDesc::block(tile).at(at));
+            cx.spawn(Bundle::block(tile).at(at));
         }
         for i in 0..1000 {
             let at = Vec3F32::new(((i * 37) % 317) as F32 + 0.25f32, 1.4f32, ((i * 101) % 315) as F32);
-            cx.spawn(SpawnDesc::player().at(at).tag(GameTag::enemy));
+            cx.spawn(Bundle::player().at(at).tag(GameTag::enemy));
         }
     }
 
@@ -83,8 +83,8 @@ fn game(source: &str, native: bool) -> Scheduler {
 
 fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
     let encoded = game.snapshot().encode().len();
-    let entities = game.world().entities().len() + game.world().components().len();
-    println!("{name}: {entities} entities and components, snapshot {encoded} bytes encoded");
+    let entities = game.world().store().len();
+    println!("{name}: {entities} entities, snapshot {encoded} bytes encoded");
     // The dev history keeps a snapshot every quarter second over 10 s; each
     // one taken before a tick that writes holds its own copy of the world.
     let kept = 40;

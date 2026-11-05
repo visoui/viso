@@ -1,57 +1,65 @@
-//! The Native World of `viso::game`: entities, their bodies and tags, the
-//! command buffer Simulation hooks write through, the physics step and the
-//! seeded random source.
+//! The Native World of `viso::game`: one entity space in a paged store, the
+//! physics state among its components, the physics step and the seeded
+//! random source.
 //!
-//! A hook reads the world as it was committed and writes commands: `spawn`,
-//! `walk`, `jump`, `teleport` and `remove` are buffered under the issuing
-//! system, and a faulting hook's commands are discarded with its state writes.
-//! The scheduler commits the buffer at fixed points of a tick, merged in
-//! `(system, sequence)` order, so the result depends on system order alone,
-//! never on which hook ran first:
+//! A Simulation hook is a transaction over the store:
 //!
-//! - `walk` and `jump` add up;
-//! - `teleport` sets the position, the last one winning, and puts the body at
-//!   rest; the frame does not interpolate across it;
-//! - `remove` ends the entity, and every later command naming it is skipped;
-//! - `spawn` returns the entity's [`EntityId`] at once; the body exists from
-//!   the commit, so reads before it see nothing.
+//! - component writes go in place and are logged: `walk` and `jump` add to
+//!   the `Character`'s `walk` and `jump`, `teleport` sets the `Transform`,
+//!   `set` replaces a component the entity holds; a later system of the
+//!   phase reads what an earlier one wrote;
+//! - structural commands (`spawn`, `create`, `remove`, `set` of a component
+//!   the entity lacks, `unset`) go into the hook's command buffer and commit
+//!   at the phase's commit point, merged in system order;
+//! - `spawn` returns the entity's [`EntityId`] at once; it is alive from the
+//!   commit;
+//! - a faulting hook's writes are undone from the log, newest first, and
+//!   its commands, reservations and draws are dropped.
 //!
-//! An `EntityId` is a slot and a generation: a removed entity's slot is reused
-//! with the next generation, so a stale id never names a new entity. Queries
-//! list entities in allocation (commit) order.
+//! An `EntityId` is a slot and a generation: a removed entity's slot is
+//! reused with the next generation, so a stale id never names a new entity.
+//! Queries list entities in query order: table creation order, then row.
 //!
-//! The physics step is the world's [`Physics`] engine's, [`Kinematic`]
-//! unless the host installed another: behaviors steer first, the engine
-//! moves the bodies, and the world reports the contacts that began, between
-//! a character and a sensor or another character, earlier allocation first.
-//!
-//! The committed state is shared with snapshots and copied only when a commit
-//! or step changes it.
+//! The physics step loads the bodies (entities holding a `Transform`, a
+//! `Body` and a `Collider`) into the engine's scratch, steps them with the
+//! world's [`Physics`] engine, [`Kinematic`] unless the host installed
+//! another, and writes back what moved; the world reports the contacts that
+//! began, between a character and a sensor or another character, earlier in
+//! query order first.
 
-use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 
-use super::ecs::{self, Commands, ComponentId, ComponentStore, Hierarchy, Moment, Propagation};
-pub use super::entity::EntityId;
-use super::kit::Model;
-use super::kit::steer::{self, Control};
-use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
-use viso_behavior::codec::{canonical_f32_bits, malformed, read_list, read_u32_varint, write_list};
 use viso_behavior::native::{
-    Determinism, NativeError, NativeFunction, NativeObject, NativeValue, Obj, SchemaTy, Vec3,
+    Determinism, Generic, NativeError, NativeFunction, NativeObject, NativeValue, Obj, SchemaTy,
+    TypeKey, TypeParam, Vec3,
 };
 use viso_behavior::schema_enum;
 use viso_behavior::{Aggregate, Value};
-use viso_ende::{DecodeError, Decoder, Encoder};
+use viso_ende::{Decoder, Encoder};
+use viso_math::Vec2;
 
+pub use super::entity::EntityId;
+use super::kit::Model;
+use super::kit::steer::{self, Control, Routes, Steer};
+use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
+use crate::storage::{
+    Commands, Component, ComponentId, Resource, ResourceId, Stamp, Store, TableId, Txn, UndoLog,
+};
+
+mod bodies;
+mod components;
 mod records;
 
+pub(crate) use bodies::Bodies;
+pub use components::{
+    Appearance, Body, Character, Collider, Facing, GlobalTransform, Joint, NOBODY, Parent, Tags,
+    Transform, Velocity,
+};
 pub(crate) use records::FIELD_TYPES;
 pub use records::{COMPONENT_DERIVE, EVENT_DERIVE};
 
@@ -66,6 +74,14 @@ const SKIN: f32 = 1e-3;
 /// metres: a terrain terrace or a kerb, not a wall. A character lower than
 /// twice this steps at most half its height.
 pub const STEP_UP: f32 = 0.55;
+
+/// The phases of a tick, as stamps number them.
+pub(crate) const START_PHASE: u8 = 0;
+pub(crate) const FIXED_PHASE: u8 = 1;
+pub(crate) const PRE_PHASE: u8 = 2;
+pub(crate) const PHYSICS_PHASE: u8 = 3;
+pub(crate) const COLLISION_PHASE: u8 = 4;
+pub(crate) const POST_PHASE: u8 = 5;
 
 /// A game tag: a variant index of the package's tag enum, below 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -122,458 +138,247 @@ pub enum BodyKind {
 }
 
 impl BodyKind {
-    fn from_index(index: i64) -> Option<BodyKind> {
+    pub(crate) fn from_index(index: i64) -> Option<BodyKind> {
         [BodyKind::Character, BodyKind::Block, BodyKind::Sensor]
             .get(usize::try_from(index).ok()?)
             .copied()
     }
 }
 
-/// What to spawn: a body's kind, place, half extents, tags and model.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpawnDesc {
-    kind: BodyKind,
-    at: [f32; 3],
-    half: [f32; 3],
+/// What to spawn: an optional body (its kind and half extents), its place,
+/// tags and model, and the package's components.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bundle {
+    body: Option<(BodyKind, [f32; 3])>,
+    at: Option<[f32; 3]>,
     tags: u64,
     model: Model,
+    /// The package's components: each record's key and value.
+    parts: Vec<(i64, Value)>,
 }
 
-impl SpawnDesc {
+impl Bundle {
     /// The full path of its native value type.
-    pub const PATH: &'static str = "viso::game::SpawnDesc";
+    pub const PATH: &'static str = "viso::game::Bundle";
 
     /// A body of `kind` and full `size` at the origin, without tags; a
     /// negative size counts as its magnitude.
-    pub fn new(kind: BodyKind, size: Vec3) -> SpawnDesc {
+    pub fn new(kind: BodyKind, size: Vec3) -> Bundle {
         let half = |v: f32| v.abs() * 0.5;
-        SpawnDesc {
-            kind,
-            at: [0.0; 3],
-            half: [half(size.x), half(size.y), half(size.z)],
+        Bundle {
+            body: Some((kind, [half(size.x), half(size.y), half(size.z)])),
+            at: None,
             tags: 0,
             model: Model::Auto,
+            parts: Vec::new(),
+        }
+    }
+
+    /// No body and no component.
+    pub fn empty() -> Bundle {
+        Bundle {
+            body: None,
+            at: None,
+            tags: 0,
+            model: Model::Auto,
+            parts: Vec::new(),
         }
     }
 
     /// The player-sized character: 0.8 × 1.8 × 0.8.
-    pub fn player() -> SpawnDesc {
-        SpawnDesc::new(BodyKind::Character, Vec3::new(0.8, 1.8, 0.8))
+    pub fn player() -> Bundle {
+        Bundle::new(BodyKind::Character, Vec3::new(0.8, 1.8, 0.8))
     }
 
     /// Placed with its centre at `at`.
-    pub fn at(self, at: Vec3) -> SpawnDesc {
-        SpawnDesc {
-            at: at.to_array(),
+    pub fn at(self, at: Vec3) -> Bundle {
+        Bundle {
+            at: Some(at.to_array()),
             ..self
         }
     }
 
     /// Carrying `tag` as well.
-    pub fn tag(self, tag: Tag) -> SpawnDesc {
-        SpawnDesc {
+    pub fn tag(self, tag: Tag) -> Bundle {
+        Bundle {
             tags: self.tags | tag.bit(),
             ..self
         }
     }
 
     /// Drawn as `model`.
-    pub fn model(self, model: Model) -> SpawnDesc {
-        SpawnDesc { model, ..self }
+    pub fn model(self, model: Model) -> Bundle {
+        Bundle { model, ..self }
+    }
+
+    /// With the package's component of record `key`, `value`, replacing one
+    /// of that record it held.
+    fn with(mut self, key: i64, value: Value) -> Bundle {
+        self.parts.retain(|(k, _)| *k != key);
+        self.parts.push((key, value));
+        self
+    }
+
+    /// What it is, if it is a body.
+    pub fn kind(&self) -> Option<BodyKind> {
+        self.body.map(|(kind, _)| kind)
     }
 }
 
-impl NativeValue for SpawnDesc {
-    const TY: SchemaTy = SchemaTy::Value(SpawnDesc::PATH);
+impl NativeValue for Bundle {
+    const TY: SchemaTy = SchemaTy::Value(Bundle::PATH);
 
-    fn from_value(value: &Value) -> Option<SpawnDesc> {
+    fn from_value(value: &Value) -> Option<Bundle> {
         let Value::Agg(agg) = value else {
             return None;
         };
-        let [kind, ax, ay, az, hx, hy, hz, tags, model] = &agg.fields[..] else {
+        let [kind, ax, ay, az, hx, hy, hz, placed, tags, model, parts] = &agg.fields[..] else {
             return None;
         };
         let f = |v: &Value| v.as_float().map(|v| v as f32);
-        Some(SpawnDesc {
-            kind: BodyKind::from_index(kind.as_int()?)?,
-            at: [f(ax)?, f(ay)?, f(az)?],
-            half: [f(hx)?, f(hy)?, f(hz)?],
+        let kind = kind.as_int()?;
+        let body = match kind {
+            -1 => None,
+            k => Some((BodyKind::from_index(k)?, [f(hx)?, f(hy)?, f(hz)?])),
+        };
+        let Value::List(parts) = parts else {
+            return None;
+        };
+        let parts = parts
+            .iter()
+            .map(|p| match p {
+                Value::Agg(pair) => match &pair.fields[..] {
+                    [key, value] => Some((key.as_int()?, value.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Bundle {
+            body,
+            at: (placed.as_int()? != 0).then_some([f(ax)?, f(ay)?, f(az)?]),
             tags: tags.as_int()? as u64,
             model: Model::from_index(model.as_int()?)?,
+            parts,
         })
     }
 
     fn into_value(self) -> Value {
         let f = |v: f32| Value::Float(f64::from(v));
-        let [ax, ay, az] = self.at;
-        let [hx, hy, hz] = self.half;
+        let [ax, ay, az] = self.at.unwrap_or([0.0; 3]);
+        let (kind, [hx, hy, hz]) = match self.body {
+            Some((kind, half)) => (kind as i64, half),
+            None => (-1, [0.0; 3]),
+        };
+        let parts: Vec<Value> = self
+            .parts
+            .into_iter()
+            .map(|(key, value)| {
+                Value::record(viso_behavior::Fields::from([Value::Int(key), value]))
+            })
+            .collect();
         Value::Agg(Rc::new(Aggregate {
             tag: 0,
             fields: viso_behavior::Fields::from([
-                Value::Int(self.kind as i64),
+                Value::Int(kind),
                 f(ax),
                 f(ay),
                 f(az),
                 f(hx),
                 f(hy),
                 f(hz),
+                Value::Int(i64::from(self.at.is_some())),
                 Value::Int(self.tags as i64),
                 Value::Int(self.model as i64),
+                Value::List(Rc::new(parts)),
             ]),
         }))
     }
 }
 
-/// The committed state of a world, column by slot.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(super) struct Bodies {
-    /// The entity each slot's body is, or was: the slot is the entity's
-    /// index, which the component store allocates.
-    pub(super) ids: Vec<EntityId>,
-    /// Whether the slot holds a live body.
-    pub(super) alive: Vec<bool>,
-    pub(super) kind: Vec<BodyKind>,
-    pub(super) tags: Vec<u64>,
-    pub(super) half: Vec<[f32; 3]>,
-    pub(super) pos: Vec<[f32; 3]>,
-    pub(super) prev: Vec<[f32; 3]>,
-    pub(super) vel: Vec<[f32; 3]>,
-    /// The committed `walk` (x, z) and `jump` (y) the next step consumes.
-    pub(super) push: Vec<[f32; 3]>,
-    pub(super) floor: Vec<bool>,
-    /// The model each body is drawn as.
-    pub(super) model: Vec<Model>,
-    /// The horizontal direction each body faces, a unit `(x, z)`.
-    pub(super) facing: Vec<[f32; 2]>,
-    /// What steers each body besides its systems' `walk`.
-    pub(super) control: Vec<Control>,
-    /// Live slots in allocation order.
-    pub(super) order: Vec<u32>,
-    /// The pairs in contact after the last step, ascending.
-    pub(super) contacts: Vec<(EntityId, EntityId)>,
+fn write_id(enc: &mut Encoder, id: EntityId) {
+    enc.write_varint(u64::from(id.index()));
+    enc.write_varint(u64::from(id.generation()));
 }
 
-impl Bodies {
-    pub(super) fn slots(&self) -> usize {
-        self.ids.len()
-    }
+fn read_id(dec: &mut Decoder<'_>) -> Option<EntityId> {
+    let index = u32::try_from(dec.read_varint().ok()?).ok()?;
+    let generation = u32::try_from(dec.read_varint().ok()?).ok()?;
+    Some(EntityId::new(index, generation))
+}
 
-    /// The slot of `id` if it names a live entity.
-    fn live(&self, id: EntityId) -> Option<usize> {
-        let slot = id.index as usize;
-        (slot < self.slots() && self.alive[slot] && self.ids[slot] == id).then_some(slot)
-    }
+/// The pairs of bodies in contact after the last step, ascending: what a
+/// step's contacts are new against.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Contacts(pub(crate) Vec<(EntityId, EntityId)>);
 
-    pub(super) fn id(&self, slot: usize) -> EntityId {
-        self.ids[slot]
-    }
+impl Resource for Contacts {
+    const NAME: &'static str = "viso::game::physics::Contacts";
 
-    /// Makes room for `slots` entity slots, the new ones empty.
-    pub(super) fn grow(&mut self, slots: usize) {
-        for slot in self.slots()..slots {
-            self.ids.push(EntityId::new(slot as u32, 0));
-            self.alive.push(false);
-            self.kind.push(BodyKind::Character);
-            self.tags.push(0);
-            self.half.push([0.0; 3]);
-            self.pos.push([0.0; 3]);
-            self.prev.push([0.0; 3]);
-            self.vel.push([0.0; 3]);
-            self.push.push([0.0; 3]);
-            self.floor.push(false);
-            self.model.push(Model::Auto);
-            self.facing.push(FORWARD);
-            self.control.push(Control::None);
+    fn save(&self, out: &mut Vec<u8>) -> bool {
+        let mut enc = Encoder::new();
+        enc.write_varint(self.0.len() as u64);
+        for &(a, b) in &self.0 {
+            write_id(&mut enc, a);
+            write_id(&mut enc, b);
         }
-    }
-
-    /// Whether the slots overlap by more than nothing on `axis` and more than
-    /// [`SKIN`] on the others.
-    pub(super) fn overlap(&self, a: usize, b: usize, axis: usize) -> bool {
-        (0..3).all(|i| {
-            let reach = self.half[a][i] + self.half[b][i];
-            let reach = if i == axis { reach } else { reach - SKIN };
-            (self.pos[a][i] - self.pos[b][i]).abs() < reach
-        })
-    }
-
-    /// Stops `slot`, moving at `speed` along `axis`, at the face of block
-    /// `other`; a block below sets `on_floor`.
-    pub(super) fn resolve(&mut self, slot: usize, other: usize, axis: usize, speed: f32) {
-        let reach = self.half[slot][axis] + self.half[other][axis];
-        if speed > 0.0 {
-            self.pos[slot][axis] = self.pos[other][axis] - reach;
-        } else {
-            self.pos[slot][axis] = self.pos[other][axis] + reach;
-            if axis == 1 {
-                self.floor[slot] = true;
-            }
-        }
-        self.vel[slot][axis] = 0.0;
-    }
-
-    /// Lifts `slot`, standing on the floor and moving along the horizontal
-    /// `axis` into block `other`, onto the block's top when the ledge is no
-    /// higher than [`STEP_UP`] (or half the character's height) and no block
-    /// in `order` would overlap it there; whether it did.
-    pub(super) fn step_up(
-        &mut self,
-        slot: usize,
-        other: usize,
-        axis: usize,
-        order: &[u32],
-    ) -> bool {
-        // Over the ledge by no more than the skin, it would not stand on it.
-        let reach = self.half[slot][axis] + self.half[other][axis];
-        let depth = reach - (self.pos[slot][axis] - self.pos[other][axis]).abs();
-        if !self.floor[slot] || depth <= SKIN {
-            return false;
-        }
-        let half = self.half[slot][1];
-        let feet = self.pos[slot][1] - half;
-        let rise = self.pos[other][1] + self.half[other][1] - feet;
-        if !(rise > 0.0 && rise <= STEP_UP.min(half)) {
-            return false;
-        }
-        let from = self.pos[slot][1];
-        self.pos[slot][1] = self.pos[other][1] + (half + self.half[other][1]);
-        let blocked = order.iter().any(|&o| {
-            let o = o as usize;
-            self.kind[o] == BodyKind::Block && self.overlap(slot, o, axis)
-        });
-        if blocked {
-            self.pos[slot][1] = from;
-            return false;
-        }
-        self.vel[slot][1] = 0.0;
+        out.extend_from_slice(&enc.into_bytes());
         true
     }
 
-    /// Whether the slots overlap at all.
-    pub(super) fn touch(&self, a: usize, b: usize) -> bool {
-        (0..3).all(|i| (self.pos[a][i] - self.pos[b][i]).abs() < self.half[a][i] + self.half[b][i])
-    }
-
-    /// Checks the columns agree: equal lengths, each slot's entity of its
-    /// index, and every live slot in order exactly once.
-    pub(super) fn is_consistent(&self) -> bool {
-        let n = self.slots();
-        let lengths = [
-            self.alive.len(),
-            self.kind.len(),
-            self.tags.len(),
-            self.half.len(),
-            self.pos.len(),
-            self.prev.len(),
-            self.vel.len(),
-            self.push.len(),
-            self.floor.len(),
-            self.model.len(),
-            self.facing.len(),
-            self.control.len(),
-        ];
-        if lengths.iter().any(|&l| l != n) {
-            return false;
+    fn load(bytes: &[u8]) -> Option<Contacts> {
+        let mut dec = Decoder::new(bytes);
+        let n = dec.read_count(1 << 24).ok()?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push((read_id(&mut dec)?, read_id(&mut dec)?));
         }
-        let mut seen = vec![false; n];
-        for &slot in &self.order {
-            let slot = slot as usize;
-            if slot >= n || seen[slot] || !self.alive[slot] {
-                return false;
-            }
-            seen[slot] = true;
-        }
-        seen == self.alive
-            && self
-                .ids
-                .iter()
-                .enumerate()
-                .all(|(slot, id)| id.index as usize == slot)
-            && self.contacts.windows(2).all(|w| w[0] < w[1])
+        dec.finish().ok()?;
+        out.windows(2).all(|w| w[0] < w[1]).then_some(Contacts(out))
     }
 }
 
-impl Bodies {
-    /// Writes the bodies canonically: slot by slot, floats by their bits.
-    pub(super) fn encode(&self, enc: &mut Encoder) {
-        let f = |enc: &mut Encoder, v: &[f32; 3]| {
-            for &c in v {
-                enc.write_u32(canonical_f32_bits(c));
-            }
-        };
-        enc.write_varint(self.slots() as u64);
-        for slot in 0..self.slots() {
-            enc.write_varint(u64::from(self.ids[slot].generation));
-            enc.write_bool(self.alive[slot]);
-            enc.write_u8(self.kind[slot] as u8);
-            enc.write_u64(self.tags[slot]);
-            f(enc, &self.half[slot]);
-            f(enc, &self.pos[slot]);
-            f(enc, &self.prev[slot]);
-            f(enc, &self.vel[slot]);
-            f(enc, &self.push[slot]);
-            enc.write_bool(self.floor[slot]);
-            enc.write_u8(self.model[slot] as u8);
-            for c in self.facing[slot] {
-                enc.write_u32(canonical_f32_bits(c));
-            }
-            self.control[slot].encode(enc);
-        }
-        let id = |enc: &mut Encoder, id: &EntityId| {
-            enc.write_varint(u64::from(id.index));
-            enc.write_varint(u64::from(id.generation));
-        };
-        write_list(enc, &self.order, |enc, &s| enc.write_varint(u64::from(s)));
-        write_list(enc, &self.contacts, |enc, (a, b)| {
-            id(enc, a);
-            id(enc, b);
-        });
-    }
-
-    /// Reads bodies [`Bodies::encode`] wrote, checking they agree.
-    pub(super) fn decode(dec: &mut Decoder<'_>) -> Result<Bodies, DecodeError> {
-        fn f(dec: &mut Decoder<'_>) -> Result<[f32; 3], DecodeError> {
-            let mut v = [0.0; 3];
-            for c in &mut v {
-                *c = f32::from_bits(dec.read_u32()?);
-            }
-            Ok(v)
-        }
-        fn id(dec: &mut Decoder<'_>) -> Result<EntityId, DecodeError> {
-            Ok(EntityId {
-                index: read_u32_varint(dec)?,
-                generation: read_u32_varint(dec)?,
-            })
-        }
-        let mut b = Bodies::default();
-        for slot in 0..dec.read_varint()? {
-            let slot = u32::try_from(slot).map_err(|_| malformed(dec))?;
-            b.ids.push(EntityId::new(slot, read_u32_varint(dec)?));
-            b.alive.push(dec.read_bool()?);
-            let kind = BodyKind::from_index(i64::from(dec.read_u8()?));
-            b.kind.push(kind.ok_or_else(|| malformed(dec))?);
-            b.tags.push(dec.read_u64()?);
-            b.half.push(f(dec)?);
-            b.pos.push(f(dec)?);
-            b.prev.push(f(dec)?);
-            b.vel.push(f(dec)?);
-            b.push.push(f(dec)?);
-            b.floor.push(dec.read_bool()?);
-            let model = Model::from_index(i64::from(dec.read_u8()?));
-            b.model.push(model.ok_or_else(|| malformed(dec))?);
-            let facing = [
-                f32::from_bits(dec.read_u32()?),
-                f32::from_bits(dec.read_u32()?),
-            ];
-            b.facing.push(facing);
-            b.control.push(Control::decode(dec)?);
-        }
-        b.order = read_list(dec, read_u32_varint)?;
-        b.contacts = read_list(dec, |dec| Ok((id(dec)?, id(dec)?)))?;
-        if !b.is_consistent() {
-            return Err(malformed(dec));
-        }
-        Ok(b)
-    }
-}
-
-/// A buffered world command.
-#[derive(Debug, Clone)]
-pub(crate) enum Command {
-    Spawn(EntityId, SpawnDesc),
-    Walk(EntityId, f32, f32),
-    Jump(EntityId, f32),
-    Teleport(EntityId, [f32; 3]),
-    /// Steers the entity by a behavior from the commit on, or stops one.
-    Control(EntityId, Control),
-    /// Adds to a vehicle's throttle and steer, making the entity one.
-    Drive(EntityId, f32, f32),
-}
-
-/// The committed bodies as a Rust system reads them, by entity: every
-/// body is an entity of the component store, so components and bodies
-/// share ids. A body spawned this tick appears from its commit on.
+/// The built-in components' and resources' ids, the same in every store a
+/// world makes.
 #[derive(Debug, Clone, Copy)]
-pub struct BodyView<'a> {
-    b: &'a Bodies,
+pub(crate) struct Ids {
+    pub(crate) transform: ComponentId,
+    pub(crate) global: ComponentId,
+    pub(crate) velocity: ComponentId,
+    pub(crate) body: ComponentId,
+    pub(crate) collider: ComponentId,
+    pub(crate) character: ComponentId,
+    pub(crate) tags: ComponentId,
+    pub(crate) appearance: ComponentId,
+    pub(crate) facing: ComponentId,
+    pub(crate) steer: ComponentId,
+    pub(crate) routes: ResourceId,
 }
 
-impl<'a> BodyView<'a> {
-    pub(crate) fn new(b: &'a Bodies) -> BodyView<'a> {
-        BodyView { b }
-    }
-
-    /// The live bodies.
-    pub fn len(&self) -> usize {
-        self.b.order.len()
-    }
-
-    /// Whether no body lives.
-    pub fn is_empty(&self) -> bool {
-        self.b.order.is_empty()
-    }
-
-    /// The live bodies' entities, in allocation order.
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = EntityId> + 'a {
-        let b = self.b;
-        b.order.iter().map(move |&slot| b.ids[slot as usize])
-    }
-
-    /// Whether `id` is a live body.
-    pub fn contains(&self, id: EntityId) -> bool {
-        self.b.live(id).is_some()
-    }
-
-    /// What `id` is, if it is a live body.
-    pub fn kind(&self, id: EntityId) -> Option<BodyKind> {
-        self.b.live(id).map(|s| self.b.kind[s])
-    }
-
-    /// Its tags, one bit per tag variant.
-    pub fn tags(&self, id: EntityId) -> Option<u64> {
-        self.b.live(id).map(|s| self.b.tags[s])
-    }
-
-    /// Whether it is a live body tagged `tag`.
-    pub fn has_tag(&self, id: EntityId, tag: Tag) -> bool {
-        self.tags(id).is_some_and(|t| t & tag.bit() != 0)
-    }
-
-    /// Its half extents, the collider's.
-    pub fn half_extents(&self, id: EntityId) -> Option<[f32; 3]> {
-        self.b.live(id).map(|s| self.b.half[s])
-    }
-
-    /// Its committed position.
-    pub fn position(&self, id: EntityId) -> Option<[f32; 3]> {
-        self.b.live(id).map(|s| self.b.pos[s])
-    }
-
-    /// Its velocity after the last step.
-    pub fn velocity(&self, id: EntityId) -> Option<[f32; 3]> {
-        self.b.live(id).map(|s| self.b.vel[s])
-    }
-
-    /// Whether it stood on something after the last step.
-    pub fn on_floor(&self, id: EntityId) -> bool {
-        self.b.live(id).is_some_and(|s| self.b.floor[s])
-    }
-
-    /// The horizontal direction it faces, a unit `(x, z)`.
-    pub fn facing(&self, id: EntityId) -> Option<[f32; 2]> {
-        self.b.live(id).map(|s| self.b.facing[s])
-    }
-}
-
-/// Where a hook's commands start, to discard them when it faults.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Mark {
-    commands: usize,
-    reserved: u32,
-    rng: u64,
-    /// The writer marked and its component commands; none for a mark at a
-    /// commit point, which a rollback returns to with no component command.
-    components: Option<(usize, ecs::Mark)>,
+/// A store holding no entity, the built-in components and resources
+/// registered first.
+pub(crate) fn fresh_store() -> (Store, Ids) {
+    let mut s = Store::new();
+    let c = |r: Result<ComponentId, _>| r.expect("an empty store registers anything");
+    let ids = Ids {
+        transform: c(s.register::<Transform>()),
+        global: c(s.register::<GlobalTransform>()),
+        velocity: c(s.register::<Velocity>()),
+        body: c(s.register::<Body>()),
+        collider: c(s.register::<Collider>()),
+        character: c(s.register::<Character>()),
+        tags: c(s.register::<Tags>()),
+        appearance: c(s.register::<Appearance>()),
+        facing: c(s.register::<Facing>()),
+        steer: c(s.register::<Steer>()),
+        routes: s.register_resource::<Routes>(),
+    };
+    let _ = c(s.register::<Parent>());
+    let _ = c(s.register::<Joint>());
+    s.register_resource::<Contacts>();
+    s.insert_resource(Routes::default());
+    s.insert_resource(Contacts::default());
+    (s, ids)
 }
 
 /// A live entity as the frame draws it: [`GameWorld::extract`].
@@ -595,47 +400,87 @@ pub struct Extracted {
     pub facing: [f32; 2],
 }
 
+/// Where a hook's writes start, to undo them when it faults.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HookMark {
+    writer: usize,
+    commands: usize,
+    rng: u64,
+    breaks: usize,
+}
+
+/// What the physics step keeps between steps to reuse its buffers.
+#[derive(Debug, Default)]
+struct StepScratch {
+    bodies: Bodies,
+    contacts: ContactScratch,
+}
+
+/// A page holding `Tags` as `tagged` last read it.
+#[derive(Debug, Clone, Copy)]
+struct TagPage {
+    table: TableId,
+    page: u32,
+    rows: Stamp,
+    tags: Stamp,
+    union: u64,
+}
+
+/// What propagating the global transforms keeps between ticks to reuse
+/// its buffers.
+#[derive(Debug, Default)]
+struct Propagation {
+    node: Vec<Option<(EntityId, Transform, Option<EntityId>)>>,
+    state: Vec<u8>,
+    global: Vec<Transform>,
+    path: Vec<usize>,
+    order: Vec<usize>,
+}
+
 /// A game world, behind a `viso::game::GameWorld` handle.
-#[derive(Debug)]
 pub struct GameWorld {
-    bodies: RefCell<Rc<Bodies>>,
-    commands: RefCell<Vec<(usize, Command)>>,
+    store: RefCell<Store>,
+    /// The revision the tick started from: what the frame interpolates
+    /// from.
+    prev: RefCell<Store>,
+    log: RefCell<UndoLog>,
+    /// Each writer's structural commands, by writer.
+    commands: RefCell<Vec<Commands>>,
     rng: Cell<u64>,
     /// The system whose hook is running, while one may write.
     writer: Cell<Option<usize>>,
+    /// The stamp the running hook writes at.
+    stamp: Cell<Stamp>,
+    tick: Cell<u64>,
+    phase: Cell<u8>,
     skipped: Cell<u64>,
     /// The engine stepping the bodies.
     physics: RefCell<Box<dyn Physics>>,
-    contacts: RefCell<ContactScratch>,
-    /// The component every body entity holds, which queries filter by.
-    body: ComponentId,
-    /// The committed components, shared with the snapshots holding them;
-    /// the store allocates every entity, a body's among them.
-    components: RefCell<Rc<ComponentStore>>,
-    component_commands: RefCell<Commands>,
-    /// The moment a commit lands at: what it changes is stamped with its
-    /// tick, the events it sends land at it.
-    moment: Cell<Moment>,
+    step: RefCell<StepScratch>,
+    /// The entities teleported this tick, which the frame does not
+    /// interpolate, and a bit per entity slot for each.
+    breaks: RefCell<Vec<EntityId>>,
+    broken: RefCell<Vec<u64>>,
+    /// Each page holding `Tags`, in query order, with its stamps and the
+    /// union of its rows' tags: what `tagged` skips a page by.
+    tag_pages: RefCell<Vec<TagPage>>,
+    propagation: RefCell<Propagation>,
+    ids: Ids,
     /// The package's component and event records, bound to the store.
     records: RefCell<records::Records>,
-    /// The tokens a record native lays a value out in, kept between calls.
-    record_tokens: RefCell<Vec<ecs::Token>>,
+    /// A record's bytes, kept between calls.
+    scratch: RefCell<Vec<u8>>,
 }
 
-/// The component every body entity holds.
-pub const BODY: ComponentId = ComponentId(0);
-
-/// The component type every body entity holds.
-pub const BODY_COMPONENT: &str = "viso::game::Body";
-
-/// A store holding no entity, with the body component registered first.
-fn fresh_components() -> ComponentStore {
-    let mut store = ComponentStore::new();
-    let body = store
-        .register(BODY_COMPONENT, &[])
-        .expect("an empty store registers anything");
-    debug_assert_eq!(body, BODY);
-    store
+impl core::fmt::Debug for GameWorld {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let store = self.store.borrow();
+        f.debug_struct("GameWorld")
+            .field("entities", &store.len())
+            .field("stamp", &store.stamp())
+            .field("rng", &self.rng.get())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for GameWorld {
@@ -644,31 +489,19 @@ impl Default for GameWorld {
     }
 }
 
-/// Every live character's stable key and slot, `(tags, rank, slot)`, by
-/// key.
-fn character_keys(b: &Bodies) -> Vec<(u64, u32, usize)> {
-    let mut characters: Vec<(u64, usize)> = b
-        .order
-        .iter()
-        .map(|&slot| slot as usize)
-        .filter(|&slot| b.kind[slot] == BodyKind::Character)
-        .map(|slot| (b.tags[slot], slot))
-        .collect();
-    // A stable sort keeps allocation order among equal tags.
-    characters.sort_by_key(|c| c.0);
-    let mut keys: Vec<(u64, u32, usize)> = Vec::with_capacity(characters.len());
-    for (tags, slot) in characters {
-        let rank = match keys.last() {
-            Some(&(last, rank, _)) if last == tags => rank + 1,
-            _ => 0,
-        };
-        keys.push((tags, rank, slot));
-    }
-    keys
-}
-
 impl NativeObject for GameWorld {
     const PATH: &'static str = "viso::game::GameWorld";
+}
+
+/// The bytes of `value`, a component registered as `c` in `store`, padding
+/// as zeros.
+fn record_of<T: Component>(store: &Store, c: ComponentId, value: &T) -> Vec<u8> {
+    let layout = store.layout(c);
+    let mut out = alloc::vec![0; layout.size as usize];
+    // SAFETY: `value` is a `T`, whose fields are written, of the layout `c`
+    // was registered with.
+    unsafe { crate::storage::store::copy_fields(layout, (value as *const T).cast(), &mut out) };
+    out
 }
 
 impl GameWorld {
@@ -681,27 +514,36 @@ impl GameWorld {
     /// An empty world drawing random numbers from `seed`, stepped by
     /// `physics`.
     pub fn with_physics(seed: u64, physics: Box<dyn Physics>) -> GameWorld {
+        let (store, ids) = fresh_store();
+        let mut prev = Store::new();
+        store.columns_into(&[ids.transform], &mut prev);
         GameWorld {
-            bodies: RefCell::default(),
+            prev: RefCell::new(prev),
+            store: RefCell::new(store),
+            log: RefCell::default(),
             commands: RefCell::default(),
             rng: Cell::new(seed),
             writer: Cell::new(None),
+            stamp: Cell::new(Stamp(0)),
+            tick: Cell::new(0),
+            phase: Cell::new(START_PHASE),
             skipped: Cell::new(0),
             physics: RefCell::new(physics),
-            contacts: RefCell::default(),
-            body: BODY,
-            components: RefCell::new(Rc::new(fresh_components())),
-            component_commands: RefCell::default(),
-            moment: Cell::new(Moment::default()),
+            step: RefCell::default(),
+            breaks: RefCell::default(),
+            broken: RefCell::default(),
+            tag_pages: RefCell::default(),
+            propagation: RefCell::default(),
+            ids,
             records: RefCell::default(),
-            record_tokens: RefCell::default(),
+            scratch: RefCell::default(),
         }
     }
 
     /// The engine's name and tier.
     pub fn physics(&self) -> (String, Determinism) {
         let physics = self.physics.borrow();
-        (physics.name().to_owned(), physics.determinism())
+        (physics.name().into(), physics.determinism())
     }
 
     /// A fresh engine of the kind stepping this world.
@@ -710,225 +552,271 @@ impl GameWorld {
     }
 
     /// What the engine keeps between steps, `None` when it cannot save it.
-    pub(super) fn save_physics(&self) -> Option<alloc::rc::Rc<[u8]>> {
+    pub(super) fn save_physics(&self) -> Option<Rc<[u8]>> {
         self.physics.borrow().save().map(Into::into)
+    }
+
+    /// The store: every entity and component, the resources and events.
+    pub fn store(&self) -> Ref<'_, Store> {
+        self.store.borrow()
+    }
+
+    /// Puts resource `value` in the world, as a host configuring its Rust
+    /// systems does between ticks.
+    pub fn insert_resource<R: Resource>(&self, value: R) {
+        self.store.borrow_mut().insert_resource(value);
+    }
+
+    /// Runs `f` on the store, as the scheduler runs Rust systems over it.
+    pub(crate) fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
+        f(&mut self.store.borrow_mut())
     }
 
     /// Whether `id` names a live entity.
     pub fn is_alive(&self, id: EntityId) -> bool {
-        self.components.borrow().is_alive(id)
+        self.store.borrow().contains(id)
     }
 
-    /// The position of `id` at the last tick, if it is alive.
+    /// The position of `id`, if it is alive and placed.
     pub fn position(&self, id: EntityId) -> Option<Vec3> {
-        let bodies = self.bodies.borrow();
-        bodies
-            .live(id)
-            .map(|slot| Vec3::from_array(bodies.pos[slot]))
+        self.store.borrow().get::<Transform>(id).map(|t| t.at)
     }
 
-    /// The position of `id` drawn `alpha` of the way from the previous tick
-    /// to the last, if it is alive.
+    /// The position of `id` drawn `alpha` of the way from the start of the
+    /// tick to its end, if it is alive and placed.
     pub fn interpolated(&self, id: EntityId, alpha: f32) -> Option<Vec3> {
-        let bodies = self.bodies.borrow();
-        bodies.live(id).map(|slot| {
-            Vec3::from_array(bodies.prev[slot]).lerp(Vec3::from_array(bodies.pos[slot]), alpha)
-        })
+        let to = self.position(id)?;
+        if self.is_broken(id) {
+            return Some(to);
+        }
+        let from = self.prev.borrow().get::<Transform>(id).map_or(to, |t| t.at);
+        Some(from.lerp(to, alpha))
     }
 
-    /// The live entities in allocation order.
+    /// The live entities in query order.
     pub fn entities(&self) -> Vec<EntityId> {
-        let bodies = self.bodies.borrow();
-        bodies
-            .order
-            .iter()
-            .map(|&s| bodies.id(s as usize))
-            .collect()
+        let store = self.store.borrow();
+        let mut out = Vec::with_capacity(store.len());
+        for t in store.matching(&[], &[]) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                out.extend_from_slice(table.entities(p));
+            }
+        }
+        out
     }
 
-    /// Every live entity, in allocation order, as drawn `alpha` of the way
-    /// from the previous tick to the last, into `out`, which it clears.
+    /// The live entities tagged `tag`, in query order. A page none of whose
+    /// rows holds the tag is skipped by the union of its tags, read again
+    /// only when its rows or tags changed.
+    pub fn tagged(&self, tag: Tag) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        self.each_tagged(tag.bit(), |id| out.push(id));
+        out
+    }
+
+    /// Calls `f` with every live entity holding a tag of `bits`, in query
+    /// order.
+    pub(crate) fn each_tagged(&self, bits: u64, mut f: impl FnMut(EntityId)) {
+        let store = self.store.borrow();
+        let mut cache = self.tag_pages.borrow_mut();
+        let mut k = 0;
+        for t in store.matching(&[self.ids.tags], &[]) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let (rows, stamp) = (
+                    table.rows_stamp(p),
+                    table.stamp(self.ids.tags, p).unwrap_or(Stamp(0)),
+                );
+                let tags = table.column::<Tags>(p).unwrap_or_default();
+                let fresh = cache.get(k).is_some_and(|c| {
+                    (c.table, c.page, c.rows, c.tags) == (t, p as u32, rows, stamp)
+                });
+                if !fresh {
+                    let page = TagPage {
+                        table: t,
+                        page: p as u32,
+                        rows,
+                        tags: stamp,
+                        union: tags.iter().fold(0, |u, t| u | t.bits),
+                    };
+                    match cache.get_mut(k) {
+                        Some(c) => *c = page,
+                        None => cache.push(page),
+                    }
+                }
+                k += 1;
+                if cache[k - 1].union & bits == 0 {
+                    continue;
+                }
+                for (&id, t) in table.entities(p).iter().zip(tags) {
+                    if t.bits & bits != 0 {
+                        f(id);
+                    }
+                }
+            }
+        }
+        cache.truncate(k);
+    }
+
+    /// Whether `id` was teleported this tick.
+    fn is_broken(&self, id: EntityId) -> bool {
+        let slot = id.index() as usize;
+        let marked = self
+            .broken
+            .borrow()
+            .get(slot / 64)
+            .is_some_and(|w| w >> (slot % 64) & 1 != 0);
+        marked && self.breaks.borrow().contains(&id)
+    }
+
+    fn break_at(&self, id: EntityId) {
+        let slot = id.index() as usize;
+        let mut bits = self.broken.borrow_mut();
+        if bits.len() <= slot / 64 {
+            bits.resize(slot / 64 + 1, 0);
+        }
+        bits[slot / 64] |= 1 << (slot % 64);
+        self.breaks.borrow_mut().push(id);
+    }
+
+    /// Keeps the first `len` breaks.
+    fn truncate_breaks(&self, len: usize) {
+        let mut breaks = self.breaks.borrow_mut();
+        if len >= breaks.len() {
+            return;
+        }
+        let mut bits = self.broken.borrow_mut();
+        for id in &breaks[len..] {
+            let slot = id.index() as usize;
+            bits[slot / 64] &= !(1 << (slot % 64));
+        }
+        breaks.truncate(len);
+        // A slot broken twice lost its bit with the later break.
+        for id in breaks.iter() {
+            let slot = id.index() as usize;
+            bits[slot / 64] |= 1 << (slot % 64);
+        }
+    }
+
+    /// Every live body, in query order, as drawn `alpha` of the way from
+    /// the start of the tick to its end, into `out`, which it clears. A
+    /// page whose rows the tick kept is read beside the same page of the
+    /// tick's start, and one whose `Transform` it kept too is not
+    /// interpolated at all; only a page whose rows changed looks its
+    /// bodies up by entity.
     pub fn extract(&self, alpha: f32, out: &mut Vec<Extracted>) {
         out.clear();
-        let bodies = self.bodies.borrow();
-        out.extend(bodies.order.iter().map(|&slot| {
-            let slot = slot as usize;
-            Extracted {
-                id: bodies.id(slot),
-                kind: bodies.kind[slot],
-                tags: bodies.tags[slot],
-                position: Vec3::from_array(bodies.prev[slot])
-                    .lerp(Vec3::from_array(bodies.pos[slot]), alpha),
-                half_extents: Vec3::from_array(bodies.half[slot]),
-                model: bodies.model[slot],
-                facing: bodies.facing[slot],
+        let store = self.store.borrow();
+        let prev = self.prev.borrow();
+        let any_breaks = !self.breaks.borrow().is_empty();
+        let ids = self.ids;
+        for t in store.matching(&[ids.transform, ids.body, ids.collider], &[]) {
+            let table = store.table(t);
+            let before = ((t.0 as usize) < prev.tables()).then(|| prev.table(t));
+            for p in 0..table.pages() {
+                let transform = table.column::<Transform>(p).unwrap_or_default();
+                let body = table.column::<Body>(p).unwrap_or_default();
+                let collider = table.column::<Collider>(p).unwrap_or_default();
+                let tags = table.column::<Tags>(p);
+                let appearance = table.column::<Appearance>(p);
+                let facing = table.column::<Facing>(p);
+                let same_rows = before.as_ref().is_some_and(|b| table.same_rows(b, p));
+                let still = same_rows
+                    && before
+                        .as_ref()
+                        .is_some_and(|b| table.same_column(b, ids.transform, p));
+                let from_page = match (same_rows, &before) {
+                    (true, Some(b)) => b.column::<Transform>(p),
+                    _ => None,
+                };
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    let to = transform[r].at;
+                    let position = if still || (any_breaks && self.is_broken(id)) {
+                        to
+                    } else {
+                        let from = match from_page {
+                            Some(f) => f[r].at,
+                            None => prev.get::<Transform>(id).map_or(to, |t| t.at),
+                        };
+                        from.lerp(to, alpha)
+                    };
+                    let kind =
+                        BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
+                    out.push(Extracted {
+                        id,
+                        kind,
+                        tags: tags.map_or(0, |t| t[r].bits),
+                        position,
+                        half_extents: collider[r].half,
+                        model: appearance
+                            .and_then(|a| Model::from_index(i64::from(a[r].model)))
+                            .unwrap_or(Model::Auto),
+                        facing: facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]),
+                    });
+                }
             }
-        }));
+        }
     }
 
-    /// Commands skipped because the entity they named was not alive at their
-    /// commit.
+    /// Commands skipped, and in-place writes refused, because the entity
+    /// they named was not alive.
     pub fn skipped_commands(&self) -> u64 {
-        self.skipped.get() + self.components.borrow().skipped()
+        self.skipped.get()
     }
 
-    /// Lets `system`'s hook write.
-    pub(super) fn open(&self, system: usize) {
-        self.writer.set(Some(system));
-    }
-
-    /// Ends the running hook's writes.
-    pub(super) fn close(&self) {
-        self.writer.set(None);
-    }
-
-    /// A mark at a commit point.
-    pub(super) fn mark(&self) -> Mark {
-        Mark {
-            commands: self.commands.borrow().len(),
-            reserved: self.component_commands.borrow().reserved(),
-            rng: self.rng.get(),
-            components: None,
-        }
-    }
-
-    /// A mark before `writer` runs.
-    pub(super) fn mark_for(&self, writer: usize) -> Mark {
-        Mark {
-            components: Some((writer, self.component_commands.borrow().mark(writer))),
-            ..self.mark()
-        }
-    }
-
-    /// Discards the commands and draws since `mark`.
-    pub(super) fn rollback(&self, mark: Mark) {
-        self.commands.borrow_mut().truncate(mark.commands);
-        self.rng.set(mark.rng);
-        let mut components = self.component_commands.borrow_mut();
-        components.set_reserved(mark.reserved);
-        match mark.components {
-            Some((writer, at)) => components.discard(writer, at),
-            None => components.clear(),
-        }
-    }
-
-    /// The committed components.
-    pub fn components(&self) -> Ref<'_, ComponentStore> {
-        Ref::map(self.components.borrow(), |c| &**c)
-    }
-
-    /// Starts the components afresh, as a rebuilt world does: only the
-    /// body component registered.
-    pub(super) fn reset_components(&self) {
-        self.restore_components(Rc::new(fresh_components()));
-    }
-
-    /// The committed components, shared.
-    pub(super) fn component_store(&self) -> Rc<ComponentStore> {
-        self.components.borrow().clone()
-    }
-
-    /// Replaces the committed components, dropping any buffered component
-    /// command.
-    pub(super) fn restore_components(&self, components: Rc<ComponentStore>) {
-        *self.components.borrow_mut() = components;
-        self.component_commands.borrow_mut().clear();
-    }
-
-    /// Runs `f` on the committed components, as a start registering
-    /// component types does.
-    pub(super) fn with_components_mut<R>(&self, f: impl FnOnce(&mut ComponentStore) -> R) -> R {
-        f(Rc::make_mut(&mut self.components.borrow_mut()))
-    }
-
-    /// Discards what writer `writer` wrote of components since `mark`.
-    pub(super) fn discard_components(&self, writer: usize, mark: ecs::Mark) {
-        self.component_commands.borrow_mut().discard(writer, mark);
-    }
-
-    /// Runs `f` with the component commands over the committed components.
-    pub(super) fn with_commands<R>(
-        &self,
-        f: impl FnOnce(&ComponentStore, &mut Commands) -> R,
-    ) -> R {
-        let store = self.components.borrow();
-        let mut commands = self.component_commands.borrow_mut();
-        f(&store, &mut commands)
+    fn skip(&self) {
+        self.skipped.set(self.skipped.get() + 1);
     }
 
     pub(super) fn rng(&self) -> u64 {
         self.rng.get()
     }
 
-    /// The committed state, shared.
-    pub(super) fn bodies(&self) -> Rc<Bodies> {
-        self.bodies.borrow().clone()
+    /// The stamp the running hook writes at.
+    pub(crate) fn now(&self) -> Stamp {
+        self.stamp.get()
     }
 
-    /// Runs `f` on the committed state, as a test checks it.
-    #[cfg(test)]
-    pub(super) fn with_bodies<R>(&self, f: impl FnOnce(&mut Bodies) -> R) -> R {
-        self.physics.borrow_mut().statics_changed();
-        f(Rc::make_mut(&mut self.bodies.borrow_mut()))
-    }
+    // Hooks.
 
-    /// Replaces the committed state, the random state and what the engine
-    /// keeps, dropping any buffered command; without the engine's state (a
-    /// snapshot of an engine that cannot save, or a fresh world) the engine
-    /// starts afresh over the restored bodies.
-    ///
-    /// # Errors
-    ///
-    /// The engine's state did not load: the engine starts afresh.
-    pub(super) fn restore(
-        &self,
-        bodies: Rc<Bodies>,
-        rng: u64,
-        physics: Option<&[u8]>,
-    ) -> Result<(), PhysicsError> {
-        let loaded = {
-            let mut engine = self.physics.borrow_mut();
-            let loaded = match physics {
-                Some(state) => engine.load(state),
-                None => Ok(()),
-            };
-            if physics.is_none() || loaded.is_err() {
-                *engine = engine.fork();
-            }
-            engine.statics_changed();
-            loaded
-        };
-        *self.bodies.borrow_mut() = bodies;
-        self.rng.set(rng);
-        self.commands.borrow_mut().clear();
-        self.component_commands.borrow_mut().clear();
-        loaded
-    }
-
-    /// Puts each character with a counterpart in `old` where that one was:
-    /// its position, previous position, velocity and floor contact. A
-    /// character's stable key is its tags and its rank among the live
-    /// characters with the same tags, in allocation order. Returns the
-    /// characters moved.
-    pub(super) fn carry_characters(&self, old: &Bodies) -> u32 {
-        let from = character_keys(old);
-        let to = character_keys(&self.bodies.borrow());
-        let mut bodies = self.bodies.borrow_mut();
-        let b = Rc::make_mut(&mut bodies);
-        let mut moved = 0;
-        for (tags, rank, slot) in to {
-            let Ok(i) = from.binary_search_by_key(&(tags, rank), |k| (k.0, k.1)) else {
-                continue;
-            };
-            let at = from[i].2;
-            b.pos[slot] = old.pos[at];
-            b.prev[slot] = old.prev[at];
-            b.vel[slot] = old.vel[at];
-            b.floor[slot] = old.floor[at];
-            b.facing[slot] = old.facing[at];
-            moved += 1;
+    /// Lets `writer`'s hook write, at its `order` in the phase: returns
+    /// where its writes start.
+    pub(super) fn open(&self, writer: usize, order: u16) -> HookMark {
+        self.writer.set(Some(writer));
+        let stamp = Stamp::at(self.tick.get(), self.phase.get(), order);
+        let stamp = stamp.max(self.store.borrow().stamp());
+        self.stamp.set(stamp);
+        HookMark {
+            writer,
+            commands: self.commands.borrow().get(writer).map_or(0, Commands::len),
+            rng: self.rng.get(),
+            breaks: self.breaks.borrow().len(),
         }
-        moved
+    }
+
+    /// Ends the running hook's writes: keeps them, or undoes them all when
+    /// it faulted.
+    pub(super) fn close(&self, mark: HookMark, ok: bool) {
+        self.writer.set(None);
+        let mut store = self.store.borrow_mut();
+        let mut log = self.log.borrow_mut();
+        let txn = store.resume(&mut log, self.stamp.get());
+        if ok {
+            txn.commit();
+            return;
+        }
+        txn.abort();
+        drop(log);
+        if let Some(commands) = self.commands.borrow_mut().get_mut(mark.writer) {
+            let reserved: Vec<EntityId> = commands.reservations_from(mark.commands).collect();
+            for &id in reserved.iter().rev() {
+                store.unreserve(id);
+            }
+            commands.truncate(mark.commands);
+        }
+        self.rng.set(mark.rng);
+        self.truncate_breaks(mark.breaks);
     }
 
     fn writer(&self) -> Result<usize, NativeError> {
@@ -937,68 +825,420 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the world changes only in a Simulation hook"))
     }
 
-    /// Buffers `control` for `id`: a behavior steering it from the commit
-    /// on, or none.
-    pub(super) fn control(&self, id: EntityId, control: Control) -> Result<(), NativeError> {
-        self.push(Command::Control(id, control))
+    /// Runs `f` in the running hook's transaction.
+    fn with_txn<R>(&self, f: impl FnOnce(&mut Txn<'_>) -> R) -> R {
+        let mut store = self.store.borrow_mut();
+        let mut log = self.log.borrow_mut();
+        let mut txn = store.resume(&mut log, self.stamp.get());
+        f(&mut txn)
     }
 
-    /// Buffers a vehicle's throttle and steer for `id`.
-    pub(super) fn drive(&self, id: EntityId, throttle: f32, steer: f32) -> Result<(), NativeError> {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        self.push(Command::Drive(id, finite(throttle), finite(steer)))
+    /// Runs `f` on `writer`'s command buffer.
+    fn with_commands<R>(
+        &self,
+        writer: usize,
+        f: impl FnOnce(&mut Commands) -> Result<R, NativeError>,
+    ) -> Result<R, NativeError> {
+        let mut commands = self.commands.borrow_mut();
+        if commands.len() <= writer {
+            let store = self.store.borrow();
+            let n = commands.len();
+            commands.extend((n..=writer).map(|w| store.commands(w as u32)));
+        }
+        f(&mut commands[writer])
     }
 
-    pub(super) fn push(&self, command: Command) -> Result<(), NativeError> {
-        let system = self.writer()?;
-        self.commands.borrow_mut().push((system, command));
-        Ok(())
+    /// Gives every command buffer the store's registry, as one registering
+    /// components does.
+    pub(crate) fn rebind_commands(&self) {
+        let store = self.store.borrow();
+        for c in self.commands.borrow_mut().iter_mut() {
+            c.rebind(&store);
+        }
     }
 
-    /// Buffers `commands` as writer `writer`'s, in order: a Rust system's.
-    pub(super) fn extend_commands(&self, writer: usize, commands: &mut Vec<Command>) {
-        self.commands
-            .borrow_mut()
-            .extend(commands.drain(..).map(|c| (writer, c)));
+    /// Writes `id`'s `T` in place in the running hook; false if it lacks one.
+    fn write<T: Component>(&self, id: EntityId, c: ComponentId, f: impl FnOnce(&mut T)) -> bool {
+        self.with_txn(|txn| txn.write(id, c, f)).is_some()
     }
 
-    /// Reserves the next free slot and buffers its spawn.
-    pub(super) fn spawn(&self, desc: SpawnDesc) -> Result<EntityId, NativeError> {
-        let system = self.writer()?;
-        let id = {
-            let store = self.components.borrow();
-            let mut commands = self.component_commands.borrow_mut();
-            commands
-                .spawn_now(&store, system, &[(self.body, &[])])
-                .map_err(|_| NativeError::new("the world has no free entity slot"))?
+    // Phases and commits.
+
+    /// Makes the next writes and commits land in `phase` of the tick
+    /// running.
+    pub(super) fn enter(&self, phase: u8) {
+        self.phase.set(phase);
+    }
+
+    /// Makes the next writes land in the start before tick `tick`.
+    pub(super) fn begin_start(&self, tick: u64) {
+        self.tick.set(tick);
+        self.phase.set(START_PHASE);
+    }
+
+    /// Starts tick `tick`: the frame interpolates from here, and events
+    /// older than a tick are dropped.
+    pub(super) fn begin_tick(&self, tick: u64) {
+        self.tick.set(tick);
+        self.phase.set(FIXED_PHASE);
+        let mut store = self.store.borrow_mut();
+        store.drop_events_before(Stamp::at(tick.saturating_sub(1), 0, 0));
+        store.columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        self.truncate_breaks(0);
+    }
+
+    /// Commits the buffered commands in writer order at the phase's commit
+    /// point.
+    pub(super) fn commit(&self) {
+        let mut store = self.store.borrow_mut();
+        let at = Stamp::commit(self.tick.get(), self.phase.get()).max(store.stamp());
+        store.set_stamp(at);
+        self.commit_into(&mut store);
+    }
+
+    /// Commits the buffered commands into `store`, the world's own lent to
+    /// the Rust systems, at its stamp.
+    pub(crate) fn commit_into(&self, store: &mut Store) {
+        let mut commands = self.commands.borrow_mut();
+        if commands.iter().all(Commands::is_empty) {
+            return;
+        }
+        let skipped = store.commit(commands.iter_mut());
+        self.skipped.set(self.skipped.get() + u64::from(skipped));
+    }
+
+    /// The revision at a commit point.
+    pub(crate) fn revision(&self) -> Store {
+        self.store.borrow().clone()
+    }
+
+    /// Puts `store`, of this world's build, and `rng` in place, dropping any
+    /// buffered command; without the engine's state (a snapshot of an
+    /// engine that cannot save, or a fresh world) the engine starts afresh
+    /// over the bodies.
+    ///
+    /// # Errors
+    ///
+    /// The engine's state did not load: the engine starts afresh.
+    pub(super) fn restore(
+        &self,
+        store: Store,
+        rng: u64,
+        physics: Option<&[u8]>,
+    ) -> Result<(), PhysicsError> {
+        let loaded = {
+            let mut engine = self.physics.borrow_mut();
+            let loaded = physics.map_or(Ok(()), |state| engine.load(state));
+            if physics.is_none() || loaded.is_err() {
+                *engine = engine.fork();
+            }
+            engine.statics_changed();
+            loaded
         };
-        self.commands
-            .borrow_mut()
-            .push((system, Command::Spawn(id, desc)));
+        store.columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        *self.store.borrow_mut() = store;
+        self.step.borrow_mut().bodies.invalidate();
+        self.rng.set(rng);
+        self.truncate_breaks(0);
+        for c in self.commands.borrow_mut().iter_mut() {
+            c.truncate(0);
+        }
+        self.rebind_commands();
+        loaded
+    }
+
+    /// An empty world's store, the engine started afresh, `seed` drawn
+    /// from: what a rebuilt world starts from.
+    pub(super) fn reset(&self, seed: u64) {
+        let (store, _) = fresh_store();
+        let _ = self.restore(store, seed, None);
+        *self.records.borrow_mut() = Default::default();
+    }
+
+    /// `store`, a revision of an earlier build, laid out as this world's
+    /// store is: by name, converted where a layout changed.
+    pub(crate) fn adopt(&self, store: &Store) -> Store {
+        let live = self.store.borrow();
+        if store.layouts() == live.layouts() {
+            return store.clone();
+        }
+        live.restore(&store.encode())
+            .map(|(s, _)| s)
+            .unwrap_or_else(|_| store.clone())
+    }
+
+    /// Puts each character with a counterpart in `old` where that one was:
+    /// its position, velocity, floor contact and facing. A character's
+    /// stable key is its tags and its rank among the live characters with
+    /// the same tags, in query order. Returns the characters moved.
+    pub(super) fn carry_characters(&self, old: &Store) -> u32 {
+        let from = character_keys(old, self.ids);
+        let to = character_keys(&self.store.borrow(), self.ids);
+        let mut store = self.store.borrow_mut();
+        let mut moved = 0;
+        for (tags, rank, id) in to {
+            let Ok(i) = from.binary_search_by_key(&(tags, rank), |k| (k.0, k.1)) else {
+                continue;
+            };
+            let was = from[i].2;
+            if let (Some(t), Some(mut to)) =
+                (old.get::<Transform>(was), store.get_mut::<Transform>(id))
+            {
+                to.at = t.at;
+            }
+            if let (Some(v), Some(mut to)) =
+                (old.get::<Velocity>(was), store.get_mut::<Velocity>(id))
+            {
+                *to = *v;
+            }
+            if let (Some(c), Some(mut to)) =
+                (old.get::<Character>(was), store.get_mut::<Character>(id))
+            {
+                to.on_floor = c.on_floor;
+            }
+            if let (Some(f), Some(mut to)) = (old.get::<Facing>(was), store.get_mut::<Facing>(id)) {
+                *to = *f;
+            }
+            moved += 1;
+        }
+        drop(store);
+        self.store
+            .borrow()
+            .columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        moved
+    }
+
+    // Spawns and removals.
+
+    /// Reserves the next free slot and buffers the spawn of `bundle` into
+    /// it.
+    pub(super) fn spawn(&self, bundle: Bundle) -> Result<EntityId, NativeError> {
+        let writer = self.writer()?;
+        let mut parts: Vec<(ComponentId, Vec<u8>)> = Vec::new();
+        {
+            let store = self.store.borrow();
+            let ids = self.ids;
+            let at = bundle.at.map(Vec3::from_array);
+            if let Some((kind, half)) = bundle.body {
+                parts.push((
+                    ids.transform,
+                    record_of(
+                        &store,
+                        ids.transform,
+                        &Transform::at(at.unwrap_or(Vec3::ZERO)),
+                    ),
+                ));
+                parts.push((
+                    ids.body,
+                    record_of(&store, ids.body, &Body { kind: kind as u16 }),
+                ));
+                parts.push((
+                    ids.collider,
+                    record_of(
+                        &store,
+                        ids.collider,
+                        &Collider::cuboid(Vec3::from_array(half)),
+                    ),
+                ));
+                if kind == BodyKind::Character {
+                    let velocity = Velocity {
+                        linear: Vec3::ZERO,
+                        angular: Vec3::ZERO,
+                    };
+                    parts.push((ids.velocity, record_of(&store, ids.velocity, &velocity)));
+                    parts.push((
+                        ids.character,
+                        record_of(&store, ids.character, &Character::default()),
+                    ));
+                    let facing = Facing {
+                        dir: Vec2::new(FORWARD[0], FORWARD[1]),
+                    };
+                    parts.push((ids.facing, record_of(&store, ids.facing, &facing)));
+                    parts.push((ids.steer, record_of(&store, ids.steer, &Steer::NONE)));
+                }
+            } else if let Some(at) = at {
+                parts.push((
+                    ids.transform,
+                    record_of(&store, ids.transform, &Transform::at(at)),
+                ));
+            }
+            if bundle.body.is_some() || bundle.tags != 0 {
+                let tags = Tags { bits: bundle.tags };
+                parts.push((ids.tags, record_of(&store, ids.tags, &tags)));
+            }
+            if bundle.body.is_some() || bundle.model != Model::Auto {
+                let appearance = Appearance {
+                    model: bundle.model as u16,
+                };
+                parts.push((
+                    ids.appearance,
+                    record_of(&store, ids.appearance, &appearance),
+                ));
+            }
+        }
+        for (key, value) in &bundle.parts {
+            let key = usize::try_from(*key).map_err(|_| NativeError::new("a bad record key"))?;
+            let (c, bytes) = self.record_bytes(key, value)?;
+            parts.retain(|(p, _)| *p != c);
+            parts.push((c, bytes));
+        }
+        let id = self.store.borrow_mut().reserve();
+        let parts: Vec<(ComponentId, &[u8])> = parts.iter().map(|(c, b)| (*c, &b[..])).collect();
+        let spawned = self.with_commands(writer, |commands| {
+            commands
+                .spawn_reserved(id, &parts)
+                .map_err(|e| NativeError::new(format!("{e}")))
+        });
+        if let Err(e) = spawned {
+            self.store.borrow_mut().unreserve(id);
+            return Err(e);
+        }
         Ok(id)
     }
 
-    /// Reserves the next free slot for an entity with no body and no
-    /// component: what `set` gives components.
+    /// Reserves the next free slot for an entity with no component: what
+    /// `set` gives components.
     pub(super) fn create(&self) -> Result<EntityId, NativeError> {
-        let system = self.writer()?;
-        let store = self.components.borrow();
-        self.component_commands
-            .borrow_mut()
-            .spawn_now(&store, system, &[])
-            .map_err(|_| NativeError::new("the world has no free entity slot"))
+        self.spawn(Bundle::empty())
     }
 
-    /// Ends `id`, its body and its components, at the commit.
+    /// Ends `id` and its components at the commit.
     pub(super) fn remove(&self, id: EntityId) -> Result<(), NativeError> {
-        let system = self.writer()?;
-        let store = self.components.borrow();
-        self.component_commands
-            .borrow_mut()
-            .writer(&store, system)
-            .despawn(id);
+        let writer = self.writer()?;
+        self.with_commands(writer, |commands| {
+            commands.despawn(id);
+            Ok(())
+        })
+    }
+
+    // Physics writes.
+
+    /// Adds `(x, z)` to `id`'s walk this tick; a body without a `Character`
+    /// does not walk.
+    pub(super) fn walk(&self, id: EntityId, x: f32, z: f32) -> Result<(), NativeError> {
+        self.writer()?;
+        if !self.write(id, self.ids.character, |c: &mut Character| {
+            c.walk.x += x;
+            c.walk.z += z;
+        }) {
+            self.skip();
+        }
         Ok(())
     }
+
+    /// Adds `speed` to `id`'s jump this tick.
+    pub(super) fn jump(&self, id: EntityId, speed: f32) -> Result<(), NativeError> {
+        self.writer()?;
+        if !self.write(id, self.ids.character, |c: &mut Character| c.jump += speed) {
+            self.skip();
+        }
+        Ok(())
+    }
+
+    /// Puts `id` at `to`, at rest: the frame does not interpolate across it.
+    pub(super) fn teleport(&self, id: EntityId, to: [f32; 3]) -> Result<(), NativeError> {
+        self.writer()?;
+        let ids = self.ids;
+        if !self.write(id, ids.transform, |t: &mut Transform| {
+            t.at = Vec3::from_array(to)
+        }) {
+            self.skip();
+            return Ok(());
+        }
+        self.write(id, ids.velocity, |v: &mut Velocity| {
+            v.linear = Vec3::ZERO;
+            v.angular = Vec3::ZERO;
+        });
+        self.write(id, ids.character, |c: &mut Character| c.on_floor = false);
+        self.write(id, ids.steer, |s: &mut Steer| {
+            if s.mode == 4 {
+                s.drive = 0.0;
+            }
+        });
+        self.break_at(id);
+        Ok(())
+    }
+
+    /// Where `id` is, or, spawned by writer `writer`'s hook and placed at
+    /// its commit, will be.
+    fn placed(&self, writer: usize, id: EntityId) -> Option<Vec3> {
+        self.position(id).or_else(|| {
+            self.with_commands(writer, |c| Ok(c.pending_part::<Transform>(id)))
+                .ok()
+                .flatten()
+                .map(|t| t.at)
+        })
+    }
+
+    /// `id`'s `Steer` as this hook left it: the store's, or the one its
+    /// commands give it.
+    fn steer_of(&self, writer: usize, id: EntityId) -> Option<Steer> {
+        let pending = self
+            .with_commands(writer, |c| Ok(c.pending_part::<Steer>(id)))
+            .ok()
+            .flatten();
+        pending.or_else(|| self.store.borrow().get::<Steer>(id).copied())
+    }
+
+    /// Sets `id`'s `Steer` to `steer`: in place if it holds one and no
+    /// command of this hook gives it another, else at the commit.
+    fn set_steer(&self, writer: usize, id: EntityId, steer: Steer) -> Result<(), NativeError> {
+        let pending = self
+            .with_commands(writer, |c| Ok(c.pending_part::<Steer>(id).is_some()))
+            .unwrap_or(false);
+        if !pending && self.write(id, self.ids.steer, |s: &mut Steer| *s = steer) {
+            return Ok(());
+        }
+        self.with_commands(writer, |c| {
+            c.insert(id, steer);
+            Ok(())
+        })
+    }
+
+    /// Steers `id` by `control` from now on, or stops one steering it.
+    pub(super) fn control(&self, id: EntityId, control: Control) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        let Some(at) = self.placed(writer, id) else {
+            self.skip();
+            return Ok(());
+        };
+        let mut control = control.anchored(at.to_array());
+        if let Control::Patrol(p) = &mut control {
+            let routes = self.ids.routes;
+            p.id = self.with_txn(|txn| {
+                txn.resource_mut::<Routes>(routes)
+                    .map_or(0, |r| r.intern(&p.route))
+            });
+        }
+        self.set_steer(writer, id, control.to_steer())
+    }
+
+    /// Adds a vehicle's throttle and steer to `id`, making it one.
+    pub(super) fn drive(&self, id: EntityId, throttle: f32, steer: f32) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        if self.placed(writer, id).is_none() {
+            self.skip();
+            return Ok(());
+        }
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (throttle, turn) = (finite(throttle), finite(steer));
+        let s = match self.steer_of(writer, id) {
+            Some(s) if s.mode == 4 => Steer {
+                throttle: s.throttle + throttle,
+                turn: s.turn + turn,
+                ..s
+            },
+            _ => Steer {
+                mode: 4,
+                throttle,
+                turn,
+                ..Steer::NONE
+            },
+        };
+        self.set_steer(writer, id, s)
+    }
+
+    // Random numbers.
 
     /// The next random 64 bits.
     fn next(&self) -> Result<u64, NativeError> {
@@ -1006,10 +1246,12 @@ impl GameWorld {
         Ok(draw(&self.rng))
     }
 
-    /// The facing of `id`, if it is alive.
+    /// The facing of `id`, if it is alive and faces.
     pub fn facing(&self, id: EntityId) -> Option<[f32; 2]> {
-        let bodies = self.bodies.borrow();
-        bodies.live(id).map(|slot| bodies.facing[slot])
+        self.store
+            .borrow()
+            .get::<Facing>(id)
+            .map(|f| [f.dir.x, f.dir.y])
     }
 
     /// A uniform `F64` in `[0, 1)`.
@@ -1034,206 +1276,193 @@ impl GameWorld {
         }
     }
 
-    /// Makes the next commits land at `point` of `tick`.
-    pub(super) fn stamp(&self, tick: u64, point: u8) {
-        self.moment.set(Moment::new(tick, point));
-    }
-
-    /// Makes the next commits land at `point` of the tick running.
-    pub(super) fn enter(&self, point: u8) {
-        let tick = self.moment.get().tick;
-        self.moment.set(Moment::new(tick, point));
-    }
-
-    /// Recomputes the global poses of the entity hierarchy, if the
-    /// components hold one, stamped with the tick running.
-    pub(super) fn propagate(&self, p: &mut Propagation) {
-        let mut components = self.components.borrow_mut();
-        let Some(h) = Hierarchy::find(&components) else {
-            return;
-        };
-        if components.globals_differ(&h, p) {
-            let tick = self.moment.get().tick as u32;
-            Rc::make_mut(&mut components).apply_globals(&h, p, tick);
-        }
-    }
-
-    /// The moment the next commit lands at.
-    pub(super) fn moment(&self) -> Moment {
-        self.moment.get()
-    }
-
-    /// Starts tick `tick`: every body's previous position becomes its
-    /// current one.
-    pub(super) fn begin_tick(&self, tick: u64, point: u8) {
-        self.stamp(tick, point);
-        // No reader reads an event older than a tick.
-        let oldest = Moment::new(tick, 0).tick_before();
-        let mut components = self.components.borrow_mut();
-        if components.has_events_before(oldest) {
-            Rc::make_mut(&mut components).prune_events(oldest);
-        }
-        drop(components);
-        let mut bodies = self.bodies.borrow_mut();
-        if bodies.prev != bodies.pos {
-            let bodies = Rc::make_mut(&mut bodies);
-            bodies.prev.copy_from_slice(&bodies.pos);
-        }
-    }
-
-    /// Commits the buffered commands in `(system, sequence)` order.
-    pub(super) fn commit(&self) {
-        let committed = {
-            let mut commands = self.component_commands.borrow_mut();
-            let any = !commands.is_empty();
-            if any {
-                let mut store = self.components.borrow_mut();
-                Rc::make_mut(&mut store).commit(&mut commands, self.moment.get());
-            }
-            any
-        };
-        let store = self.components.borrow();
-        let despawned = if committed { store.despawned() } else { &[] };
-        let mut commands = self.commands.borrow_mut();
-        if commands.is_empty() && despawned.is_empty() {
-            return;
-        }
-        // A stable sort keeps each system's issue order.
-        commands.sort_by_key(|&(system, _)| system);
-        let mut bodies = self.bodies.borrow_mut();
-        let b = Rc::make_mut(&mut bodies);
-        b.grow(store.slots());
-        let mut removed = false;
-        let mut blocks_moved = false;
-        let mut skipped = 0;
-        // An entity the commit ended takes its body with it.
-        for &id in despawned {
-            if let Some(slot) = b.live(id) {
-                blocks_moved |= b.kind[slot] == BodyKind::Block;
-                b.alive[slot] = false;
-                b.control[slot] = Control::None;
-                removed = true;
-            }
-        }
-        for (_, mut command) in commands.drain(..) {
-            // A Rust system names the bodies it spawns by pending ids.
-            match &mut command {
-                Command::Spawn(id, _)
-                | Command::Walk(id, ..)
-                | Command::Jump(id, _)
-                | Command::Teleport(id, _)
-                | Command::Control(id, _)
-                | Command::Drive(id, ..) => *id = store.resolve_spawned(*id),
-            }
-            let target = match command {
-                Command::Spawn(id, desc) => {
-                    // Spawned and ended in one commit, it never lives.
-                    if !store.is_alive(id) {
-                        continue;
-                    }
-                    blocks_moved |= desc.kind == BodyKind::Block;
-                    let slot = id.index as usize;
-                    b.ids[slot] = id;
-                    b.alive[slot] = true;
-                    b.kind[slot] = desc.kind;
-                    b.tags[slot] = desc.tags;
-                    b.half[slot] = desc.half;
-                    b.pos[slot] = desc.at;
-                    b.prev[slot] = desc.at;
-                    b.vel[slot] = [0.0; 3];
-                    b.push[slot] = [0.0; 3];
-                    b.floor[slot] = false;
-                    b.model[slot] = desc.model;
-                    b.facing[slot] = FORWARD;
-                    b.control[slot] = Control::None;
-                    b.order.push(id.index);
-                    continue;
-                }
-                Command::Walk(id, ..)
-                | Command::Jump(id, _)
-                | Command::Teleport(id, _)
-                | Command::Control(id, _)
-                | Command::Drive(id, ..) => id,
-            };
-            let Some(slot) = b.live(target) else {
-                skipped += 1;
-                continue;
-            };
-            if matches!(command, Command::Teleport(..)) {
-                blocks_moved |= b.kind[slot] == BodyKind::Block;
-            }
-            match command {
-                Command::Spawn(..) => unreachable!("spawns commit above"),
-                Command::Walk(_, x, z) => {
-                    b.push[slot][0] += x;
-                    b.push[slot][2] += z;
-                }
-                Command::Jump(_, speed) => b.push[slot][1] += speed,
-                Command::Teleport(_, to) => {
-                    b.pos[slot] = to;
-                    b.prev[slot] = to;
-                    b.vel[slot] = [0.0; 3];
-                    b.floor[slot] = false;
-                    b.control[slot].halt();
-                }
-                Command::Control(_, control) => {
-                    b.control[slot] = control.anchored(b.pos[slot]);
-                }
-                Command::Drive(_, throttle, steer) => match &mut b.control[slot] {
-                    Control::Vehicle(v) => {
-                        v.throttle += throttle;
-                        v.steer += steer;
-                    }
-                    other => {
-                        *other = Control::Vehicle(steer::Vehicle {
-                            speed: 0.0,
-                            throttle,
-                            steer,
-                        });
-                    }
-                },
-            }
-        }
-        if removed {
-            let Bodies { order, alive, .. } = b;
-            order.retain(|&s| alive[s as usize]);
-        }
-        self.skipped.set(self.skipped.get() + skipped);
-        if blocks_moved {
-            self.physics.borrow_mut().statics_changed();
-        }
-    }
+    // The physics step and the hierarchy.
 
     /// Steps the bodies `dt` seconds with the world's physics and appends
-    /// the contacts that began to `began`, earlier allocation first in each
-    /// pair and pairs in allocation order. Behaviors steer the characters
+    /// the contacts that began to `began`, earlier in query order first in
+    /// each pair and pairs in query order. Behaviors steer the characters
     /// first; then the physics moves the bodies and reports what overlaps;
-    /// then each mover faces its motion.
+    /// then each mover faces its motion. Only what changed is written back.
     pub(super) fn step(&self, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
-        let mut bodies = self.bodies.borrow_mut();
-        if bodies.order.is_empty() {
+        let mut store = self.store.borrow_mut();
+        let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
+        store.set_stamp(at);
+        let scratch = &mut *self.step.borrow_mut();
+        let b = &mut scratch.bodies;
+        b.load(&store, self.ids);
+        let mut physics = self.physics.borrow_mut();
+        if b.statics_changed {
+            physics.statics_changed();
+        }
+        let order = core::mem::take(&mut b.order);
+        if !order.is_empty() {
+            steer::steer(b, &order, dt, &self.rng);
+            scratch.contacts.pairs.clear();
+            physics.step(
+                &mut StepBodies { b, order: &order },
+                dt,
+                &mut scratch.contacts.pairs,
+            );
+            steer::settle(b, &order);
+            scratch.contacts.began(b, &order, began);
+        } else {
+            b.contacts.clear();
+        }
+        b.order = order;
+        b.store_back(&mut store, self.ids);
+    }
+
+    /// Loads the bodies, runs `f` on them in place of the step and writes
+    /// back what it changed, as a test steps a reference engine.
+    #[cfg(test)]
+    pub(super) fn with_bodies(&self, f: impl FnOnce(&mut Bodies)) {
+        let mut store = self.store.borrow_mut();
+        let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
+        store.set_stamp(at);
+        let mut b = Bodies::default();
+        b.load(&store, self.ids);
+        f(&mut b);
+        for slot in 0..b.slots() {
+            b.touch_slot(slot);
+        }
+        b.store_back(&mut store, self.ids);
+    }
+
+    /// Recomputes `GlobalTransform` along `Parent` for every entity holding
+    /// both transforms, parents before children, writing only the poses
+    /// that changed. An entity whose parent is dead, lacks the transforms or
+    /// is its own ancestor is a root.
+    pub(super) fn propagate(&self) {
+        let mut store = self.store.borrow_mut();
+        let ids = self.ids;
+        let both = [ids.transform, ids.global];
+        if store.matching(&both, &[]).next().is_none() {
             return;
         }
-        let b = Rc::make_mut(&mut bodies);
-        let order = core::mem::take(&mut b.order);
-        steer::steer(b, &order, dt, &self.rng);
-        let scratch = &mut *self.contacts.borrow_mut();
-        scratch.pairs.clear();
-        self.physics.borrow_mut().step(
-            &mut StepBodies { b, order: &order },
-            dt,
-            &mut scratch.pairs,
-        );
-        steer::settle(b, &order);
-        scratch.began(b, &order, began);
-        b.order = order;
+        let scratch = &mut *self.propagation.borrow_mut();
+        let Propagation {
+            node,
+            state,
+            global,
+            path,
+            order,
+        } = scratch;
+        // Each entity's local pose and parent, by slot.
+        let slots = store.slot_count();
+        node.clear();
+        node.resize(slots, None);
+        order.clear();
+        for t in store.matching(&both, &[]) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let local = table.column::<Transform>(p).unwrap_or_default();
+                let parent = table.column::<Parent>(p);
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    let s = id.index() as usize;
+                    node[s] = Some((id, local[r], parent.map(|p| p[r].entity)));
+                    order.push(s);
+                }
+            }
+        }
+        // 0 unvisited, 1 on the path, 2 done.
+        state.clear();
+        state.resize(slots, 0);
+        global.clear();
+        global.resize(slots, Transform::at(Vec3::ZERO));
+        path.clear();
+        for &start in order.iter() {
+            let mut s = start;
+            // Walk up to a root or a done ancestor.
+            loop {
+                if state[s] != 0 {
+                    break;
+                }
+                state[s] = 1;
+                path.push(s);
+                let (_, _, parent) = node[s].expect("a node");
+                let up = parent
+                    .map(|p| p.index() as usize)
+                    .filter(|&i| i < slots && node[i].is_some_and(|n| Some(n.0) == parent));
+                match up {
+                    Some(i) if state[i] == 1 => {
+                        // A cycle: this entity is a root.
+                        node[s].as_mut().expect("a node").2 = None;
+                        break;
+                    }
+                    Some(i) => s = i,
+                    None => break,
+                }
+            }
+            while let Some(s) = path.pop() {
+                let (_, local, parent) = node[s].expect("a node");
+                global[s] = match parent.map(|p| p.index() as usize) {
+                    Some(i) if state[i] == 2 && node[i].is_some_and(|n| Some(n.0) == parent) => {
+                        under(local, global[i])
+                    }
+                    _ => local,
+                };
+                state[s] = 2;
+            }
+        }
+        for &s in order.iter() {
+            let (id, _, _) = node[s].expect("a node");
+            let g = global[s];
+            let same = store
+                .get::<GlobalTransform>(id)
+                .is_some_and(|o| o.at == g.at && o.rot == g.rot && o.scale == g.scale);
+            if !same && let Some(mut to) = store.get_mut::<GlobalTransform>(id) {
+                *to = GlobalTransform {
+                    at: g.at,
+                    rot: g.rot,
+                    scale: g.scale,
+                };
+            }
+        }
     }
+}
+
+/// `local`, a pose in `parent`'s space, in the world's.
+fn under(local: Transform, parent: Transform) -> Transform {
+    Transform {
+        at: parent.at + parent.rot.rotate(local.at * parent.scale),
+        rot: parent.rot.mul(local.rot),
+        scale: parent.scale * local.scale,
+    }
+}
+
+/// Every live character's stable key and entity, `(tags, rank, id)`, by
+/// key.
+fn character_keys(store: &Store, ids: Ids) -> Vec<(u64, u32, EntityId)> {
+    let mut characters: Vec<(u64, EntityId)> = Vec::new();
+    for t in store
+        .matching(&[ids.transform, ids.body, ids.character], &[])
+        .collect::<Vec<_>>()
+    {
+        let table = store.table(t);
+        for p in 0..table.pages() {
+            let tags = table.column::<Tags>(p);
+            for (r, &id) in table.entities(p).iter().enumerate() {
+                characters.push((tags.map_or(0, |t| t[r].bits), id));
+            }
+        }
+    }
+    // A stable sort keeps query order among equal tags.
+    characters.sort_by_key(|c| c.0);
+    let mut keys: Vec<(u64, u32, EntityId)> = Vec::with_capacity(characters.len());
+    for (tags, id) in characters {
+        let rank = match keys.last() {
+            Some(&(last, rank, _)) if last == tags => rank + 1,
+            _ => 0,
+        };
+        keys.push((tags, rank, id));
+    }
+    keys
 }
 
 /// Scratch for finding the contacts of a step that began.
 #[derive(Debug, Default)]
 struct ContactScratch {
-    /// The overlapping pairs by allocation order.
+    /// The overlapping pairs by place in query order.
     pairs: Vec<(u32, u32)>,
     /// Each contact's identity and place in `pairs`.
     sorted: Vec<((EntityId, EntityId), u32)>,
@@ -1251,7 +1480,7 @@ impl ContactScratch {
         self.pairs.sort_unstable();
         self.pairs.dedup();
         // The contacts by identity, merged with the last step's to mark the
-        // ones that began, which are reported in allocation order.
+        // ones that began, which are reported in query order.
         let id = |r: u32| b.id(order[r as usize] as usize);
         self.sorted.clear();
         self.sorted.extend(
@@ -1281,7 +1510,7 @@ impl ContactScratch {
 }
 
 /// The way a body faces until it moves: `-z`, away from a default camera.
-const FORWARD: [f32; 2] = [0.0, -1.0];
+pub(crate) const FORWARD: [f32; 2] = [0.0, -1.0];
 
 /// The next 64 bits of the SplitMix64 sequence at `state`.
 pub(super) fn draw(state: &Cell<u64>) -> u64 {
@@ -1295,10 +1524,6 @@ pub(super) fn draw(state: &Cell<u64>) -> u64 {
 
 fn dead(id: EntityId) -> NativeError {
     NativeError::new(format!("entity {id} is not alive"))
-}
-
-fn live(this: &GameWorld, id: EntityId) -> Result<usize, NativeError> {
-    this.bodies.borrow().live(id).ok_or_else(|| dead(id))
 }
 
 /// A world native: it reads or writes the world, so it is not
@@ -1327,32 +1552,26 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     ),
     world(
         viso_behavior::native!(fn "velocity" |_cx, this: Obj<GameWorld>, id: EntityId| -> Vec3 {
-            let slot = live(&this, id)?;
-            Ok(Vec3::from_array(this.bodies.borrow().vel[slot]))
+            let store = this.store.borrow();
+            if !store.contains(id) {
+                return Err(dead(id));
+            }
+            Ok(store.get::<Velocity>(id).map_or(Vec3::ZERO, |v| v.linear))
         }),
     ),
     world(
         viso_behavior::native!(fn "on_floor" |_cx, this: Obj<GameWorld>, id: EntityId| -> bool {
-            let bodies = this.bodies.borrow();
-            Ok(bodies.live(id).is_some_and(|slot| bodies.floor[slot]))
+            Ok(this.store.borrow().get::<Character>(id).is_some_and(|c| c.on_floor))
         }),
     ),
     world(
         viso_behavior::native!(fn "has_tag" |_cx, this: Obj<GameWorld>, id: EntityId, tag: Tag| -> bool {
-            let bodies = this.bodies.borrow();
-            Ok(bodies.live(id).is_some_and(|slot| bodies.tags[slot] & tag.bit() != 0))
+            Ok(this.store.borrow().get::<Tags>(id).is_some_and(|t| t.bits & tag.bit() != 0))
         }),
     ),
     world(
         viso_behavior::native!(fn "query" |_cx, this: Obj<GameWorld>, tag: Tag| -> Vec<EntityId> {
-            let bodies = this.bodies.borrow();
-            Ok(bodies
-                .order
-                .iter()
-                .map(|&s| s as usize)
-                .filter(|&s| bodies.tags[s] & tag.bit() != 0)
-                .map(|s| bodies.id(s))
-                .collect())
+            Ok(this.tagged(tag))
         }),
     ),
     world(
@@ -1361,8 +1580,8 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
         }),
     ),
     world(
-        viso_behavior::native!(action "spawn" |_cx, this: Obj<GameWorld>, desc: SpawnDesc| -> EntityId {
-            this.spawn(desc)
+        viso_behavior::native!(action "spawn" |_cx, this: Obj<GameWorld>, bundle: Bundle| -> EntityId {
+            this.spawn(bundle)
         }),
     ),
     world(
@@ -1372,17 +1591,17 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     ),
     world(
         viso_behavior::native!(action "walk" |_cx, this: Obj<GameWorld>, id: EntityId, x: f64, z: f64| -> () {
-            this.push(Command::Walk(id, x as f32, z as f32))
+            this.walk(id, x as f32, z as f32)
         }),
     ),
     world(
         viso_behavior::native!(action "jump" |_cx, this: Obj<GameWorld>, id: EntityId, speed: f64| -> () {
-            this.push(Command::Jump(id, speed as f32))
+            this.jump(id, speed as f32)
         }),
     ),
     world(
         viso_behavior::native!(action "teleport" |_cx, this: Obj<GameWorld>, id: EntityId, to: Vec3| -> () {
-            this.push(Command::Teleport(id, to.to_array()))
+            this.teleport(id, to.to_array())
         }),
     ),
     world(
@@ -1402,29 +1621,41 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     ),
 ];
 
-pub(super) static SPAWN_DESC_METHODS: [NativeFunction; 8] = [
-    viso_behavior::native!(fn "player" |_cx| -> SpawnDesc { Ok(SpawnDesc::player()) }).constant(),
-    viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> SpawnDesc {
-        Ok(prefab.desc())
+const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
+
+pub(super) static BUNDLE_METHODS: [NativeFunction; 10] = [
+    viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
+    viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
+        Ok(prefab.bundle())
     })
     .constant(),
-    viso_behavior::native!(fn "character" |_cx, size: Vec3| -> SpawnDesc {
-        Ok(SpawnDesc::new(BodyKind::Character, size))
+    viso_behavior::native!(fn "character" |_cx, size: Vec3| -> Bundle {
+        Ok(Bundle::new(BodyKind::Character, size))
     })
     .constant(),
-    viso_behavior::native!(fn "block" |_cx, size: Vec3| -> SpawnDesc {
-        Ok(SpawnDesc::new(BodyKind::Block, size))
+    viso_behavior::native!(fn "block" |_cx, size: Vec3| -> Bundle {
+        Ok(Bundle::new(BodyKind::Block, size))
     })
     .constant(),
-    viso_behavior::native!(fn "sensor" |_cx, size: Vec3| -> SpawnDesc {
-        Ok(SpawnDesc::new(BodyKind::Sensor, size))
+    viso_behavior::native!(fn "sensor" |_cx, size: Vec3| -> Bundle {
+        Ok(Bundle::new(BodyKind::Sensor, size))
     })
     .constant(),
-    viso_behavior::native!(fn "at" |_cx, this: SpawnDesc, at: Vec3| -> SpawnDesc { Ok(this.at(at)) })
+    viso_behavior::native!(fn "of" |_cx, key: TypeKey<0>, value: Generic<0>| -> Bundle {
+        Ok(Bundle::empty().with(key.0 as i64, value.0))
+    })
+    .generic(COMPONENT)
+    .deterministic(),
+    viso_behavior::native!(fn "with" |_cx, this: Bundle, key: TypeKey<0>, value: Generic<0>| -> Bundle {
+        Ok(this.with(key.0 as i64, value.0))
+    })
+    .generic(COMPONENT)
+    .deterministic(),
+    viso_behavior::native!(fn "at" |_cx, this: Bundle, at: Vec3| -> Bundle { Ok(this.at(at)) })
         .deterministic(),
-    viso_behavior::native!(fn "tag" |_cx, this: SpawnDesc, tag: Tag| -> SpawnDesc { Ok(this.tag(tag)) })
+    viso_behavior::native!(fn "tag" |_cx, this: Bundle, tag: Tag| -> Bundle { Ok(this.tag(tag)) })
         .deterministic(),
-    viso_behavior::native!(fn "model" |_cx, this: SpawnDesc, model: Model| -> SpawnDesc {
+    viso_behavior::native!(fn "model" |_cx, this: Bundle, model: Model| -> Bundle {
         Ok(this.model(model))
     })
     .deterministic(),

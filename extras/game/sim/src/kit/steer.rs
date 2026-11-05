@@ -16,8 +16,9 @@ use core::cell::Cell;
 use super::super::world::{Bodies, BodyKind};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
-use viso_behavior::codec::{malformed, read_list, read_u32_varint, write_list};
-use viso_ende::{DecodeError, Decoder, Encoder};
+use viso_behavior::codec::{read_list, write_list};
+use viso_ende::{Decoder, Encoder};
+use viso_math::Vec3;
 
 /// How near its goal a steered character counts as there, in metres.
 pub(crate) const ARRIVE: f32 = 0.1;
@@ -79,6 +80,8 @@ pub(crate) struct Chase {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Patrol {
     pub(crate) route: Arc<[[f32; 3]]>,
+    /// The route's place in the world's [`Routes`].
+    pub(crate) id: u32,
     pub(crate) speed: f32,
     /// The waypoint it walks to.
     pub(crate) next: u32,
@@ -108,91 +111,168 @@ impl Control {
         }
     }
 
-    /// Stops it, as a teleport puts its body at rest.
-    pub(crate) fn halt(&mut self) {
-        if let Control::Vehicle(v) = self {
-            v.speed = 0.0;
-        }
-    }
-
-    pub(crate) fn encode(&self, enc: &mut Encoder) {
-        let f =
-            |enc: &mut Encoder, v: f32| enc.write_u32(viso_behavior::codec::canonical_f32_bits(v));
-        let v3 = |enc: &mut Encoder, v: &[f32; 3]| v.iter().for_each(|&c| f(enc, c));
+    /// The `Steer` component holding it.
+    pub(crate) fn to_steer(&self) -> Steer {
+        let mut s = Steer::NONE;
         match self {
-            Control::None => enc.write_u8(0),
+            Control::None => {}
             Control::Wander(w) => {
-                enc.write_u8(1);
-                v3(enc, &w.home);
-                f(enc, w.range);
-                f(enc, w.speed);
-                enc.write_varint(u64::from(w.pause));
-                v3(enc, &w.goal);
-                enc.write_varint(u64::from(w.wait));
+                s.mode = 1;
+                s.home = Vec3::from_array(w.home);
+                s.goal = Vec3::from_array(w.goal);
+                s.range = w.range;
+                s.speed = w.speed;
+                s.pause = w.pause;
+                s.wait = w.wait;
             }
             Control::Chase(c) => {
-                enc.write_u8(2);
-                enc.write_u64(c.tags);
-                f(enc, c.range);
-                f(enc, c.speed);
+                s.mode = 2;
+                s.tags = c.tags;
+                s.range = c.range;
+                s.speed = c.speed;
             }
             Control::Patrol(p) => {
-                enc.write_u8(3);
-                write_list(enc, &p.route, |enc, v| v3(enc, v));
-                f(enc, p.speed);
-                enc.write_varint(u64::from(p.next));
+                s.mode = 3;
+                s.route = p.id;
+                s.next = p.next;
+                s.speed = p.speed;
             }
             Control::Vehicle(v) => {
-                enc.write_u8(4);
-                f(enc, v.speed);
-                f(enc, v.throttle);
-                f(enc, v.steer);
+                s.mode = 4;
+                s.drive = v.speed;
+                s.throttle = v.throttle;
+                s.turn = v.steer;
             }
         }
+        s
     }
 
-    pub(crate) fn decode(dec: &mut Decoder<'_>) -> Result<Control, DecodeError> {
-        fn f(dec: &mut Decoder<'_>) -> Result<f32, DecodeError> {
-            Ok(f32::from_bits(dec.read_u32()?))
-        }
-        fn v3(dec: &mut Decoder<'_>) -> Result<[f32; 3], DecodeError> {
-            Ok([f(dec)?, f(dec)?, f(dec)?])
-        }
-        Ok(match dec.read_u8()? {
+    /// What `s` holds, its patrol route in `routes`; `None` when it names
+    /// no mode or route there.
+    pub(crate) fn from_steer(s: &Steer, routes: Option<&Routes>) -> Option<Control> {
+        Some(match s.mode {
             0 => Control::None,
             1 => Control::Wander(Wander {
-                home: v3(dec)?,
-                range: f(dec)?,
-                speed: f(dec)?,
-                pause: read_u32_varint(dec)?,
-                goal: v3(dec)?,
-                wait: read_u32_varint(dec)?,
+                home: s.home.to_array(),
+                range: s.range,
+                speed: s.speed,
+                pause: s.pause,
+                goal: s.goal.to_array(),
+                wait: s.wait,
             }),
             2 => Control::Chase(Chase {
-                tags: dec.read_u64()?,
-                range: f(dec)?,
-                speed: f(dec)?,
+                tags: s.tags,
+                range: s.range,
+                speed: s.speed,
             }),
             3 => {
-                let route: Vec<[f32; 3]> = read_list(dec, v3)?;
-                let speed = f(dec)?;
-                let next = read_u32_varint(dec)?;
-                if next as usize >= route.len().max(1) {
-                    return Err(malformed(dec));
+                let route = routes?.0.get(s.route as usize)?.clone();
+                if s.next as usize >= route.len().max(1) {
+                    return None;
                 }
                 Control::Patrol(Patrol {
-                    route: route.into(),
-                    speed,
-                    next,
+                    route,
+                    id: s.route,
+                    speed: s.speed,
+                    next: s.next,
                 })
             }
             4 => Control::Vehicle(Vehicle {
-                speed: f(dec)?,
-                throttle: f(dec)?,
-                steer: f(dec)?,
+                speed: s.drive,
+                throttle: s.throttle,
+                steer: s.turn,
             }),
-            _ => return Err(malformed(dec)),
+            _ => return None,
         })
+    }
+}
+
+crate::component! {
+    "viso::game::kit::Steer",
+    /// What steers a character besides its systems' `walk`: a mode (0
+    /// none, 1 wander, 2 chase, 3 patrol, 4 vehicle) and its fields; a
+    /// patrol's route is the world's [`Routes`] entry `route`.
+    pub struct Steer {
+        pub mode: u32,
+        pub next: u32,
+        pub tags: u64,
+        pub home: Vec3,
+        pub goal: Vec3,
+        pub range: f32,
+        pub speed: f32,
+        pub pause: u32,
+        pub wait: u32,
+        pub route: u32,
+        pub throttle: f32,
+        pub turn: f32,
+        pub drive: f32
+    }
+}
+
+impl Steer {
+    /// Nothing steering.
+    pub const NONE: Steer = Steer {
+        mode: 0,
+        next: 0,
+        tags: 0,
+        home: Vec3::ZERO,
+        goal: Vec3::ZERO,
+        range: 0.0,
+        speed: 0.0,
+        pause: 0,
+        wait: 0,
+        route: 0,
+        throttle: 0.0,
+        turn: 0.0,
+        drive: 0.0,
+    };
+}
+
+/// The patrol routes the world's `Steer` components name, by index: added
+/// when a patrol takes a route not yet held, never removed, so an index
+/// stays valid for the game's life.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Routes(pub(crate) Vec<Arc<[[f32; 3]]>>);
+
+impl Routes {
+    /// The index of `route`, added if new.
+    pub(crate) fn intern(&mut self, route: &Arc<[[f32; 3]]>) -> u32 {
+        let found = self.0.iter().position(|r| **r == **route);
+        let i = found.unwrap_or_else(|| {
+            self.0.push(route.clone());
+            self.0.len() - 1
+        });
+        i as u32
+    }
+}
+
+impl crate::storage::Resource for Routes {
+    const NAME: &'static str = "viso::game::kit::Routes";
+
+    fn save(&self, out: &mut Vec<u8>) -> bool {
+        let mut enc = Encoder::new();
+        write_list(&mut enc, &self.0, |enc, route| {
+            write_list(enc, route, |enc, p| {
+                p.iter()
+                    .for_each(|&c| enc.write_u32(viso_behavior::codec::canonical_f32_bits(c)));
+            });
+        });
+        out.extend_from_slice(&enc.into_bytes());
+        true
+    }
+
+    fn load(bytes: &[u8]) -> Option<Routes> {
+        let mut dec = Decoder::new(bytes);
+        let routes = read_list(&mut dec, |dec| {
+            let route: Vec<[f32; 3]> = read_list(dec, |dec| {
+                let mut f = || dec.read_u32().map(f32::from_bits);
+                Ok([f()?, f()?, f()?])
+            })?;
+            Ok(Arc::<[[f32; 3]]>::from(route))
+        })
+        .ok()?;
+        dec.finish().ok()?;
+        Some(Routes(routes))
     }
 }
 
@@ -414,7 +494,11 @@ mod tests {
     }
 
     #[test]
-    fn every_control_round_trips_its_wire_form() {
+    fn every_control_round_trips_its_component() {
+        let route: Arc<[[f32; 3]]> = vec![[0.0; 3], [4.0, 0.0, 0.0]].into();
+        let mut routes = Routes::default();
+        let id = routes.intern(&route);
+        assert_eq!(routes.intern(&route.iter().copied().collect()), id);
         let controls = [
             Control::None,
             Control::Wander(Wander {
@@ -431,7 +515,8 @@ mod tests {
                 speed: 3.5,
             }),
             Control::Patrol(Patrol {
-                route: vec![[0.0; 3], [4.0, 0.0, 0.0]].into(),
+                route,
+                id,
                 speed: 2.0,
                 next: 1,
             }),
@@ -442,14 +527,20 @@ mod tests {
             }),
         ];
         for control in controls {
-            let mut enc = Encoder::new();
-            control.encode(&mut enc);
-            let bytes = enc.into_bytes();
-            let mut dec = Decoder::new(&bytes);
-            assert_eq!(Control::decode(&mut dec), Ok(control.clone()));
-            for len in 0..bytes.len() {
-                assert!(Control::decode(&mut Decoder::new(&bytes[..len])).is_err());
-            }
+            let steer = control.to_steer();
+            assert_eq!(Control::from_steer(&steer, Some(&routes)), Some(control));
         }
+        let mut bytes = Vec::new();
+        assert!(crate::storage::Resource::save(&routes, &mut bytes));
+        assert_eq!(
+            <Routes as crate::storage::Resource>::load(&bytes),
+            Some(routes)
+        );
+        let stray = Steer {
+            mode: 3,
+            route: 9,
+            ..Steer::NONE
+        };
+        assert_eq!(Control::from_steer(&stray, None), None);
     }
 }

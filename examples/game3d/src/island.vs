@@ -6,7 +6,7 @@
 // fast enough to bowl a Mossback home.
 
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
-import viso::game::{EntityId, SpawnDesc, GameWorld, Cooldown}
+import viso::game::{EntityId, Bundle, GameWorld, Cooldown}
 import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
 import viso::game::kit::{Kit, CameraRig, Terrain, Prefab, Model, Particle, Sfx, Wave}
 import viso::math::{Vec3F32, sqrt, atan2}
@@ -167,8 +167,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let world = cx.world
         cx.kit.terrain(land)
         // The sea around the island: it holds nothing up.
-        world.spawn(SpawnDesc::sensor(at(320.0, 0.4, 320.0)).at(at(0.0, -1.6, 0.0)).model(Model::cylinder))
-        beacon = Option::Some(world.spawn(SpawnDesc::prefab(Prefab::goal).at(at(0.0, 1.5, 0.0)).tag(Tag::beacon)))
+        world.spawn(Bundle::sensor(at(320.0, 0.4, 320.0)).at(at(0.0, -1.6, 0.0)).model(Model::cylinder))
+        beacon = Option::Some(world.spawn(Bundle::prefab(Prefab::goal).at(at(0.0, 1.5, 0.0)).tag(Tag::beacon)))
         // Trees and rocks stay put from round to round.
         let mut taken: List<(F64, F64)> = [(0.0, 0.0), (JEEP_X, JEEP_Z), (PLAZA_SPAWN_X, PLAZA_SPAWN_Z)]
         for i in 0..26 {
@@ -176,15 +176,15 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             taken.push((x, z))
             let h = land.height_at(x, z) as F64
             if i % 3 == 2 {
-                world.spawn(SpawnDesc::prefab(Prefab::rock).at(at(x, h + 0.45, z)))
+                world.spawn(Bundle::prefab(Prefab::rock).at(at(x, h + 0.45, z)))
             } else {
-                world.spawn(SpawnDesc::prefab(Prefab::tree).at(at(x, h + 2.0, z)))
+                world.spawn(Bundle::prefab(Prefab::tree).at(at(x, h + 2.0, z)))
             }
         }
         props = taken
         // Barrels by the plaza.
         for (x, z) in [(-6.0, -4.0), (-6.8, -3.2), (-5.9, -2.6)] {
-            world.spawn(SpawnDesc::prefab(Prefab::barrel).at(at(x, 0.5, z)))
+            world.spawn(Bundle::prefab(Prefab::barrel).at(at(x, 0.5, z)))
         }
         // The round's own bodies come in the first tick, on a budget of
         // their own.
@@ -215,7 +215,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     action populate(world: GameWorld, kit: Kit) {
         let mut taken = props
         pip = Option::Some(spawn_pip(world, at(PLAZA_SPAWN_X, 0.92, PLAZA_SPAWN_Z)))
-        jeep = Option::Some(world.spawn(SpawnDesc::prefab(Prefab::car).at(at(JEEP_X, 0.62, JEEP_Z)).tag(Tag::jeep)))
+        jeep = Option::Some(world.spawn(Bundle::prefab(Prefab::car).at(at(JEEP_X, 0.62, JEEP_Z)).tag(Tag::jeep)))
         in_jeep = false
         jeep_near = false
         shards = []
@@ -224,7 +224,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             taken.push((x, z))
             // They fall from the sky, one after another.
             let h = 12.0 + (i as F64) * 1.6
-            let s = world.spawn(SpawnDesc::character(at(0.7, 0.7, 0.7)).at(at(x, h, z)).model(Model::gem).tag(Tag::shard))
+            let s = world.spawn(Bundle::character(at(0.7, 0.7, 0.7)).at(at(x, h, z)).model(Model::gem).tag(Tag::shard))
             kit.emit(s, Particle::trail)
             shards.push(s)
         }
@@ -233,7 +233,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             let (x, z) = spot(world, taken, 6.0, 3.0)
             taken.push((x, z))
             let h = land.height_at(x, z) as F64
-            coins.push(world.spawn(SpawnDesc::character(at(0.6, 0.6, 0.6)).at(at(x, h + 0.31, z)).model(Model::coin).tag(Tag::coin)))
+            coins.push(world.spawn(Bundle::character(at(0.6, 0.6, 0.6)).at(at(x, h + 0.31, z)).model(Model::coin).tag(Tag::coin)))
         }
         mossbacks = []
         dens = []
@@ -249,18 +249,18 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             }
             taken.push((x, z))
             let den = at(x, (land.height_at(x, z) as F64) + 0.82, z)
-            mossbacks.push(world.spawn(SpawnDesc::prefab(Prefab::monster).at(den).tag(Tag::mossback)))
+            mossbacks.push(world.spawn(Bundle::prefab(Prefab::monster).at(den).tag(Tag::mossback)))
             dens.push(den)
             awake.push(false)
         }
         tickers = []
         for r in [15.0, -15.0] {
             let h = land.height_at(r, r) as F64
-            tickers.push(world.spawn(SpawnDesc::prefab(Prefab::hero).model(Model::robot).at(at(r, h + 0.92, r)).tag(Tag::ticker)))
+            tickers.push(world.spawn(Bundle::prefab(Prefab::hero).model(Model::robot).at(at(r, h + 0.92, r)).tag(Tag::ticker)))
         }
         villagers = []
         for (x, z) in [(-4.0, 7.0), (7.0, -5.0)] {
-            villagers.push(world.spawn(SpawnDesc::prefab(Prefab::villager).at(at(x, 0.87, z)).tag(Tag::villager)))
+            villagers.push(world.spawn(Bundle::prefab(Prefab::villager).at(at(x, 0.87, z)).tag(Tag::villager)))
         }
         points = 0
         lamps = LIVES
@@ -273,7 +273,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     }
 
     action spawn_pip(world: GameWorld, to: Vec3F32) -> EntityId {
-        world.spawn(SpawnDesc::prefab(Prefab::hero).at(to).tag(Tag::pip))
+        world.spawn(Bundle::prefab(Prefab::hero).at(to).tag(Tag::pip))
     }
 
     // Removes everything `populate` made.

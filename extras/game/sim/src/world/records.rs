@@ -1,8 +1,10 @@
 //! The package's records as components and events: a record deriving
 //! `Component` is a component type of the world's store and one deriving
-//! `Event` an event type, each named by its path, so Rust systems find
-//! them by name. `.vs` code reads them committed and writes them through
-//! the world's commands, as it does bodies:
+//! `Event` an event type, each named by its path and laid out as a Rust
+//! component of the same fields would be, so Rust systems read and write
+//! them by name and field. `.vs` code writes them in place when the entity
+//! holds the component, and through the hook's commands when it gains or
+//! loses one:
 //!
 //! ```viso
 //! @derive(Component)
@@ -13,20 +15,19 @@
 //! for (id, h) in world.each::<Health>() { .. }
 //! ```
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use viso_behavior::native::{
-    Generic, NativeError, NativeFunction, NativeValue, Obj, SchemaTy, TypeKey, TypeParam,
-    VEC2_PATH, VEC3_PATH,
+    Generic, NativeError, NativeFunction, NativeValue, Obj, QUAT_PATH, SchemaTy, TypeKey,
+    TypeParam, VEC2_PATH, VEC3_PATH, VEC4_PATH,
 };
-use viso_behavior::{Aggregate, Module, Value};
+use viso_behavior::{Module, Value};
 
 use super::{EntityId, GameWorld, world};
-use crate::ecs::{ComponentId, ComponentStore, EventId, FieldKind, Query, Token};
+use crate::storage::{ComponentId, EventId, FieldKind, Layout, Stamp, Store};
 
 /// The derive making a record a component type.
 pub const COMPONENT_DERIVE: &str = "Component";
@@ -44,165 +45,132 @@ pub(crate) const FIELD_TYPES: &[SchemaTy] = &[
     <EntityId as NativeValue>::TY,
     SchemaTy::Value(VEC2_PATH),
     SchemaTy::Value(VEC3_PATH),
+    SchemaTy::Value(VEC4_PATH),
+    SchemaTy::Value(QUAT_PATH),
 ];
 
-/// A field's type: what columns it takes and how its value converts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FieldTy {
-    Bool,
-    I64,
-    F32,
-    F64,
-    Entity,
-    Vec2,
-    Vec3,
+/// The field kind of the field type at `index` of [`FIELD_TYPES`].
+fn kind_of(index: u8) -> Option<FieldKind> {
+    Some(match index {
+        0 => FieldKind::Bool,
+        1 => FieldKind::I64,
+        2 => FieldKind::F32,
+        3 => FieldKind::F64,
+        4 => FieldKind::Entity,
+        5 => FieldKind::Vec2,
+        6 => FieldKind::Vec3,
+        7 => FieldKind::Vec4,
+        8 => FieldKind::Quat,
+        _ => return None,
+    })
 }
 
-impl FieldTy {
-    fn of(index: u8) -> Option<FieldTy> {
-        Some(match index {
-            0 => FieldTy::Bool,
-            1 => FieldTy::I64,
-            2 => FieldTy::F32,
-            3 => FieldTy::F64,
-            4 => FieldTy::Entity,
-            5 => FieldTy::Vec2,
-            6 => FieldTy::Vec3,
-            _ => return None,
-        })
-    }
-
-    /// Its columns: a suffix of the field's name and a kind each.
-    fn columns(self) -> &'static [(&'static str, FieldKind)] {
-        match self {
-            FieldTy::Bool => &[("", FieldKind::Bool)],
-            FieldTy::I64 => &[("", FieldKind::I64)],
-            FieldTy::F32 => &[("", FieldKind::F32)],
-            FieldTy::F64 => &[("", FieldKind::F64)],
-            FieldTy::Entity => &[("", FieldKind::Entity)],
-            FieldTy::Vec2 => &[(".x", FieldKind::F32), (".y", FieldKind::F32)],
-            FieldTy::Vec3 => &[
-                (".x", FieldKind::F32),
-                (".y", FieldKind::F32),
-                (".z", FieldKind::F32),
-            ],
-        }
-    }
-
-    /// Appends `value`'s tokens; `None` when it is not of this type.
-    fn write(self, value: &Value, out: &mut Vec<Token>) -> Option<()> {
-        match self {
-            FieldTy::Bool => out.push(Token::Bool(value.as_int()? != 0)),
-            FieldTy::I64 => out.push(Token::I64(value.as_int()?)),
-            FieldTy::F32 => out.push(Token::F32(value.as_float()? as f32)),
-            FieldTy::F64 => out.push(Token::F64(value.as_float()?)),
-            FieldTy::Entity => out.push(Token::Entity(EntityId::from_value(value)?)),
-            FieldTy::Vec2 | FieldTy::Vec3 => {
-                let Value::Agg(agg) = value else {
-                    return None;
-                };
-                if agg.fields.len() != self.columns().len() {
-                    return None;
-                }
-                for c in &agg.fields {
-                    out.push(Token::F32(c.as_float()? as f32));
-                }
-            }
-        }
-        Some(())
-    }
-
-    /// The value of the tokens it took at the front of `tokens`.
-    fn read(self, tokens: &[Token]) -> Value {
-        let float = |t: &Token| match *t {
-            Token::F32(x) => Value::Float(f64::from(x)),
-            _ => Value::Nil,
-        };
-        match (self, tokens.first()) {
-            (FieldTy::Bool, Some(&Token::Bool(b))) => Value::Int(i64::from(b)),
-            (FieldTy::I64, Some(&Token::I64(i))) => Value::Int(i),
-            (FieldTy::F32, Some(t)) => float(t),
-            (FieldTy::F64, Some(&Token::F64(x))) => Value::Float(x),
-            (FieldTy::Entity, Some(&Token::Entity(id))) => id.into_value(),
-            (FieldTy::Vec2 | FieldTy::Vec3, _) => Value::Agg(Rc::new(Aggregate {
-                tag: 0,
-                fields: tokens[..self.columns().len()].iter().map(float).collect(),
-            })),
-            _ => Value::Nil,
-        }
-    }
-}
-
-/// How a record's values lay out as tokens.
+/// A record's layout in the store and how its values convert.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Layout {
-    path: Box<str>,
-    fields: Box<[FieldTy]>,
+pub(crate) struct RecordLayout {
+    pub(crate) layout: Layout,
 }
 
-impl Layout {
-    fn of(module: &viso_behavior::DerivedType) -> Result<Layout, String> {
-        let fields = module
+impl RecordLayout {
+    fn of(derived: &viso_behavior::DerivedType) -> Result<RecordLayout, String> {
+        let fields = derived
             .fields
             .iter()
             .map(|f| {
-                FieldTy::of(f.ty).ok_or_else(|| {
+                kind_of(f.ty).map(|k| (&*f.name, k)).ok_or_else(|| {
                     format!(
                         "`{}.{}` has a type a component cannot hold",
-                        module.path, f.name
+                        derived.path, f.name
                     )
                 })
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Layout {
-            path: (*module.path).into(),
-            fields,
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RecordLayout {
+            layout: Layout::new(&derived.path, &fields),
         })
     }
 
-    /// The store's columns for `derived`'s fields.
-    fn columns(derived: &viso_behavior::DerivedType, layout: &Layout) -> Vec<(String, FieldKind)> {
-        let mut out = Vec::new();
-        for (field, ty) in derived.fields.iter().zip(&layout.fields) {
-            for &(suffix, kind) in ty.columns() {
-                out.push((format!("{}{suffix}", field.name), kind));
-            }
-        }
-        out
-    }
-
-    /// `value`'s tokens into `out`.
-    fn write(&self, value: &Value, out: &mut Vec<Token>) -> Result<(), NativeError> {
+    /// `value` as a record into `out`, padding as zeros.
+    pub(crate) fn write(&self, value: &Value, out: &mut Vec<u8>) -> Result<(), NativeError> {
         out.clear();
+        out.resize(self.layout.size as usize, 0);
         let Value::Agg(agg) = value else {
             return Err(self.mismatch());
         };
-        if agg.fields.len() != self.fields.len() {
+        if agg.fields.len() != self.layout.fields.len() {
             return Err(self.mismatch());
         }
-        for (ty, field) in self.fields.iter().zip(&agg.fields) {
-            ty.write(field, out).ok_or_else(|| self.mismatch())?;
+        for (f, v) in self.layout.fields.iter().zip(&agg.fields) {
+            let at = &mut out[f.offset as usize..(f.offset + f.kind.size()) as usize];
+            write_field(f.kind, v, at).ok_or_else(|| self.mismatch())?;
         }
         Ok(())
     }
 
-    /// The record value of `tokens`.
-    fn read(&self, mut tokens: &[Token]) -> Value {
+    /// The record value of `bytes`.
+    pub(crate) fn read(&self, bytes: &[u8]) -> Value {
         let fields: viso_behavior::Fields = self
+            .layout
             .fields
             .iter()
-            .map(|ty| {
-                let n = ty.columns().len().min(tokens.len());
-                let value = ty.read(&tokens[..n]);
-                tokens = &tokens[n..];
-                value
-            })
+            .map(|f| read_field(f.kind, &bytes[f.offset as usize..]))
             .collect();
         Value::record(fields)
     }
 
     fn mismatch(&self) -> NativeError {
-        NativeError::new(format!("a value is not a `{}`", self.path))
+        NativeError::new(format!("a value is not a `{}`", self.layout.name))
+    }
+}
+
+fn floats(v: &Value, out: &mut [u8]) -> Option<()> {
+    let Value::Agg(agg) = v else {
+        return None;
+    };
+    if agg.fields.len() * 4 != out.len() {
+        return None;
+    }
+    for (c, at) in agg.fields.iter().zip(out.as_chunks_mut::<4>().0) {
+        *at = (c.as_float()? as f32).to_ne_bytes();
+    }
+    Some(())
+}
+
+fn write_field(kind: FieldKind, v: &Value, out: &mut [u8]) -> Option<()> {
+    match kind {
+        FieldKind::Bool => out[0] = u8::from(v.as_int()? != 0),
+        FieldKind::I64 => out.copy_from_slice(&v.as_int()?.to_ne_bytes()),
+        FieldKind::F32 => out.copy_from_slice(&(v.as_float()? as f32).to_ne_bytes()),
+        FieldKind::F64 => out.copy_from_slice(&v.as_float()?.to_ne_bytes()),
+        FieldKind::Entity => {
+            let id = EntityId::from_value(v)?;
+            out[..4].copy_from_slice(&id.index().to_ne_bytes());
+            out[4..].copy_from_slice(&id.generation().to_ne_bytes());
+        }
+        FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Vec4 | FieldKind::Quat => floats(v, out)?,
+        _ => return None,
+    }
+    Some(())
+}
+
+fn read_field(kind: FieldKind, at: &[u8]) -> Value {
+    let f32_at = |i: usize| {
+        Value::Float(f64::from(f32::from_ne_bytes(
+            at[i * 4..i * 4 + 4].try_into().expect("4 bytes"),
+        )))
+    };
+    let u32_at = |i: usize| u32::from_ne_bytes(at[i * 4..i * 4 + 4].try_into().expect("4 bytes"));
+    match kind {
+        FieldKind::Bool => Value::Int(i64::from(at[0])),
+        FieldKind::I64 => Value::Int(i64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))),
+        FieldKind::F32 => f32_at(0),
+        FieldKind::F64 => Value::Float(f64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))),
+        FieldKind::Entity => EntityId::new(u32_at(0), u32_at(1)).into_value(),
+        FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Vec4 | FieldKind::Quat => {
+            let n = kind.size() as usize / 4;
+            Value::record((0..n).map(f32_at).collect::<viso_behavior::Fields>())
+        }
+        _ => Value::Nil,
     }
 }
 
@@ -210,113 +178,80 @@ impl Layout {
 /// derive's in key order, so a key is an index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Records {
-    components: Vec<(ComponentId, Rc<Layout>)>,
-    events: Vec<(EventId, Rc<Layout>)>,
+    pub(crate) components: Vec<(ComponentId, Rc<RecordLayout>)>,
+    pub(crate) events: Vec<(EventId, Rc<RecordLayout>)>,
 }
 
 impl Records {
-    /// The records of `module`, if `store` registers each with its fields.
-    fn find(module: &Module, store: &ComponentStore) -> Result<Option<Records>, String> {
+    /// Binds the records of `module` to `store`: registers the ones it
+    /// lacks and retypes, by field name, the ones it holds laid out
+    /// otherwise.
+    pub(crate) fn bind(module: &Module, store: &mut Store) -> Result<Records, String> {
+        let components: Vec<RecordLayout> = module
+            .derived_of(COMPONENT_DERIVE)
+            .map(RecordLayout::of)
+            .collect::<Result<_, _>>()?;
+        let events: Vec<RecordLayout> = module
+            .derived_of(EVENT_DERIVE)
+            .map(RecordLayout::of)
+            .collect::<Result<_, _>>()?;
+        let changed_c: Vec<Layout> = components
+            .iter()
+            .filter(|r| {
+                store
+                    .component_named(&r.layout.name)
+                    .is_some_and(|c| *store.layout(c) != r.layout)
+            })
+            .map(|r| r.layout.clone())
+            .collect();
+        let changed_e: Vec<Layout> = events
+            .iter()
+            .filter(|r| {
+                store
+                    .event_named(&r.layout.name)
+                    .is_some_and(|e| *store.event_layout(e) != r.layout)
+            })
+            .map(|r| r.layout.clone())
+            .collect();
+        if !changed_c.is_empty() || !changed_e.is_empty() {
+            *store = store
+                .retype(&changed_c, &changed_e)
+                .map_err(|e| format!("the records did not convert: {e}"))?;
+        }
         let mut records = Records::default();
-        for d in module.derived_of(COMPONENT_DERIVE) {
-            let layout = Layout::of(d)?;
-            let Some(id) = store.component(&d.path) else {
-                return Ok(None);
-            };
-            if !same(&store.info(id).fields, &Layout::columns(d, &layout)) {
-                return Ok(None);
-            }
-            records.components.push((id, Rc::new(layout)));
+        for r in components {
+            let c = store
+                .register_layout(r.layout.clone())
+                .map_err(|e| format!("`{}`: {e}", r.layout.name))?;
+            records.components.push((c, Rc::new(r)));
         }
-        for d in module.derived_of(EVENT_DERIVE) {
-            let layout = Layout::of(d)?;
-            let Some(id) = store.event(&d.path) else {
-                return Ok(None);
-            };
-            if !same(&store.event_info(id).fields, &Layout::columns(d, &layout)) {
-                return Ok(None);
-            }
-            records.events.push((id, Rc::new(layout)));
+        for r in events {
+            let e = store
+                .register_event_layout(r.layout.clone())
+                .map_err(|e| format!("`{}`: {e}", r.layout.name))?;
+            records.events.push((e, Rc::new(r)));
         }
-        Ok(Some(records))
+        Ok(records)
     }
-
-    /// Registers the records of `module` `store` lacks, in key order, and
-    /// retypes the ones it holds with other fields: a field keeps the old
-    /// field of its name ([`ComponentStore::retype`]).
-    fn register(module: &Module, store: &mut ComponentStore) -> Result<(), String> {
-        for d in module.derived_of(COMPONENT_DERIVE) {
-            let columns = Layout::columns(d, &Layout::of(d)?);
-            let fields: Vec<(&str, FieldKind)> =
-                columns.iter().map(|(n, k)| (n.as_str(), *k)).collect();
-            match store.component(&d.path) {
-                Some(id) if !same(&store.info(id).fields, &columns) => store.retype(id, &fields),
-                Some(_) => {}
-                None => {
-                    store
-                        .register(&d.path, &fields)
-                        .map_err(|_| format!("`{}` is registered twice", d.path))?;
-                }
-            }
-        }
-        for d in module.derived_of(EVENT_DERIVE) {
-            let columns = Layout::columns(d, &Layout::of(d)?);
-            let fields: Vec<(&str, FieldKind)> =
-                columns.iter().map(|(n, k)| (n.as_str(), *k)).collect();
-            match store.event(&d.path) {
-                Some(id) if !same(&store.event_info(id).fields, &columns) => {
-                    store.retype_event(id, &fields)
-                }
-                Some(_) => {}
-                None => {
-                    store
-                        .register_event(&d.path, &fields)
-                        .map_err(|_| format!("`{}` is registered twice", d.path))?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn same(registered: &[(String, FieldKind)], columns: &[(String, FieldKind)]) -> bool {
-    registered == columns
 }
 
 impl GameWorld {
     /// Binds `module`'s component and event records to the store,
     /// registering the ones it lacks and retyping the ones whose fields
-    /// changed: a store already holding them all as they are is left
-    /// untouched.
+    /// changed.
     ///
     /// # Errors
     ///
-    /// A record field of a type a component cannot hold.
+    /// A record field of a type a component cannot hold, or a name a Rust
+    /// component holds with another layout.
     pub(crate) fn bind_records(&self, module: &Module) -> Result<(), String> {
-        let found = Records::find(module, &self.components.borrow())?;
-        let records = match found {
-            Some(records) => records,
-            None => {
-                self.with_components_mut(|store| Records::register(module, store))?;
-                Records::find(module, &self.components.borrow())?
-                    .ok_or_else(|| String::from("the store lost a record it registered"))?
-            }
-        };
+        let records = Records::bind(module, &mut self.store.borrow_mut())?;
         *self.records.borrow_mut() = records;
+        self.rebind_commands();
         Ok(())
     }
 
-    /// The components the module's records are bound to.
-    pub(crate) fn record_components(&self) -> Vec<ComponentId> {
-        self.records
-            .borrow()
-            .components
-            .iter()
-            .map(|&(id, _)| id)
-            .collect()
-    }
-
-    fn component_of(&self, key: usize) -> Result<(ComponentId, Rc<Layout>), NativeError> {
+    fn component_of(&self, key: usize) -> Result<(ComponentId, Rc<RecordLayout>), NativeError> {
         self.records
             .borrow()
             .components
@@ -325,7 +260,7 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the component record is not bound to this world"))
     }
 
-    fn event_of(&self, key: usize) -> Result<(EventId, Rc<Layout>), NativeError> {
+    fn event_of(&self, key: usize) -> Result<(EventId, Rc<RecordLayout>), NativeError> {
         self.records
             .borrow()
             .events
@@ -334,62 +269,84 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the event record is not bound to this world"))
     }
 
-    /// Buffers `value` as `id`'s component of record `key`, adding or
-    /// replacing it.
+    /// The record of `value` as component `key`'s, for a spawn.
+    pub(crate) fn record_bytes(
+        &self,
+        key: usize,
+        value: &Value,
+    ) -> Result<(ComponentId, Vec<u8>), NativeError> {
+        let (c, layout) = self.component_of(key)?;
+        let mut bytes = Vec::new();
+        layout.write(value, &mut bytes)?;
+        Ok((c, bytes))
+    }
+
+    /// Sets `id`'s component of record `key` to `value`: in place if it
+    /// holds one, else at the commit.
     fn set_record(&self, key: usize, id: EntityId, value: &Value) -> Result<(), NativeError> {
-        let system = self.writer()?;
-        let (component, layout) = self.component_of(key)?;
-        let mut tokens = self.record_tokens.take();
-        let done = layout.write(value, &mut tokens).and_then(|()| {
-            self.with_commands(|store, commands| {
-                commands
-                    .writer(store, system)
-                    .insert(id, component, &tokens)
-                    .map_err(|e| NativeError::new(format!("{e:?}")))
-            })
+        let writer = self.writer()?;
+        let (c, layout) = self.component_of(key)?;
+        let mut bytes = self.scratch.take();
+        let done = layout.write(value, &mut bytes).and_then(|()| {
+            let in_place = self.with_txn(|txn| txn.set_record(id, c, &bytes));
+            if !in_place {
+                self.with_commands(writer, |commands| {
+                    commands
+                        .insert_record(id, c, &bytes)
+                        .map_err(|e| NativeError::new(format!("{e}")))
+                })?;
+            }
+            Ok(())
         });
-        self.record_tokens.replace(tokens);
+        self.scratch.replace(bytes);
         done
     }
 
-    /// Buffers the removal of `id`'s component of record `key`.
+    /// Removes `id`'s component of record `key` at the commit.
     fn unset_record(&self, key: usize, id: EntityId) -> Result<(), NativeError> {
-        let system = self.writer()?;
-        let (component, _) = self.component_of(key)?;
-        self.with_commands(|store, commands| commands.writer(store, system).remove(id, component));
-        Ok(())
+        let writer = self.writer()?;
+        let (c, _) = self.component_of(key)?;
+        self.with_commands(writer, |commands| {
+            commands.remove_component(id, c);
+            Ok(())
+        })
     }
 
-    /// `id`'s committed component of record `key`, `Nil` without one.
+    /// `id`'s component of record `key`, `Nil` without one.
     fn get_record(&self, key: usize, id: EntityId) -> Result<Value, NativeError> {
-        let (component, layout) = self.component_of(key)?;
-        let mut tokens = self.record_tokens.take();
-        let value = if self.components().read(id, component, &mut tokens) {
-            layout.read(&tokens)
-        } else {
-            Value::Nil
+        let (c, layout) = self.component_of(key)?;
+        let mut bytes = self.scratch.take();
+        bytes.resize(layout.layout.size as usize, 0);
+        let value = match self.store.borrow().read_record(id, c, &mut bytes) {
+            true => layout.read(&bytes),
+            false => Value::Nil,
         };
-        self.record_tokens.replace(tokens);
+        self.scratch.replace(bytes);
         Ok(value)
     }
 
     fn has_record(&self, key: usize, id: EntityId) -> Result<bool, NativeError> {
-        let (component, _) = self.component_of(key)?;
-        Ok(self.components().has(id, component))
+        let (c, _) = self.component_of(key)?;
+        Ok(self.store.borrow().has_component(id, c))
     }
 
     /// Every entity holding the component of record `key` and its value, in
     /// query order.
     fn each_record(&self, key: usize) -> Result<Vec<(EntityId, Generic<0>)>, NativeError> {
-        let (component, layout) = self.component_of(key)?;
-        let store = self.components();
-        let mut query = Query::new(&[component], &[]);
-        let mut tokens = Vec::new();
-        let mut out = Vec::with_capacity(query.count(&store));
-        for chunk in query.chunks(&store) {
-            for (row, &id) in chunk.entities().iter().enumerate() {
-                if chunk.read_row(component, row, &mut tokens) {
-                    out.push((id, Generic(layout.read(&tokens))));
+        let (c, layout) = self.component_of(key)?;
+        let store = self.store.borrow();
+        let mut bytes = vec_of(layout.layout.size);
+        let mut out = Vec::new();
+        let tables: Vec<_> = store.matching(&[c], &[]).collect();
+        for t in tables {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    let value = match table.read_record(c, p, r, &mut bytes) {
+                        true => layout.read(&bytes),
+                        false => Value::record(viso_behavior::Fields::default()),
+                    };
+                    out.push((id, Generic(value)));
                 }
             }
         }
@@ -397,32 +354,51 @@ impl GameWorld {
     }
 
     fn emit_record(&self, key: usize, value: &Value) -> Result<(), NativeError> {
-        let system = self.writer()?;
-        let (event, layout) = self.event_of(key)?;
-        let mut tokens = self.record_tokens.take();
-        let done = layout.write(value, &mut tokens).and_then(|()| {
-            self.with_commands(|store, commands| {
-                commands
-                    .writer(store, system)
-                    .emit(event, &tokens)
-                    .map_err(|e| NativeError::new(format!("{e:?}")))
-            })
+        self.writer()?;
+        let (e, layout) = self.event_of(key)?;
+        let mut bytes = self.scratch.take();
+        let done = layout.write(value, &mut bytes).and_then(|()| {
+            match self.with_txn(|txn| txn.send_record(e, &bytes)) {
+                true => Ok(()),
+                false => Err(NativeError::new(format!(
+                    "a value is not a `{}`",
+                    layout.layout.name
+                ))),
+            }
         });
-        self.record_tokens.replace(tokens);
+        self.scratch.replace(bytes);
         done
     }
 
     /// The events of record `key` a reader at the current moment reads: the
-    /// ones that landed in the tick before it.
+    /// ones sent from the same moment of the tick before on, up to it.
     fn events_of_record(&self, key: usize) -> Result<Vec<Generic<0>>, NativeError> {
-        let (event, layout) = self.event_of(key)?;
-        let now = self.moment();
-        let store = self.components();
-        Ok(store
-            .events(event, now.tick_before(), now)
-            .map(|tokens| Generic(layout.read(tokens)))
-            .collect())
+        let (e, layout) = self.event_of(key)?;
+        let now = self.now();
+        let from = Stamp::at(
+            now.tick().saturating_sub(1),
+            now.phase(),
+            if now.phase() == super::COLLISION_PHASE {
+                0
+            } else {
+                now.order()
+            },
+        );
+        let after = Stamp(from.0.saturating_sub(1));
+        let store = self.store.borrow();
+        let mut out = Vec::new();
+        let mut scratch = Vec::new();
+        store.read_events(e, after, &mut scratch, |s, bytes| {
+            if s < now {
+                out.push(Generic(layout.read(bytes)));
+            }
+        });
+        Ok(out)
     }
+}
+
+fn vec_of(size: u32) -> Vec<u8> {
+    alloc::vec![0; size as usize]
 }
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];

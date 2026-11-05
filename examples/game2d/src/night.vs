@@ -9,7 +9,7 @@
 // random source, so a run replays bit for bit.
 
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
-import viso::game::{EntityId, SpawnDesc, GameWorld}
+import viso::game::{EntityId, Bundle, GameWorld}
 import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
 import viso::game::kit::{CameraRig, Model, Particle, Prefab, Sfx, Wave}
 import viso::math::{Vec3F32, abs, clamp, min, sin}
@@ -230,18 +230,18 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     action startup(cx: GameStart) {
         let w = cx.world
         // The floor and the hedges either side.
-        w.spawn(SpawnDesc::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(Model::ground).tag(Tag::Ground))
-        w.spawn(SpawnDesc::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(Model::ground))
-        w.spawn(SpawnDesc::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(Model::ground))
+        w.spawn(Bundle::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(Model::ground).tag(Tag::Ground))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(Model::ground))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(Model::ground))
         for l in ledges() {
             if l.top > 0.0 {
                 let size = Vec3F32::new((l.half * 2.0) as F32, 0.6f32, 4.0f32)
-                w.spawn(SpawnDesc::block(size).at(at(l.x, l.top - 0.3)).model(Model::ground).tag(Tag::Ground))
+                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::ground).tag(Tag::Ground))
             }
         }
         // Trees, rocks and a flag behind the playfield, touching nothing.
         let tree = |x: F64, y: F64, h: F64| {
-            w.spawn(SpawnDesc::block(Vec3F32::new((h * 0.15) as F32, h as F32, 0.6f32)).at(behind(x, y + h * 0.5, -3.2)).model(Model::tree))
+            w.spawn(Bundle::block(Vec3F32::new((h * 0.15) as F32, h as F32, 0.6f32)).at(behind(x, y + h * 0.5, -3.2)).model(Model::tree))
         }
         tree(-9.5, 0.0, 5.5)
         tree(-6.8, 0.0, 3.8)
@@ -249,12 +249,12 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         tree(10.2, 0.0, 4.2)
         tree(-13.5, 11.0, 3.6)
         tree(14.0, 4.0, 3.2)
-        w.spawn(SpawnDesc::block(Vec3F32::new(1.6f32, 1.0f32, 1.0f32)).at(behind(-2.5, 0.4, -3.0)).model(Model::rock))
-        w.spawn(SpawnDesc::block(Vec3F32::new(1.2f32, 0.8f32, 1.0f32)).at(behind(4.0, 7.8, -3.0)).model(Model::rock))
-        w.spawn(SpawnDesc::block(Vec3F32::new(1.0f32, 2.4f32, 1.0f32)).at(behind(1.6, 15.7, -3.0)).model(Model::flag))
-        w.spawn(SpawnDesc::block(Vec3F32::new(0.8f32, 1.0f32, 0.8f32)).at(behind(13.0, 0.5, -2.8)).model(Model::barrel))
+        w.spawn(Bundle::block(Vec3F32::new(1.6f32, 1.0f32, 1.0f32)).at(behind(-2.5, 0.4, -3.0)).model(Model::rock))
+        w.spawn(Bundle::block(Vec3F32::new(1.2f32, 0.8f32, 1.0f32)).at(behind(4.0, 7.8, -3.0)).model(Model::rock))
+        w.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.4f32, 1.0f32)).at(behind(1.6, 15.7, -3.0)).model(Model::flag))
+        w.spawn(Bundle::block(Vec3F32::new(0.8f32, 1.0f32, 0.8f32)).at(behind(13.0, 0.5, -2.8)).model(Model::barrel))
 
-        pip = Option::Some(w.spawn(SpawnDesc::prefab(Prefab::hero).at(at(-2.0, 0.9)).tag(Tag::Pip)))
+        pip = Option::Some(w.spawn(Bundle::prefab(Prefab::hero).at(at(-2.0, 0.9)).tag(Tag::Pip)))
         cx.kit.camera(CameraRig::fixed(behind(0.0, 9.0, 40.0), at(0.0, 9.0)).ortho(20.0).flat())
     }
 
@@ -480,7 +480,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             y = 1.1
         }
         dropped += 1
-        let id = w.spawn(SpawnDesc::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).model(Model::gem).tag(Tag::Mint))
+        let id = w.spawn(Bundle::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).model(Model::gem).tag(Tag::Mint))
         mints.push(Mint { id: id, born: frame.tick() })
         frame.kit.burst(Particle::spark, at(x, y), 12)
         frame.kit.beep(Wave::sine, 1320.0, 1760.0, 0.08)
@@ -489,7 +489,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     action spawn_grumble(frame: FixedFrame, x: F64, y: F64) {
         let w = frame.world
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
-        let id = w.spawn(SpawnDesc::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).model(Model::monster).tag(Tag::Grumble))
+        let id = w.spawn(Bundle::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).model(Model::monster).tag(Tag::Grumble))
         foes.push(Foe { id: id, dir: dir, wisp: false, home: y, born: frame.tick() })
     }
 
@@ -497,7 +497,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let w = frame.world
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
         let home = 5.5 + w.random() * 9.0
-        let id = w.spawn(SpawnDesc::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).model(Model::sphere).tag(Tag::Wisp))
+        let id = w.spawn(Bundle::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).model(Model::sphere).tag(Tag::Wisp))
         foes.push(Foe { id: id, dir: dir, wisp: true, home: home, born: frame.tick() })
         frame.kit.emit(id, Particle::fire)
         frame.kit.sound(Sfx::zap)

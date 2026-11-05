@@ -52,6 +52,8 @@ phases! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fault {
     pub system: &'static str,
+    /// The system's place in registration order, over every phase.
+    pub index: usize,
     pub tick: u64,
     pub phase: u8,
     pub error: SystemError,
@@ -73,6 +75,8 @@ pub enum ScheduleError {
         system: &'static str,
         conflict: Conflict,
     },
+    /// A Rust system is ordered before a `.vs` system, which runs first.
+    BeforeVs { system: &'static str, label: String },
 }
 
 impl fmt::Display for ScheduleError {
@@ -93,6 +97,11 @@ impl fmt::Display for ScheduleError {
                     "`{system}` asks for {conflict:?} twice, once to write it"
                 )
             }
+            ScheduleError::BeforeVs { system, label } => write!(
+                f,
+                "`{system}` is ordered before `{label}`, but a phase's `.vs` systems run \
+                 before its Rust systems"
+            ),
         }
     }
 }
@@ -108,8 +117,10 @@ struct Entry {
     access: Option<Access>,
     /// The stamp of its last run.
     last: Stamp,
-    /// Its place in registration order.
+    /// Its place in registration order in its phase.
     seq: usize,
+    /// Its place in registration order over every phase.
+    index: usize,
     /// What its last run in a parallel batch returned; `Err` if it
     /// panicked.
     outcome: Option<Result<Result<(), SystemError>, ()>>,
@@ -133,6 +144,11 @@ pub struct Schedule {
     pool: Option<Pool>,
     /// The workers are held spinning between phases.
     held: bool,
+    /// The systems added, over every phase.
+    added: usize,
+    /// The `.vs` systems' full names, which `after` may name: they run
+    /// before every Rust system of their phase.
+    vs: Vec<String>,
 }
 
 impl Schedule {
@@ -186,8 +202,11 @@ impl Schedule {
         }
         let p = &mut self.phases[phase];
         let seq = p.entries.len();
+        let index = self.added;
+        self.added += 1;
         p.entries.push(Entry {
             seq,
+            index,
             label: system.label(),
             system,
             after,
@@ -198,6 +217,94 @@ impl Schedule {
             outcome: None,
         });
         p.planned = false;
+    }
+
+    /// Names the `.vs` systems an `after` constraint may name.
+    pub fn set_vs_systems(&mut self, names: Vec<String>) {
+        if names != self.vs {
+            self.vs = names;
+            for p in &mut self.phases {
+                p.planned = false;
+            }
+        }
+    }
+
+    /// Sets every system up again on the next run, as over a store of
+    /// another lineage, whose ids may differ.
+    pub fn reset(&mut self) {
+        for p in &mut self.phases {
+            p.planned = false;
+            for e in &mut p.entries {
+                e.access = None;
+                e.last = Run::NEVER;
+            }
+        }
+    }
+
+    /// A schedule of fresh systems of the same functions, constraints and
+    /// threads, none set up: what a shadow game runs.
+    pub fn fork(&self) -> Schedule {
+        let phases = self
+            .phases
+            .iter()
+            .map(|p| {
+                let mut entries: Vec<Entry> = p
+                    .entries
+                    .iter()
+                    .map(|e| Entry {
+                        system: e.system.fork(),
+                        label: e.label.clone(),
+                        after: e.after.clone(),
+                        before: e.before.clone(),
+                        sets: e.sets.clone(),
+                        access: None,
+                        last: Run::NEVER,
+                        seq: e.seq,
+                        index: e.index,
+                        outcome: None,
+                    })
+                    .collect();
+                entries.sort_by_key(|e| e.seq);
+                PhaseSystems {
+                    entries,
+                    plan: Plan::default(),
+                    planned: false,
+                }
+            })
+            .collect();
+        let mut fork = Schedule {
+            phases,
+            faults: Vec::new(),
+            pool: None,
+            held: false,
+            added: self.added,
+            vs: self.vs.clone(),
+        };
+        fork.set_threads(self.threads());
+        fork
+    }
+
+    /// Every system's name, in registration order.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut all: Vec<(usize, &'static str)> = self
+            .phases
+            .iter()
+            .flat_map(|p| p.entries.iter().map(|e| (e.index, e.system.name())))
+            .collect();
+        all.sort_unstable();
+        all.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// Whether phase `phase` holds a system.
+    pub fn runs(&self, phase: u8) -> bool {
+        self.phases
+            .get(phase as usize)
+            .is_some_and(|p| !p.entries.is_empty())
+    }
+
+    /// Whether no phase holds a system.
+    pub fn is_empty(&self) -> bool {
+        self.added == 0
     }
 
     /// The faults reported since the last call.
@@ -266,6 +373,18 @@ impl Schedule {
             for (labels, after) in [(&e.after, true), (&e.before, false)] {
                 for label in labels {
                     let others = named(label);
+                    if let LabelId::Vs(name) = label
+                        && others.is_empty()
+                        && self.vs.iter().any(|v| v == name)
+                    {
+                        if !after {
+                            return Err(ScheduleError::BeforeVs {
+                                system: e.system.name(),
+                                label: name.clone(),
+                            });
+                        }
+                        continue;
+                    }
                     if others.is_empty() {
                         return Err(ScheduleError::UnknownLabel {
                             system: e.system.name(),
@@ -323,21 +442,48 @@ impl Schedule {
         store: &mut Store,
         tick: u64,
     ) -> Result<(), ScheduleError> {
-        let phase = P::PHASE as usize;
-        if phase >= self.phases.len() {
+        self.run_at(P::PHASE, store, tick, 0, |_| {})
+    }
+
+    /// Runs phase `phase` of `tick` as [`run`](Self::run) does, its systems'
+    /// stamps `offset` places on, after the `.vs` systems of the phase; at
+    /// the commit point `before` commits what comes before them in
+    /// `system_order`.
+    pub fn run_at(
+        &mut self,
+        phase: u8,
+        store: &mut Store,
+        tick: u64,
+        offset: u16,
+        before: impl FnOnce(&mut Store),
+    ) -> Result<(), ScheduleError> {
+        let phase_label = phase;
+        let phase = phase as usize;
+        if phase >= self.phases.len() || self.phases[phase].entries.is_empty() {
+            store.set_stamp(Stamp::commit(tick, phase_label).max(store.stamp()));
+            before(store);
             return Ok(());
         }
-        self.prepare(phase, store)?;
+        if let Err(e) = self.prepare(phase, store) {
+            store.set_stamp(Stamp::commit(tick, phase_label).max(store.stamp()));
+            before(store);
+            return Err(e);
+        }
         let p = &mut self.phases[phase];
         let shared: &Store = store;
         let pool = self.pool.as_ref();
         // The workers spin between the phase's batches, and sleep after
         // unless held.
         let _awake = pool.map(Pool::awake);
+        let mut panicked = None;
         for batch in &p.plan.batches {
+            if panicked.is_some() {
+                break;
+            }
             let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
                 tick,
-                stamp: Stamp::at(tick, P::PHASE, k as u16),
+                stamp: Stamp::at(tick, phase_label, offset.saturating_add(k as u16))
+                    .max(shared.stamp()),
                 since: e.last,
                 pool: pool.map_or(core::ptr::null(), |p| p as *const Pool),
             };
@@ -402,17 +548,22 @@ impl Schedule {
                     Some(Ok(Ok(()))) | None => {}
                     Some(Ok(Err(error))) => self.faults.push(Fault {
                         system: e.system.name(),
+                        index: e.index,
                         tick,
-                        phase: P::PHASE,
+                        phase: phase_label,
                         error,
                     }),
-                    Some(Err(())) => return Err(ScheduleError::Panicked(e.system.name())),
+                    Some(Err(())) => panicked = panicked.or(Some(e.system.name())),
                 }
             }
         }
-        store.set_stamp(Stamp::commit(tick, P::PHASE).max(store.stamp()));
+        store.set_stamp(Stamp::commit(tick, phase_label).max(store.stamp()));
+        before(store);
         // The entries are in `system_order`.
         store.commit(p.entries.iter_mut().filter_map(|e| e.system.commands()));
-        Ok(())
+        match panicked {
+            Some(name) => Err(ScheduleError::Panicked(name)),
+            None => Ok(()),
+        }
     }
 }

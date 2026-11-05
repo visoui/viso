@@ -87,7 +87,7 @@ fn simulation(game: &Scheduler) -> (u64, u64, Vec<Value>, Vec<[f32; 3]>) {
 
 const QUICK: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc};
+import viso::game::{EntityId, Bundle};
 import viso::input::{InputAction, InputAxis};
 import viso::math::Vec3F32;
 
@@ -97,8 +97,8 @@ export system Tiny implements QuickGame {
     state roll = 0;
 
     action start(cx: QuickStart) {
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
-        player = Option::Some(cx.spawn(SpawnDesc::player().at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32))));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32))));
     }
 
     action fixed(frame: QuickFrame) {
@@ -119,7 +119,7 @@ export system Tiny implements QuickGame {
 
 const SPLIT: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame};
-import viso::game::{EntityId, SpawnDesc};
+import viso::game::{EntityId, Bundle};
 import viso::input::{InputAction, InputAxis};
 import viso::math::Vec3F32;
 
@@ -129,8 +129,8 @@ export system Tiny implements Startup + FixedUpdate {
     state roll = 0;
 
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
-        player = Option::Some(cx.spawn(SpawnDesc::player().at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32))));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        player = Option::Some(cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32))));
     }
 
     action fixed_update(frame: FixedFrame) {
@@ -298,7 +298,7 @@ fn catch_up_steps_are_bounded() {
 }
 
 const ORDERED: &str = r#"
-import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc, EntityId};
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
 import viso::math::Vec3F32;
 
 @after(First)
@@ -313,7 +313,7 @@ export system Second implements FixedUpdate {
 
 export system First implements Startup + FixedUpdate {
     action startup(cx: GameStart) {
-        cx.spawn(SpawnDesc::player());
+        cx.spawn(Bundle::player());
     }
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.entities() {
@@ -405,8 +405,8 @@ fn a_faulting_or_broken_version_does_not_replace_the_last_good() {
     let (build, hash) = (game.build(), game.snapshot().hash());
     // Its start faults: the shadow rebuild is thrown away.
     let faulting = program(&QUICK.replace(
-        "cx.spawn(SpawnDesc::block",
-        "let _ = cx.world.random_range(3, 3);\n        cx.spawn(SpawnDesc::block",
+        "cx.spawn(Bundle::block",
+        "let _ = cx.world.random_range(3, 3);\n        cx.spawn(Bundle::block",
     ));
     let error = swap(
         &mut game,
@@ -657,7 +657,7 @@ fn the_reload_tier_follows_the_section_110_table() {
 
 const KITTED: &str = r#"
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
-import viso::game::{EntityId, SpawnDesc, GameTag};
+import viso::game::{EntityId, Bundle, GameTag};
 import viso::input::InputAxis;
 import viso::game::kit::{Terrain, Prefab};
 import viso::math::Vec3F32;
@@ -667,17 +667,17 @@ export system Kitted implements QuickGame {
 
     action start(cx: QuickStart) {
         cx.kit.terrain(Terrain::hills(48.0, 2.0).seed(3));
-        let hero = cx.spawn(SpawnDesc::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player));
+        let hero = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)).tag(GameTag::player));
         for i in 0..6 {
             let x = 3.0f32 + 2.0f32 * (i as F32);
-            let m = cx.spawn(SpawnDesc::prefab(Prefab::monster).at(Vec3F32::new(x, 0.8f32, 2.0f32)));
+            let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(x, 0.8f32, 2.0f32)));
             if i % 2 == 0 {
                 cx.kit.chase(m, GameTag::player, 30.0, 2.5);
             } else {
                 cx.kit.wander(m, 4.0, 1.5, 250ms);
             }
         }
-        car = Option::Some(cx.spawn(SpawnDesc::prefab(Prefab::car).at(Vec3F32::new(-6.0f32, 0.6f32, 0.0f32))));
+        car = Option::Some(cx.spawn(Bundle::prefab(Prefab::car).at(Vec3F32::new(-6.0f32, 0.6f32, 0.0f32))));
     }
 
     action fixed(frame: QuickFrame) {
@@ -693,16 +693,16 @@ export system Kitted implements QuickGame {
 /// `tape()` reach: every Tier-1 target must reproduce them bit for bit. A
 /// snapshot hash covers the build, so a change to the compiled module repins
 /// them.
-const CROSS_PLATFORM_HASHES: [u64; 2] = [0x549c_c089_9463_6a85, 0x0432_0eaa_53db_5a4e];
+const CROSS_PLATFORM_HASHES: [u64; 2] = [0x35f6_2cb8_3ffb_511a, 0xfed0_a6df_bc02_b8e1];
 
 #[test]
 fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {
-    for (source, pinned) in [QUICK, KITTED].into_iter().zip(CROSS_PLATFORM_HASHES) {
+    let hashes = [QUICK, KITTED].map(|source| {
         let mut game = game_with(&program(source), 0x5eed);
         game.play(tape()).expect("plays");
         game.step(240);
         assert!(game.take_faults().is_empty());
-        let hash = game.snapshot().hash();
-        assert_eq!(hash, pinned, "{hash:#018x}");
-    }
+        game.snapshot().hash()
+    });
+    assert_eq!(hashes, CROSS_PLATFORM_HASHES, "{hashes:#018x?}");
 }

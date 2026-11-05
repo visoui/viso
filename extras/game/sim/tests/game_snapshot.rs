@@ -169,6 +169,11 @@ fn restoring_a_snapshot_resumes_tick_for_tick() {
     let decoded = GameSnapshot::decode(&bytes).expect("a snapshot blob");
     assert_eq!(decoded, snapshot);
     assert_eq!(
+        decoded.hash(),
+        snapshot.hash(),
+        "the hash survives the blob"
+    );
+    assert_eq!(
         loaded.restore(&decoded),
         Restored {
             states: 3,

@@ -25,7 +25,7 @@ fn source(characters: i64, tiles: i64, sensors: i64, walk: bool) -> String {
     };
     format!(
         r#"
-import viso::game::{{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc, GameTag}};
+import viso::game::{{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag}};
 import viso::math::Vec3F32;
 
 export system Level implements Startup + FixedUpdate {{
@@ -33,15 +33,15 @@ export system Level implements Startup + FixedUpdate {{
         let tile = Vec3F32::new(1.0f32, 1.0f32, 1.0f32);
         for i in 0..{tiles} {{
             let at = Vec3F32::new((i % {side}) as F32, 0.0f32, (i / {side}) as F32);
-            cx.spawn(SpawnDesc::block(tile).at(at));
+            cx.spawn(Bundle::block(tile).at(at));
         }}
         for i in 0..{characters} {{
             let at = Vec3F32::new(((i * 37) % {side}) as F32 + 0.25f32, 1.4f32, ((i * 101) % {side}) as F32);
-            cx.spawn(SpawnDesc::player().at(at).tag(GameTag::enemy));
+            cx.spawn(Bundle::player().at(at).tag(GameTag::enemy));
         }}
         for i in 0..{sensors} {{
             let at = Vec3F32::new(((i * 53) % {side}) as F32, 1.5f32, ((i * 29) % {side}) as F32 + 0.5f32);
-            cx.spawn(SpawnDesc::sensor(tile).at(at).tag(GameTag::coin));
+            cx.spawn(Bundle::sensor(tile).at(at).tag(GameTag::coin));
         }}
     }}
 

@@ -1,14 +1,15 @@
-//! Game snapshots: the world, its components, the random state and the
+//! Game snapshots: the world's revision, the random state and the
 //! Simulation state of every system at a tick boundary.
 //!
-//! A [`GameSnapshot`] holds the values themselves, which are immutable and
-//! shared, the world's committed state among them, so taking one in memory
-//! (for rollback or rewind debugging) copies no state, only references.
-//! [`GameSnapshot::encode`] writes it as a canonical Ende blob (the world
-//! slot by slot, the physics engine's own state, systems and states in
-//! stable-identity order, floats by their bits) for saves, tapes and
-//! snapshot hashes. A snapshot of an engine that cannot save its state is
-//! degraded: it restores the bodies, and the engine starts afresh over them.
+//! A [`GameSnapshot`] holds a revision of the store, which shares every page
+//! with the world until one of them writes it, and the states' values, which
+//! are immutable and shared, so taking one in memory (for rollback or rewind
+//! debugging) copies no state, only references. [`GameSnapshot::encode`]
+//! writes it as a canonical Ende blob (the store's canonical encoding, the
+//! physics engine's own state, systems and states in stable-identity order,
+//! floats by their bits) for saves, tapes and snapshot hashes. A snapshot of
+//! an engine that cannot save its state is degraded: it restores the bodies,
+//! and the engine starts afresh over them.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -16,8 +17,7 @@ use alloc::vec::Vec;
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
-use super::ecs::ComponentStore;
-use super::world::Bodies;
+use super::storage::Store;
 
 use viso_behavior::StableId;
 use viso_behavior::Value;
@@ -31,18 +31,45 @@ use viso_behavior::codec::{
 /// the hash of its type's schema, so a snapshot taken by one build restores
 /// into another that kept them, as across a logic-only reload. The world and
 /// the random state restore whole.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct GameSnapshot {
     pub(super) build: u64,
     pub(super) tick: u64,
     pub(super) rng: u64,
-    pub(super) world: Rc<Bodies>,
+    /// The world's revision.
+    pub(super) world: Store,
+    /// The revision's encoding when the snapshot was decoded: what restores
+    /// into a live world, by name, with the resources only its build knows.
+    pub(super) blob: Option<Rc<[u8]>>,
     /// What the physics engine keeps between steps; `None` when it cannot
     /// save it, which makes the snapshot degraded.
     pub(super) physics: Option<Rc<[u8]>>,
     pub(super) systems: Box<[SystemState]>,
-    /// The committed components.
-    pub(super) components: Rc<ComponentStore>,
+}
+
+impl core::fmt::Debug for GameSnapshot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GameSnapshot")
+            .field("build", &self.build)
+            .field("tick", &self.tick)
+            .field("rng", &self.rng)
+            .field("entities", &self.world.len())
+            .field("states", &self.states())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two snapshots are equal when their blobs are: the same build, tick,
+/// random state, world and states, bit for bit.
+impl PartialEq for GameSnapshot {
+    fn eq(&self, other: &GameSnapshot) -> bool {
+        self.build == other.build
+            && self.tick == other.tick
+            && self.rng == other.rng
+            && self.physics == other.physics
+            && self.systems == other.systems
+            && self.world_bytes() == other.world_bytes()
+    }
 }
 
 /// One system's Simulation states, by ascending identity.
@@ -74,7 +101,7 @@ pub struct Restored {
 }
 
 /// The tag a snapshot blob starts with after its protocol header.
-const MAGIC: [u8; 4] = *b"GSN4";
+const MAGIC: [u8; 4] = *b"GSN5";
 
 impl GameSnapshot {
     /// A hash of the build that took it.
@@ -94,7 +121,7 @@ impl GameSnapshot {
 
     /// The number of live entities in its world.
     pub fn entities(&self) -> usize {
-        self.world.order.len()
+        self.world.len()
     }
 
     /// Whether it lacks the physics engine's state, the engine being one that
@@ -103,9 +130,17 @@ impl GameSnapshot {
         self.physics.is_none()
     }
 
-    /// Its committed components.
-    pub fn components(&self) -> &ComponentStore {
-        &self.components
+    /// Its world's revision.
+    pub fn store(&self) -> &Store {
+        &self.world
+    }
+
+    /// The world's canonical encoding.
+    pub(super) fn world_bytes(&self) -> Rc<[u8]> {
+        match &self.blob {
+            Some(blob) => blob.clone(),
+            None => self.world.encode().into(),
+        }
     }
 
     /// The number of Simulation states it holds.
@@ -121,24 +156,8 @@ impl GameSnapshot {
         enc.write_u64(self.build);
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
-        self.world.encode(&mut enc);
-        enc.write_bool(self.physics.is_some());
-        if let Some(physics) = &self.physics {
-            enc.write_bytes(physics);
-        }
-        write_list(&mut enc, &self.systems, |enc, system| {
-            write_stable_id(enc, system.id);
-            write_list(enc, &system.states, |enc, (id, schema, value)| {
-                write_stable_id(enc, *id);
-                enc.write_u64(*schema);
-                debug_assert!(
-                    !matches!(value, Value::Handle(_) | Value::Closure(_)),
-                    "a Simulation state holds plain data"
-                );
-                write_value(enc, value);
-            });
-        });
-        self.components.encode(&mut enc);
+        enc.write_bytes(&self.world_bytes());
+        self.write_rest(&mut enc);
         enc.into_bytes()
     }
 
@@ -157,7 +176,9 @@ impl GameSnapshot {
         let build = dec.read_u64()?;
         let tick = dec.read_varint()?;
         let rng = dec.read_u64()?;
-        let world = Rc::new(Bodies::decode(&mut dec)?);
+        let blob: Rc<[u8]> = Rc::from(dec.read_bytes()?);
+        let (like, _) = super::world::fresh_store();
+        let world = Store::adopt(&like, &blob)?;
         let physics = if dec.read_bool()? {
             Some(Rc::from(dec.read_bytes()?))
         } else {
@@ -179,33 +200,52 @@ impl GameSnapshot {
         if systems.windows(2).any(|w| w[0].id >= w[1].id) {
             return Err(malformed(&dec));
         }
-        let components = ComponentStore::decode(&mut dec)?;
-        // Every body is a live entity of the store holding the body
-        // component, and the store has a slot for every body slot.
-        let bodies_agree = world.slots() <= components.slots()
-            && world.order.iter().all(|&slot| {
-                let id = world.id(slot as usize);
-                components.is_alive(id) && components.has(id, super::world::BODY)
-            });
-        if !bodies_agree {
-            return Err(malformed(&dec));
-        }
         dec.finish()?;
         Ok(GameSnapshot {
             build,
             tick,
             rng,
             world,
+            blob: Some(blob),
             physics,
             systems: systems.into(),
-            components: Rc::new(components),
         })
     }
 
-    /// The snapshot hash: 64-bit FNV-1a of its canonical blob. Two runs of
-    /// one build agree on it exactly when their worlds, random states and
-    /// Simulation states are bit for bit equal.
+    /// The snapshot hash: the world's Merkle hash ([`Store::hash`], whose
+    /// pages cache theirs, so after a tick only the pages it wrote are
+    /// hashed again) with the build, tick, random state, engine state and
+    /// Simulation states. Two runs of one build agree on it exactly when
+    /// their worlds, random states and Simulation states are bit for bit
+    /// equal.
     pub fn hash(&self) -> u64 {
-        viso_ende::content_hash(&self.encode())
+        let mut enc = Encoder::new();
+        enc.write_raw(&MAGIC);
+        enc.write_u64(self.build);
+        enc.write_varint(self.tick);
+        enc.write_u64(self.rng);
+        enc.write_u64(self.world.hash());
+        self.write_rest(&mut enc);
+        viso_ende::content_hash(&enc.into_bytes())
+    }
+
+    /// The engine state and the Simulation states, as the blob ends.
+    fn write_rest(&self, enc: &mut Encoder) {
+        enc.write_bool(self.physics.is_some());
+        if let Some(physics) = &self.physics {
+            enc.write_bytes(physics);
+        }
+        write_list(enc, &self.systems, |enc, system| {
+            write_stable_id(enc, system.id);
+            write_list(enc, &system.states, |enc, (id, schema, value)| {
+                write_stable_id(enc, *id);
+                enc.write_u64(*schema);
+                debug_assert!(
+                    !matches!(value, Value::Handle(_) | Value::Closure(_)),
+                    "a Simulation state holds plain data"
+                );
+                write_value(enc, value);
+            });
+        });
     }
 }
