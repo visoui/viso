@@ -5,6 +5,7 @@
 //! Run release: `cargo bench -p viso-game --bench game_storage`.
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use viso_game::schedule::{FixedUpdate, Query, Schedule};
 use viso_game::storage::{Stamp, Store};
 use viso_math::Vec3;
 
@@ -19,6 +20,24 @@ viso_game::component! {
 }
 
 const N: usize = 100_000;
+
+fn movement(mut q: Query<(&mut Pos, &Vel)>) {
+    for (mut p, v) in q.iter_mut() {
+        p.at += v.v * (1.0 / 60.0);
+    }
+}
+
+fn movement_pages(mut q: Query<(&mut Pos, &Vel)>) {
+    for page in q.pages_mut() {
+        for (mut p, v) in page.iter_mut() {
+            p.at += v.v * (1.0 / 60.0);
+        }
+    }
+}
+
+fn movement_each(mut q: Query<(&mut Pos, &Vel)>) {
+    q.for_each(|(p, v)| p.at += v.v * (1.0 / 60.0));
+}
 
 fn world() -> (Store, Vec<viso_game::EntityId>) {
     let mut s = Store::new();
@@ -155,6 +174,25 @@ fn bench(c: &mut Criterion) {
             sum
         })
     });
+    for (name, kind) in [
+        ("schedule/move_all_query", 0),
+        ("schedule/move_all_pages", 1),
+        ("schedule/move_all_for_each", 2),
+    ] {
+        let mut sched = Schedule::new();
+        match kind {
+            0 => sched.add_systems(FixedUpdate, movement),
+            1 => sched.add_systems(FixedUpdate, movement_pages),
+            _ => sched.add_systems(FixedUpdate, movement_each),
+        }
+        let mut tick = 1;
+        c.bench_function(name, |b| {
+            b.iter(|| {
+                tick += 1;
+                sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+            })
+        });
+    }
     let bytes = s.encode();
     c.bench_function("storage/encode", |b| b.iter(|| s.encode()));
     c.bench_function("storage/restore", |b| b.iter(|| s.restore(&bytes).unwrap()));

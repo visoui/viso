@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::cell::WriteCell;
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
 use super::event::EventQueue;
@@ -18,11 +19,11 @@ use super::table::{Table, TableMeta};
 use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
 use crate::EntityId;
 
-pub(super) struct ResourceSlot {
-    pub(super) value: Arc<dyn Any + Send + Sync>,
-    pub(super) stamp: Stamp,
+pub(crate) struct ResourceSlot {
+    pub(crate) value: Arc<dyn Any + Send + Sync>,
+    pub(crate) stamp: Stamp,
     /// The hash of its saved bytes; 0 until computed after the last write.
-    hash: AtomicU64,
+    pub(crate) hash: AtomicU64,
 }
 
 impl ResourceSlot {
@@ -53,21 +54,21 @@ const UNSAVED: u64 = 1;
 /// to when it gains or loses a component.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Index {
-    pub(super) tables: BTreeMap<Box<[ComponentId]>, u32>,
+    pub(crate) tables: BTreeMap<Box<[ComponentId]>, u32>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
 }
 
 /// One revision of a world's storage. Cloning it is a revision: O(pages),
 /// sharing every page until one of the two writes it.
 pub struct Store {
-    pub(super) pool: Pool,
-    pub(super) registry: Arc<Registry>,
-    pub(super) directory: Directory,
-    pub(super) tables: Vec<Table>,
+    pub(crate) pool: Pool,
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) directory: Directory,
+    pub(crate) tables: Vec<Table>,
     pub(super) index: Arc<Index>,
-    pub(super) resources: Vec<Option<ResourceSlot>>,
-    pub(super) events: Vec<EventQueue>,
-    pub(super) stamp: Stamp,
+    pub(crate) resources: Vec<WriteCell<Option<ResourceSlot>>>,
+    pub(crate) events: Vec<WriteCell<EventQueue>>,
+    pub(crate) stamp: Stamp,
     /// The parts of the spawn being applied.
     scratch: Vec<(ComponentId, *const u8)>,
     pub(super) set: Vec<ComponentId>,
@@ -153,7 +154,7 @@ impl Store {
             .events
             .layouts
             .iter()
-            .map(|l| EventQueue::new(l.size))
+            .map(|l| WriteCell::new(EventQueue::new(l.size)))
             .collect();
         store
     }
@@ -241,7 +242,7 @@ impl Store {
                 .registry
                 .event_layout(EventId(self.events.len() as u32))
                 .size;
-            self.events.push(EventQueue::new(size));
+            self.events.push(WriteCell::new(EventQueue::new(size)));
         }
     }
 
@@ -474,9 +475,9 @@ impl Store {
     /// each writer's in its order, and returns how many named no live
     /// entity. Each writer's pending ids resolve to its spawns; afterwards
     /// [`Commands::spawned`] holds them.
-    pub fn commit(&mut self, writers: &mut [Commands]) -> u32 {
+    pub fn commit<'a>(&mut self, writers: impl IntoIterator<Item = &'a mut Commands>) -> u32 {
         let mut skipped = 0;
-        for w in writers.iter_mut() {
+        for w in writers {
             w.spawned.clear();
             for i in 0..w.ops.len() {
                 let ok = match w.ops[i] {
@@ -849,7 +850,6 @@ impl Store {
 
     // Resources.
 
-    /// Sets resource `R`.
     /// Registers resource `R`, so a restore loads it by name.
     pub fn register_resource<R: Resource>(&mut self) -> ResourceId {
         match self.registry.resource::<R>() {
@@ -858,18 +858,19 @@ impl Store {
         }
     }
 
+    /// Sets resource `R`.
     pub fn insert_resource<R: Resource>(&mut self, value: R) {
         let id = self.register_resource::<R>();
         let at = id.0 as usize;
         if self.resources.len() <= at {
-            self.resources.resize(at + 1, None);
+            self.resources.resize_with(at + 1, Default::default);
         }
-        self.resources[at] = Some(ResourceSlot::new(Arc::new(value), self.stamp));
+        *self.resources[at].get_mut() = Some(ResourceSlot::new(Arc::new(value), self.stamp));
     }
 
     fn resource_slot<R: Resource>(&self) -> Option<&ResourceSlot> {
         let id = self.registry.resource::<R>()?;
-        self.resources.get(id.0 as usize)?.as_ref()
+        self.resources.get(id.0 as usize)?.get().as_ref()
     }
 
     pub fn resource<R: Resource>(&self) -> Option<&R> {
@@ -884,7 +885,7 @@ impl Store {
     /// Resource `R` for a write, copied first if another revision shares it.
     pub fn resource_mut<R: Resource>(&mut self) -> Option<&mut R> {
         let id = self.registry.resource::<R>()?;
-        let slot = self.resources.get_mut(id.0 as usize)?.as_mut()?;
+        let slot = self.resources.get_mut(id.0 as usize)?.get_mut().as_mut()?;
         slot.stamp = self.stamp;
         *slot.hash.get_mut() = 0;
         if Arc::get_mut(&mut slot.value).is_none() {
@@ -900,7 +901,7 @@ impl Store {
         };
         self.resources
             .get_mut(id.0 as usize)
-            .and_then(Option::take)
+            .and_then(|c| c.get_mut().take())
             .is_some()
     }
 
@@ -909,7 +910,9 @@ impl Store {
     /// Sends `event`, stamped with the current stamp.
     pub fn send<E: Component>(&mut self, event: E) {
         let e = self.register_event::<E>().unwrap_or_else(|e| panic!("{e}"));
-        let dst = self.events[e.0 as usize].push(&self.pool, self.stamp);
+        let dst = self.events[e.0 as usize]
+            .get_mut()
+            .push(&self.pool, self.stamp);
         // SAFETY: room for a record of `E`, aligned.
         unsafe { dst.cast::<E>().write(event) };
     }
@@ -919,7 +922,9 @@ impl Store {
         if !valid_record(self.registry.event_layout(e), bytes) {
             return Err(InvalidRecord(ComponentId(e.0)));
         }
-        let dst = self.events[e.0 as usize].push(&self.pool, self.stamp);
+        let dst = self.events[e.0 as usize]
+            .get_mut()
+            .push(&self.pool, self.stamp);
         // SAFETY: room for the record.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
         Ok(())
@@ -930,7 +935,7 @@ impl Store {
         let queue = self
             .registry
             .event::<E>()
-            .map(|e| &self.events[e.0 as usize]);
+            .map(|e| self.events[e.0 as usize].get());
         queue.into_iter().flat_map(move |q| {
             // SAFETY: each record is a written `E`, aligned.
             q.since(after).map(|(s, p)| (s, unsafe { &*p.cast::<E>() }))
@@ -939,14 +944,14 @@ impl Store {
 
     /// The events of type `e` kept.
     pub fn events_kept(&self, e: EventId) -> usize {
-        self.events[e.0 as usize].len()
+        self.events[e.0 as usize].get().len()
     }
 
     /// Drops the event pages wholly sent before `before`: what every reader
     /// has read.
     pub fn drop_events_before(&mut self, before: Stamp) {
         for q in &mut self.events {
-            q.drop_before(before);
+            q.get_mut().drop_before(before);
         }
     }
 
@@ -986,7 +991,7 @@ impl Store {
             }
         }
         for (r, slot) in self.resources.iter().enumerate() {
-            let Some(slot) = slot else { continue };
+            let Some(slot) = slot.get() else { continue };
             let cached = slot.hash.load(Ordering::Relaxed);
             let hash = if cached != 0 {
                 cached
@@ -1012,7 +1017,7 @@ impl Store {
         }
         h.word(self.events.len() as u64);
         for (e, q) in self.events.iter().enumerate() {
-            q.hash(
+            q.get().hash(
                 self.registry.event_layout(EventId(e as u32)),
                 &mut h,
                 scratch,

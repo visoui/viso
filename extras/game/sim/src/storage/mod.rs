@@ -15,16 +15,17 @@
 //! not on where or when they ran. Rows leave by swap-remove: iteration order
 //! (table creation order, then row order) is a function of that history.
 
+pub(crate) mod cell;
 mod codec;
-mod command;
-mod directory;
-mod event;
+pub(crate) mod command;
+pub(crate) mod directory;
+pub(crate) mod event;
 mod hash;
-mod layout;
-mod page;
-mod registry;
-mod store;
-mod table;
+pub(crate) mod layout;
+pub(crate) mod page;
+pub(crate) mod registry;
+pub(crate) mod store;
+pub(crate) mod table;
 
 #[cfg(test)]
 mod tests;
@@ -35,11 +36,41 @@ pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType,
 pub use registry::{MAX_RECORD, RegisterError, Resource};
 pub use store::{Mut, Store, TableView};
 
-/// When something was written: the scheduler hands out increasing stamps,
-/// one per system run in tick and system order, so a reader that ran at
-/// stamp `s` sees as changed what was written after `s`.
+/// When something was written: a pure function of where the write happens,
+/// `(tick, phase, system_order)` packed into a `u64`, so a reader that ran
+/// at stamp `s` sees as changed what was written after `s`, and a peer that
+/// re-simulated a tick has the same stamps as one that did not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Stamp(pub u64);
+
+impl Stamp {
+    /// The most systems a phase orders.
+    pub const SYSTEMS: u32 = 0xffff;
+
+    /// The stamp of system `order`'s writes in `phase` of `tick`.
+    pub const fn at(tick: u64, phase: u8, order: u16) -> Stamp {
+        assert!(tick < 1 << 40, "tick out of range");
+        Stamp(tick << 24 | (phase as u64) << 16 | order as u64)
+    }
+
+    /// The stamp of `phase`'s commit point in `tick`: after each of its
+    /// systems' writes, before the next phase's.
+    pub const fn commit(tick: u64, phase: u8) -> Stamp {
+        Stamp::at(tick, phase, Stamp::SYSTEMS as u16)
+    }
+
+    pub const fn tick(self) -> u64 {
+        self.0 >> 24
+    }
+
+    pub const fn phase(self) -> u8 {
+        (self.0 >> 16) as u8
+    }
+
+    pub const fn order(self) -> u16 {
+        self.0 as u16
+    }
+}
 
 /// A component type of a store, in registration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

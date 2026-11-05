@@ -92,6 +92,7 @@ pub mod quick;
 pub mod reload;
 #[cfg(feature = "dsl")]
 pub mod scenario;
+pub mod schedule;
 mod scheduler;
 mod snapshot;
 pub mod storage;

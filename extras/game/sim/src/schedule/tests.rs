@@ -1,0 +1,255 @@
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use viso_math::Vec3;
+
+use super::*;
+use crate::EntityId;
+use crate::storage::{Commands, Resource, Stamp, Store};
+
+crate::component! {
+    "sched::Pos",
+    pub struct Pos { pub at: Vec3 }
+}
+
+crate::component! {
+    "sched::Vel",
+    pub struct Vel { pub v: Vec3 }
+}
+
+crate::component! {
+    "sched::Hp",
+    pub struct Hp { pub hp: i32 }
+}
+
+crate::component! {
+    "sched::Hit",
+    pub struct Hit { pub who: EntityId, pub damage: i32 }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Log(Vec<String>);
+
+impl Resource for Log {
+    const NAME: &'static str = "sched::Log";
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Dt(f32);
+
+impl Resource for Dt {
+    const NAME: &'static str = "sched::Dt";
+}
+
+fn world() -> (Store, Vec<EntityId>) {
+    let mut s = Store::new();
+    let ids = (0..100)
+        .map(|i| {
+            let p = Pos {
+                at: Vec3::new(i as f32, 0.0, 0.0),
+            };
+            let v = Vel {
+                v: Vec3::new(1.0, 2.0, 0.0),
+            };
+            match i % 2 {
+                0 => s.spawn((p, v)),
+                _ => s.spawn((p, v, Hp { hp: 10 })),
+            }
+        })
+        .collect();
+    s.insert_resource(Dt(0.5));
+    s.insert_resource(Log::default());
+    (s, ids)
+}
+
+fn movement(mut q: Query<(&mut Pos, &Vel)>, dt: Res<Dt>) {
+    for (mut p, v) in q.iter_mut() {
+        p.at += v.v * dt.0;
+    }
+}
+
+fn damage(mut q: Query<&mut Hp>, mut hits: EventWriter<Hit>, mut log: ResMut<Log>) {
+    for (k, mut hp) in q.iter_mut().enumerate() {
+        hp.hp -= 1;
+        if k == 0 {
+            log.0.push(String::from("damage"));
+        }
+    }
+    hits.send(Hit {
+        who: EntityId::new(0, 0),
+        damage: 1,
+    });
+}
+
+fn count_hits(hits: Events<Hit>, mut log: ResMut<Log>) {
+    let n = hits.iter().count();
+    log.0.push(alloc::format!("hits {n}"));
+}
+
+fn read_pos(q: Query<&Pos>, mut log: ResMut<Log>) {
+    log.0.push(alloc::format!("{}", q.count()));
+}
+
+#[test]
+fn function_systems_write_in_place_at_their_stamps() {
+    let (mut s, ids) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, movement);
+    sched.add_systems(FixedUpdate, damage);
+    sched.add_systems(FixedUpdate, count_hits.after(damage));
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(s.get::<Pos>(ids[3]).unwrap().at, Vec3::new(3.5, 1.0, 0.0));
+    assert_eq!(s.get::<Hp>(ids[3]).unwrap().hp, 9);
+    // `movement` and `damage` share a batch; `count_hits` waits for the
+    // events `damage` sends.
+    let names = sched.batches::<FixedUpdate>();
+    assert_eq!(names.len(), 2);
+    assert_eq!(names[0].len(), 2);
+    assert!(names[1][0].ends_with("count_hits"));
+    let waits = sched.waits::<FixedUpdate>();
+    assert!(matches!(waits[..], [(_, _, Wait::Conflict(_))]));
+    assert_eq!(
+        s.resource::<Log>().unwrap().0,
+        vec![String::from("damage"), String::from("hits 1")]
+    );
+    // The writes take the system's stamp: `movement` is first.
+    let table = s.table(
+        s.matching(&[s.component::<Pos>().unwrap()], &[])
+            .next()
+            .unwrap(),
+    );
+    assert_eq!(
+        table.stamp(s.component::<Pos>().unwrap(), 0),
+        Some(Stamp::at(1, FixedUpdate::PHASE, 0))
+    );
+    // The reader sees each event once.
+    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+    assert_eq!(s.resource::<Log>().unwrap().0[3], "hits 1");
+}
+
+fn spawner(cmds: &mut Commands, q: Query<(EntityId, &Hp)>) {
+    for (id, hp) in q.iter() {
+        if hp.hp == 10 {
+            cmds.despawn(id);
+        }
+    }
+    cmds.spawn((Hp { hp: 1 },));
+}
+
+fn second_spawner(cmds: &mut Commands) {
+    cmds.spawn((Hp { hp: 2 },));
+}
+
+#[test]
+fn commands_commit_at_the_commit_point_in_system_order() {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, second_spawner.after(spawner));
+    sched.add_systems(FixedUpdate, spawner);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    // 50 despawned, two spawned: `spawner` is first in order.
+    assert_eq!(s.len(), 52);
+    let mut hps = Vec::new();
+    s.each::<Hp>(|_, h| hps.push(h.hp));
+    assert_eq!(hps, vec![1, 2]);
+    assert!(s.stamp() >= Stamp::commit(1, FixedUpdate::PHASE));
+}
+
+fn a(_: Query<&mut Pos>) {}
+fn b(_: Query<&mut Pos>) {}
+
+#[test]
+fn constraints_that_loop_or_name_nothing_are_errors() {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, a.after(b));
+    sched.add_systems(FixedUpdate, b.after(a));
+    assert!(matches!(
+        sched.run::<FixedUpdate>(&mut s, 1),
+        Err(ScheduleError::Cycle(_))
+    ));
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, a.after(VsSystem("main::Ai")));
+    assert!(matches!(
+        sched.run::<FixedUpdate>(&mut s, 1),
+        Err(ScheduleError::UnknownLabel { .. })
+    ));
+    // Unconstrained conflicting systems run in registration order.
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, b);
+    sched.add_systems(FixedUpdate, a);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    let names = sched.batches::<FixedUpdate>();
+    assert!(names[0][0].ends_with("::b") && names[1][0].ends_with("::a"));
+}
+
+fn changed_hp(q: Query<EntityId, Changed<Hp>>, mut log: ResMut<Log>) {
+    log.0.push(alloc::format!("{}", q.iter().count()));
+}
+
+fn hit_one(mut q: Query<(EntityId, &mut Hp)>) {
+    for (k, (_, mut hp)) in q.iter_mut().enumerate() {
+        // Rewriting the same value is no change.
+        hp.hp = if k == 0 { hp.hp - 1 } else { hp.hp };
+    }
+}
+
+#[test]
+fn changed_sees_the_values_written_since_the_last_run() {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, changed_hp);
+    sched.add_systems(FixedUpdate, hit_one.after(changed_hp));
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+    sched.run::<FixedUpdate>(&mut s, 3).unwrap();
+    // Everything is new to the first run; then one row a tick.
+    assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "1", "1"]);
+}
+
+fn fails(mut q: Query<&mut Hp>) -> Result<(), SystemError> {
+    for mut hp in q.iter_mut() {
+        hp.hp = 0;
+    }
+    Err("out of mana".into())
+}
+
+fn panics(_: Query<&Hp>) {
+    panic!("a bug");
+}
+
+#[test]
+fn an_err_keeps_what_the_system_did_and_a_panic_stops_the_phase() {
+    let (mut s, ids) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, fails);
+    sched.run::<FixedUpdate>(&mut s, 4).unwrap();
+    assert_eq!(s.get::<Hp>(ids[1]).unwrap().hp, 0);
+    let faults = sched.take_faults();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].error, SystemError::from("out of mana"));
+    assert_eq!(faults[0].tick, 4);
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, panics);
+    assert!(matches!(
+        sched.run::<FixedUpdate>(&mut s, 5),
+        Err(ScheduleError::Panicked(_))
+    ));
+}
+
+#[test]
+fn a_held_revision_keeps_its_values() {
+    let (mut s, ids) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, movement);
+    sched.add_systems(FixedUpdate, damage);
+    sched.add_systems(FixedUpdate, read_pos);
+    let before = s.clone();
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(before.get::<Pos>(ids[3]).unwrap().at.x, 3.0);
+    assert_eq!(before.get::<Hp>(ids[3]).unwrap().hp, 10);
+    assert!(before.resource::<Log>().unwrap().0.is_empty());
+    assert_eq!(s.resource::<Log>().unwrap().0.len(), 2);
+    assert_ne!(before.hash(), s.hash());
+}

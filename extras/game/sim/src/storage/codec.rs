@@ -382,7 +382,7 @@ impl Store {
             .resources
             .iter()
             .enumerate()
-            .filter_map(|(r, s)| Some((r, s.as_ref()?)))
+            .filter_map(|(r, s)| Some((r, s.get().as_ref()?)))
             .collect();
         let mut kept = Vec::new();
         for &(r, slot) in &saved {
@@ -401,6 +401,7 @@ impl Store {
 
         // The kept events.
         for (e, q) in self.events.iter().enumerate() {
+            let q = q.get();
             let layout = reg.event_layout(EventId(e as u32));
             enc.write_varint(q.len() as u64);
             for (stamp, record) in q.all() {
@@ -650,9 +651,9 @@ impl Store {
                     let value = (info.load)(b).ok_or_else(|| malformed(&dec))?;
                     let at = id.0 as usize;
                     if out.resources.len() <= at {
-                        out.resources.resize(at + 1, None);
+                        out.resources.resize_with(at + 1, Default::default);
                     }
-                    out.resources[at] = Some(ResourceSlot::new(value, rstamp));
+                    *out.resources[at].get_mut() = Some(ResourceSlot::new(value, rstamp));
                 }
                 None => report.dropped.push(name.to_string()),
             }
@@ -674,7 +675,7 @@ impl Store {
                 };
                 let e = EventId(to);
                 let target = out.registry.event_layout(e).clone();
-                let dst = out.events[e.0 as usize].push(&out.pool, s);
+                let dst = out.events[e.0 as usize].get_mut().push(&out.pool, s);
                 // SAFETY: `dst` has room for a record of the event.
                 unsafe {
                     match map {

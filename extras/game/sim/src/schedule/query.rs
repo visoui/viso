@@ -1,0 +1,833 @@
+//! Queries: a system's typed view of the entities holding a set of
+//! components, iterated table by table and page by page in query order.
+//!
+//! [`QueryData`] and [`QueryFilter`] are sealed: their methods see the
+//! store's tables, which are the crate's own.
+#![allow(private_interfaces)]
+// The impls spell out the trait's lifetimes.
+#![allow(clippy::needless_lifetimes)]
+
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+
+use super::access::Access;
+use super::param::Run;
+use crate::EntityId;
+use crate::storage::layout::{Layout, same_fields};
+use crate::storage::table::{Table, TableMeta};
+use crate::storage::{Component, ComponentId, Stamp, Store};
+
+mod sealed {
+    pub trait Sealed {}
+}
+use sealed::Sealed;
+
+impl<T: Component> Sealed for &T {}
+impl<T: Component> Sealed for &mut T {}
+impl Sealed for EntityId {}
+impl Sealed for () {}
+impl<T> Sealed for With<T> {}
+impl<T> Sealed for Without<T> {}
+impl<T> Sealed for Changed<T> {}
+
+/// What a query hands out per entity: `&T`, `&mut T` (a [`Mut`]),
+/// `EntityId`, and tuples of them.
+///
+/// # Safety
+///
+/// `fetch` and `item` touch only what `init` put in the access set: reads
+/// of what it reads, writes of what it writes.
+pub unsafe trait QueryData: Sealed {
+    type State: Send + Sync + 'static;
+    /// One page's pointers.
+    type Fetch<'w>: Copy;
+    type Item<'w>;
+
+    fn init(store: &mut Store, access: &mut Access) -> Self::State;
+
+    fn matches(state: &Self::State, meta: &TableMeta) -> bool;
+
+    /// Page `p` of `table`, for writes at `stamp`.
+    ///
+    /// # Safety
+    ///
+    /// The table matches, `p` is one of its pages, and the access is
+    /// granted: no one else touches what this writes while the fetch lives.
+    unsafe fn fetch<'w>(
+        state: &Self::State,
+        table: &'w Table,
+        p: usize,
+        stamp: Stamp,
+    ) -> Self::Fetch<'w>;
+
+    /// Row `r` of the fetched page.
+    ///
+    /// # Safety
+    ///
+    /// `r` is a row of the page, handed out at most once while its item
+    /// lives if the item writes.
+    unsafe fn item<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Item<'w>;
+
+    /// What `for_each` hands out: plain references, a tracked component's
+    /// row compared after the call returns.
+    type Raw<'w>;
+    /// The values before the call, of the tracked components.
+    type Saved: Copy;
+
+    /// # Safety
+    ///
+    /// As for [`item`](Self::item).
+    unsafe fn raw<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Raw<'w>;
+
+    /// # Safety
+    ///
+    /// `r` is a written row of the page.
+    unsafe fn save(fetch: Self::Fetch<'_>, r: usize) -> Self::Saved;
+
+    /// Stamps row `r` of each tracked component whose value is no longer
+    /// `saved`.
+    ///
+    /// # Safety
+    ///
+    /// `saved` is what `save` gave for the row, and no item of it lives.
+    unsafe fn settle(fetch: Self::Fetch<'_>, r: usize, saved: Self::Saved);
+}
+
+/// Query data that only reads.
+///
+/// # Safety
+///
+/// Its items write nothing, so any number may live at once.
+pub unsafe trait ReadOnly: QueryData {}
+
+fn component<T: Component>(store: &mut Store) -> ComponentId {
+    store.register::<T>().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A page's records of `T`, or a dangling pointer for a marker.
+fn column_ptr(table: &Table, c: ComponentId, p: usize) -> *const u8 {
+    match table.meta.column(c) {
+        Some(column) => table.column_page(column, p).ptr(),
+        None => core::ptr::NonNull::<u8>::dangling().as_ptr(),
+    }
+}
+
+// SAFETY: reads `T`, which `init` declares.
+unsafe impl<T: Component> QueryData for &T {
+    type State = ComponentId;
+    type Fetch<'w> = *const T;
+    type Item<'w> = &'w T;
+
+    fn init(store: &mut Store, access: &mut Access) -> ComponentId {
+        let c = component::<T>(store);
+        access.read(c);
+        c
+    }
+
+    fn matches(c: &ComponentId, meta: &TableMeta) -> bool {
+        meta.has(*c)
+    }
+
+    unsafe fn fetch<'w>(c: &ComponentId, table: &'w Table, p: usize, _: Stamp) -> *const T {
+        column_ptr(table, *c, p).cast()
+    }
+
+    unsafe fn item<'w>(fetch: *const T, r: usize) -> &'w T {
+        // SAFETY: row `r` is a written record of `T` (a marker is
+        // zero-sized), and no writer of `T` runs beside this reader.
+        unsafe { &*fetch.add(if size_of::<T>() == 0 { 0 } else { r }) }
+    }
+
+    type Raw<'w> = &'w T;
+    type Saved = ();
+
+    unsafe fn raw<'w>(fetch: *const T, r: usize) -> &'w T {
+        // SAFETY: the caller's.
+        unsafe { Self::item(fetch, r) }
+    }
+
+    unsafe fn save(_: *const T, _: usize) {}
+
+    unsafe fn settle(_: *const T, _: usize, _: ()) {}
+}
+
+// SAFETY: `&T` only reads.
+unsafe impl<T: Component> ReadOnly for &T {}
+
+/// A page of `T` for writes: its records and, if tracked, row stamps.
+pub struct MutFetch<T> {
+    values: *mut T,
+    stamps: *mut Stamp,
+    /// `T`'s layout, in the query's state, which outlives every item.
+    layout: *const Layout,
+    stamp: Stamp,
+}
+
+impl<T> Clone for MutFetch<T> {
+    fn clone(&self) -> MutFetch<T> {
+        *self
+    }
+}
+
+impl<T> Copy for MutFetch<T> {}
+
+// SAFETY: writes `T`, which `init` declares.
+unsafe impl<T: Component> QueryData for &mut T {
+    type State = (ComponentId, Layout);
+    type Fetch<'w> = MutFetch<T>;
+    type Item<'w> = Mut<'w, T>;
+
+    fn init(store: &mut Store, access: &mut Access) -> (ComponentId, Layout) {
+        let c = component::<T>(store);
+        access.write(c);
+        (c, store.layout(c).clone())
+    }
+
+    fn matches((c, _): &(ComponentId, Layout), meta: &TableMeta) -> bool {
+        meta.has(*c)
+    }
+
+    unsafe fn fetch<'w>(
+        (c, layout): &(ComponentId, Layout),
+        table: &'w Table,
+        p: usize,
+        stamp: Stamp,
+    ) -> MutFetch<T> {
+        let Some(column) = table.meta.column(*c) else {
+            return MutFetch {
+                values: core::ptr::NonNull::dangling().as_ptr(),
+                stamps: core::ptr::null_mut(),
+                layout,
+                stamp,
+            };
+        };
+        // SAFETY: the access grants this column to this system alone.
+        let col = unsafe { table.cell(column).write() };
+        let values = col.page_mut(p, stamp).ptr_mut().cast();
+        let stamps = col
+            .stamps_mut(p, stamp)
+            .map_or(core::ptr::null_mut(), |mut s| s.ptr_mut().cast());
+        MutFetch {
+            values,
+            stamps,
+            layout,
+            stamp,
+        }
+    }
+
+    unsafe fn item<'w>(fetch: MutFetch<T>, r: usize) -> Mut<'w, T> {
+        let r = if size_of::<T>() == 0 { 0 } else { r };
+        // SAFETY: row `r` is a written record of `T`, handed out once.
+        let value = unsafe { &mut *fetch.values.add(r) };
+        let mut old = core::mem::MaybeUninit::uninit();
+        let slot = match fetch.stamps.is_null() {
+            true => core::ptr::null_mut(),
+            false => {
+                old.write(*value);
+                // SAFETY: the page's row stamps, one per row.
+                unsafe { fetch.stamps.add(r) }
+            }
+        };
+        Mut {
+            value,
+            slot,
+            old,
+            stamp: fetch.stamp,
+            layout: fetch.layout,
+        }
+    }
+
+    type Raw<'w> = &'w mut T;
+    type Saved = core::mem::MaybeUninit<T>;
+
+    unsafe fn raw<'w>(fetch: MutFetch<T>, r: usize) -> &'w mut T {
+        let r = if size_of::<T>() == 0 { 0 } else { r };
+        // SAFETY: row `r` is a written record of `T`, handed out once.
+        unsafe { &mut *fetch.values.add(r) }
+    }
+
+    #[inline]
+    unsafe fn save(fetch: MutFetch<T>, r: usize) -> core::mem::MaybeUninit<T> {
+        let mut old = core::mem::MaybeUninit::uninit();
+        if !fetch.stamps.is_null() {
+            // SAFETY: a written row.
+            old.write(unsafe { *fetch.values.add(r) });
+        }
+        old
+    }
+
+    #[inline]
+    unsafe fn settle(fetch: MutFetch<T>, r: usize, saved: core::mem::MaybeUninit<T>) {
+        if fetch.stamps.is_null() {
+            return;
+        }
+        // SAFETY: tracked: `saved` is the row's value before, the row and
+        // its stamp are the page's, and the layout the state's.
+        unsafe {
+            if !same_fields(
+                &*fetch.layout,
+                saved.as_ptr().cast(),
+                fetch.values.add(r).cast_const().cast(),
+            ) {
+                *fetch.stamps.add(r) = fetch.stamp;
+            }
+        }
+    }
+}
+
+/// A component for a write in place. If the component is tracked, its row
+/// is stamped when the guard drops, if its value changed.
+pub struct Mut<'w, T: Component> {
+    value: &'w mut T,
+    /// The row's stamp if tracked, else null.
+    slot: *mut Stamp,
+    /// The value before, if tracked.
+    old: core::mem::MaybeUninit<T>,
+    stamp: Stamp,
+    layout: *const Layout,
+}
+
+impl<T: Component> core::ops::Deref for Mut<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<T: Component> core::ops::DerefMut for Mut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.value
+    }
+}
+
+impl<T: Component> Drop for Mut<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.slot.is_null() {
+            return;
+        }
+        // SAFETY: tracked, so `old` is written and `layout` and `slot` are
+        // the query state's and the page's, alive while the guard is.
+        unsafe {
+            if !same_fields(
+                &*self.layout,
+                self.old.as_ptr().cast(),
+                (&raw const *self.value).cast(),
+            ) {
+                *self.slot = self.stamp;
+            }
+        }
+    }
+}
+
+// SAFETY: reads the entity ids, which no system writes.
+unsafe impl QueryData for EntityId {
+    type State = ();
+    type Fetch<'w> = &'w [EntityId];
+    type Item<'w> = EntityId;
+
+    fn init(_: &mut Store, _: &mut Access) {}
+
+    fn matches(_: &(), _: &TableMeta) -> bool {
+        true
+    }
+
+    unsafe fn fetch<'w>(_: &(), table: &'w Table, p: usize, _: Stamp) -> &'w [EntityId] {
+        table.entities(p)
+    }
+
+    unsafe fn item<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Item<'w> {
+        fetch[r]
+    }
+
+    type Raw<'w> = EntityId;
+    type Saved = ();
+
+    unsafe fn raw<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Raw<'w> {
+        fetch[r]
+    }
+
+    unsafe fn save(_: Self::Fetch<'_>, _: usize) {}
+
+    unsafe fn settle(_: Self::Fetch<'_>, _: usize, _: ()) {}
+}
+
+// SAFETY: ids are only read.
+unsafe impl ReadOnly for EntityId {}
+
+macro_rules! tuples {
+    ($($name:ident $i:tt),*) => {
+        impl<$($name),*> Sealed for ($($name,)*) {}
+
+        // SAFETY: each part touches what its `init` declares.
+        unsafe impl<$($name: QueryData),*> QueryData for ($($name,)*) {
+            type State = ($($name::State,)*);
+            type Fetch<'w> = ($($name::Fetch<'w>,)*);
+            type Item<'w> = ($($name::Item<'w>,)*);
+
+            fn init(store: &mut Store, access: &mut Access) -> Self::State {
+                ($($name::init(store, access),)*)
+            }
+
+            fn matches(state: &Self::State, meta: &TableMeta) -> bool {
+                true $(&& $name::matches(&state.$i, meta))*
+            }
+
+            unsafe fn fetch<'w>(state: &Self::State, table: &'w Table, p: usize, stamp: Stamp) -> Self::Fetch<'w> {
+                // SAFETY: the caller's, part by part.
+                unsafe { ($($name::fetch(&state.$i, table, p, stamp),)*) }
+            }
+
+            unsafe fn item<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Item<'w> {
+                // SAFETY: the caller's, part by part.
+                unsafe { ($($name::item(fetch.$i, r),)*) }
+            }
+
+            type Raw<'w> = ($($name::Raw<'w>,)*);
+            type Saved = ($($name::Saved,)*);
+
+            unsafe fn raw<'w>(fetch: Self::Fetch<'w>, r: usize) -> Self::Raw<'w> {
+                // SAFETY: the caller's, part by part.
+                unsafe { ($($name::raw(fetch.$i, r),)*) }
+            }
+
+            #[inline]
+            unsafe fn save(fetch: Self::Fetch<'_>, r: usize) -> Self::Saved {
+                // SAFETY: the caller's, part by part.
+                unsafe { ($($name::save(fetch.$i, r),)*) }
+            }
+
+            #[inline]
+            unsafe fn settle(fetch: Self::Fetch<'_>, r: usize, saved: Self::Saved) {
+                // SAFETY: the caller's, part by part.
+                unsafe { $($name::settle(fetch.$i, r, saved.$i);)* }
+            }
+        }
+
+        // SAFETY: every part only reads.
+        unsafe impl<$($name: ReadOnly),*> ReadOnly for ($($name,)*) {}
+    };
+}
+
+tuples!(A 0);
+tuples!(A 0, B 1);
+tuples!(A 0, B 1, C 2);
+tuples!(A 0, B 1, C 2, D 3);
+tuples!(A 0, B 1, C 2, D 3, E 4);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+tuples!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+
+/// Which entities a query keeps: by the components their table holds, and
+/// for `Changed` by row.
+pub trait QueryFilter: Sealed {
+    type State: Send + Sync + 'static;
+
+    fn init(store: &mut Store, access: &mut Access) -> Self::State;
+
+    fn matches(state: &Self::State, meta: &TableMeta) -> bool;
+
+    /// Whether page `p` may hold a kept row: written after `since`.
+    fn page(_state: &Self::State, _table: &Table, _p: usize, _since: Stamp) -> bool {
+        true
+    }
+
+    /// Whether row `r` of page `p` is kept.
+    fn row(_state: &Self::State, _table: &Table, _p: usize, _r: usize, _since: Stamp) -> bool {
+        true
+    }
+
+    /// Whether `row` decides by row.
+    const BY_ROW: bool = false;
+}
+
+impl QueryFilter for () {
+    type State = ();
+    fn init(_: &mut Store, _: &mut Access) {}
+    fn matches(_: &(), _: &TableMeta) -> bool {
+        true
+    }
+}
+
+/// Entities holding a `T`.
+pub struct With<T>(PhantomData<T>);
+
+/// Entities without a `T`.
+pub struct Without<T>(PhantomData<T>);
+
+/// Entities whose `T` changed value since the system last ran. `T` becomes
+/// tracked.
+pub struct Changed<T>(PhantomData<T>);
+
+impl<T: Component> QueryFilter for With<T> {
+    type State = ComponentId;
+    fn init(store: &mut Store, _: &mut Access) -> ComponentId {
+        component::<T>(store)
+    }
+    fn matches(c: &ComponentId, meta: &TableMeta) -> bool {
+        meta.has(*c)
+    }
+}
+
+impl<T: Component> QueryFilter for Without<T> {
+    type State = ComponentId;
+    fn init(store: &mut Store, _: &mut Access) -> ComponentId {
+        component::<T>(store)
+    }
+    fn matches(c: &ComponentId, meta: &TableMeta) -> bool {
+        !meta.has(*c)
+    }
+}
+
+impl<T: Component> QueryFilter for Changed<T> {
+    type State = ComponentId;
+    const BY_ROW: bool = true;
+
+    fn init(store: &mut Store, access: &mut Access) -> ComponentId {
+        let c = component::<T>(store);
+        store.track(c);
+        access.read(c);
+        c
+    }
+
+    fn matches(c: &ComponentId, meta: &TableMeta) -> bool {
+        meta.column(*c).is_some()
+    }
+
+    fn page(c: &ComponentId, table: &Table, p: usize, since: Stamp) -> bool {
+        let column = table.meta.column(*c).expect("a column");
+        since == Run::NEVER || table.column_page(column, p).stamp() > since
+    }
+
+    fn row(c: &ComponentId, table: &Table, p: usize, r: usize, since: Stamp) -> bool {
+        let column = table.meta.column(*c).expect("a column");
+        since == Run::NEVER || table.row_stamps(column, p).is_some_and(|s| s[r] > since)
+    }
+}
+
+macro_rules! filters {
+    ($($name:ident $i:tt),*) => {
+        impl<$($name: QueryFilter),*> QueryFilter for ($($name,)*) {
+            type State = ($($name::State,)*);
+            const BY_ROW: bool = false $(|| $name::BY_ROW)*;
+
+            fn init(store: &mut Store, access: &mut Access) -> Self::State {
+                ($($name::init(store, access),)*)
+            }
+            fn matches(state: &Self::State, meta: &TableMeta) -> bool {
+                true $(&& $name::matches(&state.$i, meta))*
+            }
+            fn page(state: &Self::State, table: &Table, p: usize, since: Stamp) -> bool {
+                true $(&& $name::page(&state.$i, table, p, since))*
+            }
+            fn row(state: &Self::State, table: &Table, p: usize, r: usize, since: Stamp) -> bool {
+                true $(&& $name::row(&state.$i, table, p, r, since))*
+            }
+        }
+    };
+}
+
+filters!(A 0);
+filters!(A 0, B 1);
+filters!(A 0, B 1, C 2);
+filters!(A 0, B 1, C 2, D 3);
+
+/// A query's ids and the tables it matched so far.
+pub struct QueryState<D: QueryData, F: QueryFilter> {
+    data: D::State,
+    filter: F::State,
+    /// The matching tables, in creation order.
+    tables: Vec<u32>,
+    /// The tables looked at.
+    seen: usize,
+}
+
+impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
+    pub(crate) fn new(store: &mut Store, access: &mut Access) -> QueryState<D, F> {
+        let data = D::init(store, access);
+        let filter = F::init(store, access);
+        QueryState {
+            data,
+            filter,
+            tables: Vec::new(),
+            seen: 0,
+        }
+    }
+
+    /// Takes in the tables created since it last looked.
+    pub(crate) fn update(&mut self, store: &Store) {
+        for (t, table) in store.tables.iter().enumerate().skip(self.seen) {
+            if D::matches(&self.data, &table.meta) && F::matches(&self.filter, &table.meta) {
+                self.tables.push(t as u32);
+            }
+        }
+        self.seen = store.tables.len();
+    }
+}
+
+/// The entities holding `D`'s components and kept by `F`, in query order:
+/// table creation order, then row order.
+pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
+    store: &'w Store,
+    state: &'s QueryState<D, F>,
+    stamp: Stamp,
+    since: Stamp,
+}
+
+impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
+    /// # Safety
+    ///
+    /// The query's access is granted for `'w`.
+    pub(crate) unsafe fn new(
+        store: &'w Store,
+        state: &'s QueryState<D, F>,
+        stamp: Stamp,
+        since: Stamp,
+    ) -> Query<'w, 's, D, F> {
+        Query {
+            store,
+            state,
+            stamp,
+            since,
+        }
+    }
+
+    fn iter_unchecked(&self) -> QueryIter<'_, D, F> {
+        QueryIter {
+            store: self.store,
+            state: self.state,
+            stamp: self.stamp,
+            since: self.since,
+            t: 0,
+            p: 0,
+            r: 0,
+            len: 0,
+            fetch: core::mem::MaybeUninit::uninit(),
+            table: None,
+            page: 0,
+        }
+    }
+
+    pub fn iter(&self) -> QueryIter<'_, D, F>
+    where
+        D: ReadOnly,
+    {
+        self.iter_unchecked()
+    }
+
+    pub fn iter_mut(&mut self) -> QueryIter<'_, D, F> {
+        self.iter_unchecked()
+    }
+
+    /// Calls `f` with every item in query order: plain references, the
+    /// fast path. A tracked component's row is compared when `f` returns.
+    pub fn for_each(&mut self, mut f: impl FnMut(D::Raw<'_>)) {
+        for page in self.pages_mut() {
+            page.for_each(&mut f);
+        }
+    }
+
+    /// The pages in query order, each for a write in place: the unit of
+    /// SIMD and of parallel work.
+    pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
+        let (store, state, stamp, since) = (self.store, self.state, self.stamp, self.since);
+        state.tables.iter().flat_map(move |&t| {
+            let table = &store.tables[t as usize];
+            (0..table.pages())
+                .filter(move |&p| F::page(&state.filter, table, p, since))
+                .map(move |p| Page {
+                    table,
+                    state,
+                    // SAFETY: the query's access is granted, and this
+                    // borrow of the query is the page's alone.
+                    fetch: unsafe { D::fetch(&state.data, table, p, stamp) },
+                    p,
+                    since,
+                })
+        })
+    }
+
+    /// The entities it holds.
+    pub fn count(&self) -> usize {
+        if F::BY_ROW {
+            let mut n = 0;
+            for &t in &self.state.tables {
+                let table = &self.store.tables[t as usize];
+                for p in 0..table.pages() {
+                    if F::page(&self.state.filter, table, p, self.since) {
+                        n += (0..table.page_len(p))
+                            .filter(|&r| F::row(&self.state.filter, table, p, r, self.since))
+                            .count();
+                    }
+                }
+            }
+            return n;
+        }
+        self.state
+            .tables
+            .iter()
+            .map(|&t| self.store.tables[t as usize].len() as usize)
+            .sum()
+    }
+
+    fn locate(&self, id: EntityId) -> Option<(&'w Table, usize, usize)> {
+        let (t, row) = self.store.directory.get(id)?;
+        self.state.tables.binary_search(&t).ok()?;
+        let table = &self.store.tables[t as usize];
+        let (p, r) = table.split(row);
+        (F::page(&self.state.filter, table, p, self.since)
+            && F::row(&self.state.filter, table, p, r, self.since))
+        .then_some((table, p, r))
+    }
+
+    /// `id`'s item, if the query holds it.
+    pub fn get(&self, id: EntityId) -> Option<D::Item<'_>>
+    where
+        D: ReadOnly,
+    {
+        let (table, p, r) = self.locate(id)?;
+        // SAFETY: the access is granted; read-only items alias freely.
+        unsafe { Some(D::item(D::fetch(&self.state.data, table, p, self.stamp), r)) }
+    }
+
+    /// `id`'s item for a write, if the query holds it.
+    pub fn get_mut(&mut self, id: EntityId) -> Option<D::Item<'_>> {
+        let (table, p, r) = self.locate(id)?;
+        // SAFETY: the access is granted, and `&mut self` keeps the item
+        // alone.
+        unsafe { Some(D::item(D::fetch(&self.state.data, table, p, self.stamp), r)) }
+    }
+}
+
+/// One page of a query, for a write in place.
+pub struct Page<'a, D: QueryData, F: QueryFilter> {
+    table: &'a Table,
+    state: &'a QueryState<D, F>,
+    fetch: D::Fetch<'a>,
+    p: usize,
+    since: Stamp,
+}
+
+impl<'a, D: QueryData, F: QueryFilter> Page<'a, D, F> {
+    pub fn entities(&self) -> &'a [EntityId] {
+        self.table.entities(self.p)
+    }
+
+    pub fn len(&self) -> usize {
+        self.table.page_len(self.p)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Calls `f` with each kept row's item, in row order: plain references,
+    /// a tracked component's row compared when `f` returns.
+    pub fn for_each(self, mut f: impl FnMut(D::Raw<'_>)) {
+        let len = self.len();
+        for r in 0..len {
+            if F::BY_ROW && !F::row(&self.state.filter, self.table, self.p, r, self.since) {
+                continue;
+            }
+            // SAFETY: each row once; its item is gone when `f` returns.
+            unsafe {
+                let saved = D::save(self.fetch, r);
+                f(D::raw(self.fetch, r));
+                D::settle(self.fetch, r, saved);
+            }
+        }
+    }
+
+    /// Its kept rows' items, in row order.
+    pub fn iter_mut(self) -> impl Iterator<Item = D::Item<'a>> + 'a
+    where
+        D::Fetch<'a>: 'a,
+    {
+        let Page {
+            table,
+            state,
+            fetch,
+            p,
+            since,
+        } = self;
+        (0..table.page_len(p))
+            .filter(move |&r| !F::BY_ROW || F::row(&state.filter, table, p, r, since))
+            // SAFETY: each row once, the page given up for them.
+            .map(move |r| unsafe { D::item(fetch, r) })
+    }
+}
+
+/// Iterates a query's items in query order.
+pub struct QueryIter<'a, D: QueryData, F: QueryFilter> {
+    store: &'a Store,
+    state: &'a QueryState<D, F>,
+    stamp: Stamp,
+    since: Stamp,
+    /// The next table (index into the state's) and page.
+    t: usize,
+    p: usize,
+    /// The current page's next row and length.
+    r: usize,
+    len: usize,
+    /// The current page, written once a page is.
+    fetch: core::mem::MaybeUninit<D::Fetch<'a>>,
+    table: Option<&'a Table>,
+    page: usize,
+}
+
+impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
+    /// Moves to the next page holding a kept row; false at the end.
+    #[cold]
+    #[inline(never)]
+    fn advance(&mut self) -> bool {
+        loop {
+            let Some(&t) = self.state.tables.get(self.t) else {
+                return false;
+            };
+            let table = &self.store.tables[t as usize];
+            if self.p >= table.pages() {
+                self.t += 1;
+                self.p = 0;
+                continue;
+            }
+            let p = self.p;
+            self.p += 1;
+            if !F::page(&self.state.filter, table, p, self.since) {
+                continue;
+            }
+            self.len = table.page_len(p);
+            self.r = 0;
+            self.table = Some(table);
+            self.page = p;
+            // SAFETY: the access is granted for the iterator's borrow.
+            self.fetch
+                .write(unsafe { D::fetch(&self.state.data, table, p, self.stamp) });
+            return true;
+        }
+    }
+}
+
+impl<'a, D: QueryData, F: QueryFilter> Iterator for QueryIter<'a, D, F> {
+    type Item = D::Item<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<D::Item<'a>> {
+        loop {
+            if self.r < self.len {
+                let r = self.r;
+                self.r += 1;
+                if F::BY_ROW {
+                    let table = self.table.expect("a page");
+                    if !F::row(&self.state.filter, table, self.page, r, self.since) {
+                        continue;
+                    }
+                }
+                // SAFETY: a page is fetched while `r < len`; each row once.
+                return Some(unsafe { D::item(self.fetch.assume_init(), r) });
+            }
+            if !self.advance() {
+                return None;
+            }
+        }
+    }
+}

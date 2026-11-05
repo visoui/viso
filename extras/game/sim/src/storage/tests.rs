@@ -595,3 +595,13 @@ fn a_marker_gaining_fields_starts_at_zero_and_one_losing_them_keeps_its_rows() {
     );
     assert_eq!(r.get::<Pos>(ids[5]).unwrap().at.x, 5.0);
 }
+
+#[test]
+fn stamps_order_by_tick_then_phase_then_system() {
+    let s = Stamp::at(7, 2, 5);
+    assert_eq!((s.tick(), s.phase(), s.order()), (7, 2, 5));
+    assert!(Stamp::at(7, 2, 5) < Stamp::at(7, 2, 6));
+    assert!(Stamp::at(7, 2, 6) < Stamp::commit(7, 2));
+    assert!(Stamp::commit(7, 2) < Stamp::at(7, 3, 0));
+    assert!(Stamp::commit(7, 255) < Stamp::at(8, 0, 0));
+}

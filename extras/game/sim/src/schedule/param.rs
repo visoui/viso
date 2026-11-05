@@ -1,0 +1,344 @@
+//! System parameters: what a function system asks for by its argument
+//! types, and so its access set.
+// The impls spell out the trait's lifetimes.
+#![allow(clippy::needless_lifetimes)]
+
+use alloc::sync::Arc;
+use core::marker::PhantomData;
+
+use super::access::Access;
+use super::query::{Query, QueryData, QueryFilter, QueryState};
+use crate::storage::event::EventQueue;
+use crate::storage::page::Pool;
+use crate::storage::store::ResourceSlot;
+use crate::storage::{Commands, Component, EventId, Resource, ResourceId, Stamp, Store};
+
+/// One run of a system: the stamp its writes take, and the stamp of its
+/// previous run, after which `Changed` looks ([`Run::NEVER`] on the first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    pub tick: u64,
+    pub stamp: Stamp,
+    pub since: Stamp,
+}
+
+impl Run {
+    /// The `since` of a system's first run: everything is new to it.
+    pub const NEVER: Stamp = Stamp(u64::MAX);
+}
+
+/// A system's argument.
+///
+/// # Safety
+///
+/// `fetch` touches only what `init` put in the access set.
+pub unsafe trait SystemParam {
+    type State: Send + Sync + 'static;
+    type Item<'w, 's>;
+
+    fn init(store: &mut Store, access: &mut Access) -> Self::State;
+
+    /// # Safety
+    ///
+    /// The access `init` declared is granted for `'w`.
+    unsafe fn fetch<'w, 's>(
+        state: &'s mut Self::State,
+        store: &'w Store,
+        run: &Run,
+    ) -> Self::Item<'w, 's>;
+
+    /// Its command buffer, which commits at the phase's commit point.
+    fn commands(_state: &mut Self::State) -> Option<&mut Commands> {
+        None
+    }
+}
+
+/// The item a parameter type gives a run.
+pub type ParamItem<'w, 's, P> = <P as SystemParam>::Item<'w, 's>;
+
+// SAFETY: the query's access is its data's and filter's.
+unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Query<'_, '_, D, F> {
+    type State = QueryState<D, F>;
+    type Item<'w, 's> = Query<'w, 's, D, F>;
+
+    fn init(store: &mut Store, access: &mut Access) -> QueryState<D, F> {
+        QueryState::new(store, access)
+    }
+
+    unsafe fn fetch<'w, 's>(
+        state: &'s mut QueryState<D, F>,
+        store: &'w Store,
+        run: &Run,
+    ) -> Query<'w, 's, D, F> {
+        state.update(store);
+        // SAFETY: the caller's.
+        unsafe { Query::new(store, state, run.stamp, run.since) }
+    }
+}
+
+fn slot<R: Resource>(
+    store: &Store,
+    id: ResourceId,
+) -> &crate::storage::cell::WriteCell<Option<ResourceSlot>> {
+    store
+        .resources
+        .get(id.0 as usize)
+        .filter(|c| c.get().is_some())
+        .unwrap_or_else(|| panic!("resource `{}` is not inserted", R::NAME))
+}
+
+/// A resource, read.
+pub struct Res<'w, R> {
+    value: &'w R,
+    stamp: Stamp,
+}
+
+impl<R> Res<'_, R> {
+    /// When it was last written.
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+}
+
+impl<R> core::ops::Deref for Res<'_, R> {
+    type Target = R;
+    fn deref(&self) -> &R {
+        self.value
+    }
+}
+
+// SAFETY: reads `R`, which `init` declares.
+unsafe impl<R: Resource> SystemParam for Res<'_, R> {
+    type State = ResourceId;
+    type Item<'w, 's> = Res<'w, R>;
+
+    fn init(store: &mut Store, access: &mut Access) -> ResourceId {
+        let r = store.register_resource::<R>();
+        access.read_resource(r);
+        r
+    }
+
+    unsafe fn fetch<'w, 's>(r: &'s mut ResourceId, store: &'w Store, _: &Run) -> Res<'w, R> {
+        let slot = slot::<R>(store, *r).get().as_ref().expect("inserted");
+        Res {
+            value: slot.value.downcast_ref().expect("a resource of its type"),
+            stamp: slot.stamp,
+        }
+    }
+}
+
+/// A resource for a write: stamped, and copied first if another revision
+/// shares it, on the first write through it.
+pub struct ResMut<'w, R> {
+    slot: &'w mut ResourceSlot,
+    stamp: Stamp,
+    ty: PhantomData<R>,
+}
+
+impl<R: Resource> core::ops::Deref for ResMut<'_, R> {
+    type Target = R;
+    fn deref(&self) -> &R {
+        self.slot
+            .value
+            .downcast_ref()
+            .expect("a resource of its type")
+    }
+}
+
+impl<R: Resource> core::ops::DerefMut for ResMut<'_, R> {
+    fn deref_mut(&mut self) -> &mut R {
+        let slot = &mut *self.slot;
+        slot.stamp = self.stamp;
+        *slot.hash.get_mut() = 0;
+        if Arc::get_mut(&mut slot.value).is_none() {
+            let copy: R = slot
+                .value
+                .downcast_ref::<R>()
+                .expect("a resource of its type")
+                .clone();
+            slot.value = Arc::new(copy);
+        }
+        Arc::get_mut(&mut slot.value)
+            .and_then(|v| v.downcast_mut())
+            .expect("a unique resource of its type")
+    }
+}
+
+// SAFETY: writes `R`, which `init` declares.
+unsafe impl<R: Resource> SystemParam for ResMut<'_, R> {
+    type State = ResourceId;
+    type Item<'w, 's> = ResMut<'w, R>;
+
+    fn init(store: &mut Store, access: &mut Access) -> ResourceId {
+        let r = store.register_resource::<R>();
+        access.write_resource(r);
+        r
+    }
+
+    unsafe fn fetch<'w, 's>(r: &'s mut ResourceId, store: &'w Store, run: &Run) -> ResMut<'w, R> {
+        // SAFETY: the access grants `R` to this system alone.
+        let slot = unsafe { slot::<R>(store, *r).write() };
+        ResMut {
+            slot: slot.as_mut().expect("inserted"),
+            stamp: run.stamp,
+            ty: PhantomData,
+        }
+    }
+}
+
+// SAFETY: the buffer is the system's own; structure waits for the commit.
+unsafe impl SystemParam for &mut Commands {
+    type State = Commands;
+    type Item<'w, 's> = &'s mut Commands;
+
+    fn init(store: &mut Store, access: &mut Access) -> Commands {
+        assert!(!access.has_structure(), "a system takes one `Commands`");
+        access.structure();
+        store.commands(0)
+    }
+
+    unsafe fn fetch<'w, 's>(cmds: &'s mut Commands, store: &'w Store, _: &Run) -> &'s mut Commands {
+        if !Arc::ptr_eq(&cmds.registry, &store.registry) {
+            cmds.registry = store.registry.clone();
+        }
+        cmds
+    }
+
+    fn commands(cmds: &mut Commands) -> Option<&mut Commands> {
+        Some(cmds)
+    }
+}
+
+/// Sends events of type `E`, stamped with the run's stamp.
+pub struct EventWriter<'w, E> {
+    queue: &'w mut EventQueue,
+    pool: &'w Pool,
+    stamp: Stamp,
+    ty: PhantomData<E>,
+}
+
+impl<E: Component> EventWriter<'_, E> {
+    pub fn send(&mut self, event: E) {
+        let dst = self.queue.push(self.pool, self.stamp);
+        // SAFETY: room for a record of `E`, aligned.
+        unsafe { dst.cast::<E>().write(event) };
+    }
+}
+
+fn event<E: Component>(store: &mut Store) -> EventId {
+    store
+        .register_event::<E>()
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+// SAFETY: sends `E`, which `init` declares.
+unsafe impl<E: Component> SystemParam for EventWriter<'_, E> {
+    type State = EventId;
+    type Item<'w, 's> = EventWriter<'w, E>;
+
+    fn init(store: &mut Store, access: &mut Access) -> EventId {
+        let e = event::<E>(store);
+        access.send_events(e);
+        e
+    }
+
+    unsafe fn fetch<'w, 's>(e: &'s mut EventId, store: &'w Store, run: &Run) -> EventWriter<'w, E> {
+        EventWriter {
+            // SAFETY: the access grants `E`'s queue to this system alone.
+            queue: unsafe { store.events[e.0 as usize].write() },
+            pool: &store.pool,
+            stamp: run.stamp,
+            ty: PhantomData,
+        }
+    }
+}
+
+/// The events of type `E` sent since the system last read them, oldest
+/// first.
+pub struct Events<'w, E> {
+    queue: &'w EventQueue,
+    after: Stamp,
+    ty: PhantomData<E>,
+}
+
+impl<'w, E: Component> Events<'w, E> {
+    pub fn iter(&self) -> impl Iterator<Item = &'w E> + 'w {
+        // SAFETY: each record is a written `E`, aligned.
+        self.queue
+            .since(self.after)
+            .map(|(_, p)| unsafe { &*p.cast::<E>() })
+    }
+
+    /// The events with their stamps.
+    pub fn stamped(&self) -> impl Iterator<Item = (Stamp, &'w E)> + 'w {
+        // SAFETY: as above.
+        self.queue
+            .since(self.after)
+            .map(|(s, p)| (s, unsafe { &*p.cast::<E>() }))
+    }
+}
+
+// SAFETY: reads `E`'s queue, which `init` declares.
+unsafe impl<E: Component> SystemParam for Events<'_, E> {
+    /// The event type and the stamp it read up to.
+    type State = (EventId, Stamp);
+    type Item<'w, 's> = Events<'w, E>;
+
+    fn init(store: &mut Store, access: &mut Access) -> (EventId, Stamp) {
+        let e = event::<E>(store);
+        access.read_events(e);
+        (e, Stamp(0))
+    }
+
+    unsafe fn fetch<'w, 's>(
+        state: &'s mut (EventId, Stamp),
+        store: &'w Store,
+        run: &Run,
+    ) -> Events<'w, E> {
+        let after = core::mem::replace(&mut state.1, run.stamp);
+        Events {
+            queue: store.events[state.0.0 as usize].get(),
+            after,
+            ty: PhantomData,
+        }
+    }
+}
+
+macro_rules! params {
+    ($($name:ident $i:tt),*) => {
+        // SAFETY: each part touches what its `init` declares.
+        #[allow(unused_variables, unused_unsafe, clippy::unused_unit)]
+        unsafe impl<$($name: SystemParam),*> SystemParam for ($($name,)*) {
+            type State = ($($name::State,)*);
+            type Item<'w, 's> = ($($name::Item<'w, 's>,)*);
+
+            fn init(store: &mut Store, access: &mut Access) -> Self::State {
+                ($($name::init(store, access),)*)
+            }
+
+            #[allow(unused_variables)]
+            unsafe fn fetch<'w, 's>(state: &'s mut Self::State, store: &'w Store, run: &Run) -> Self::Item<'w, 's> {
+                // SAFETY: the caller's, part by part.
+                unsafe { ($($name::fetch(&mut state.$i, store, run),)*) }
+            }
+
+            #[allow(unused_variables)]
+            fn commands(state: &mut Self::State) -> Option<&mut Commands> {
+                $(if let Some(c) = $name::commands(&mut state.$i) {
+                    return Some(c);
+                })*
+                None
+            }
+        }
+    };
+}
+
+params!();
+params!(A 0);
+params!(A 0, B 1);
+params!(A 0, B 1, C 2);
+params!(A 0, B 1, C 2, D 3);
+params!(A 0, B 1, C 2, D 3, E 4);
+params!(A 0, B 1, C 2, D 3, E 4, F 5);
+params!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+params!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
