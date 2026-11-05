@@ -150,3 +150,82 @@ fn the_history_keeps_only_its_window() {
     game.drop_history();
     assert_eq!(game.history(), None);
 }
+
+const FIELD: &str = r#"
+import viso::game::{Startup, GameStart, Bundle}
+import viso::math::Vec3F32
+
+export system Field implements Startup {
+    action startup(cx: GameStart) {
+        let tile = Vec3F32::new(1.0f32, 1.0f32, 1.0f32)
+        for i in 0..400 {
+            cx.spawn(Bundle::block(tile).at(Vec3F32::new((i % 20) as F32, 0.0f32, (i / 20) as F32)))
+        }
+        for i in 0..300 {
+            cx.spawn(Bundle::player().at(Vec3F32::new((i % 20) as F32 + 0.25f32, 1.4f32, (i / 15) as F32)))
+        }
+    }
+}
+"#;
+
+fn walk(
+    mut q: viso_game::schedule::Query<&mut viso_game::Character>,
+    time: viso_game::schedule::Res<viso_game::FixedTime>,
+) {
+    let speed = if time.tick % 120 < 60 { 1.0 } else { -1.0 };
+    for mut c in q.iter_mut() {
+        c.walk += viso_math::Vec3::new(speed, 0.0, 0.0);
+    }
+}
+
+fn field() -> Scheduler {
+    let mut vm = Vm::new(
+        module(FIELD),
+        Budget {
+            instructions: 1 << 32,
+            native_calls: u32::MAX,
+            ..Budget::default()
+        },
+    );
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = Scheduler::new(vm).expect("a started game");
+    game.add_systems(viso_game::schedule::FixedUpdate, walk);
+    game.rebuild_world(viso_game::Rebuild::Fresh)
+        .expect("restarts");
+    game
+}
+
+#[test]
+fn the_history_counts_the_pages_it_holds_and_thins_under_its_cap() {
+    let mut game = field();
+    game.keep_history(10);
+    game.step(600);
+    let (oldest, kept) = game.history().expect("a history");
+    assert_eq!((oldest, kept), (0, 40));
+    let full = game.history_bytes();
+    // Each snapshot holds the pages the characters' walk rewrote since: a
+    // small part of the world, which is a few hundred kilobytes.
+    let world = game.world().store().bytes();
+    assert!(
+        full > 0 && full < world * 40,
+        "{full} of {world} per revision"
+    );
+
+    // Thinning first: the window still reaches back as far.
+    game.set_history_cap(full / 2);
+    assert!(game.history_bytes() <= full / 2);
+    let (thinned_oldest, thinned) = game.history().expect("a history");
+    assert_eq!(thinned_oldest, 0, "thinning keeps the oldest");
+    assert!(thinned < kept, "{thinned} of {kept}");
+
+    // A cap thinning cannot meet drops the oldest.
+    game.set_history_cap(full / 40);
+    assert!(game.history_bytes() <= full / 40);
+    let (later, _) = game.history().expect("a history");
+    assert!(later > 0);
+
+    // What is kept still replays to the same state.
+    let before = game.snapshot().hash();
+    game.replay_from(later).expect("replays");
+    assert_eq!(game.snapshot().hash(), before);
+}

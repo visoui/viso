@@ -125,7 +125,7 @@ pub use audio::{
 pub use clock::{Clock, TickOverrun};
 pub use control::SESSION;
 pub use control::{GameControl, PAUSE_PATH, RESUME_PATH};
-pub use history::{DEFAULT_HISTORY_SECONDS, ReplayError, Replayed};
+pub use history::{DEFAULT_HISTORY_BYTES, DEFAULT_HISTORY_SECONDS, ReplayError, Replayed};
 pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};

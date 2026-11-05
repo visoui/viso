@@ -36,6 +36,13 @@ pub(crate) struct Directory {
     live: u32,
 }
 
+impl Directory {
+    /// The bytes of its chunks that `newer` does not share.
+    pub(crate) fn unshared_bytes(&self, newer: &Directory) -> usize {
+        self.chunks.unshared_bytes(&newer.chunks)
+    }
+}
+
 impl Clone for Directory {
     fn clone(&self) -> Directory {
         Directory {

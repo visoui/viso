@@ -1129,7 +1129,12 @@ impl Scheduler {
         let module = self.vm.module();
         let rate = u64::from(module.tick_rate());
         let input = Recorder::new(self.seed, module.tick_rate(), &input_schema(module).actions);
-        self.history = Some(History::new(u64::from(seconds) * rate, rate / 4, input));
+        let cap = self.history.as_ref().map(History::cap);
+        let mut history = History::new(u64::from(seconds) * rate, rate / 4, input);
+        if let Some(cap) = cap {
+            history.set_cap(cap);
+        }
+        self.history = Some(history);
     }
 
     /// Whether the scheduler keeps a history.
@@ -1140,6 +1145,22 @@ impl Scheduler {
     /// Stops keeping a history and frees it.
     pub fn drop_history(&mut self) {
         self.history = None;
+    }
+
+    /// Caps the memory the history's snapshots hold beyond the live world
+    /// ([`DEFAULT_HISTORY_BYTES`](crate::DEFAULT_HISTORY_BYTES) by
+    /// default): over it, the snapshots are thinned, then the oldest dropped,
+    /// so a replay reaches less far back.
+    pub fn set_history_cap(&mut self, bytes: usize) {
+        if let Some(history) = &mut self.history {
+            history.set_cap(bytes);
+        }
+    }
+
+    /// The bytes the history's snapshots hold beyond the newest
+    /// (`game.history_bytes`); 0 without a history.
+    pub fn history_bytes(&self) -> usize {
+        self.history.as_ref().map_or(0, History::bytes)
     }
 
     /// The earliest tick [`replay_from`](Self::replay_from) can go back to

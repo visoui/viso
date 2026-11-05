@@ -256,6 +256,30 @@ impl PageVec {
         self.as_slice().iter()
     }
 
+    /// The bytes of its pages, and of its table, that `newer` does not
+    /// share, compared slot by slot.
+    pub(crate) fn unshared_bytes(&self, newer: &PageVec) -> usize {
+        let Some(table) = &self.0 else { return 0 };
+        if newer.0.as_ref().is_some_and(|t| t.ptr_eq(table)) {
+            return 0;
+        }
+        let theirs = newer.as_slice();
+        table.bytes()
+            + self
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| theirs.get(*i).is_none_or(|q| !q.ptr_eq(p)))
+                .map(|(_, p)| p.bytes())
+                .sum::<usize>()
+    }
+
+    /// The bytes of its pages and its table.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.as_ref().map_or(0, |t| {
+            t.bytes() + self.iter().map(PageRef::bytes).sum::<usize>()
+        })
+    }
+
     /// The table, this revision's own; its cached hash is gone.
     fn own(&mut self) -> Option<&mut PageRef> {
         let t = self.0.as_mut()?;

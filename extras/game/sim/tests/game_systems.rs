@@ -424,7 +424,7 @@ fn lift_even(
     mut q: Query<&mut Transform, viso_game::schedule::Without<Parent>>,
     time: Res<FixedTime>,
 ) {
-    if time.tick % 2 == 0 {
+    if time.tick.is_multiple_of(2) {
         for mut t in q.iter_mut() {
             t.at.z += 1.0;
         }

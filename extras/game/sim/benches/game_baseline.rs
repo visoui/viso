@@ -86,12 +86,17 @@ fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
     let entities = game.world().store().len();
     println!("{name}: {entities} entities, snapshot {encoded} bytes encoded");
     // The dev history keeps a snapshot every quarter second over 10 s; each
-    // one taken before a tick that writes holds its own copy of the world.
-    let kept = 40;
+    // holds the pages the ticks after it rewrote.
+    let world = game.world().store().bytes();
+    game.keep_history(10);
+    game.step(600);
+    let (_, kept) = game.history().expect("a history");
     println!(
-        "{name}: dev history of {kept} snapshots holds about {:.1} MB",
-        (kept * encoded) as f64 / 1e6
+        "{name}: world pages {:.1} MB; dev history of {kept} snapshots holds {:.1} MB beyond it",
+        world as f64 / 1e6,
+        game.history_bytes() as f64 / 1e6
     );
+    game.drop_history();
 
     c.bench_function(&format!("world_baseline/{name}/tick"), |b| {
         b.iter(|| game.step(1));

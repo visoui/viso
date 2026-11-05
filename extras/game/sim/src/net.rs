@@ -314,6 +314,24 @@ impl RollbackSession {
         &self.desyncs
     }
 
+    /// The bytes the rollback ring's revisions hold beyond the live world:
+    /// per revision the pages the next one, or the world for the newest, does
+    /// not share.
+    pub fn ring_bytes(&self) -> usize {
+        let world = self.game.world().store();
+        let newer = self
+            .saved
+            .iter()
+            .skip(1)
+            .map(GameSnapshot::store)
+            .chain([&*world]);
+        self.saved
+            .iter()
+            .zip(newer)
+            .map(|(s, n)| s.store().unshared_bytes(n))
+            .sum()
+    }
+
     /// What it did so far.
     pub fn stats(&self) -> SessionStats {
         self.stats

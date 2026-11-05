@@ -360,6 +360,32 @@ impl Table {
 
     /// Every page of the table: its entities and columns, for comparing
     /// revisions.
+    /// The bytes of its pages that `newer` (the same table of a later
+    /// revision) does not share.
+    pub(crate) fn unshared_bytes(&self, newer: Option<&Table>) -> usize {
+        let Some(newer) = newer else {
+            return self.entities.bytes()
+                + self
+                    .columns
+                    .iter()
+                    .map(|c| c.get().pages.bytes() + c.get().stamps.bytes())
+                    .sum::<usize>();
+        };
+        let mut bytes = self.entities.unshared_bytes(&newer.entities);
+        for (c, column) in self.columns.iter().enumerate() {
+            let column = column.get();
+            match newer.columns.get(c) {
+                Some(theirs) => {
+                    let theirs = theirs.get();
+                    bytes += column.pages.unshared_bytes(&theirs.pages)
+                        + column.stamps.unshared_bytes(&theirs.stamps);
+                }
+                None => bytes += column.pages.bytes() + column.stamps.bytes(),
+            }
+        }
+        bytes
+    }
+
     pub(crate) fn all_pages(&self) -> impl Iterator<Item = &PageRef> {
         self.entities.iter().chain(
             self.columns

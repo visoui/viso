@@ -13,7 +13,7 @@ use super::directory::Directory;
 use super::event::EventQueue;
 use super::hash::{Hasher, column_hash, page_hash, words_hash};
 use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
-use super::page::Pool;
+use super::page::{PageRef, Pool};
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
 use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
@@ -1213,6 +1213,38 @@ impl Store {
             );
         }
         h.finish()
+    }
+
+    /// The bytes of its pages that `newer`, a later revision of the same
+    /// world, does not share: what dropping this revision would free while
+    /// `newer` is kept. Pages are never written once shared, so over a run of
+    /// revisions the sum of each one's against the next is what they hold
+    /// beyond the newest. Resources are shared values and not counted.
+    pub fn unshared_bytes(&self, newer: &Store) -> usize {
+        let mut bytes = self.directory.unshared_bytes(&newer.directory);
+        for (t, table) in self.tables.iter().enumerate() {
+            bytes += table.unshared_bytes(newer.tables.get(t));
+        }
+        for (e, q) in self.events.iter().enumerate() {
+            let theirs = newer.events.get(e).map(|q| &q.get().pages);
+            bytes += q
+                .get()
+                .pages
+                .iter()
+                .filter(|p| theirs.is_none_or(|t| !t.iter().any(|q| q.ptr_eq(p))))
+                .map(PageRef::bytes)
+                .sum::<usize>();
+        }
+        bytes
+    }
+
+    /// The bytes of all its pages.
+    pub fn bytes(&self) -> usize {
+        let mut bytes = self.directory.unshared_bytes(&Directory::default());
+        for table in &self.tables {
+            bytes += table.unshared_bytes(None);
+        }
+        bytes
     }
 
     /// How many of its pages `other` shares, and how many it has: what a

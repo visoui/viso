@@ -337,6 +337,14 @@ fn a_peer_alone_stalls_past_its_prediction_window() {
     assert_eq!(solo.game().clock().tick(), window);
     assert_eq!(solo.advance(1), 0);
     assert!(solo.stats().stalls > 0);
+    // The ring is a revision per tick: each holds only the pages its tick
+    // rewrote, not a copy of the world.
+    let world = solo.game().world().store().bytes();
+    assert!(
+        solo.ring_bytes() < world * window as usize / 2,
+        "{} for {window} revisions of {world}",
+        solo.ring_bytes()
+    );
 
     // The remote's inputs arrive: the game runs on.
     let mut other =
