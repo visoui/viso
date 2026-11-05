@@ -667,3 +667,27 @@ fn an_update_that_fails_writes_nothing() {
     txn.commit();
     assert_eq!(s.hash(), before);
 }
+
+#[test]
+fn a_batch_spawns_as_one_by_one() {
+    let (mut a, _) = churned();
+    let mut b = a.clone();
+    let make = |i: u32| {
+        (
+            pos(i as f32),
+            Hp {
+                alive: i.is_multiple_of(2),
+                hp: i64::from(i),
+            },
+            Frozen {},
+        )
+    };
+    let mut one = Vec::new();
+    for i in 0..5000 {
+        one.push(a.spawn(make(i)));
+    }
+    let mut batch = Vec::new();
+    b.spawn_batch((0..5000).map(make), &mut batch);
+    assert_eq!(one, batch);
+    assert_eq!(a.hash(), b.hash());
+}

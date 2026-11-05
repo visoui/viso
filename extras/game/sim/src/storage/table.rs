@@ -396,7 +396,21 @@ impl Table {
     /// Adds a row for `id` and returns it. The caller writes every column of
     /// it before anything reads the table.
     pub(crate) fn push(&mut self, pool: &Pool, id: EntityId, stamp: Stamp) -> u32 {
-        self.push_rows(pool, core::slice::from_ref(&id), stamp)
+        let row = self.len;
+        self.room(pool, stamp);
+        let (p, at) = self.split(row);
+        let mut page = self.entities.get_mut(p).write(stamp);
+        // SAFETY: row `at` of the page has room for an id, aligned.
+        unsafe { page.ptr_mut().cast::<EntityId>().add(at).write(id) };
+        self.len += 1;
+        // A new row is a change of every tracked column.
+        for c in &mut self.columns {
+            let c = c.get_mut();
+            if c.tracked {
+                c.mark(p, at, stamp);
+            }
+        }
+        row
     }
 
     /// Adds a row for each of `ids`, in order, and returns the first. The

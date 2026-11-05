@@ -302,6 +302,99 @@ impl Store {
 
     /// Spawns an entity of the parts in `scratch`, whose pointers are valid
     /// records until it returns.
+    /// Spawns an entity for each of `bundles`, their ids appended to `ids`
+    /// in order: one table lookup, then rows a page at a time. The same as
+    /// spawning them one by one.
+    pub fn spawn_batch<B: Bundle>(
+        &mut self,
+        bundles: impl IntoIterator<Item = B>,
+        ids: &mut Vec<EntityId>,
+    ) {
+        let mut bundles = bundles.into_iter().peekable();
+        let Some(first) = bundles.peek() else {
+            return;
+        };
+        // Where each part lies in a `B`, the same in every one.
+        struct Sink<'a>(&'a mut Store, *const u8);
+        impl BundleSink for Sink<'_> {
+            fn part<T: Component>(&mut self, value: &T) {
+                let c = self.0.component_or_register::<T>();
+                let at = (value as *const T)
+                    .cast::<u8>()
+                    .wrapping_sub(self.1 as usize);
+                self.0.scratch.push((c, at));
+            }
+        }
+        self.scratch.clear();
+        let base = (first as *const B).cast::<u8>();
+        first.parts(&mut Sink(self, base));
+        self.scratch.reverse();
+        self.scratch.sort_by_key(|&(c, _)| c);
+        self.scratch.dedup_by_key(|&mut (c, _)| c);
+        self.set.clear();
+        self.set.extend(self.scratch.iter().map(|&(c, _)| c));
+        let t = self.table_for_set();
+        let stamp = self.stamp;
+        // Each column, its part's offset in a `B` and its record size.
+        let parts: Vec<(usize, usize, usize)> = self
+            .scratch
+            .iter()
+            .filter_map(|&(c, at)| {
+                let meta = &self.tables[t as usize].meta;
+                let column = meta.column(c)?;
+                Some((column, at as usize, meta.columns[column].1 as usize))
+            })
+            .collect();
+        self.scratch.clear();
+        // A bundle whose parts are not its own fields spawns one by one.
+        if parts
+            .iter()
+            .any(|&(_, offset, size)| offset.saturating_add(size) > size_of::<B>())
+        {
+            ids.extend(bundles.map(|b| self.spawn(b)));
+            return;
+        }
+        let mut chunk: Vec<B> = Vec::with_capacity(1024);
+        let mut chunk_ids: Vec<EntityId> = Vec::with_capacity(1024);
+        loop {
+            chunk.clear();
+            chunk.extend(bundles.by_ref().take(1024));
+            if chunk.is_empty() {
+                break;
+            }
+            let table = &mut self.tables[t as usize];
+            let len = table.len();
+            chunk_ids.clear();
+            for k in 0..chunk.len() {
+                chunk_ids.push(self.directory.alloc(&self.pool, t, len + k as u32));
+            }
+            let first = table.push_rows(&self.pool, &chunk_ids, stamp);
+            let mut done = 0;
+            while done < chunk.len() {
+                let (p, at) = table.split(first + done as u32);
+                let n = (table.page_len(p) - at).min(chunk.len() - done);
+                for &(column, offset, size) in &parts {
+                    let mut page = table.column_page_mut(column, p, stamp);
+                    let dst = page.ptr_mut();
+                    for (k, b) in chunk[done..done + n].iter().enumerate() {
+                        // SAFETY: the part is a record of `size` bytes at
+                        // `offset` in the bundle, and row `at + k` of the
+                        // page has room for it.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                (b as *const B).cast::<u8>().add(offset),
+                                dst.add((at + k) * size),
+                                size,
+                            )
+                        };
+                    }
+                }
+                done += n;
+            }
+            ids.extend_from_slice(&chunk_ids);
+        }
+    }
+
     fn spawn_scratch(&mut self) -> EntityId {
         // The last value of a component given twice wins.
         self.scratch.reverse();

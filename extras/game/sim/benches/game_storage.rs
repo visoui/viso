@@ -67,6 +67,26 @@ fn world() -> (Store, Vec<viso_game::EntityId>) {
 
 fn bench(c: &mut Criterion) {
     c.bench_function("storage/spawn_100k", |b| b.iter(world));
+    c.bench_function("storage/spawn_batch_100k", |b| {
+        b.iter(|| {
+            let mut s = Store::new();
+            let mut ids = Vec::with_capacity(N);
+            s.spawn_batch(
+                (0..N).map(|i| {
+                    (
+                        Pos {
+                            at: Vec3::new(i as f32, 0.0, 0.0),
+                        },
+                        Vel {
+                            v: Vec3::new(0.0, 1.0, 0.0),
+                        },
+                    )
+                }),
+                &mut ids,
+            );
+            (s, ids)
+        })
+    });
 
     let (mut s, ids) = world();
     let mut stamp = 1;
