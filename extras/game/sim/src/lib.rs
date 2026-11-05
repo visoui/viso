@@ -79,6 +79,7 @@ mod audio;
 mod clock;
 mod control;
 pub mod ecs;
+mod entity;
 mod grid;
 mod history;
 pub mod input;
