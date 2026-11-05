@@ -23,12 +23,17 @@ struct Header {
     pool: *const PoolInner,
     /// The hash of its content; 0 until computed after the last write.
     hash: AtomicU64,
-    /// When it was last written; while it is free, the next free page.
+    /// When it was last written.
     stamp: UnsafeCell<u64>,
     blocks: u32,
     /// What its owner counts in it (an event page's events).
     len: UnsafeCell<u32>,
+    /// While it is free, the next free page: a pointer, not an integer, so
+    /// it keeps its provenance. In the header's padding.
+    next: UnsafeCell<*mut Header>,
 }
+
+const _: () = assert!(core::mem::size_of::<Header>() == 48);
 
 const HEADER: usize = core::mem::size_of::<Header>();
 
@@ -410,7 +415,7 @@ struct FreeList(*mut Header);
 unsafe impl Send for FreeList {}
 
 pub(crate) struct PoolInner {
-    /// Each class's free pages, chained through their stamp.
+    /// Each class's free pages, chained through their headers.
     free: [Mutex<FreeList>; CLASSES],
     retained: AtomicUsize,
     allocated: AtomicU64,
@@ -444,8 +449,8 @@ impl PoolInner {
         let pooled = {
             let mut head = self.free[class].lock().unwrap_or_else(|e| e.into_inner());
             NonNull::new(head.0).inspect(|page| {
-                // SAFETY: a free page's stamp holds the next free page.
-                head.0 = unsafe { *page.as_ref().stamp.get() } as *mut Header;
+                // SAFETY: a free page holds the next free page.
+                head.0 = unsafe { *page.as_ref().next.get() };
             })
         };
         if let Some(page) = pooled {
@@ -469,6 +474,7 @@ impl PoolInner {
                 pool: core::ptr::null(),
                 hash: AtomicU64::new(0),
                 stamp: UnsafeCell::new(0),
+                next: UnsafeCell::new(core::ptr::null_mut()),
                 blocks,
                 len: UnsafeCell::new(0),
             })
@@ -490,7 +496,7 @@ impl PoolInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         // SAFETY: as above.
-        unsafe { *page.as_ref().stamp.get() = head.0 as u64 };
+        unsafe { *page.as_ref().next.get() = head.0 };
         head.0 = page.as_ptr();
     }
 }
@@ -500,9 +506,9 @@ impl Drop for PoolInner {
         for list in &mut self.free {
             let mut at = list.get_mut().unwrap_or_else(|e| e.into_inner()).0;
             while let Some(page) = NonNull::new(at) {
-                // SAFETY: a free page, owned by the pool, chained by its stamp.
+                // SAFETY: a free page, owned by the pool, chained by `next`.
                 unsafe {
-                    at = *page.as_ref().stamp.get() as *mut Header;
+                    at = *page.as_ref().next.get();
                     dealloc(page.as_ptr().cast(), layout(page.as_ref().blocks));
                 }
             }
