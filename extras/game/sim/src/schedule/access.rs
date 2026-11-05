@@ -62,6 +62,9 @@ pub struct Access {
     event_sends: Bits,
     structure: bool,
     exclusive: bool,
+    /// The first clash between two parts of one system: two parameters, or
+    /// two parts of one query, that would alias.
+    clash: Option<Conflict>,
 }
 
 /// Why two systems cannot run side by side: the first datum one writes and
@@ -73,6 +76,8 @@ pub enum Conflict {
     Event(EventId),
     /// One of them takes the whole store.
     Exclusive,
+    /// Two command buffers in one system.
+    Commands,
 }
 
 impl Access {
@@ -153,6 +158,24 @@ impl Access {
         self.event_sends.union(&other.event_sends);
         self.structure |= other.structure;
         self.exclusive |= other.exclusive;
+        self.clash = self.clash.or(other.clash);
+    }
+
+    /// Adds a part of the same system, recording a clash with what it
+    /// already holds: a write against a read or a write of one datum, two
+    /// command buffers. One system's parts may alias nothing.
+    pub fn extend_part(&mut self, part: &Access) {
+        if self.clash.is_none() {
+            self.clash = self
+                .conflict(part)
+                .or((self.structure && part.structure).then_some(Conflict::Commands));
+        }
+        self.extend(part);
+    }
+
+    /// The clash between two parts of the system, if any.
+    pub fn clash(&self) -> Option<Conflict> {
+        self.clash
     }
 
     /// Why `self` and `other` cannot run side by side, if they cannot.

@@ -369,3 +369,50 @@ fn every_thread_count_gives_the_same_world() {
         assert_eq!(many.2, one.2);
     }
 }
+
+fn write_and_read(_: Query<&mut Pos>, _: Query<&Pos>) {}
+fn write_twice(_: Query<&mut Pos>, _: Query<&mut Pos>) {}
+fn twice_in_one(_: Query<(&mut Pos, &mut Pos)>) {}
+fn read_and_write_in_one(_: Query<(&Pos, &mut Pos)>) {}
+fn res_both(_: Res<Dt>, _: ResMut<Dt>) {}
+fn res_twice(_: ResMut<Dt>, _: ResMut<Dt>) {}
+fn send_and_read(_: EventWriter<Hit>, _: Events<Hit>) {}
+fn two_buffers(_: &mut Commands, _: &mut Commands) {}
+fn changed_and_written(_: Query<EntityId, Changed<Hp>>, _: Query<&mut Hp>) {}
+fn reads_twice(_: Query<&Pos>, _: Query<(&Pos, &Vel)>, _: Res<Dt>, _: Res<Dt>) {}
+fn writes_what_it_filters(_: Query<&mut Hp, Changed<Hp>>) {}
+fn disjoint(_: Query<&mut Pos>, _: Query<&mut Hp>, _: ResMut<Dt>, _: Res<Log>) {}
+
+fn aliasing<M>(system: impl IntoConfig<M>) -> Option<Conflict> {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, system);
+    match sched.run::<FixedUpdate>(&mut s, 1) {
+        Err(ScheduleError::Aliasing { conflict, .. }) => Some(conflict),
+        Ok(()) => None,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn a_system_whose_parameters_alias_is_refused() {
+    let (s, _) = world();
+    let pos = s.component::<Pos>().unwrap();
+    let hp = s.component::<Hp>().unwrap();
+    assert_eq!(aliasing(write_and_read), Some(Conflict::Component(pos)));
+    assert_eq!(aliasing(write_twice), Some(Conflict::Component(pos)));
+    assert_eq!(aliasing(twice_in_one), Some(Conflict::Component(pos)));
+    assert_eq!(
+        aliasing(read_and_write_in_one),
+        Some(Conflict::Component(pos))
+    );
+    assert!(matches!(aliasing(res_both), Some(Conflict::Resource(_))));
+    assert!(matches!(aliasing(res_twice), Some(Conflict::Resource(_))));
+    assert!(matches!(aliasing(send_and_read), Some(Conflict::Event(_))));
+    assert_eq!(aliasing(two_buffers), Some(Conflict::Commands));
+    assert_eq!(aliasing(changed_and_written), Some(Conflict::Component(hp)));
+    // Reads alias freely; a query's filter reads stamps between its items.
+    assert_eq!(aliasing(reads_twice), None);
+    assert_eq!(aliasing(writes_what_it_filters), None);
+    assert_eq!(aliasing(disjoint), None);
+}

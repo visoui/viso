@@ -201,7 +201,6 @@ unsafe impl SystemParam for &mut Commands {
     type Item<'w, 's> = &'s mut Commands;
 
     fn init(store: &mut Store, access: &mut Access) -> Commands {
-        assert!(!access.has_structure(), "a system takes one `Commands`");
         access.structure();
         store.commands(0)
     }
@@ -322,7 +321,13 @@ macro_rules! params {
             type Item<'w, 's> = ($($name::Item<'w, 's>,)*);
 
             fn init(store: &mut Store, access: &mut Access) -> Self::State {
-                ($($name::init(store, access),)*)
+                // Each parameter on its own, so a clash between two is seen.
+                ($({
+                    let mut part = Access::default();
+                    let state = $name::init(store, &mut part);
+                    access.extend_part(&part);
+                    state
+                },)*)
             }
 
             #[allow(unused_variables)]

@@ -367,7 +367,13 @@ macro_rules! tuples {
             type Item<'w> = ($($name::Item<'w>,)*);
 
             fn init(store: &mut Store, access: &mut Access) -> Self::State {
-                ($($name::init(store, access),)*)
+                // Each part on its own, so two aliasing parts are seen.
+                ($({
+                    let mut part = Access::default();
+                    let state = $name::init(store, &mut part);
+                    access.extend_part(&part);
+                    state
+                },)*)
             }
 
             fn matches(state: &Self::State, meta: &TableMeta) -> bool {
@@ -559,7 +565,11 @@ unsafe impl<D: QueryData> Sync for Fetches<D> {}
 impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub(crate) fn new(store: &mut Store, access: &mut Access) -> QueryState<D, F> {
         let data = D::init(store, access);
-        let filter = F::init(store, access);
+        // A filter reads only rows' stamps and tables' sets, between items:
+        // it aliases none of its own query's items.
+        let mut filter_access = Access::default();
+        let filter = F::init(store, &mut filter_access);
+        access.extend(&filter_access);
         QueryState {
             data,
             filter,

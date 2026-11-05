@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::access::Access;
+use super::access::{Access, Conflict};
 use super::param::Run;
 use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
@@ -68,6 +68,11 @@ pub enum ScheduleError {
     TooMany(usize),
     /// A system panicked: a bug, which stops the session.
     Panicked(&'static str),
+    /// Two parameters of one system, or two parts of one query, alias.
+    Aliasing {
+        system: &'static str,
+        conflict: Conflict,
+    },
 }
 
 impl fmt::Display for ScheduleError {
@@ -82,6 +87,12 @@ impl fmt::Display for ScheduleError {
             }
             ScheduleError::TooMany(n) => write!(f, "{n} systems in one phase"),
             ScheduleError::Panicked(s) => write!(f, "system `{s}` panicked"),
+            ScheduleError::Aliasing { system, conflict } => {
+                write!(
+                    f,
+                    "`{system}` asks for {conflict:?} twice, once to write it"
+                )
+            }
         }
     }
 }
@@ -208,7 +219,14 @@ impl Schedule {
         p.entries.sort_by_key(|e| e.seq);
         for e in &mut p.entries {
             if e.access.is_none() {
-                e.access = Some(e.system.init(store));
+                let access = e.system.init(store);
+                if let Some(conflict) = access.clash() {
+                    return Err(ScheduleError::Aliasing {
+                        system: e.system.name(),
+                        conflict,
+                    });
+                }
+                e.access = Some(access);
             }
         }
         let n = p.entries.len();
