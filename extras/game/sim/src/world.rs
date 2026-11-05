@@ -69,6 +69,7 @@ pub const STEP_UP: f32 = 0.55;
 
 /// An entity: its slot and the generation of the slot's current occupant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[repr(C)]
 pub struct EntityId {
     index: u32,
     generation: u32,

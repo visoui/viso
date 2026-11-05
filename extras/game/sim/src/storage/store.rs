@@ -1,0 +1,883 @@
+//! The store: one revision of the entities, tables, resources and events.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::any::Any;
+
+use super::command::{Commands, InvalidRecord, NOBODY, Op};
+use super::directory::Directory;
+use super::event::EventQueue;
+use super::hash::{Hasher, page_hash};
+use super::layout::{Component, FieldKind, FieldType, Layout, valid_record};
+use super::registry::{RegisterError, Registry, Resource};
+use super::table::{Table, TableMeta};
+use super::{Bundle, BundleSink, ComponentId, EventId, Stamp, TableId};
+use crate::EntityId;
+
+#[derive(Clone)]
+struct ResourceSlot {
+    value: Arc<dyn Any + Send + Sync>,
+    stamp: Stamp,
+}
+
+/// The tables by component set, and the table an entity of one table moves
+/// to when it gains or loses a component.
+#[derive(Debug, Clone, Default)]
+struct Index {
+    tables: BTreeMap<Box<[ComponentId]>, u32>,
+    edges: BTreeMap<(u32, ComponentId, bool), u32>,
+}
+
+/// One revision of a world's storage. Cloning it is a revision: O(pages),
+/// sharing every page until one of the two writes it.
+#[derive(Clone)]
+pub struct Store {
+    registry: Arc<Registry>,
+    directory: Directory,
+    tables: Vec<Table>,
+    index: Arc<Index>,
+    resources: Vec<Option<ResourceSlot>>,
+    events: Vec<EventQueue>,
+    stamp: Stamp,
+    /// The parts of the spawn being applied.
+    scratch: Vec<(ComponentId, *const u8)>,
+    set: Vec<ComponentId>,
+}
+
+// SAFETY: `scratch` holds pointers only while a spawn applies, under
+// `&mut self`; everything else is `Send + Sync`.
+unsafe impl Send for Store {}
+// SAFETY: as above; `&Store` never reads `scratch`.
+unsafe impl Sync for Store {}
+
+impl Default for Store {
+    fn default() -> Store {
+        Store::new()
+    }
+}
+
+/// Where a live entity's row is.
+#[derive(Clone, Copy)]
+struct At {
+    table: u32,
+    row: u32,
+}
+
+impl Store {
+    /// An empty store, at stamp 0.
+    pub fn new() -> Store {
+        let mut store = Store {
+            registry: Arc::default(),
+            directory: Directory::default(),
+            tables: Vec::new(),
+            index: Arc::default(),
+            resources: Vec::new(),
+            events: Vec::new(),
+            stamp: Stamp(0),
+            scratch: Vec::new(),
+            set: Vec::new(),
+        };
+        store.table_for_set();
+        store
+    }
+
+    /// The stamp writes take.
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    /// Makes writes take `stamp`, at least the current one.
+    pub fn set_stamp(&mut self, stamp: Stamp) {
+        debug_assert!(stamp >= self.stamp, "stamps never decrease");
+        self.stamp = stamp;
+    }
+
+    // Registration.
+
+    /// Registers Rust component `T`, or binds it to the component of its
+    /// name if that has its layout.
+    pub fn register<T: Component>(&mut self) -> Result<ComponentId, RegisterError> {
+        if let Some(c) = self.registry.component::<T>() {
+            return Ok(c);
+        }
+        Arc::make_mut(&mut self.registry)
+            .register_component(Layout::of::<T>(), Some(core::any::TypeId::of::<T>()))
+    }
+
+    /// Registers a component by its layout, as a `.vs` record declares it.
+    pub fn register_layout(&mut self, layout: Layout) -> Result<ComponentId, RegisterError> {
+        if let Some(c) = self.registry.component_named(&layout.name)
+            && *self.registry.layout(c) == layout
+        {
+            return Ok(c);
+        }
+        Arc::make_mut(&mut self.registry).register_component(layout, None)
+    }
+
+    pub fn component<T: Component>(&self) -> Option<ComponentId> {
+        self.registry.component::<T>()
+    }
+
+    pub fn component_named(&self, name: &str) -> Option<ComponentId> {
+        self.registry.component_named(name)
+    }
+
+    pub fn layout(&self, c: ComponentId) -> &Layout {
+        self.registry.layout(c)
+    }
+
+    /// Every component, in registration order.
+    pub fn layouts(&self) -> &[Layout] {
+        &self.registry.components.layouts
+    }
+
+    fn component_or_register<T: Component>(&mut self) -> ComponentId {
+        self.register::<T>().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Registers Rust event type `E`.
+    pub fn register_event<E: Component>(&mut self) -> Result<EventId, RegisterError> {
+        if let Some(e) = self.registry.event::<E>() {
+            return Ok(e);
+        }
+        let e = Arc::make_mut(&mut self.registry)
+            .register_event(Layout::of::<E>(), Some(core::any::TypeId::of::<E>()))?;
+        self.ensure_queue(e);
+        Ok(e)
+    }
+
+    /// Registers an event type by its layout.
+    pub fn register_event_layout(&mut self, layout: Layout) -> Result<EventId, RegisterError> {
+        if let Some(e) = self.registry.event_named(&layout.name)
+            && *self.registry.event_layout(e) == layout
+        {
+            return Ok(e);
+        }
+        let e = Arc::make_mut(&mut self.registry).register_event(layout, None)?;
+        self.ensure_queue(e);
+        Ok(e)
+    }
+
+    fn ensure_queue(&mut self, e: EventId) {
+        while self.events.len() <= e.0 as usize {
+            let size = self
+                .registry
+                .event_layout(EventId(self.events.len() as u32))
+                .size;
+            self.events.push(EventQueue::new(size));
+        }
+    }
+
+    /// A writer's command buffer.
+    pub fn commands(&self, writer: u32) -> Commands {
+        Commands::new(self.registry.clone(), writer)
+    }
+
+    // Entities.
+
+    /// The live entities.
+    pub fn len(&self) -> usize {
+        self.directory.live() as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn contains(&self, id: EntityId) -> bool {
+        self.directory.get(id).is_some()
+    }
+
+    fn at(&self, id: EntityId) -> Option<At> {
+        self.directory.get(id).map(|(table, row)| At { table, row })
+    }
+
+    /// Spawns an entity holding `bundle`.
+    pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityId {
+        struct Sink<'a>(&'a mut Store);
+        impl BundleSink for Sink<'_> {
+            fn part<T: Component>(&mut self, value: &T) {
+                let c = self.0.component_or_register::<T>();
+                self.0.scratch.push((c, (value as *const T).cast()));
+            }
+        }
+        self.scratch.clear();
+        bundle.parts(&mut Sink(self));
+        self.spawn_scratch()
+    }
+
+    /// Spawns an entity holding the records `parts`.
+    pub fn spawn_records(
+        &mut self,
+        parts: &[(ComponentId, &[u8])],
+    ) -> Result<EntityId, InvalidRecord> {
+        for &(c, bytes) in parts {
+            if !valid_record(self.registry.layout(c), bytes) {
+                return Err(InvalidRecord(c));
+            }
+        }
+        self.scratch.clear();
+        self.scratch
+            .extend(parts.iter().map(|&(c, b)| (c, b.as_ptr())));
+        Ok(self.spawn_scratch())
+    }
+
+    /// Spawns an entity of the parts in `scratch`, whose pointers are valid
+    /// records until it returns.
+    fn spawn_scratch(&mut self) -> EntityId {
+        // The last value of a component given twice wins.
+        self.scratch.reverse();
+        self.scratch.sort_by_key(|&(c, _)| c);
+        self.scratch.dedup_by_key(|&mut (c, _)| c);
+        self.set.clear();
+        self.set.extend(self.scratch.iter().map(|&(c, _)| c));
+        let t = self.table_for_set();
+        let stamp = self.stamp;
+        let table = &mut self.tables[t as usize];
+        let id = self.directory.alloc(t, table.len());
+        let row = table.push(id, stamp);
+        for &(c, src) in &self.scratch {
+            if let Some(column) = table.meta.column(c) {
+                let size = table.meta.columns[column].1 as usize;
+                let dst = table.row_ptr_mut(column, row, stamp);
+                // SAFETY: `src` is a record of `c` while the spawn applies, and
+                // `dst` the new row's.
+                unsafe { core::ptr::copy_nonoverlapping(src, dst, size) };
+            }
+        }
+        self.scratch.clear();
+        id
+    }
+
+    /// Despawns `id`; false if it is not alive.
+    pub fn despawn(&mut self, id: EntityId) -> bool {
+        let Some(at) = self.at(id) else {
+            return false;
+        };
+        let stamp = self.stamp;
+        if let Some(moved) = self.tables[at.table as usize].swap_remove(at.row, stamp) {
+            self.directory.place(moved.index(), at.table, at.row);
+        }
+        self.directory.free(id);
+        true
+    }
+
+    /// Sets `id`'s `T`, adding it if `id` lacks one; false if `id` is not
+    /// alive.
+    pub fn insert<T: Component>(&mut self, id: EntityId, value: T) -> bool {
+        let c = self.component_or_register::<T>();
+        // SAFETY: `value` is a record of `T`, which `c` is.
+        unsafe { self.insert_ptr(id, c, (&raw const value).cast()) }
+    }
+
+    /// Sets `id`'s `component` to the record `bytes`; `Ok(false)` if `id` is
+    /// not alive.
+    pub fn insert_record(
+        &mut self,
+        id: EntityId,
+        component: ComponentId,
+        bytes: &[u8],
+    ) -> Result<bool, InvalidRecord> {
+        if !valid_record(self.registry.layout(component), bytes) {
+            return Err(InvalidRecord(component));
+        }
+        // SAFETY: `bytes` is a valid record of `component`.
+        Ok(unsafe { self.insert_ptr(id, component, bytes.as_ptr()) })
+    }
+
+    /// # Safety
+    ///
+    /// `src` is a record of `component`.
+    unsafe fn insert_ptr(&mut self, id: EntityId, component: ComponentId, src: *const u8) -> bool {
+        let Some(mut at) = self.at(id) else {
+            return false;
+        };
+        let stamp = self.stamp;
+        if !self.tables[at.table as usize].meta.has(component) {
+            let to = self.edge(at.table, component, true);
+            at = At {
+                table: to,
+                row: self.move_entity(id, at, to),
+            };
+        }
+        let table = &mut self.tables[at.table as usize];
+        if let Some(column) = table.meta.column(component) {
+            let size = table.meta.columns[column].1 as usize;
+            let dst = table.row_ptr_mut(column, at.row, stamp);
+            // SAFETY: the caller's record, into `id`'s row.
+            unsafe { core::ptr::copy(src, dst, size) };
+        }
+        true
+    }
+
+    /// Removes `id`'s `T`; false if it had none.
+    pub fn remove<T: Component>(&mut self, id: EntityId) -> bool {
+        self.component::<T>()
+            .is_some_and(|c| self.remove_component(id, c))
+    }
+
+    /// Removes `id`'s `component`; false if it had none.
+    pub fn remove_component(&mut self, id: EntityId, component: ComponentId) -> bool {
+        let Some(at) = self.at(id) else {
+            return false;
+        };
+        if !self.tables[at.table as usize].meta.has(component) {
+            return false;
+        }
+        let to = self.edge(at.table, component, false);
+        self.move_entity(id, at, to);
+        true
+    }
+
+    /// Moves `id` from `at` to a new row of table `to`, keeping the
+    /// components the two share, and returns the row. The caller writes the
+    /// components `to` adds.
+    fn move_entity(&mut self, id: EntityId, at: At, to: u32) -> u32 {
+        let stamp = self.stamp;
+        let [from, into] = self
+            .tables
+            .get_disjoint_mut([at.table as usize, to as usize])
+            .expect("two tables");
+        let row = into.push(id, stamp);
+        from.copy_shared(at.row, into, row, stamp);
+        if let Some(moved) = from.swap_remove(at.row, stamp) {
+            self.directory.place(moved.index(), at.table, at.row);
+        }
+        self.directory.place(id.index(), to, row);
+        row
+    }
+
+    /// The table of the components in `set`, made if new.
+    fn table_for_set(&mut self) -> u32 {
+        if let Some(&t) = self.index.tables.get(self.set.as_slice()) {
+            return t;
+        }
+        let t = self.tables.len() as u32;
+        let set: Box<[ComponentId]> = self.set.as_slice().into();
+        let registry = &self.registry;
+        let meta = TableMeta::new(set.clone(), |c| registry.layout(c).size);
+        self.tables.push(Table::new(Arc::new(meta)));
+        Arc::make_mut(&mut self.index).tables.insert(set, t);
+        t
+    }
+
+    /// The table an entity of `from` moves to on gaining (`add`) or losing
+    /// `component`.
+    fn edge(&mut self, from: u32, component: ComponentId, add: bool) -> u32 {
+        if let Some(&t) = self.index.edges.get(&(from, component, add)) {
+            return t;
+        }
+        self.set.clear();
+        let components = &self.tables[from as usize].meta.components;
+        self.set
+            .extend(components.iter().copied().filter(|&c| c != component));
+        if add {
+            let at = self.set.partition_point(|&c| c < component);
+            self.set.insert(at, component);
+        }
+        let t = self.table_for_set();
+        Arc::make_mut(&mut self.index)
+            .edges
+            .insert((from, component, add), t);
+        t
+    }
+
+    // Commits.
+
+    /// Applies each writer's commands, writer by writer in slice order and
+    /// each writer's in its order, and returns how many named no live
+    /// entity. Each writer's pending ids resolve to its spawns; afterwards
+    /// [`Commands::spawned`] holds them.
+    pub fn commit(&mut self, writers: &mut [Commands]) -> u32 {
+        let mut skipped = 0;
+        for w in writers.iter_mut() {
+            w.spawned.clear();
+            for i in 0..w.ops.len() {
+                let ok = match w.ops[i] {
+                    Op::Spawn { from, to } => {
+                        self.scratch.clear();
+                        let base = w.bytes.as_ptr().cast::<u8>();
+                        let parts = &w.parts[from as usize..to as usize];
+                        // SAFETY: each part's record lies in the buffer.
+                        let at = |at: u32| unsafe { base.add(at as usize) };
+                        self.scratch.extend(parts.iter().map(|&(c, a)| (c, at(a))));
+                        let id = self.spawn_scratch();
+                        w.spawned.push(id);
+                        true
+                    }
+                    Op::Despawn(id) => self.despawn(w.resolve(id)),
+                    Op::Insert { id, component, at } => {
+                        let id = w.resolve(id);
+                        // SAFETY: the buffer holds a record of `component` at `at`.
+                        id != NOBODY
+                            && unsafe {
+                                self.insert_ptr(
+                                    id,
+                                    component,
+                                    w.bytes.as_ptr().cast::<u8>().add(at as usize),
+                                )
+                            }
+                    }
+                    Op::Remove { id, component } => self.remove_component(w.resolve(id), component),
+                };
+                skipped += u32::from(!ok);
+            }
+            w.clear();
+            w.registry = self.registry.clone();
+        }
+        skipped
+    }
+
+    // Reads and writes in place.
+
+    pub fn has<T: Component>(&self, id: EntityId) -> bool {
+        self.component::<T>()
+            .is_some_and(|c| self.has_component(id, c))
+    }
+
+    pub fn has_component(&self, id: EntityId, c: ComponentId) -> bool {
+        self.at(id)
+            .is_some_and(|at| self.tables[at.table as usize].meta.has(c))
+    }
+
+    /// `id`'s `T`.
+    pub fn get<T: Component>(&self, id: EntityId) -> Option<&T> {
+        let c = self.component::<T>()?;
+        let at = self.at(id)?;
+        let table = &self.tables[at.table as usize];
+        if !table.meta.has(c) {
+            return None;
+        }
+        Some(match table.meta.column(c) {
+            // SAFETY: the row is a written record of `T`, aligned.
+            Some(column) => unsafe { &*table.row_ptr(column, at.row).cast::<T>() },
+            // SAFETY: a marker is zero-sized; any aligned pointer is one.
+            None => unsafe { &*core::ptr::NonNull::<T>::dangling().as_ptr() },
+        })
+    }
+
+    /// `id`'s `T` for a write in place, stamping its page.
+    pub fn get_mut<T: Component>(&mut self, id: EntityId) -> Option<&mut T> {
+        let c = self.component::<T>()?;
+        let at = self.at(id)?;
+        let stamp = self.stamp;
+        let table = &mut self.tables[at.table as usize];
+        if !table.meta.has(c) {
+            return None;
+        }
+        Some(match table.meta.column(c) {
+            // SAFETY: the row is a written record of `T`, aligned, in a page
+            // this revision owns.
+            Some(column) => unsafe { &mut *table.row_ptr_mut(column, at.row, stamp).cast::<T>() },
+            // SAFETY: a marker is zero-sized.
+            None => unsafe { &mut *core::ptr::NonNull::<T>::dangling().as_ptr() },
+        })
+    }
+
+    /// Copies `id`'s `component` into `out`, padding as zeros; false if `id`
+    /// lacks it.
+    pub fn read_record(&self, id: EntityId, c: ComponentId, out: &mut [u8]) -> bool {
+        let Some(at) = self.at(id) else {
+            return false;
+        };
+        let table = &self.tables[at.table as usize];
+        if !table.meta.has(c) {
+            return false;
+        }
+        let layout = self.registry.layout(c);
+        assert_eq!(
+            out.len(),
+            layout.size as usize,
+            "a record of `{}`",
+            layout.name
+        );
+        out.fill(0);
+        if let Some(column) = table.meta.column(c) {
+            let row = table.row_ptr(column, at.row);
+            for f in &layout.fields {
+                let (at, n) = (f.offset as usize, f.kind.size() as usize);
+                // SAFETY: the field's bytes are written.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(row.add(at), out[at..at + n].as_mut_ptr(), n)
+                };
+            }
+        }
+        true
+    }
+
+    /// Field `field` of `id`'s `component`, if it is an `F`.
+    pub fn field<F: FieldType>(&self, id: EntityId, c: ComponentId, field: usize) -> Option<F> {
+        let f = self.registry.layout(c).fields.get(field)?;
+        if f.kind != F::KIND {
+            return None;
+        }
+        let at = self.at(id)?;
+        let table = &self.tables[at.table as usize];
+        let column = table.meta.column(c)?;
+        // SAFETY: the field is a written `F`, aligned for its kind.
+        Some(unsafe {
+            table
+                .row_ptr(column, at.row)
+                .add(f.offset as usize)
+                .cast::<F>()
+                .read()
+        })
+    }
+
+    /// Sets field `field` of `id`'s `component`, if it is an `F`; false if
+    /// not, or `id` lacks the component.
+    pub fn set_field<F: FieldType>(
+        &mut self,
+        id: EntityId,
+        c: ComponentId,
+        field: usize,
+        value: F,
+    ) -> bool {
+        let Some(f) = self.registry.layout(c).fields.get(field) else {
+            return false;
+        };
+        if f.kind != F::KIND {
+            return false;
+        }
+        let offset = f.offset as usize;
+        let Some(at) = self.at(id) else {
+            return false;
+        };
+        let stamp = self.stamp;
+        let table = &mut self.tables[at.table as usize];
+        let Some(column) = table.meta.column(c) else {
+            return false;
+        };
+        // SAFETY: the field is an `F`, aligned for its kind.
+        unsafe {
+            table
+                .row_ptr_mut(column, at.row, stamp)
+                .add(offset)
+                .cast::<F>()
+                .write(value)
+        };
+        true
+    }
+
+    // Tables and pages.
+
+    /// The tables holding every component of `all` and none of `none`, in
+    /// creation order.
+    pub fn matching<'a>(
+        &'a self,
+        all: &'a [ComponentId],
+        none: &'a [ComponentId],
+    ) -> impl Iterator<Item = TableId> + 'a {
+        self.tables
+            .iter()
+            .enumerate()
+            .filter_map(move |(t, table)| {
+                let m = &table.meta;
+                (all.iter().all(|&c| m.has(c)) && !none.iter().any(|&c| m.has(c)))
+                    .then_some(TableId(t as u32))
+            })
+    }
+
+    pub fn tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    pub fn table(&self, t: TableId) -> TableView<'_> {
+        TableView {
+            table: &self.tables[t.0 as usize],
+            registry: &self.registry,
+        }
+    }
+
+    /// Page `p` of table `t`'s `T` column for a write in place, stamping it.
+    pub fn column_mut<T: Component>(&mut self, t: TableId, p: usize) -> Option<&mut [T]> {
+        let c = self.component::<T>()?;
+        let stamp = self.stamp;
+        let table = &mut self.tables[t.0 as usize];
+        let column = table.meta.column(c)?;
+        let len = table.page_len(p);
+        let page = table.column_page_mut(column, p, stamp);
+        // SAFETY: the page's first `len` rows are written records of `T`.
+        Some(unsafe { core::slice::from_raw_parts_mut(page.ptr_mut().cast::<T>(), len) })
+    }
+
+    /// Calls `f` with every entity holding a `T`, in query order.
+    pub fn each<T: Component>(&self, mut f: impl FnMut(EntityId, &T)) {
+        let Some(c) = self.component::<T>() else {
+            return;
+        };
+        for t in self.matching(&[c], &[]) {
+            let table = self.table(t);
+            for p in 0..table.pages() {
+                for (&id, value) in table
+                    .entities(p)
+                    .iter()
+                    .zip(table.column::<T>(p).unwrap_or(&[]))
+                {
+                    f(id, value);
+                }
+            }
+        }
+    }
+
+    /// Calls `f` with every entity holding a `T` for a write in place,
+    /// stamping every page.
+    pub fn each_mut<T: Component>(&mut self, mut f: impl FnMut(EntityId, &mut T)) {
+        let Some(c) = self.component::<T>() else {
+            return;
+        };
+        let stamp = self.stamp;
+        for table in &mut self.tables {
+            let Some(column) = table.meta.column(c) else {
+                continue;
+            };
+            for p in 0..table.pages() {
+                let len = table.page_len(p);
+                let (ids, page) = table.entities_and_column_mut(column, p, stamp);
+                // SAFETY: the page's first `len` rows are written records of `T`.
+                let values =
+                    unsafe { core::slice::from_raw_parts_mut(page.ptr_mut().cast::<T>(), len) };
+                for (&id, value) in ids.iter().zip(values) {
+                    f(id, value);
+                }
+            }
+        }
+    }
+
+    // Resources.
+
+    /// Sets resource `R`.
+    pub fn insert_resource<R: Resource>(&mut self, value: R) {
+        let id = match self.registry.resource::<R>() {
+            Some(id) => id,
+            None => Arc::make_mut(&mut self.registry).register_resource::<R>(),
+        };
+        let at = id.0 as usize;
+        if self.resources.len() <= at {
+            self.resources.resize(at + 1, None);
+        }
+        self.resources[at] = Some(ResourceSlot {
+            value: Arc::new(value),
+            stamp: self.stamp,
+        });
+    }
+
+    fn resource_slot<R: Resource>(&self) -> Option<&ResourceSlot> {
+        let id = self.registry.resource::<R>()?;
+        self.resources.get(id.0 as usize)?.as_ref()
+    }
+
+    pub fn resource<R: Resource>(&self) -> Option<&R> {
+        self.resource_slot::<R>()?.value.downcast_ref()
+    }
+
+    /// When resource `R` was last written.
+    pub fn resource_stamp<R: Resource>(&self) -> Option<Stamp> {
+        Some(self.resource_slot::<R>()?.stamp)
+    }
+
+    /// Resource `R` for a write, copied first if another revision shares it.
+    pub fn resource_mut<R: Resource>(&mut self) -> Option<&mut R> {
+        let id = self.registry.resource::<R>()?;
+        let slot = self.resources.get_mut(id.0 as usize)?.as_mut()?;
+        slot.stamp = self.stamp;
+        if Arc::get_mut(&mut slot.value).is_none() {
+            let copy: R = slot.value.downcast_ref::<R>()?.clone();
+            slot.value = Arc::new(copy);
+        }
+        Arc::get_mut(&mut slot.value)?.downcast_mut()
+    }
+
+    pub fn remove_resource<R: Resource>(&mut self) -> bool {
+        let Some(id) = self.registry.resource::<R>() else {
+            return false;
+        };
+        self.resources
+            .get_mut(id.0 as usize)
+            .and_then(Option::take)
+            .is_some()
+    }
+
+    // Events.
+
+    /// Sends `event`, stamped with the current stamp.
+    pub fn send<E: Component>(&mut self, event: E) {
+        let e = self.register_event::<E>().unwrap_or_else(|e| panic!("{e}"));
+        let dst = self.events[e.0 as usize].push(self.stamp);
+        // SAFETY: room for a record of `E`, aligned.
+        unsafe { dst.cast::<E>().write(event) };
+    }
+
+    /// Sends the record `bytes` of event type `e`.
+    pub fn send_record(&mut self, e: EventId, bytes: &[u8]) -> Result<(), InvalidRecord> {
+        if !valid_record(self.registry.event_layout(e), bytes) {
+            return Err(InvalidRecord(ComponentId(e.0)));
+        }
+        let dst = self.events[e.0 as usize].push(self.stamp);
+        // SAFETY: room for the record.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        Ok(())
+    }
+
+    /// The `E`s sent after `after`, oldest first, with their stamps.
+    pub fn read<E: Component>(&self, after: Stamp) -> impl Iterator<Item = (Stamp, &E)> {
+        let queue = self
+            .registry
+            .event::<E>()
+            .map(|e| &self.events[e.0 as usize]);
+        queue.into_iter().flat_map(move |q| {
+            // SAFETY: each record is a written `E`, aligned.
+            q.since(after).map(|(s, p)| (s, unsafe { &*p.cast::<E>() }))
+        })
+    }
+
+    /// The events of type `e` kept.
+    pub fn events_kept(&self, e: EventId) -> usize {
+        self.events[e.0 as usize].len()
+    }
+
+    /// Drops the event pages wholly sent before `before`: what every reader
+    /// has read.
+    pub fn drop_events_before(&mut self, before: Stamp) {
+        for q in &mut self.events {
+            q.drop_before(before);
+        }
+    }
+
+    // Revisions.
+
+    /// The hash of everything the revision holds but its resources: every
+    /// slot, table, page and its stamp, and kept event, in fixed order. A
+    /// page's hash is cached in it, so after a tick only the pages it wrote
+    /// are hashed again.
+    pub fn hash(&self) -> u64 {
+        let ids = Layout::new(
+            "",
+            &[("index", FieldKind::U32), ("generation", FieldKind::U32)],
+        );
+        let mut scratch = Vec::new();
+        let mut h = Hasher::new(0x5649_534f_5354_4f52);
+        self.directory.hash(&mut h);
+        h.word(self.tables.len() as u64);
+        for table in &self.tables {
+            h.word(table.meta.components.len() as u64);
+            for &c in &table.meta.components {
+                h.bytes(self.registry.layout(c).name.as_bytes());
+            }
+            h.word(u64::from(table.len()));
+            for p in 0..table.pages() {
+                let rows = table.page_len(p);
+                let page = table.entity_page(p);
+                h.word(page_hash(page, &ids, rows, &mut scratch));
+                h.word(page.stamp().0);
+                for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
+                    let page = table.column_page(column, p);
+                    h.word(page_hash(page, self.registry.layout(c), rows, &mut scratch));
+                    h.word(page.stamp().0);
+                }
+            }
+        }
+        h.word(self.events.len() as u64);
+        for (e, q) in self.events.iter().enumerate() {
+            q.hash(
+                self.registry.event_layout(EventId(e as u32)),
+                &mut h,
+                &mut scratch,
+            );
+        }
+        h.finish()
+    }
+
+    /// How many of its pages `other` shares, and how many it has: what a
+    /// revision costs is the pages it does not share.
+    pub fn shared_pages(&self, other: &Store) -> (usize, usize) {
+        let mut shared = 0;
+        let mut total = 0;
+        for (t, table) in self.tables.iter().enumerate() {
+            let theirs = other.tables.get(t);
+            for (i, page) in table.all_pages().enumerate() {
+                total += 1;
+                if theirs
+                    .and_then(|o| o.all_pages().nth(i))
+                    .is_some_and(|o| Arc::ptr_eq(page, o))
+                {
+                    shared += 1;
+                }
+            }
+        }
+        (shared, total)
+    }
+}
+
+/// A table of a store, read page by page.
+#[derive(Clone, Copy)]
+pub struct TableView<'a> {
+    table: &'a Table,
+    registry: &'a Registry,
+}
+
+impl<'a> TableView<'a> {
+    /// Its rows.
+    pub fn len(&self) -> usize {
+        self.table.len() as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Its components, sorted.
+    pub fn components(&self) -> &'a [ComponentId] {
+        &self.table.meta.components
+    }
+
+    pub fn has(&self, c: ComponentId) -> bool {
+        self.table.meta.has(c)
+    }
+
+    /// The rows a page holds when full: `R`.
+    pub fn rows_per_page(&self) -> usize {
+        self.table.rows_per_page() as usize
+    }
+
+    pub fn pages(&self) -> usize {
+        self.table.pages()
+    }
+
+    pub fn page_len(&self, p: usize) -> usize {
+        self.table.page_len(p)
+    }
+
+    /// The entities of page `p`, in row order.
+    pub fn entities(&self, p: usize) -> &'a [EntityId] {
+        self.table.entities(p)
+    }
+
+    /// Page `p` of its `T` column.
+    pub fn column<T: Component>(&self, p: usize) -> Option<&'a [T]> {
+        let c = self.registry.component::<T>()?;
+        let column = self.table.meta.column(c)?;
+        let page = self.table.column_page(column, p);
+        // SAFETY: the page's first rows are written records of `T`.
+        Some(unsafe { core::slice::from_raw_parts(page.ptr().cast::<T>(), self.table.page_len(p)) })
+    }
+
+    /// When page `p` of `c`'s column was last written; for a marker, when
+    /// its rows were.
+    pub fn stamp(&self, c: ComponentId, p: usize) -> Option<Stamp> {
+        if !self.table.meta.has(c) {
+            return None;
+        }
+        Some(match self.table.meta.column(c) {
+            Some(column) => self.table.column_page(column, p).stamp(),
+            None => self.table.entity_page(p).stamp(),
+        })
+    }
+
+    /// When page `p`'s rows last changed: an entity came, left or moved.
+    pub fn rows_stamp(&self, p: usize) -> Stamp {
+        self.table.entity_page(p).stamp()
+    }
+}

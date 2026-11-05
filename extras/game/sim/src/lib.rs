@@ -94,6 +94,7 @@ pub mod reload;
 pub mod scenario;
 mod scheduler;
 mod snapshot;
+pub mod storage;
 mod system;
 mod tape;
 mod timer;

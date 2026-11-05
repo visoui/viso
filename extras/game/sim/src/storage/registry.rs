@@ -1,0 +1,158 @@
+//! The registry: every component, resource and event type a store knows, in
+//! registration order.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::any::TypeId;
+use core::fmt;
+
+use super::layout::{Component, Layout};
+use super::{ComponentId, EventId, ResourceId};
+
+/// A resource: world data that is not rows of a table, such as a system's
+/// state, an engine's cache or a level's settings. It is copied on its
+/// first write after a revision is taken.
+pub trait Resource: Clone + Send + Sync + 'static {
+    /// Its full name.
+    const NAME: &'static str;
+}
+
+/// The largest record a component or event has; larger data is a resource.
+pub const MAX_RECORD: u32 = 256;
+
+/// Why a type cannot be registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegisterError {
+    /// The store knows the name by another layout.
+    Conflict { known: Layout, new: Layout },
+    /// The record is over [`MAX_RECORD`] bytes.
+    TooLarge(Layout),
+}
+
+impl fmt::Display for RegisterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RegisterError::Conflict { new, .. } => {
+                write!(f, "`{}` is registered with another layout", new.name)
+            }
+            RegisterError::TooLarge(l) => write!(
+                f,
+                "`{}` is {} bytes, over the {MAX_RECORD} a record may have",
+                l.name, l.size
+            ),
+        }
+    }
+}
+
+impl core::error::Error for RegisterError {}
+
+/// Layouts by name and by Rust type.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Kinds {
+    pub(crate) layouts: Vec<Layout>,
+    names: BTreeMap<Box<str>, u32>,
+    types: BTreeMap<TypeId, u32>,
+}
+
+impl Kinds {
+    fn register(&mut self, layout: Layout, ty: Option<TypeId>) -> Result<u32, RegisterError> {
+        if layout.size > MAX_RECORD {
+            return Err(RegisterError::TooLarge(layout));
+        }
+        let id = match self.names.get(&*layout.name) {
+            Some(&id) if self.layouts[id as usize] == layout => id,
+            Some(&id) => {
+                return Err(RegisterError::Conflict {
+                    known: self.layouts[id as usize].clone(),
+                    new: layout,
+                });
+            }
+            None => {
+                let id = self.layouts.len() as u32;
+                self.names.insert(layout.name.clone(), id);
+                self.layouts.push(layout);
+                id
+            }
+        };
+        if let Some(ty) = ty {
+            self.types.insert(ty, id);
+        }
+        Ok(id)
+    }
+
+    fn named(&self, name: &str) -> Option<u32> {
+        self.names.get(name).copied()
+    }
+
+    fn typed(&self, ty: TypeId) -> Option<u32> {
+        self.types.get(&ty).copied()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Registry {
+    pub(crate) components: Kinds,
+    pub(crate) events: Kinds,
+    /// Each resource's name.
+    pub(crate) resources: Vec<&'static str>,
+    resource_types: BTreeMap<TypeId, u32>,
+}
+
+impl Registry {
+    pub(crate) fn register_component(
+        &mut self,
+        layout: Layout,
+        ty: Option<TypeId>,
+    ) -> Result<ComponentId, RegisterError> {
+        self.components.register(layout, ty).map(ComponentId)
+    }
+
+    pub(crate) fn register_event(
+        &mut self,
+        layout: Layout,
+        ty: Option<TypeId>,
+    ) -> Result<EventId, RegisterError> {
+        self.events.register(layout, ty).map(EventId)
+    }
+
+    pub(crate) fn register_resource<R: Resource>(&mut self) -> ResourceId {
+        let next = self.resources.len() as u32;
+        let id = *self.resource_types.entry(TypeId::of::<R>()).or_insert(next);
+        if id == next {
+            self.resources.push(R::NAME);
+        }
+        ResourceId(id)
+    }
+
+    pub(crate) fn component<T: Component>(&self) -> Option<ComponentId> {
+        self.components.typed(TypeId::of::<T>()).map(ComponentId)
+    }
+
+    pub(crate) fn component_named(&self, name: &str) -> Option<ComponentId> {
+        self.components.named(name).map(ComponentId)
+    }
+
+    pub(crate) fn event<E: Component>(&self) -> Option<EventId> {
+        self.events.typed(TypeId::of::<E>()).map(EventId)
+    }
+
+    pub(crate) fn event_named(&self, name: &str) -> Option<EventId> {
+        self.events.named(name).map(EventId)
+    }
+
+    pub(crate) fn resource<R: Resource>(&self) -> Option<ResourceId> {
+        self.resource_types
+            .get(&TypeId::of::<R>())
+            .copied()
+            .map(ResourceId)
+    }
+
+    pub(crate) fn layout(&self, c: ComponentId) -> &Layout {
+        &self.components.layouts[c.0 as usize]
+    }
+
+    pub(crate) fn event_layout(&self, e: EventId) -> &Layout {
+        &self.events.layouts[e.0 as usize]
+    }
+}

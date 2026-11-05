@@ -1,0 +1,117 @@
+//! The paged store against the baseline (`game_baseline`): 100k entities of
+//! a position and a velocity, and what a revision, a write after it and the
+//! hash cost when a tick writes one entity or all of them.
+//!
+//! Run release: `cargo bench -p viso-game --bench game_storage`.
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use viso_game::storage::{Stamp, Store};
+use viso_math::Vec3;
+
+viso_game::component! {
+    "bench::Pos",
+    pub struct Pos { pub at: Vec3 }
+}
+
+viso_game::component! {
+    "bench::Vel",
+    pub struct Vel { pub v: Vec3 }
+}
+
+const N: usize = 100_000;
+
+fn world() -> (Store, Vec<viso_game::EntityId>) {
+    let mut s = Store::new();
+    let ids = (0..N)
+        .map(|i| {
+            let x = i as f32;
+            s.spawn((
+                Pos {
+                    at: Vec3::new(x, 0.0, 0.0),
+                },
+                Vel {
+                    v: Vec3::new(0.0, 1.0, 0.0),
+                },
+            ))
+        })
+        .collect();
+    (s, ids)
+}
+
+fn bench(c: &mut Criterion) {
+    c.bench_function("storage/spawn_100k", |b| b.iter(world));
+
+    let (mut s, ids) = world();
+    let mut stamp = 1;
+    c.bench_function("storage/revision", |b| b.iter(|| s.clone()));
+    c.bench_function("storage/revision_then_write_one", |b| {
+        b.iter(|| {
+            let kept = s.clone();
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            s.get_mut::<Pos>(ids[stamp as usize % N]).unwrap().at.y += 1.0;
+            kept
+        })
+    });
+    c.bench_function("storage/hash_after_write_one", |b| {
+        b.iter(|| {
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            s.get_mut::<Pos>(ids[stamp as usize % N]).unwrap().at.y += 1.0;
+            s.hash()
+        })
+    });
+    c.bench_function("storage/move_all", |b| {
+        b.iter(|| {
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            let t = s
+                .matching(&[s.component::<Vel>().unwrap()], &[])
+                .next()
+                .unwrap();
+            for p in 0..s.table(t).pages() {
+                let vel: Vec<Vec3> = s
+                    .table(t)
+                    .column::<Vel>(p)
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.v)
+                    .collect();
+                for (pos, v) in s.column_mut::<Pos>(t, p).unwrap().iter_mut().zip(vel) {
+                    pos.at += v * (1.0 / 60.0);
+                }
+            }
+        })
+    });
+    c.bench_function("storage/revision_then_move_all", |b| {
+        b.iter(|| {
+            let kept = s.clone();
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            s.each_mut::<Pos>(|_, p| p.at.y += 1.0 / 60.0);
+            kept
+        })
+    });
+    c.bench_function("storage/hash_after_move_all", |b| {
+        b.iter(|| {
+            stamp += 1;
+            s.set_stamp(Stamp(stamp));
+            s.each_mut::<Pos>(|_, p| p.at.y += 1.0 / 60.0);
+            s.hash()
+        })
+    });
+    c.bench_function("storage/each", |b| {
+        b.iter(|| {
+            let mut sum = 0.0f32;
+            s.each::<Pos>(|_, p| sum += p.at.x);
+            sum
+        })
+    });
+}
+
+criterion_group! {
+    name = storage;
+    config = Criterion::default().sample_size(20);
+    targets = bench
+}
+criterion_main!(storage);
