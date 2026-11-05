@@ -34,8 +34,9 @@ mod tests;
 pub use codec::Restored;
 pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
+pub use page::PageCounts;
 pub use registry::{MAX_RECORD, RegisterError, Resource};
-pub use store::{Mut, Store, TableView};
+pub use store::{Mut, Store, TableStats, TableView};
 pub use undo::{Txn, UndoLog};
 
 /// When something was written: a pure function of where the write happens,

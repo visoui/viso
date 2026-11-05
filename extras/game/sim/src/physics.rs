@@ -1,5 +1,5 @@
 //! The physics a game world steps its bodies with: the
-//! [`Physics`] contract an engine implements, and [`Kinematic`], the
+//! [`Physics`] contract an engine implements, and [`Arcade`], the
 //! built-in engine.
 //!
 //! The world owns the entities, their commands and the contacts' events; an
@@ -254,13 +254,13 @@ impl<'a> StepBodies<'a> {
 /// that of testing every pair in allocation order. What it keeps between
 /// steps derives from the bodies, so it saves as nothing.
 #[derive(Debug, Default)]
-pub struct Kinematic {
+pub struct Arcade {
     bp: Broadphase,
 }
 
-impl Physics for Kinematic {
+impl Physics for Arcade {
     fn name(&self) -> &str {
-        "viso::game::Kinematic"
+        "arcade"
     }
 
     fn determinism(&self) -> Determinism {
@@ -285,7 +285,7 @@ impl Physics for Kinematic {
     }
 
     fn fork(&self) -> Box<dyn Physics> {
-        Box::new(Kinematic::default())
+        Box::new(Arcade::default())
     }
 
     /// A character meets only the blocks the grid finds near its sweep along

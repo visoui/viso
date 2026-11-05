@@ -11,7 +11,7 @@ use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{CollisionDelivery, Determinism, TargetProfile};
 use viso_game::kit::{Sfx, Sound};
 use viso_game::{
-    BodyKind, GameError, GameSnapshot, InputTape, Kinematic, Physics, PhysicsError, Scheduler,
+    Arcade, BodyKind, GameError, GameSnapshot, InputTape, Physics, PhysicsError, Scheduler,
     StepBodies,
 };
 
@@ -303,9 +303,8 @@ fn an_engine_below_the_games_tier_is_e9104() {
     assert_eq!(x_of(&game), 6.0, "the game ran on as it was");
 
     // The built-in engine reaches every tier and is what `with_seed` installs.
-    let mut built_in =
-        Scheduler::with_physics(vm(module(PHASES)), 3, Box::new(Kinematic::default()))
-            .expect("the built-in engine");
+    let mut built_in = Scheduler::with_physics(vm(module(PHASES)), 3, Box::new(Arcade::default()))
+        .expect("the built-in engine");
     let mut default = Scheduler::with_seed(vm(module(PHASES)), 3).expect("a started game");
     built_in.step(5);
     default.step(5);

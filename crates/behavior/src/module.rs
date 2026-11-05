@@ -402,6 +402,7 @@ pub struct Module {
     pub(crate) tick_rate: u32,
     pub(crate) determinism: Determinism,
     pub(crate) collision_delivery: CollisionDelivery,
+    pub(crate) net: NetModel,
     pub(crate) migrators: Box<[Migrator]>,
     /// The package's types deriving library record derives, each derive's in
     /// key order ([`SchemaTy::TypeKey`](crate::native::SchemaTy::TypeKey)).
@@ -439,6 +440,32 @@ impl CollisionDelivery {
         match self {
             CollisionDelivery::EventMajor => "event_major",
             CollisionDelivery::ListenerMajor => "listener_major",
+        }
+    }
+}
+
+/// How a game is played over a network (`[simulation] net`), never
+/// inferred: a single-player game has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NetModel {
+    /// Single player: a multiplayer session refuses the build (`E9114`).
+    #[default]
+    None,
+    /// Every peer runs the whole game and only inputs travel; each tick of
+    /// the prediction window can be restored, so every plugin saves per tick
+    /// (`E9113` otherwise).
+    Rollback,
+    /// The server is the authority; clients send input and predict.
+    Server,
+}
+
+impl NetModel {
+    /// Its manifest name.
+    pub fn name(self) -> &'static str {
+        match self {
+            NetModel::None => "none",
+            NetModel::Rollback => "rollback",
+            NetModel::Server => "server",
         }
     }
 }
@@ -483,6 +510,7 @@ impl Module {
             tick_rate: DEFAULT_TICK_RATE,
             determinism: Determinism::SameBinary,
             collision_delivery: CollisionDelivery::EventMajor,
+            net: NetModel::None,
             migrators: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),
@@ -757,6 +785,12 @@ impl Module {
         self
     }
 
+    /// The module played over the network by `net`.
+    pub fn with_net(mut self, net: NetModel) -> Module {
+        self.net = net;
+        self
+    }
+
     /// The module with `migrators` as the `@migrate` functions a persisted
     /// value of an older type converts by.
     ///
@@ -947,6 +981,11 @@ impl Module {
     /// The order its ticks deliver contacts in (`[simulation] collision_delivery`).
     pub fn collision_delivery(&self) -> CollisionDelivery {
         self.collision_delivery
+    }
+
+    /// How its games are played over a network (`[simulation] net`).
+    pub fn net(&self) -> NetModel {
+        self.net
     }
 
     /// Every chunk.

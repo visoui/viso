@@ -78,6 +78,7 @@ fn origin(module: &str) -> Origin {
 fn game_module() -> Rc<Module> {
     let profile = TargetProfile {
         determinism: Determinism::CrossPlatform,
+        net: viso_behavior::NetModel::Rollback,
         ..TargetProfile::default()
     };
     let source = std::fs::read_to_string(root().join("fuzz/game.vs")).unwrap();

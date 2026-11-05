@@ -312,6 +312,12 @@ impl Schedule {
         core::mem::take(&mut self.faults)
     }
 
+    /// The batches of every phase together (`game.batches`): what a tick
+    /// runs one after another, each batch's systems in parallel.
+    pub fn batch_count(&self) -> usize {
+        self.phases.iter().map(|p| p.plan.batches.len()).sum()
+    }
+
     /// Phase `P`'s batches, as system names in `system_order`, and why each
     /// system waits for the one it waits for.
     pub fn batches<P: PhaseLabel>(&self) -> Vec<Vec<&'static str>> {

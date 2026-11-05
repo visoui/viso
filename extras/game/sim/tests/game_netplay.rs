@@ -56,6 +56,10 @@ export system Duel implements Startup + FixedUpdate + CollisionListener {
 "#;
 
 fn module() -> Rc<Module> {
+    module_with(viso_behavior::NetModel::Rollback)
+}
+
+fn module_with(net: viso_behavior::NetModel) -> Rc<Module> {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -64,6 +68,7 @@ fn module() -> Rc<Module> {
     };
     let profile = TargetProfile {
         determinism: Determinism::CrossPlatform,
+        net,
         ..TargetProfile::default()
     };
     let compiled = compile_file_for(DUEL, &origin, viso_game::natives(), profile);
@@ -385,4 +390,44 @@ fn diverged_games_are_reported_and_foreign_packets_refused() {
     third.advance(1);
     // Player 2 is no player of a two-player session.
     assert_eq!(a.receive(&third.packet_for(0)), Err(PacketError::Peer(2)));
+}
+
+/// A plugin keeping state it saves only at confirmed ticks.
+struct Confirmed;
+
+impl viso_game::Plugin for Confirmed {
+    fn name(&self) -> &str {
+        "confirmed"
+    }
+
+    fn saves(&self) -> viso_game::Saves {
+        viso_game::Saves::Confirmed
+    }
+
+    fn build(&self, _: &mut viso_game::PluginBuild<'_>) {}
+
+    fn fork(&self) -> Box<dyn viso_game::Plugin> {
+        Box::new(Confirmed)
+    }
+}
+
+#[test]
+fn the_net_model_is_never_inferred_and_rollback_needs_every_tick_saved() {
+    use viso_behavior::NetModel;
+    use viso_game::SessionError;
+    for net in [NetModel::None, NetModel::Server] {
+        let Err(error) = RollbackSession::new(game(&module_with(net), 1), SessionConfig::new(2, 0))
+        else {
+            panic!("a rollback session on a build with net {}", net.name())
+        };
+        assert_eq!(error, SessionError::Net(net));
+        assert_eq!(error.code(), Some("E9114"));
+    }
+    let mut confirmed = game(&module(), 1);
+    confirmed.add_plugin(Confirmed).expect("added");
+    let Err(error) = RollbackSession::new(confirmed, SessionConfig::new(2, 0)) else {
+        panic!("a rollback session with a plugin saving at confirmed ticks")
+    };
+    assert_eq!(error.code(), Some("E9113"));
+    assert!(error.to_string().contains("`confirmed`"), "{error}");
 }

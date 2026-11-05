@@ -32,8 +32,8 @@ use viso_schema::AssetBytes;
 
 use crate::module::{
     Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
-    ComponentEffect, DerivedField, DerivedType, Migrator, Module, NativeImport, PersistSlot,
-    SnapshotSlot, Span, System, VerifyError,
+    ComponentEffect, DerivedField, DerivedType, Migrator, Module, NativeImport, NetModel,
+    PersistSlot, SnapshotSlot, Span, System, VerifyError,
 };
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
@@ -107,6 +107,11 @@ impl Module {
         enc.write_u8(match self.collision_delivery() {
             CollisionDelivery::EventMajor => 0,
             CollisionDelivery::ListenerMajor => 1,
+        });
+        enc.write_u8(match self.net() {
+            NetModel::None => 0,
+            NetModel::Rollback => 1,
+            NetModel::Server => 2,
         });
         write_list(&mut enc, self.migrators(), |enc, m| {
             enc.write_str(&m.from);
@@ -209,6 +214,13 @@ impl Module {
             1 => CollisionDelivery::ListenerMajor,
             _ => return Err(DecodeError::Malformed { offset }.into()),
         };
+        let offset = dec.position();
+        let net = match dec.read_u8()? {
+            0 => NetModel::None,
+            1 => NetModel::Rollback,
+            2 => NetModel::Server,
+            _ => return Err(DecodeError::Malformed { offset }.into()),
+        };
         let migrators = read_list(&mut dec, |dec| {
             Ok(Migrator {
                 from: read_text(dec, keep)?,
@@ -255,7 +267,10 @@ impl Module {
         dec.finish()?;
         let mut module = Module::new(chunks, components, systems, natives)
             .and_then(|m| m.with_tick_rate(tick_rate))
-            .map(|m| m.with_simulation_profile(determinism, delivery))
+            .map(|m| {
+                m.with_simulation_profile(determinism, delivery)
+                    .with_net(net)
+            })
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_themes(themes))
             .and_then(|m| m.with_catalog(catalog))
@@ -1515,6 +1530,7 @@ mod tests {
             tick_rate: module.tick_rate(),
             determinism: module.determinism(),
             collision_delivery: module.collision_delivery(),
+            net: module.net(),
             migrators: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),

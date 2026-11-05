@@ -31,7 +31,8 @@ use core::fmt;
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
-use super::{GameSnapshot, MAX_PLAYERS, Scheduler, TickInput};
+use super::{GameSnapshot, MAX_PLAYERS, Saves, Scheduler, TickInput};
+use viso_behavior::NetModel;
 use viso_behavior::codec::malformed;
 
 /// How a [`RollbackSession`] plays.
@@ -73,6 +74,28 @@ pub enum SessionError {
     Config(String),
     /// The game's input schema has more actions than a [`TickInput`] holds.
     Actions(usize),
+    /// The build sets no `[simulation] net`, or not `rollback` (`E9114`):
+    /// the net model is never inferred.
+    Net(NetModel),
+    /// A plugin saves its state only at confirmed ticks, or never, so a
+    /// rollback cannot restore every tick of its window (`E9113`).
+    Saves {
+        /// The plugin, or the physics engine.
+        plugin: String,
+        /// When it saves.
+        saves: Saves,
+    },
+}
+
+impl SessionError {
+    /// The stable diagnostic code, for the errors that have one.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            SessionError::Net(_) => Some("E9114"),
+            SessionError::Saves { .. } => Some("E9113"),
+            SessionError::Config(_) | SessionError::Actions(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for SessionError {
@@ -82,6 +105,25 @@ impl fmt::Display for SessionError {
             SessionError::Actions(n) => write!(
                 f,
                 "the game's input schema has {n} actions; a rollback session sends at most 64"
+            ),
+            SessionError::Net(NetModel::None) => f.write_str(
+                "E9114: the build sets no `[simulation] net`; a multiplayer session needs \
+                 `net = \"rollback\"` (the net model is never inferred)",
+            ),
+            SessionError::Net(net) => write!(
+                f,
+                "E9114: the build sets `[simulation] net = \"{}\"`; a rollback session needs \
+                 `net = \"rollback\"`",
+                net.name()
+            ),
+            SessionError::Saves { plugin, saves } => write!(
+                f,
+                "E9113: `{plugin}` saves its state {}, but rollback restores any tick of its \
+                 window; use `net = \"server\"` or a plugin that saves per tick",
+                match saves {
+                    Saves::Never => "never",
+                    _ => "only at confirmed ticks",
+                }
             ),
         }
     }
@@ -247,6 +289,26 @@ impl RollbackSession {
             return Err(SessionError::Config(
                 "a session predicts at least one tick and exchanges hashes".to_owned(),
             ));
+        }
+        let net = game.vm().module().net();
+        if net != NetModel::Rollback {
+            return Err(SessionError::Net(net));
+        }
+        if let Some(plugin) = game
+            .plugins()
+            .into_iter()
+            .find(|p| p.saves != Saves::PerTick)
+        {
+            return Err(SessionError::Saves {
+                plugin: plugin.name,
+                saves: plugin.saves,
+            });
+        }
+        if game.saves() != Saves::PerTick {
+            return Err(SessionError::Saves {
+                plugin: game.world().physics().0,
+                saves: game.saves(),
+            });
         }
         let actions = super::scheduler::actions(&game);
         if actions > 64 {

@@ -2,6 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
@@ -18,6 +19,37 @@ use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
 use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
 use crate::EntityId;
+
+/// The tables of one component set and its markers past which, mostly
+/// sparse, they count as split by markers.
+const SPLIT_TABLES: usize = 8;
+
+/// A store's tables ([`Store::table_stats`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableStats {
+    /// All its tables.
+    pub tables: usize,
+    /// Those holding rows but less than a page of them.
+    pub sparse: usize,
+    /// The markers splitting rows of the same components into many sparse
+    /// tables, by name; empty when none does.
+    pub split: Vec<Box<str>>,
+}
+
+impl TableStats {
+    /// The dev tools' warning, when markers split rows into sparse tables.
+    pub fn warning(&self) -> Option<String> {
+        (!self.split.is_empty()).then(|| {
+            alloc::format!(
+                "{} of {} tables hold less than a page; markers {} split rows of the same \
+                 components apart (a gameplay flag belongs in `Tags`)",
+                self.sparse,
+                self.tables,
+                self.split.join(", ")
+            )
+        })
+    }
+}
 
 pub(crate) struct ResourceSlot {
     pub(crate) value: Arc<dyn Any + Send + Sync>,
@@ -848,6 +880,48 @@ impl Store {
         self.tables.len()
     }
 
+    /// Its tables and how markers split them (`game.tables`): a table is
+    /// sparse when it holds rows but fills less than a page, and markers
+    /// split rows when tables differing only in markers are many and mostly
+    /// sparse — each such table pays its own pages, columns and iteration
+    /// step for the few rows it holds. A gameplay flag belongs in `Tags`.
+    pub fn table_stats(&self) -> TableStats {
+        let mut stats = TableStats {
+            tables: self.tables.len(),
+            sparse: 0,
+            split: Vec::new(),
+        };
+        let marker = |c: &ComponentId| self.registry.layout(*c).size == 0;
+        let mut groups: BTreeMap<Vec<ComponentId>, (usize, usize, Vec<ComponentId>)> =
+            BTreeMap::new();
+        for table in &self.tables {
+            let sparse = table.len() > 0 && table.len() < table.rows_per_page();
+            stats.sparse += usize::from(sparse);
+            let m = &table.meta.components;
+            let data: Vec<ComponentId> = m.iter().copied().filter(|c| !marker(c)).collect();
+            let group = groups.entry(data).or_default();
+            group.0 += 1;
+            group.1 += usize::from(sparse);
+            for c in m.iter().copied().filter(marker) {
+                if !group.2.contains(&c) {
+                    group.2.push(c);
+                }
+            }
+        }
+        for (_, (tables, sparse, markers)) in groups {
+            if tables >= SPLIT_TABLES && sparse * 2 >= tables {
+                for c in markers {
+                    let name = self.registry.layout(c).name.clone();
+                    if !stats.split.contains(&name) {
+                        stats.split.push(name);
+                    }
+                }
+            }
+        }
+        stats.split.sort();
+        stats
+    }
+
     pub fn table(&self, t: TableId) -> TableView<'_> {
         TableView {
             table: &self.tables[t.0 as usize],
@@ -1236,6 +1310,11 @@ impl Store {
                 .sum::<usize>();
         }
         bytes
+    }
+
+    /// What its pages did, counted over every revision of the world.
+    pub fn page_counts(&self) -> super::page::PageCounts {
+        self.pool.page_counts()
     }
 
     /// The bytes of all its pages.

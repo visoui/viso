@@ -154,6 +154,7 @@ pub const KEYS: &[&str] = &[
     "simulation.determinism",
     "simulation.tick_rate",
     "simulation.collision_delivery",
+    "simulation.net",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -439,6 +440,12 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             .collision_delivery
             .map(|d| d.map(|d| text(&d.as_str()))),
         Value::Text(crate::CollisionDelivery::default().as_str().into()),
+    );
+    push_value(
+        &mut push,
+        "simulation.net",
+        m.simulation.net.map(|n| n.map(|n| text(&n.as_str()))),
+        Value::Text("none".into()),
     );
     let surface = &m.test.surface;
     push_value(

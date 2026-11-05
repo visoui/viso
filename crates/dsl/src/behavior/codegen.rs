@@ -94,6 +94,7 @@ impl Program {
         if let Some((determinism, delivery)) = self.simulation_profile {
             module = module.with_simulation_profile(determinism, delivery);
         }
+        module = module.with_net(self.net);
         if !self.migrators.is_empty() {
             module = module.with_migrators(self.migrators.clone())?;
         }

@@ -19,14 +19,15 @@ use super::audio::AudioLink;
 use super::history::{History, ReplayError, Replayed};
 use super::input::InputLatch;
 use super::kit::{Kit, Stage};
-use super::physics::{Kinematic, Physics, PhysicsTier};
+use super::physics::{Arcade, Physics, PhysicsTier};
+use super::plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::schedule::{
     Collision, FixedUpdate, IntoConfig, PhaseLabel, Physics as PhysicsPhase, PostPhysics,
     PrePhysics, Schedule, Startup,
 };
 use super::snapshot::{GameSnapshot, Restored, SystemState};
-use super::storage::{Resource, Store};
+use super::storage::{PageCounts, Resource, Store};
 use super::tape::{InputTape, Playback, Recorder, TapeError, TapePatch};
 use super::world::{COLLISION_PHASE, PHYSICS_PHASE, POST_PHASE, PRE_PHASE};
 use super::{
@@ -264,6 +265,12 @@ pub struct Scheduler {
     playback: Option<Playback>,
     recorder: Option<Recorder>,
     /// The recent past a dev host can replay, when kept.
+    /// The last tick's wall time.
+    tick_ns: u64,
+    /// What the last tick's pages did.
+    tick_pages: PageCounts,
+    /// The plugins the host added, in order.
+    plugins: Vec<Box<dyn Plugin>>,
     history: Option<History>,
     /// The store `@persist` states load from and are written to.
     persist: Option<Persistence>,
@@ -305,11 +312,11 @@ impl Scheduler {
     ///
     /// As [`Scheduler::new`].
     pub fn with_seed(vm: Vm, seed: u64) -> Result<Scheduler, SystemFault> {
-        Scheduler::start(vm, seed, Box::new(Kinematic::default()))
+        Scheduler::start(vm, seed, Box::new(Arcade::default()))
     }
 
     /// [`Scheduler::with_seed`] with the world stepped by `physics` instead of
-    /// the built-in [`Kinematic`] engine.
+    /// the built-in [`Arcade`] engine.
     ///
     /// # Errors
     ///
@@ -358,6 +365,8 @@ impl Scheduler {
             budget: vm.budget(),
             fuel: 0,
             last_fuel: 0,
+            tick_ns: 0,
+            tick_pages: PageCounts::default(),
             fuel_warning: None,
             fuel_warnings: Vec::new(),
             build: build_hash(&module),
@@ -385,6 +394,7 @@ impl Scheduler {
             players: 1,
             linker: None,
             systems: Schedule::new(),
+            plugins: Vec::new(),
             deliveries: 0,
             instances,
         })
@@ -502,6 +512,11 @@ impl Scheduler {
         shadow.set_players(self.players);
         shadow.linker = self.linker.clone();
         shadow.systems = self.systems.fork();
+        shadow.world.add_inits(&self.world.inits());
+        shadow.plugins = self.plugins.iter().map(|p| p.fork()).collect();
+        for plugin in &shadow.plugins {
+            plugin_tier(&**plugin, shadow.vm.module().determinism())?;
+        }
         shadow.build = build_with(shadow.build, &shadow.systems);
         shadow.input = self.input.clone();
         shadow.input.remap(&input_schema(&module));
@@ -1025,6 +1040,22 @@ impl Scheduler {
         self.budget = budget;
     }
 
+    /// The game's counters as of the last tick: what dev tools and benches
+    /// read.
+    pub fn counters(&self) -> GameCounters {
+        let store = self.world.store();
+        GameCounters {
+            tick_ms: self.tick_ns as f64 / 1e6,
+            tick_fuel: self.last_fuel,
+            batches: self.systems.batch_count(),
+            late_frames: 0,
+            pages: self.tick_pages,
+            rows_uploaded: 0,
+            tables: store.tables(),
+            history_bytes: self.history_bytes(),
+        }
+    }
+
     /// The fuel the last tick's hooks spent together (`game.tick_fuel`): a
     /// diagnostic, never a cut-off.
     pub fn tick_fuel(&self) -> u64 {
@@ -1476,6 +1507,18 @@ impl Scheduler {
     /// Runs one tick, each player's input `inputs` gives or, without, player
     /// 0's from the device or a replayed tape and nothing from the rest.
     fn run_tick_with(&mut self, inputs: Option<&[TickInput]>) {
+        let pages = self.world.store().page_counts();
+        #[cfg(feature = "std")]
+        let started = std::time::Instant::now();
+        self.run_tick_inner(inputs);
+        #[cfg(feature = "std")]
+        {
+            self.tick_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        }
+        self.tick_pages = self.world.store().page_counts().since(pages);
+    }
+
+    fn run_tick_inner(&mut self, inputs: Option<&[TickInput]>) {
         let tick = self.clock.tick();
         if self.playback.is_some() {
             self.apply_tape_patch(tick);
@@ -1586,6 +1629,85 @@ impl Scheduler {
     pub fn add_systems<P: PhaseLabel, M>(&mut self, phase: P, systems: impl IntoConfig<M>) {
         self.systems.add_systems(phase, systems);
         self.build = build_with(build_hash(self.vm.module()), &self.systems);
+    }
+
+    /// Adds `plugin`: its components, resources and events go into the
+    /// world now and into every world the game starts again, its systems
+    /// into their phases, and its physics engine, if it has one, steps the
+    /// world from the next tick on. Like [`add_systems`](Self::add_systems)
+    /// after the start, its `Startup` systems run from the next rebuild.
+    ///
+    /// # Errors
+    ///
+    /// [`GameError::Physics`] (`E9104`) when the plugin, or its engine, does
+    /// not reach the module's determinism tier: nothing is added.
+    ///
+    /// # Panics
+    ///
+    /// A plugin named as one added before, or as a built-in.
+    pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<(), GameError> {
+        let name = plugin.name();
+        assert!(
+            !BUILT_IN.iter().any(|b| b.0 == name) && !self.plugins.iter().any(|p| p.name() == name),
+            "a second plugin named `{name}`"
+        );
+        let needs = self.vm.module().determinism();
+        plugin_tier(&plugin, needs)?;
+        let mut systems = self.systems.fork();
+        let mut inits = Vec::new();
+        let mut physics = None;
+        plugin.build(&mut PluginBuild {
+            systems: &mut systems,
+            inits: &mut inits,
+            physics: &mut physics,
+        });
+        if let Some(engine) = &physics {
+            PhysicsTier::check(&**engine, needs)?;
+        }
+        self.systems = systems;
+        self.world.add_inits(&inits);
+        if let Some(engine) = physics {
+            self.world.set_physics(engine);
+        }
+        self.build = build_with(build_hash(self.vm.module()), &self.systems);
+        self.plugins.push(Box::new(plugin));
+        Ok(())
+    }
+
+    /// The game's plugins, the built-ins first; a plugin's physics engine
+    /// takes `arcade`'s place.
+    pub fn plugins(&self) -> Vec<PluginInfo> {
+        let (engine, _) = self.world.physics();
+        let replaced = engine != Arcade::default().name();
+        let info = |name: &str, determinism, saves| PluginInfo {
+            name: name.into(),
+            determinism,
+            saves,
+        };
+        BUILT_IN
+            .iter()
+            .filter(|b| !(replaced && b.0 == "arcade"))
+            .map(|&(name, d, s)| info(name, d, s))
+            .chain(
+                self.plugins
+                    .iter()
+                    .map(|p| info(p.name(), p.determinism(), p.saves())),
+            )
+            .collect()
+    }
+
+    /// When the game as a whole saves what its plugins keep beside the
+    /// world: the least of its plugins' and its engine's.
+    pub fn saves(&self) -> Saves {
+        let engine = if self.world.save_physics().is_some() {
+            Saves::PerTick
+        } else {
+            Saves::Never
+        };
+        self.plugins
+            .iter()
+            .map(|p| p.saves())
+            .fold(engine, Saves::min)
     }
 
     /// The Rust systems.
@@ -1963,6 +2085,31 @@ impl Resource for FixedTime {
     const NAME: &'static str = "viso::game::FixedTime";
 }
 
+/// A game's counters ([`Scheduler::counters`]), named as the dev tools
+/// show them.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GameCounters {
+    /// `game.tick_ms`: the last tick's wall time; 0 without `std`.
+    pub tick_ms: f64,
+    /// `game.tick_fuel`: the fuel the last tick's hooks spent.
+    pub tick_fuel: u64,
+    /// `game.batches`: the Rust systems' batches over all phases.
+    pub batches: usize,
+    /// `game.late_frames`: frames that showed the latest pose because the
+    /// simulation was behind; 0 on the inline executor.
+    pub late_frames: u64,
+    /// `game.pages_written` / `_hashed` / `_allocated` / `_pooled` over the
+    /// last tick.
+    pub pages: PageCounts,
+    /// `game.rows_uploaded`: instance rows the last frame uploaded; the
+    /// renderer's count, 0 here.
+    pub rows_uploaded: u64,
+    /// `game.tables`: the world's tables.
+    pub tables: usize,
+    /// `game.history_bytes`: what the dev history holds beyond the world.
+    pub history_bytes: usize,
+}
+
 /// Each player's input of the tick, by player: a resource the Rust systems
 /// read with `Res<Players>`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -2246,4 +2393,20 @@ fn object<T: NativeObject>(value: &Value) -> &T {
         Value::Handle(handle) => handle.get().expect("a scheduler-owned handle"),
         _ => unreachable!("a scheduler-owned handle"),
     }
+}
+
+/// Whether `plugin` reaches `needs`, else `E9104`.
+fn plugin_tier(
+    plugin: &dyn Plugin,
+    needs: viso_behavior::native::Determinism,
+) -> Result<(), PhysicsTier> {
+    let has = plugin.determinism();
+    if has >= needs {
+        return Ok(());
+    }
+    Err(PhysicsTier {
+        engine: plugin.name().into(),
+        has,
+        needs,
+    })
 }

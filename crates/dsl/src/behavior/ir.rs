@@ -663,6 +663,8 @@ pub struct Program {
         viso_behavior::native::Determinism,
         viso_behavior::CollisionDelivery,
     )>,
+    /// How its games are played over a network (`[simulation] net`).
+    pub net: viso_behavior::NetModel,
     /// The native library whose session runs its systems; `None` without
     /// systems.
     pub session: Option<String>,

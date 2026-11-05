@@ -20,7 +20,7 @@
 //! module's `collision_delivery` says), and every `PostPhysics`. Ticks share
 //! one instruction and native call budget each; frames share another.
 //!
-//! The physics step is a [`Physics`] engine's: the built-in [`Kinematic`]
+//! The physics step is a [`Physics`] engine's: the built-in [`Arcade`]
 //! unless the host installs another ([`Scheduler::with_physics`]), which must
 //! reach the module's determinism tier (`E9104`). An engine that cannot save
 //! its state makes every snapshot degraded.
@@ -85,6 +85,7 @@ pub mod input;
 pub mod kit;
 mod net;
 mod physics;
+mod plugin;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod pool;
 pub mod quick;
@@ -128,10 +129,11 @@ pub use control::{GameControl, PAUSE_PATH, RESUME_PATH};
 pub use history::{DEFAULT_HISTORY_BYTES, DEFAULT_HISTORY_SECONDS, ReplayError, Replayed};
 pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
-pub use physics::{Kinematic, Physics, PhysicsError, PhysicsTier, StepBodies};
+pub use physics::{Arcade, Physics, PhysicsError, PhysicsTier, StepBodies};
+pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use scheduler::{
-    CommandKey, Committed, DEFAULT_SEED, FixedTime, GameError, Linker, MAX_THREADS, Players,
-    PreparedSwap, Rebuild, Scheduler, SystemFault,
+    CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker, MAX_THREADS,
+    Players, PreparedSwap, Rebuild, Scheduler, SystemFault,
 };
 pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
@@ -140,7 +142,7 @@ pub use viso_behavior::CollisionDelivery;
 pub use world::{
     Appearance, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider, EVENT_DERIVE,
     EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, GlobalTransform,
-    Joint, NOBODY, Parent, STEP_UP, Tag, Tags, Transform, Velocity,
+    Joint, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags, Transform, Velocity,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
@@ -388,6 +390,23 @@ pub static NATIVES: &[&NativeLibrary] = &[&GAME, &SESSION, &quick::QUICK, &kit::
 pub fn natives() -> std::sync::Arc<viso_behavior::native::Natives> {
     viso_behavior::native::Natives::shared(NATIVES)
         .expect("the game's libraries register beside the standard ones")
+}
+
+/// [`natives`] with the native libraries of `plugins`: what a game using
+/// them compiles and links against.
+///
+/// # Errors
+///
+/// Two libraries declaring the same path or name.
+#[cfg(feature = "std")]
+pub fn natives_with(
+    plugins: &[&dyn Plugin],
+) -> Result<std::sync::Arc<viso_behavior::native::Natives>, viso_behavior::native::SchemaConflict> {
+    let mut libraries: Vec<&'static NativeLibrary> = NATIVES.to_vec();
+    for plugin in plugins {
+        libraries.extend_from_slice(plugin.natives());
+    }
+    viso_behavior::native::Natives::shared(&libraries)
 }
 
 /// The scheduler traits, the frame handles their hooks receive, the world and

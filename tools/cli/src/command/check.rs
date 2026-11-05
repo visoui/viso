@@ -791,6 +791,11 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
                 CollisionDelivery::EventMajor
             }
         },
+        net: match project.manifest.simulation.net.map(|n| n.value) {
+            Some(viso_project::NetModel::Rollback) => viso_dsl::hir::NetModel::Rollback,
+            Some(viso_project::NetModel::Server) => viso_dsl::hir::NetModel::Server,
+            None => viso_dsl::hir::NetModel::None,
+        },
         release: false,
         capabilities: {
             let mut granted = CapabilitySet::new();

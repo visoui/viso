@@ -509,6 +509,11 @@ impl ProgramBuilder {
         self.program.simulation_profile = Some((determinism, delivery));
     }
 
+    /// Sets how the games are played over a network.
+    pub(crate) fn net(&mut self, net: viso_behavior::NetModel) {
+        self.program.net = net;
+    }
+
     /// Runs the systems under the session driving the first of their hooks
     /// a session of `natives` drives.
     pub(crate) fn choose_session(&mut self, natives: &viso_behavior::native::Natives) {

@@ -94,6 +94,13 @@ impl PageRef {
         unsafe { self.0.as_ptr().cast::<u8>().add(HEADER) }
     }
 
+    /// The pool it came from, borrowed.
+    fn pool_ref(&self) -> &PoolInner {
+        // SAFETY: the page holds a count on its pool, so it is live as long
+        // as the page.
+        unsafe { &*self.header().pool }
+    }
+
     /// The pool it came from.
     fn pool(&self) -> Pool {
         let pool = self.header().pool;
@@ -121,13 +128,15 @@ impl PageRef {
     pub(crate) fn cache_hash(&self, hash: u64) -> u64 {
         let hash = hash.max(1);
         self.header().hash.store(hash, Ordering::Relaxed);
+        self.pool_ref().hashed.fetch_add(1, Ordering::Relaxed);
         hash
     }
 
     /// The page for a write at `stamp`: this one if nothing else references
     /// it, else a copy from the pool. Its cached hash is gone.
     pub(crate) fn write(&mut self, stamp: Stamp) -> PageMut<'_> {
-        if self.header().refs.load(Ordering::Acquire) != 1 {
+        let shared = self.header().refs.load(Ordering::Acquire) != 1;
+        if shared {
             let copy = PageRef::new(&self.pool(), self.bytes(), stamp);
             // SAFETY: the copy is unique and as large; the source is live.
             unsafe {
@@ -138,7 +147,11 @@ impl PageRef {
         }
         // SAFETY: unique, so the header's cells are ours.
         unsafe {
-            *self.header().stamp.get() = stamp.0;
+            let at = self.header().stamp.get();
+            if shared || *at != stamp.0 {
+                self.pool_ref().written.fetch_add(1, Ordering::Relaxed);
+            }
+            *at = stamp.0;
         }
         self.header().hash.store(0, Ordering::Relaxed);
         PageMut(self)
@@ -424,6 +437,32 @@ fn class_of(blocks: usize) -> usize {
         .expect("a page under the largest class")
 }
 
+/// What a world's pages did, counted since the world started
+/// (`game.pages_written`, `_hashed`, `_allocated`, `_pooled`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PageCounts {
+    /// A stamp's first write of a page, copied or in place.
+    pub written: u64,
+    /// Pages whose hash was computed rather than read from their cache.
+    pub hashed: u64,
+    /// Pages taken from the allocator.
+    pub allocated: u64,
+    /// Pages taken from the pool's free lists.
+    pub pooled: u64,
+}
+
+impl PageCounts {
+    /// What happened between `before` and these.
+    pub fn since(self, before: PageCounts) -> PageCounts {
+        PageCounts {
+            written: self.written.saturating_sub(before.written),
+            hashed: self.hashed.saturating_sub(before.hashed),
+            allocated: self.allocated.saturating_sub(before.allocated),
+            pooled: self.pooled.saturating_sub(before.pooled),
+        }
+    }
+}
+
 /// The most free page bytes a pool keeps; past it, pages go back to the
 /// allocator.
 const RETAIN: usize = 64 << 20;
@@ -444,6 +483,8 @@ pub(crate) struct PoolInner {
     retained: AtomicUsize,
     allocated: AtomicU64,
     pooled: AtomicU64,
+    written: AtomicU64,
+    hashed: AtomicU64,
 }
 
 impl Default for Pool {
@@ -453,6 +494,8 @@ impl Default for Pool {
             retained: AtomicUsize::new(0),
             allocated: AtomicU64::new(0),
             pooled: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            hashed: AtomicU64::new(0),
         }))
     }
 }
@@ -464,6 +507,17 @@ impl Pool {
             self.0.allocated.load(Ordering::Relaxed),
             self.0.pooled.load(Ordering::Relaxed),
         )
+    }
+
+    /// The pages counted so far: written (a stamp's first write of a page,
+    /// a copy or in place), hashed, from the allocator, from the pool.
+    pub(crate) fn page_counts(&self) -> PageCounts {
+        PageCounts {
+            written: self.0.written.load(Ordering::Relaxed),
+            hashed: self.0.hashed.load(Ordering::Relaxed),
+            allocated: self.0.allocated.load(Ordering::Relaxed),
+            pooled: self.0.pooled.load(Ordering::Relaxed),
+        }
     }
 }
 

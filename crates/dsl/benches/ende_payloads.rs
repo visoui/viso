@@ -448,6 +448,7 @@ export system Idle implements FixedUpdate {
 fn peer(local: u32) -> RollbackSession {
     let profile = TargetProfile {
         determinism: Determinism::CrossPlatform,
+        net: viso_behavior::NetModel::Rollback,
         ..TargetProfile::default()
     };
     let compiled = compile_file_for(GAME, &origin("main"), Natives::standard(), profile);

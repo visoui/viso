@@ -379,6 +379,26 @@ impl CollisionDelivery {
     }
 }
 
+/// `[simulation] net`: how the game is played over a network. Never
+/// inferred: a single-player game leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetModel {
+    /// Peers exchange inputs and roll back.
+    Rollback,
+    /// The server is the authority.
+    Server,
+}
+
+impl NetModel {
+    /// The spelling `Viso.toml` uses.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NetModel::Rollback => "rollback",
+            NetModel::Server => "server",
+        }
+    }
+}
+
 /// `[simulation]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Simulation {
@@ -389,6 +409,8 @@ pub struct Simulation {
     pub tick_rate: Option<Spanned<u32>>,
     /// `collision_delivery`; `event_major` when absent.
     pub collision_delivery: Option<Spanned<CollisionDelivery>>,
+    /// `net`; absent for a single-player game.
+    pub net: Option<Spanned<NetModel>>,
 }
 
 /// Device pixels per logical pixel: finite, above 0 and at most
@@ -1828,7 +1850,7 @@ impl<'a> Reader<'a> {
             Some(t) => {
                 self.deny_unknown(
                     t,
-                    &["determinism", "tick_rate", "collision_delivery"],
+                    &["determinism", "tick_rate", "collision_delivery", "net"],
                     "simulation",
                 );
                 Simulation {
@@ -1839,6 +1861,7 @@ impl<'a> Reader<'a> {
                         "collision_delivery",
                         "simulation",
                     ),
+                    net: self.net(t, "net", "simulation"),
                 }
             }
             None => Simulation::default(),
@@ -2920,6 +2943,26 @@ impl<'a> Reader<'a> {
                         format!(
                             "`{path}.{key}` is `event_major` or `listener_major`, not `{other}`"
                         ),
+                    )
+                    .at(self.path)
+                    .span(raw.span),
+                );
+                return None;
+            }
+        };
+        Some(Spanned::new(value, raw.span))
+    }
+
+    fn net(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<NetModel>> {
+        let raw = self.string(t, key, path)?;
+        let value = match raw.value.as_str() {
+            "rollback" => NetModel::Rollback,
+            "server" => NetModel::Server,
+            other => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!("`{path}.{key}` is `rollback` or `server`, not `{other}`"),
                     )
                     .at(self.path)
                     .span(raw.span),
@@ -4120,6 +4163,17 @@ profile = "embedded-cpu"
         let (m, _) = parse("[package]\nname = \"g\"\n");
         assert!(m.simulation.determinism.is_none());
         let diags = errors("[package]\nname = \"g\"\n[simulation]\ndeterminism = \"exact\"\n");
+        assert_eq!(diags[0].code, ConfigCode::InvalidValue);
+    }
+
+    #[test]
+    fn simulation_net_is_rollback_or_server() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[simulation]\nnet = \"rollback\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(m.simulation.net.unwrap().value, NetModel::Rollback);
+        let (m, _) = parse("[package]\nname = \"g\"\n");
+        assert_eq!(m.simulation.net, None, "never inferred");
+        let diags = errors("[package]\nname = \"g\"\n[simulation]\nnet = \"p2p\"\n");
         assert_eq!(diags[0].code, ConfigCode::InvalidValue);
     }
 

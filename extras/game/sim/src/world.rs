@@ -22,7 +22,7 @@
 //!
 //! The physics step loads the bodies (entities holding a `Transform`, a
 //! `Body` and a `Collider`) into the engine's scratch, steps them with the
-//! world's [`Physics`] engine, [`Kinematic`] unless the host installed
+//! world's [`Physics`] engine, [`Arcade`] unless the host installed
 //! another, and writes back what moved; the world reports the contacts that
 //! began, between a character and a sensor or another character, earlier in
 //! query order first.
@@ -46,7 +46,7 @@ use viso_math::Vec2;
 pub use super::entity::EntityId;
 use super::kit::Model;
 use super::kit::steer::{self, Control, Routes, Steer};
-use super::physics::{Kinematic, Physics, PhysicsError, StepBodies};
+use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
 use crate::storage::{
     Commands, Component, ComponentId, Resource, ResourceId, Stamp, Store, TableId, Txn, UndoLog,
 };
@@ -54,6 +54,9 @@ use crate::storage::{
 mod bodies;
 mod components;
 mod records;
+mod slots;
+
+pub use slots::{RenderSlot, RenderSlots};
 
 pub(crate) use bodies::Bodies;
 pub use components::{
@@ -481,6 +484,10 @@ pub struct GameWorld {
     skipped: Cell<u64>,
     /// The engine stepping the bodies.
     physics: RefCell<Box<dyn Physics>>,
+    /// What the plugins add to every fresh store.
+    inits: RefCell<Vec<crate::plugin::WorldInit>>,
+    /// How many times a revision was restored into it.
+    restores: Cell<u64>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and a bit per entity slot for each.
@@ -510,7 +517,7 @@ impl core::fmt::Debug for GameWorld {
 
 impl Default for GameWorld {
     fn default() -> GameWorld {
-        GameWorld::with_physics(0, Box::new(Kinematic::default()))
+        GameWorld::with_physics(0, Box::new(Arcade::default()))
     }
 }
 
@@ -531,9 +538,9 @@ fn record_of<T: Component>(store: &Store, c: ComponentId, value: &T) -> Vec<u8> 
 
 impl GameWorld {
     /// An empty world drawing random numbers from `seed`, stepped by the
-    /// built-in [`Kinematic`] engine.
+    /// built-in [`Arcade`] engine.
     pub fn new(seed: u64) -> GameWorld {
-        GameWorld::with_physics(seed, Box::new(Kinematic::default()))
+        GameWorld::with_physics(seed, Box::new(Arcade::default()))
     }
 
     /// An empty world drawing random numbers from `seed`, stepped by
@@ -554,6 +561,8 @@ impl GameWorld {
             phase: Cell::new(START_PHASE),
             skipped: Cell::new(0),
             physics: RefCell::new(physics),
+            inits: RefCell::default(),
+            restores: Cell::new(0),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -569,6 +578,29 @@ impl GameWorld {
     pub fn physics(&self) -> (String, Determinism) {
         let physics = self.physics.borrow();
         (physics.name().into(), physics.determinism())
+    }
+
+    /// Steps the world with `engine` from now on.
+    pub(super) fn set_physics(&self, engine: Box<dyn Physics>) {
+        *self.physics.borrow_mut() = engine;
+        self.step.borrow_mut().bodies.invalidate();
+    }
+
+    /// Adds `inits` to what every fresh store gets, and applies them to
+    /// this one.
+    pub(super) fn add_inits(&self, inits: &[crate::plugin::WorldInit]) {
+        {
+            let mut store = self.store.borrow_mut();
+            for init in inits {
+                init(&mut store);
+            }
+        }
+        self.inits.borrow_mut().extend_from_slice(inits);
+    }
+
+    /// What the plugins add to every fresh store.
+    pub(super) fn inits(&self) -> Vec<crate::plugin::WorldInit> {
+        self.inits.borrow().clone()
     }
 
     /// A fresh engine of the kind stepping this world.
@@ -974,6 +1006,7 @@ impl GameWorld {
             &mut self.prev.borrow_mut(),
         );
         *self.store.borrow_mut() = store;
+        self.restores.set(self.restores.get() + 1);
         self.step.borrow_mut().bodies.invalidate();
         self.propagation.borrow_mut().valid = false;
         self.rng.set(rng);
@@ -988,7 +1021,10 @@ impl GameWorld {
     /// An empty world's store, the engine started afresh, `seed` drawn
     /// from: what a rebuilt world starts from.
     pub(super) fn reset(&self, seed: u64) {
-        let (store, _) = fresh_store();
+        let (mut store, _) = fresh_store();
+        for init in self.inits.borrow().iter() {
+            init(&mut store);
+        }
         let _ = self.restore(store, seed, None);
         *self.records.borrow_mut() = Default::default();
     }

@@ -450,6 +450,7 @@ fn lighting(flat: bool) -> (Lighting, LinearStraight) {
 /// draws nothing new.
 #[derive(Debug, Default)]
 pub struct WorldScene {
+    slots: viso_game::RenderSlots,
     read: Drawn,
     drawn: Drawn,
     camera: Option<CameraView>,
@@ -477,9 +478,14 @@ impl WorldScene {
         let stage = scheduler.stage();
         let view = view.unwrap_or_else(|| stage.view());
         let read = &mut self.read;
-        scheduler
-            .world()
-            .extract(scheduler.clock().alpha(), &mut read.bodies);
+        // The slots sync only the pages that changed; a frame with no tick
+        // and nothing moving in the latest one reads what it drew.
+        let written = self.slots.sync(scheduler.world());
+        if written > 0 || !self.slots.moving().is_empty() || self.camera.is_none() {
+            self.slots.draw(scheduler.clock().alpha(), &mut read.bodies);
+        } else {
+            read.bodies.clone_from(&self.drawn.bodies);
+        }
         read.sprites.clear();
         read.sprites.extend(stage.sprites());
         read.shapes.clear();

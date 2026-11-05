@@ -50,6 +50,8 @@ pub struct TargetProfile {
     /// The order a tick delivers contacts to its `CollisionListener`s
     /// (`[simulation] collision_delivery`).
     pub collision_delivery: viso_behavior::CollisionDelivery,
+    /// How its games are played over a network (`[simulation] net`).
+    pub net: viso_behavior::NetModel,
     /// A release build, which removes debug draw.
     pub release: bool,
     /// The capabilities the package is granted (`[package] capabilities`).
@@ -85,6 +87,7 @@ impl Default for TargetProfile {
             determinism: Determinism::SameBinary,
             tick_rate: viso_behavior::DEFAULT_TICK_RATE,
             collision_delivery: viso_behavior::CollisionDelivery::EventMajor,
+            net: viso_behavior::NetModel::None,
             release: false,
             capabilities: CapabilitySet::new(),
             a11y_strict: false,

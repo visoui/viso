@@ -774,3 +774,51 @@ fn a_reserved_id_is_real_at_once_and_given_back_leaves_no_trace() {
     empty.unreserve(n);
     assert_eq!((empty.hash(), empty.encode()), before);
 }
+
+crate::component! {
+    "test::M0",
+    pub struct M0 {}
+}
+crate::component! {
+    "test::M1",
+    pub struct M1 {}
+}
+crate::component! {
+    "test::M2",
+    pub struct M2 {}
+}
+
+#[test]
+fn markers_splitting_rows_into_sparse_tables_are_named() {
+    let mut s = Store::new();
+    for i in 0..4096 {
+        s.spawn((pos(i as f32),));
+    }
+    let stats = s.table_stats();
+    assert_eq!((stats.sparse, stats.warning()), (0, None));
+    let base = stats.tables;
+
+    // Every combination of three markers on a few rows each: eight tables of
+    // the same data, each far from a page.
+    for i in 0..24u32 {
+        let id = s.spawn((pos(i as f32),));
+        if i & 1 != 0 {
+            s.insert(id, M0 {});
+        }
+        if i & 2 != 0 {
+            s.insert(id, M1 {});
+        }
+        if i & 4 != 0 {
+            s.insert(id, M2 {});
+        }
+    }
+    let stats = s.table_stats();
+    assert_eq!(stats.tables, base + 7);
+    assert_eq!(stats.sparse, 7, "the first table holds pages");
+    assert_eq!(
+        &*stats.split,
+        ["test::M0", "test::M1", "test::M2"].map(Into::into)
+    );
+    let warning = stats.warning().expect("a warning");
+    assert!(warning.contains("7 of "), "{warning}");
+}

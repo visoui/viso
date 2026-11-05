@@ -50,10 +50,10 @@ pub use format::format_manifest;
 pub use manifest::{
     ANDROID_ABIS, AndroidGpu, AndroidPackage, BudgetKey, CollisionDelivery, DeployAddress,
     DeviceDisplay, DeviceTarget, GpuApi, ImageQuality, Images, IosPackage, Links, MAX_BUILD,
-    MacosPackage, Manifest, Orientation, ParseOutcome, Permission, PixelFormat, RASTERIZER_FEATURE,
-    Rotation, SimulationDeterminism, Spanned, SurfaceScale, SvgImages, TestSurface,
-    WebProfileConfig, WindowsPackage, byte_size, charset_entry, device_target_name, locale_tag,
-    nearest,
+    MacosPackage, Manifest, NetModel, Orientation, ParseOutcome, Permission, PixelFormat,
+    RASTERIZER_FEATURE, Rotation, SimulationDeterminism, Spanned, SurfaceScale, SvgImages,
+    TestSurface, WebProfileConfig, WindowsPackage, byte_size, charset_entry, device_target_name,
+    locale_tag, nearest,
 };
 pub use settings::{Entry, KEYS, Value, setting, settings};
 pub use target::{
