@@ -1308,6 +1308,39 @@ impl Scheduler {
         }
     }
 
+    /// Takes a snapshot into `into`, reusing what it holds: the store's page
+    /// tables, the states' lists when the systems are the same, the engine's
+    /// state when its bytes are. A warm ring of snapshots allocates nothing.
+    pub fn snapshot_into(&self, into: &mut GameSnapshot) {
+        let module = self.vm.module();
+        let systems = module.systems();
+        let same_shape = into.systems.len() == systems.len()
+            && systems.iter().zip(&self.instances).all(|(system, _)| {
+                into.systems
+                    .iter()
+                    .find(|s| s.id == system.id)
+                    .is_some_and(|s| s.states.len() == system.snapshot.len())
+            });
+        if !same_shape {
+            *into = self.snapshot();
+            return;
+        }
+        for (system, instance) in systems.iter().zip(&self.instances) {
+            let Some(state) = into.systems.iter_mut().find(|s| s.id == system.id) else {
+                continue;
+            };
+            for (slot, s) in state.states.iter_mut().zip(system.snapshot.iter()) {
+                *slot = (s.id, s.schema, instance.states()[s.slot as usize].clone());
+            }
+        }
+        into.build = self.build;
+        into.tick = self.clock.tick();
+        into.rng = self.world.rng();
+        into.world.clone_from(&self.world.store());
+        into.blob = None;
+        self.world.save_physics_into(&mut into.physics);
+    }
+
     /// Restores `snapshot`: the clock goes to its tick, a replayed tape and a
     /// recording with it, the world and its
     /// random state become the snapshot's, and every Simulation state it
@@ -1609,6 +1642,10 @@ impl Scheduler {
         if let Some(limit) = self.fuel_warning
             && self.fuel > limit
         {
+            // The oldest go first when the host does not take them.
+            if self.fuel_warnings.len() >= MAX_FUEL_WARNINGS {
+                self.fuel_warnings.remove(0);
+            }
             self.fuel_warnings.push((tick, self.fuel));
         }
         self.systems.hold_awake(false);
@@ -2084,6 +2121,9 @@ pub struct FixedTime {
 impl Resource for FixedTime {
     const NAME: &'static str = "viso::game::FixedTime";
 }
+
+/// The fuel warnings kept for the host to take; past it the oldest go.
+const MAX_FUEL_WARNINGS: usize = 64;
 
 /// A game's counters ([`Scheduler::counters`]), named as the dev tools
 /// show them.

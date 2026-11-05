@@ -1,7 +1,7 @@
 //! A uniform grid over boxes, the broadphase of the world's physics step.
 //!
 //! A box covering at most [`WIDE`] cells is entered once per cell into a
-//! list sorted by cell key, so a query binary-searches each cell its region
+//! list sorted by cell key, so a query looks up the run of each cell its region
 //! covers; a box covering more (a floor) goes to a short list every query
 //! returns. A query returns every box whose cells meet the region's: a
 //! superset of the boxes overlapping it, which the caller tests exactly.
@@ -12,7 +12,7 @@
 //! their overlap, which a pair search ([`Grid::cells`]) counts each pair in
 //! once.
 //!
-//! Building sorts the entries; the buffers are kept, so a warmed-up grid
+//! Building sorts the entries and indexes each cell's run by hash; the buffers are kept, so a warmed-up grid
 //! rebuilds without allocating.
 
 use alloc::vec::Vec;
@@ -47,6 +47,12 @@ pub(super) fn bounds(center: [f32; 3], half: [f32; 3]) -> Bounds {
     (lo, hi)
 }
 
+/// The cell of `p` in a grid of `inv` cells per metre.
+pub(super) fn cell_at(inv: f32, p: [f32; 3]) -> [i32; 3] {
+    // `as` saturates and maps NaN to 0; a NaN box overlaps nothing.
+    p.map(|v| ((v * inv).floor() as i32).clamp(-LIMIT, LIMIT))
+}
+
 /// A grid of slots by the cells their boxes cover.
 #[derive(Debug, Default)]
 pub(super) struct Grid {
@@ -55,7 +61,13 @@ pub(super) struct Grid {
     /// `(cell key, slot)`, sorted once built.
     entries: Vec<(u64, u32)>,
     wide: Vec<u32>,
+    /// Each cell that has entries: its key and its run of `entries`, by
+    /// open addressing (at most half full), built with the grid.
+    index: Vec<(u64, u32, u32)>,
 }
+
+/// No cell: no key reaches it (keys have 63 bits).
+const EMPTY: u64 = u64::MAX;
 
 impl Grid {
     /// Empties it for cells `cell` metres wide.
@@ -63,6 +75,7 @@ impl Grid {
         self.inv = 1.0 / cell;
         self.entries.clear();
         self.wide.clear();
+        self.index.clear();
     }
 
     /// Enters `slot` with box `bounds`.
@@ -85,6 +98,38 @@ impl Grid {
     /// query.
     pub(super) fn finish(&mut self) {
         self.entries.sort_unstable_by_key(|e| e.0);
+        let cells = self.entries.chunk_by(|a, b| a.0 == b.0).count();
+        let size = (cells * 2).next_power_of_two().max(16);
+        self.index.clear();
+        self.index.resize(size, (EMPTY, 0, 0));
+        let mask = size - 1;
+        let mut start = 0;
+        for run in self.entries.chunk_by(|a, b| a.0 == b.0) {
+            let mut i = spread(run[0].0) & mask;
+            while self.index[i].0 != EMPTY {
+                i = (i + 1) & mask;
+            }
+            self.index[i] = (run[0].0, start as u32, run.len() as u32);
+            start += run.len();
+        }
+    }
+
+    /// The entries of the cell `key`.
+    fn run(&self, key: u64) -> &[(u64, u32)] {
+        if self.index.is_empty() {
+            return &[];
+        }
+        let mask = self.index.len() - 1;
+        let mut i = spread(key) & mask;
+        loop {
+            match self.index[i] {
+                (k, start, len) if k == key => {
+                    return &self.entries[start as usize..(start + len) as usize];
+                }
+                (EMPTY, ..) => return &[],
+                _ => i = (i + 1) & mask,
+            }
+        }
     }
 
     /// Appends to `out` every slot whose box may overlap `bounds`, a slot
@@ -98,10 +143,7 @@ impl Grid {
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    let key = key([x, y, z]);
-                    let start = self.entries.partition_point(|e| e.0 < key);
-                    let cell = self.entries[start..].iter().take_while(|e| e.0 == key);
-                    out.extend(cell.map(|e| e.1));
+                    out.extend(self.run(key([x, y, z])).iter().map(|e| e.1));
                 }
             }
         }
@@ -126,8 +168,7 @@ impl Grid {
     /// monotone, so overlapping boxes keep overlapping cell ranges, and the
     /// cell of a componentwise maximum is the maximum of the cells.
     pub(super) fn cell(&self, p: [f32; 3]) -> [i32; 3] {
-        // `as` saturates and maps NaN to 0; a NaN box overlaps nothing.
-        p.map(|v| ((v * self.inv).floor() as i32).clamp(-LIMIT, LIMIT))
+        cell_at(self.inv, p)
     }
 }
 
@@ -136,6 +177,11 @@ fn span(lo: [i32; 3], hi: [i32; 3]) -> i64 {
     (0..3)
         .map(|i| i64::from(hi[i]) - i64::from(lo[i]) + 1)
         .product()
+}
+
+/// A key's place in the index, before probing.
+fn spread(key: u64) -> usize {
+    (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize
 }
 
 /// A cell's key: its three coordinates offset into 21 bits each.

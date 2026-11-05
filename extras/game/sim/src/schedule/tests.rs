@@ -416,3 +416,45 @@ fn a_system_whose_parameters_alias_is_refused() {
     assert_eq!(aliasing(writes_what_it_filters), None);
     assert_eq!(aliasing(disjoint), None);
 }
+
+/// Touches every `Pos` mutably, changing only the entity at x = 3.
+fn nudge_one(mut q: Query<&mut Pos>) {
+    for mut p in q.iter_mut() {
+        if p.at.x == 3.0 {
+            p.at.y += 1.0;
+        } else {
+            // A write of the same value.
+            p.at.x += 0.0;
+        }
+    }
+}
+
+#[test]
+fn a_mutable_query_gives_back_the_pages_it_changed_nothing_on() {
+    let mut s = Store::new();
+    let ids: Vec<EntityId> = (0..4096)
+        .map(|i| {
+            s.spawn((Pos {
+                at: Vec3::new(i as f32, 0.0, 0.0),
+            },))
+        })
+        .collect();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, nudge_one);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    let held = s.clone();
+    let pos = s.component::<Pos>().unwrap();
+    let t = s.matching(&[pos], &[]).next().unwrap();
+    let pages = s.table(t).pages();
+    assert!(pages > 2, "{pages}");
+    let stamps: Vec<_> = (0..pages).map(|p| s.table(t).stamp(pos, p)).collect();
+    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+    // Only the page holding x = 3 was copied and stamped anew.
+    let (table, before) = (s.table(t), held.table(t));
+    for (p, &stamp) in stamps.iter().enumerate() {
+        let same = table.same_column(&before, pos, p);
+        assert_eq!(same, p != 0, "page {p}");
+        assert_eq!(table.stamp(pos, p) == stamp, p != 0, "page {p}");
+    }
+    assert_eq!(s.get::<Pos>(ids[3]).unwrap().at.y, 2.0);
+}

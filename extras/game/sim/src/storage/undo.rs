@@ -192,6 +192,17 @@ impl<'a> Txn<'a> {
         let Some((t, column, row)) = self.locate(id, c) else {
             return false;
         };
+        // An unchanged record is no write: its page is not copied or stamped.
+        // SAFETY: both are records of the layout.
+        if unsafe {
+            same_fields(
+                layout,
+                bytes.as_ptr(),
+                self.store.tables[t as usize].row_ptr(column, row),
+            )
+        } {
+            return true;
+        }
         let dst = self.row_for_write(t, column, row);
         let old = self.log.bytes.len() - bytes.len();
         // SAFETY: a record of `c`.
@@ -217,10 +228,28 @@ impl<'a> Txn<'a> {
             T::NAME
         );
         let (t, column, row) = self.locate(id, c)?;
+        // `f` writes a copy; an unchanged value is no write.
+        // SAFETY: the row is a written record of `T`, aligned.
+        let mut value = unsafe {
+            *self.store.tables[t as usize]
+                .row_ptr(column, row)
+                .cast::<T>()
+        };
+        let out = f(&mut value);
+        // SAFETY: both are records of the layout.
+        if unsafe {
+            same_fields(
+                layout,
+                (&raw const value).cast(),
+                self.store.tables[t as usize].row_ptr(column, row),
+            )
+        } {
+            return Some(out);
+        }
         let dst = self.row_for_write(t, column, row).cast::<T>();
         let old = self.log.bytes.len() - core::mem::size_of::<T>();
         // SAFETY: the row is a written record of `T`, aligned.
-        let out = f(unsafe { &mut *dst });
+        unsafe { dst.write(value) };
         let old = self.log.bytes[old..].as_ptr();
         self.settle(t, column, row, layout, old);
         Some(out)
@@ -242,6 +271,17 @@ impl<'a> Txn<'a> {
         let Some((t, column, row)) = self.locate(id, c) else {
             return false;
         };
+        // SAFETY: the field is an `F` of the row's record.
+        let now = unsafe {
+            self.store.tables[t as usize]
+                .row_ptr(column, row)
+                .add(offset)
+                .cast::<F>()
+                .read()
+        };
+        if field_bytes(&now) == field_bytes(&value) {
+            return true;
+        }
         let dst = self.row_for_write(t, column, row);
         let size = layout.size as usize;
         let old = self.log.bytes.len() - size;
@@ -519,5 +559,14 @@ impl<'a> Txn<'a> {
             }
         }
         log.clear();
+    }
+}
+
+/// The bytes of a field value, for comparing two of one kind.
+fn field_bytes<F: FieldType>(value: &F) -> &[u8] {
+    // SAFETY: field types are plain scalars and vectors of them, without
+    // padding (`bool` is one initialized byte).
+    unsafe {
+        core::slice::from_raw_parts((value as *const F).cast::<u8>(), core::mem::size_of::<F>())
     }
 }

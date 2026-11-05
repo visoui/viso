@@ -219,14 +219,21 @@ impl GameSnapshot {
     /// their worlds, random states and Simulation states are bit for bit
     /// equal.
     pub fn hash(&self) -> u64 {
-        let mut enc = Encoder::new();
+        self.hash_with(&mut Encoder::new(), &mut Vec::new())
+    }
+
+    /// [`hash`](Self::hash), writing into `enc`, which it clears, and hashing
+    /// pages through `scratch`: a caller
+    /// hashing often keeps one and allocates nothing once it is large enough.
+    pub fn hash_with(&self, enc: &mut Encoder, scratch: &mut Vec<u8>) -> u64 {
+        enc.clear();
         enc.write_raw(&MAGIC);
         enc.write_u64(self.build);
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
-        enc.write_u64(self.world.hash());
-        self.write_rest(&mut enc);
-        viso_ende::content_hash(&enc.into_bytes())
+        enc.write_u64(self.world.hash_with(scratch));
+        self.write_rest(enc);
+        viso_ende::content_hash(enc.as_bytes())
     }
 
     /// The engine state and the Simulation states, as the blob ends.

@@ -204,10 +204,9 @@ unsafe impl<T: Component> QueryData for &mut T {
         };
         // SAFETY: the access grants this column to this system alone.
         let col = unsafe { table.cell(column).write() };
-        let values = col.page_mut(p, stamp).ptr_mut().cast();
-        let stamps = col
-            .stamps_mut(p, stamp)
-            .map_or(core::ptr::null_mut(), |mut s| s.ptr_mut().cast());
+        // Taken for a write, given back after the system if no row changed.
+        let (values, stamps) = col.page_for_query(p, stamp);
+        let (values, stamps) = (values.cast(), stamps.cast());
         MutFetch {
             values,
             stamps,

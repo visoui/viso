@@ -17,7 +17,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use super::grid::{Bounds, Grid, bounds};
+use super::grid::{Bounds, Grid, bounds, cell_at};
 use super::world::{Bodies, BodyKind, EntityId, GRAVITY};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -53,6 +53,18 @@ pub trait Physics: fmt::Debug {
     /// cannot be saved, which makes the snapshot degraded.
     fn save(&self) -> Option<Vec<u8>> {
         None
+    }
+
+    /// [`save`](Self::save) appended to `out`; false when it cannot save.
+    /// An engine whose state is large writes it here to spare the copy.
+    fn save_into(&self, out: &mut Vec<u8>) -> bool {
+        match self.save() {
+            Some(bytes) => {
+                out.extend_from_slice(&bytes);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Puts back what [`save`](Self::save) wrote.
@@ -145,6 +157,8 @@ impl core::error::Error for PhysicsTier {}
 pub struct StepBodies<'a> {
     pub(super) b: &'a mut Bodies,
     pub(super) order: &'a [u32],
+    pub(super) movers: &'a [u32],
+    pub(super) epoch: u64,
 }
 
 impl<'a> StepBodies<'a> {
@@ -153,6 +167,21 @@ impl<'a> StepBodies<'a> {
     #[inline]
     pub fn order(&self) -> &'a [u32] {
         self.order
+    }
+
+    /// The bodies that are not blocks, characters and sensors, followers
+    /// among them, in query order: what an engine walks each step, leaving
+    /// the blocks to its broadphase.
+    #[inline]
+    pub fn movers(&self) -> &'a [u32] {
+        self.movers
+    }
+
+    /// Changes whenever [`order`](Self::order) or a body's kind does: what an
+    /// engine derives from them holds while this does.
+    #[inline]
+    pub fn order_epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// How many slots there are, live or free: one per body, kept while it
@@ -250,9 +279,12 @@ impl<'a> StepBodies<'a> {
 ///
 /// A uniform grid finds each body's neighbours: the blocks a character's
 /// sweep may meet, regridded only when a block changes, and the sensors and
-/// characters it may touch, regridded every step. The outcome is bit for bit
-/// that of testing every pair in allocation order. What it keeps between
-/// steps derives from the bodies, so it saves as nothing.
+/// characters it may touch, regridded when one enters other cells. It walks
+/// the characters and sensors only; a character that came to rest among
+/// unchanged blocks rests again without a sweep, and movers that did not
+/// move keep their contacts. The outcome is bit for bit that of testing
+/// every pair in allocation order. What it keeps between steps derives from
+/// the bodies, so it saves as nothing.
 #[derive(Debug, Default)]
 pub struct Arcade {
     bp: Broadphase,
@@ -275,8 +307,13 @@ impl Physics for Arcade {
         Some(Vec::new())
     }
 
+    fn save_into(&self, _: &mut Vec<u8>) -> bool {
+        true
+    }
+
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
         self.bp.fresh = false;
+        self.bp.gridded = None;
         if state.is_empty() {
             Ok(())
         } else {
@@ -293,15 +330,31 @@ impl Physics for Arcade {
     /// sweep, every later block is tested, so the outcome is that of testing
     /// every block in allocation order.
     fn step(&mut self, bodies: &mut StepBodies<'_>, dt: f32, contacts: &mut Vec<(u32, u32)>) {
-        let (b, order) = (&mut *bodies.b, bodies.order);
+        let (b, order, movers) = (&mut *bodies.b, bodies.order, bodies.movers);
         let bp = &mut self.bp;
-        bp.prepare(b, order);
-        for &slot in order {
+        bp.prepare(b, order, movers, bodies.epoch);
+        for &slot in movers {
             let slot = slot as usize;
             if b.kind[slot] != BodyKind::Character || b.follower[slot] {
                 continue;
             }
             let push = core::mem::take(&mut b.push[slot]);
+            // A character that came to rest last step, given nothing and
+            // left where it was among the same blocks, rests again: the step
+            // is a function of these alone, and it was a fixed point.
+            let (pos_in, vel_in) = (b.pos[slot], b.vel[slot]);
+            let still = push == [0.0; 3];
+            if still
+                && let Some(r) = &bp.rest[slot]
+                && bits(r.pos) == bits(pos_in)
+                && bits(r.vel) == bits(vel_in)
+                && bits(r.half) == bits(b.half[slot])
+                && r.dt.to_bits() == dt.to_bits()
+            {
+                b.floor[slot] = r.floor;
+                continue;
+            }
+            bp.rest[slot] = None;
             let vel = &mut b.vel[slot];
             vel[0] = push[0];
             vel[2] = push[2];
@@ -322,6 +375,14 @@ impl Physics for Arcade {
                 core::array::from_fn(|i| start.1[i].max(end.1[i])),
             );
             bp.blocks_near(b, order, region);
+            let Broadphase {
+                blocks,
+                rank: ranks,
+                found,
+                near,
+                lift,
+                ..
+            } = &mut *bp;
             let mut swept = true;
             for axis in [1, 0, 2] {
                 let speed = vel[axis];
@@ -333,10 +394,10 @@ impl Physics for Arcade {
                 let mut rest = 0;
                 if swept {
                     rest = order.len();
-                    for &rank in &bp.found {
+                    for &rank in found.iter() {
                         let other = order[rank as usize] as usize;
                         if b.overlap(slot, other, axis) {
-                            if axis != 1 && b.step_up(slot, other, axis, order) {
+                            if axis != 1 && step_up(b, blocks, lift, order, slot, other, axis) {
                                 // Lifted clear of every block: the axes
                                 // left test every block at the new height.
                                 swept = false;
@@ -352,29 +413,47 @@ impl Physics for Arcade {
                         }
                     }
                 }
-                for &other in &order[rest..] {
-                    let other = other as usize;
-                    if b.kind[other] == BodyKind::Block && b.overlap(slot, other, axis) {
-                        if axis != 1 && b.step_up(slot, other, axis, order) {
-                            swept = false;
-                            break;
+                // Every block from rank `rest` on, in order, as if each were
+                // tested: between two stops the character stands still, so
+                // the next block it meets is the lowest-ranked one of those
+                // around it now.
+                let mut cursor = rest;
+                'scan: while cursor < order.len() {
+                    let around = bounds(b.pos[slot], b.half[slot]);
+                    blocks_in(blocks, ranks, b, order, around, near);
+                    let from = near.partition_point(|&r| (r as usize) < cursor);
+                    for &rank in &near[from..] {
+                        let other = order[rank as usize] as usize;
+                        if b.overlap(slot, other, axis) {
+                            if axis != 1 && step_up(b, blocks, lift, order, slot, other, axis) {
+                                swept = false;
+                                break 'scan;
+                            }
+                            b.resolve(slot, other, axis, speed);
+                            cursor = rank as usize + 1;
+                            continue 'scan;
                         }
-                        b.resolve(slot, other, axis, speed);
                     }
+                    break;
                 }
             }
-        }
-        bp.movers.clear(bp.cell);
-        bp.low.resize(b.slots(), [0; 3]);
-        for &slot in order {
-            let s = slot as usize;
-            if b.kind[s] != BodyKind::Block {
-                let bounds = bounds(b.pos[s], b.half[s]);
-                bp.low[s] = bp.movers.cell(bounds.0);
-                bp.movers.insert(slot, bounds);
+            if still && bits(b.pos[slot]) == bits(pos_in) && bits(b.vel[slot]) == bits(vel_in) {
+                bp.rest[slot] = Some(Rest {
+                    pos: pos_in,
+                    vel: vel_in,
+                    half: b.half[slot],
+                    dt,
+                    floor: b.floor[slot],
+                });
             }
         }
-        bp.movers.finish();
+        // The contacts are a function of the movers' order, kinds and boxes
+        // alone: unchanged, they are the last step's.
+        if bp.regrid_movers(b, movers, bodies.epoch) {
+            contacts.extend_from_slice(&bp.met);
+            return;
+        }
+        let first = contacts.len();
         let kinds = |a: usize, o: usize| {
             matches!(
                 (b.kind[a], b.kind[o]),
@@ -400,17 +479,24 @@ impl Physics for Arcade {
                 }
             }
         }
+        // A body too wide for the grid meets every mover (a contact needs a
+        // character or sensor on both sides): O(wide × movers). Earlier wide
+        // ones counted their pairs already.
         let wide = bp.movers.wide();
         for (i, &w) in wide.iter().enumerate() {
             let w = w as usize;
-            for &o in order {
+            for &o in movers {
                 let o = o as usize;
-                let counted = wide[..=i].contains(&(o as u32));
+                let counted = o == w || wide[..i].contains(&(o as u32));
                 if !counted && kinds(w, o) && b.touch(w, o) {
                     contacts.push(ordered(rank(w), rank(o)));
                 }
             }
         }
+        // Sorted, so the world's sort of the same pairs next step is a scan.
+        contacts[first..].sort_unstable();
+        bp.met.clear();
+        bp.met.extend_from_slice(&contacts[first..]);
     }
 }
 
@@ -423,14 +509,47 @@ struct Broadphase {
     /// The blocks, valid while `fresh`.
     blocks: Grid,
     fresh: bool,
-    /// The sensors and characters, regridded every step.
+    /// The sensors and characters, regridded when one enters other cells.
     movers: Grid,
     /// Each live slot's place in allocation order.
     rank: Vec<u32>,
+    /// The order epoch `rank` was computed at.
+    ranked: Option<u64>,
     /// Scratch: a query's slots, then their ranks.
     found: Vec<u32>,
+    /// Scratch: the ranks of the blocks around a character after a stop.
+    near: Vec<u32>,
+    /// Scratch: the blocks around a character lifted onto a ledge.
+    lift: Vec<u32>,
     /// Each mover's lowest cell.
     low: Vec<[i32; 3]>,
+    /// Each mover's highest cell.
+    high: Vec<[i32; 3]>,
+    /// The order epoch and cell size the movers grid was built at.
+    gridded: Option<(u64, u32)>,
+    /// Each mover's box as last gridded, by its bits.
+    placed: Vec<[u32; 6]>,
+    /// The contacts found among the movers so placed.
+    met: Vec<(u32, u32)>,
+    /// By slot: the step a character last came to rest in, while the
+    /// blocks are those it rested among.
+    rest: Vec<Option<Rest>>,
+}
+
+/// A character's step that left it as it found it: from `pos` at `vel`,
+/// pushed by nothing, it ended at `pos` at `vel`, `floor` on the floor.
+#[derive(Debug, Clone, Copy)]
+struct Rest {
+    pos: [f32; 3],
+    vel: [f32; 3],
+    half: [f32; 3],
+    dt: f32,
+    floor: bool,
+}
+
+/// The bits of a vector, for an exact comparison (`-0.0` is not `0.0`).
+fn bits(v: [f32; 3]) -> [u32; 3] {
+    v.map(f32::to_bits)
 }
 
 impl Broadphase {
@@ -438,12 +557,20 @@ impl Broadphase {
     /// changed, regrids the blocks. The cell is the smallest power of two
     /// as wide as the widest character, so a character covers at most two
     /// cells an axis.
-    fn prepare(&mut self, b: &Bodies, order: &[u32]) {
-        self.rank.resize(b.slots(), 0);
+    fn prepare(&mut self, b: &Bodies, order: &[u32], movers: &[u32], epoch: u64) {
+        // The ranks hold while the order does.
+        if self.ranked != Some(epoch) || self.rank.len() < b.slots() {
+            // Slots may hold other bodies now.
+            self.rest.clear();
+            self.rank.resize(b.slots(), 0);
+            for (i, &slot) in order.iter().enumerate() {
+                self.rank[slot as usize] = i as u32;
+            }
+            self.ranked = Some(epoch);
+        }
         let mut widest: f32 = 0.0;
-        for (i, &slot) in order.iter().enumerate() {
+        for &slot in movers {
             let slot = slot as usize;
-            self.rank[slot] = i as u32;
             if b.kind[slot] == BodyKind::Character {
                 widest = b.half[slot].iter().fold(widest, |w, &h| w.max(2.0 * h));
             }
@@ -453,9 +580,12 @@ impl Broadphase {
         } else {
             4096.0
         };
+        self.rest.resize(b.slots(), None);
         if self.fresh && self.cell == cell {
             return;
         }
+        // Other blocks: no character is known to rest among them.
+        self.rest.fill(None);
         self.cell = cell;
         self.blocks.clear(cell);
         for &slot in order {
@@ -468,22 +598,96 @@ impl Broadphase {
         self.fresh = true;
     }
 
+    /// Grids the movers where they stand, unless none moved to other cells
+    /// since the grid was built over the same movers: the grid depends on
+    /// their order and cells alone. Whether none moved at all, so the
+    /// contacts last found among them stand.
+    fn regrid_movers(&mut self, b: &Bodies, movers: &[u32], epoch: u64) -> bool {
+        self.low.resize(b.slots(), [0; 3]);
+        self.high.resize(b.slots(), [0; 3]);
+        self.placed.resize(b.slots(), [0; 6]);
+        let gridded = self.gridded == Some((epoch, self.cell.to_bits()));
+        let (mut same, mut still) = (gridded, gridded);
+        let inv = 1.0 / self.cell;
+        for &slot in movers {
+            let s = slot as usize;
+            let [p, h] = [bits(b.pos[s]), bits(b.half[s])];
+            let placed = [p[0], p[1], p[2], h[0], h[1], h[2]];
+            still &= self.placed[s] == placed;
+            self.placed[s] = placed;
+            let (lo, hi) = bounds(b.pos[s], b.half[s]);
+            let (lo, hi) = (cell_at(inv, lo), cell_at(inv, hi));
+            same &= self.low[s] == lo && self.high[s] == hi;
+            self.low[s] = lo;
+            self.high[s] = hi;
+        }
+        if same {
+            return still;
+        }
+        self.movers.clear(self.cell);
+        for &slot in movers {
+            let s = slot as usize;
+            self.movers.insert(slot, bounds(b.pos[s], b.half[s]));
+        }
+        self.movers.finish();
+        self.gridded = Some((epoch, self.cell.to_bits()));
+        false
+    }
+
     /// The ranks of the blocks near `region`, every block when the region is
     /// too large to query, ascending and once each, into `found`.
     fn blocks_near(&mut self, b: &Bodies, order: &[u32], region: Bounds) {
-        self.found.clear();
-        if self.blocks.query(region, &mut self.found) {
-            for slot in &mut self.found {
-                *slot = self.rank[*slot as usize];
-            }
-        } else {
-            let all = order
-                .iter()
-                .enumerate()
-                .filter(|&(_, &s)| b.kind[s as usize] == BodyKind::Block);
-            self.found.extend(all.map(|(i, _)| i as u32));
-        }
-        self.found.sort_unstable();
-        self.found.dedup();
+        blocks_in(&self.blocks, &self.rank, b, order, region, &mut self.found);
     }
+}
+
+/// The ranks of the blocks of `blocks` near `region`, every block when the
+/// region is too large to query, ascending and once each, into `out`.
+fn blocks_in(
+    blocks: &Grid,
+    rank: &[u32],
+    b: &Bodies,
+    order: &[u32],
+    region: Bounds,
+    out: &mut Vec<u32>,
+) {
+    out.clear();
+    if blocks.query(region, out) {
+        for slot in out.iter_mut() {
+            *slot = rank[*slot as usize];
+        }
+    } else {
+        let all = order
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| b.kind[s as usize] == BodyKind::Block);
+        out.extend(all.map(|(i, _)| i as u32));
+    }
+    out.sort_unstable();
+    out.dedup();
+}
+
+/// [`Bodies::step_up`], testing the blocks of `blocks` around the lifted
+/// character, every block of `order` when there are too many cells.
+fn step_up(
+    b: &mut Bodies,
+    blocks: &Grid,
+    lift: &mut Vec<u32>,
+    order: &[u32],
+    slot: usize,
+    other: usize,
+    axis: usize,
+) -> bool {
+    b.step_up(slot, other, axis, |b| {
+        lift.clear();
+        let candidates: &[u32] = if blocks.query(bounds(b.pos[slot], b.half[slot]), lift) {
+            lift
+        } else {
+            order
+        };
+        candidates.iter().any(|&o| {
+            let o = o as usize;
+            b.kind[o] == BodyKind::Block && b.overlap(slot, o, axis)
+        })
+    })
 }

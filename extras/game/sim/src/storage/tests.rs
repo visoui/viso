@@ -822,3 +822,53 @@ fn markers_splitting_rows_into_sparse_tables_are_named() {
     let warning = stats.warning().expect("a warning");
     assert!(warning.contains("7 of "), "{warning}");
 }
+
+#[test]
+fn a_transaction_writing_the_same_value_copies_and_stamps_nothing() {
+    let mut s = Store::new();
+    let ids: Vec<EntityId> = (0..8).map(|i| s.spawn((pos(i as f32),))).collect();
+    let p = s.component::<Pos>().unwrap();
+    let held = s.clone();
+    let t = s.matching(&[p], &[]).next().unwrap();
+    let stamp = s.table(t).stamp(p, 0);
+    let mut log = UndoLog::new();
+    let mut txn = s.transaction(&mut log, Stamp(50));
+    assert!(txn.set_field(ids[2], p, 0, Vec3::new(2.0, 0.0, 0.0)));
+    let mut rec = [0u8; 12];
+    rec[..4].copy_from_slice(&5.0f32.to_le_bytes());
+    assert!(txn.set_record(ids[5], p, &rec));
+    assert_eq!(txn.write::<Pos, _>(ids[6], p, |v| v.at.x += 0.0), Some(()));
+    txn.commit();
+    assert!(log.is_empty(), "nothing logged");
+    assert!(
+        s.table(t).same_column(&held.table(t), p, 0),
+        "the page is still shared"
+    );
+    assert_eq!(s.table(t).stamp(p, 0), stamp);
+}
+
+#[test]
+fn a_pending_part_is_the_last_one_given_and_forgotten_by_a_truncate() {
+    let mut s = Store::new();
+    s.register::<Pos>().unwrap();
+    s.register::<Hp>().unwrap();
+    let mut c = s.commands(0);
+    let ids: Vec<EntityId> = (0..300).map(|i| c.spawn(pos(i as f32))).collect();
+    for (i, &id) in ids.iter().enumerate() {
+        c.insert(id, pos(1000.0 + i as f32));
+    }
+    let mark = c.len();
+    c.insert(ids[7], pos(-1.0));
+    c.insert(ids[7], Hp { alive: true, hp: 7 });
+    assert_eq!(c.pending_part::<Pos>(ids[7]).map(|p| p.at.x), Some(-1.0));
+    assert_eq!(c.pending_part::<Hp>(ids[7]).map(|h| h.hp), Some(7));
+    c.truncate(mark);
+    assert_eq!(c.pending_part::<Pos>(ids[7]).map(|p| p.at.x), Some(1007.0));
+    assert_eq!(c.pending_part::<Hp>(ids[7]), None);
+    assert_eq!(
+        c.pending_part::<Pos>(ids[299]).map(|p| p.at.x),
+        Some(1299.0)
+    );
+    c.clear();
+    assert_eq!(c.pending_part::<Pos>(ids[7]), None);
+}

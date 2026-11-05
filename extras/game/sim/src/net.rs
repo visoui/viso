@@ -21,7 +21,6 @@
 //! delivered again; only Simulation state is rolled back.
 
 use alloc::borrow::ToOwned;
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -194,6 +193,12 @@ pub struct SessionStats {
     pub stalls: u64,
     /// Player-ticks run on a predicted input.
     pub predicted: u64,
+    /// Ticks that ran on every player's known input with nothing
+    /// unconfirmed before them, so kept no snapshot.
+    pub unsaved: u64,
+    /// Inputs, hashes and desyncs a peer sent past what the session keeps
+    /// (beyond its horizon, or over a cap), dropped.
+    pub dropped: u64,
 }
 
 /// One player's inputs known, a contiguous run of ticks.
@@ -243,6 +248,12 @@ const PACKET_HASHES: usize = 4;
 /// The bytes a packet's input takes: its held, pressed and released bits and
 /// two words of axes.
 const INPUT_BYTES: usize = 5 * 8;
+/// The ticks past the current one a peer's inputs and hashes may reach:
+/// later ones are dropped, so a peer cannot grow the session without bound.
+const HORIZON: u64 = 1024;
+/// The hashes of unconfirmed ticks kept per peer, and the desyncs kept.
+const PENDING_PER_PEER: usize = 2 * HASHES_KEPT;
+const DESYNCS_KEPT: usize = 256;
 
 /// A game played by several peers with rollback, this peer one player.
 pub struct RollbackSession {
@@ -253,8 +264,13 @@ pub struct RollbackSession {
     /// The snapshot at each tick boundary from the last confirmed one up to
     /// the current tick, exclusive.
     saved: VecDeque<GameSnapshot>,
-    /// The inputs each of those ticks ran on.
-    used: VecDeque<Box<[TickInput]>>,
+    /// Snapshots out of the ring, reused for the next ones.
+    spare: Vec<GameSnapshot>,
+    /// The inputs each of those ticks ran on, the first `players`.
+    used: VecDeque<[TickInput; MAX_PLAYERS as usize]>,
+    /// What hashing writes into.
+    scratch: Encoder,
+    hash_scratch: Vec<u8>,
     /// The last confirmed tick boundary.
     confirmed: u64,
     owed: u64,
@@ -326,7 +342,10 @@ impl RollbackSession {
             game,
             tracks: vec![track; config.players as usize],
             saved: VecDeque::new(),
+            spare: Vec::new(),
             used: VecDeque::new(),
+            scratch: Encoder::new(),
+            hash_scratch: Vec::new(),
             confirmed: start,
             owed: 0,
             hashes: VecDeque::new(),
@@ -436,17 +455,34 @@ impl RollbackSession {
     /// before it and the inputs it ran on.
     fn run_tick(&mut self) {
         let tick = self.game.clock().tick();
-        let inputs: Box<[TickInput]> = self
-            .tracks
-            .iter()
-            .map(|track| {
-                let (input, predicted) = track.best(tick);
-                self.stats.predicted += u64::from(predicted);
-                input
-            })
-            .collect();
-        self.saved.push_back(self.game.snapshot());
-        self.game.step_with(&inputs);
+        let mut inputs = [TickInput::default(); MAX_PLAYERS as usize];
+        let mut guessed = false;
+        for (input, track) in inputs.iter_mut().zip(&self.tracks) {
+            let (best, predicted) = track.best(tick);
+            self.stats.predicted += u64::from(predicted);
+            guessed |= predicted;
+            *input = best;
+        }
+        let players = self.tracks.len();
+        if !guessed && tick == self.confirmed {
+            // Every input known and nothing unconfirmed before: this tick can
+            // never be rolled back, so it keeps no snapshot.
+            self.stats.unsaved += 1;
+            self.game.step_with(&inputs[..players]);
+            // The boundary moves past it now, so the ring stays aligned with
+            // the ticks from the confirmed one.
+            self.confirm();
+            return;
+        }
+        let snapshot = match self.spare.pop() {
+            Some(mut s) => {
+                self.game.snapshot_into(&mut s);
+                s
+            }
+            None => self.game.snapshot(),
+        };
+        self.saved.push_back(snapshot);
+        self.game.step_with(&inputs[..players]);
         self.used.push_back(inputs);
     }
 
@@ -540,6 +576,7 @@ impl RollbackSession {
             .filter(|&p| p < self.config.players && p != self.config.local)
             .ok_or(PacketError::Peer(from.min(u64::from(u32::MAX)) as u32))?;
         let local_end = self.tracks[self.config.local as usize].end();
+        let horizon = self.game.clock().tick() + HORIZON;
         let track = &mut self.tracks[peer as usize];
         track.acked = track.acked.max(ack.min(local_end));
         let known = track.end();
@@ -547,8 +584,14 @@ impl RollbackSession {
         // it leaves a gap and adds none.
         if let Some(skip) = known.checked_sub(first) {
             let skip = usize::try_from(skip).unwrap_or(usize::MAX);
-            let inputs = inputs.as_chunks::<INPUT_BYTES>().0.iter().skip(skip);
-            track.inputs.extend(inputs.map(tick_input));
+            // Nothing past the horizon: a peer cannot grow the track at will.
+            let room = horizon.saturating_sub(known);
+            let room = usize::try_from(room).unwrap_or(usize::MAX);
+            let new = inputs.as_chunks::<INPUT_BYTES>().0.iter().skip(skip);
+            let offered = new.len();
+            track.inputs.extend(new.take(room).map(tick_input));
+            let dropped = offered.saturating_sub(room) as u64;
+            self.stats.dropped += dropped;
         }
         if track.end() > known {
             self.reconcile(peer as usize, known);
@@ -573,10 +616,14 @@ impl RollbackSession {
             return;
         };
         let at = (tick - self.confirmed) as usize;
-        let snapshot = self.saved[at].clone();
-        self.saved.truncate(at);
+        while self.saved.len() > at + 1 {
+            let s = self.saved.pop_back().expect("a snapshot past `at`");
+            self.spare.push(s);
+        }
+        let snapshot = self.saved.pop_back().expect("the snapshot of `at`");
         self.used.truncate(at);
         self.game.restore(&snapshot);
+        self.spare.push(snapshot);
         self.stats.rollbacks += 1;
         for _ in tick..now {
             self.run_tick();
@@ -591,24 +638,38 @@ impl RollbackSession {
         let known = self.tracks.iter().map(Track::end).min().unwrap_or(now);
         let target = known.min(now);
         while self.confirmed < target {
-            self.saved.pop_front();
+            if let Some(s) = self.saved.pop_front() {
+                self.spare.push(s);
+            }
             self.used.pop_front();
             self.confirmed += 1;
             if self
                 .confirmed
                 .is_multiple_of(u64::from(self.config.hash_interval))
             {
-                let hash = self.confirmed_snapshot().hash();
+                let hash = match self.saved.front() {
+                    Some(snapshot) => snapshot.hash_with(&mut self.scratch, &mut self.hash_scratch),
+                    None => {
+                        let mut s = self.spare.pop().unwrap_or_else(|| self.game.snapshot());
+                        self.game.snapshot_into(&mut s);
+                        let hash = s.hash_with(&mut self.scratch, &mut self.hash_scratch);
+                        self.spare.push(s);
+                        hash
+                    }
+                };
                 self.hashes.push_back((self.confirmed, hash));
                 if self.hashes.len() > HASHES_KEPT {
                     self.hashes.pop_front();
                 }
                 let tick = self.confirmed;
-                let (due, rest): (Vec<_>, Vec<_>) =
-                    self.pending.drain(..).partition(|p| p.1 == tick);
-                self.pending = rest;
-                for (peer, _, remote) in due {
-                    self.compare(peer, tick, hash, remote);
+                let mut i = 0;
+                while i < self.pending.len() {
+                    if self.pending[i].1 == tick {
+                        let (peer, _, remote) = self.pending.swap_remove(i);
+                        self.compare(peer, tick, hash, remote);
+                    } else {
+                        i += 1;
+                    }
                 }
             }
         }
@@ -639,9 +700,23 @@ impl RollbackSession {
     fn check_hash(&mut self, peer: u32, tick: u64, hash: u64) {
         if let Some(local) = self.confirmed_hash(tick) {
             self.compare(peer, tick, local, hash);
-        } else if tick > self.confirmed && !self.pending.iter().any(|p| p.0 == peer && p.1 == tick)
-        {
+        } else if tick > self.confirmed && tick <= self.game.clock().tick() + HORIZON {
+            let mut from_peer = 0;
+            for p in &self.pending {
+                if p.0 == peer {
+                    if p.1 == tick {
+                        return;
+                    }
+                    from_peer += 1;
+                }
+            }
+            if from_peer >= PENDING_PER_PEER {
+                self.stats.dropped += 1;
+                return;
+            }
             self.pending.push((peer, tick, hash));
+        } else if tick > self.confirmed {
+            self.stats.dropped += 1;
         }
     }
 
@@ -652,6 +727,10 @@ impl RollbackSession {
                 .iter()
                 .any(|d| d.peer == peer && d.tick == tick)
         {
+            if self.desyncs.len() >= DESYNCS_KEPT {
+                self.stats.dropped += 1;
+                return;
+            }
             self.desyncs.push(Desync {
                 tick,
                 peer,

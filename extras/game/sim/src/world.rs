@@ -319,13 +319,13 @@ impl Resource for Contacts {
     const NAME: &'static str = "viso::game::physics::Contacts";
 
     fn save(&self, out: &mut Vec<u8>) -> bool {
-        let mut enc = Encoder::new();
+        let mut enc = Encoder::appending(core::mem::take(out));
         enc.write_varint(self.0.len() as u64);
         for &(a, b) in &self.0 {
             write_id(&mut enc, a);
             write_id(&mut enc, b);
         }
-        out.extend_from_slice(&enc.into_bytes());
+        *out = enc.into_bytes();
         true
     }
 
@@ -488,11 +488,14 @@ pub struct GameWorld {
     inits: RefCell<Vec<crate::plugin::WorldInit>>,
     /// How many times a revision was restored into it.
     restores: Cell<u64>,
+    /// The engine's state as last saved into a snapshot being reused.
+    physics_scratch: RefCell<Vec<u8>>,
+    spawn_scratch: RefCell<SpawnScratch>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
-    /// interpolate, and a bit per entity slot for each.
+    /// interpolate, and by slot the entity last teleported there.
     breaks: RefCell<Vec<EntityId>>,
-    broken: RefCell<Vec<u64>>,
+    broken: RefCell<Vec<Option<EntityId>>>,
     /// Each page holding `Tags`, in query order, with its stamps and the
     /// union of its rows' tags: what `tagged` skips a page by.
     tag_pages: RefCell<Vec<TagPage>>,
@@ -527,13 +530,37 @@ impl NativeObject for GameWorld {
 
 /// The bytes of `value`, a component registered as `c` in `store`, padding
 /// as zeros.
-fn record_of<T: Component>(store: &Store, c: ComponentId, value: &T) -> Vec<u8> {
+fn record_into<T: Component>(store: &Store, c: ComponentId, value: &T, out: &mut Vec<u8>) {
     let layout = store.layout(c);
-    let mut out = alloc::vec![0; layout.size as usize];
+    out.clear();
+    out.resize(layout.size as usize, 0);
     // SAFETY: `value` is a `T`, whose fields are written, of the layout `c`
     // was registered with.
-    unsafe { crate::storage::store::copy_fields(layout, (value as *const T).cast(), &mut out) };
-    out
+    unsafe { crate::storage::store::copy_fields(layout, (value as *const T).cast(), out) };
+}
+
+/// What a spawn builds its records in: each part's component and its
+/// record's place in `bytes`, and one record being written.
+#[derive(Default)]
+struct SpawnScratch {
+    parts: Vec<(ComponentId, u32, u32)>,
+    bytes: Vec<u8>,
+    one: Vec<u8>,
+}
+
+impl SpawnScratch {
+    /// Adds `value` as the record of `c`.
+    fn part<T: Component>(&mut self, store: &Store, c: ComponentId, value: &T) {
+        record_into(store, c, value, &mut self.one);
+        self.push(c);
+    }
+
+    /// Adds the record in `one` as `c`'s.
+    fn push(&mut self, c: ComponentId) {
+        let at = self.bytes.len() as u32;
+        self.parts.push((c, at, self.one.len() as u32));
+        self.bytes.extend_from_slice(&self.one);
+    }
 }
 
 impl GameWorld {
@@ -563,6 +590,8 @@ impl GameWorld {
             physics: RefCell::new(physics),
             inits: RefCell::default(),
             restores: Cell::new(0),
+            physics_scratch: RefCell::default(),
+            spawn_scratch: RefCell::default(),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -606,6 +635,21 @@ impl GameWorld {
     /// A fresh engine of the kind stepping this world.
     pub(super) fn fork_physics(&self) -> Box<dyn Physics> {
         self.physics.borrow().fork()
+    }
+
+    /// [`save_physics`](Self::save_physics) into `into`, keeping the bytes
+    /// it holds when the engine's are the same.
+    pub(super) fn save_physics_into(&self, into: &mut Option<Rc<[u8]>>) {
+        let physics = self.physics.borrow();
+        let mut scratch = self.physics_scratch.borrow_mut();
+        scratch.clear();
+        if !physics.save_into(&mut scratch) {
+            *into = None;
+            return;
+        }
+        if into.as_deref() != Some(&scratch[..]) {
+            *into = Some(Rc::from(&scratch[..]));
+        }
     }
 
     /// What the engine keeps between steps, `None` when it cannot save it.
@@ -719,21 +763,16 @@ impl GameWorld {
     /// Whether `id` was teleported this tick.
     fn is_broken(&self, id: EntityId) -> bool {
         let slot = id.index() as usize;
-        let marked = self
-            .broken
-            .borrow()
-            .get(slot / 64)
-            .is_some_and(|w| w >> (slot % 64) & 1 != 0);
-        marked && self.breaks.borrow().contains(&id)
+        self.broken.borrow().get(slot).copied().flatten() == Some(id)
     }
 
     fn break_at(&self, id: EntityId) {
         let slot = id.index() as usize;
-        let mut bits = self.broken.borrow_mut();
-        if bits.len() <= slot / 64 {
-            bits.resize(slot / 64 + 1, 0);
+        let mut broken = self.broken.borrow_mut();
+        if broken.len() <= slot {
+            broken.resize(slot + 1, None);
         }
-        bits[slot / 64] |= 1 << (slot % 64);
+        broken[slot] = Some(id);
         self.breaks.borrow_mut().push(id);
     }
 
@@ -743,16 +782,14 @@ impl GameWorld {
         if len >= breaks.len() {
             return;
         }
-        let mut bits = self.broken.borrow_mut();
+        let mut broken = self.broken.borrow_mut();
         for id in &breaks[len..] {
-            let slot = id.index() as usize;
-            bits[slot / 64] &= !(1 << (slot % 64));
+            broken[id.index() as usize] = None;
         }
         breaks.truncate(len);
-        // A slot broken twice lost its bit with the later break.
-        for id in breaks.iter() {
-            let slot = id.index() as usize;
-            bits[slot / 64] |= 1 << (slot % 64);
+        // A slot broken twice lost its entry with the later break.
+        for &id in breaks.iter() {
+            broken[id.index() as usize] = Some(id);
         }
     }
 
@@ -1089,81 +1126,74 @@ impl GameWorld {
     /// it.
     pub(super) fn spawn(&self, bundle: Bundle) -> Result<EntityId, NativeError> {
         let writer = self.writer()?;
-        let mut parts: Vec<(ComponentId, Vec<u8>)> = Vec::new();
+        let mut scratch = self.spawn_scratch.take();
+        scratch.parts.clear();
+        scratch.bytes.clear();
         {
             let store = self.store.borrow();
             let ids = self.ids;
             let at = bundle.at.map(Vec3::from_array);
             if let Some((kind, half)) = bundle.body {
-                parts.push((
+                scratch.part(
+                    &store,
                     ids.transform,
-                    record_of(
-                        &store,
-                        ids.transform,
-                        &Transform::at(at.unwrap_or(Vec3::ZERO)),
-                    ),
-                ));
-                parts.push((
-                    ids.body,
-                    record_of(&store, ids.body, &Body { kind: kind as u16 }),
-                ));
-                parts.push((
+                    &Transform::at(at.unwrap_or(Vec3::ZERO)),
+                );
+                scratch.part(&store, ids.body, &Body { kind: kind as u16 });
+                scratch.part(
+                    &store,
                     ids.collider,
-                    record_of(
-                        &store,
-                        ids.collider,
-                        &Collider::cuboid(Vec3::from_array(half)),
-                    ),
-                ));
+                    &Collider::cuboid(Vec3::from_array(half)),
+                );
                 if kind == BodyKind::Character {
                     let velocity = Velocity {
                         linear: Vec3::ZERO,
                         angular: Vec3::ZERO,
                     };
-                    parts.push((ids.velocity, record_of(&store, ids.velocity, &velocity)));
-                    parts.push((
-                        ids.character,
-                        record_of(&store, ids.character, &Character::default()),
-                    ));
+                    scratch.part(&store, ids.velocity, &velocity);
+                    scratch.part(&store, ids.character, &Character::default());
                     let facing = Facing {
                         dir: Vec2::new(FORWARD[0], FORWARD[1]),
                     };
-                    parts.push((ids.facing, record_of(&store, ids.facing, &facing)));
-                    parts.push((ids.steer, record_of(&store, ids.steer, &Steer::NONE)));
+                    scratch.part(&store, ids.facing, &facing);
+                    scratch.part(&store, ids.steer, &Steer::NONE);
                 }
             } else if let Some(at) = at {
-                parts.push((
-                    ids.transform,
-                    record_of(&store, ids.transform, &Transform::at(at)),
-                ));
+                scratch.part(&store, ids.transform, &Transform::at(at));
             }
             if bundle.body.is_some() || bundle.tags != 0 {
                 let tags = Tags { bits: bundle.tags };
-                parts.push((ids.tags, record_of(&store, ids.tags, &tags)));
+                scratch.part(&store, ids.tags, &tags);
             }
             if bundle.body.is_some() || bundle.model != Model::Auto {
                 let appearance = Appearance {
                     model: bundle.model as u16,
                 };
-                parts.push((
-                    ids.appearance,
-                    record_of(&store, ids.appearance, &appearance),
-                ));
+                scratch.part(&store, ids.appearance, &appearance);
             }
         }
-        for (key, value) in &bundle.parts {
+        let extra = bundle.parts.iter().try_for_each(|(key, value)| {
             let key = usize::try_from(*key).map_err(|_| NativeError::new("a bad record key"))?;
-            let (c, bytes) = self.record_bytes(key, value)?;
-            parts.retain(|(p, _)| *p != c);
-            parts.push((c, bytes));
+            let c = self.record_into(key, value, &mut scratch.one)?;
+            scratch.parts.retain(|p| p.0 != c);
+            scratch.push(c);
+            Ok(())
+        });
+        if let Err(e) = extra {
+            self.spawn_scratch.replace(scratch);
+            return Err(e);
         }
         let id = self.store.borrow_mut().reserve();
-        let parts: Vec<(ComponentId, &[u8])> = parts.iter().map(|(c, b)| (*c, &b[..])).collect();
         let spawned = self.with_commands(writer, |commands| {
+            let SpawnScratch { parts, bytes, .. } = &scratch;
+            let records = parts
+                .iter()
+                .map(|&(c, at, len)| (c, &bytes[at as usize..(at + len) as usize]));
             commands
-                .spawn_reserved(id, &parts)
+                .spawn_reserved_from(id, records)
                 .map_err(|e| NativeError::new(format!("{e}")))
         });
+        self.spawn_scratch.replace(scratch);
         if let Err(e) = spawned {
             self.store.borrow_mut().unreserve(id);
             return Err(e);
@@ -1279,11 +1309,23 @@ impl GameWorld {
         };
         let mut control = control.anchored(at.to_array());
         if let Control::Patrol(p) = &mut control {
-            let routes = self.ids.routes;
-            p.id = self.with_txn(|txn| {
-                txn.resource_mut::<Routes>(routes)
-                    .map_or(0, |r| r.intern(&p.route))
-            });
+            // A route already held is found without a write, so the routes
+            // are not copied out of the revisions sharing them.
+            let held = self
+                .store
+                .borrow()
+                .resource::<Routes>()
+                .and_then(|r| r.find(&p.route));
+            p.id = match held {
+                Some(id) => id,
+                None => {
+                    let routes = self.ids.routes;
+                    self.with_txn(|txn| {
+                        txn.resource_mut::<Routes>(routes)
+                            .map_or(0, |r| r.intern(&p.route))
+                    })
+                }
+            };
         }
         self.set_steer(writer, id, control.to_steer())
     }
@@ -1370,20 +1412,30 @@ impl GameWorld {
             physics.statics_changed();
         }
         let order = core::mem::take(&mut b.order);
+        let movers = core::mem::take(&mut b.active);
+        let tagged = core::mem::take(&mut b.tagged);
         if !order.is_empty() {
-            steer::steer(b, &order, dt, &self.rng);
+            steer::steer(b, &movers, &tagged, dt, &self.rng);
             scratch.contacts.pairs.clear();
+            let epoch = b.order_epoch;
             physics.step(
-                &mut StepBodies { b, order: &order },
+                &mut StepBodies {
+                    b,
+                    order: &order,
+                    movers: &movers,
+                    epoch,
+                },
                 dt,
                 &mut scratch.contacts.pairs,
             );
-            steer::settle(b, &order);
-            scratch.contacts.began(b, &order, began);
+            steer::settle(b, &movers);
+            scratch.contacts.began(b, &order, epoch, began);
         } else {
             b.contacts.clear();
         }
         b.order = order;
+        b.active = movers;
+        b.tagged = tagged;
         b.store_back(&mut store, self.ids);
     }
 
@@ -1486,7 +1538,7 @@ impl GameWorld {
             if !moves[s] {
                 continue;
             }
-            let Some(&local) = store.get::<Transform>(id[s]) else {
+            let Some(&local) = store.get_of::<Transform>(ids.transform, id[s]) else {
                 continue;
             };
             let g = match parent {
@@ -1495,9 +1547,9 @@ impl GameWorld {
             };
             global[s] = g;
             let same = store
-                .get::<GlobalTransform>(id[s])
+                .get_of::<GlobalTransform>(ids.global, id[s])
                 .is_some_and(|o| o.at == g.at && o.rot == g.rot && o.scale == g.scale);
-            if !same && let Some(mut to) = store.get_mut::<GlobalTransform>(id[s]) {
+            if !same && let Some(mut to) = store.get_mut_of::<GlobalTransform>(ids.global, id[s]) {
                 *to = GlobalTransform {
                     at: g.at,
                     rot: g.rot,
@@ -1665,17 +1717,36 @@ struct ContactScratch {
     sorted: Vec<((EntityId, EntityId), u32)>,
     /// Whether each of `pairs` began.
     new: Vec<bool>,
+    /// The last step's pairs, its order epoch and the contacts it made:
+    /// the same pairs over the same order make the same contacts.
+    last: Vec<(u32, u32)>,
+    last_epoch: Option<u64>,
+    last_contacts: Vec<(EntityId, EntityId)>,
 }
 
 impl ContactScratch {
     /// Orders `pairs`, appends the ones the last step's contacts lack to
     /// `began` and makes them `b`'s contacts.
-    fn began(&mut self, b: &mut Bodies, order: &[u32], began: &mut Vec<(EntityId, EntityId)>) {
+    fn began(
+        &mut self,
+        b: &mut Bodies,
+        order: &[u32],
+        epoch: u64,
+        began: &mut Vec<(EntityId, EntityId)>,
+    ) {
         for pair in &mut self.pairs {
             *pair = (pair.0.min(pair.1), pair.0.max(pair.1));
         }
         self.pairs.sort_unstable();
         self.pairs.dedup();
+        // Nothing began when the pairs are the last step's, over the same
+        // order, and the contacts are still the ones they made.
+        if self.last_epoch == Some(epoch)
+            && self.pairs == self.last
+            && b.contacts == self.last_contacts
+        {
+            return;
+        }
         // The contacts by identity, merged with the last step's to mark the
         // ones that began, which are reported in query order.
         let id = |r: u32| b.id(order[r as usize] as usize);
@@ -1703,6 +1774,9 @@ impl ContactScratch {
         );
         b.contacts.clear();
         b.contacts.extend(self.sorted.iter().map(|&(pair, _)| pair));
+        self.last.clone_from(&self.pairs);
+        self.last_epoch = Some(epoch);
+        self.last_contacts.clone_from(&b.contacts);
     }
 }
 

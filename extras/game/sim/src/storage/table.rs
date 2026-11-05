@@ -82,6 +82,24 @@ pub(crate) struct Column {
     /// value, in pages beside the records.
     pub(crate) tracked: bool,
     pub(crate) stamps: PageVec,
+    /// The pages a query took for a write since the last settle, with what
+    /// they were, so one whose rows all came out the same goes back.
+    pending: Vec<Pending>,
+}
+
+/// A page a query took for a write: what it was before.
+struct Pending {
+    p: u32,
+    /// The write's stamp.
+    at: Stamp,
+    /// The page itself, when the write copied it.
+    page: Option<PageRef>,
+    stamp: Stamp,
+    hash: u64,
+    /// The row stamps' page, likewise.
+    rows: Option<PageRef>,
+    rows_stamp: Stamp,
+    rows_hash: u64,
 }
 
 impl Clone for Column {
@@ -90,6 +108,7 @@ impl Clone for Column {
             pages: self.pages.clone(),
             tracked: self.tracked,
             stamps: self.stamps.clone(),
+            pending: Vec::new(),
         }
     }
 
@@ -101,6 +120,88 @@ impl Clone for Column {
 }
 
 impl Column {
+    /// Page `p` and its row stamps for a query's write at `stamp`: what the
+    /// page was is kept until [`settle`](Self::settle), which puts it back if
+    /// no row changed.
+    pub(crate) fn page_for_query(&mut self, p: usize, stamp: Stamp) -> (*mut u8, *mut u8) {
+        let page = &self.pages[p];
+        if page.stamp() != stamp {
+            let rows = self.tracked.then(|| &self.stamps[p]);
+            self.pending.push(Pending {
+                p: p as u32,
+                at: stamp,
+                page: page.is_shared().then(|| page.clone()),
+                stamp: page.stamp(),
+                hash: page.raw_hash(),
+                rows: rows.filter(|r| r.is_shared()).cloned(),
+                rows_stamp: rows.map_or(Stamp(0), PageRef::stamp),
+                rows_hash: rows.map_or(0, PageRef::raw_hash),
+            });
+        }
+        let values = self.pages.get_mut(p).write(stamp).ptr_mut();
+        let rows = match self.tracked {
+            true => self.stamps.get_mut(p).write(stamp).ptr_mut(),
+            false => core::ptr::null_mut(),
+        };
+        (values, rows)
+    }
+
+    /// Settles the pages queries took since the last call, given each
+    /// page's rows and the record size: a page none of whose rows changed
+    /// gets back the page it was (when the write copied it) or its stamp
+    /// and hash (when written in place; known only for a tracked column,
+    /// whose changed rows carry the write's stamp).
+    pub(crate) fn settle(&mut self, len: impl Fn(usize) -> usize, size: usize) {
+        // The buffer goes back after, keeping its room.
+        let mut taken = core::mem::take(&mut self.pending);
+        for pending in taken.drain(..).rev() {
+            let p = pending.p as usize;
+            let rows = len(p);
+            let same = match &pending.page {
+                Some(old) => {
+                    // SAFETY: both pages hold `rows` written records.
+                    unsafe {
+                        core::slice::from_raw_parts(old.ptr(), rows * size)
+                            == core::slice::from_raw_parts(self.pages[p].ptr(), rows * size)
+                    }
+                }
+                None if self.tracked => {
+                    // SAFETY: the page holds a stamp per written row.
+                    let stamps = unsafe {
+                        core::slice::from_raw_parts(self.stamps[p].ptr().cast::<Stamp>(), rows)
+                    };
+                    !stamps.contains(&pending.at)
+                }
+                None => false,
+            };
+            if !same {
+                continue;
+            }
+            match pending.page {
+                Some(old) => *self.pages.get_mut(p) = old,
+                // SAFETY: unique (not shared when taken), its rows unchanged.
+                None => unsafe { self.pages.get_mut(p).unwrite(pending.stamp, pending.hash) },
+            }
+            if self.tracked {
+                match pending.rows {
+                    Some(old) => *self.stamps.get_mut(p) = old,
+                    // SAFETY: as above: no row was stamped.
+                    None => unsafe {
+                        self.stamps
+                            .get_mut(p)
+                            .unwrite(pending.rows_stamp, pending.rows_hash)
+                    },
+                }
+            }
+        }
+        self.pending = taken;
+    }
+
+    /// Whether queries took pages since the last settle.
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Page `p` for a write at `stamp`.
     pub(crate) fn page_mut(&mut self, p: usize, stamp: Stamp) -> PageMut<'_> {
         self.pages.get_mut(p).write(stamp)
@@ -182,6 +283,7 @@ impl Table {
                 } else {
                     PageVec::new()
                 },
+                pending: Vec::new(),
             };
             match self.columns.get_mut(i) {
                 Some(to) if kept => to.get_mut().clone_from(from),
@@ -202,6 +304,7 @@ impl Table {
                         pages: PageVec::new(),
                         tracked: tracked(c),
                         stamps: PageVec::new(),
+                        pending: Vec::new(),
                     })
                 })
                 .collect(),
@@ -218,6 +321,22 @@ impl Table {
 
     pub(crate) fn col_mut(&mut self, column: usize) -> &mut Column {
         self.columns[column].get_mut()
+    }
+
+    /// Settles every column's pages queries took for a write.
+    ///
+    /// # Safety
+    ///
+    /// No query of this table runs.
+    pub(crate) unsafe fn settle(&self) {
+        for (c, cell) in self.columns.iter().enumerate() {
+            if !cell.get().has_pending() {
+                continue;
+            }
+            let size = self.meta.columns[c].1 as usize;
+            // SAFETY: the caller's: no one else holds the column.
+            unsafe { cell.write() }.settle(|p| self.page_len(p), size);
+        }
     }
 
     /// `column`'s cell, for a write through a shared store.

@@ -269,16 +269,17 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the event record is not bound to this world"))
     }
 
-    /// The record of `value` as component `key`'s, for a spawn.
-    pub(crate) fn record_bytes(
+    /// Writes the record of `value` as component `key`'s into `out`, for a
+    /// spawn; the component.
+    pub(crate) fn record_into(
         &self,
         key: usize,
         value: &Value,
-    ) -> Result<(ComponentId, Vec<u8>), NativeError> {
+        out: &mut Vec<u8>,
+    ) -> Result<ComponentId, NativeError> {
         let (c, layout) = self.component_of(key)?;
-        let mut bytes = Vec::new();
-        layout.write(value, &mut bytes)?;
-        Ok((c, bytes))
+        layout.write(value, out)?;
+        Ok(c)
     }
 
     /// Sets `id`'s component of record `key` to `value`: in place if it

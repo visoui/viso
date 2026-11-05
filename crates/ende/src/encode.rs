@@ -48,6 +48,13 @@ impl Encoder {
         Self { buf }
     }
 
+    /// An encoder appending to `buf`, its bytes and capacity kept: a
+    /// writer adding to a caller's buffer without one of its own.
+    #[inline]
+    pub fn appending(buf: Vec<u8>) -> Self {
+        Self { buf }
+    }
+
     /// Forgets what was written, keeping the buffer's capacity: one encoder
     /// written, read through [`as_bytes`](Self::as_bytes) and cleared each
     /// time allocates only while a message outgrows every earlier one.

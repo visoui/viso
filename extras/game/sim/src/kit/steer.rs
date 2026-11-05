@@ -235,14 +235,18 @@ impl Steer {
 pub(crate) struct Routes(pub(crate) Vec<Arc<[[f32; 3]]>>);
 
 impl Routes {
+    /// The index of `route` if held.
+    pub(crate) fn find(&self, route: &Arc<[[f32; 3]]>) -> Option<u32> {
+        let same = |r: &Arc<[[f32; 3]]>| Arc::ptr_eq(r, route) || **r == **route;
+        self.0.iter().position(same).map(|i| i as u32)
+    }
+
     /// The index of `route`, added if new.
     pub(crate) fn intern(&mut self, route: &Arc<[[f32; 3]]>) -> u32 {
-        let found = self.0.iter().position(|r| **r == **route);
-        let i = found.unwrap_or_else(|| {
+        self.find(route).unwrap_or_else(|| {
             self.0.push(route.clone());
-            self.0.len() - 1
-        });
-        i as u32
+            self.0.len() as u32 - 1
+        })
     }
 }
 
@@ -250,14 +254,14 @@ impl crate::storage::Resource for Routes {
     const NAME: &'static str = "viso::game::kit::Routes";
 
     fn save(&self, out: &mut Vec<u8>) -> bool {
-        let mut enc = Encoder::new();
+        let mut enc = Encoder::appending(core::mem::take(out));
         write_list(&mut enc, &self.0, |enc, route| {
             write_list(enc, route, |enc, p| {
                 p.iter()
                     .for_each(|&c| enc.write_u32(viso_behavior::codec::canonical_f32_bits(c)));
             });
         });
-        out.extend_from_slice(&enc.into_bytes());
+        *out = enc.into_bytes();
         true
     }
 
@@ -276,11 +280,12 @@ impl crate::storage::Resource for Routes {
     }
 }
 
-/// Adds the steering of every controlled character in `order` to its
-/// committed `walk`, for a step of `dt` seconds, drawing from `rng`. Every
-/// steering reads the positions before the step moved anything.
-pub(crate) fn steer(b: &mut Bodies, order: &[u32], dt: f32, rng: &Cell<u64>) {
-    for &slot in order {
+/// Adds the steering of every controlled character among `movers` to its
+/// committed `walk`, for a step of `dt` seconds, drawing from `rng`; a chase
+/// looks among the `tagged` bodies only. Every steering reads the positions
+/// before the step moved anything.
+pub(crate) fn steer(b: &mut Bodies, movers: &[u32], tagged: &[u32], dt: f32, rng: &Cell<u64>) {
+    for &slot in movers {
         let s = slot as usize;
         if b.kind[s] != BodyKind::Character || b.control[s] == Control::None {
             continue;
@@ -303,7 +308,7 @@ pub(crate) fn steer(b: &mut Bodies, order: &[u32], dt: f32, rng: &Cell<u64>) {
             }
             Control::Chase(c) => {
                 let mut nearest: Option<(f32, [f32; 3])> = None;
-                for &other in order {
+                for &other in tagged {
                     let o = other as usize;
                     if o == s || b.tags[o] & c.tags == 0 {
                         continue;
@@ -336,8 +341,8 @@ pub(crate) fn steer(b: &mut Bodies, order: &[u32], dt: f32, rng: &Cell<u64>) {
 /// After the step moved every character: a walking one faces where it
 /// moved, and a vehicle keeps the part of its speed along its facing that
 /// the blocks let through.
-pub(crate) fn settle(b: &mut Bodies, order: &[u32]) {
-    for &slot in order {
+pub(crate) fn settle(b: &mut Bodies, movers: &[u32]) {
+    for &slot in movers {
         let s = slot as usize;
         if b.kind[s] != BodyKind::Character {
             continue;

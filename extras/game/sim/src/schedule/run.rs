@@ -547,6 +547,8 @@ impl Schedule {
                     }
                 }
             }
+            // SAFETY: the batch is done: no query of it runs.
+            unsafe { shared.settle_writes() };
             // Faults in `system_order`.
             for &k in batch {
                 let e = &mut p.entries[k];

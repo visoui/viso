@@ -493,7 +493,13 @@ fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, Ent
             for &other in &order {
                 let other = other as usize;
                 if b.kind[other] == BodyKind::Block && b.overlap(slot, other, axis) {
-                    if axis != 1 && b.step_up(slot, other, axis, &order) {
+                    let blocked = |b: &world::Bodies| {
+                        order.iter().any(|&o| {
+                            let o = o as usize;
+                            b.kind[o] == BodyKind::Block && b.overlap(slot, o, axis)
+                        })
+                    };
+                    if axis != 1 && b.step_up(slot, other, axis, blocked) {
                         continue;
                     }
                     b.resolve(slot, other, axis, speed);

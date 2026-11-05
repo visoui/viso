@@ -662,6 +662,8 @@ impl Store {
     /// entity. Each writer's pending ids resolve to its spawns; afterwards
     /// [`Commands::spawned`] holds them.
     pub fn commit<'a>(&mut self, writers: impl IntoIterator<Item = &'a mut Commands>) -> u32 {
+        // SAFETY: `&mut self`: no query runs.
+        unsafe { self.settle_writes() };
         let mut skipped = 0;
         for w in writers {
             w.register_unregistered(&mut self.registry);
@@ -728,7 +730,12 @@ impl Store {
 
     /// `id`'s `T`.
     pub fn get<T: Component>(&self, id: EntityId) -> Option<&T> {
-        let c = self.component::<T>()?;
+        self.get_of(self.component::<T>()?, id)
+    }
+
+    /// [`get`](Self::get) with `T`'s id, `c`, known: no type lookup.
+    pub(crate) fn get_of<T: Component>(&self, c: ComponentId, id: EntityId) -> Option<&T> {
+        debug_assert_eq!(&*self.registry.layout(c).name, T::NAME);
         let at = self.at(id)?;
         let table = &self.tables[at.table as usize];
         if !table.meta.has(c) {
@@ -746,6 +753,16 @@ impl Store {
     /// component's row is stamped when the guard drops, if its value changed.
     pub fn get_mut<T: Component>(&mut self, id: EntityId) -> Option<Mut<'_, T>> {
         let c = self.component::<T>()?;
+        self.get_mut_of(c, id)
+    }
+
+    /// [`get_mut`](Self::get_mut) with `T`'s id, `c`, known: no type lookup.
+    pub(crate) fn get_mut_of<T: Component>(
+        &mut self,
+        c: ComponentId,
+        id: EntityId,
+    ) -> Option<Mut<'_, T>> {
+        debug_assert_eq!(&*self.registry.layout(c).name, T::NAME);
         let at = self.at(id)?;
         let stamp = self.stamp;
         let table = &mut self.tables[at.table as usize];
@@ -934,6 +951,18 @@ impl Store {
     /// ([`get_mut`](Self::get_mut), [`each_mut`](Self::each_mut)).
     pub fn column_mut<T: Component>(&mut self, t: TableId, p: usize) -> Option<&mut [T]> {
         let c = self.component::<T>()?;
+        self.column_mut_of(c, t, p)
+    }
+
+    /// [`column_mut`](Self::column_mut) with `T`'s id, `c`, known: no type
+    /// lookup.
+    pub(crate) fn column_mut_of<T: Component>(
+        &mut self,
+        c: ComponentId,
+        t: TableId,
+        p: usize,
+    ) -> Option<&mut [T]> {
+        debug_assert_eq!(&*self.registry.layout(c).name, T::NAME);
         let stamp = self.stamp;
         let table = &mut self.tables[t.0 as usize];
         let column = table.meta.column(c)?;
@@ -1317,6 +1346,21 @@ impl Store {
         self.pool.page_counts()
     }
 
+    /// Gives back each page a query took for a write whose rows
+    /// all came out unchanged: the page it was if the write copied it, or
+    /// its old stamp. A system that touches every row and changes few then
+    /// leaves the rest shared with the revisions holding them.
+    ///
+    /// # Safety
+    ///
+    /// No query of the store runs.
+    pub(crate) unsafe fn settle_writes(&self) {
+        for table in &self.tables {
+            // SAFETY: the caller's.
+            unsafe { table.settle() };
+        }
+    }
+
     /// The bytes of all its pages.
     pub fn bytes(&self) -> usize {
         let mut bytes = self.directory.unshared_bytes(&Directory::default());
@@ -1391,7 +1435,12 @@ impl<'a> TableView<'a> {
 
     /// Page `p` of its `T` column.
     pub fn column<T: Component>(&self, p: usize) -> Option<&'a [T]> {
-        let c = self.registry.component::<T>()?;
+        self.column_of(self.registry.component::<T>()?, p)
+    }
+
+    /// [`column`](Self::column) with `T`'s id, `c`, known: no type lookup.
+    pub(crate) fn column_of<T: Component>(&self, c: ComponentId, p: usize) -> Option<&'a [T]> {
+        debug_assert_eq!(&*self.registry.layout(c).name, T::NAME);
         let column = self.table.meta.column(c)?;
         let page = self.table.column_page(column, p);
         // SAFETY: the page's first rows are written records of `T`.

@@ -80,6 +80,79 @@ pub struct Commands {
     /// The Rust components its commands name that the registry lacked, the
     /// `k`th as `ComponentId(UNREGISTERED + k)`: the commit registers them.
     pub(crate) unregistered: Vec<(TypeId, Layout)>,
+    /// Each entity an insert or a reserved spawn names, with the last such
+    /// command; and per command the one before it naming the same entity.
+    named: OpIndex,
+    earlier: Vec<u32>,
+}
+
+/// No command.
+const NONE: u32 = u32::MAX;
+
+/// An open-addressing table from an entity to the last command naming it,
+/// at most half full, cleared in place.
+#[derive(Default)]
+struct OpIndex {
+    slots: Vec<(EntityId, u32)>,
+    len: usize,
+}
+
+impl OpIndex {
+    fn find(&self, id: EntityId) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = spread(id) & mask;
+        loop {
+            match self.slots[i].0 {
+                e if e == id => return Some(i),
+                NOBODY => return None,
+                _ => i = (i + 1) & mask,
+            }
+        }
+    }
+
+    fn get(&self, id: EntityId) -> u32 {
+        self.find(id).map_or(NONE, |i| self.slots[i].1)
+    }
+
+    /// Makes `op` the last command naming `id`; the one before it.
+    fn set(&mut self, id: EntityId, op: u32) -> u32 {
+        if let Some(i) = self.find(id) {
+            return core::mem::replace(&mut self.slots[i].1, op);
+        }
+        if (self.len + 1) * 2 > self.slots.len() {
+            let old = core::mem::take(&mut self.slots);
+            self.slots = alloc::vec![(NOBODY, NONE); (old.len() * 2).max(16)];
+            self.len = 0;
+            for (e, op) in old {
+                if e != NOBODY {
+                    self.set(e, op);
+                }
+            }
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = spread(id) & mask;
+        while self.slots[i].0 != NOBODY {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (id, op);
+        self.len += 1;
+        NONE
+    }
+
+    fn clear(&mut self) {
+        if self.len > 0 {
+            self.slots.fill((NOBODY, NONE));
+            self.len = 0;
+        }
+    }
+}
+
+fn spread(id: EntityId) -> usize {
+    let bits = (u64::from(id.generation()) << 32) | u64::from(id.index());
+    (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize
 }
 
 impl Commands {
@@ -94,7 +167,23 @@ impl Commands {
             spawns: 0,
             spawned: Vec::new(),
             unregistered: Vec::new(),
+            named: OpIndex::default(),
+            earlier: Vec::new(),
         }
+    }
+
+    /// Pushes `op`, indexing it under the entity it names for
+    /// [`pending_part`](Self::pending_part).
+    fn push(&mut self, op: Op) {
+        let at = self.ops.len() as u32;
+        let named = match op {
+            Op::Insert { id, .. } => Some(id),
+            Op::Spawn { reserved, .. } if reserved != NOBODY => Some(reserved),
+            _ => None,
+        };
+        let earlier = named.map_or(NONE, |id| self.named.set(id, at));
+        self.earlier.push(earlier);
+        self.ops.push(op);
     }
 
     pub fn writer(&self) -> u32 {
@@ -231,18 +320,28 @@ impl Commands {
         reserved: EntityId,
         parts: &[(ComponentId, &[u8])],
     ) -> Result<(), InvalidRecord> {
-        for &(c, bytes) in parts {
+        self.spawn_reserved_from(reserved, parts.iter().copied())
+    }
+
+    /// [`spawn_reserved`](Self::spawn_reserved) with the records `parts`
+    /// yields, which it walks twice.
+    pub fn spawn_reserved_from<'b>(
+        &mut self,
+        reserved: EntityId,
+        parts: impl Iterator<Item = (ComponentId, &'b [u8])> + Clone,
+    ) -> Result<(), InvalidRecord> {
+        for (c, bytes) in parts.clone() {
             if !valid_record(self.registry.layout(c), bytes) {
                 return Err(InvalidRecord(c));
             }
         }
         let from = self.parts.len() as u32;
-        for &(c, bytes) in parts {
+        for (c, bytes) in parts {
             let at = self.record(bytes.as_ptr(), bytes.len());
             self.parts.push((c, at));
         }
         let to = self.parts.len() as u32;
-        self.ops.push(Op::Spawn { from, to, reserved });
+        self.push(Op::Spawn { from, to, reserved });
         Ok(())
     }
 
@@ -250,19 +349,24 @@ impl Commands {
     /// one, or the part of the spawn of reservation `id`.
     pub fn pending_part<T: Component>(&self, id: EntityId) -> Option<T> {
         let c = self.registry.component::<T>()?;
-        let at = self.ops.iter().rev().find_map(|op| match *op {
-            Op::Insert {
-                id: i,
-                component,
-                at,
-            } if i == id && component == c => Some(at),
-            Op::Spawn { from, to, reserved } if reserved == id => self.parts
-                [from as usize..to as usize]
-                .iter()
-                .find(|p| p.0 == c)
-                .map(|p| p.1),
-            _ => None,
-        })?;
+        let mut op = self.named.get(id);
+        let at = loop {
+            if op == NONE {
+                return None;
+            }
+            let found = match self.ops[op as usize] {
+                Op::Insert { component, at, .. } if component == c => Some(at),
+                Op::Spawn { from, to, .. } => self.parts[from as usize..to as usize]
+                    .iter()
+                    .find(|p| p.0 == c)
+                    .map(|p| p.1),
+                _ => None,
+            };
+            if let Some(at) = found {
+                break at;
+            }
+            op = self.earlier[op as usize];
+        };
         // SAFETY: the buffer holds a record of `T` at `at`, initialized
         // but for its padding; the read is unaligned.
         Some(unsafe {
@@ -310,7 +414,18 @@ impl Commands {
         if len >= self.ops.len() {
             return;
         }
+        for at in (len..self.ops.len()).rev() {
+            let named = match self.ops[at] {
+                Op::Insert { id, .. } => Some(id),
+                Op::Spawn { reserved, .. } if reserved != NOBODY => Some(reserved),
+                _ => None,
+            };
+            if let Some(id) = named {
+                self.named.set(id, self.earlier[at]);
+            }
+        }
         self.ops.truncate(len);
+        self.earlier.truncate(len);
         let size = |c: ComponentId| self.layout_of(c).size as usize;
         let (mut parts, mut end, mut spawns) = (0, 0, 0);
         for op in &self.ops {
@@ -334,7 +449,7 @@ impl Commands {
     fn push_spawn(&mut self, from: u32, to: u32) -> EntityId {
         let id = EntityId::new(self.spawns, PENDING_TOP - self.writer);
         self.spawns += 1;
-        self.ops.push(Op::Spawn {
+        self.push(Op::Spawn {
             from,
             to,
             reserved: NOBODY,
@@ -343,14 +458,14 @@ impl Commands {
     }
 
     pub fn despawn(&mut self, id: EntityId) {
-        self.ops.push(Op::Despawn(id));
+        self.push(Op::Despawn(id));
     }
 
     /// Sets `id`'s `T`, adding it if `id` lacks one.
     pub fn insert<T: Component>(&mut self, id: EntityId, value: T) {
         let component = self.component::<T>();
         let at = self.record((&raw const value).cast(), core::mem::size_of::<T>());
-        self.ops.push(Op::Insert { id, component, at });
+        self.push(Op::Insert { id, component, at });
     }
 
     /// Sets `id`'s `component` to the record `bytes`.
@@ -364,7 +479,7 @@ impl Commands {
             return Err(InvalidRecord(component));
         }
         let at = self.record(bytes.as_ptr(), bytes.len());
-        self.ops.push(Op::Insert { id, component, at });
+        self.push(Op::Insert { id, component, at });
         Ok(())
     }
 
@@ -374,12 +489,14 @@ impl Commands {
     }
 
     pub fn remove_component(&mut self, id: EntityId, component: ComponentId) {
-        self.ops.push(Op::Remove { id, component });
+        self.push(Op::Remove { id, component });
     }
 
     /// Forgets the commands, keeping the buffers.
     pub(crate) fn clear(&mut self) {
         self.ops.clear();
+        self.earlier.clear();
+        self.named.clear();
         self.parts.clear();
         self.bytes.clear();
         self.spawns = 0;

@@ -8,14 +8,35 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use std::vec::Vec;
 
-/// How long an idle worker spins while the pool is held awake, in polls.
-const SPIN: u32 = 1 << 14;
+/// How long an idle worker spins while the pool is held awake: by the
+/// clock, as a poll's cost differs by an order of magnitude between cores.
+const SPIN: Duration = Duration::from_micros(50);
 
 /// How long the caller spins for the last jobs of its batch before it
-/// sleeps, in polls: they are running, so they usually finish first.
-const JOIN_SPIN: u32 = 1 << 14;
+/// sleeps: they are running, so they usually finish first.
+const JOIN_SPIN: Duration = Duration::from_micros(50);
+
+/// The polls between two reads of the clock while spinning.
+const POLLS: u32 = 64;
+
+/// Spins until `ready` or `limit` passed; whether it became ready.
+fn spin_until(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        for _ in 0..POLLS {
+            if ready() {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+    }
+}
 
 /// A job with its borrow erased: valid until the batch posting it returns.
 #[derive(Clone, Copy)]
@@ -86,11 +107,8 @@ impl Shared {
 
     /// Waits for the batch's last jobs: spins briefly, then sleeps.
     fn join(&self) {
-        for _ in 0..JOIN_SPIN {
-            if self.left.load(Ordering::Acquire) == 0 {
-                return;
-            }
-            core::hint::spin_loop();
+        if spin_until(JOIN_SPIN, || self.left.load(Ordering::Acquire) == 0) {
+            return;
         }
         let mut done = self.done_lock.lock().expect("the pool's done lock");
         self.joining.store(true, Ordering::SeqCst);
@@ -191,7 +209,7 @@ impl Pool {
         beside: impl FnOnce() -> R,
     ) -> R {
         let s = &*self.shared;
-        {
+        let posted = {
             let mut batch = s.batch.lock().expect("the pool's batch");
             batch.jobs.clear();
             batch.next = 0;
@@ -206,12 +224,17 @@ impl Pool {
             }
             s.left.store(batch.jobs.len(), Ordering::Release);
             s.posted.fetch_add(1, Ordering::SeqCst);
-        }
+            batch.jobs.len()
+        };
         // A worker counts itself sleeping before it checks `posted` again,
-        // so either it sees this post or this sees it.
-        if s.sleeping.load(Ordering::SeqCst) != 0 {
+        // so either it sees this post or this sees it. Only as many wake as
+        // there are jobs.
+        let sleeping = s.sleeping.load(Ordering::SeqCst);
+        if sleeping != 0 {
             let _sleep = s.sleep.lock().expect("the pool's sleep lock");
-            s.wake.notify_all();
+            for _ in 0..sleeping.min(posted) {
+                s.wake.notify_one();
+            }
         }
         let join = Join(s);
         let out = beside();
@@ -237,7 +260,7 @@ impl Drop for Join<'_> {
 fn worker(s: &Shared) {
     let mut seen = 0;
     loop {
-        let mut spins = 0;
+        let mut spun = false;
         loop {
             if s.quit.load(Ordering::Acquire) {
                 return;
@@ -245,10 +268,13 @@ fn worker(s: &Shared) {
             if s.posted.load(Ordering::Acquire) != seen {
                 break;
             }
-            if spins < SPIN && s.awake.load(Ordering::Relaxed) != 0 {
-                spins += 1;
-                core::hint::spin_loop();
-                continue;
+            if !spun && s.awake.load(Ordering::Relaxed) != 0 {
+                spun = true;
+                let posted =
+                    || s.posted.load(Ordering::Acquire) != seen || s.quit.load(Ordering::Relaxed);
+                if spin_until(SPIN, posted) {
+                    continue;
+                }
             }
             let sleep = s.sleep.lock().expect("the pool's sleep lock");
             s.sleeping.fetch_add(1, Ordering::SeqCst);
@@ -256,7 +282,7 @@ fn worker(s: &Shared) {
                 drop(s.wake.wait(sleep).expect("the pool's sleep lock"));
             }
             s.sleeping.fetch_sub(1, Ordering::Relaxed);
-            spins = 0;
+            spun = false;
         }
         seen = s.posted.load(Ordering::Acquire);
         s.work();

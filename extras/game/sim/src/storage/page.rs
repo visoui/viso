@@ -111,6 +111,30 @@ impl PageRef {
         }
     }
 
+    /// Whether another page table or revision holds it too, so a write
+    /// would copy it.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.header().refs.load(Ordering::Acquire) != 1
+    }
+
+    /// Puts back the stamp and cached hash it had before a write that
+    /// changed nothing, so it reads as never written.
+    ///
+    /// # Safety
+    ///
+    /// The page is unique and its bytes are what they were at `stamp`.
+    pub(crate) unsafe fn unwrite(&mut self, stamp: Stamp, hash: u64) {
+        // SAFETY: unique, so the header's cells are ours.
+        unsafe { *self.header().stamp.get() = stamp.0 };
+        self.header().hash.store(hash, Ordering::Relaxed);
+        self.pool_ref().written.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Its cached hash, or 0.
+    pub(crate) fn raw_hash(&self) -> u64 {
+        self.header().hash.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn ptr_eq(&self, other: &PageRef) -> bool {
         self.0 == other.0
     }
@@ -430,11 +454,21 @@ const fn class_blocks(class: usize) -> usize {
 
 const CLASSES: usize = 48;
 
-/// The class of a page of `blocks`.
+/// The class of a page of `blocks`: the smallest at least as large, the
+/// classes being the powers of two and three times each.
 fn class_of(blocks: usize) -> usize {
-    (0..CLASSES)
-        .find(|&c| class_blocks(c) >= blocks)
-        .expect("a page under the largest class")
+    if blocks <= 1 {
+        return 0;
+    }
+    // The smallest power of two at least `blocks` is `1 << k`.
+    let k = (usize::BITS - (blocks - 1).leading_zeros()) as usize;
+    let class = if k >= 2 && 3 << (k - 2) >= blocks {
+        2 * k - 2
+    } else {
+        2 * k - 1
+    };
+    assert!(class < CLASSES, "a page under the largest class");
+    class
 }
 
 /// What a world's pages did, counted since the world started
@@ -604,6 +638,11 @@ mod tests {
         assert_eq!(c, [1, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
         assert_eq!(class_blocks(class_of(17)), 24);
         assert_eq!(class_blocks(class_of(1024)), 1024);
+        // The closed form is the smallest class that fits.
+        for blocks in 0..5000 {
+            let scan = (0..CLASSES).find(|&c| class_blocks(c) >= blocks).unwrap();
+            assert_eq!(class_of(blocks), scan, "{blocks}");
+        }
     }
 
     #[test]
