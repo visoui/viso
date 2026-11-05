@@ -247,6 +247,15 @@ impl Table {
         (ids, self.columns[column].get_mut(p).write(stamp), stamps)
     }
 
+    /// Sets the stamp of page `p` of the entities (`None`) or of `column`,
+    /// as a restore found it.
+    pub(crate) fn set_page_stamp(&mut self, column: Option<usize>, p: usize, stamp: Stamp) {
+        match column {
+            None => self.entities.get_mut(p).write(stamp),
+            Some(c) => self.columns[c].get_mut(p).write(stamp),
+        };
+    }
+
     /// The entities' page table.
     pub(crate) fn entity_pages(&self) -> &PageVec {
         &self.entities
@@ -286,12 +295,10 @@ impl Table {
         unsafe { page.ptr_mut().add(at * size) }
     }
 
-    /// Adds a row for `id` and returns it. The caller writes every column of
-    /// it before anything reads the table.
-    pub(crate) fn push(&mut self, pool: &Pool, id: EntityId, stamp: Stamp) -> u32 {
-        let row = self.len;
+    /// Makes room for row `len`: a new page, or the first one grown.
+    fn room(&mut self, pool: &Pool, stamp: Stamp) {
         let r = self.rows_per_page();
-        let (p, at) = self.split(row);
+        let (p, at) = self.split(self.len);
         if p == self.entities.len() {
             let rows = if p == 0 { FIRST_ROWS.min(r) } else { r };
             if p == 0 {
@@ -329,17 +336,56 @@ impl Table {
                 s.get_mut(0).write(stamp).grow((rows * STAMP) as usize);
             }
         }
-        let mut page = self.entities.get_mut(p).write(stamp);
-        // SAFETY: row `at` of the page has room for an id, aligned.
-        unsafe { page.ptr_mut().cast::<EntityId>().add(at).write(id) };
-        self.len += 1;
-        // A new row is a change of every tracked column.
-        for column in 0..self.tracked.len() {
-            if self.tracked[column] {
-                self.mark(column, row, stamp);
+    }
+
+    /// Adds a row for `id` and returns it. The caller writes every column of
+    /// it before anything reads the table.
+    pub(crate) fn push(&mut self, pool: &Pool, id: EntityId, stamp: Stamp) -> u32 {
+        self.push_rows(pool, core::slice::from_ref(&id), stamp)
+    }
+
+    /// Adds a row for each of `ids`, in order, and returns the first. The
+    /// caller writes every column of them before anything reads the table.
+    pub(crate) fn push_rows(&mut self, pool: &Pool, ids: &[EntityId], stamp: Stamp) -> u32 {
+        let first = self.len;
+        let mut done = 0;
+        while done < ids.len() {
+            self.room(pool, stamp);
+            let (p, at) = self.split(self.len);
+            let cap = if p == 0 {
+                self.first
+            } else {
+                self.rows_per_page()
+            } as usize;
+            let n = (cap - at).min(ids.len() - done);
+            let mut page = self.entities.get_mut(p).write(stamp);
+            // SAFETY: rows `at..at + n` of the page have room for ids,
+            // aligned.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    ids[done..].as_ptr(),
+                    page.ptr_mut().cast::<EntityId>().add(at),
+                    n,
+                )
+            };
+            // New rows are a change of every tracked column.
+            for (s, _) in self
+                .stamps
+                .iter_mut()
+                .zip(&self.tracked)
+                .filter(|(_, t)| **t)
+            {
+                let mut page = s.get_mut(p).write(stamp);
+                let ptr = page.ptr_mut().cast::<Stamp>();
+                for k in at..at + n {
+                    // SAFETY: room for the page's rows' stamps.
+                    unsafe { ptr.add(k).write(stamp) };
+                }
             }
+            self.len += n as u32;
+            done += n;
         }
-        row
+        first
     }
 
     /// Removes `row`, moving the last row into it, and returns the entity
@@ -370,7 +416,9 @@ impl Table {
             self.entity(row)
         });
         self.len = last;
-        if lat == 0 && lp > 0 {
+        // A page whose last row leaves goes, the first one too: an empty
+        // table holds no page.
+        if lat == 0 {
             self.entities.pop();
             for c in self.columns.iter_mut().chain(&mut self.stamps) {
                 c.pop();

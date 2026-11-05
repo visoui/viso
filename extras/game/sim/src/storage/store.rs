@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
@@ -14,37 +15,62 @@ use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
 use super::page::Pool;
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
-use super::{Bundle, BundleSink, ComponentId, EventId, Stamp, TableId};
+use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
 use crate::EntityId;
 
-#[derive(Clone)]
-struct ResourceSlot {
-    value: Arc<dyn Any + Send + Sync>,
-    stamp: Stamp,
+pub(super) struct ResourceSlot {
+    pub(super) value: Arc<dyn Any + Send + Sync>,
+    pub(super) stamp: Stamp,
+    /// The hash of its saved bytes; 0 until computed after the last write.
+    hash: AtomicU64,
 }
+
+impl ResourceSlot {
+    pub(super) fn new(value: Arc<dyn Any + Send + Sync>, stamp: Stamp) -> ResourceSlot {
+        ResourceSlot {
+            value,
+            stamp,
+            hash: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Clone for ResourceSlot {
+    fn clone(&self) -> ResourceSlot {
+        ResourceSlot {
+            value: self.value.clone(),
+            stamp: self.stamp,
+            hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// The cached hash of a resource that does not save: it is no part of
+/// what a revision encodes, so none of its hash.
+const UNSAVED: u64 = 1;
 
 /// The tables by component set, and the table an entity of one table moves
 /// to when it gains or loses a component.
 #[derive(Debug, Clone, Default)]
-struct Index {
-    tables: BTreeMap<Box<[ComponentId]>, u32>,
+pub(super) struct Index {
+    pub(super) tables: BTreeMap<Box<[ComponentId]>, u32>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
 }
 
 /// One revision of a world's storage. Cloning it is a revision: O(pages),
 /// sharing every page until one of the two writes it.
 pub struct Store {
-    pool: Pool,
-    registry: Arc<Registry>,
-    directory: Directory,
-    tables: Vec<Table>,
-    index: Arc<Index>,
-    resources: Vec<Option<ResourceSlot>>,
-    events: Vec<EventQueue>,
-    stamp: Stamp,
+    pub(super) pool: Pool,
+    pub(super) registry: Arc<Registry>,
+    pub(super) directory: Directory,
+    pub(super) tables: Vec<Table>,
+    pub(super) index: Arc<Index>,
+    pub(super) resources: Vec<Option<ResourceSlot>>,
+    pub(super) events: Vec<EventQueue>,
+    pub(super) stamp: Stamp,
     /// The parts of the spawn being applied.
     scratch: Vec<(ComponentId, *const u8)>,
-    set: Vec<ComponentId>,
+    pub(super) set: Vec<ComponentId>,
 }
 
 // SAFETY: `scratch` holds pointers only while a spawn applies, under
@@ -114,6 +140,21 @@ impl Store {
             set: Vec::new(),
         };
         store.table_for_set();
+        store
+    }
+
+    /// An empty store of `other`'s build: its registry and pool.
+    pub(super) fn new_like(other: &Store) -> Store {
+        let mut store = Store::new();
+        store.pool = other.pool.clone();
+        store.registry = other.registry.clone();
+        store.events = other
+            .registry
+            .events
+            .layouts
+            .iter()
+            .map(|l| EventQueue::new(l.size))
+            .collect();
         store
     }
 
@@ -392,7 +433,7 @@ impl Store {
     }
 
     /// The table of the components in `set`, made if new.
-    fn table_for_set(&mut self) -> u32 {
+    pub(super) fn table_for_set(&mut self) -> u32 {
         if let Some(&t) = self.index.tables.get(self.set.as_slice()) {
             return t;
         }
@@ -809,19 +850,21 @@ impl Store {
     // Resources.
 
     /// Sets resource `R`.
-    pub fn insert_resource<R: Resource>(&mut self, value: R) {
-        let id = match self.registry.resource::<R>() {
+    /// Registers resource `R`, so a restore loads it by name.
+    pub fn register_resource<R: Resource>(&mut self) -> ResourceId {
+        match self.registry.resource::<R>() {
             Some(id) => id,
             None => Arc::make_mut(&mut self.registry).register_resource::<R>(),
-        };
+        }
+    }
+
+    pub fn insert_resource<R: Resource>(&mut self, value: R) {
+        let id = self.register_resource::<R>();
         let at = id.0 as usize;
         if self.resources.len() <= at {
             self.resources.resize(at + 1, None);
         }
-        self.resources[at] = Some(ResourceSlot {
-            value: Arc::new(value),
-            stamp: self.stamp,
-        });
+        self.resources[at] = Some(ResourceSlot::new(Arc::new(value), self.stamp));
     }
 
     fn resource_slot<R: Resource>(&self) -> Option<&ResourceSlot> {
@@ -843,6 +886,7 @@ impl Store {
         let id = self.registry.resource::<R>()?;
         let slot = self.resources.get_mut(id.0 as usize)?.as_mut()?;
         slot.stamp = self.stamp;
+        *slot.hash.get_mut() = 0;
         if Arc::get_mut(&mut slot.value).is_none() {
             let copy: R = slot.value.downcast_ref::<R>()?.clone();
             slot.value = Arc::new(copy);
@@ -908,8 +952,8 @@ impl Store {
 
     // Revisions.
 
-    /// The hash of everything the revision holds but its resources: every
-    /// slot, table, page and its stamp, and kept event, in fixed order. A
+    /// The hash of everything the revision holds: every slot, table, page
+    /// and its stamp, saved resource and kept event, in fixed order. A
     /// page's hash is cached in it, so after a tick only the pages it wrote
     /// are hashed again.
     pub fn hash(&self) -> u64 {
@@ -929,16 +973,41 @@ impl Store {
             }
             h.word(u64::from(table.len()));
             let rows = |p| table.page_len(p);
-            h.word(column_hash(table.entity_pages(), rows, words_hash));
+            h.word(column_hash(table.entity_pages(), true, rows, words_hash));
             for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
                 let layout = self.registry.layout(c);
                 let (pages, stamps) = table.column_pages(column);
-                h.word(column_hash(pages, rows, |page, n| {
+                h.word(column_hash(pages, true, rows, |page, n| {
                     page_hash(page, layout, n, scratch)
                 }));
                 if let Some(stamps) = stamps {
-                    h.word(column_hash(stamps, rows, words_hash));
+                    h.word(column_hash(stamps, false, rows, words_hash));
                 }
+            }
+        }
+        for (r, slot) in self.resources.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            let cached = slot.hash.load(Ordering::Relaxed);
+            let hash = if cached != 0 {
+                cached
+            } else {
+                let info = self.registry.resources[r];
+                scratch.clear();
+                let hash = match (info.save)(&*slot.value, scratch) {
+                    true => {
+                        let mut rh = Hasher::new(0);
+                        rh.bytes(info.name.as_bytes());
+                        rh.bytes(scratch);
+                        rh.word(slot.stamp.0);
+                        rh.finish().max(UNSAVED + 1)
+                    }
+                    false => UNSAVED,
+                };
+                slot.hash.store(hash, Ordering::Relaxed);
+                hash
+            };
+            if hash != UNSAVED {
+                h.word(hash);
             }
         }
         h.word(self.events.len() as u64);

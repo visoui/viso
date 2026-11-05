@@ -126,6 +126,18 @@ impl EventQueue {
         }
     }
 
+    /// Every kept event, oldest first: its stamp and record.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (Stamp, *const u8)> + '_ {
+        let (records, size) = (self.records(), self.size as usize);
+        self.pages.iter().flat_map(move |p| {
+            let stamps = Self::stamps(p);
+            // SAFETY: the records follow the stamps in the page.
+            let base = unsafe { p.ptr().add(records) };
+            // SAFETY: record `i` of the page was written.
+            (0..stamps.len()).map(move |i| (stamps[i], unsafe { base.add(i * size) }))
+        })
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.pages.iter().map(|p| p.len() as usize).sum()
     }

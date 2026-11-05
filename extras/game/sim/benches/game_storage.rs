@@ -155,6 +155,9 @@ fn bench(c: &mut Criterion) {
             sum
         })
     });
+    let bytes = s.encode();
+    c.bench_function("storage/encode", |b| b.iter(|| s.encode()));
+    c.bench_function("storage/restore", |b| b.iter(|| s.restore(&bytes).unwrap()));
 }
 
 criterion_group! {

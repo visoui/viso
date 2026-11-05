@@ -12,6 +12,8 @@ const CHUNK: usize = 1024;
 const FREE: u32 = u32::MAX;
 /// No free slot.
 const NONE: u32 = u32::MAX;
+/// The `table` of a restored live slot until its row is placed.
+const UNPLACED: u32 = u32::MAX - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Slot {
@@ -148,6 +150,123 @@ impl Directory {
         slot.row = next;
         self.free = id.index();
         self.live -= 1;
+    }
+
+    /// The free chain's head, `u32::MAX` if none.
+    pub(crate) fn free_head(&self) -> u32 {
+        self.free
+    }
+
+    pub(crate) fn slot_count(&self) -> u32 {
+        self.len
+    }
+
+    /// Slot `index` below `len`: its generation, and if it is free the next
+    /// free slot (`u32::MAX` for none).
+    pub(crate) fn raw_slot(&self, index: u32) -> (u32, Option<u32>) {
+        let s = self.slot(index);
+        (s.generation, (s.table == FREE).then_some(s.row))
+    }
+
+    /// A directory of `len` slots, each as `slot` gives it from its index
+    /// (as [`raw_slot`](Self::raw_slot) did), with its free chain's head
+    /// and live count. Each live slot is [`UNPLACED`] until
+    /// [`place_rows`](Self::place_rows) places it.
+    pub(crate) fn restore<E>(
+        pool: &Pool,
+        len: u32,
+        free: u32,
+        live: u32,
+        mut slot: impl FnMut() -> Result<(u32, Option<u32>), E>,
+    ) -> Result<Directory, E> {
+        let mut d = Directory::default();
+        let size = CHUNK * core::mem::size_of::<Slot>();
+        let mut i = 0;
+        while i < len {
+            let mut chunk = PageRef::new(pool, size, Stamp(0));
+            let n = (len - i).min(CHUNK as u32);
+            let ptr = chunk.write(Stamp(0)).ptr_mut().cast::<Slot>();
+            for k in 0..n {
+                let (generation, next) = slot()?;
+                let (table, row) = match next {
+                    Some(next) => (FREE, next),
+                    None => (UNPLACED, 0),
+                };
+                // SAFETY: the chunk has room for `CHUNK` slots.
+                unsafe {
+                    ptr.add(k as usize).write(Slot {
+                        generation,
+                        table,
+                        row,
+                    })
+                };
+            }
+            d.chunks.push(pool, chunk);
+            d.len += n;
+            i += n;
+        }
+        d.free = free;
+        d.live = live;
+        Ok(d)
+    }
+
+    /// Places `ids`, each restored and not yet placed, in `table` from row
+    /// `first` on; false if one is not such a slot.
+    pub(crate) fn place_rows(&mut self, ids: &[EntityId], table: u32, first: u32) -> bool {
+        let mut at: Option<(usize, *mut Slot)> = None;
+        for (k, id) in ids.iter().enumerate() {
+            if id.index() >= self.len {
+                return false;
+            }
+            let c = id.index() as usize / CHUNK;
+            let base = match at {
+                Some((ac, p)) if ac == c => p,
+                _ => {
+                    let p = self
+                        .chunks
+                        .get_mut(c)
+                        .write(Stamp(0))
+                        .ptr_mut()
+                        .cast::<Slot>();
+                    at = Some((c, p));
+                    p
+                }
+            };
+            // SAFETY: the chunk is this revision's own and holds the slot.
+            let slot = unsafe { &mut *base.add(id.index() as usize % CHUNK) };
+            if slot.table != UNPLACED || slot.generation != id.generation() {
+                return false;
+            }
+            slot.table = table;
+            slot.row = first + k as u32;
+        }
+        true
+    }
+
+    /// Whether a restored directory holds together: every live slot placed
+    /// and of a generation below the pending ones, as many as it counts,
+    /// and its free chain every free slot once.
+    pub(crate) fn is_consistent(&self) -> bool {
+        let mut live = 0;
+        for i in 0..self.len {
+            let s = self.slot(i);
+            if s.generation >= PENDING_FLOOR || s.table == UNPLACED {
+                return false;
+            }
+            live += u32::from(s.table != FREE);
+        }
+        if live != self.live {
+            return false;
+        }
+        let (mut at, mut free) = (self.free, 0);
+        while at != NONE {
+            if at >= self.len || free == self.len - live || self.slot(at).table != FREE {
+                return false;
+            }
+            at = self.slot(at).row;
+            free += 1;
+        }
+        free == self.len - live
     }
 
     /// Hashes the slots in use and the free chain's head into `h`, each

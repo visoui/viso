@@ -94,9 +94,11 @@ pub(crate) fn words_hash(page: &PageRef, rows: usize) -> u64 {
 }
 
 /// The hash of a column's pages, cached in its page table: each page's
-/// hash (by `page`, given the page and its rows) and stamp.
+/// hash (by `page`, given the page and its rows) and, if `stamped`, its
+/// stamp. Row stamp pages are hashed by content only.
 pub(crate) fn column_hash(
     pages: &PageVec,
+    stamped: bool,
     rows: impl Fn(usize) -> usize,
     mut page: impl FnMut(&PageRef, usize) -> u64,
 ) -> u64 {
@@ -106,9 +108,63 @@ pub(crate) fn column_hash(
     let mut h = Hasher::new(pages.len() as u64);
     for (p, pg) in pages.iter().enumerate() {
         h.word(page(pg, rows(p)));
-        h.word(pg.stamp().0);
+        if stamped {
+            h.word(pg.stamp().0);
+        }
     }
     pages.cache_hash(h.finish())
+}
+
+/// The canonical bytes of the `rows` records of `layout` at `at`, appended
+/// to `out`: as [`canonical`] gives each, a page at a time.
+///
+/// # Safety
+///
+/// `at` is 16-aligned and holds `rows` records whose fields are written.
+pub(crate) unsafe fn canonical_rows(
+    at: *const u8,
+    layout: &Layout,
+    rows: usize,
+    out: &mut Vec<u8>,
+) {
+    let size = layout.size as usize;
+    match &layout.plan {
+        HashPlan::Raw => {
+            // SAFETY: the records are written and have no padding.
+            out.extend_from_slice(unsafe { core::slice::from_raw_parts(at, rows * size) });
+        }
+        HashPlan::Lanes(mask) => {
+            // SAFETY: the records are written 4-byte lanes, aligned.
+            let words = unsafe { core::slice::from_raw_parts(at.cast::<u32>(), rows * size / 4) };
+            let from = out.len();
+            out.resize(from + rows * size, 0);
+            let (lanes, _) = out[from..].as_chunks_mut::<4>();
+            let fold = |w: u32, float: u32| {
+                let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
+                ((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes()
+            };
+            if mask.iter().all(|&m| m == u32::MAX) {
+                for (o, &w) in lanes.iter_mut().zip(words) {
+                    *o = fold(w, u32::MAX);
+                }
+            } else {
+                for (o, w) in lanes
+                    .chunks_exact_mut(mask.len())
+                    .zip(words.chunks_exact(mask.len()))
+                {
+                    for ((o, &w), &m) in o.iter_mut().zip(w).zip(mask.iter()) {
+                        *o = fold(w, m);
+                    }
+                }
+            }
+        }
+        HashPlan::Fields => {
+            for r in 0..rows {
+                // SAFETY: record `r` is written.
+                unsafe { canonical(layout, at.add(r * size), out) };
+            }
+        }
+    }
 }
 
 /// The hash of the `rows` records of `layout` at `at`.
@@ -122,45 +178,16 @@ pub(crate) unsafe fn records_hash(
     rows: usize,
     scratch: &mut Vec<u8>,
 ) -> u64 {
-    let size = layout.size as usize;
     let mut h = Hasher::new(rows as u64);
     match &layout.plan {
         HashPlan::Raw => {
             // SAFETY: the records are written and have no padding.
-            h.bytes(unsafe { core::slice::from_raw_parts(at, rows * size) });
+            h.bytes(unsafe { core::slice::from_raw_parts(at, rows * layout.size as usize) });
         }
-        HashPlan::Lanes(mask) => {
-            // SAFETY: the records are written 4-byte lanes, aligned.
-            let words = unsafe { core::slice::from_raw_parts(at.cast::<u32>(), rows * size / 4) };
+        _ => {
             scratch.clear();
-            scratch.resize(rows * size, 0);
-            let (out, _) = scratch.as_chunks_mut::<4>();
-            let fold = |w: u32, float: u32| {
-                let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
-                ((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes()
-            };
-            if mask.iter().all(|&m| m == u32::MAX) {
-                for (o, &w) in out.iter_mut().zip(words) {
-                    *o = fold(w, u32::MAX);
-                }
-            } else {
-                for (o, w) in out
-                    .chunks_exact_mut(mask.len())
-                    .zip(words.chunks_exact(mask.len()))
-                {
-                    for ((o, &w), &m) in o.iter_mut().zip(w).zip(mask.iter()) {
-                        *o = fold(w, m);
-                    }
-                }
-            }
-            h.bytes(scratch);
-        }
-        HashPlan::Fields => {
-            scratch.clear();
-            for r in 0..rows {
-                // SAFETY: record `r` is written.
-                unsafe { canonical(layout, at.add(r * size), scratch) };
-            }
+            // SAFETY: as the caller's.
+            unsafe { canonical_rows(at, layout, rows, scratch) };
             h.bytes(scratch);
         }
     }

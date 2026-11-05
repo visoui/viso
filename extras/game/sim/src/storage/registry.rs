@@ -3,8 +3,9 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::any::TypeId;
+use core::any::{Any, TypeId};
 use core::fmt;
 
 use super::layout::{Component, Layout};
@@ -16,6 +17,40 @@ use super::{ComponentId, EventId, ResourceId};
 pub trait Resource: Clone + Send + Sync + 'static {
     /// Its full name.
     const NAME: &'static str;
+
+    /// Appends its canonical bytes, for snapshots and the world hash, and
+    /// returns true. A resource that returns false (the default) is not
+    /// saved: derived state, rebuilt after a restore.
+    fn save(&self, out: &mut Vec<u8>) -> bool {
+        let _ = out;
+        false
+    }
+
+    /// It, from the bytes [`save`](Self::save) wrote; None if they are none
+    /// of its.
+    fn load(bytes: &[u8]) -> Option<Self> {
+        let _ = bytes;
+        None
+    }
+}
+
+/// A resource value of any type.
+pub(crate) type AnyResource = Arc<dyn Any + Send + Sync>;
+
+/// What the registry knows of a resource type.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResourceInfo {
+    pub(crate) name: &'static str,
+    pub(crate) save: fn(&(dyn Any + Send + Sync), &mut Vec<u8>) -> bool,
+    pub(crate) load: fn(&[u8]) -> Option<AnyResource>,
+}
+
+fn save_as<R: Resource>(value: &(dyn Any + Send + Sync), out: &mut Vec<u8>) -> bool {
+    value.downcast_ref::<R>().is_some_and(|r| r.save(out))
+}
+
+fn load_as<R: Resource>(bytes: &[u8]) -> Option<AnyResource> {
+    R::load(bytes).map(|r| Arc::new(r) as AnyResource)
 }
 
 /// The largest record a component or event has; larger data is a resource.
@@ -99,8 +134,7 @@ pub(crate) struct Registry {
     pub(crate) events: Kinds,
     /// The components whose rows carry stamps.
     pub(crate) tracked: Vec<bool>,
-    /// Each resource's name.
-    pub(crate) resources: Vec<&'static str>,
+    pub(crate) resources: Vec<ResourceInfo>,
     resource_types: BTreeMap<TypeId, u32>,
 }
 
@@ -125,7 +159,11 @@ impl Registry {
         let next = self.resources.len() as u32;
         let id = *self.resource_types.entry(TypeId::of::<R>()).or_insert(next);
         if id == next {
-            self.resources.push(R::NAME);
+            self.resources.push(ResourceInfo {
+                name: R::NAME,
+                save: save_as::<R>,
+                load: load_as::<R>,
+            });
         }
         ResourceId(id)
     }
@@ -151,6 +189,13 @@ impl Registry {
             .get(&TypeId::of::<R>())
             .copied()
             .map(ResourceId)
+    }
+
+    pub(crate) fn resource_named(&self, name: &str) -> Option<ResourceId> {
+        self.resources
+            .iter()
+            .position(|r| r.name == name)
+            .map(|i| ResourceId(i as u32))
     }
 
     pub(crate) fn is_tracked(&self, c: ComponentId) -> bool {

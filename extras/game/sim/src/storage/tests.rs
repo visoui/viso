@@ -425,3 +425,173 @@ fn pages_hand_out_each_page_as_slices() {
     assert_eq!(sum, (0..1200).sum::<i32>() as f32 - 45.0);
     assert_eq!(s.pages::<Hp>().count(), 0);
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Gold(u64);
+
+impl Resource for Gold {
+    const NAME: &'static str = "test::Gold";
+    fn save(&self, out: &mut Vec<u8>) -> bool {
+        out.extend_from_slice(&self.0.to_le_bytes());
+        true
+    }
+    fn load(bytes: &[u8]) -> Option<Gold> {
+        Some(Gold(u64::from_le_bytes(bytes.try_into().ok()?)))
+    }
+}
+
+/// A store with churn: several tables over pages, a free chain, tracked
+/// rows, events across pages and resources saved and not.
+fn churned() -> (Store, Vec<EntityId>) {
+    let mut s = Store::new();
+    let p = s.register::<Pos>().unwrap();
+    s.track(p);
+    let mut ids = Vec::new();
+    for i in 0..3000 {
+        s.set_stamp(Stamp(i / 500));
+        let id = match i % 3 {
+            0 => s.spawn(pos(i as f32)),
+            1 => s.spawn((
+                pos(i as f32),
+                Hp {
+                    alive: i % 2 == 0,
+                    hp: i as i64,
+                },
+            )),
+            _ => s.spawn((pos(i as f32), Frozen {})),
+        };
+        ids.push(id);
+    }
+    s.set_stamp(Stamp(7));
+    for i in (0..3000).step_by(7) {
+        s.despawn(ids[i]);
+    }
+    for i in (1..3000).step_by(11) {
+        if let Some(mut p) = s.get_mut::<Pos>(ids[i]) {
+            p.at.y = -1.0;
+        }
+    }
+    s.set_stamp(Stamp(8));
+    for i in 0..2500 {
+        s.send(Hit {
+            who: ids[i % 3000],
+            damage: i as i32,
+        });
+    }
+    s.insert_resource(Gold(42));
+    s.insert_resource(Score(vec![1, 2]));
+    (s, ids)
+}
+
+#[test]
+fn a_restored_revision_hashes_and_encodes_as_the_original() {
+    let (mut s, ids) = churned();
+    let bytes = s.encode();
+    let (mut r, report) = s.restore(&bytes).unwrap();
+    assert_eq!(report, Restored::default());
+    assert_eq!(r.hash(), s.hash());
+    assert_eq!(r.encode(), bytes);
+    assert_eq!(r.len(), s.len());
+    assert_eq!(r.resource::<Gold>(), Some(&Gold(42)));
+    // A resource that does not save is no part of the revision.
+    assert!(r.resource::<Score>().is_none());
+    assert_eq!(changed(&r, 6), changed(&s, 6));
+    assert_eq!(r.read::<Hit>(Stamp(0)).count(), 2500);
+    // The two go on alike: the same next ids, the same pages.
+    for st in [&mut s, &mut r] {
+        st.set_stamp(Stamp(9));
+        let a = st.spawn(pos(-5.0));
+        assert_eq!(a.index(), ids[2996].index());
+        st.despawn(ids[1]);
+        st.get_mut::<Pos>(ids[2]).unwrap().at.z = 3.0;
+    }
+    assert_eq!(r.hash(), s.hash());
+}
+
+#[test]
+fn a_restore_into_a_later_build_converts_by_field_name() {
+    let (s, ids) = churned();
+    let bytes = s.encode();
+    // The later build: `Hp` reordered, narrowed and with a new field, no
+    // `Frozen`, `Hit` as before.
+    let mut later = Store::new();
+    later.register::<Pos>().unwrap();
+    let hp = later
+        .register_layout(Layout::new(
+            "test::Hp",
+            &[
+                ("armor", FieldKind::Quat),
+                ("hp", FieldKind::I32),
+                ("alive", FieldKind::Bool),
+            ],
+        ))
+        .unwrap();
+    later.register_event::<Hit>().unwrap();
+    later.register_resource::<Gold>();
+    let (r, report) = later.restore(&bytes).unwrap();
+    assert_eq!(report.converted, vec!["test::Hp".to_string()]);
+    assert_eq!(report.dropped, vec!["test::Frozen".to_string()]);
+    assert_eq!(r.len(), s.len());
+    let id = ids[4];
+    assert_eq!(r.field::<i32>(id, hp, 1), Some(4));
+    assert_eq!(r.field::<bool>(id, hp, 2), Some(true));
+    assert_eq!(
+        r.field::<viso_math::Quat>(id, hp, 0),
+        Some(viso_math::Quat::IDENTITY)
+    );
+    // `Frozen`'s rows joined the plain `Pos` table.
+    assert_eq!(r.get::<Pos>(ids[5]).unwrap().at.x, 5.0);
+    assert_eq!(r.read::<Hit>(Stamp(0)).count(), 2500);
+    assert_eq!(r.resource::<Gold>(), Some(&Gold(42)));
+    // The same conversion every time.
+    assert_eq!(later.restore(&bytes).unwrap().0.hash(), r.hash());
+}
+
+#[test]
+fn a_cut_or_corrupt_revision_is_an_error_not_a_panic() {
+    let mut s = Store::new();
+    let a = s.spawn((pos(1.0), Hp { alive: true, hp: 2 }));
+    s.spawn(pos(2.0));
+    s.despawn(a);
+    s.spawn((pos(3.0), Frozen {}));
+    s.send(Hit { who: a, damage: 1 });
+    s.insert_resource(Gold(1));
+    let bytes = s.encode();
+    s.restore(&bytes).unwrap();
+    for n in 0..bytes.len() {
+        assert!(s.restore(&bytes[..n]).is_err(), "cut at {n}");
+    }
+    for i in 0..bytes.len() {
+        for flip in [1u8, 0x80, 0xff] {
+            let mut b = bytes.clone();
+            b[i] ^= flip;
+            let _ = s.restore(&b);
+        }
+    }
+}
+
+#[test]
+fn a_marker_gaining_fields_starts_at_zero_and_one_losing_them_keeps_its_rows() {
+    let (s, ids) = churned();
+    let bytes = s.encode();
+    let mut later = Store::new();
+    later.register::<Pos>().unwrap();
+    let hp = later.register_layout(Layout::new("test::Hp", &[])).unwrap();
+    later.register_resource::<Gold>();
+    let frozen = later
+        .register_layout(Layout::new(
+            "test::Frozen",
+            &[("since", FieldKind::U32), ("spin", FieldKind::Quat)],
+        ))
+        .unwrap();
+    let (r, report) = later.restore(&bytes).unwrap();
+    assert_eq!(report.converted.len(), 2);
+    assert_eq!(report.dropped, vec!["test::Hit".to_string()]);
+    assert!(r.has_component(ids[4], hp));
+    assert_eq!(r.field::<u32>(ids[5], frozen, 0), Some(0));
+    assert_eq!(
+        r.field::<viso_math::Quat>(ids[5], frozen, 1),
+        Some(viso_math::Quat::IDENTITY)
+    );
+    assert_eq!(r.get::<Pos>(ids[5]).unwrap().at.x, 5.0);
+}

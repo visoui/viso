@@ -15,6 +15,7 @@
 //! not on where or when they ran. Rows leave by swap-remove: iteration order
 //! (table creation order, then row order) is a function of that history.
 
+mod codec;
 mod command;
 mod directory;
 mod event;
@@ -28,6 +29,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+pub use codec::Restored;
 pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
 pub use registry::{MAX_RECORD, RegisterError, Resource};

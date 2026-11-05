@@ -45,6 +45,16 @@ impl FieldKind {
         }
     }
 
+    /// The kind `k as u8` is of.
+    pub(crate) fn from_u8(k: u8) -> Option<FieldKind> {
+        use FieldKind::*;
+        [
+            Bool, I32, I64, U32, U64, F32, F64, Entity, Vec2, Vec3, Vec4, Quat, Enum, Asset,
+        ]
+        .into_iter()
+        .find(|&f| f as u8 == k)
+    }
+
     /// Its alignment in bytes.
     pub const fn align(self) -> u32 {
         match self {
