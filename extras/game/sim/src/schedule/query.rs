@@ -220,21 +220,24 @@ unsafe impl<T: Component> QueryData for &mut T {
         let r = if size_of::<T>() == 0 { 0 } else { r };
         // SAFETY: row `r` is a written record of `T`, handed out once.
         let value = unsafe { &mut *fetch.values.add(r) };
-        let mut old = core::mem::MaybeUninit::uninit();
-        let slot = match fetch.stamps.is_null() {
-            true => core::ptr::null_mut(),
-            false => {
-                old.write(*value);
-                // SAFETY: the page's row stamps, one per row.
-                unsafe { fetch.stamps.add(r) }
+        // Each branch builds its guard: an untracked row copies nothing.
+        if fetch.stamps.is_null() {
+            Mut {
+                value,
+                slot: core::ptr::null_mut(),
+                old: core::mem::MaybeUninit::uninit(),
+                stamp: fetch.stamp,
+                layout: fetch.layout,
             }
-        };
-        Mut {
-            value,
-            slot,
-            old,
-            stamp: fetch.stamp,
-            layout: fetch.layout,
+        } else {
+            Mut {
+                old: core::mem::MaybeUninit::new(*value),
+                value,
+                // SAFETY: the page's row stamps, one per row.
+                slot: unsafe { fetch.stamps.add(r) },
+                stamp: fetch.stamp,
+                layout: fetch.layout,
+            }
         }
     }
 
@@ -309,14 +312,30 @@ impl<T: Component> Drop for Mut<'_, T> {
         }
         // SAFETY: tracked, so `old` is written and `layout` and `slot` are
         // the query state's and the page's, alive while the guard is.
-        unsafe {
-            if !same_fields(
-                &*self.layout,
-                self.old.as_ptr().cast(),
-                (&raw const *self.value).cast(),
-            ) {
-                *self.slot = self.stamp;
-            }
+        unsafe { settle_row(&*self.layout, self.old, self.value, self.slot, self.stamp) }
+    }
+}
+
+/// Stamps a tracked row whose value is no longer `old`. Out of line, and
+/// `old` by value: the guard's address is never taken, so an untracked
+/// row's guard lives in registers.
+///
+/// # Safety
+///
+/// `old` is written; it and `value` are records of `layout`; `slot` is
+/// the row's stamp.
+#[inline(never)]
+unsafe fn settle_row<T: Component>(
+    layout: &Layout,
+    old: core::mem::MaybeUninit<T>,
+    value: &T,
+    slot: *mut Stamp,
+    stamp: Stamp,
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        if !same_fields(layout, old.as_ptr().cast(), (value as *const T).cast()) {
+            *slot = stamp;
         }
     }
 }
@@ -631,7 +650,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
             p: 0,
             r: 0,
             len: 0,
-            fetch: core::mem::MaybeUninit::uninit(),
+            fetch: None,
             table: None,
             page: 0,
         }
@@ -975,6 +994,24 @@ impl<'a, D: QueryData, F: QueryFilter> Page<'a, D, F> {
     }
 }
 
+/// A page's fetch, out of line: once per page, and inlined its parts'
+/// alike paths merge into stores through a phi of their fields, which
+/// keeps the iterator in memory.
+///
+/// # Safety
+///
+/// As for [`QueryData::fetch`].
+#[inline(never)]
+unsafe fn fetch_page<'w, D: QueryData>(
+    state: &D::State,
+    table: &'w Table,
+    p: usize,
+    stamp: Stamp,
+) -> D::Fetch<'w> {
+    // SAFETY: the caller's.
+    unsafe { D::fetch(state, table, p, stamp) }
+}
+
 /// Iterates a query's items in query order.
 pub struct QueryIter<'a, D: QueryData, F: QueryFilter> {
     store: &'a Store,
@@ -987,16 +1024,17 @@ pub struct QueryIter<'a, D: QueryData, F: QueryFilter> {
     /// The current page's next row and length.
     r: usize,
     len: usize,
-    /// The current page, written once a page is.
-    fetch: core::mem::MaybeUninit<D::Fetch<'a>>,
+    /// The current page, once a page is fetched. Not `MaybeUninit`: a
+    /// union is kept in memory, an enum in registers across rows.
+    fetch: Option<D::Fetch<'a>>,
     table: Option<&'a Table>,
     page: usize,
 }
 
 impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
     /// Moves to the next page holding a kept row; false at the end.
-    #[cold]
-    #[inline(never)]
+    /// Inlined, so the iterator stays in registers across rows.
+    #[inline]
     fn advance(&mut self) -> bool {
         loop {
             let Some(&t) = self.state.tables.get(self.t) else {
@@ -1018,8 +1056,7 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
             self.table = Some(table);
             self.page = p;
             // SAFETY: the access is granted for the iterator's borrow.
-            self.fetch
-                .write(unsafe { D::fetch(&self.state.data, table, p, self.stamp) });
+            self.fetch = Some(unsafe { fetch_page::<D>(&self.state.data, table, p, self.stamp) });
             return true;
         }
     }
@@ -1030,7 +1067,9 @@ impl<'a, D: QueryData, F: QueryFilter> Iterator for QueryIter<'a, D, F> {
 
     #[inline]
     fn next(&mut self) -> Option<D::Item<'a>> {
-        loop {
+        // The item is made in one place: two returning `Some` would merge
+        // through memory, keeping the iterator out of registers.
+        let r = loop {
             if self.r < self.len {
                 let r = self.r;
                 self.r += 1;
@@ -1040,12 +1079,13 @@ impl<'a, D: QueryData, F: QueryFilter> Iterator for QueryIter<'a, D, F> {
                         continue;
                     }
                 }
-                // SAFETY: a page is fetched while `r < len`; each row once.
-                return Some(unsafe { D::item(self.fetch.assume_init(), r) });
+                break r;
             }
             if !self.advance() {
                 return None;
             }
-        }
+        };
+        // SAFETY: a page is fetched while `r < len`; each row once.
+        Some(unsafe { D::item(self.fetch.unwrap_unchecked(), r) })
     }
 }
