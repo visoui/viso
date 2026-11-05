@@ -35,6 +35,14 @@ fn movement_pages(mut q: Query<(&mut Pos, &Vel)>) {
     }
 }
 
+fn movement_par(mut q: Query<(&mut Pos, &Vel)>) {
+    q.par_pages(|page| {
+        for (mut p, v) in page.iter_mut() {
+            p.at += v.v * (1.0 / 60.0);
+        }
+    });
+}
+
 fn movement_each(mut q: Query<(&mut Pos, &Vel)>) {
     q.for_each(|(p, v)| p.at += v.v * (1.0 / 60.0));
 }
@@ -187,6 +195,18 @@ fn bench(c: &mut Criterion) {
         }
         let mut tick = 1;
         c.bench_function(name, |b| {
+            b.iter(|| {
+                tick += 1;
+                sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+            })
+        });
+    }
+    for threads in [1, 4, 8] {
+        let mut sched = Schedule::new();
+        sched.set_threads(threads);
+        sched.add_systems(FixedUpdate, movement_par);
+        let mut tick = 1;
+        c.bench_function(&format!("schedule/move_all_par_pages_{threads}"), |b| {
             b.iter(|| {
                 tick += 1;
                 sched.run::<FixedUpdate>(&mut s, tick).unwrap();

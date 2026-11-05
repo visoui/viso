@@ -9,7 +9,11 @@ use super::access::Access;
 use super::param::Run;
 use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
+use crate::pool::Pool;
 use crate::storage::{Stamp, Store};
+
+/// The most jobs a batch posts at once.
+const MAX_JOBS: usize = 64;
 
 /// A phase of a tick, by its place in the tick.
 pub trait PhaseLabel: 'static {
@@ -95,6 +99,9 @@ struct Entry {
     last: Stamp,
     /// Its place in registration order.
     seq: usize,
+    /// What its last run in a parallel batch returned; `Err` if it
+    /// panicked.
+    outcome: Option<Result<Result<(), SystemError>, ()>>,
 }
 
 #[derive(Default)]
@@ -111,11 +118,24 @@ struct PhaseSystems {
 pub struct Schedule {
     phases: Vec<PhaseSystems>,
     faults: Vec<Fault>,
+    /// Worker threads besides the caller's, if more than one thread runs.
+    pool: Option<Pool>,
 }
 
 impl Schedule {
     pub fn new() -> Schedule {
         Schedule::default()
+    }
+
+    /// Runs on `threads` threads, the caller's among them: a batch's
+    /// systems side by side, a system alone in its batch spreading its
+    /// `par_pages` over them. The results are those of one thread.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.pool = (threads > 1).then(|| Pool::new(threads - 1));
+    }
+
+    pub fn threads(&self) -> usize {
+        self.pool.as_ref().map_or(1, Pool::threads)
     }
 
     /// Adds a system to phase `P`. It is set up, ordered and planned when
@@ -142,6 +162,7 @@ impl Schedule {
             sets,
             access: None,
             last: Run::NEVER,
+            outcome: None,
         });
         p.planned = false;
     }
@@ -269,29 +290,80 @@ impl Schedule {
         self.prepare(phase, store)?;
         let p = &mut self.phases[phase];
         let shared: &Store = store;
+        let pool = self.pool.as_ref();
         for batch in &p.plan.batches {
+            let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
+                tick,
+                stamp: Stamp::at(tick, P::PHASE, k as u16),
+                since: e.last,
+                pool: pool.map_or(core::ptr::null(), |p| p as *const Pool),
+            };
+            match pool.filter(|_| batch.len() > 1) {
+                None => {
+                    for &k in batch {
+                        let e = &mut p.entries[k];
+                        let run = run(k, e, if batch.len() == 1 { pool } else { None });
+                        let system = &mut e.system;
+                        // SAFETY: the batch's systems conflict with none of
+                        // the others, and run one at a time here.
+                        let outcome =
+                            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| unsafe {
+                                system.run(shared, &run)
+                            }))
+                            .map_err(|_| ());
+                        e.outcome = Some(outcome);
+                        e.last = run.stamp;
+                    }
+                }
+                Some(pool) => {
+                    // The batch's entries, each lent to one job.
+                    let mut next = batch.iter().copied().peekable();
+                    let mut mine = p.entries.iter_mut().enumerate().filter(|(i, _)| {
+                        let take = next.peek() == Some(i);
+                        if take {
+                            next.next();
+                        }
+                        take
+                    });
+                    loop {
+                        let mut jobs: [Option<_>; MAX_JOBS] = core::array::from_fn(|_| None);
+                        let mut n = 0;
+                        for slot in jobs.iter_mut() {
+                            let Some((k, e)) = mine.next() else { break };
+                            let run = run(k, e, None);
+                            *slot = Some(move || {
+                                let system = &mut e.system;
+                                // SAFETY: the batch's systems conflict with
+                                // none of the others.
+                                let outcome =
+                                    std::panic::catch_unwind(core::panic::AssertUnwindSafe(
+                                        || unsafe { system.run(shared, &run) },
+                                    ))
+                                    .map_err(|_| ());
+                                e.outcome = Some(outcome);
+                                e.last = run.stamp;
+                            });
+                            n += 1;
+                        }
+                        if n == 0 {
+                            break;
+                        }
+                        pool.run_beside(&mut jobs[..n], || ());
+                    }
+                }
+            }
+            // Faults in `system_order`.
             for &k in batch {
                 let e = &mut p.entries[k];
-                let run = Run {
-                    tick,
-                    stamp: Stamp::at(tick, P::PHASE, k as u16),
-                    since: e.last,
-                };
-                let system = &mut e.system;
-                // SAFETY: systems run one at a time here, so every access
-                // is granted.
-                let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| unsafe {
-                    system.run(shared, &run)
-                }))
-                .map_err(|_| ScheduleError::Panicked(system.name()))?;
-                e.last = run.stamp;
-                if let Err(error) = result {
-                    self.faults.push(Fault {
+                match e.outcome.take() {
+                    Some(Ok(Ok(()))) | None => {}
+                    Some(Ok(Err(error))) => self.faults.push(Fault {
                         system: e.system.name(),
                         tick,
                         phase: P::PHASE,
                         error,
-                    });
+                    }),
+                    Some(Err(())) => return Err(ScheduleError::Panicked(e.system.name())),
                 }
             }
         }

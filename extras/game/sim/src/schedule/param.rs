@@ -8,6 +8,7 @@ use core::marker::PhantomData;
 
 use super::access::Access;
 use super::query::{Query, QueryData, QueryFilter, QueryState};
+use crate::pool::Pool as Workers;
 use crate::storage::event::EventQueue;
 use crate::storage::page::Pool;
 use crate::storage::store::ResourceSlot;
@@ -20,7 +21,15 @@ pub struct Run {
     pub tick: u64,
     pub stamp: Stamp,
     pub since: Stamp,
+    /// The pool, when the system runs alone in its batch: what
+    /// `par_pages` spreads over. Null otherwise.
+    pub(crate) pool: *const Workers,
 }
+
+// SAFETY: the pool is `Sync` and outlives every run that names it.
+unsafe impl Send for Run {}
+// SAFETY: as above.
+unsafe impl Sync for Run {}
 
 impl Run {
     /// The `since` of a system's first run: everything is new to it.
@@ -72,7 +81,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
     ) -> Query<'w, 's, D, F> {
         state.update(store);
         // SAFETY: the caller's.
-        unsafe { Query::new(store, state, run.stamp, run.since) }
+        unsafe { Query::new(store, state, run.stamp, run.since, run.pool) }
     }
 }
 

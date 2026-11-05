@@ -13,6 +13,7 @@ use core::marker::PhantomData;
 use super::access::Access;
 use super::param::Run;
 use crate::EntityId;
+use crate::pool::Pool;
 use crate::storage::layout::{Layout, same_fields};
 use crate::storage::table::{Table, TableMeta};
 use crate::storage::{Component, ComponentId, Stamp, Store};
@@ -540,7 +541,20 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     tables: Vec<u32>,
     /// The tables looked at.
     seen: usize,
+    /// The pages `par_pages` hands out, fetched before the work starts.
+    fetches: Fetches<D>,
 }
+
+/// Fetched pages kept between runs for their buffer: each entry is a table,
+/// a page and its fetch, valid only during the call that wrote it.
+struct Fetches<D: QueryData>(Vec<(u32, u32, D::Fetch<'static>)>);
+
+// SAFETY: the fetches are pointers into pages the query's access grants;
+// they are written and read only inside one `par_pages` call, whose jobs
+// each use their own.
+unsafe impl<D: QueryData> Send for Fetches<D> {}
+// SAFETY: as above.
+unsafe impl<D: QueryData> Sync for Fetches<D> {}
 
 impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub(crate) fn new(store: &mut Store, access: &mut Access) -> QueryState<D, F> {
@@ -551,6 +565,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             filter,
             tables: Vec::new(),
             seen: 0,
+            fetches: Fetches(Vec::new()),
         }
     }
 
@@ -569,9 +584,11 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 /// table creation order, then row order.
 pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
     store: &'w Store,
-    state: &'s QueryState<D, F>,
+    state: &'s mut QueryState<D, F>,
     stamp: Stamp,
     since: Stamp,
+    /// The pool `par_pages` runs on when the system runs alone, else null.
+    pool: *const Pool,
 }
 
 impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
@@ -580,22 +597,24 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// The query's access is granted for `'w`.
     pub(crate) unsafe fn new(
         store: &'w Store,
-        state: &'s QueryState<D, F>,
+        state: &'s mut QueryState<D, F>,
         stamp: Stamp,
         since: Stamp,
+        pool: *const Pool,
     ) -> Query<'w, 's, D, F> {
         Query {
             store,
             state,
             stamp,
             since,
+            pool,
         }
     }
 
     fn iter_unchecked(&self) -> QueryIter<'_, D, F> {
         QueryIter {
             store: self.store,
-            state: self.state,
+            state: &*self.state,
             stamp: self.stamp,
             since: self.since,
             t: 0,
@@ -630,7 +649,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// The pages in query order, each for a write in place: the unit of
     /// SIMD and of parallel work.
     pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
-        let (store, state, stamp, since) = (self.store, self.state, self.stamp, self.since);
+        let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
         state.tables.iter().flat_map(move |&t| {
             let table = &store.tables[t as usize];
             (0..table.pages())
@@ -645,6 +664,138 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
                     since,
                 })
         })
+    }
+
+    /// Fetches every kept page, in query order, into the state's buffer:
+    /// the one step that may copy a shared page or page table, done before
+    /// any worker starts.
+    fn fetch_all(&mut self) -> Vec<(u32, u32, D::Fetch<'static>)> {
+        let mut fetches = core::mem::take(&mut self.state.fetches.0);
+        fetches.clear();
+        for &t in &self.state.tables {
+            let table = &self.store.tables[t as usize];
+            for p in 0..table.pages() {
+                if F::page(&self.state.filter, table, p, self.since) {
+                    // SAFETY: the access is granted; each page once.
+                    let fetch = unsafe { D::fetch(&self.state.data, table, p, self.stamp) };
+                    // SAFETY: the same type but for its lifetime, which the
+                    // buffer outlives only unread: it is cleared before its
+                    // next use.
+                    let fetch =
+                        unsafe { core::mem::transmute_copy::<_, D::Fetch<'static>>(&fetch) };
+                    fetches.push((t, p as u32, fetch));
+                }
+            }
+        }
+        fetches
+    }
+
+    /// Runs `f` on every kept page, side by side on the pool when the
+    /// system runs alone in its batch, else in query order here. Pages are
+    /// disjoint, so the result is the same on any thread count.
+    pub fn par_pages(&mut self, f: impl Fn(Page<'_, D, F>) + Sync) {
+        let fetches = self.fetch_all();
+        let (store, state, since) = (self.store, &*self.state, self.since);
+        let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
+            table: &store.tables[t as usize],
+            state,
+            // SAFETY: back to the lifetime it was fetched for.
+            fetch: unsafe { core::mem::transmute_copy::<_, D::Fetch<'_>>(&fetch) },
+            p: p as usize,
+            since,
+        };
+        // SAFETY: null, or the schedule's pool, alive for the run.
+        let pool = unsafe { self.pool.as_ref() };
+        match pool.filter(|_| fetches.len() > 1) {
+            None => fetches.iter().for_each(|e| f(page(e))),
+            Some(pool) => {
+                let jobs = pool.threads().min(fetches.len()).min(MAX_JOBS);
+                let all = SendPtr(fetches.as_ptr());
+                let (f, page, n) = (&f, &page, fetches.len());
+                // Each job a fixed range: across ticks a thread keeps its
+                // pages in its core's cache.
+                let mut run: [Option<_>; MAX_JOBS] = core::array::from_fn(|_| None);
+                for (j, slot) in run.iter_mut().enumerate().take(jobs) {
+                    let range = j * n / jobs..(j + 1) * n / jobs;
+                    *slot = Some(move || {
+                        for i in range.clone() {
+                            // SAFETY: `i < n`; each job reads its own range.
+                            f(page(unsafe { all.at(i) }));
+                        }
+                    });
+                }
+                pool.run_beside(&mut run[..jobs], || ());
+            }
+        }
+        self.state.fetches.0 = fetches;
+    }
+
+    /// Folds every kept page into one value: each page from `init`, then
+    /// the pages' values combined pairwise in query order, a fixed tree, so
+    /// the result is the same on any thread count, floats included.
+    pub fn par_fold<T: Send>(
+        &mut self,
+        init: impl Fn() -> T + Sync,
+        fold: impl Fn(T, Page<'_, D, F>) -> T + Sync,
+        combine: impl Fn(T, T) -> T,
+    ) -> T {
+        let fetches = self.fetch_all();
+        let n = fetches.len();
+        let mut values: Vec<Option<T>> = (0..n).map(|_| None).collect();
+        let (store, state, since) = (self.store, &*self.state, self.since);
+        let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
+            table: &store.tables[t as usize],
+            state,
+            // SAFETY: back to the lifetime it was fetched for.
+            fetch: unsafe { core::mem::transmute_copy::<_, D::Fetch<'_>>(&fetch) },
+            p: p as usize,
+            since,
+        };
+        // SAFETY: null, or the schedule's pool, alive for the run.
+        let pool = unsafe { self.pool.as_ref() };
+        let jobs = pool.map_or(1, |p| p.threads()).min(n).min(MAX_JOBS);
+        match pool.filter(|_| jobs > 1) {
+            None => {
+                for (v, e) in values.iter_mut().zip(&fetches) {
+                    *v = Some(fold(init(), page(e)));
+                }
+            }
+            Some(pool) => {
+                let (init, fold, page) = (&init, &fold, &page);
+                let all = SendPtr(fetches.as_ptr());
+                let out = SendMut(values.as_mut_ptr());
+                let mut run: [Option<_>; MAX_JOBS] = core::array::from_fn(|_| None);
+                for (j, slot) in run.iter_mut().enumerate().take(jobs) {
+                    let range = j * n / jobs..(j + 1) * n / jobs;
+                    *slot = Some(move || {
+                        for i in range.clone() {
+                            // SAFETY: `i < n`, in this job's range alone, so
+                            // its value is written once, by it.
+                            unsafe { out.write(i, Some(fold(init(), page(all.at(i))))) };
+                        }
+                    });
+                }
+                pool.run_beside(&mut run[..jobs], || ());
+            }
+        }
+        self.state.fetches.0 = fetches;
+        // The fixed tree: neighbours combined level by level.
+        let mut level: Vec<T> = values.into_iter().map(|v| v.expect("folded")).collect();
+        if level.is_empty() {
+            return init();
+        }
+        while level.len() > 1 {
+            let mut next = Vec::with_capacity(level.len().div_ceil(2));
+            let mut it = level.into_iter();
+            while let Some(a) = it.next() {
+                next.push(match it.next() {
+                    Some(b) => combine(a, b),
+                    None => a,
+                });
+            }
+            level = next;
+        }
+        level.pop().expect("one value")
     }
 
     /// The entities it holds.
@@ -696,6 +847,63 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         // SAFETY: the access is granted, and `&mut self` keeps the item
         // alone.
         unsafe { Some(D::item(D::fetch(&self.state.data, table, p, self.stamp), r)) }
+    }
+}
+
+/// The most jobs one parallel call posts.
+const MAX_JOBS: usize = 64;
+
+/// A pointer jobs share, each reading its own part.
+struct SendPtr<T>(*const T);
+
+impl<T> Clone for SendPtr<T> {
+    fn clone(&self) -> SendPtr<T> {
+        *self
+    }
+}
+
+impl<T> Copy for SendPtr<T> {}
+
+impl<T> SendPtr<T> {
+    /// # Safety
+    ///
+    /// `i` is in the buffer, which outlives the reference.
+    unsafe fn at<'a>(self, i: usize) -> &'a T {
+        // SAFETY: the caller's.
+        unsafe { &*self.0.add(i) }
+    }
+}
+
+// SAFETY: the jobs sharing it read disjoint parts, while the call that made
+// it waits for them.
+unsafe impl<T> Send for SendPtr<T> {}
+// SAFETY: as above.
+unsafe impl<T> Sync for SendPtr<T> {}
+
+/// A buffer jobs write, each its own claimed slots.
+struct SendMut<T>(*mut T);
+
+impl<T> Clone for SendMut<T> {
+    fn clone(&self) -> SendMut<T> {
+        *self
+    }
+}
+
+impl<T> Copy for SendMut<T> {}
+
+// SAFETY: each slot is written by the one job that claimed it, while the
+// call that made the pointer waits for them.
+unsafe impl<T: Send> Send for SendMut<T> {}
+// SAFETY: as above.
+unsafe impl<T: Send> Sync for SendMut<T> {}
+
+impl<T> SendMut<T> {
+    /// # Safety
+    ///
+    /// Slot `i` is in the buffer and claimed by the caller alone.
+    unsafe fn write(self, i: usize, value: T) {
+        // SAFETY: the caller's; the slot holds a value to replace.
+        unsafe { *self.0.add(i) = value };
     }
 }
 

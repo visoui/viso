@@ -253,3 +253,119 @@ fn a_held_revision_keeps_its_values() {
     assert_eq!(s.resource::<Log>().unwrap().0.len(), 2);
     assert_ne!(before.hash(), s.hash());
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Sum(f32);
+
+impl Resource for Sum {
+    const NAME: &'static str = "sched::Sum";
+}
+
+fn par_movement(mut q: Query<(&mut Pos, &Vel)>, dt: Res<Dt>) {
+    let dt = dt.0;
+    q.par_pages(|page| {
+        for (mut p, v) in page.iter_mut() {
+            p.at += v.v * dt;
+            p.at.y = (p.at.y * 1.37).sin();
+        }
+    });
+}
+
+fn par_sum(mut q: Query<&Pos>, mut sum: ResMut<Sum>) {
+    sum.0 = q.par_fold(
+        || 0.0f32,
+        |acc, page| {
+            page.iter_mut()
+                .fold(acc, |a, p| a + p.at.x * 0.001 + p.at.y)
+        },
+        |a, b| a + b,
+    );
+}
+
+fn churn(cmds: &mut Commands, q: Query<(EntityId, &Hp)>, dt: Res<Dt>) {
+    for (id, hp) in q.iter() {
+        if hp.hp <= 0 {
+            cmds.despawn(id);
+        }
+    }
+    let v = Vel {
+        v: Vec3::new(dt.0, 0.5, 0.0),
+    };
+    cmds.spawn((
+        Pos {
+            at: Vec3::new(1.0, 2.0, 3.0),
+        },
+        v,
+        Hp { hp: 3 },
+    ));
+}
+
+fn wear(mut q: Query<&mut Hp, Changed<Hp>>, mut hits: EventWriter<Hit>) {
+    q.for_each(|hp| {
+        hp.hp -= 1;
+    });
+    hits.send(Hit {
+        who: EntityId::new(1, 0),
+        damage: 2,
+    });
+}
+
+fn tally(hits: Events<Hit>, mut log: ResMut<Log>) {
+    let n: i32 = hits.iter().map(|h| h.damage).sum();
+    log.0.push(alloc::format!("{n}"));
+}
+
+fn run_ticks(threads: usize) -> (u64, f32, Vec<String>) {
+    let mut s = Store::new();
+    for i in 0..20_000 {
+        let p = Pos {
+            at: Vec3::new(i as f32 * 0.25, 0.0, 0.0),
+        };
+        let v = Vel {
+            v: Vec3::new(1.0, (i % 7) as f32, 0.0),
+        };
+        match i % 3 {
+            0 => s.spawn((p, v)),
+            1 => s.spawn((p, v, Hp { hp: i % 5 })),
+            _ => s.spawn((p,)),
+        };
+    }
+    s.insert_resource(Dt(1.0 / 60.0));
+    s.insert_resource(Log::default());
+    s.insert_resource(Sum::default());
+    let mut sched = Schedule::new();
+    sched.set_threads(threads);
+    sched.add_systems(FixedUpdate, par_movement);
+    sched.add_systems(FixedUpdate, wear);
+    sched.add_systems(FixedUpdate, churn.after(wear));
+    sched.add_systems(FixedUpdate, tally.after(wear));
+    sched.add_systems(FixedUpdate, par_sum.after(par_movement));
+    // Alone in their batches, these spread their pages over the pool.
+    sched.add_systems(PostPhysics, par_movement);
+    sched.add_systems(PostPhysics, par_sum.after(par_movement));
+    for tick in 1..=30 {
+        sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+        sched.run::<PostPhysics>(&mut s, tick).unwrap();
+    }
+    if threads > 1 {
+        assert_eq!(sched.batches::<FixedUpdate>()[0].len(), 2);
+        assert_eq!(sched.batches::<PostPhysics>().len(), 2);
+    }
+    (
+        s.hash(),
+        s.resource::<Sum>().unwrap().0,
+        s.resource::<Log>().unwrap().0.clone(),
+    )
+}
+
+#[test]
+fn every_thread_count_gives_the_same_world() {
+    let one = run_ticks(1);
+    assert!(one.1 != 0.0 && one.2.len() == 30);
+    for threads in [2, 4, 7] {
+        let many = run_ticks(threads);
+        assert_eq!(many.0, one.0, "{threads} threads");
+        assert_eq!(many.1.to_bits(), one.1.to_bits(), "{threads} threads");
+        assert_eq!(many.2, one.2);
+    }
+}
