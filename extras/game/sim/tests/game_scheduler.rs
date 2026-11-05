@@ -238,21 +238,48 @@ fn a_faulting_hook_is_rolled_back_and_the_next_system_runs() {
     assert_eq!(state(&game, "C", "n"), Value::Int(1));
 }
 
+const FUEL: &str = r#"
+system Heavy implements FixedUpdate {
+    state n = 0;
+    action fixed_update(frame: FixedFrame) {
+        n += 1;
+        for i in 0..1000 { n = (n + i) % 7; }
+    }
+}
+
+@after(Heavy)
+system Light implements FixedUpdate {
+    state ticks = 0;
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+    }
+}
+"#;
+
 #[test]
-fn an_exhausted_tick_budget_skips_the_rest_of_the_tick() {
-    let mut game = scheduler(module(GAME));
+fn a_hook_out_of_fuel_faults_alone_and_the_tick_runs_on() {
+    let mut game = scheduler(module(FUEL));
     game.set_budget(Budget {
-        instructions: 3,
+        instructions: 400,
         ..Budget::default()
     });
-    assert_eq!(game.frame(0.25), 1);
+    game.set_tick_fuel_warning(Some(300));
+    game.step(3);
     let faults = game.take_faults();
     assert_eq!(
-        faults.first().map(|f| (f.system, f.code)),
-        Some((0, "E9102"))
+        faults
+            .iter()
+            .map(|f| (f.system, f.tick, f.code))
+            .collect::<Vec<_>>(),
+        [(0, 0, "E9102"), (0, 1, "E9102"), (0, 2, "E9102")]
     );
-    assert_eq!(state(&game, "Scoring", "ticks"), Value::Int(0));
-    assert_eq!(game.clock().tick(), 1);
+    // The heavy hook is undone each tick; the light one after it runs.
+    assert_eq!(state(&game, "Heavy", "n"), Value::Int(0));
+    assert_eq!(state(&game, "Light", "ticks"), Value::Int(3));
+    assert!(game.tick_fuel() > 400, "{}", game.tick_fuel());
+    let warnings = game.take_fuel_warnings();
+    assert_eq!(warnings.iter().map(|w| w.0).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(game.take_fuel_warnings().is_empty());
 }
 
 #[test]

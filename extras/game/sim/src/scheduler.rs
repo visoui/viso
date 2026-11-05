@@ -50,8 +50,8 @@ pub struct SystemFault {
     /// The tick it ran in, the tick the frame ended at for a `FrameUpdate`,
     /// or the tick the game starts at for a `Startup`.
     pub tick: u64,
-    /// The stable diagnostic code: `E9102` when the tick's shared budget ran
-    /// out, otherwise the fault's own.
+    /// The stable diagnostic code: `E9102` when a tick's hook ran out of
+    /// fuel, otherwise the fault's own.
     pub code: &'static str,
     /// The fault.
     pub fault: Fault,
@@ -192,14 +192,15 @@ pub enum Committed {
 ///
 /// Each system is one [`Instance`] created when the scheduler is, which then
 /// runs every `Startup` hook (a `QuickGame.start` among them) once before the
-/// first tick, on one shared budget; a fault there fails the whole start, and
+/// first tick, each on its own budget; a fault there fails the whole start, and
 /// the commands the start issued are delivered only once it succeeded,
 /// before the first tick's. A `QuickGame.fixed` runs as a `FixedUpdate`.
 /// Hooks run in [`Module::systems`](viso_behavior::Module::systems) order, which the
 /// compiler sorts by `@after`/`@before`. Every hook call is its own transaction: a fault
 /// discards that call's state writes, is recorded as a [`SystemFault`], and the
-/// next system still runs, except when the shared budget ran out, which skips
-/// the rest of the tick (`E9102`) or frame.
+/// next system still runs. Each hook call has its own fuel, the budget: one
+/// that runs out faults alone (`E9102` in a tick); the tick's total is a
+/// diagnostic ([`tick_fuel`](Scheduler::tick_fuel)), never a cut-off.
 ///
 /// The systems share one [`GameWorld`], which their Simulation hooks reach as
 /// `frame.world`, `cx.world` or `event.world` and write through commands. One
@@ -237,6 +238,11 @@ pub struct Scheduler {
     build: u64,
     clock: Clock,
     budget: Budget,
+    /// The fuel the running tick's hooks spent so far, and the last tick's.
+    fuel: u64,
+    last_fuel: u64,
+    fuel_warning: Option<u64>,
+    fuel_warnings: Vec<(u64, u64)>,
     instances: Vec<Instance>,
     hooks: Hooks,
     cx: Contexts,
@@ -350,6 +356,10 @@ impl Scheduler {
             .map(|p| Persistence::new(p, u64::from(module.tick_rate())));
         Ok(Scheduler {
             budget: vm.budget(),
+            fuel: 0,
+            last_fuel: 0,
+            fuel_warning: None,
+            fuel_warnings: Vec::new(),
             build: build_hash(&module),
             vm,
             hooks: Hooks::of(&module),
@@ -744,7 +754,7 @@ impl Scheduler {
         let _ = self.world.bind_records(self.vm.module());
     }
 
-    /// Runs every start hook in system order on one shared budget, then
+    /// Runs every start hook in system order, each on its own budget, then
     /// commits their world commands, leaving the Presentation commands they
     /// issued queued; the first fault ends the start and discards both.
     fn run_start(&mut self) -> Result<(), SystemFault> {
@@ -759,7 +769,6 @@ impl Scheduler {
         self.world.begin_start(tick);
         self.sequences.fill(0);
         object::<GameStart>(&self.cx.game_start).tick.set(tick);
-        let mut left = self.budget;
         self.vm.defer_presentation(true);
         let faults = self.faults.len();
         for i in 0..self.hooks.start.len() {
@@ -769,7 +778,8 @@ impl Scheduler {
             } else {
                 self.cx.game_start.clone()
             };
-            if !self.run_hook(hook, arg, &mut left, Phase::Start) || self.faults.len() > faults {
+            self.run_hook(hook, arg, Phase::Start);
+            if self.faults.len() > faults {
                 break;
             }
         }
@@ -1004,14 +1014,33 @@ impl Scheduler {
         self.vm.services_mut()
     }
 
-    /// The budget each tick's hooks share, and each frame's.
+    /// The budget each hook call runs on: its fuel (`hook_fuel`), native
+    /// calls, memory and depth.
     pub fn budget(&self) -> Budget {
         self.budget
     }
 
-    /// Replaces the shared budget.
+    /// Replaces each hook call's budget.
     pub fn set_budget(&mut self, budget: Budget) {
         self.budget = budget;
+    }
+
+    /// The fuel the last tick's hooks spent together (`game.tick_fuel`): a
+    /// diagnostic, never a cut-off.
+    pub fn tick_fuel(&self) -> u64 {
+        self.last_fuel
+    }
+
+    /// Warns of each tick whose hooks spend more than `limit` fuel together
+    /// (`[simulation] tick_fuel`), or of none.
+    pub fn set_tick_fuel_warning(&mut self, limit: Option<u64>) {
+        self.fuel_warning = limit;
+    }
+
+    /// The ticks over the tick-fuel warning since the last call, with the
+    /// fuel each spent.
+    pub fn take_fuel_warnings(&mut self) -> Vec<(u64, u64)> {
+        mem::take(&mut self.fuel_warnings)
     }
 
     /// The instance of system `system`.
@@ -1373,16 +1402,10 @@ impl Scheduler {
         frame.alpha.set(self.clock.alpha());
         let (dt, alpha) = (frame.dt.get() as f32, frame.alpha.get());
         self.stage.borrow_mut().begin_frame();
-        let mut left = self.budget;
-        if !self.deliver_audio_events(&mut left) {
-            self.stage.borrow_mut().end_frame(dt, &self.world, alpha);
-            return;
-        }
+        self.deliver_audio_events();
         for i in 0..self.hooks.frame.len() {
             let arg = self.cx.render_frame.clone();
-            if !self.run_hook(self.hooks.frame[i], arg, &mut left, Phase::Frame) {
-                break;
-            }
+            self.run_hook(self.hooks.frame[i], arg, Phase::Frame);
         }
         self.stage.borrow_mut().end_frame(dt, &self.world, alpha);
     }
@@ -1406,20 +1429,14 @@ impl Scheduler {
     }
 
     /// Hands every event the audio thread sent to the `AudioListener`s, in
-    /// the order sent and then system order; false when the frame's budget
-    /// ran out.
-    fn deliver_audio_events(&mut self, left: &mut Budget) -> bool {
+    /// the order sent and then system order.
+    fn deliver_audio_events(&mut self) {
         if self.hooks.listen.is_empty() {
-            return true;
+            return;
         }
-        loop {
-            let Some(event) = next_audio_event(self.vm.services_mut()) else {
-                return true;
-            };
+        while let Some(event) = next_audio_event(self.vm.services_mut()) {
             for i in 0..self.hooks.listen.len() {
-                if !self.run_hook(self.hooks.listen[i], Value::Int(event), left, Phase::Frame) {
-                    return false;
-                }
+                self.run_hook(self.hooks.listen[i], Value::Int(event), Phase::Frame);
             }
         }
     }
@@ -1486,11 +1503,10 @@ impl Scheduler {
         }
         self.world.begin_tick(tick);
         mem::swap(&mut self.collisions, &mut self.delivering);
-        let mut left = self.budget;
         self.sequences.fill(0);
         self.vm.defer_presentation(true);
         self.systems.hold_awake(true);
-        let mut running = true;
+        self.fuel = 0;
         for i in 0..self.hooks.fixed.len() {
             let hook = self.hooks.fixed[i];
             let arg = if hook.quick {
@@ -1498,48 +1514,38 @@ impl Scheduler {
             } else {
                 self.cx.fixed_frame.clone()
             };
-            if !self.run_hook(hook, arg, &mut left, Phase::Tick) {
-                running = false;
-                break;
-            }
+            self.run_hook(hook, arg, Phase::Tick);
         }
-        if running {
-            self.run_systems(FixedUpdate::PHASE);
-        } else {
-            self.world.commit();
-        }
-        if running && (!self.hooks.pre.is_empty() || self.systems.runs(PrePhysics::PHASE)) {
+        self.run_systems(FixedUpdate::PHASE);
+        if !self.hooks.pre.is_empty() || self.systems.runs(PrePhysics::PHASE) {
             self.world.enter(PRE_PHASE);
-            running = self.run_phase(Around::Pre, &mut left);
-            match running {
-                true => self.run_systems(PrePhysics::PHASE),
-                false => self.world.commit(),
-            }
+            self.run_phase(Around::Pre);
+            self.run_systems(PrePhysics::PHASE);
         }
         // Children stand where their parents' poses put them.
         self.world.propagate();
         self.world
             .step(self.clock.fixed_dt() as f32, &mut self.delivering);
-        if running && self.systems.runs(PhysicsPhase::PHASE) {
+        if self.systems.runs(PhysicsPhase::PHASE) {
             self.world.enter(PHYSICS_PHASE);
             self.run_systems(PhysicsPhase::PHASE);
         }
         self.world.propagate();
-        if running && (!self.hooks.collision.is_empty() || self.systems.runs(Collision::PHASE)) {
+        if !self.hooks.collision.is_empty() || self.systems.runs(Collision::PHASE) {
             self.world.enter(COLLISION_PHASE);
-            running = self.deliver_collisions(tick, &mut left);
-            match running {
-                true => self.run_systems(Collision::PHASE),
-                false => self.world.commit(),
-            }
+            self.deliver_collisions(tick);
+            self.run_systems(Collision::PHASE);
         }
-        if running && (!self.hooks.post.is_empty() || self.systems.runs(PostPhysics::PHASE)) {
+        if !self.hooks.post.is_empty() || self.systems.runs(PostPhysics::PHASE) {
             self.world.enter(POST_PHASE);
-            running = self.run_phase(Around::Post, &mut left);
-            match running {
-                true => self.run_systems(PostPhysics::PHASE),
-                false => self.world.commit(),
-            }
+            self.run_phase(Around::Post);
+            self.run_systems(PostPhysics::PHASE);
+        }
+        self.last_fuel = self.fuel;
+        if let Some(limit) = self.fuel_warning
+            && self.fuel > limit
+        {
+            self.fuel_warnings.push((tick, self.fuel));
         }
         self.systems.hold_awake(false);
         self.vm.defer_presentation(false);
@@ -1688,9 +1694,8 @@ impl Scheduler {
         }
     }
 
-    /// Runs the `PrePhysics` or `PostPhysics` hooks in system order; false
-    /// when the tick's budget ran out.
-    fn run_phase(&mut self, around: Around, left: &mut Budget) -> bool {
+    /// Runs the `PrePhysics` or `PostPhysics` hooks in system order.
+    fn run_phase(&mut self, around: Around) {
         let count = match around {
             Around::Pre => self.hooks.pre.len(),
             Around::Post => self.hooks.post.len(),
@@ -1701,17 +1706,13 @@ impl Scheduler {
                 Around::Post => self.hooks.post[i],
             };
             let arg = self.cx.fixed_frame.clone();
-            if !self.run_hook(hook, arg, left, Phase::Tick) {
-                return false;
-            }
+            self.run_hook(hook, arg, Phase::Tick);
         }
-        true
     }
 
     /// Hands each contact of the tick to every `CollisionListener`, in the
-    /// module's [`CollisionDelivery`] order; false when the tick's budget ran
-    /// out.
-    fn deliver_collisions(&mut self, tick: u64, left: &mut Budget) -> bool {
+    /// module's [`CollisionDelivery`] order.
+    fn deliver_collisions(&mut self, tick: u64) {
         self.deliveries = 0;
         let (events, listeners) = (self.delivering.len(), self.hooks.collision.len());
         let major = self.vm.module().collision_delivery();
@@ -1731,12 +1732,9 @@ impl Scheduler {
                 event.first.set(first);
                 event.second.set(second);
                 let arg = self.cx.collision_event.clone();
-                if !self.run_hook(self.hooks.collision[l], arg, left, Phase::Collision) {
-                    return false;
-                }
+                self.run_hook(self.hooks.collision[l], arg, Phase::Collision);
             }
         }
-        true
     }
 
     /// Loads every `@persist` state from the store before the start: a
@@ -1870,10 +1868,11 @@ impl Scheduler {
         self.commands = commands;
     }
 
-    /// Runs one hook on what is left of the shared budget; false when the
-    /// budget ran out.
-    fn run_hook(&mut self, hook: Hook, arg: Value, left: &mut Budget, phase: Phase) -> bool {
-        self.vm.set_budget(*left);
+    /// Runs one hook on its own fuel, the budget: one that runs out faults
+    /// alone (`E9102` in a tick), undone like any fault, and the next hook
+    /// runs. A tick's hooks add their fuel to the tick's.
+    fn run_hook(&mut self, hook: Hook, arg: Value, phase: Phase) {
+        self.vm.set_budget(self.budget);
         let mark = (phase != Phase::Frame).then(|| {
             let order = match phase {
                 Phase::Collision => {
@@ -1891,8 +1890,9 @@ impl Scheduler {
             self.world.close(mark, result.is_ok());
         }
         let cost = self.vm.cost();
-        left.instructions = left.instructions.saturating_sub(cost.instructions);
-        left.native_calls = left.native_calls.saturating_sub(cost.native_calls);
+        if phase != Phase::Frame {
+            self.fuel = self.fuel.saturating_add(cost.instructions);
+        }
         if mark.is_some() {
             let tick = self.clock.tick();
             let sequence = &mut self.sequences[hook.system];
@@ -1907,7 +1907,7 @@ impl Scheduler {
             }
         }
         let Err(fault) = result else {
-            return true;
+            return;
         };
         let exhausted = matches!(
             fault.kind,
@@ -1923,7 +1923,6 @@ impl Scheduler {
             code,
             fault,
         });
-        !exhausted
     }
 }
 
