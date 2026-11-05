@@ -605,3 +605,65 @@ fn stamps_order_by_tick_then_phase_then_system() {
     assert!(Stamp::commit(7, 2) < Stamp::at(7, 3, 0));
     assert!(Stamp::commit(7, 255) < Stamp::at(8, 0, 0));
 }
+
+#[test]
+fn an_aborted_transaction_leaves_the_store_as_it_was() {
+    let (mut s, ids) = churned();
+    let hit = s.register_event::<Hit>().unwrap();
+    let hp = s.component::<Hp>().unwrap();
+    let p = s.component::<Pos>().unwrap();
+    let gold = s.register_resource::<Gold>();
+    let before = s.hash();
+    let held = s.clone();
+    let encoded = s.encode();
+    let mut log = UndoLog::new();
+    let mut txn = s.transaction(&mut log, Stamp(20));
+    // The same row twice: the earliest value comes back.
+    assert!(txn.set_field::<i64>(ids[1], hp, 1, 99));
+    assert!(txn.set_field::<i64>(ids[1], hp, 1, 98));
+    let mut rec = [0u8; 16];
+    rec[0] = 1;
+    assert!(txn.set_record(ids[4], hp, &rec));
+    assert!(!txn.set_record(ids[4], hp, &[2u8; 16]));
+    txn.update::<()>(p, |_, _, new| {
+        new[0] ^= 0x40;
+        Ok(())
+    })
+    .unwrap();
+    assert!(txn.set_field(ids[2], p, 0, Vec3::new(-7.0, 0.0, 0.0)));
+    for _ in 0..1500 {
+        txn.send_record(hit, &[0u8; 12]);
+    }
+    txn.resource_mut::<Gold>(gold).unwrap().0 = 7;
+    txn.abort();
+    assert_eq!(s.hash(), before);
+    assert_eq!(s.encode(), encoded);
+    assert_eq!(held.hash(), before);
+    assert_eq!(s.resource::<Gold>(), Some(&Gold(42)));
+    assert_eq!(s.read::<Hit>(Stamp(0)).count(), 2500);
+
+    // Committed, the writes stay and tracked rows are stamped.
+    let mut txn = s.transaction(&mut log, Stamp(21));
+    assert!(txn.set_field(ids[2], p, 0, Vec3::new(2.0, 5.0, 0.0)));
+    txn.commit();
+    assert_eq!(s.get::<Pos>(ids[2]).unwrap().at.y, 5.0);
+    assert_eq!(changed(&s, 20), vec![2.0]);
+}
+
+#[test]
+fn an_update_that_fails_writes_nothing() {
+    let (mut s, _) = churned();
+    let p = s.component::<Pos>().unwrap();
+    let before = s.hash();
+    let mut log = UndoLog::new();
+    let mut txn = s.transaction(&mut log, Stamp(20));
+    let mut n = 0;
+    let r = txn.update(p, |_, _, new| {
+        n += 1;
+        new[0] = 0xff;
+        if n == 1000 { Err("fault") } else { Ok(()) }
+    });
+    assert_eq!(r, Err("fault"));
+    txn.commit();
+    assert_eq!(s.hash(), before);
+}

@@ -6,7 +6,7 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use viso_game::schedule::{FixedUpdate, Query, Schedule};
-use viso_game::storage::{Stamp, Store};
+use viso_game::storage::{Stamp, Store, UndoLog};
 use viso_math::Vec3;
 
 viso_game::component! {
@@ -213,6 +213,40 @@ fn bench(c: &mut Criterion) {
             })
         });
     }
+    let pos = s.component::<Pos>().unwrap();
+    let mut log = UndoLog::new();
+    for abort in [false, true] {
+        let name = if abort {
+            "txn/write_1k_abort"
+        } else {
+            "txn/write_1k_commit"
+        };
+        c.bench_function(name, |b| {
+            b.iter(|| {
+                stamp += 1;
+                let mut txn = s.transaction(&mut log, Stamp(stamp));
+                for &id in ids.iter().step_by(100) {
+                    txn.set_field(id, pos, 0, Vec3::new(1.0, 2.0, 3.0));
+                }
+                match abort {
+                    true => txn.abort(),
+                    false => txn.commit(),
+                }
+            })
+        });
+    }
+    c.bench_function("txn/update_all", |b| {
+        b.iter(|| {
+            stamp += 1;
+            let mut txn = s.transaction(&mut log, Stamp(stamp));
+            txn.update::<()>(pos, |_, _, new| {
+                new[4] ^= 1;
+                Ok(())
+            })
+            .unwrap();
+            txn.commit();
+        })
+    });
     let bytes = s.encode();
     c.bench_function("storage/encode", |b| b.iter(|| s.encode()));
     c.bench_function("storage/restore", |b| b.iter(|| s.restore(&bytes).unwrap()));

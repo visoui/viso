@@ -107,6 +107,25 @@ impl EventQueue {
         }
     }
 
+    /// Drops the events from the `len`th kept one on: what a faulted hook
+    /// sent.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        let mut total = self.len();
+        while let Some(back) = self.pages.back_mut() {
+            let n = back.len() as usize;
+            if total - n >= len {
+                total -= n;
+                self.pages.pop_back();
+                continue;
+            }
+            if total > len {
+                let stamp = back.stamp();
+                back.write(stamp).set_len((n - (total - len)) as u32);
+            }
+            break;
+        }
+    }
+
     /// Hashes every kept event, its stamp and record, into `h`.
     pub(crate) fn hash(&self, layout: &Layout, h: &mut Hasher, scratch: &mut Vec<u8>) {
         h.word(self.pages.len() as u64);

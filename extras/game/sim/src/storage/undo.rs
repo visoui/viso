@@ -1,0 +1,400 @@
+//! Transactions: what a `.vs` hook writes, undone if it faults.
+//!
+//! Every row write appends the old record to a log first, with the row's
+//! stamp and its page's, so undo is O(writes): replaying the log backwards
+//! restores each row's earliest value, stamps included, without marking
+//! which rows were seen. An `update` writes its results into fresh pages
+//! and swaps them in once every row is done, logging the pages it replaced;
+//! a fault before the swap drops the fresh pages. Events sent and resources
+//! written are logged by the queue's length and the resource's old value.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use super::layout::{FieldType, Layout, same_fields, valid_record};
+use super::page::PageRef;
+use super::store::ResourceSlot;
+use super::table::Column;
+use super::{ComponentId, EventId, Resource, ResourceId, Stamp, Store};
+use crate::EntityId;
+
+enum Undo {
+    /// Row `row` of `column` of `table` held the `size` bytes at `at` of the
+    /// log, its row stamp `row_stamp` if tracked, its page stamp `page`.
+    Row {
+        table: u32,
+        column: u32,
+        row: u32,
+        at: u32,
+        size: u32,
+        row_stamp: Option<Stamp>,
+        page: Stamp,
+    },
+    /// Page `p` of `column` of `table` was these pages before an update.
+    Page {
+        table: u32,
+        column: u32,
+        p: u32,
+        records: PageRef,
+        stamps: Option<PageRef>,
+    },
+    /// The queue of `event` held `len` events.
+    Events { event: u32, len: u32 },
+    /// The resource was this.
+    Resource { id: u32, old: Option<ResourceSlot> },
+}
+
+/// A hook's log, kept between hooks for its buffers.
+#[derive(Default)]
+pub struct UndoLog {
+    entries: Vec<Undo>,
+    bytes: Vec<u8>,
+    /// The event types whose length is logged.
+    events: Vec<u32>,
+    /// The resources whose value is logged.
+    resources: Vec<u32>,
+}
+
+impl UndoLog {
+    pub fn new() -> UndoLog {
+        UndoLog::default()
+    }
+
+    /// The writes logged.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes.clear();
+        self.events.clear();
+        self.resources.clear();
+    }
+}
+
+/// A hook's writes to a store, undone by [`abort`](Txn::abort).
+pub struct Txn<'a> {
+    store: &'a Store,
+    log: &'a mut UndoLog,
+    stamp: Stamp,
+}
+
+impl Store {
+    /// A transaction over this store, its writes at `stamp`.
+    pub fn transaction<'a>(&'a mut self, log: &'a mut UndoLog, stamp: Stamp) -> Txn<'a> {
+        // SAFETY: `&mut self` grants everything.
+        unsafe { Txn::shared(self, log, stamp) }
+    }
+}
+
+impl<'a> Txn<'a> {
+    /// A transaction over a store a batch shares.
+    ///
+    /// # Safety
+    ///
+    /// While it lives, the columns, queues and resources it writes are the
+    /// caller's alone, as the hook's access set grants them.
+    pub unsafe fn shared(store: &'a Store, log: &'a mut UndoLog, stamp: Stamp) -> Txn<'a> {
+        log.clear();
+        Txn { store, log, stamp }
+    }
+
+    fn column(&mut self, table: u32, column: usize) -> &mut Column {
+        // SAFETY: the transaction's grant.
+        unsafe { self.store.tables[table as usize].cell(column).write() }
+    }
+
+    /// Where `id`'s record of `c` is: its table, column and row.
+    fn locate(&self, id: EntityId, c: ComponentId) -> Option<(u32, usize, u32)> {
+        let (t, row) = self.store.directory.get(id)?;
+        let column = self.store.tables[t as usize].meta.column(c)?;
+        Some((t, column, row))
+    }
+
+    /// Row `row` of `column` for a write, its old record logged.
+    fn row_for_write(&mut self, t: u32, column: usize, row: u32) -> *mut u8 {
+        let store = self.store;
+        let table = &store.tables[t as usize];
+        let (p, r) = table.split(row);
+        let size = table.meta.columns[column].1 as usize;
+        let at = self.log.bytes.len();
+        // SAFETY: the row is a written record of `size` bytes.
+        let old = unsafe { core::slice::from_raw_parts(table.row_ptr(column, row), size) };
+        self.log.bytes.extend_from_slice(old);
+        self.log.entries.push(Undo::Row {
+            table: t,
+            column: column as u32,
+            row,
+            at: at as u32,
+            size: size as u32,
+            row_stamp: table.row_stamps(column, p).map(|s| s[r]),
+            page: table.column_page(column, p).stamp(),
+        });
+        let stamp = self.stamp;
+        let mut page = self.column(t, column).page_mut(p, stamp);
+        // SAFETY: row `r` of the page.
+        unsafe { page.ptr_mut().add(r * size) }
+    }
+
+    /// Stamps row `row` of a tracked `column` if its record now differs
+    /// from `old`.
+    fn settle(&mut self, t: u32, column: usize, row: u32, layout: &Layout, old: *const u8) {
+        let store = self.store;
+        let table = &store.tables[t as usize];
+        if !table.is_tracked(column) {
+            return;
+        }
+        // SAFETY: both are records of the layout.
+        if unsafe { same_fields(layout, old, table.row_ptr(column, row)) } {
+            return;
+        }
+        let (p, r) = table.split(row);
+        let stamp = self.stamp;
+        self.column(t, column).mark(p, r, stamp);
+    }
+
+    /// Sets `id`'s `c` to the record `bytes`; false if `id` lacks it or the
+    /// bytes are no record of it.
+    pub fn set_record(&mut self, id: EntityId, c: ComponentId, bytes: &[u8]) -> bool {
+        let layout = self.store.registry.layout(c);
+        if !valid_record(layout, bytes) {
+            return false;
+        }
+        let Some((t, column, row)) = self.locate(id, c) else {
+            return false;
+        };
+        let dst = self.row_for_write(t, column, row);
+        let old = self.log.bytes.len() - bytes.len();
+        // SAFETY: a record of `c`.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        let old = self.log.bytes[old..].as_ptr();
+        self.settle(t, column, row, layout, old);
+        true
+    }
+
+    /// Sets field `field` of `id`'s `c`, if it is an `F`.
+    pub fn set_field<F: FieldType>(
+        &mut self,
+        id: EntityId,
+        c: ComponentId,
+        field: usize,
+        value: F,
+    ) -> bool {
+        let layout = self.store.registry.layout(c);
+        let Some(f) = layout.fields.get(field).filter(|f| f.kind == F::KIND) else {
+            return false;
+        };
+        let offset = f.offset as usize;
+        let Some((t, column, row)) = self.locate(id, c) else {
+            return false;
+        };
+        let dst = self.row_for_write(t, column, row);
+        let size = layout.size as usize;
+        let old = self.log.bytes.len() - size;
+        // SAFETY: the field is an `F`, aligned for its kind.
+        unsafe { dst.add(offset).cast::<F>().write(value) };
+        let old = self.log.bytes[old..].as_ptr();
+        self.settle(t, column, row, layout, old);
+        true
+    }
+
+    /// Sends the record `bytes` of event type `e`; false if it is no record
+    /// of it.
+    pub fn send_record(&mut self, e: EventId, bytes: &[u8]) -> bool {
+        if !valid_record(self.store.registry.event_layout(e), bytes) {
+            return false;
+        }
+        // SAFETY: the transaction's grant.
+        let queue = unsafe { self.store.events[e.0 as usize].write() };
+        if !self.log.events.contains(&e.0) {
+            self.log.events.push(e.0);
+            self.log.entries.push(Undo::Events {
+                event: e.0,
+                len: queue.len() as u32,
+            });
+        }
+        let dst = queue.push(&self.store.pool, self.stamp);
+        // SAFETY: room for the record.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        true
+    }
+
+    /// Resource `R` for a write, its old value logged on the first.
+    pub fn resource_mut<R: Resource>(&mut self, id: ResourceId) -> Option<&mut R> {
+        // SAFETY: the transaction's grant.
+        let slot = unsafe { self.store.resources.get(id.0 as usize)?.write() };
+        if !self.log.resources.contains(&id.0) {
+            self.log.resources.push(id.0);
+            self.log.entries.push(Undo::Resource {
+                id: id.0,
+                old: slot.clone(),
+            });
+        }
+        let slot = slot.as_mut()?;
+        slot.stamp = self.stamp;
+        *slot.hash.get_mut() = 0;
+        if Arc::get_mut(&mut slot.value).is_none() {
+            let copy: R = slot.value.downcast_ref::<R>()?.clone();
+            slot.value = Arc::new(copy);
+        }
+        Arc::get_mut(&mut slot.value)?.downcast_mut()
+    }
+
+    /// Writes every record of `c` anew: `f` gets each entity, its record
+    /// and the new record (a copy of the old) to write. The results go into
+    /// fresh pages, swapped in when `f` has run over every row; if `f`
+    /// returns `Err`, nothing is written and the error comes back.
+    pub fn update<E>(
+        &mut self,
+        c: ComponentId,
+        mut f: impl FnMut(EntityId, &[u8], &mut [u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let layout = self.store.registry.layout(c);
+        let size = layout.size as usize;
+        let pool = &self.store.pool;
+        // The fresh pages, written before any is swapped in.
+        let mut fresh: Vec<(u32, usize, usize, PageRef, Option<PageRef>)> = Vec::new();
+        for (t, table) in self.store.tables.iter().enumerate() {
+            let Some(column) = table.meta.column(c) else {
+                continue;
+            };
+            for p in 0..table.pages() {
+                let old = table.column_page(column, p);
+                let rows = table.page_len(p);
+                let mut records = PageRef::new(pool, old.bytes(), self.stamp);
+                let mut stamps = table.row_stamps(column, p).map(|s| {
+                    let mut page =
+                        PageRef::new(pool, table.rows_per_page() as usize * 8, self.stamp);
+                    // SAFETY: room for the page's stamps.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            s.as_ptr(),
+                            page.write(self.stamp).ptr_mut().cast::<Stamp>(),
+                            s.len(),
+                        )
+                    };
+                    page
+                });
+                let dst = records.write(self.stamp).ptr_mut();
+                // SAFETY: the page's first `rows` records are written, and
+                // the fresh page has room for as many.
+                unsafe { core::ptr::copy_nonoverlapping(old.ptr(), dst, rows * size) };
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    // SAFETY: row `r` of both pages, distinct allocations.
+                    let (before, after) = unsafe {
+                        (
+                            core::slice::from_raw_parts(old.ptr().add(r * size), size),
+                            core::slice::from_raw_parts_mut(dst.add(r * size), size),
+                        )
+                    };
+                    f(id, before, after)?;
+                    if !valid_record(layout, after) {
+                        // A `Bool` out of range: the old value stays.
+                        after.copy_from_slice(before);
+                    }
+                    if let Some(stamps) = &mut stamps
+                        // SAFETY: both are records of the layout.
+                        && !unsafe { same_fields(layout, before.as_ptr(), after.as_ptr()) }
+                    {
+                        // SAFETY: room for the page's stamps.
+                        unsafe {
+                            stamps
+                                .write(self.stamp)
+                                .ptr_mut()
+                                .cast::<Stamp>()
+                                .add(r)
+                                .write(self.stamp)
+                        };
+                    }
+                }
+                fresh.push((t as u32, column, p, records, stamps));
+            }
+        }
+        // Every row is done: swap the pages in, logging the old ones.
+        for (t, column, p, records, stamps) in fresh {
+            let col = self.column(t, column);
+            let old_records = core::mem::replace(col.pages.get_mut(p), records);
+            let old_stamps = stamps.map(|s| core::mem::replace(col.stamps.get_mut(p), s));
+            self.log.entries.push(Undo::Page {
+                table: t,
+                column: column as u32,
+                p: p as u32,
+                records: old_records,
+                stamps: old_stamps,
+            });
+        }
+        Ok(())
+    }
+
+    /// Keeps the writes.
+    pub fn commit(self) {
+        self.log.clear();
+    }
+
+    /// Undoes every write, newest first.
+    pub fn abort(self) {
+        let log = &mut *self.log;
+        while let Some(undo) = log.entries.pop() {
+            match undo {
+                Undo::Row {
+                    table,
+                    column,
+                    row,
+                    at,
+                    size,
+                    row_stamp,
+                    page,
+                } => {
+                    let t = &self.store.tables[table as usize];
+                    let (p, r) = t.split(row);
+                    // SAFETY: the transaction's grant.
+                    let col = unsafe { t.cell(column as usize).write() };
+                    let mut records = col.page_mut(p, page);
+                    // SAFETY: row `r` holds a record of `size` bytes.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            log.bytes[at as usize..].as_ptr(),
+                            records.ptr_mut().add(r * size as usize),
+                            size as usize,
+                        )
+                    };
+                    if let Some(s) = row_stamp {
+                        let old = col.stamps[p].stamp();
+                        let mut stamps = col.stamps.get_mut(p).write(old);
+                        // SAFETY: room for the page's stamps.
+                        unsafe { stamps.ptr_mut().cast::<Stamp>().add(r).write(s) };
+                    }
+                }
+                Undo::Page {
+                    table,
+                    column,
+                    p,
+                    records,
+                    stamps,
+                } => {
+                    let t = &self.store.tables[table as usize];
+                    // SAFETY: the transaction's grant.
+                    let col = unsafe { t.cell(column as usize).write() };
+                    *col.pages.get_mut(p as usize) = records;
+                    if let Some(s) = stamps {
+                        *col.stamps.get_mut(p as usize) = s;
+                    }
+                }
+                Undo::Events { event, len } => {
+                    // SAFETY: the transaction's grant.
+                    unsafe { self.store.events[event as usize].write() }.truncate(len as usize);
+                }
+                Undo::Resource { id, old } => {
+                    // SAFETY: the transaction's grant.
+                    *unsafe { self.store.resources[id as usize].write() } = old;
+                }
+            }
+        }
+        log.clear();
+    }
+}

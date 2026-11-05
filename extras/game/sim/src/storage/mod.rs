@@ -26,6 +26,7 @@ pub(crate) mod page;
 pub(crate) mod registry;
 pub(crate) mod store;
 pub(crate) mod table;
+mod undo;
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
 pub use registry::{MAX_RECORD, RegisterError, Resource};
 pub use store::{Mut, Store, TableView};
+pub use undo::{Txn, UndoLog};
 
 /// When something was written: a pure function of where the write happens,
 /// `(tick, phase, system_order)` packed into a `u64`, so a reader that ran
