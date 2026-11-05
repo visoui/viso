@@ -725,3 +725,52 @@ fn a_batch_spawns_as_one_by_one() {
     assert_eq!(one, batch);
     assert_eq!(a.hash(), b.hash());
 }
+
+#[test]
+fn a_reserved_id_is_real_at_once_and_given_back_leaves_no_trace() {
+    let (mut s, ids) = churned();
+    let p = s.component::<Pos>().unwrap();
+    assert!(ids.iter().any(|&id| s.despawn(id)));
+    let (hash, encoded) = (s.hash(), s.encode());
+    // The ids the next spawns would get, the last freed first.
+    let mut next = s.clone();
+    let would = [next.spawn(pos(0.0)), next.spawn(pos(0.0))];
+    let a = s.reserve();
+    let b = s.reserve();
+    assert_eq!([a, b], would);
+    assert!(!s.contains(a) && !s.contains(b));
+    s.unreserve(b);
+    s.unreserve(a);
+    assert_eq!((s.hash(), s.encode()), (hash, encoded.clone()));
+
+    // Committed, a reservation is the spawn's id.
+    let a = s.reserve();
+    let b = s.reserve();
+    let mut cmds = s.commands(0);
+    let rec = pos(5.0);
+    // SAFETY: a `Pos` is a plain record.
+    let bytes =
+        unsafe { core::slice::from_raw_parts((&raw const rec).cast::<u8>(), size_of::<Pos>()) };
+    cmds.spawn_reserved(a, &[(p, bytes)]).unwrap();
+    let kept = cmds.len();
+    cmds.spawn_reserved(b, &[(p, bytes)]).unwrap();
+    cmds.despawn(a);
+    // A fault drops what came after the mark, and gives its ids back.
+    cmds.truncate(kept);
+    let dropped: Vec<_> = cmds.reservations().collect();
+    assert_eq!(dropped, vec![a]);
+    s.unreserve(b);
+    assert_eq!(s.commit([&mut cmds]), 0);
+    assert_eq!(s.get::<Pos>(a).unwrap().at.x, 5.0);
+    assert!(!s.contains(b));
+    // The next reservation is the slot given back.
+    assert_eq!(s.reserve(), b);
+
+    // A new slot given back is dropped, its chunk with it.
+    let mut empty = Store::new();
+    let before = (empty.hash(), empty.encode());
+    let n = empty.reserve();
+    assert_eq!(n, EntityId::new(0, 0));
+    empty.unreserve(n);
+    assert_eq!((empty.hash(), empty.encode()), before);
+}

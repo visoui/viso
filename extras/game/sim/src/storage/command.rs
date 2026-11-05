@@ -29,10 +29,12 @@ pub(crate) const NOBODY: EntityId = EntityId::new(u32::MAX, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Op {
-    /// The spawn's parts are `parts[from..to]`.
+    /// The spawn's parts are `parts[from..to]`; its id the reservation
+    /// `reserved`, or a new one if that is [`NOBODY`].
     Spawn {
         from: u32,
         to: u32,
+        reserved: EntityId,
     },
     Despawn(EntityId),
     /// The record starts at byte `at`.
@@ -154,10 +156,78 @@ impl Commands {
         Ok(self.push_spawn(from, self.parts.len() as u32))
     }
 
+    /// Spawns the entity `reserved` ([`Store::reserve`]) holding the records
+    /// `parts`: its id is real at once, the entity alive from the commit.
+    ///
+    /// [`Store::reserve`]: super::Store::reserve
+    pub fn spawn_reserved(
+        &mut self,
+        reserved: EntityId,
+        parts: &[(ComponentId, &[u8])],
+    ) -> Result<(), InvalidRecord> {
+        for &(c, bytes) in parts {
+            if !valid_record(self.registry.layout(c), bytes) {
+                return Err(InvalidRecord(c));
+            }
+        }
+        let from = self.parts.len() as u32;
+        for &(c, bytes) in parts {
+            let at = self.record(bytes.as_ptr(), bytes.len());
+            self.parts.push((c, at));
+        }
+        let to = self.parts.len() as u32;
+        self.ops.push(Op::Spawn { from, to, reserved });
+        Ok(())
+    }
+
+    /// The reservations its spawns hold, in spawn order.
+    pub fn reservations(&self) -> impl DoubleEndedIterator<Item = EntityId> + '_ {
+        self.ops.iter().filter_map(|op| match *op {
+            Op::Spawn { reserved, .. } if reserved != NOBODY => Some(reserved),
+            _ => None,
+        })
+    }
+
+    /// How many commands it holds: what [`truncate`](Self::truncate) takes.
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Drops the commands after the first `len`, as a faulting writer's,
+    /// with their records.
+    pub fn truncate(&mut self, len: usize) {
+        if len >= self.ops.len() {
+            return;
+        }
+        self.ops.truncate(len);
+        let size = |c: ComponentId| self.registry.layout(c).size as usize;
+        let (mut parts, mut end, mut spawns) = (0, 0, 0);
+        for op in &self.ops {
+            match *op {
+                Op::Spawn { from, to, reserved } => {
+                    parts = to;
+                    spawns += u32::from(reserved == NOBODY);
+                    for &(c, at) in &self.parts[from as usize..to as usize] {
+                        end = end.max(at as usize + size(c));
+                    }
+                }
+                Op::Insert { component, at, .. } => end = end.max(at as usize + size(component)),
+                Op::Despawn(_) | Op::Remove { .. } => {}
+            }
+        }
+        self.parts.truncate(parts as usize);
+        self.bytes.truncate(end);
+        self.spawns = spawns;
+    }
+
     fn push_spawn(&mut self, from: u32, to: u32) -> EntityId {
         let id = EntityId::new(self.spawns, PENDING_TOP - self.writer);
         self.spawns += 1;
-        self.ops.push(Op::Spawn { from, to });
+        self.ops.push(Op::Spawn {
+            from,
+            to,
+            reserved: NOBODY,
+        });
         id
     }
 

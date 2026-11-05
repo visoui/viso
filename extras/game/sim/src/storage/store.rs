@@ -270,6 +270,21 @@ impl Store {
         self.directory.get(id).map(|(table, row)| At { table, row })
     }
 
+    /// Takes the id the next spawn would get, for a spawn known before its
+    /// commit ([`Commands::spawn_reserved`]); the entity is not alive until
+    /// that commits. Give back reservations newest first
+    /// ([`unreserve`](Self::unreserve)) and the store is as it was.
+    pub fn reserve(&mut self) -> EntityId {
+        self.directory.reserve(&self.pool)
+    }
+
+    /// Gives back the newest reservation, `id`, whose spawn will not commit.
+    pub fn unreserve(&mut self, id: EntityId) {
+        if self.directory.is_reserved(id) {
+            self.directory.unreserve(id);
+        }
+    }
+
     /// Spawns an entity holding `bundle`.
     pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityId {
         struct Sink<'a>(&'a mut Store);
@@ -396,6 +411,12 @@ impl Store {
     }
 
     fn spawn_scratch(&mut self) -> EntityId {
+        self.spawn_scratch_at(None)
+    }
+
+    /// [`spawn_scratch`](Self::spawn_scratch) into the reservation
+    /// `reserved` if given.
+    fn spawn_scratch_at(&mut self, reserved: Option<EntityId>) -> EntityId {
         // The last value of a component given twice wins.
         self.scratch.reverse();
         self.scratch.sort_by_key(|&(c, _)| c);
@@ -405,7 +426,13 @@ impl Store {
         let t = self.table_for_set();
         let stamp = self.stamp;
         let table = &mut self.tables[t as usize];
-        let id = self.directory.alloc(&self.pool, t, table.len());
+        let id = match reserved {
+            Some(id) => {
+                self.directory.place_reserved(id, t, table.len());
+                id
+            }
+            None => self.directory.alloc(&self.pool, t, table.len()),
+        };
         let row = table.push(&self.pool, id, stamp);
         for &(c, src) in &self.scratch {
             if let Some(column) = table.meta.column(c) {
@@ -574,15 +601,22 @@ impl Store {
             w.spawned.clear();
             for i in 0..w.ops.len() {
                 let ok = match w.ops[i] {
-                    Op::Spawn { from, to } => {
+                    Op::Spawn { from, to, reserved } => {
                         self.scratch.clear();
                         let base = w.bytes.as_ptr().cast::<u8>();
                         let parts = &w.parts[from as usize..to as usize];
                         // SAFETY: each part's record lies in the buffer.
                         let at = |at: u32| unsafe { base.add(at as usize) };
                         self.scratch.extend(parts.iter().map(|&(c, a)| (c, at(a))));
-                        let id = self.spawn_scratch();
-                        w.spawned.push(id);
+                        match reserved {
+                            NOBODY => {
+                                let id = self.spawn_scratch();
+                                w.spawned.push(id);
+                            }
+                            id => {
+                                self.spawn_scratch_at(Some(id));
+                            }
+                        }
                         true
                     }
                     Op::Despawn(id) => self.despawn(w.resolve(id)),

@@ -14,6 +14,8 @@ const FREE: u32 = u32::MAX;
 const NONE: u32 = u32::MAX;
 /// The `table` of a restored live slot until its row is placed.
 const UNPLACED: u32 = u32::MAX - 1;
+/// The `table` of a slot reserved for a spawn not yet committed.
+const RESERVED: u32 = u32::MAX - 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Slot {
@@ -90,7 +92,8 @@ impl Directory {
             return None;
         }
         let slot = self.slot(id.index());
-        (slot.table != FREE && slot.generation == id.generation()).then_some((slot.table, slot.row))
+        (slot.table < RESERVED && slot.generation == id.generation())
+            .then_some((slot.table, slot.row))
     }
 
     /// The live entities.
@@ -128,6 +131,55 @@ impl Directory {
         // SAFETY: room for the new slot, written whole.
         unsafe { self.slot_ptr(index).write(slot) };
         EntityId::new(index, 0)
+    }
+
+    /// Takes the slot the next spawn would, for a spawn whose id is known
+    /// before its commit: not live until [`place_reserved`]. Reservations
+    /// given back newest first leave the directory as it was.
+    ///
+    /// [`place_reserved`]: Self::place_reserved
+    pub(crate) fn reserve(&mut self, pool: &Pool) -> EntityId {
+        let id = self.alloc(pool, RESERVED, 0);
+        self.live -= 1;
+        id
+    }
+
+    /// Gives back the reservation `id`, the newest one held: a slot taken
+    /// new is dropped again, one taken from the free chain heads it again.
+    pub(crate) fn unreserve(&mut self, id: EntityId) {
+        let index = id.index();
+        debug_assert_eq!(self.slot(index).table, RESERVED);
+        // A new slot has generation 0 and is the last; a freed one has a
+        // later generation.
+        if index + 1 == self.len && id.generation() == 0 && self.slot(index).generation == 0 {
+            self.len -= 1;
+            if self.len as usize == (self.chunks.len() - 1) * CHUNK {
+                self.chunks.pop();
+            }
+            return;
+        }
+        let next = self.free;
+        let slot = self.slot_mut(index);
+        slot.table = FREE;
+        slot.row = next;
+        self.free = index;
+    }
+
+    /// Makes the reservation `id` live, in `table` at `row`.
+    pub(crate) fn place_reserved(&mut self, id: EntityId, table: u32, row: u32) {
+        let slot = self.slot_mut(id.index());
+        debug_assert!(slot.table == RESERVED && slot.generation == id.generation());
+        slot.table = table;
+        slot.row = row;
+        self.live += 1;
+    }
+
+    /// Whether `id` is a reservation not yet placed.
+    pub(crate) fn is_reserved(&self, id: EntityId) -> bool {
+        id.index() < self.len && {
+            let slot = self.slot(id.index());
+            slot.table == RESERVED && slot.generation == id.generation()
+        }
     }
 
     /// Moves live `index` to `table` at `row`.
@@ -250,7 +302,7 @@ impl Directory {
         let mut live = 0;
         for i in 0..self.len {
             let s = self.slot(i);
-            if s.generation >= PENDING_FLOOR || s.table == UNPLACED {
+            if s.generation >= PENDING_FLOOR || s.table == UNPLACED || s.table == RESERVED {
                 return false;
             }
             live += u32::from(s.table != FREE);
