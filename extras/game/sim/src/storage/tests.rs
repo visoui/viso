@@ -669,6 +669,40 @@ fn an_update_that_fails_writes_nothing() {
 }
 
 #[test]
+fn a_typed_update_writes_as_the_byte_update() {
+    let (mut a, _) = churned();
+    let mut b = a.clone();
+    let p = a.component::<Pos>().unwrap();
+    let mut log = UndoLog::new();
+    let mut txn = a.transaction(&mut log, Stamp(20));
+    txn.update::<()>(p, |_, old, new| {
+        let x = f32::from_ne_bytes(old[..4].try_into().unwrap());
+        // Every third row is rewritten with its own value: no change.
+        let x = if (x as u32).is_multiple_of(3) {
+            x
+        } else {
+            x + 1.0
+        };
+        new[..4].copy_from_slice(&x.to_ne_bytes());
+        Ok(())
+    })
+    .unwrap();
+    txn.commit();
+    let mut txn = b.transaction(&mut log, Stamp(20));
+    txn.update_as::<Pos, ()>(|_, old, new| {
+        if !(old.at.x as u32).is_multiple_of(3) {
+            new.at.x += 1.0;
+        }
+        Ok(())
+    })
+    .unwrap();
+    txn.commit();
+    assert_eq!(a.hash(), b.hash());
+    assert_eq!(changed(&a, 19), changed(&b, 19));
+    assert!(!changed(&b, 19).is_empty());
+}
+
+#[test]
 fn a_batch_spawns_as_one_by_one() {
     let (mut a, _) = churned();
     let mut b = a.clone();

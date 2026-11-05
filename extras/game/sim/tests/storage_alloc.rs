@@ -1,12 +1,13 @@
 //! A warm tick of the paged store allocates nothing, even with a ring of
 //! revisions held: a write copies a held page from the pool, a dropped one
 //! goes back, a revision taken into a ring slot reuses its page tables, and
-//! spawns, despawns, events and hashing keep their buffers.
+//! spawns, despawns, events, hashing and a hook's updates keep their
+//! buffers.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use viso_game::storage::{Stamp, Store};
+use viso_game::storage::{Stamp, Store, UndoLog};
 use viso_math::Vec3;
 
 struct Counting;
@@ -64,6 +65,7 @@ fn tick(
     n: u64,
     scratch: &mut Vec<u8>,
     ids: &mut [viso_game::EntityId],
+    log: &mut UndoLog,
 ) {
     ring[n as usize % ring.len()].clone_from(s);
     s.set_stamp(Stamp(n));
@@ -85,6 +87,20 @@ fn tick(
     for k in 0..10 {
         s.send(Hit { damage: k });
     }
+    // A hook's update of every row, typed and by bytes, into fresh pages.
+    let pos = s.component::<Pos>().expect("registered");
+    let mut txn = s.transaction(log, Stamp(n));
+    txn.update_as::<Pos, ()>(|_, _, new| {
+        new.at.y += 1.0;
+        Ok(())
+    })
+    .unwrap();
+    txn.update::<()>(pos, |_, _, new| {
+        new[8] ^= 1;
+        Ok(())
+    })
+    .unwrap();
+    txn.commit();
     s.drop_events_before(Stamp(n.saturating_sub(2)));
     std::hint::black_box(s.hash_with(scratch));
 }
@@ -101,14 +117,15 @@ fn a_warm_tick_allocates_nothing_with_a_ring_of_revisions() {
         .collect();
     let mut ring: Vec<Store> = (0..8).map(|_| s.clone()).collect();
     let mut scratch = Vec::new();
+    let mut log = UndoLog::new();
     // Warm through every period of the pattern: the writes (100 ticks), the
     // churn (50), the ring (8) and the event pages (about 100).
     for n in 1..300 {
-        tick(&mut s, &mut ring, n, &mut scratch, &mut ids);
+        tick(&mut s, &mut ring, n, &mut scratch, &mut ids, &mut log);
     }
     MEASURING.with(|m| m.set(true));
     for n in 300..500 {
-        tick(&mut s, &mut ring, n, &mut scratch, &mut ids);
+        tick(&mut s, &mut ring, n, &mut scratch, &mut ids, &mut log);
     }
     MEASURING.with(|m| m.set(false));
     assert_eq!(ALLOCATIONS.with(Cell::get), 0);
