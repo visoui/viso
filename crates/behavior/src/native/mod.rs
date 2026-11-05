@@ -79,7 +79,9 @@ pub use timers::sleep;
 pub use value::{
     Generic, NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks, TypeKey,
 };
-pub use vector::{VEC2_PATH, VEC3_PATH, Vec2, Vec3};
+pub use vector::{
+    QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
+};
 pub use widget::{
     FlexAxis, MigratableState, NativeWidget, PropertyGroup, SlotCardinality, WidgetEvent,
     WidgetNode, WidgetProperty, WidgetSlot,

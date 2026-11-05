@@ -155,6 +155,8 @@ pub static MATH: NativeLibrary = NativeLibrary {
     types: &[
         NativeType::value("Vec2F32", &super::vector::VEC2_METHODS),
         NativeType::value("Vec3F32", &super::vector::VEC3_METHODS),
+        NativeType::value("Vec4F32", &super::vector::VEC4_METHODS),
+        NativeType::value("QuatF32", &super::vector::QUAT_METHODS),
     ],
     traits: &[],
     derives: &[],
