@@ -179,18 +179,200 @@ impl Clone for PageRef {
     }
 }
 
+impl PageRef {
+    fn is_unique(&self) -> bool {
+        self.header().refs.load(Ordering::Acquire) == 1
+    }
+
+    /// Drops this reference; if it was the last, `last` sees the page's
+    /// bytes and length before the page goes back to its pool.
+    fn release(self, last: impl FnOnce(*mut u8, u32)) {
+        let page = core::mem::ManuallyDrop::new(self).0;
+        // SAFETY: the reference is given up here, once.
+        unsafe { release_raw(page, last) }
+    }
+}
+
+/// Gives up one reference to `page`.
+///
+/// # Safety
+///
+/// The caller held that reference and does not use it again.
+unsafe fn release_raw(page: NonNull<Header>, last: impl FnOnce(*mut u8, u32)) {
+    // SAFETY: the page is live while the caller's reference is.
+    let h = unsafe { page.as_ref() };
+    if h.refs.fetch_sub(1, Ordering::Release) == 1 {
+        fence(Ordering::Acquire);
+        // SAFETY: the last reference: the page is ours until it is given.
+        unsafe {
+            last(page.as_ptr().cast::<u8>().add(HEADER), *h.len.get());
+            let pool = h.pool;
+            // The page's count on its pool keeps it live until the page is
+            // back, then the count is released.
+            (*pool).give(page);
+            drop(Arc::from_raw(pool));
+        }
+    }
+}
+
 impl Drop for PageRef {
     fn drop(&mut self) {
-        if self.header().refs.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
-            let pool = self.header().pool;
-            // SAFETY: the page's count on its pool keeps it live until the
-            // page is back, then the count is released.
-            unsafe {
-                (*pool).give(self.0);
-                drop(Arc::from_raw(pool));
-            }
+        // SAFETY: this reference ends here.
+        unsafe { release_raw(self.0, |_, _| {}) }
+    }
+}
+
+/// A vector of pages kept in a page of its own, so a revision shares a whole
+/// column's page table by one reference, and the first write after it copies
+/// that table once (one more reference on each page). The table page caches
+/// the column's hash: any write through the vector forgets it.
+pub(crate) struct PageVec(Option<PageRef>);
+
+const SLOT: usize = core::mem::size_of::<PageRef>();
+
+impl PageVec {
+    pub(crate) const fn new() -> PageVec {
+        PageVec(None)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |t| t.len() as usize)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[PageRef] {
+        match &self.0 {
+            // SAFETY: the table's first `len` slots are live references.
+            Some(t) => unsafe { core::slice::from_raw_parts(t.ptr().cast(), t.len() as usize) },
+            None => &[],
         }
+    }
+
+    pub(crate) fn iter(&self) -> core::slice::Iter<'_, PageRef> {
+        self.as_slice().iter()
+    }
+
+    /// The table, this revision's own; its cached hash is gone.
+    fn own(&mut self) -> Option<&mut PageRef> {
+        let t = self.0.as_mut()?;
+        if !t.is_unique() {
+            let copy = PageRef::new(&t.pool(), t.bytes(), Stamp(0));
+            let len = t.len();
+            // SAFETY: the copy has the same room; each slot cloned is one
+            // more reference on its page.
+            unsafe {
+                let src = t.ptr().cast::<PageRef>();
+                let dst = copy.ptr().cast_mut().cast::<PageRef>();
+                for i in 0..len as usize {
+                    dst.add(i).write((*src.add(i)).clone());
+                }
+                *copy.header().len.get() = len;
+            }
+            release_table(core::mem::replace(t, copy));
+        }
+        t.header().hash.store(0, Ordering::Relaxed);
+        Some(t)
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [PageRef] {
+        match self.own() {
+            // SAFETY: unique; the first `len` slots are live references.
+            Some(t) => unsafe {
+                core::slice::from_raw_parts_mut(t.ptr().cast_mut().cast(), t.len() as usize)
+            },
+            None => &mut [],
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self, i: usize) -> &mut PageRef {
+        &mut self.as_mut_slice()[i]
+    }
+
+    pub(crate) fn push(&mut self, pool: &Pool, page: PageRef) {
+        if self.0.is_none() {
+            self.0 = Some(PageRef::new(pool, 8 * SLOT, Stamp(0)));
+        }
+        let t = self.own().expect("a table");
+        let len = t.len() as usize;
+        if len == t.bytes() / SLOT {
+            let bigger = PageRef::new(pool, 2 * t.bytes(), Stamp(0));
+            // SAFETY: the table is unique, so its references move as they
+            // are; the old table is left empty.
+            unsafe {
+                core::ptr::copy_nonoverlapping(t.ptr(), bigger.ptr().cast_mut(), len * SLOT);
+                *bigger.header().len.get() = len as u32;
+                *t.header().len.get() = 0;
+            }
+            drop(core::mem::replace(t, bigger));
+        }
+        // SAFETY: unique, with room for one more slot.
+        unsafe {
+            t.ptr().cast_mut().cast::<PageRef>().add(len).write(page);
+            *t.header().len.get() = len as u32 + 1;
+        }
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<PageRef> {
+        let t = self.own()?;
+        let len = t.len().checked_sub(1)?;
+        // SAFETY: unique; slot `len` is a live reference, moved out.
+        unsafe {
+            *t.header().len.get() = len;
+            Some(t.ptr().cast::<PageRef>().add(len as usize).read())
+        }
+    }
+
+    /// The column's hash, if computed since its last write.
+    pub(crate) fn cached_hash(&self) -> Option<u64> {
+        self.0.as_ref()?.cached_hash()
+    }
+
+    pub(crate) fn cache_hash(&self, hash: u64) -> u64 {
+        match &self.0 {
+            Some(t) => t.cache_hash(hash),
+            None => hash,
+        }
+    }
+}
+
+/// Drops a table reference, and with the last one the references it holds.
+fn release_table(t: PageRef) {
+    t.release(|ptr, len| {
+        // SAFETY: the last reference to the table: its slots are ours.
+        unsafe {
+            core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
+                ptr.cast::<PageRef>(),
+                len as usize,
+            ))
+        }
+    });
+}
+
+impl Clone for PageVec {
+    fn clone(&self) -> PageVec {
+        PageVec(self.0.clone())
+    }
+}
+
+impl Drop for PageVec {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            release_table(t);
+        }
+    }
+}
+
+impl core::ops::Index<usize> for PageVec {
+    type Output = PageRef;
+    fn index(&self, i: usize) -> &PageRef {
+        &self.as_slice()[i]
+    }
+}
+
+impl<'a> IntoIterator for &'a PageVec {
+    type Item = &'a PageRef;
+    type IntoIter = core::slice::Iter<'a, PageRef>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 

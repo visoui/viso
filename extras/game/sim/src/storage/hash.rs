@@ -6,8 +6,7 @@ use alloc::vec::Vec;
 #[cfg(test)]
 use super::layout::FieldKind;
 use super::layout::{HashPlan, Layout, canonical};
-use super::page::PageRef;
-use crate::EntityId;
+use super::page::{PageRef, PageVec};
 
 const P0: u64 = 0xa076_1d64_78bd_642f;
 const P1: u64 = 0xe703_7ed1_a0b4_28db;
@@ -78,18 +77,38 @@ pub(crate) fn page_hash(
     page.cache_hash(unsafe { records_hash(page.ptr(), layout, rows, scratch) })
 }
 
-/// The hash of the first `rows` entity ids on `page`, cached in it.
-pub(crate) fn ids_hash(page: &PageRef, rows: usize) -> u64 {
+/// The hash of the first `rows` 8-byte words on `page` (entity ids, row
+/// stamps), cached in it.
+pub(crate) fn words_hash(page: &PageRef, rows: usize) -> u64 {
     if let Some(h) = page.cached_hash() {
         return h;
     }
     let mut h = Hasher::new(rows as u64);
-    // SAFETY: the first `rows` ids are written, aligned.
-    let ids = unsafe { core::slice::from_raw_parts(page.ptr().cast::<EntityId>(), rows) };
-    for id in ids {
-        h.word(u64::from(id.index()) | (u64::from(id.generation()) << 32));
+    // SAFETY: the first `rows` words are written: an id is two `u32`s, a
+    // stamp a `u64`, both read as their little-endian word.
+    let words = unsafe { core::slice::from_raw_parts(page.ptr().cast::<[u8; 8]>(), rows) };
+    for w in words {
+        h.word(u64::from_le_bytes(*w));
     }
     page.cache_hash(h.finish())
+}
+
+/// The hash of a column's pages, cached in its page table: each page's
+/// hash (by `page`, given the page and its rows) and stamp.
+pub(crate) fn column_hash(
+    pages: &PageVec,
+    rows: impl Fn(usize) -> usize,
+    mut page: impl FnMut(&PageRef, usize) -> u64,
+) -> u64 {
+    if let Some(h) = pages.cached_hash() {
+        return h;
+    }
+    let mut h = Hasher::new(pages.len() as u64);
+    for (p, pg) in pages.iter().enumerate() {
+        h.word(page(pg, rows(p)));
+        h.word(pg.stamp().0);
+    }
+    pages.cache_hash(h.finish())
 }
 
 /// The hash of the `rows` records of `layout` at `at`.
@@ -114,11 +133,24 @@ pub(crate) unsafe fn records_hash(
             // SAFETY: the records are written 4-byte lanes, aligned.
             let words = unsafe { core::slice::from_raw_parts(at.cast::<u32>(), rows * size / 4) };
             scratch.clear();
-            scratch.reserve(rows * size);
-            for record in words.chunks_exact(mask.len()) {
-                for (&w, &float) in record.iter().zip(mask.iter()) {
-                    let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
-                    scratch.extend_from_slice(&((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes());
+            scratch.resize(rows * size, 0);
+            let (out, _) = scratch.as_chunks_mut::<4>();
+            let fold = |w: u32, float: u32| {
+                let nan = 0u32.wrapping_sub(u32::from((w & 0x7fff_ffff) > 0x7f80_0000)) & float;
+                ((w & !nan) | (0x7fc0_0000 & nan)).to_le_bytes()
+            };
+            if mask.iter().all(|&m| m == u32::MAX) {
+                for (o, &w) in out.iter_mut().zip(words) {
+                    *o = fold(w, u32::MAX);
+                }
+            } else {
+                for (o, w) in out
+                    .chunks_exact_mut(mask.len())
+                    .zip(words.chunks_exact(mask.len()))
+                {
+                    for ((o, &w), &m) in o.iter_mut().zip(w).zip(mask.iter()) {
+                        *o = fold(w, m);
+                    }
                 }
             }
             h.bytes(scratch);

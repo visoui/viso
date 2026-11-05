@@ -134,13 +134,7 @@ fn bench(c: &mut Criterion) {
     c.bench_function("storage/pages_sum4", |b| {
         b.iter(|| {
             let mut acc = [0.0f32; 4];
-            let t = s
-                .matching(&[s.component::<Pos>().unwrap()], &[])
-                .next()
-                .unwrap();
-            let table = s.table(t);
-            for p in 0..table.pages() {
-                let col = table.column::<Pos>(p).unwrap();
+            for (_, col) in s.pages::<Pos>() {
                 let (quads, rest) = col.as_chunks::<4>();
                 for q in quads {
                     for (a, v) in acc.iter_mut().zip(q) {

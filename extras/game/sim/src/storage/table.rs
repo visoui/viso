@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::page::{PageMut, PageRef, Pool};
+use super::page::{PageMut, PageRef, PageVec, Pool};
 use super::{ComponentId, Stamp};
 use crate::EntityId;
 
@@ -81,12 +81,12 @@ pub(crate) struct Table {
     len: u32,
     /// The rows the first page has room for.
     first: u32,
-    entities: Vec<PageRef>,
-    columns: Vec<Vec<PageRef>>,
+    entities: PageVec,
+    columns: Vec<PageVec>,
     /// Per column, whether its rows carry stamps, and their pages: the
     /// stamp of each row's last change of value.
     tracked: Vec<bool>,
-    stamps: Vec<Vec<PageRef>>,
+    stamps: Vec<PageVec>,
 }
 
 const STAMP: u32 = core::mem::size_of::<Stamp>() as u32;
@@ -122,12 +122,12 @@ impl Table {
         let n = meta.columns.len();
         Table {
             tracked: meta.columns.iter().map(|&(c, _)| tracked(c)).collect(),
-            columns: (0..n).map(|_| Vec::new()).collect(),
-            stamps: (0..n).map(|_| Vec::new()).collect(),
+            columns: (0..n).map(|_| PageVec::new()).collect(),
+            stamps: (0..n).map(|_| PageVec::new()).collect(),
             meta,
             len: 0,
             first: 0,
-            entities: Vec::new(),
+            entities: PageVec::new(),
         }
     }
 
@@ -142,26 +142,28 @@ impl Table {
             return;
         }
         self.tracked[column] = true;
-        let pages: Vec<PageRef> = (0..self.pages())
-            .map(|p| {
-                let page = &self.columns[column][p];
-                let at = page.stamp();
-                let rows = page.bytes() / self.meta.columns[column].1 as usize;
-                let mut stamps = PageRef::new(pool, rows * STAMP as usize, at);
-                let ptr = stamps.write(at).ptr_mut().cast::<Stamp>();
-                for r in 0..rows {
-                    // SAFETY: the page has room for `rows` stamps.
-                    unsafe { ptr.add(r).write(at) };
-                }
-                stamps
-            })
-            .collect();
+        let mut pages = PageVec::new();
+        for page in (0..self.pages()).map(|p| {
+            let page = &self.columns[column][p];
+            let at = page.stamp();
+            let rows = page.bytes() / self.meta.columns[column].1 as usize;
+            let mut stamps = PageRef::new(pool, rows * STAMP as usize, at);
+            let ptr = stamps.write(at).ptr_mut().cast::<Stamp>();
+            for r in 0..rows {
+                // SAFETY: the page has room for `rows` stamps.
+                unsafe { ptr.add(r).write(at) };
+            }
+            stamps
+        }) {
+            pages.push(pool, page);
+        }
         self.stamps[column] = pages;
     }
 
     /// The row stamps of page `p` of a tracked `column`.
     pub(crate) fn row_stamps(&self, column: usize, p: usize) -> Option<&[Stamp]> {
         let page = self.stamps[column]
+            .as_slice()
             .get(p)
             .filter(|_| self.tracked[column])?;
         // SAFETY: the page's first `page_len` stamps are written.
@@ -171,7 +173,7 @@ impl Table {
     /// Records that `row` of a tracked `column` changed at `stamp`.
     pub(crate) fn mark(&mut self, column: usize, row: u32, stamp: Stamp) {
         let (p, at) = self.split(row);
-        let mut page = self.stamps[column][p].write(stamp);
+        let mut page = self.stamps[column].get_mut(p).write(stamp);
         // SAFETY: room for `R` stamps.
         unsafe { page.ptr_mut().cast::<Stamp>().add(at).write(stamp) };
     }
@@ -224,7 +226,7 @@ impl Table {
 
     /// Page `p` of `column` for a write at `stamp`.
     pub(crate) fn column_page_mut(&mut self, column: usize, p: usize, stamp: Stamp) -> PageMut<'_> {
-        self.columns[column][p].write(stamp)
+        self.columns[column].get_mut(p).write(stamp)
     }
 
     /// For a write of page `p` of `column` at `stamp`: the page's entities,
@@ -239,10 +241,23 @@ impl Table {
         // SAFETY: as in `entities`.
         let ids = unsafe { core::slice::from_raw_parts(self.entities[p].ptr().cast(), len) };
         let stamps = match self.tracked[column] {
-            true => Some(self.stamps[column][p].write(stamp)),
+            true => Some(self.stamps[column].get_mut(p).write(stamp)),
             false => None,
         };
-        (ids, self.columns[column][p].write(stamp), stamps)
+        (ids, self.columns[column].get_mut(p).write(stamp), stamps)
+    }
+
+    /// The entities' page table.
+    pub(crate) fn entity_pages(&self) -> &PageVec {
+        &self.entities
+    }
+
+    /// `column`'s page table, and its row stamps' if tracked.
+    pub(crate) fn column_pages(&self, column: usize) -> (&PageVec, Option<&PageVec>) {
+        (
+            &self.columns[column],
+            self.tracked[column].then_some(&self.stamps[column]),
+        )
     }
 
     /// Every page of the table: its entities and columns, for comparing
@@ -266,7 +281,7 @@ impl Table {
     pub(crate) fn row_ptr_mut(&mut self, column: usize, row: u32, stamp: Stamp) -> *mut u8 {
         let (p, at) = self.split(row);
         let size = self.meta.columns[column].1 as usize;
-        let mut page = self.columns[column][p].write(stamp);
+        let mut page = self.columns[column].get_mut(p).write(stamp);
         // SAFETY: `at < R` rows of `size` bytes fit the page.
         unsafe { page.ptr_mut().add(at * size) }
     }
@@ -283,9 +298,9 @@ impl Table {
                 self.first = rows;
             }
             self.entities
-                .push(PageRef::new(pool, (rows * ID) as usize, stamp));
+                .push(pool, PageRef::new(pool, (rows * ID) as usize, stamp));
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
-                c.push(PageRef::new(pool, (rows * size) as usize, stamp));
+                c.push(pool, PageRef::new(pool, (rows * size) as usize, stamp));
             }
             for (s, _) in self
                 .stamps
@@ -293,14 +308,17 @@ impl Table {
                 .zip(&self.tracked)
                 .filter(|(_, t)| **t)
             {
-                s.push(PageRef::new(pool, (rows * STAMP) as usize, stamp));
+                s.push(pool, PageRef::new(pool, (rows * STAMP) as usize, stamp));
             }
         } else if p == 0 && at as u32 == self.first {
             self.first = (self.first * 2).min(r);
             let rows = self.first;
-            self.entities[0].write(stamp).grow((rows * ID) as usize);
+            self.entities
+                .get_mut(0)
+                .write(stamp)
+                .grow((rows * ID) as usize);
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
-                c[0].write(stamp).grow((rows * size) as usize);
+                c.get_mut(0).write(stamp).grow((rows * size) as usize);
             }
             for (s, _) in self
                 .stamps
@@ -308,10 +326,10 @@ impl Table {
                 .zip(&self.tracked)
                 .filter(|(_, t)| **t)
             {
-                s[0].write(stamp).grow((rows * STAMP) as usize);
+                s.get_mut(0).write(stamp).grow((rows * STAMP) as usize);
             }
         }
-        let mut page = self.entities[p].write(stamp);
+        let mut page = self.entities.get_mut(p).write(stamp);
         // SAFETY: row `at` of the page has room for an id, aligned.
         unsafe { page.ptr_mut().cast::<EntityId>().add(at).write(id) };
         self.len += 1;
@@ -332,7 +350,7 @@ impl Table {
         let moved = (row != last).then(|| {
             let (p, at) = self.split(row);
             for (c, &(_, size)) in self.columns.iter_mut().zip(&self.meta.columns) {
-                move_row(c, (lp, lat), (p, at), size as usize, stamp);
+                move_row(c.as_mut_slice(), (lp, lat), (p, at), size as usize, stamp);
             }
             for (s, _) in self
                 .stamps
@@ -340,9 +358,15 @@ impl Table {
                 .zip(&self.tracked)
                 .filter(|(_, t)| **t)
             {
-                move_row(s, (lp, lat), (p, at), STAMP as usize, stamp);
+                move_row(s.as_mut_slice(), (lp, lat), (p, at), STAMP as usize, stamp);
             }
-            move_row(&mut self.entities, (lp, lat), (p, at), ID as usize, stamp);
+            move_row(
+                self.entities.as_mut_slice(),
+                (lp, lat),
+                (p, at),
+                ID as usize,
+                stamp,
+            );
             self.entity(row)
         });
         self.len = last;
@@ -352,10 +376,10 @@ impl Table {
                 c.pop();
             }
         } else {
-            self.entities[lp].write(stamp);
+            self.entities.get_mut(lp).write(stamp);
             for c in self.columns.iter_mut().chain(&mut self.stamps) {
-                if let Some(page) = c.get_mut(lp) {
-                    page.write(stamp);
+                if lp < c.len() {
+                    c.get_mut(lp).write(stamp);
                 }
             }
         }

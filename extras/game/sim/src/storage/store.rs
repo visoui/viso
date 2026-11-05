@@ -9,7 +9,7 @@ use core::any::Any;
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
 use super::event::EventQueue;
-use super::hash::{Hasher, ids_hash, page_hash};
+use super::hash::{Hasher, column_hash, page_hash, words_hash};
 use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
 use super::page::Pool;
 use super::registry::{RegisterError, Registry, Resource};
@@ -668,6 +668,28 @@ impl Store {
         Some(unsafe { core::slice::from_raw_parts_mut(page.ptr_mut().cast::<T>(), len) })
     }
 
+    /// Every page holding a `T`, in query order: its entities and their
+    /// `T`s, side by side. The fast read path: a reduction over the slices
+    /// can keep several accumulators in a fixed shape.
+    pub fn pages<T: Component>(&self) -> impl Iterator<Item = (&[EntityId], &[T])> {
+        let c = self.component::<T>();
+        let tables = self
+            .tables
+            .iter()
+            .filter(move |t| c.is_some_and(|c| t.meta.column(c).is_some()));
+        tables.flat_map(move |table| {
+            let column = c.and_then(|c| table.meta.column(c)).expect("a column");
+            (0..table.pages()).map(move |p| {
+                let page = table.column_page(column, p);
+                // SAFETY: the page's first rows are written records of `T`.
+                let values = unsafe {
+                    core::slice::from_raw_parts(page.ptr().cast::<T>(), table.page_len(p))
+                };
+                (table.entities(p), values)
+            })
+        })
+    }
+
     /// Calls `f` with every entity holding a `T`, in query order.
     pub fn each<T: Component>(&self, mut f: impl FnMut(EntityId, &T)) {
         let Some(c) = self.component::<T>() else {
@@ -906,20 +928,16 @@ impl Store {
                 h.bytes(self.registry.layout(c).name.as_bytes());
             }
             h.word(u64::from(table.len()));
-            for p in 0..table.pages() {
-                let rows = table.page_len(p);
-                let page = table.entity_page(p);
-                h.word(ids_hash(page, rows));
-                h.word(page.stamp().0);
-                for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
-                    let page = table.column_page(column, p);
-                    h.word(page_hash(page, self.registry.layout(c), rows, scratch));
-                    h.word(page.stamp().0);
-                    if let Some(stamps) = table.row_stamps(column, p) {
-                        for s in stamps {
-                            h.word(s.0);
-                        }
-                    }
+            let rows = |p| table.page_len(p);
+            h.word(column_hash(table.entity_pages(), rows, words_hash));
+            for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
+                let layout = self.registry.layout(c);
+                let (pages, stamps) = table.column_pages(column);
+                h.word(column_hash(pages, rows, |page, n| {
+                    page_hash(page, layout, n, scratch)
+                }));
+                if let Some(stamps) = stamps {
+                    h.word(column_hash(stamps, rows, words_hash));
                 }
             }
         }

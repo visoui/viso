@@ -1,12 +1,10 @@
 //! The entity directory: for each slot its generation and where its row is,
 //! in chunks a revision shares and a write copies.
 
-use alloc::vec::Vec;
-
 use super::Stamp;
 use super::command::PENDING_FLOOR;
 use super::hash::Hasher;
-use super::page::{PageRef, Pool};
+use super::page::{PageRef, PageVec, Pool};
 use crate::EntityId;
 
 const CHUNK: usize = 1024;
@@ -28,7 +26,7 @@ pub(crate) struct Slot {
 /// Each chunk is a page of [`CHUNK`] slots, its hash cached in it; slots
 /// from `len` on are unwritten.
 pub(crate) struct Directory {
-    chunks: Vec<PageRef>,
+    chunks: PageVec,
     len: u32,
     free: u32,
     live: u32,
@@ -55,7 +53,7 @@ impl Clone for Directory {
 impl Default for Directory {
     fn default() -> Directory {
         Directory {
-            chunks: Vec::new(),
+            chunks: PageVec::new(),
             len: 0,
             free: NONE,
             live: 0,
@@ -73,7 +71,7 @@ impl Directory {
 
     /// Where slot `index` is, for a write.
     fn slot_ptr(&mut self, index: u32) -> *mut Slot {
-        let mut chunk = self.chunks[index as usize / CHUNK].write(Stamp(0));
+        let mut chunk = self.chunks.get_mut(index as usize / CHUNK).write(Stamp(0));
         // SAFETY: the chunk holds `CHUNK` slots.
         unsafe { chunk.ptr_mut().cast::<Slot>().add(index as usize % CHUNK) }
     }
@@ -114,11 +112,10 @@ impl Directory {
         let index = self.len;
         assert!(index < u32::MAX, "entity slots exhausted");
         if index as usize == self.chunks.len() * CHUNK {
-            self.chunks.push(PageRef::new(
+            self.chunks.push(
                 pool,
-                CHUNK * core::mem::size_of::<Slot>(),
-                Stamp(0),
-            ));
+                PageRef::new(pool, CHUNK * core::mem::size_of::<Slot>(), Stamp(0)),
+            );
         }
         self.len += 1;
         let slot = Slot {

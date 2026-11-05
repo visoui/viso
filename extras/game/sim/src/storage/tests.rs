@@ -406,3 +406,22 @@ fn changed_rows_are_exactly_the_values_that_changed() {
     assert_ne!(s.hash(), before.hash());
     assert_eq!(changed(&before, 7), Vec::<f32>::new());
 }
+
+#[test]
+fn pages_hand_out_each_page_as_slices() {
+    let mut s = Store::new();
+    for i in 0..1200 {
+        s.spawn(pos(i as f32));
+    }
+    for i in 0..10 {
+        s.spawn((pos(-(i as f32)), Frozen {}));
+    }
+    let pages: Vec<_> = s
+        .pages::<Pos>()
+        .map(|(ids, v)| (ids.len(), v.len()))
+        .collect();
+    assert_eq!(pages, vec![(512, 512), (512, 512), (176, 176), (10, 10)]);
+    let sum: f32 = s.pages::<Pos>().flat_map(|(_, v)| v).map(|p| p.at.x).sum();
+    assert_eq!(sum, (0..1200).sum::<i32>() as f32 - 45.0);
+    assert_eq!(s.pages::<Hp>().count(), 0);
+}
