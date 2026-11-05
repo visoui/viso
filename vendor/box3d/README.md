@@ -206,3 +206,5 @@ port-specific (not from C).
   `std::time::Instant` (zero on `wasm32`, where only profiling reads it).
 - The PGO profile and its training script are not carried: workspace
   builds compile it without profile data.
+- `examples/snapshot_cost.rs` measures `serialize_world` / `deserialize_into_shell`
+  against a step, for the game's per-tick snapshot budget.

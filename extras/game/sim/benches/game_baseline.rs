@@ -1,0 +1,147 @@
+//! What the world costs besides the step: taking a snapshot and the first
+//! write after it, hashing and encoding it, restoring it, and extracting the
+//! world for a frame and comparing it with the last. Two scenes of 100k
+//! entities:
+//!
+//! - `statics`: 100k blocks and 1k walking characters, a world mostly at rest;
+//! - `herd`: 100k entities whose `Pos` a `.vs` system moves every tick (the
+//!   lowered build), a world written everywhere.
+//!
+//! These are the numbers the paged world (ADR 0065) is measured against.
+//! Run release: `cargo bench -p viso-game --bench game_baseline`.
+
+use std::rc::Rc;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use viso_behavior::{Budget, Vm};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_game::Scheduler;
+
+#[rustfmt::skip]
+#[path = "../tests/native/herd.rs"]
+mod herd;
+
+const STATICS: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, SpawnDesc, GameTag};
+import viso::math::Vec3F32;
+
+export system Level implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        let tile = Vec3F32::new(1.0f32, 1.0f32, 1.0f32);
+        for i in 0..100000 {
+            let at = Vec3F32::new((i % 317) as F32, 0.0f32, (i / 317) as F32);
+            cx.spawn(SpawnDesc::block(tile).at(at));
+        }
+        for i in 0..1000 {
+            let at = Vec3F32::new(((i * 37) % 317) as F32 + 0.25f32, 1.4f32, ((i * 101) % 315) as F32);
+            cx.spawn(SpawnDesc::player().at(at).tag(GameTag::enemy));
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        let speed = if frame.tick() % 120 < 60 { 1.5 } else { -1.5 };
+        for id in frame.world.query(GameTag::enemy) { frame.world.walk(id, speed, speed * 0.5); }
+    }
+}
+"#;
+
+fn game(source: &str, native: bool) -> Scheduler {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(
+        source,
+        &origin,
+        viso_game::natives(),
+        viso_dsl::hir::TargetProfile {
+            determinism: viso_dsl::hir::Determinism::CrossPlatform,
+            ..Default::default()
+        },
+    );
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    let budget = Budget {
+        instructions: 1 << 40,
+        memory: 1 << 34,
+        depth: 256,
+        native_calls: u32::MAX,
+    };
+    let mut vm = Vm::new(module, budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    if native {
+        vm.install_native(&herd::NATIVE).expect("the lowered build");
+    }
+    let mut game = Scheduler::new(vm).expect("start");
+    game.step(30);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    game
+}
+
+fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
+    let encoded = game.snapshot().encode().len();
+    let entities = game.world().entities().len() + game.world().components().len();
+    println!("{name}: {entities} entities and components, snapshot {encoded} bytes encoded");
+    // The dev history keeps a snapshot every quarter second over 10 s; each
+    // one taken before a tick that writes holds its own copy of the world.
+    let kept = 40;
+    println!(
+        "{name}: dev history of {kept} snapshots holds about {:.1} MB",
+        (kept * encoded) as f64 / 1e6
+    );
+
+    c.bench_function(&format!("world_baseline/{name}/tick"), |b| {
+        b.iter(|| game.step(1));
+    });
+    // A rollback ring keeps the snapshot of every tick: the tick then pays
+    // the first write after the snapshot.
+    c.bench_function(&format!("world_baseline/{name}/snapshot_then_tick"), |b| {
+        b.iter(|| {
+            let kept = game.snapshot();
+            game.step(1);
+            kept
+        });
+    });
+    c.bench_function(&format!("world_baseline/{name}/hash"), |b| {
+        b.iter(|| game.snapshot().hash());
+    });
+    c.bench_function(&format!("world_baseline/{name}/encode"), |b| {
+        b.iter(|| game.snapshot().encode());
+    });
+    let snapshot = game.snapshot();
+    c.bench_function(&format!("world_baseline/{name}/restore"), |b| {
+        b.iter(|| game.restore(&snapshot));
+    });
+    // What the viewport does every frame: extract every body at the alpha
+    // and compare with what it drew.
+    let (mut read, mut drawn) = (Vec::new(), Vec::new());
+    game.world().extract(0.5, &mut drawn);
+    c.bench_function(&format!("world_baseline/{name}/extract_and_compare"), |b| {
+        b.iter(|| {
+            game.world().extract(0.5, &mut read);
+            let same = read == drawn;
+            std::mem::swap(&mut read, &mut drawn);
+            same
+        });
+    });
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+}
+
+fn bench(c: &mut Criterion) {
+    scene(c, "statics", game(STATICS, false));
+    scene(
+        c,
+        "herd",
+        game(include_str!("../tests/native/herd.vs"), true),
+    );
+}
+
+criterion_group! {
+    name = baseline;
+    config = Criterion::default().sample_size(10);
+    targets = bench
+}
+criterion_main!(baseline);
