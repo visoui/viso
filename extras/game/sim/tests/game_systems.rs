@@ -418,3 +418,117 @@ fn rust_systems_move_bodies_through_their_components_on_any_thread_count() {
     let (_, parallel) = run(4);
     assert_eq!(parallel, serial);
 }
+
+/// Lifts the root of the arm on even ticks only.
+fn lift_even(
+    mut q: Query<&mut Transform, viso_game::schedule::Without<Parent>>,
+    time: Res<FixedTime>,
+) {
+    if time.tick % 2 == 0 {
+        for mut t in q.iter_mut() {
+            t.at.z += 1.0;
+        }
+    }
+}
+
+/// The stamp of the `GlobalTransform` page the arm is on.
+fn global_stamp(game: &Scheduler) -> viso_game::storage::Stamp {
+    let store = game.world().store();
+    let c = store.component::<GlobalTransform>().expect("registered");
+    let t = store.matching(&[c], &[]).next().expect("the arm's table");
+    store.table(t).stamp(c, 0).expect("a page")
+}
+
+#[test]
+fn a_tick_that_moves_no_pose_writes_no_global_pose() {
+    let mut game = game();
+    game.add_systems(Startup, arm);
+    game.add_systems(FixedUpdate, lift_even);
+    game.rebuild_world(Rebuild::Fresh).expect("restarts");
+    game.step(1);
+    let moved = global_stamp(&game);
+    assert!(
+        near(global(&game, 2), Vec3::new(1.0, 0.0, -5.0)),
+        "{:?}",
+        global(&game, 2)
+    );
+    game.step(1);
+    assert_eq!(global_stamp(&game), moved, "tick 1 moved nothing");
+    game.step(1);
+    assert_ne!(global_stamp(&game), moved);
+    assert!(
+        near(global(&game, 2), Vec3::new(1.0, 0.0, -4.0)),
+        "{:?}",
+        global(&game, 2)
+    );
+}
+
+/// A character carrying a block as its child, 2 m above it.
+fn carrier(cmds: &mut Commands) {
+    let global = GlobalTransform {
+        at: Vec3::ZERO,
+        rot: Quat::IDENTITY,
+        scale: 1.0,
+    };
+    let rider = cmds.spawn((
+        Transform::at(Vec3::new(0.0, 0.9, 0.0)),
+        global,
+        viso_game::Body {
+            kind: BodyKind::Character as u16,
+        },
+        viso_game::Collider::cuboid(Vec3::new(0.4, 0.9, 0.4)),
+        viso_game::Velocity {
+            linear: Vec3::ZERO,
+            angular: Vec3::ZERO,
+        },
+        Character::default(),
+    ));
+    cmds.spawn((
+        Transform::at(Vec3::new(0.0, 2.0, 0.0)),
+        global,
+        Parent { entity: rider },
+        viso_game::Body {
+            kind: BodyKind::Block as u16,
+        },
+        viso_game::Collider::cuboid(Vec3::splat(0.5)),
+    ));
+    cmds.spawn((
+        Transform::at(Vec3::new(0.0, -0.5, 0.0)),
+        viso_game::Body {
+            kind: BodyKind::Block as u16,
+        },
+        viso_game::Collider::cuboid(Vec3::new(50.0, 0.5, 50.0)),
+    ));
+}
+
+fn walk_x(mut q: Query<&mut Character>) {
+    for mut c in q.iter_mut() {
+        c.walk.x += 2.0;
+    }
+}
+
+#[test]
+fn a_child_body_follows_its_parent_and_no_step_moves_it() {
+    let mut game = game();
+    game.add_systems(Startup, carrier);
+    game.add_systems(FixedUpdate, walk_x);
+    game.rebuild_world(Rebuild::Fresh).expect("restarts");
+    game.step(60);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    let world = game.world();
+    let ids = world.entities();
+    let rider = world.position(ids[0]).expect("the rider");
+    assert!((rider.x - 2.0).abs() < 0.05, "{rider:?}");
+    // The block's own pose stays 2 m up in the rider's space; its global
+    // pose rides along.
+    assert_eq!(world.position(ids[1]), Some(Vec3::new(0.0, 2.0, 0.0)));
+    let carried = global(&game, 1);
+    assert!(
+        near(carried, rider + Vec3::new(0.0, 2.0, 0.0)),
+        "{carried:?} {rider:?}"
+    );
+    let mut drawn = Vec::new();
+    world.extract(1.0, &mut drawn);
+    let block = drawn.iter().find(|e| e.id == ids[1]).expect("drawn");
+    assert!(near(block.position, carried), "it draws where it rides");
+}

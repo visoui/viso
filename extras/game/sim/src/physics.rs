@@ -186,6 +186,13 @@ impl<'a> StepBodies<'a> {
         self.b.half[slot]
     }
 
+    /// Whether it is a child, which follows its parent: an engine does not
+    /// move it, and a move it makes is not kept.
+    #[inline]
+    pub fn is_follower(&self, slot: usize) -> bool {
+        self.b.follower[slot]
+    }
+
     /// Its centre.
     #[inline]
     pub fn position(&self, slot: usize) -> [f32; 3] {
@@ -291,7 +298,7 @@ impl Physics for Kinematic {
         bp.prepare(b, order);
         for &slot in order {
             let slot = slot as usize;
-            if b.kind[slot] != BodyKind::Character {
+            if b.kind[slot] != BodyKind::Character || b.follower[slot] {
                 continue;
             }
             let push = core::mem::take(&mut b.push[slot]);

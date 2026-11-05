@@ -1516,6 +1516,8 @@ impl Scheduler {
                 false => self.world.commit(),
             }
         }
+        // Children stand where their parents' poses put them.
+        self.world.propagate();
         self.world
             .step(self.clock.fixed_dt() as f32, &mut self.delivering);
         if running && self.systems.runs(PhysicsPhase::PHASE) {

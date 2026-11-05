@@ -12,13 +12,15 @@ use alloc::vec::Vec;
 
 use viso_math::{Vec2, Vec3};
 
-use super::components::{Body, Character, Collider, Facing, Tags, Transform, Velocity};
+use super::components::{
+    Body, Character, Collider, Facing, GlobalTransform, Parent, Tags, Transform, Velocity,
+};
 use super::{BodyKind, EntityId, FORWARD, Ids, SKIN, STEP_UP};
 use crate::kit::steer::{Control, Routes, Steer};
 use crate::storage::{Component, Stamp, Store, TableId, TableView};
 
 /// The columns a page's sync compares the stamps of, in this order.
-const COLUMNS: usize = 8;
+const COLUMNS: usize = 10;
 /// The stamp of a column a table lacks.
 const ABSENT: Stamp = Stamp(u64::MAX);
 /// No body: an entity slot without one.
@@ -53,6 +55,9 @@ pub(crate) struct Bodies {
     pub(crate) control: Vec<Control>,
     /// Whether the body holds a `Character`, `Velocity`, `Facing`, `Steer`.
     pub(crate) has: Vec<[bool; 4]>,
+    /// Whether the body is a child, which follows its parent: it stands at
+    /// its `GlobalTransform`, and no step moves it.
+    pub(crate) follower: Vec<bool>,
     /// Each body's page in `pages` and row in it.
     place: Vec<(u32, u32)>,
     /// The sync that last found each body.
@@ -96,6 +101,8 @@ fn stamps(table: &TableView<'_>, ids: Ids, p: usize) -> [Stamp; COLUMNS] {
         ids.tags,
         ids.facing,
         ids.steer,
+        ids.parent,
+        ids.global,
     ];
     cols.map(|c| table.stamp(c, p).unwrap_or(ABSENT))
 }
@@ -139,6 +146,7 @@ impl Bodies {
                 self.facing.push(FORWARD);
                 self.control.push(Control::None);
                 self.has.push([false; 4]);
+                self.follower.push(false);
                 self.place.push((0, 0));
                 self.seen.push(0);
                 self.is_touched.push(false);
@@ -290,7 +298,8 @@ impl Bodies {
         if structural || kinds {
             self.movers.clear();
             for &b in &self.order {
-                if self.kind[b as usize] != BodyKind::Block {
+                let s = b as usize;
+                if self.kind[s] != BodyKind::Block && !self.follower[s] {
                     self.movers.push(b);
                 }
             }
@@ -320,17 +329,25 @@ impl Bodies {
         let tags = table.column::<Tags>(p);
         let facing = table.column::<Facing>(p);
         let steer = table.column::<Steer>(p);
+        let parent = table.column::<Parent>(p);
+        let global = table.column::<GlobalTransform>(p);
         let mut kinds = false;
         for r in 0..n {
             let s = self.next_order[from as usize + r] as usize;
             let kind = BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
-            let (pos, half) = (transform[r].at.to_array(), collider[r].half.to_array());
+            let follower = parent.is_some();
+            let at = match (follower, global) {
+                (true, Some(g)) => g[r].at,
+                _ => transform[r].at,
+            };
+            let (pos, half) = (at.to_array(), collider[r].half.to_array());
             let block = kind == BodyKind::Block || self.kind[s] == BodyKind::Block;
             if block && (kind != self.kind[s] || pos != self.pos[s] || half != self.half[s]) {
                 self.statics_changed = true;
             }
-            kinds |= kind != self.kind[s];
+            kinds |= kind != self.kind[s] || follower != self.follower[s];
             self.kind[s] = kind;
+            self.follower[s] = follower;
             self.pos[s] = pos;
             self.half[s] = half;
             self.tags[s] = tags.map_or(0, |t| t[r].bits);
@@ -377,7 +394,8 @@ impl Bodies {
             let [has_character, has_velocity, has_facing, has_steer] = self.has[s];
             let mut wrote = false;
             let pos = Vec3::from_array(self.pos[s]);
-            if read::<Transform>(store, t, p, r).is_some_and(|c| c.at != pos) {
+            let placed = !self.follower[s];
+            if placed && read::<Transform>(store, t, p, r).is_some_and(|c| c.at != pos) {
                 write(store, t, p, r, id, |c: &mut Transform| c.at = pos);
                 wrote = true;
             }

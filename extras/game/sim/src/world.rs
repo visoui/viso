@@ -352,6 +352,7 @@ pub(crate) struct Ids {
     pub(crate) appearance: ComponentId,
     pub(crate) facing: ComponentId,
     pub(crate) steer: ComponentId,
+    pub(crate) parent: ComponentId,
     pub(crate) routes: ResourceId,
 }
 
@@ -371,9 +372,9 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         appearance: c(s.register::<Appearance>()),
         facing: c(s.register::<Facing>()),
         steer: c(s.register::<Steer>()),
+        parent: c(s.register::<Parent>()),
         routes: s.register_resource::<Routes>(),
     };
-    let _ = c(s.register::<Parent>());
     let _ = c(s.register::<Joint>());
     s.register_resource::<Contacts>();
     s.insert_resource(Routes::default());
@@ -426,13 +427,37 @@ struct TagPage {
     union: u64,
 }
 
-/// What propagating the global transforms keeps between ticks to reuse
-/// its buffers.
+/// A page of the posed entities as propagation last read it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PosePage {
+    table: TableId,
+    page: u32,
+    rows: Stamp,
+    parent: Stamp,
+    transform: Stamp,
+}
+
+/// What propagating the global transforms keeps between ticks: the
+/// hierarchy as last walked, parents first, and the buffers it reuses.
 #[derive(Debug, Default)]
 struct Propagation {
-    node: Vec<Option<(EntityId, Transform, Option<EntityId>)>>,
-    state: Vec<u8>,
+    /// Whether `pages`, `topo` and `up` describe the store.
+    valid: bool,
+    pages: Vec<PosePage>,
+    /// Each page's `Transform` changed since the last propagation.
+    dirty: Vec<bool>,
+    /// The posed entities' slots, parents before children.
+    topo: Vec<u32>,
+    /// By slot: the parent's slot ([`u32::MAX`] for a root), the page in
+    /// `pages`, the entity, and the global pose last written.
+    up: Vec<u32>,
+    page_of: Vec<u32>,
+    id: Vec<EntityId>,
     global: Vec<Transform>,
+    moved: Vec<bool>,
+    // Scratch of a full walk.
+    node: Vec<Option<(Transform, Option<EntityId>)>>,
+    state: Vec<u8>,
     path: Vec<usize>,
     order: Vec<usize>,
 }
@@ -516,7 +541,7 @@ impl GameWorld {
     pub fn with_physics(seed: u64, physics: Box<dyn Physics>) -> GameWorld {
         let (store, ids) = fresh_store();
         let mut prev = Store::new();
-        store.columns_into(&[ids.transform], &mut prev);
+        store.columns_into(&[ids.transform, ids.global], &mut prev);
         GameWorld {
             prev: RefCell::new(prev),
             store: RefCell::new(store),
@@ -721,22 +746,28 @@ impl GameWorld {
                 let tags = table.column::<Tags>(p);
                 let appearance = table.column::<Appearance>(p);
                 let facing = table.column::<Facing>(p);
+                // A child draws at its global pose.
+                let child = table.has(ids.parent) && table.has(ids.global);
+                let pose = if child { ids.global } else { ids.transform };
+                let global = table.column::<GlobalTransform>(p).filter(|_| child);
                 let same_rows = before.as_ref().is_some_and(|b| table.same_rows(b, p));
                 let still = same_rows
                     && before
                         .as_ref()
-                        .is_some_and(|b| table.same_column(b, ids.transform, p));
-                let from_page = match (same_rows, &before) {
-                    (true, Some(b)) => b.column::<Transform>(p),
+                        .is_some_and(|b| table.same_column(b, pose, p));
+                let from_page = match (same_rows, &before, child) {
+                    (true, Some(b), false) => b.column::<Transform>(p).map(Poses::Local),
+                    (true, Some(b), true) => b.column::<GlobalTransform>(p).map(Poses::Global),
                     _ => None,
                 };
                 for (r, &id) in table.entities(p).iter().enumerate() {
-                    let to = transform[r].at;
+                    let to = global.map_or(transform[r].at, |g| g[r].at);
                     let position = if still || (any_breaks && self.is_broken(id)) {
                         to
                     } else {
-                        let from = match from_page {
-                            Some(f) => f[r].at,
+                        let from = match &from_page {
+                            Some(f) => f.at(r),
+                            None if child => prev.get::<GlobalTransform>(id).map_or(to, |t| t.at),
                             None => prev.get::<Transform>(id).map_or(to, |t| t.at),
                         };
                         from.lerp(to, alpha)
@@ -883,7 +914,10 @@ impl GameWorld {
         self.phase.set(FIXED_PHASE);
         let mut store = self.store.borrow_mut();
         store.drop_events_before(Stamp::at(tick.saturating_sub(1), 0, 0));
-        store.columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        store.columns_into(
+            &[self.ids.transform, self.ids.global],
+            &mut self.prev.borrow_mut(),
+        );
         self.truncate_breaks(0);
     }
 
@@ -935,9 +969,13 @@ impl GameWorld {
             engine.statics_changed();
             loaded
         };
-        store.columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        store.columns_into(
+            &[self.ids.transform, self.ids.global],
+            &mut self.prev.borrow_mut(),
+        );
         *self.store.borrow_mut() = store;
         self.step.borrow_mut().bodies.invalidate();
+        self.propagation.borrow_mut().valid = false;
         self.rng.set(rng);
         self.truncate_breaks(0);
         for c in self.commands.borrow_mut().iter_mut() {
@@ -1002,9 +1040,10 @@ impl GameWorld {
             moved += 1;
         }
         drop(store);
-        self.store
-            .borrow()
-            .columns_into(&[self.ids.transform], &mut self.prev.borrow_mut());
+        self.store.borrow().columns_into(
+            &[self.ids.transform, self.ids.global],
+            &mut self.prev.borrow_mut(),
+        );
         moved
     }
 
@@ -1328,48 +1367,172 @@ impl GameWorld {
         b.store_back(&mut store, self.ids);
     }
 
-    /// Recomputes `GlobalTransform` along `Parent` for every entity holding
-    /// both transforms, parents before children, writing only the poses
-    /// that changed. An entity whose parent is dead, lacks the transforms or
-    /// is its own ancestor is a root.
+    /// Brings `GlobalTransform` in line with `Transform` along `Parent` for
+    /// every entity holding both transforms, parents before children,
+    /// writing only the poses that changed. An entity whose parent is dead,
+    /// lacks the transforms or is its own ancestor is a root.
+    ///
+    /// Only what changed is walked: when no page of the posed entities
+    /// changed its rows, parents or poses since the last call, it reads the
+    /// pages' stamps and nothing else; when only poses changed, it walks the
+    /// hierarchy as last ordered and recomputes the entities on a changed
+    /// page and their descendants; a change of rows or parents orders the
+    /// hierarchy again.
     pub(super) fn propagate(&self) {
         let mut store = self.store.borrow_mut();
         let ids = self.ids;
         let both = [ids.transform, ids.global];
-        if store.matching(&both, &[]).next().is_none() {
+        let cache = &mut *self.propagation.borrow_mut();
+        let mut structural = !cache.valid;
+        let mut moved = false;
+        let mut k = 0;
+        for t in store.matching(&both, &[]) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let page = PosePage {
+                    table: t,
+                    page: p as u32,
+                    rows: table.rows_stamp(p),
+                    parent: table.stamp(ids.parent, p).unwrap_or(Stamp(u64::MAX)),
+                    transform: table.stamp(ids.transform, p).unwrap_or(Stamp(0)),
+                };
+                match cache.pages.get_mut(k) {
+                    Some(c)
+                        if (c.table, c.page, c.rows, c.parent)
+                            == (page.table, page.page, page.rows, page.parent) =>
+                    {
+                        if c.transform != page.transform {
+                            c.transform = page.transform;
+                            cache.dirty[k] = true;
+                            moved = true;
+                        }
+                    }
+                    Some(c) => {
+                        *c = page;
+                        structural = true;
+                    }
+                    None => {
+                        cache.pages.push(page);
+                        cache.dirty.push(false);
+                        structural = true;
+                    }
+                }
+                k += 1;
+            }
+        }
+        if k != cache.pages.len() {
+            cache.pages.truncate(k);
+            cache.dirty.truncate(k);
+            structural = true;
+        }
+        if structural {
+            Self::order_poses(&store, ids, cache);
+        } else if !moved {
             return;
         }
-        let scratch = &mut *self.propagation.borrow_mut();
+        // Parents first: an entity moves when its page did or its parent
+        // moved.
         let Propagation {
+            dirty,
+            topo,
+            up,
+            page_of,
+            id,
+            global,
+            moved: moves,
+            ..
+        } = cache;
+        for &s in topo.iter() {
+            let s = s as usize;
+            let parent = up[s];
+            let parent_moved = parent != u32::MAX && moves[parent as usize];
+            moves[s] = structural || dirty[page_of[s] as usize] || parent_moved;
+            if !moves[s] {
+                continue;
+            }
+            let Some(&local) = store.get::<Transform>(id[s]) else {
+                continue;
+            };
+            let g = match parent {
+                u32::MAX => local,
+                p => under(local, global[p as usize]),
+            };
+            global[s] = g;
+            let same = store
+                .get::<GlobalTransform>(id[s])
+                .is_some_and(|o| o.at == g.at && o.rot == g.rot && o.scale == g.scale);
+            if !same && let Some(mut to) = store.get_mut::<GlobalTransform>(id[s]) {
+                *to = GlobalTransform {
+                    at: g.at,
+                    rot: g.rot,
+                    scale: g.scale,
+                };
+            }
+        }
+        for &s in topo.iter() {
+            moves[s as usize] = false;
+        }
+        dirty.fill(false);
+    }
+
+    /// Orders the posed entities parents first into `cache`, resolving each
+    /// one's parent: a dead one, one lacking the transforms, or a cycle
+    /// makes a root (the cycle's entity first reached from query order).
+    fn order_poses(store: &Store, ids: Ids, cache: &mut Propagation) {
+        let both = [ids.transform, ids.global];
+        let slots = store.slot_count();
+        let Propagation {
+            valid,
+            topo,
+            up,
+            page_of,
+            id,
+            global,
+            moved,
             node,
             state,
-            global,
             path,
             order,
-        } = scratch;
-        // Each entity's local pose and parent, by slot.
-        let slots = store.slot_count();
+            ..
+        } = cache;
         node.clear();
         node.resize(slots, None);
         order.clear();
+        up.clear();
+        up.resize(slots, u32::MAX);
+        page_of.clear();
+        page_of.resize(slots, 0);
+        id.clear();
+        id.resize(slots, EntityId::default());
+        global.resize(slots, Transform::at(Vec3::ZERO));
+        moved.clear();
+        moved.resize(slots, false);
+        let mut k = 0u32;
         for t in store.matching(&both, &[]) {
             let table = store.table(t);
             for p in 0..table.pages() {
                 let local = table.column::<Transform>(p).unwrap_or_default();
                 let parent = table.column::<Parent>(p);
-                for (r, &id) in table.entities(p).iter().enumerate() {
-                    let s = id.index() as usize;
-                    node[s] = Some((id, local[r], parent.map(|p| p[r].entity)));
+                for (r, &e) in table.entities(p).iter().enumerate() {
+                    let s = e.index() as usize;
+                    node[s] = Some((local[r], parent.map(|p| p[r].entity)));
+                    id[s] = e;
+                    page_of[s] = k;
                     order.push(s);
                 }
+                k += 1;
             }
         }
         // 0 unvisited, 1 on the path, 2 done.
         state.clear();
         state.resize(slots, 0);
-        global.clear();
-        global.resize(slots, Transform::at(Vec3::ZERO));
         path.clear();
+        topo.clear();
+        let live =
+            |node: &[Option<(Transform, Option<EntityId>)>], id: &[EntityId], p: EntityId| {
+                let i = p.index() as usize;
+                (i < slots && node[i].is_some() && id[i] == p).then_some(i)
+            };
         for &start in order.iter() {
             let mut s = start;
             // Walk up to a root or a done ancestor.
@@ -1379,14 +1542,11 @@ impl GameWorld {
                 }
                 state[s] = 1;
                 path.push(s);
-                let (_, _, parent) = node[s].expect("a node");
-                let up = parent
-                    .map(|p| p.index() as usize)
-                    .filter(|&i| i < slots && node[i].is_some_and(|n| Some(n.0) == parent));
-                match up {
+                let (_, parent) = node[s].expect("a node");
+                match parent.and_then(|p| live(node, id, p)) {
                     Some(i) if state[i] == 1 => {
                         // A cycle: this entity is a root.
-                        node[s].as_mut().expect("a node").2 = None;
+                        node[s].as_mut().expect("a node").1 = None;
                         break;
                     }
                     Some(i) => s = i,
@@ -1394,29 +1554,30 @@ impl GameWorld {
                 }
             }
             while let Some(s) = path.pop() {
-                let (_, local, parent) = node[s].expect("a node");
-                global[s] = match parent.map(|p| p.index() as usize) {
-                    Some(i) if state[i] == 2 && node[i].is_some_and(|n| Some(n.0) == parent) => {
-                        under(local, global[i])
-                    }
-                    _ => local,
+                let (_, parent) = node[s].expect("a node");
+                up[s] = match parent.and_then(|p| live(node, id, p)) {
+                    Some(i) if state[i] == 2 => i as u32,
+                    _ => u32::MAX,
                 };
                 state[s] = 2;
+                topo.push(s as u32);
             }
         }
-        for &s in order.iter() {
-            let (id, _, _) = node[s].expect("a node");
-            let g = global[s];
-            let same = store
-                .get::<GlobalTransform>(id)
-                .is_some_and(|o| o.at == g.at && o.rot == g.rot && o.scale == g.scale);
-            if !same && let Some(mut to) = store.get_mut::<GlobalTransform>(id) {
-                *to = GlobalTransform {
-                    at: g.at,
-                    rot: g.rot,
-                    scale: g.scale,
-                };
-            }
+        *valid = true;
+    }
+}
+
+/// A page's poses, local or global.
+enum Poses<'a> {
+    Local(&'a [Transform]),
+    Global(&'a [GlobalTransform]),
+}
+
+impl Poses<'_> {
+    fn at(&self, r: usize) -> Vec3 {
+        match self {
+            Poses::Local(p) => p[r].at,
+            Poses::Global(p) => p[r].at,
         }
     }
 }
