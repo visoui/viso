@@ -453,6 +453,10 @@ pub static GAME: NativeLibrary = NativeLibrary {
         NativeType::new("CollisionEvent", &COLLISION_EVENT_METHODS).borrowed(),
         NativeType::new("AudioBlock", &audio::AUDIO_BLOCK_METHODS).borrowed(),
         NativeType::new("GameWorld", &world::GAME_WORLD_METHODS).borrowed(),
+        NativeType::new("Query", &world::QUERY_METHODS)
+            .generic(&["T"])
+            .borrowed()
+            .iterated_by("rows"),
         NativeType::value("EntityId", &[]),
         NativeType::value("Bundle", &world::BUNDLE_METHODS),
         NativeType::enumeration("GameTag", GameTag::VARIANTS),

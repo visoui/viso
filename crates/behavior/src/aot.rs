@@ -14,5 +14,6 @@
 
 mod lower;
 
+pub use crate::kernel::{KernelCode, KernelFault, LaneTy, MathFn, Rows, Scalar, lane};
 pub use crate::vm::native_code::*;
 pub use lower::{lower_module, lower_systems};

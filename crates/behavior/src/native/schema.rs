@@ -105,6 +105,10 @@ pub fn write(libraries: &[&NativeLibrary]) -> Result<String, String> {
                 }
                 w.end_array();
             }
+            if let Some(iter) = ty.iter {
+                w.name("iter");
+                w.string(iter);
+            }
             if !ty.payloads.is_empty() {
                 w.name("payloads");
                 w.begin_array();
@@ -187,6 +191,10 @@ fn function(f: &NativeFunction) -> String {
             w.string(g.name);
             w.name("bound");
             w.string(g.bound);
+            if g.tuple {
+                w.name("tuple");
+                w.bool(true);
+            }
             w.end_object();
         }
         w.end_array();
@@ -456,6 +464,34 @@ fn ty(w: &mut JsonWriter, ty: &SchemaTy) {
             for t in *tys {
                 self::ty(w, t);
             }
+            w.end_array();
+            w.end_object();
+            return;
+        }
+        SchemaTy::Applied(path, args) => {
+            w.begin_object();
+            w.name("Applied");
+            w.begin_array();
+            w.string(path);
+            w.begin_array();
+            for t in *args {
+                self::ty(w, t);
+            }
+            w.end_array();
+            w.end_array();
+            w.end_object();
+            return;
+        }
+        SchemaTy::Kernel(params, ret) => {
+            w.begin_object();
+            w.name("Kernel");
+            w.begin_array();
+            w.begin_array();
+            for t in *params {
+                self::ty(w, t);
+            }
+            w.end_array();
+            self::ty(w, ret);
             w.end_array();
             w.end_object();
             return;
@@ -745,6 +781,7 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
                 Ok(TypeParam {
                     name: leak(string(g, "name")?),
                     bound: leak(string(g, "bound")?),
+                    tuple: optional_flag(g, "tuple")?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -834,6 +871,10 @@ fn native_type(json: &JsonValue) -> Result<NativeType, String> {
         value: flag(json, "value")?,
         fields: read_params(json, "fields")?,
         methods: Box::leak(methods.into_boxed_slice()),
+        iter: match json.get("iter") {
+            None => None,
+            Some(_) => Some(leak(string(json, "iter")?)),
+        },
     })
 }
 
@@ -974,6 +1015,34 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             SchemaTy::Tuple(Box::leak(tys.into_boxed_slice()))
         }
+        "Applied" => match inner.as_array() {
+            Some([path, args]) => {
+                let path = path.as_str().map(leak).ok_or("`Applied` names no path")?;
+                let args = args
+                    .as_array()
+                    .ok_or("`Applied` has no type arguments")?
+                    .iter()
+                    .map(schema_ty)
+                    .collect::<Result<Vec<_>, _>>()?;
+                SchemaTy::Applied(path, Box::leak(args.into_boxed_slice()))
+            }
+            _ => return Err("`Applied` is not a path and its type arguments".into()),
+        },
+        "Kernel" => match inner.as_array() {
+            Some([params, ret]) => {
+                let params = params
+                    .as_array()
+                    .ok_or("`Kernel` has no parameter types")?
+                    .iter()
+                    .map(schema_ty)
+                    .collect::<Result<Vec<_>, _>>()?;
+                SchemaTy::Kernel(
+                    Box::leak(params.into_boxed_slice()),
+                    Box::leak(Box::new(schema_ty(ret)?)),
+                )
+            }
+            _ => return Err("`Kernel` is not its parameter types and result".into()),
+        },
         other => return Err(format!("`{other}` is not a schema type")),
     })
 }

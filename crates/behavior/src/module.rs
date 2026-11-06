@@ -13,6 +13,7 @@ pub use viso_schema::id::StableId;
 
 use crate::i18n::Catalog;
 use crate::input::InputSchema;
+use crate::kernel::Kernel;
 use crate::native::{Determinism, NativeId};
 use crate::op::Op;
 use crate::retype::ValueSchema;
@@ -406,6 +407,8 @@ pub struct Module {
     /// The contacts a tick delivers to its `CollisionListener`s at most.
     pub(crate) max_contacts: u32,
     pub(crate) migrators: Box<[Migrator]>,
+    /// The closures compiled to column kernels, by chunk.
+    pub(crate) kernels: Box<[Kernel]>,
     /// The package's types deriving library record derives, each derive's in
     /// key order ([`SchemaTy::TypeKey`](crate::native::SchemaTy::TypeKey)).
     pub(crate) derived: Box<[DerivedType]>,
@@ -519,6 +522,7 @@ impl Module {
             net: NetModel::None,
             max_contacts: DEFAULT_MAX_CONTACTS,
             migrators: Box::new([]),
+            kernels: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
@@ -838,6 +842,54 @@ impl Module {
     /// The `@migrate` functions a persisted value converts by.
     pub fn migrators(&self) -> &[Migrator] {
         &self.migrators
+    }
+
+    /// The module with `kernels` as the column kernels its closures compile
+    /// to, at most one per chunk.
+    ///
+    /// # Errors
+    ///
+    /// A [`VerifyError`] if a kernel's chunk is no closure of one parameter,
+    /// two name one chunk, or a kernel does not verify.
+    pub fn with_kernels(mut self, mut kernels: Vec<Kernel>) -> Result<Module, VerifyError> {
+        kernels.sort_by_key(|k| k.chunk);
+        for (i, kernel) in kernels.iter().enumerate() {
+            let error = |message: String| VerifyError {
+                chunk: kernel.chunk,
+                pc: None,
+                message,
+            };
+            let Some(chunk) = self
+                .chunks
+                .get(kernel.chunk as usize)
+                .filter(|c| c.kind == ChunkKind::Closure && c.params == 1)
+            else {
+                return Err(error(
+                    "a kernel's chunk is no closure of one parameter".into(),
+                ));
+            };
+            if i > 0 && kernels[i - 1].chunk == kernel.chunk {
+                return Err(error("two kernels of one chunk".into()));
+            }
+            kernel
+                .verify(chunk.captures.len())
+                .map_err(|e| error(format!("the kernel does not verify: {e}")))?;
+        }
+        self.kernels = kernels.into();
+        Ok(self)
+    }
+
+    /// The column kernels, by chunk.
+    pub fn kernels(&self) -> &[Kernel] {
+        &self.kernels
+    }
+
+    /// The column kernel closure chunk `chunk` compiles to, if any.
+    pub fn kernel(&self, chunk: u32) -> Option<&Kernel> {
+        self.kernels
+            .binary_search_by_key(&chunk, |k| k.chunk)
+            .ok()
+            .map(|i| &self.kernels[i])
     }
 
     /// The module with `derived` as the package's types deriving library

@@ -688,6 +688,8 @@ pub struct Program {
     /// The package's compiled message catalog, which the module carries when
     /// a body translates.
     pub catalog: Option<viso_behavior::i18n::Catalog>,
+    /// The closures compiled to column kernels.
+    pub kernels: Vec<viso_behavior::kernel::Kernel>,
 }
 
 impl Program {

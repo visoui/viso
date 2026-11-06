@@ -24,6 +24,12 @@ mod crowd;
 #[path = "native/herd.rs"]
 #[allow(dead_code)]
 mod herd;
+#[rustfmt::skip]
+#[path = "native/herd_query.rs"]
+mod herd_query;
+#[rustfmt::skip]
+#[path = "native/spin_query.rs"]
+mod spin_query;
 
 /// A game of seven systems exercising the instruction set: integer and float
 /// arithmetic, casts, records and enums with matches, lists, field and
@@ -46,6 +52,13 @@ pub const CROWD: &str = include_str!("native/crowd.vs");
 /// 100k entities a system moves by their velocity every tick, through
 /// component reads and writes: what `benches/game_ecs.rs` times.
 pub const HERD: &str = include_str!("native/herd.vs");
+
+/// The herd moved by `query.update`, its closure a column kernel.
+pub const HERD_QUERY: &str = include_str!("native/herd_query.vs");
+
+/// Column kernels over every kind of lane: vectors, a capture, selects,
+/// integer arithmetic that overflows after a dozen ticks, casts and math.
+pub const SPIN_QUERY: &str = include_str!("native/spin_query.vs");
 
 pub fn colony() -> Rc<Module> {
     compiled(COLONY)
@@ -87,7 +100,13 @@ fn game(module: &Rc<Module>, native: bool) -> Scheduler {
 
 #[test]
 fn the_checked_in_lowerings_are_current() {
-    for (name, source) in [("colony", COLONY), ("crowd", CROWD), ("herd", HERD)] {
+    for (name, source) in [
+        ("colony", COLONY),
+        ("crowd", CROWD),
+        ("herd", HERD),
+        ("herd_query", HERD_QUERY),
+        ("spin_query", SPIN_QUERY),
+    ] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");
         let path = format!("{}/tests/native/{name}.rs", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("VISO_BLESS").is_some() {
@@ -102,6 +121,72 @@ fn the_checked_in_lowerings_are_current() {
         let again = lower_systems(&compiled(source), "viso_behavior");
         assert_eq!(lowered, again, "deterministic");
     }
+}
+
+#[test]
+fn a_query_update_runs_its_kernel_the_same_from_the_lowered_build() {
+    let module = compiled(HERD_QUERY);
+    let start = |native: bool| {
+        let budget = Budget {
+            native_calls: u32::MAX,
+            instructions: 1 << 32,
+            ..Budget::default()
+        };
+        let mut vm = Vm::new(module.clone(), budget);
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        if native {
+            vm.install_native(&herd_query::NATIVE)
+                .expect("the lowered build");
+        }
+        Scheduler::with_seed(vm, 1).expect("a started game")
+    };
+    let (mut bytecode, mut native) = (start(false), start(true));
+    for tick in 0..3 {
+        bytecode.step(1);
+        native.step(1);
+        assert_eq!(
+            bytecode.snapshot().hash(),
+            native.snapshot().hash(),
+            "tick {tick}"
+        );
+    }
+    assert!(bytecode.faults().is_empty() && native.faults().is_empty());
+}
+
+#[test]
+fn every_lane_kind_and_a_kernel_fault_match_from_the_lowered_build() {
+    assert_eq!(spin_query::NATIVE.kernels.len(), 2);
+    let module = compiled(SPIN_QUERY);
+    let start = |native: bool| {
+        let budget = Budget {
+            native_calls: u32::MAX,
+            instructions: 1 << 32,
+            ..Budget::default()
+        };
+        let mut vm = Vm::new(module.clone(), budget);
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        if native {
+            vm.install_native(&spin_query::NATIVE)
+                .expect("the lowered build");
+        }
+        Scheduler::with_seed(vm, 1).expect("a started game")
+    };
+    let (mut bytecode, mut native) = (start(false), start(true));
+    let mut faulted = 0;
+    for tick in 0..20 {
+        bytecode.step(1);
+        native.step(1);
+        assert_eq!(
+            bytecode.snapshot().hash(),
+            native.snapshot().hash(),
+            "tick {tick}"
+        );
+        let (a, b) = (bytecode.take_faults(), native.take_faults());
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "tick {tick}");
+        faulted += a.len();
+    }
+    // The doubling `n` overflows on the later ticks, in the same row.
+    assert!(faulted > 0);
 }
 
 #[test]

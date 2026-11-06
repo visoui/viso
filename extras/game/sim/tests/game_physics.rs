@@ -425,7 +425,7 @@ export system Controls implements FixedUpdate {
     state jumps = 0;
 
     action fixed_update(frame: FixedFrame) {
-        for id in frame.world.query(GameTag::player) {
+        for id in frame.world.tagged(GameTag::player) {
             frame.world.walk(id, frame.input.axis(InputAxis::move_x) * 5.0, frame.input.axis(InputAxis::move_z) * 5.0);
             if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
                 frame.world.jump(id, 5.0);
@@ -439,9 +439,9 @@ export system Brain implements PrePhysics {
     state alarms = 0;
 
     action pre_physics(frame: FixedFrame) {
-        for hero in frame.world.query(GameTag::player) {
+        for hero in frame.world.tagged(GameTag::player) {
             let at = frame.world.position(hero);
-            for m in frame.world.query(GameTag::enemy) {
+            for m in frame.world.tagged(GameTag::enemy) {
                 let p = frame.world.position(m);
                 let (dx, dz) = (p.x - at.x, p.z - at.z);
                 if dx * dx + dz * dz < 4.0f32 {
@@ -457,7 +457,7 @@ export system Combat implements CollisionListener {
     state hits = 0;
 
     action collision(event: CollisionEvent) {
-        for hero in event.world.query(GameTag::player) {
+        for hero in event.world.tagged(GameTag::player) {
             match event.other_of(hero) {
                 Option::Some(other) => {
                     if event.world.has_tag(other, GameTag::coin) {
@@ -487,7 +487,7 @@ export system Referee implements PostPhysics {
             }
         }
         let mut left = 0;
-        for coin in frame.world.query(GameTag::coin) {
+        for coin in frame.world.tagged(GameTag::coin) {
             left += 1;
         }
         over = left == 0;

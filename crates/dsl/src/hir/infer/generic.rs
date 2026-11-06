@@ -533,7 +533,28 @@ impl InferCx<'_> {
             let open_here = want.has_param() && open.iter().any(|p| mentions(&want, *p));
             if open_here {
                 let got = if arg.syntax().kind() == SyntaxKind::ClosureExpr {
-                    self.infer_closure(arg.syntax(), None, true)
+                    // The parameters already solved type the closure's; what
+                    // mentions an open one is left to its body.
+                    let open_in = |t: &Ty| open.iter().any(|p| mentions(t, *p));
+                    let hint = match &want {
+                        Ty::Fn(ps, r) => Some(Ty::Fn(
+                            ps.iter()
+                                .map(|p| if open_in(p) { Ty::Unknown } else { p.clone() })
+                                .collect(),
+                            Box::new(if open_in(r) {
+                                Ty::Unknown
+                            } else {
+                                (**r).clone()
+                            }),
+                        )),
+                        _ => None,
+                    };
+                    let got = self.infer_closure(arg.syntax(), hint.as_ref(), true);
+                    self.types.insert(
+                        (arg.syntax().text_range(), arg.syntax().kind()),
+                        got.clone(),
+                    );
+                    got
                 } else {
                     self.infer_expr(arg, None)
                 };

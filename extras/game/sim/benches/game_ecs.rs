@@ -159,9 +159,20 @@ fn bench_systems(c: &mut Criterion) {
 #[path = "../tests/native/herd.rs"]
 mod herd;
 
+#[rustfmt::skip]
+#[path = "../tests/native/herd_query.rs"]
+mod herd_query;
+
 fn herd(native: bool) -> Scheduler {
-    let compiled = compile_file_for(
+    herd_of(
         include_str!("../tests/native/herd.vs"),
+        native.then_some(&herd::NATIVE),
+    )
+}
+
+fn herd_of(source: &str, native: Option<&'static viso_behavior::aot::NativeCode>) -> Scheduler {
+    let compiled = compile_file_for(
+        source,
         &origin(),
         viso_game::natives(),
         viso_dsl::hir::TargetProfile {
@@ -180,8 +191,8 @@ fn herd(native: bool) -> Scheduler {
     };
     let mut vm = Vm::new(module, budget);
     vm.link(&viso_game::natives(), &[]).expect("link");
-    if native {
-        vm.install_native(&herd::NATIVE).expect("the lowered build");
+    if let Some(native) = native {
+        vm.install_native(native).expect("the lowered build");
     }
     Scheduler::new(vm).expect("start")
 }
@@ -195,6 +206,22 @@ fn bench_vs(c: &mut Criterion) {
     assert_eq!(a.world().store().len(), N);
     for (mode, mut game) in [("bytecode", a), ("native", b)] {
         c.bench_function(&format!("ecs_move_100k/vs_{mode}"), |b| {
+            b.iter(|| game.step(1));
+        });
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
+    // The same move through `query.update`, its closure a column kernel.
+    let source = include_str!("../tests/native/herd_query.vs");
+    let (mut a, mut b) = (
+        herd_of(source, None),
+        herd_of(source, Some(&herd_query::NATIVE)),
+    );
+    a.step(2);
+    b.step(2);
+    assert!(a.faults().is_empty(), "{:?}", a.faults());
+    assert_eq!(a.snapshot().hash(), b.snapshot().hash());
+    for (mode, mut game) in [("bytecode", a), ("native", b)] {
+        c.bench_function(&format!("ecs_move_100k/vs_update_{mode}"), |b| {
             b.iter(|| game.step(1));
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());

@@ -25,6 +25,7 @@ use super::ir::{
     Body, ComponentLayout, Const, EffectEntry, EnvSlot, FuncId, Function, FunctionKind, Inst,
     NativeImport, Num, Program, Reg, SessionSlot, Site, SystemLayout, Unsupported,
 };
+use super::kernel::{KernelRequest, NoKernel};
 use super::probe::{ProbeShape, SystemState};
 use crate::ast::{AssignablePath, AstNode, Block, Expr};
 use crate::hir::infer::InferCx;
@@ -75,6 +76,9 @@ pub(crate) struct ProgramBuilder {
     vtables: HashMap<Vec<FuncId>, FuncId>,
     /// How many `ResourceScope::shared` resources have a pool.
     pools: u32,
+    /// The closures passed as column kernels, by the module calling, each
+    /// with what its call found or why it has no kernel.
+    pub(crate) kernels: Vec<(usize, Result<KernelRequest, NoKernel>)>,
 }
 
 /// An instantiation of a generic callable to lower.
@@ -861,6 +865,27 @@ impl ProgramBuilder {
             });
             (imports.len() - 1) as u32
         })
+    }
+
+    /// Compiles the closures passed as column kernels into the program,
+    /// returning why each that has none has none, by the module calling.
+    pub(crate) fn compile_kernels(&mut self) -> Vec<(usize, NoKernel)> {
+        let mut refused: Vec<(usize, NoKernel)> = Vec::new();
+        for (module, request) in std::mem::take(&mut self.kernels) {
+            match request.and_then(|r| super::kernel::compile(&self.program, &r)) {
+                Ok(kernel) => {
+                    if !self.program.kernels.iter().any(|k| k.chunk == kernel.chunk) {
+                        self.program.kernels.push(kernel);
+                    }
+                }
+                Err(no) => {
+                    if !refused.iter().any(|(m, n)| *m == module && n.at == no.at) {
+                        refused.push((module, no));
+                    }
+                }
+            }
+        }
+        refused
     }
 
     /// The program lowered so far.

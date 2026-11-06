@@ -155,7 +155,12 @@ impl InferCx<'_> {
                     Some(iter) => self.infer_expr(&iter, None),
                     None => Ty::Unknown,
                 };
-                let elem = iterable.element().cloned().unwrap_or(Ty::Unknown);
+                let elem = match iterable.element() {
+                    Some(elem) => elem.clone(),
+                    None => self
+                        .native_iteration(&iterable)
+                        .map_or(Ty::Unknown, |(_, elem)| elem),
+                };
                 if let Some(pattern) = child_of(stmt, SyntaxKind::Pattern) {
                     self.bind_pattern(&pattern, &elem);
                     if let Some(iter) = first_child_expr(stmt) {

@@ -148,7 +148,7 @@ system Setup implements Startup {
 system Late implements FixedUpdate {
     state mode = 0;
     action fixed_update(frame: FixedFrame) {
-        for id in frame.world.query(GameTag::player) {
+        for id in frame.world.tagged(GameTag::player) {
             if mode == 0 { frame.world.walk(id, 2.0, 0.5f32); }
             if mode == 1 { frame.world.teleport(id, Vec3F32::new(7.0f32, 0.0f32, 0.0f32)); }
             if mode == 2 { frame.world.walk(id, 1.0, 0.0); }
@@ -161,7 +161,7 @@ system Late implements FixedUpdate {
 system Early implements FixedUpdate {
     state mode = 0;
     action fixed_update(frame: FixedFrame) {
-        for id in frame.world.query(GameTag::player) {
+        for id in frame.world.tagged(GameTag::player) {
             if mode == 0 { frame.world.walk(id, 1.0, 0.0); }
             if mode == 1 {
                 frame.world.teleport(id, Vec3F32::new(9.0f32, 0.0f32, 0.0f32));
@@ -283,7 +283,7 @@ system Census implements Startup + FixedUpdate {
     }
 
     action fixed_update(frame: FixedFrame) {
-        coins = frame.world.query(GameTag::coin);
+        coins = frame.world.tagged(GameTag::coin);
         all = frame.world.entities();
         tagged = frame.world.has_tag(all[2], GameTag::hazard) && !frame.world.has_tag(all[0], GameTag::hazard);
     }
@@ -317,7 +317,7 @@ system Level implements Startup + FixedUpdate {
     }
 
     action fixed_update(frame: FixedFrame) {
-        for id in frame.world.query(Kind::Spike) { spikes += 1; }
+        for id in frame.world.tagged(Kind::Spike) { spikes += 1; }
     }
 }
 "#;
@@ -327,7 +327,7 @@ system Level implements Startup + FixedUpdate {
 
     let standard = source
         .replace("Bundle};", "Bundle, GameTag};")
-        .replace("query(Kind::Spike)", "query(GameTag::hazard)");
+        .replace("tagged(Kind::Spike)", "tagged(GameTag::hazard)");
     assert!(
         codes(&standard).contains(&"E2103".to_owned()),
         "{:?}",
@@ -847,7 +847,7 @@ system Walk implements FixedUpdate {
     state ticks = 0;
     action fixed_update(frame: FixedFrame) {
         ticks += 1;
-        for id in frame.world.query(GameTag::player) {
+        for id in frame.world.tagged(GameTag::player) {
             frame.world.walk(id, 1.0, 0.0);
         }
     }

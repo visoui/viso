@@ -145,6 +145,115 @@ impl<const I: u8> NativeValue for TypeKey<I> {
     }
 }
 
+/// The keys of a set type argument's records ([`TypeParam::set`]), in the
+/// argument's order: a record is a set of one. Packed in one integer, a byte
+/// per record holding its key plus one, the first in the low byte, so a key
+/// is below [`TypeKeys::LIMIT`].
+///
+/// [`TypeParam::set`]: super::TypeParam::set
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeKeys<const I: u8>(pub u64);
+
+impl<const I: u8> TypeKeys<I> {
+    /// The keys a set reaches: one byte each, `0` ending the set.
+    pub const LIMIT: usize = 255;
+
+    /// The packed keys of `keys`, or `None` if one is not below
+    /// [`LIMIT`](Self::LIMIT) or there are more than
+    /// [`MAX_SET`](super::MAX_SET).
+    pub fn pack(keys: &[usize]) -> Option<u64> {
+        if keys.len() > super::MAX_SET {
+            return None;
+        }
+        let mut bits = 0u64;
+        for (i, &k) in keys.iter().enumerate() {
+            if k >= Self::LIMIT {
+                return None;
+            }
+            bits |= (k as u64 + 1) << (8 * i);
+        }
+        Some(bits)
+    }
+
+    /// The keys, in order.
+    pub fn keys(self) -> impl Iterator<Item = usize> {
+        (0..super::MAX_SET)
+            .map(move |i| ((self.0 >> (8 * i)) & 0xff) as usize)
+            .take_while(|&b| b != 0)
+            .map(|b| b - 1)
+    }
+}
+
+impl<const I: u8> NativeValue for TypeKeys<I> {
+    const TY: SchemaTy = SchemaTy::TypeKey(I);
+
+    fn from_value(value: &Value) -> Option<TypeKeys<I>> {
+        value.as_int().map(|k| TypeKeys(k as u64))
+    }
+
+    fn into_value(self) -> Value {
+        Value::Int(self.0 as i64)
+    }
+}
+
+/// A value of the receiver's type argument `I` in a method of a generic
+/// handle type ([`SchemaTy::Param`]), untyped.
+#[derive(Debug, Clone)]
+pub struct TypeArg<const I: u8>(pub Value);
+
+impl<const I: u8> NativeValue for TypeArg<I> {
+    const TY: SchemaTy = SchemaTy::Param(I);
+
+    fn from_value(value: &Value) -> Option<TypeArg<I>> {
+        Some(TypeArg(value.clone()))
+    }
+
+    fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+/// A handle of the generic type `T` applied to the type argument `A`
+/// ([`SchemaTy::Applied`]): a `Query<T>` a generic function returns for its
+/// `T` is an `Applied<Query, Generic<0>>`.
+pub struct Applied<T: NativeObject, A: NativeValue>(pub Obj<T>, pub PhantomData<A>);
+
+impl<T: NativeObject, A: NativeValue> Applied<T, A> {
+    pub fn new(object: T) -> Applied<T, A> {
+        Applied(Obj::new(object), PhantomData)
+    }
+}
+
+impl<T: NativeObject, A: NativeValue> NativeValue for Applied<T, A> {
+    const TY: SchemaTy = SchemaTy::Applied(T::PATH, &[A::TY]);
+
+    fn from_value(value: &Value) -> Option<Applied<T, A>> {
+        Obj::from_value(value).map(|o| Applied(o, PhantomData))
+    }
+
+    fn into_value(self) -> Value {
+        self.0.into_value()
+    }
+}
+
+/// A closure taking a `P` and returning an `R` that the compiler compiled to
+/// a column kernel ([`SchemaTy::Kernel`]): the closure value, its captures
+/// the kernel's.
+#[derive(Debug, Clone)]
+pub struct KernelFn<P: NativeValue, R: NativeValue>(pub Value, pub PhantomData<(P, R)>);
+
+impl<P: NativeValue, R: NativeValue> NativeValue for KernelFn<P, R> {
+    const TY: SchemaTy = SchemaTy::Kernel(&[P::TY], &R::TY);
+
+    fn from_value(value: &Value) -> Option<KernelFn<P, R>> {
+        matches!(value, Value::Closure(_)).then(|| KernelFn(value.clone(), PhantomData))
+    }
+
+    fn into_value(self) -> Value {
+        self.0
+    }
+}
+
 /// A pair is an aggregate of its two values, as a `.vs` tuple is.
 impl<A: NativeValue, B: NativeValue> NativeValue for (A, B) {
     const TY: SchemaTy = SchemaTy::Tuple(&[A::TY, B::TY]);

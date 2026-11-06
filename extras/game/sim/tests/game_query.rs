@@ -1,0 +1,333 @@
+//! `.vs` queries: `world.query::<T>()` with its filters, `for` over a
+//! query, `count`, and `update` with a closure compiled to a column kernel,
+//! against the same writes made row by row with `each` / `get` / `set`.
+
+use std::rc::Rc;
+
+use viso_behavior::{Budget, Module, Vm};
+use viso_dsl::frontend::{Compiled, Origin, compile_file_for};
+use viso_dsl::hir::TargetProfile;
+use viso_game::storage::{ComponentId, FieldKind, Store};
+use viso_game::{EntityId, Scheduler};
+
+const PRELUDE: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, GameTag}
+import viso::math::Vec3F32
+
+@derive(Component)
+record Pos { x: F32; y: F32 }
+
+@derive(Component)
+record Vel { x: F32; y: F32 }
+
+@derive(Component)
+record Spin { at: Vec3F32; rate: F32; on: Bool; n: I64 }
+
+@derive(Component)
+record Seen { n: I64 }
+"#;
+
+const STARTUP: &str = r#"
+    action startup(cx: GameStart) {
+        for i in 0..1000 {
+            let id = cx.world.create()
+            cx.world.set(id, Pos { x: i as F32, y: 0.5f32 })
+            if i % 2 == 0 {
+                cx.world.set(id, Vel { x: 1.0f32, y: (i as F32) * 0.001f32 })
+            }
+            if i % 3 == 0 {
+                cx.world.set(id, Spin { at: Vec3F32::new(i as F32, 1.0f32, 2.0f32), rate: 0.25f32, on: i % 2 == 0, n: i })
+            }
+        }
+    }
+"#;
+
+/// The moves through `update`.
+const BY_QUERY: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let dt = 0.5f32
+        frame.world.query::<(Pos, Vel)>().update(|(p, v)| Pos { x: p.x + v.x * dt, y: p.y + v.y * dt })
+        frame.world.query::<Spin>().update(|s| Spin {
+            at: s.at.add(Vec3F32::new(s.rate, 0.0f32, s.at.x * 0.0f32)),
+            rate: if s.on { s.rate * 2.0f32 } else { s.rate - 0.125f32 },
+            on: !s.on,
+            n: s.n + 1
+        })
+    }
+}
+"#;
+
+/// The same moves, row by row.
+const BY_ROW: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let dt = 0.5f32
+        for (id, v) in frame.world.each::<Vel>() {
+            match frame.world.get::<Pos>(id) {
+                Option::Some(p) => { frame.world.set(id, Pos { x: p.x + v.x * dt, y: p.y + v.y * dt }) }
+                Option::None => {}
+            }
+        }
+        for (id, s) in frame.world.each::<Spin>() {
+            frame.world.set(id, Spin {
+                at: s.at.add(Vec3F32::new(s.rate, 0.0f32, s.at.x * 0.0f32)),
+                rate: if s.on { s.rate * 2.0f32 } else { s.rate - 0.125f32 },
+                on: !s.on,
+                n: s.n + 1
+            })
+        }
+    }
+}
+"#;
+
+fn origin() -> Origin {
+    Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    }
+}
+
+fn compile(system: &str) -> Compiled {
+    let source = format!("{PRELUDE}{}", system.replace("STARTUP", STARTUP));
+    compile_file_for(
+        &source,
+        &origin(),
+        viso_game::natives(),
+        TargetProfile::default(),
+    )
+}
+
+fn module(system: &str) -> Rc<Module> {
+    let compiled = compile(system);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
+}
+
+fn game(system: &str) -> Scheduler {
+    let budget = Budget {
+        native_calls: 1 << 20,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(module(system), budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    Scheduler::new(vm).expect("start")
+}
+
+/// Every holder of `name` and its record's bytes, field by field, in
+/// query order.
+fn records(store: &Store, name: &str) -> Vec<(EntityId, Vec<u64>)> {
+    let c: ComponentId = store.component_named(name).expect("registered");
+    let mut out = Vec::new();
+    for t in store.matching(&[c], &[]).collect::<Vec<_>>() {
+        let table = store.table(t);
+        for p in 0..table.pages() {
+            for &id in table.entities(p) {
+                let fields = store
+                    .layout(c)
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, f)| match f.kind {
+                        FieldKind::F32 => {
+                            vec![u64::from(store.field::<f32>(id, c, i).unwrap().to_bits())]
+                        }
+                        FieldKind::I64 => vec![store.field::<i64>(id, c, i).unwrap() as u64],
+                        FieldKind::Bool => vec![u64::from(store.field::<bool>(id, c, i).unwrap())],
+                        FieldKind::Vec3 => store
+                            .field::<viso_math::Vec3>(id, c, i)
+                            .unwrap()
+                            .to_array()
+                            .map(|x| u64::from(x.to_bits()))
+                            .to_vec(),
+                        k => panic!("a field of kind {k:?}"),
+                    })
+                    .collect();
+                out.push((id, fields));
+            }
+        }
+    }
+    out
+}
+
+fn faults(game: &mut Scheduler) {
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[test]
+fn update_writes_what_the_same_writes_row_by_row_do() {
+    let (mut kernel, mut rows) = (game(BY_QUERY), game(BY_ROW));
+    for _ in 0..5 {
+        kernel.step(1);
+        rows.step(1);
+        faults(&mut kernel);
+        faults(&mut rows);
+        for name in ["main::Pos", "main::Vel", "main::Spin"] {
+            let (a, b) = (
+                records(&kernel.world().store(), name),
+                records(&rows.world().store(), name),
+            );
+            assert_eq!(a, b, "{name}");
+        }
+        // The same pages and stamps: the world hashes the same (a snapshot's
+        // hash covers the build too, which differs).
+        assert_eq!(kernel.world().store().hash(), rows.world().store().hash());
+    }
+    // Something moved: the even entities by their velocity.
+    let mut pos = records(&kernel.world().store(), "main::Pos");
+    pos.sort_by_key(|(id, _)| id.index());
+    assert_eq!(f32::from_bits(pos[0].1[0] as u32), 2.5);
+    assert_eq!(f32::from_bits(pos[1].1[0] as u32), 1.0);
+}
+
+#[test]
+fn a_query_compiles_its_update_closures_to_kernels() {
+    let module = module(BY_QUERY);
+    assert_eq!(module.kernels().len(), 2);
+    let pos = &module.kernels()[0];
+    assert_eq!((pos.inputs, pos.outputs), (2, 1));
+    // Two loads per record, two products, two sums, two stores, one capture
+    // read: no record is boxed, and each row costs these operations' fuel.
+    assert_eq!(pos.cost(), 11, "{:#?}", pos.ops);
+    let round = Module::decode(&module.encode()).expect("decodes");
+    assert_eq!(round.kernels(), module.kernels());
+}
+
+const FILTERS: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        frame.world.query::<(Pos, Vel)>().update(|(p, v)| Pos { x: p.x + v.x, y: p.y })
+    }
+}
+
+export system Count implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        let moving = world.query::<Pos>().with::<Vel>().count()
+        let still = world.query::<Pos>().without::<Vel>().count()
+        let mut both = 0
+        let mut sum = 0
+        for (id, row) in world.query::<(Pos, Spin)>().with::<Vel>() {
+            let (p, s) = row
+            both += 1
+            sum += s.n
+        }
+        let changed = world.query::<Pos>().changed().count()
+        if world.query::<Seen>().count() == 0 {
+            let id = world.create()
+            world.set(id, Seen { n: moving * 1000000 + still * 1000 + both })
+        } else {
+            world.query::<Seen>().update(|s| Seen { n: changed * 1000000 + sum })
+        }
+    }
+}
+"#;
+
+#[test]
+fn filters_count_and_iterate_the_rows_they_keep() {
+    let mut game = game(FILTERS);
+    game.step(1);
+    faults(&mut game);
+    {
+        let store = game.world().store();
+        let seen = records(&store, "main::Seen");
+        // 500 move, 500 do not; of the multiples of 6 (both even and of 3),
+        // 167 hold all three.
+        assert_eq!(seen[0].1, [500_000_000 + 500_000 + 167]);
+    }
+    game.step(1);
+    faults(&mut game);
+    let store = game.world().store();
+    let seen = records(&store, "main::Seen");
+    // On the second tick, `changed` counts the 500 `Pos` `Move` moved since
+    // `Count` last ran; the sum of `n` over the multiples of 6 below 1000 is
+    // 83166.
+    assert_eq!(seen[0].1, [500 * 1_000_000 + 83166]);
+}
+
+fn errors(system: &str) -> Vec<String> {
+    compile(system)
+        .errors()
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+#[test]
+fn an_update_closure_with_no_kernel_form_is_e2201() {
+    let cases = [
+        (
+            "frame.world.query::<Pos>().update(|p| Pos { x: viso::math::sin(p.x as F64) as F32, y: p.y })",
+            "has no lane form",
+        ),
+        (
+            "let f = |p: Pos| p\n        frame.world.query::<Pos>().update(f)",
+            "pass the closure itself",
+        ),
+        (
+            "frame.world.query::<Pos>().update(|p| Vel { x: p.x, y: p.y })",
+            "which its row does not hold",
+        ),
+        (
+            "frame.world.query::<Pos>().update(|p| Pos { x: helper(p.x), y: p.y })",
+            "calls a function",
+        ),
+        (
+            "frame.world.query::<(Pos, Pos)>().count()",
+            "names `Pos` twice",
+        ),
+        (
+            "frame.world.query::<Pos>().update(|p| Pos { x: p.x, y: if p.x > 0.0f32 { p.y } else { p.y } })",
+            "",
+        ),
+    ];
+    for (i, (body, expect)) in cases.into_iter().enumerate() {
+        let system = format!(
+            "fn helper(x: F32) -> F32 {{ x }}\nexport system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        {body}\n    }}\n}}\n"
+        );
+        let errors = errors(&system);
+        if i == 5 {
+            assert!(errors.is_empty(), "a select is a kernel: {errors:#?}");
+            continue;
+        }
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("E2") && e.contains(expect)),
+            "{body}: {errors:#?}"
+        );
+    }
+}
+
+const OVERFLOW: &str = r#"
+export system Bump implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        frame.world.query::<Pos>().update(|p| Pos { x: p.x + 1.0f32, y: p.y })
+        frame.world.query::<Spin>().update(|s| Spin { at: s.at, rate: s.rate, on: s.on, n: s.n * 9223372036854775807 })
+    }
+}
+"#;
+
+#[test]
+fn a_kernel_fault_undoes_the_hook() {
+    let mut game = game(OVERFLOW);
+    let before = records(&game.world().store(), "main::Pos");
+    game.step(1);
+    let faults = game.take_faults();
+    assert_eq!(faults.len(), 1, "{faults:#?}");
+    let message = format!("{:?}", faults[0]);
+    assert!(message.contains("overflowed"), "{message}");
+    // The first update of the faulting hook is undone too.
+    assert_eq!(records(&game.world().store(), "main::Pos"), before);
+}

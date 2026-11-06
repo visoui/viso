@@ -1,11 +1,12 @@
 //! Expressions: every expression lowers to the register holding its value.
 
-use viso_behavior::native::SchemaTy;
+use viso_behavior::native::{NativeId, SchemaTy};
 use viso_schema::EnvField;
 
 use super::super::ir::{
     BinaryOp, Const, DisplayKind, FuncId, Function, FunctionKind, Inst, Num, Reg, UnaryOp,
 };
+use super::super::kernel::{FieldShape, KernelRequest, NoKernel};
 use super::{Frame, Lower, Lowerer, Place, assigns, num_of};
 use crate::ast::{
     AstNode, CallExpr, CastExpr, Expr, FieldExpr, InterpolatedString, PathExpr, StringPart,
@@ -1020,7 +1021,12 @@ impl Lowerer<'_, '_> {
                 args.push(key);
                 keys.next();
             }
-            let mut reg = if written_params
+            let kernel = written_params
+                .get(i)
+                .is_some_and(|p| matches!(p.ty, SchemaTy::Kernel(..)));
+            let mut reg = if kernel {
+                self.kernel_arg(e)?
+            } else if written_params
                 .get(i)
                 .is_some_and(|p| p.ty == SchemaTy::Ticks)
             {
@@ -1465,6 +1471,136 @@ impl Lowerer<'_, '_> {
         let dst = self.reg();
         self.emit(Inst::Cast { dst, src, from, to });
         Ok(dst)
+    }
+
+    // --- column kernels ------------------------------------------------------
+
+    /// A closure passed as a column kernel: lowered as any closure, and
+    /// recorded with its row and result for its kernel, or why it has none.
+    fn kernel_arg(&mut self, e: &Expr) -> Lower<Reg> {
+        let at = e.syntax().text_range();
+        let refuse = |reason: &str| NoKernel {
+            at,
+            reason: reason.into(),
+        };
+        if e.syntax().kind() != SyntaxKind::ClosureExpr {
+            let reg = self.expr(e)?;
+            self.b.kernels.push((
+                self.module,
+                Err(refuse("pass the closure itself, written at the call")),
+            ));
+            return Ok(reg);
+        }
+        let reg = self.expr(e)?;
+        let func = match self.frame().body.insts.last() {
+            Some(Inst::Closure { dst, func, .. }) if *dst == reg => *func,
+            _ => return self.bail("a closure that lowered to no closure"),
+        };
+        let request = self.kernel_request(e, func);
+        self.b.kernels.push((self.module, request));
+        Ok(reg)
+    }
+
+    fn kernel_request(&self, e: &Expr, func: FuncId) -> Result<KernelRequest, NoKernel> {
+        let at = e.syntax().text_range();
+        let refuse = |reason: &str| NoKernel {
+            at,
+            reason: reason.into(),
+        };
+        let Some(Ty::Fn(params, ret)) = self.cx.type_of(e) else {
+            return Err(refuse("its type is not known"));
+        };
+        let [row] = &params[..] else {
+            return Err(refuse("it takes one row"));
+        };
+        let records = |ty: &Ty| -> Option<(Vec<SymbolId>, bool)> {
+            let (items, tuple) = match ty {
+                Ty::Tuple(items) => (items.clone(), true),
+                other => (vec![other.clone()], false),
+            };
+            let ids = items
+                .iter()
+                .map(|t| match t {
+                    Ty::Named(id, args)
+                        if args.is_empty() && self.env.record_fields(*id).is_some() =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((ids, tuple))
+        };
+        let Some((rows, row_tuple)) = records(row) else {
+            return Err(refuse("its row is not records"));
+        };
+        let Some((results, result_tuple)) = records(ret) else {
+            return Err(refuse("it returns no record or tuple of records"));
+        };
+        let mut outputs = Vec::with_capacity(results.len());
+        for r in &results {
+            match rows.iter().position(|x| x == r) {
+                Some(i) if !outputs.contains(&i) => outputs.push(i),
+                Some(_) => return Err(refuse("it returns one record twice")),
+                None => {
+                    let name = self.env.type_name(*r).unwrap_or("a record");
+                    return Err(NoKernel {
+                        at,
+                        reason: format!("it returns `{name}`, which its row does not hold"),
+                    });
+                }
+            }
+        }
+        let inputs = rows
+            .iter()
+            .map(|id| {
+                self.env
+                    .record_fields(*id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| self.field_shape(&f.ty))
+                    .collect()
+            })
+            .collect();
+        Ok(KernelRequest {
+            func,
+            at,
+            inputs,
+            row_tuple,
+            outputs,
+            result_tuple,
+        })
+    }
+
+    /// The lanes a record field of type `ty` loads as.
+    fn field_shape(&self, ty: &Ty) -> FieldShape {
+        use viso_behavior::kernel::LaneTy;
+        use viso_behavior::native::{QUAT_PATH, VEC2_PATH, VEC3_PATH, VEC4_PATH};
+        Some(match ty {
+            Ty::Bool => (1, LaneTy::Bool),
+            Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 => {
+                (1, LaneTy::Int)
+            }
+            Ty::F32 => (1, LaneTy::F32),
+            Ty::F64 => (1, LaneTy::F64),
+            Ty::Native(id, _) if *id == NativeId::of(VEC2_PATH) => (2, LaneTy::F32),
+            Ty::Native(id, _) if *id == NativeId::of(VEC3_PATH) => (3, LaneTy::F32),
+            Ty::Native(id, _)
+                if *id == NativeId::of(VEC4_PATH) || *id == NativeId::of(QUAT_PATH) =>
+            {
+                (4, LaneTy::F32)
+            }
+            Ty::Named(id, args)
+                if args.is_empty()
+                    && self.env.enum_variants(*id).is_some_and(|vs| {
+                        vs.iter()
+                            .all(|v| matches!(v.payload, crate::hir::infer::VariantPayload::Unit))
+                    }) =>
+            {
+                (1, LaneTy::Int)
+            }
+            _ => return None,
+        })
     }
 
     // --- closures ------------------------------------------------------------

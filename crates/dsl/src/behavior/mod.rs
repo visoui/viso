@@ -13,6 +13,7 @@ pub mod probe;
 mod codegen;
 mod dump;
 mod instance;
+pub(crate) mod kernel;
 pub(crate) mod lower;
 
 pub(crate) use dump::inst_text;

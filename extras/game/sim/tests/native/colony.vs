@@ -77,7 +77,7 @@ export system Controls implements FixedUpdate {
     state steps: List<I64> = [0, 0, 0, 0]
 
     action fixed_update(frame: FixedFrame) {
-        for id in frame.world.query(GameTag::player) {
+        for id in frame.world.tagged(GameTag::player) {
             let mx = frame.input.axis(InputAxis::move_x)
             frame.world.walk(id, mx * 5.0, frame.input.axis(InputAxis::move_z) * 5.0)
             if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
@@ -102,10 +102,10 @@ export system Brain implements PrePhysics {
         pressure += weight(mood)
         roll = (roll * 31 + frame.world.random_range(0, 1000)) % 1000003
         let scale = |x: I64| x * 3 + pressure % 11
-        for hero in frame.world.query(GameTag::player) {
+        for hero in frame.world.tagged(GameTag::player) {
             let at = frame.world.position(hero)
             heading = heading * 0.5f32 + at.x * 0.25f32 - at.z
-            for m in frame.world.query(GameTag::enemy) {
+            for m in frame.world.tagged(GameTag::enemy) {
                 let p = frame.world.position(m)
                 let (dx, dz) = (p.x - at.x, p.z - at.z)
                 if dx * dx + dz * dz < 4.0f32 {
@@ -126,7 +126,7 @@ export system Combat implements CollisionListener {
     state log = ""
 
     action collision(event: CollisionEvent) {
-        for hero in event.world.query(GameTag::player) {
+        for hero in event.world.tagged(GameTag::player) {
             match event.other_of(hero) {
                 Option::Some(other) => {
                     if event.world.has_tag(other, GameTag::coin) {

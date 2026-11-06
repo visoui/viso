@@ -174,10 +174,27 @@ impl Lowerer<'_, '_> {
         let Some(pattern) = child_of(stmt, SyntaxKind::Pattern) else {
             return self.bail("a `for` without a pattern");
         };
-        let ty = self.ty(&iterable)?;
+        let mut ty = self.ty(&iterable)?;
+        let mut walked = None;
+        if let Some((entry, elem)) = self.cx.native_iteration(&ty) {
+            // A handle a `for` walks through the list its method returns.
+            let receiver = self.expr(&iterable)?;
+            let import = self.b.native(entry);
+            let list = self.reg();
+            self.emit(Inst::Native {
+                dst: list,
+                import,
+                args: vec![receiver],
+            });
+            walked = Some(list);
+            ty = Ty::List(Box::new(elem));
+        }
         match ty {
             Ty::List(elem) => {
-                let src = self.expr(&iterable)?;
+                let src = match walked {
+                    Some(list) => list,
+                    None => self.expr(&iterable)?,
+                };
                 let list = self.copy(src);
                 let len = self.reg();
                 self.emit(Inst::Len {
@@ -271,7 +288,7 @@ impl Lowerer<'_, '_> {
                 self.close_loop(cx, next, &exits);
                 Ok(())
             }
-            _ => self.bail("only a `List` or a range can be iterated"),
+            _ => self.bail("only a `List`, a range or an iterable handle can be iterated"),
         }
     }
 

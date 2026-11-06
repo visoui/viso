@@ -55,6 +55,7 @@ use core::fmt;
 use core::future::Future;
 use core::pin::Pin;
 
+use crate::kernel::KernelCode;
 use crate::value::Value;
 
 pub use registry::{
@@ -77,7 +78,8 @@ pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
 pub use value::{
-    Generic, NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks, TypeKey,
+    Applied, Generic, KernelFn, NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks,
+    TypeArg, TypeKey, TypeKeys,
 };
 pub use vector::{
     QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
@@ -233,6 +235,16 @@ pub enum SchemaTy {
     Derived(&'static str),
     /// A tuple of these types: an aggregate of them in order.
     Tuple(&'static [SchemaTy]),
+    /// The generic native handle type at this path ([`NativeType::params`])
+    /// applied to these type arguments: what a generic function returns,
+    /// such as a `Query<T>` for its `T`.
+    Applied(&'static str, &'static [SchemaTy]),
+    /// A closure of these parameter types and this result the compiler
+    /// compiles to a column kernel ([`Kernel`](crate::kernel::Kernel)): a
+    /// closure literal whose body is a pure expression over its row, else
+    /// `E2201`. The native gets the closure value; its chunk's kernel is
+    /// [`Module::kernel`](crate::Module::kernel). A parameter type only.
+    Kernel(&'static [SchemaTy], &'static SchemaTy),
     /// In a generic function ([`NativeFunction::generic`]), its type
     /// parameter at this index: the compiler infers it at each call from
     /// `::<..>`, the expected type or the arguments. The native sees the value
@@ -280,6 +292,27 @@ impl fmt::Display for SchemaTy {
                 }
                 f.write_str(")")
             }
+            SchemaTy::Applied(path, args) => {
+                f.write_str(path.rsplit("::").next().unwrap_or(path))?;
+                f.write_str("<")?;
+                for (i, t) in args.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                f.write_str(">")
+            }
+            SchemaTy::Kernel(params, ret) => {
+                f.write_str("kernel Fn(")?;
+                for (i, t) in params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                write!(f, ") -> {ret}")
+            }
             SchemaTy::Generic(i) => write!(f, "G{i}"),
             SchemaTy::TypeKey(i) => write!(f, "TypeKey{i}"),
             SchemaTy::UnitEnum => f.write_str("a payload-free enum"),
@@ -306,12 +339,33 @@ pub struct TypeParam {
     pub name: &'static str,
     /// The [`NativeDerive`] its argument derives.
     pub bound: &'static str,
+    /// Whether its argument may also be a tuple of up to [`MAX_SET`]
+    /// distinct records deriving `bound` ([`TypeParam::set`]).
+    pub tuple: bool,
 }
+
+/// The records a [`TypeParam::set`] argument holds at most.
+pub const MAX_SET: usize = 8;
 
 impl TypeParam {
     /// A parameter `name` whose argument derives `bound`.
     pub const fn new(name: &'static str, bound: &'static str) -> TypeParam {
-        TypeParam { name, bound }
+        TypeParam {
+            name,
+            bound,
+            tuple: false,
+        }
+    }
+
+    /// A parameter `name` whose argument is a record deriving `bound` or a
+    /// tuple of up to [`MAX_SET`] distinct ones. Its key
+    /// ([`SchemaTy::TypeKey`]) is a [`TypeKeys`] of them in order.
+    pub const fn set(name: &'static str, bound: &'static str) -> TypeParam {
+        TypeParam {
+            name,
+            bound,
+            tuple: true,
+        }
     }
 }
 
@@ -609,6 +663,9 @@ pub struct NativeType {
     pub fields: &'static [Param],
     /// Its methods and associated functions.
     pub methods: &'static [NativeFunction],
+    /// The method a `for` loop over a handle calls for the list it walks
+    /// ([`NativeType::iterated_by`]), if any.
+    pub iter: Option<&'static str>,
 }
 
 impl NativeType {
@@ -624,6 +681,7 @@ impl NativeType {
             value: false,
             fields: &[],
             methods,
+            iter: None,
         }
     }
 
@@ -641,6 +699,7 @@ impl NativeType {
             value: true,
             fields: &[],
             methods,
+            iter: None,
         }
     }
 
@@ -661,6 +720,7 @@ impl NativeType {
             value: true,
             fields,
             methods,
+            iter: None,
         }
     }
 
@@ -693,6 +753,7 @@ impl NativeType {
             value: false,
             fields: &[],
             methods: &[],
+            iter: None,
         }
     }
 
@@ -720,6 +781,13 @@ impl NativeType {
     /// `NativeType::new("Navigator", METHODS).generic(&["R"])`.
     pub const fn generic(mut self, params: &'static [&'static str]) -> NativeType {
         self.params = params;
+        self
+    }
+
+    /// Makes `for x in handle` walk the list its method `method`, taking
+    /// only the receiver, returns.
+    pub const fn iterated_by(mut self, method: &'static str) -> NativeType {
+        self.iter = Some(method);
         self
     }
 
@@ -970,6 +1038,18 @@ impl Fnv {
                     self.ty(t);
                 }
             }
+            SchemaTy::Applied(path, args) => {
+                self.write(path.as_bytes());
+                for t in *args {
+                    self.ty(t);
+                }
+            }
+            SchemaTy::Kernel(params, ret) => {
+                for t in *params {
+                    self.ty(t);
+                }
+                self.ty(ret);
+            }
             _ => {}
         }
         self.write(b",");
@@ -1046,15 +1126,66 @@ pub type NativeFuture = Pin<Box<dyn Future<Output = Result<Value, NativeError>>>
 pub struct NativeCx<'a> {
     services: &'a mut Services,
     pending: Option<NativeFuture>,
+    /// The caller's fuel left, and what the native spent of it.
+    fuel: u64,
+    spent: u64,
+    exhausted: bool,
+    kernels: &'static [(u32, KernelCode)],
 }
 
 impl<'a> NativeCx<'a> {
-    /// A context over `services`.
+    /// A context over `services`, with no fuel limit.
     pub fn new(services: &'a mut Services) -> NativeCx<'a> {
+        NativeCx::with_fuel(services, u64::MAX)
+    }
+
+    /// A context over `services` whose caller has `fuel` left.
+    pub fn with_fuel(services: &'a mut Services, fuel: u64) -> NativeCx<'a> {
         NativeCx {
             services,
             pending: None,
+            fuel,
+            spent: 0,
+            exhausted: false,
+            kernels: &[],
         }
+    }
+
+    /// The context with the caller's column kernels compiled to Rust, by
+    /// chunk, sorted.
+    pub fn with_kernels(mut self, kernels: &'static [(u32, KernelCode)]) -> NativeCx<'a> {
+        self.kernels = kernels;
+        self
+    }
+
+    /// The caller's column kernel of closure chunk `chunk` compiled to Rust,
+    /// if its code is installed.
+    pub fn kernel_code(&self, chunk: u32) -> Option<KernelCode> {
+        self.kernels
+            .binary_search_by_key(&chunk, |&(c, _)| c)
+            .ok()
+            .map(|i| self.kernels[i].1)
+    }
+
+    /// Spends `units` of the caller's fuel, as a native doing work per item
+    /// of its data charges it. When the fuel runs out this is `Err`, and the
+    /// call faults on the budget whatever the native returns.
+    pub fn spend(&mut self, units: u64) -> Result<(), NativeError> {
+        match self.spent.checked_add(units).filter(|&s| s <= self.fuel) {
+            Some(spent) => {
+                self.spent = spent;
+                Ok(())
+            }
+            None => {
+                self.exhausted = true;
+                Err(NativeError::new("the instruction budget ran out"))
+            }
+        }
+    }
+
+    /// The fuel spent, and whether the native ran out.
+    pub fn fuel_spent(&self) -> (u64, bool) {
+        (self.spent, self.exhausted)
     }
 
     /// Suspends the task calling this task native until `work` finishes; the

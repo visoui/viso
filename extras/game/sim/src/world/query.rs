@@ -1,0 +1,471 @@
+//! `.vs` queries over component records:
+//!
+//! ```viso
+//! world.query::<(Pos, Vel)>().update(|(p, v)| Pos { x: p.x + v.x * dt, y: p.y + v.y * dt })
+//! for (id, h) in world.query::<Health>().changed() { .. }
+//! ```
+//!
+//! `world.query::<T>()` takes a record deriving `Component` or a tuple of up
+//! to eight distinct ones; `.with::<C>()` and `.without::<C>()` keep the
+//! tables holding `C` or not, `.tagged(tag)` the rows carrying the tag, and
+//! `.changed()` the rows one of whose `T` components changed value since the
+//! system's hook ran on the tick before (the components become tracked).
+//! `for (id, t) in query` walks the rows in query order; `query.count()`
+//! counts them; `query.update(f)` writes what the pure closure `f` returns
+//! for each row, `f` compiled to a column kernel that runs a page at a time,
+//! costing its operations' count in fuel per row.
+
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+
+use viso_behavior::kernel::{BoundKernel, KernelFault, Rows, Scalar, Side};
+use viso_behavior::native::{
+    Applied, Generic, KernelFn, NativeCx, NativeError, NativeFunction, NativeObject, Obj, TypeArg,
+    TypeKey, TypeKeys, TypeParam,
+};
+use viso_behavior::{FaultKind, Value};
+
+use super::Tags;
+use super::records::{COMPONENT_DERIVE, RecordLayout};
+use super::{EntityId, GameWorld, Tag, world};
+use crate::storage::{ComponentId, FieldKind, Stamp, Store, TableId};
+
+/// A query of `.vs` component records: the records each row holds, in the
+/// query's order, and the filters.
+pub struct GameQuery {
+    world: Obj<GameWorld>,
+    reads: Vec<(ComponentId, Rc<RecordLayout>)>,
+    with: Vec<ComponentId>,
+    without: Vec<ComponentId>,
+    /// The tag bits a kept row carries all of.
+    tag: Option<u64>,
+    changed: bool,
+}
+
+impl NativeObject for GameQuery {
+    const PATH: &'static str = "viso::game::Query";
+}
+
+impl GameQuery {
+    fn filtered(&self, f: impl FnOnce(&mut GameQuery)) -> GameQuery {
+        let mut q = GameQuery {
+            world: self.world.clone(),
+            reads: self.reads.clone(),
+            with: self.with.clone(),
+            without: self.without.clone(),
+            tag: self.tag,
+            changed: self.changed,
+        };
+        f(&mut q);
+        q
+    }
+
+    fn components(&self) -> Vec<ComponentId> {
+        let mut all: Vec<ComponentId> = self.reads.iter().map(|(c, _)| *c).collect();
+        all.extend(&self.with);
+        if self.tag.is_some() {
+            all.push(self.world.ids.tags);
+        }
+        all
+    }
+
+    /// The tables it matches, in query order.
+    fn tables(&self, store: &Store) -> Vec<TableId> {
+        let all = self.components();
+        store.matching(&all, &self.without).collect()
+    }
+
+    /// What a row's `changed` compares its stamps against: the stamp of the
+    /// running hook's run on the tick before, `None` on the first tick.
+    fn since(&self) -> Option<Stamp> {
+        let now = self.world.now();
+        (now.tick() > 0).then(|| Stamp::at(now.tick() - 1, now.phase(), now.order()))
+    }
+
+    /// Whether row `r` of page `p` of `t` is kept by the row filters.
+    fn keeps(&self, store: &Store, t: TableId, p: usize, r: usize, since: Option<Stamp>) -> bool {
+        let table = store.table(t);
+        if let Some(bits) = self.tag {
+            let tags = table.column::<Tags>(p).unwrap_or_default();
+            if tags.get(r).is_none_or(|t| t.bits & bits != bits) {
+                return false;
+            }
+        }
+        if self.changed
+            && let Some(since) = since
+        {
+            return self.reads.iter().any(|(c, _)| {
+                table
+                    .row_stamps(*c, p)
+                    .is_none_or(|s| s.get(r).is_some_and(|&s| s > since))
+            });
+        }
+        true
+    }
+
+    /// Makes the components `changed` compares tracked.
+    fn track(&self) {
+        let mut store = self.world.store.borrow_mut();
+        for (c, _) in &self.reads {
+            store.track(*c);
+        }
+    }
+
+    fn count(&self) -> i64 {
+        if self.changed {
+            self.track();
+        }
+        let store = self.world.store.borrow();
+        let since = self.since();
+        let mut n = 0;
+        for t in self.tables(&store) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                if self.tag.is_none() && !self.changed {
+                    n += table.page_len(p) as i64;
+                    continue;
+                }
+                n += (0..table.page_len(p))
+                    .filter(|&r| self.keeps(&store, t, p, r, since))
+                    .count() as i64;
+            }
+        }
+        n
+    }
+
+    /// Each kept row's entity and its records, a tuple of them when the
+    /// query names several.
+    fn rows(&self) -> Vec<(EntityId, TypeArg<0>)> {
+        if self.changed {
+            self.track();
+        }
+        let store = self.world.store.borrow();
+        let since = self.since();
+        let mut out = Vec::new();
+        let mut bytes = Vec::new();
+        for t in self.tables(&store) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    if !self.keeps(&store, t, p, r, since) {
+                        continue;
+                    }
+                    let mut read = |(c, layout): &(ComponentId, Rc<RecordLayout>)| {
+                        bytes.clear();
+                        bytes.resize(layout.layout.size as usize, 0);
+                        match table.read_record(*c, p, r, &mut bytes) {
+                            true => layout.read(&bytes),
+                            false => Value::Nil,
+                        }
+                    };
+                    let value = match &self.reads[..] {
+                        [one] => read(one),
+                        many => Value::record(
+                            many.iter()
+                                .map(&mut read)
+                                .collect::<viso_behavior::Fields>(),
+                        ),
+                    };
+                    out.push((id, TypeArg(value)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Writes what the kernel of the closure `f` returns for each kept row
+    /// into the records `outs` names.
+    fn update(
+        &self,
+        cx: &mut NativeCx<'_>,
+        outs: TypeKeys<0>,
+        f: &Value,
+    ) -> Result<(), NativeError> {
+        let world = &*self.world;
+        world.writer()?;
+        let Value::Closure(closure) = f else {
+            return Err(NativeError::new("`update` takes a closure"));
+        };
+        let mut writes = Vec::with_capacity(8);
+        for key in outs.keys() {
+            let (c, _) = world.component_of(key)?;
+            let at = self
+                .reads
+                .iter()
+                .position(|(r, _)| *r == c)
+                .ok_or_else(|| {
+                    NativeError::new("`update` writes a component its query does not read")
+                })?;
+            writes.push(at);
+        }
+        let kernel = world.bound_kernel(closure.func, &self.reads, &writes)?;
+        if self.changed {
+            self.track();
+        }
+        let mut scratch = world.kernel_scratch.borrow_mut();
+        kernel
+            .capture(&mut scratch, &closure.captures)
+            .map_err(NativeError::new)?;
+        let reads: Vec<ComponentId> = self.reads.iter().map(|(c, _)| *c).collect();
+        let sizes: Vec<usize> = self
+            .reads
+            .iter()
+            .map(|(_, l)| l.layout.size as usize)
+            .collect();
+        let tables: Vec<u32> = self
+            .tables(&world.store.borrow())
+            .into_iter()
+            .map(|t| t.0)
+            .collect();
+        let since = self.since();
+        let filtered = self.tag.is_some() || (self.changed && since.is_some());
+        let tags = world.ids.tags;
+        let cost = kernel.cost();
+        // The kernel compiled to Rust when the build installed its code.
+        let code = cx.kernel_code(closure.func);
+        let mut store = world.store.borrow_mut();
+        let mut log = world.log.borrow_mut();
+        let mut txn = store.resume(&mut log, world.now());
+        let mut fault: Option<(EntityId, KernelFault)> = None;
+        // SAFETY: each page's records are the bound layouts', the kernel's
+        // loads and stores within them; the fresh pages are distinct from
+        // the old, and every row a filter drops gets its old record back.
+        let done = unsafe {
+            txn.update_columns(&tables, &reads, &writes, |table, p, ins, outs| {
+                let rows = table.page_len(p);
+                cx.spend(rows as u64 * cost)?;
+                let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
+                    at: ins.get(i).copied().unwrap_or(core::ptr::null()),
+                    stride: sizes.get(i).copied().unwrap_or(0),
+                });
+                let outputs: [Rows<*mut u8>; 8] = core::array::from_fn(|o| Rows {
+                    at: outs.get(o).copied().unwrap_or(core::ptr::null_mut()),
+                    stride: writes.get(o).map_or(0, |&w| sizes[w]),
+                });
+                let ran = match code {
+                    Some(code) => kernel.run_code(code, &scratch, rows, &inputs, &outputs),
+                    None => kernel.run(&mut scratch, rows, &inputs, &outputs),
+                };
+                if let Err(e) = ran {
+                    fault = Some((table.entities(p)[e.row], e));
+                    return Err(NativeError::new("fault"));
+                }
+                if filtered {
+                    for r in 0..rows {
+                        if keeps_raw(table, p, r, tags, self.tag, &reads, since, self.changed) {
+                            continue;
+                        }
+                        for (o, &w) in writes.iter().enumerate() {
+                            let size = sizes[w];
+                            core::ptr::copy_nonoverlapping(
+                                ins[w].add(r * size),
+                                outs[o].add(r * size),
+                                size,
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            })
+        };
+        match (done, fault) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), Some((id, e))) => Err(NativeError::new(format!(
+                "`update` faulted at entity {}v{}: {}",
+                id.index(),
+                id.generation(),
+                fault_text(e.kind)
+            ))),
+            (Err(e), None) => Err(e),
+        }
+    }
+}
+
+/// [`GameQuery::keeps`] over a raw table, for `update`'s pages.
+#[allow(clippy::too_many_arguments)]
+fn keeps_raw(
+    table: &crate::storage::table::Table,
+    p: usize,
+    r: usize,
+    tags: ComponentId,
+    tag: Option<u64>,
+    reads: &[ComponentId],
+    since: Option<Stamp>,
+    changed: bool,
+) -> bool {
+    if let Some(bits) = tag {
+        let Some(column) = table.meta.column(tags) else {
+            return false;
+        };
+        // SAFETY: the column holds `Tags`, a row per entity of the page.
+        let row = unsafe { &*table.column_page(column, p).ptr().cast::<Tags>().add(r) };
+        if row.bits & bits != bits {
+            return false;
+        }
+    }
+    if changed && let Some(since) = since {
+        return reads.iter().any(|&c| {
+            table.meta.column(c).is_none_or(|column| {
+                table
+                    .row_stamps(column, p)
+                    .is_none_or(|s| s.get(r).is_some_and(|&s| s > since))
+            })
+        });
+    }
+    true
+}
+
+fn fault_text(kind: FaultKind) -> &'static str {
+    match kind {
+        FaultKind::Overflow => "an integer overflowed",
+        FaultKind::DivideByZero => "an integer was divided by zero",
+        FaultKind::ShiftRange => "a shift amount was out of range",
+        _ => "the kernel broke an invariant",
+    }
+}
+
+/// How a component field's lane is stored, and where in the record.
+fn lane_at(layout: &RecordLayout, field: u8, lane: u8) -> Option<(u32, Scalar)> {
+    let f = layout.layout.fields.get(usize::from(field))?;
+    let (scalar, lanes) = match f.kind {
+        FieldKind::Bool => (Scalar::Bool, 1),
+        FieldKind::I32 => (Scalar::I32, 1),
+        FieldKind::U32 => (Scalar::U32, 1),
+        FieldKind::I64 => (Scalar::I64, 1),
+        FieldKind::U64 => (Scalar::U64, 1),
+        FieldKind::F32 => (Scalar::F32, 1),
+        FieldKind::F64 => (Scalar::F64, 1),
+        FieldKind::Vec2 => (Scalar::F32, 2),
+        FieldKind::Vec3 => (Scalar::F32, 3),
+        FieldKind::Vec4 | FieldKind::Quat => (Scalar::F32, 4),
+        _ => return None,
+    };
+    (lane < lanes).then(|| (f.offset + 4 * u32::from(lane), scalar))
+}
+
+/// A kernel bound to the records of a query and its result.
+pub(super) struct BoundAt {
+    chunk: u32,
+    reads: Vec<ComponentId>,
+    writes: Vec<usize>,
+    kernel: Rc<BoundKernel>,
+}
+
+impl GameWorld {
+    /// The kernel closure chunk `chunk` compiles to, bound to the records
+    /// `reads` and the result's records, `writes` indexing `reads`.
+    fn bound_kernel(
+        &self,
+        chunk: u32,
+        reads: &[(ComponentId, Rc<RecordLayout>)],
+        writes: &[usize],
+    ) -> Result<Rc<BoundKernel>, NativeError> {
+        let mut cache = self.kernels.borrow_mut();
+        if let Some(k) = cache.iter().find(|k| {
+            k.chunk == chunk
+                && k.writes == writes
+                && k.reads.iter().eq(reads.iter().map(|(c, _)| c))
+        }) {
+            return Ok(Rc::clone(&k.kernel));
+        }
+        let records = self.records.borrow();
+        let kernel = records
+            .kernels
+            .iter()
+            .find(|k| k.chunk == chunk)
+            .ok_or_else(|| NativeError::new("`update`'s closure has no column kernel"))?;
+        if usize::from(kernel.inputs) != reads.len() || usize::from(kernel.outputs) != writes.len()
+        {
+            return Err(NativeError::new(
+                "`update`'s kernel does not match its query",
+            ));
+        }
+        let bound = kernel
+            .bind(|side, field, lane| match side {
+                Side::Input(i) => lane_at(&reads.get(usize::from(i))?.1, field, lane),
+                Side::Output(o) => {
+                    lane_at(&reads.get(*writes.get(usize::from(o))?)?.1, field, lane)
+                }
+            })
+            .map_err(|e| NativeError::new(format!("`update`'s kernel does not bind: {e}")))?;
+        let bound = Rc::new(bound);
+        cache.push(BoundAt {
+            chunk,
+            reads: reads.iter().map(|(c, _)| *c).collect(),
+            writes: writes.to_vec(),
+            kernel: Rc::clone(&bound),
+        });
+        Ok(bound)
+    }
+}
+
+const SET: &[TypeParam] = &[TypeParam::set("T", COMPONENT_DERIVE)];
+const RESULT: &[TypeParam] = &[TypeParam::set("U", COMPONENT_DERIVE)];
+const COMPONENT: &[TypeParam] = &[TypeParam::new("C", COMPONENT_DERIVE)];
+
+/// `world.query::<T>()`.
+pub(super) const QUERY: NativeFunction = world(
+    viso_behavior::native!(fn "query" |_cx, this: Obj<GameWorld>, key: TypeKeys<0>| -> Applied<GameQuery, Generic<0>> {
+        let mut reads = Vec::new();
+        for k in key.keys() {
+            reads.push(this.component_of(k)?);
+        }
+        Ok(Applied(
+            Obj::new(GameQuery {
+                world: this.clone(),
+                reads,
+                with: Vec::new(),
+                without: Vec::new(),
+                tag: None,
+                changed: false,
+            }),
+            PhantomData,
+        ))
+    })
+    .generic(SET),
+);
+
+/// A query's methods.
+pub(crate) static QUERY_METHODS: [NativeFunction; 7] = [
+    world(
+        viso_behavior::native!(fn "with" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
+            let (c, _) = this.world.component_of(key.0)?;
+            Ok(Applied(Obj::new(this.filtered(|q| q.with.push(c))), PhantomData))
+        })
+        .generic(COMPONENT),
+    ),
+    world(
+        viso_behavior::native!(fn "without" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
+            let (c, _) = this.world.component_of(key.0)?;
+            Ok(Applied(Obj::new(this.filtered(|q| q.without.push(c))), PhantomData))
+        })
+        .generic(COMPONENT),
+    ),
+    world(
+        viso_behavior::native!(fn "tagged" |_cx, this: Obj<GameQuery>, tag: Tag| -> Applied<GameQuery, TypeArg<0>> {
+            Ok(Applied(
+                Obj::new(this.filtered(|q| q.tag = Some(q.tag.unwrap_or(0) | tag.bit()))),
+                PhantomData,
+            ))
+        }),
+    ),
+    world(
+        viso_behavior::native!(fn "changed" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
+            Ok(Applied(Obj::new(this.filtered(|q| q.changed = true)), PhantomData))
+        }),
+    ),
+    world(viso_behavior::native!(fn "count" |_cx, this: Obj<GameQuery>| -> i64 { Ok(this.count()) })),
+    world(
+        viso_behavior::native!(fn "rows" |_cx, this: Obj<GameQuery>| -> Vec<(EntityId, TypeArg<0>)> {
+            Ok(this.rows())
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "update" |cx, this: Obj<GameQuery>, key: TypeKeys<0>, f: KernelFn<TypeArg<0>, Generic<0>>| -> () {
+            this.update(cx, key, &f.0)
+        })
+        .generic(RESULT),
+    ),
+];

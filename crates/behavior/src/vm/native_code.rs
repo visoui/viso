@@ -19,6 +19,7 @@ use core::mem;
 
 use super::{Event, Instance, Memo, Step, Vm};
 use crate::arith;
+use crate::kernel::KernelCode;
 use crate::module::{Module, TaskPolicy};
 pub use crate::op::StrOp;
 use crate::op::{ArithOp, DisplayKind, NodeAction, Num, StrValue};
@@ -45,6 +46,8 @@ pub struct NativeCode {
     pub chunks: &'static [(u32, NativeFn)],
     /// Each chunk a task can await in, compiled as a resumable function.
     pub resumable: &'static [(u32, ResumableFn)],
+    /// Each column kernel compiled to Rust, by its closure's chunk.
+    pub kernels: &'static [(u32, KernelCode)],
 }
 
 /// Where a resumable function stopped.

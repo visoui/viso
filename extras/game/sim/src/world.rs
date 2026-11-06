@@ -54,6 +54,7 @@ use crate::storage::{
 mod bodies;
 mod components;
 mod handle;
+mod query;
 mod records;
 mod slots;
 
@@ -66,6 +67,7 @@ pub use components::{
 };
 pub(crate) use handle::PHYSICS;
 pub use handle::WorldPhysics;
+pub(crate) use query::QUERY_METHODS;
 pub(crate) use records::FIELD_TYPES;
 pub use records::{COMPONENT_DERIVE, EVENT_DERIVE};
 
@@ -508,6 +510,9 @@ pub struct GameWorld {
     records: RefCell<records::Records>,
     /// A record's bytes, kept between calls.
     scratch: RefCell<Vec<u8>>,
+    /// The column kernels `update` ran, bound to their records.
+    kernels: RefCell<Vec<query::BoundAt>>,
+    kernel_scratch: RefCell<viso_behavior::kernel::KernelScratch>,
 }
 
 impl core::fmt::Debug for GameWorld {
@@ -603,6 +608,8 @@ impl GameWorld {
             ids,
             records: RefCell::default(),
             scratch: RefCell::default(),
+            kernels: RefCell::default(),
+            kernel_scratch: RefCell::default(),
         }
     }
 
@@ -1812,7 +1819,8 @@ const fn world(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 23] = [
+    query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
     records::RECORD_METHODS[2],
@@ -1850,7 +1858,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
         }),
     ),
     world(
-        viso_behavior::native!(fn "query" |_cx, this: Obj<GameWorld>, tag: Tag| -> Vec<EntityId> {
+        viso_behavior::native!(fn "tagged" |_cx, this: Obj<GameWorld>, tag: Tag| -> Vec<EntityId> {
             Ok(this.tagged(tag))
         }),
     ),

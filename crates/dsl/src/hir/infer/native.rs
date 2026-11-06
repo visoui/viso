@@ -143,12 +143,64 @@ impl<'a> InferCx<'a> {
                 .iter()
                 .find(|(q, _)| q == p)
                 .map_or(Ty::Unknown, |(_, t)| self.normalized(t));
-            let key = match &ty {
-                Ty::Named(symbol, args) if args.is_empty() => self.env.derive_key(g.bound, *symbol),
+            let one = |cx: &Self, t: &Ty| match t {
+                Ty::Named(symbol, args) if args.is_empty() => cx.env.derive_key(g.bound, *symbol),
                 _ => None,
             };
+            let key = if g.tuple {
+                // A set: a record or a tuple of distinct ones, packed.
+                let items: Vec<&Ty> = match &ty {
+                    Ty::Tuple(items) => items.iter().collect(),
+                    other => vec![other],
+                };
+                let set: Option<Vec<usize>> = items.iter().map(|t| one(self, t)).collect();
+                match set {
+                    Some(set) => {
+                        let twice = set
+                            .iter()
+                            .enumerate()
+                            .find(|(i, k)| set[..*i].contains(k))
+                            .map(|(i, _)| items[i]);
+                        if let Some(t) = twice {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E2201",
+                                range,
+                                format!(
+                                    "`{}` names `{}` twice",
+                                    self.describe(&ty),
+                                    self.describe(t)
+                                ),
+                            ));
+                            keys.push(-1);
+                            continue;
+                        }
+                        match viso_behavior::native::TypeKeys::<0>::pack(&set) {
+                            Some(bits) => Some(bits as i64),
+                            None => {
+                                let mut diagnostic = Diagnostic::error(
+                                    "E2201",
+                                    range,
+                                    format!("`{}` is more than `{name}` takes", self.describe(&ty)),
+                                );
+                                diagnostic.notes.push(format!(
+                                    "`{name}` takes at most {} records, each among the package's first {} deriving `{}`",
+                                    viso_behavior::native::MAX_SET,
+                                    viso_behavior::native::TypeKeys::<0>::LIMIT,
+                                    g.bound
+                                ));
+                                self.diagnostics.push(diagnostic);
+                                keys.push(-1);
+                                continue;
+                            }
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                one(self, &ty).map(|key| i64::try_from(key).unwrap_or(i64::MAX))
+            };
             match key {
-                Some(key) => keys.push(i64::try_from(key).unwrap_or(i64::MAX)),
+                Some(key) => keys.push(key),
                 None if ty.has_unknown() => keys.push(-1),
                 None => {
                     let bound = g.bound;
@@ -157,9 +209,15 @@ impl<'a> InferCx<'a> {
                         range,
                         format!("`{}` does not derive `{bound}`", self.describe(&ty)),
                     );
-                    diagnostic.notes.push(format!(
-                        "`{name}` takes a record of the package declared with `@derive({bound})`"
-                    ));
+                    diagnostic.notes.push(if g.tuple {
+                        format!(
+                            "`{name}` takes a record of the package declared with `@derive({bound})`, or a tuple of them"
+                        )
+                    } else {
+                        format!(
+                            "`{name}` takes a record of the package declared with `@derive({bound})`"
+                        )
+                    });
                     self.diagnostics.push(diagnostic);
                     keys.push(-1);
                 }
@@ -171,6 +229,22 @@ impl<'a> InferCx<'a> {
             return ret;
         }
         self.check_against(ret, expected, node)
+    }
+
+    /// What a `for` over a native handle of type `ty` walks: the method of
+    /// its type a loop calls for the list, and the list's element.
+    pub(crate) fn native_iteration(&self, ty: &Ty) -> Option<(&'a NativeEntry, Ty)> {
+        let Ty::Native(id, targs) = ty else {
+            return None;
+        };
+        let natives = self.env.natives()?;
+        let t = natives.ty_by_id(*id)?;
+        let method = t.ty.iter?;
+        let entry = natives.function(&format!("{}::{method}", t.path))?;
+        match self.signature_in(entry, targs).1 {
+            Ty::List(element) => Some((entry, *element)),
+            _ => None,
+        }
     }
 
     /// The keys of the type arguments of the generic native call at `range`.

@@ -56,6 +56,7 @@ pub mod event;
 mod float;
 pub mod i18n;
 pub mod input;
+pub mod kernel;
 mod memo;
 mod module;
 pub mod native;

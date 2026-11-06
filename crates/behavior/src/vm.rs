@@ -50,6 +50,7 @@ use core::mem;
 #[cfg(feature = "interpreter")]
 use crate::arith;
 use crate::i18n::Translator;
+use crate::kernel::KernelCode;
 use crate::memo::{self, Memo, ReadGraph, Reads};
 #[cfg(feature = "interpreter")]
 use crate::module::Code;
@@ -569,6 +570,8 @@ pub struct Vm {
     native: Box<[Option<NativeFn>]>,
     /// The installed resumable code, by chunk: what a task runs.
     resumable: Box<[Option<ResumableFn>]>,
+    /// The installed column kernels compiled to Rust, by chunk, sorted.
+    kernels: &'static [(u32, KernelCode)],
     /// Where the running compiled code faulted: the chunk and the
     /// interpreter's cursor there.
     native_at: Option<(u32, usize)>,
@@ -608,6 +611,7 @@ impl Vm {
             translator: None,
             native: Box::new([]),
             resumable: Box::new([]),
+            kernels: &[],
             native_at: None,
         }
     }
@@ -640,8 +644,17 @@ impl Vm {
         for &(chunk, function) in code.resumable {
             *resumable.get_mut(chunk as usize).ok_or(mismatch)? = Some(function);
         }
+        if !code.kernels.is_sorted_by_key(|&(chunk, _)| chunk)
+            || code
+                .kernels
+                .iter()
+                .any(|&(chunk, _)| self.module.kernel(chunk).is_none())
+        {
+            return Err(mismatch);
+        }
         self.native = table.into();
         self.resumable = resumable.into();
+        self.kernels = code.kernels;
         Ok((code.chunks.len() + code.resumable.len()) as u32)
     }
 
@@ -2032,11 +2045,17 @@ impl Vm {
             self.native_args = args;
             return Ok(Value::Int(0));
         }
-        let mut cx = NativeCx::new(&mut self.services);
+        let mut cx = NativeCx::with_fuel(&mut self.services, self.fuel).with_kernels(self.kernels);
         let result = contain_panic(|| (function.call)(&mut cx, &args));
         let pending = cx.take_pending();
+        let (spent, exhausted) = cx.fuel_spent();
         args.clear();
         self.native_args = args;
+        if exhausted {
+            self.fuel = 0;
+            return Err(FaultKind::InstructionBudget);
+        }
+        self.fuel -= spent;
         if pending.is_some() && function.kind != NativeKind::Task {
             return self.trap(
                 FaultKind::Internal,

@@ -326,6 +326,22 @@ pub(crate) fn lower_with(
     check_input_bases(&input_flows, &mut per_module);
     domains.check(&decls, graph.natives(), profile, &mut per_module);
     domains.check_realtime(&decls, graph.natives(), &behavior.borrow(), &mut per_module);
+    for (module, no) in behavior.borrow_mut().compile_kernels() {
+        let mut diagnostic = Diagnostic::error(
+            "E2201",
+            no.at,
+            format!("this closure cannot run as a column kernel: {}", no.reason),
+        );
+        diagnostic.notes.push(
+            "a kernel is a pure expression over its row: its records' fields, numbers, `Bool`s, \
+             vectors, arithmetic, comparisons, casts, `if` and the pure `viso::math` and vector \
+             functions"
+                .into(),
+        );
+        if let Some(diagnostics) = per_module.get_mut(module) {
+            diagnostics.push(diagnostic);
+        }
+    }
     domains.persist_slots(&decls, &behavior, &migrators, &mut per_module);
     let order = system::order(&systems, &mut per_module);
     behavior.borrow_mut().order_systems(&order);

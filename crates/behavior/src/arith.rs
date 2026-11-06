@@ -18,7 +18,7 @@ use crate::vm::FaultKind;
 
 /// The mathematical value of the integer pattern `v` of type `num`.
 #[inline]
-fn wide(num: Num, v: i64) -> i128 {
+pub(crate) fn wide(num: Num, v: i64) -> i128 {
     if num.is_signed() {
         i128::from(v)
     } else {
@@ -28,7 +28,7 @@ fn wide(num: Num, v: i64) -> i128 {
 
 /// `v` as a pattern of type `num`, or `None` if it is out of range.
 #[inline]
-fn fit(num: Num, v: i128) -> Option<i64> {
+pub(crate) fn fit(num: Num, v: i128) -> Option<i64> {
     let bits = num.bits();
     let (lo, hi) = if num.is_signed() {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)

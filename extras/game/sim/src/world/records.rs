@@ -197,6 +197,8 @@ fn read_field(kind: FieldKind, at: &[u8]) -> Value {
 pub(crate) struct Records {
     pub(crate) components: Vec<(ComponentId, Rc<RecordLayout>)>,
     pub(crate) events: Vec<(EventId, Rc<RecordLayout>)>,
+    /// The module's column kernels.
+    pub(crate) kernels: Vec<viso_behavior::kernel::Kernel>,
 }
 
 impl Records {
@@ -235,7 +237,10 @@ impl Records {
                 .retype(&changed_c, &changed_e)
                 .map_err(|e| format!("the records did not convert: {e}"))?;
         }
-        let mut records = Records::default();
+        let mut records = Records {
+            kernels: module.kernels().to_vec(),
+            ..Records::default()
+        };
         for r in components {
             let c = store
                 .register_layout(r.layout.clone())
@@ -264,11 +269,15 @@ impl GameWorld {
     pub(crate) fn bind_records(&self, module: &Module) -> Result<(), String> {
         let records = Records::bind(module, &mut self.store.borrow_mut())?;
         *self.records.borrow_mut() = records;
+        self.kernels.borrow_mut().clear();
         self.rebind_commands();
         Ok(())
     }
 
-    fn component_of(&self, key: usize) -> Result<(ComponentId, Rc<RecordLayout>), NativeError> {
+    pub(super) fn component_of(
+        &self,
+        key: usize,
+    ) -> Result<(ComponentId, Rc<RecordLayout>), NativeError> {
         self.records
             .borrow()
             .components

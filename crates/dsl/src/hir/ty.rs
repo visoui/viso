@@ -508,6 +508,10 @@ impl Ty {
             SchemaTy::Action => package.action.clone(),
             SchemaTy::Derived(name) => package.derived.get(*name).cloned().unwrap_or(Ty::Unknown),
             SchemaTy::Tuple(tys) => Ty::Tuple(tys.iter().map(one).collect()),
+            SchemaTy::Applied(path, targs) => {
+                Ty::Native(NativeId::of(path), targs.iter().map(one).collect())
+            }
+            SchemaTy::Kernel(params, ret) => Ty::Fn(params.iter().map(one).collect(), inner(ret)),
             SchemaTy::Generic(i) => generics
                 .get(usize::from(*i))
                 .cloned()

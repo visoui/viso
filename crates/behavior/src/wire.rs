@@ -28,6 +28,7 @@ use crate::i18n::Catalog;
 use crate::input::{
     Action, InputBindings, InputSchema, Key, KeySet, MoveSource, PadButton, PadStick, TouchButton,
 };
+use crate::kernel::Kernel;
 use viso_schema::AssetBytes;
 
 use crate::module::{
@@ -120,6 +121,7 @@ impl Module {
             m.ret.encode(enc);
             enc.write_varint(u64::from(m.chunk));
         });
+        write_list(&mut enc, self.kernels(), |enc, k| k.encode(enc));
         write_list(&mut enc, self.derived(), |enc, d| {
             enc.write_str(&d.derive);
             enc.write_str(&d.path);
@@ -235,6 +237,7 @@ impl Module {
                 chunk: read_u32_varint(dec)?,
             })
         })?;
+        let kernels = read_list(&mut dec, Kernel::decode)?;
         let derived = read_list(&mut dec, |dec| {
             Ok(DerivedType {
                 derive: read_text(dec, keep)?,
@@ -279,6 +282,7 @@ impl Module {
                     .with_max_contacts(max_contacts)
             })
             .and_then(|m| m.with_migrators(migrators))
+            .and_then(|m| m.with_kernels(kernels))
             .and_then(|m| m.with_themes(themes))
             .and_then(|m| m.with_catalog(catalog))
             .map_err(LoadError::Verify)?
@@ -760,7 +764,7 @@ fn read_nested_value<'a>(
     })
 }
 
-const NUMS: [Num; 10] = [
+pub(crate) const NUMS: [Num; 10] = [
     Num::I8,
     Num::I16,
     Num::I32,
@@ -773,7 +777,7 @@ const NUMS: [Num; 10] = [
     Num::F64,
 ];
 
-const ARITHS: [Arith; 12] = [
+pub(crate) const ARITHS: [Arith; 12] = [
     Arith::Add,
     Arith::Sub,
     Arith::Mul,
@@ -798,7 +802,7 @@ const DISPLAY_KINDS: [DisplayKind; 7] = [
     DisplayKind::Str,
 ];
 
-fn read_num(dec: &mut Decoder<'_>) -> Result<Num, DecodeError> {
+pub(crate) fn read_num(dec: &mut Decoder<'_>) -> Result<Num, DecodeError> {
     let i = dec.read_u8()?;
     NUMS.get(usize::from(i))
         .copied()
@@ -1540,6 +1544,7 @@ mod tests {
             net: module.net(),
             max_contacts: module.max_contacts(),
             migrators: Box::new([]),
+            kernels: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
