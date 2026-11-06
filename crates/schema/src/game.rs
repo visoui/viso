@@ -6,8 +6,9 @@ pub enum Rebuild {
     /// Nothing: the world as the start spawns it.
     #[default]
     Fresh,
-    /// The place and motion of each character the start spawns under the
-    /// stable key of a running one: its tags and its rank among the
-    /// characters with those tags, in allocation order.
+    /// The place and motion of each entity the start spawns under the
+    /// stable key of a running one: its scene key, or for a character
+    /// without one its tags and its rank among the unkeyed characters with
+    /// those tags, in allocation order.
     KeepCharacters,
 }

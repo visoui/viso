@@ -426,8 +426,9 @@ impl Scheduler {
     /// Rebuilds the world, as a change to the start or the world's
     /// construction needs: every system gets a fresh instance, the world
     /// empties and takes its seed again, the clock returns to tick 0, and the
-    /// start runs again; with [`Rebuild::KeepCharacters`] the characters it
-    /// spawns take the place and motion of the old ones of their stable key.
+    /// start runs again; with [`Rebuild::KeepCharacters`] the entities it
+    /// spawns under a scene key, and the characters it spawns without one,
+    /// take the place and motion of the old ones of their stable key.
     /// One smoke tick then runs on a copy, its commands discarded: the
     /// rebuild commits only when neither it nor the start faulted. Commands of
     /// the new run deliver from tick 0 on. Returns the characters carried.

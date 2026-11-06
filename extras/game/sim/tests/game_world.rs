@@ -1098,3 +1098,145 @@ system Setup implements Startup {{
     assert_eq!(of(boxed), ResourceId::of("models/crate.glb").0);
     assert_eq!(of(plain), 0, "no model: the kit draws it");
 }
+
+const SCENE_IMPORTS: &str = "
+import viso::game::kit::Prefab;
+import viso::game::scene::{Scene, SceneKey};
+";
+
+const TOWN: &str = r#"
+const YARD: Scene = Scene::new()
+    .static_box(Vec3F32::new(0.0f32, -0.5f32, 0.0f32), Vec3F32::new(40.0f32, 1.0f32, 40.0f32))
+    .static_mesh(Prefab::wall, Vec3F32::new(10.0f32, 1.5f32, 0.0f32));
+
+const TOWN: Scene = Scene::new()
+    .include(YARD)
+    .prefab(Prefab::villager, Vec3F32::new(4.0f32, 0.85f32, 2.0f32))
+    .entity(Bundle::player().tag(GameTag::player).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)), SceneKey::new("hero"));
+
+system Setup implements Startup {
+    state spawned = 0;
+    action startup(cx: GameStart) {
+        spawned = cx.spawn_scene(TOWN);
+    }
+}
+
+@after(Setup)
+system Walk implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        for id in frame.world.tagged(GameTag::player) {
+            frame.world.walk(id, 1.0, 0.0);
+        }
+    }
+}
+"#;
+
+fn town(source: &str) -> String {
+    format!("{IMPORTS}{SCENE_IMPORTS}{source}")
+}
+
+/// The entity spawned under `key`.
+fn keyed(game: &Scheduler, key: &str) -> Option<EntityId> {
+    let world = game.world();
+    let store = world.store();
+    let key = viso_game::SceneKey::new(key).0;
+    world.entities().into_iter().find(|&id| {
+        store
+            .get::<viso_game::Keyed>(id)
+            .is_some_and(|k| k.key == key)
+    })
+}
+
+#[test]
+fn a_start_spawns_a_scene_its_keyed_entities_under_their_keys() {
+    let game = start(&town(TOWN));
+    assert_eq!(state(&game, "Setup", "spawned"), Value::Int(4));
+    let world = game.world();
+    assert_eq!(world.entities().len(), 4);
+    let mut frame = Vec::new();
+    world.extract(1.0, &mut frame);
+    let mut kinds: Vec<_> = frame.iter().map(|e| e.kind).collect();
+    kinds.sort_by_key(|k| *k as u8);
+    assert_eq!(
+        kinds,
+        [
+            BodyKind::Character,
+            BodyKind::Character,
+            BodyKind::Block,
+            BodyKind::Block
+        ]
+    );
+    let hero = keyed(&game, "hero").expect("the hero is keyed");
+    let tagged: Vec<_> = frame.iter().filter(|e| e.tags != 0).map(|e| e.id).collect();
+    assert_eq!(tagged, [hero]);
+    assert_eq!(at(&game, hero), [0.0, 0.9, 0.0]);
+    let wall = frame
+        .iter()
+        .find(|e| e.position.to_array() == [10.0, 1.5, 0.0])
+        .expect("the wall where the yard put it");
+    assert_eq!(wall.kind, BodyKind::Block);
+    assert_eq!(
+        keyed(&game, "villager"),
+        None,
+        "a prefab placed without a key"
+    );
+}
+
+#[test]
+fn a_scene_naming_one_key_twice_faults_the_start() {
+    let twice = TOWN.replace(
+        ".prefab(Prefab::villager,",
+        ".entity(Bundle::player(), SceneKey::new(\"hero\"))\n    .prefab(Prefab::villager,",
+    );
+    let Err(fault) = seeded(module(&town(&twice)), 7) else {
+        panic!("the start faults")
+    };
+    assert!(
+        fault
+            .fault
+            .to_string()
+            .contains("each `SceneKey` names one"),
+        "{fault:?}"
+    );
+}
+
+#[test]
+fn a_static_mesh_of_a_moving_prefab_faults_the_start() {
+    let moving = TOWN.replace("static_mesh(Prefab::wall", "static_mesh(Prefab::car");
+    let Err(fault) = seeded(module(&town(&moving)), 7) else {
+        panic!("the start faults")
+    };
+    assert!(
+        fault.fault.to_string().contains("places a static prefab"),
+        "{fault:?}"
+    );
+}
+
+#[test]
+fn a_rebuild_carries_a_scene_entity_by_its_key_whatever_its_tags() {
+    let mut game = start(&town(TOWN));
+    game.step(30);
+    let walked = at(&game, keyed(&game, "hero").expect("the hero"));
+    assert!(walked[0] > 0.4, "{walked:?}");
+
+    // The new build spawns the hero first and untagged: by tags and rank it
+    // would be a stranger, by its key it is the hero.
+    let renamed = TOWN
+        .replace(
+            "    .include(YARD)\n",
+            "    .entity(Bundle::player().at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)), SceneKey::new(\"hero\"))\n    .include(YARD)\n",
+        )
+        .replace(
+            "\n    .entity(Bundle::player().tag(GameTag::player).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)), SceneKey::new(\"hero\"));",
+            ";",
+        );
+    let carried = game
+        .rebuild(linked(module(&town(&renamed))), Rebuild::KeepCharacters)
+        .expect("rebuilds");
+    assert_eq!(carried, 2, "the hero by its key, the villager by its rank");
+    let hero = keyed(&game, "hero").expect("the hero");
+    assert_eq!(at(&game, hero), walked);
+    let mut frame = Vec::new();
+    game.world().extract(1.0, &mut frame);
+    assert!(frame.iter().all(|e| e.tags == 0), "no entity is tagged now");
+}

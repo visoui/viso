@@ -136,6 +136,13 @@ crate::component! {
 }
 
 crate::component! {
+    "viso::game::scene::Keyed",
+    /// The stable key of the scene object the entity was spawned as (a
+    /// [`SceneKey`](crate::SceneKey)): what a World Rebuild finds it by.
+    pub struct Keyed { pub key: u64 }
+}
+
+crate::component! {
     "viso::game::kit::Facing",
     /// The horizontal direction it faces, a unit `(x, z)`.
     pub struct Facing { pub dir: Vec2 }

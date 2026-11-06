@@ -48,6 +48,7 @@ pub use super::entity::EntityId;
 use super::kit::Model;
 use super::kit::steer::{self, Control, Routes, Steer};
 use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
+use super::scene::SceneKey;
 use crate::storage::{
     Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, Stamp, Store, TableId, Txn,
     UndoLog,
@@ -65,8 +66,8 @@ pub use slots::{RenderSlot, RenderSlots};
 
 pub(crate) use bodies::Bodies;
 pub use components::{
-    Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, NOBODY,
-    Parent, Tags, Transform, Velocity,
+    Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
+    NOBODY, Parent, Tags, Transform, Velocity,
 };
 pub(crate) use handle::PHYSICS;
 pub use handle::WorldPhysics;
@@ -166,6 +167,8 @@ pub struct Bundle {
     model: Model,
     /// The glTF model's resource id, 0 for none.
     asset: u64,
+    /// Its stable scene key, 0 for none.
+    key: u64,
     /// The package's components: each record's key and value.
     parts: Vec<(i64, Value)>,
 }
@@ -184,6 +187,7 @@ impl Bundle {
             tags: 0,
             model: Model::Auto,
             asset: 0,
+            key: 0,
             parts: Vec::new(),
         }
     }
@@ -196,6 +200,7 @@ impl Bundle {
             tags: 0,
             model: Model::Auto,
             asset: 0,
+            key: 0,
             parts: Vec::new(),
         }
     }
@@ -235,6 +240,16 @@ impl Bundle {
         }
     }
 
+    /// Under the stable scene key `key`, which a World Rebuild finds it by.
+    pub fn key(self, key: SceneKey) -> Bundle {
+        Bundle { key: key.0, ..self }
+    }
+
+    /// Its stable scene key, if it has one.
+    pub fn scene_key(&self) -> Option<SceneKey> {
+        (self.key != 0).then_some(SceneKey(self.key))
+    }
+
     /// With the package's component of record `key`, `value`, replacing one
     /// of that record it held.
     fn with(mut self, key: i64, value: Value) -> Bundle {
@@ -268,6 +283,7 @@ impl NativeValue for Bundle {
             tags,
             model,
             asset,
+            key,
             parts,
         ] = &agg.fields[..]
         else {
@@ -298,6 +314,7 @@ impl NativeValue for Bundle {
             tags: tags.as_int()? as u64,
             model: Model::from_index(model.as_int()?)?,
             asset: asset.as_int()?.cast_unsigned(),
+            key: key.as_int()?.cast_unsigned(),
             parts,
         })
     }
@@ -330,6 +347,7 @@ impl NativeValue for Bundle {
                 Value::Int(self.tags as i64),
                 Value::Int(self.model as i64),
                 Value::Int(self.asset.cast_signed()),
+                Value::Int(self.key.cast_signed()),
                 Value::List(Rc::new(parts)),
             ]),
         }))
@@ -394,6 +412,7 @@ pub(crate) struct Ids {
     pub(crate) steer: ComponentId,
     pub(crate) parent: ComponentId,
     pub(crate) asset_model: ComponentId,
+    pub(crate) keyed: ComponentId,
     pub(crate) routes: ResourceId,
 }
 
@@ -416,11 +435,13 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         parent: c(s.register::<Parent>()),
         routes: s.register_resource::<Routes>(),
         asset_model: ComponentId(0),
+        keyed: ComponentId(0),
     };
     let _ = c(s.register::<Joint>());
     // After the others, so their ids stay as they were.
     let ids = Ids {
         asset_model: c(s.register::<AssetModel>()),
+        keyed: c(s.register::<Keyed>()),
         ..ids
     };
     s.register_resource::<Contacts>();
@@ -1174,20 +1195,30 @@ impl GameWorld {
             .unwrap_or_else(|_| store.clone())
     }
 
-    /// Puts each character with a counterpart in `old` where that one was:
-    /// its position, velocity, floor contact and facing. A character's
-    /// stable key is its tags and its rank among the live characters with
-    /// the same tags, in query order. Returns the characters moved.
+    /// Puts each entity with a counterpart in `old` where that one was: its
+    /// position, velocity, floor contact and facing. An entity spawned under
+    /// a scene key finds the one of that key; a character without one, the
+    /// one of its tags and its rank among the unkeyed live characters with
+    /// the same tags, in query order. Returns the entities moved.
     pub(super) fn carry_characters(&self, old: &Store) -> u32 {
+        // Entities of a scene key by it; characters without one by their
+        // tags and rank.
+        let mut pairs: Vec<(EntityId, EntityId)> = Vec::new();
+        let keyed_from = scene_keys(old);
+        for (key, id) in scene_keys(&self.store.borrow()) {
+            if let Ok(i) = keyed_from.binary_search_by_key(&key, |k| k.0) {
+                pairs.push((keyed_from[i].1, id));
+            }
+        }
         let from = character_keys(old, self.ids);
-        let to = character_keys(&self.store.borrow(), self.ids);
+        for (tags, rank, id) in character_keys(&self.store.borrow(), self.ids) {
+            if let Ok(i) = from.binary_search_by_key(&(tags, rank), |k| (k.0, k.1)) {
+                pairs.push((from[i].2, id));
+            }
+        }
         let mut store = self.store.borrow_mut();
         let mut moved = 0;
-        for (tags, rank, id) in to {
-            let Ok(i) = from.binary_search_by_key(&(tags, rank), |k| (k.0, k.1)) else {
-                continue;
-            };
-            let was = from[i].2;
+        for (was, id) in pairs {
             if let (Some(t), Some(mut to)) =
                 (old.get::<Transform>(was), store.get_mut::<Transform>(id))
             {
@@ -1272,6 +1303,9 @@ impl GameWorld {
                     resource: bundle.asset,
                 };
                 scratch.part(&store, ids.asset_model, &asset);
+            }
+            if bundle.key != 0 {
+                scratch.part(&store, ids.keyed, &Keyed { key: bundle.key });
             }
         }
         let extra = bundle.parts.iter().try_for_each(|(key, value)| {
@@ -1808,10 +1842,18 @@ fn under(local: Transform, parent: Transform) -> Transform {
 
 /// Every live character's stable key and entity, `(tags, rank, id)`, by
 /// key.
+/// Each entity holding a scene key, by key.
+fn scene_keys(store: &Store) -> Vec<(u64, EntityId)> {
+    let mut keys = Vec::new();
+    store.each::<Keyed>(|id, k| keys.push((k.key, id)));
+    keys.sort_unstable_by_key(|k| k.0);
+    keys
+}
+
 fn character_keys(store: &Store, ids: Ids) -> Vec<(u64, u32, EntityId)> {
     let mut characters: Vec<(u64, EntityId)> = Vec::new();
     for t in store
-        .matching(&[ids.transform, ids.body, ids.character], &[])
+        .matching(&[ids.transform, ids.body, ids.character], &[ids.keyed])
         .collect::<Vec<_>>()
     {
         let table = store.table(t);
@@ -2022,7 +2064,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 23] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 11] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 12] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2044,22 +2086,26 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 11] = [
         Ok(Bundle::empty().with(key.0 as i64, value.0))
     })
     .generic(COMPONENT)
-    .deterministic(),
+    .constant(),
     viso_behavior::native!(fn "with" |_cx, this: Bundle, key: TypeKey<0>, value: Generic<0>| -> Bundle {
         Ok(this.with(key.0 as i64, value.0))
     })
     .generic(COMPONENT)
-    .deterministic(),
+    .constant(),
     viso_behavior::native!(fn "at" |_cx, this: Bundle, at: Vec3| -> Bundle { Ok(this.at(at)) })
-        .deterministic(),
+        .constant(),
     viso_behavior::native!(fn "tag" |_cx, this: Bundle, tag: Tag| -> Bundle { Ok(this.tag(tag)) })
-        .deterministic(),
+        .constant(),
     viso_behavior::native!(fn "model" |_cx, this: Bundle, model: Model| -> Bundle {
         Ok(this.model(model))
     })
-    .deterministic(),
+    .constant(),
     viso_behavior::native!(fn "asset" |_cx, this: Bundle, asset: ModelRef| -> Bundle {
         Ok(this.asset(asset))
     })
-    .deterministic(),
+    .constant(),
+    viso_behavior::native!(fn "key" |_cx, this: Bundle, key: SceneKey| -> Bundle {
+        Ok(this.key(key))
+    })
+    .constant(),
 ];

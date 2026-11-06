@@ -94,6 +94,7 @@ pub mod quick;
 pub mod reload;
 #[cfg(feature = "dsl")]
 pub mod scenario;
+pub mod scene;
 pub mod schedule;
 mod scheduler;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
@@ -135,6 +136,7 @@ pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError,
 pub use physics::{Arcade, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
+pub use scene::{Scene, SceneKey};
 pub use scheduler::{
     CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker, MAX_THREADS,
     Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
@@ -148,8 +150,8 @@ pub use viso_behavior::CollisionDelivery;
 pub use world::{
     Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider,
     EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld,
-    GlobalTransform, Joint, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags, Transform,
-    Velocity, WorldPhysics,
+    GlobalTransform, Joint, Keyed, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags,
+    Transform, Velocity, WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
@@ -299,7 +301,7 @@ static FIXED_FRAME_METHODS: [NativeFunction; 9] = [
         .property(),
 ];
 
-static GAME_START_METHODS: [NativeFunction; 5] = [
+static GAME_START_METHODS: [NativeFunction; 6] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<GameStart>| -> i64 { Ok(signed(this.tick.get())) })
         .deterministic()
         .realtime_safe(),
@@ -321,6 +323,13 @@ static GAME_START_METHODS: [NativeFunction; 5] = [
         .property(),
     viso_behavior::native!(action "spawn" |_cx, this: Obj<GameStart>, bundle: Bundle| -> EntityId {
         this.world.spawn(bundle)
+    })
+    .reproducible(viso_behavior::native::Determinism::CrossPlatform),
+    viso_behavior::native!(action "spawn_scene" |_cx, this: Obj<GameStart>, scene: Obj<Scene>| -> i64 {
+        for item in scene.items() {
+            this.world.spawn(item.bundle().clone())?;
+        }
+        Ok(scene.items().len() as i64)
     })
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
 ];
@@ -417,8 +426,14 @@ static VIEWPORT_PROPERTIES: [WidgetProperty; 1] = [WidgetProperty::new(
 
 /// The package's native libraries: the scheduler traits and the world, the
 /// session a view reads, the quick profile and the kit.
-pub static NATIVES: &[&NativeLibrary] =
-    &[&GAME, &world::PHYSICS, &SESSION, &quick::QUICK, &kit::KIT];
+pub static NATIVES: &[&NativeLibrary] = &[
+    &GAME,
+    &world::PHYSICS,
+    &SESSION,
+    &quick::QUICK,
+    &kit::KIT,
+    &scene::SCENE,
+];
 
 /// The standard libraries with the game's, one registry shared by every
 /// caller: what a tool links a game module against.
