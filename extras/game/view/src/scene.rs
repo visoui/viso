@@ -13,6 +13,8 @@
 //! last, so an unchanged World under an unchanged camera produces no new
 //! frame.
 
+use std::sync::Arc;
+
 use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
 use viso_game::{Extracted, Scheduler};
 use viso_ui::resource::ResourceId;
@@ -485,8 +487,19 @@ pub struct WorldScene {
     camera: Option<CameraView>,
     /// The bodies the last fill changed.
     uploaded: usize,
-    /// Each glTF model drawn, by resource, with its rest pose.
-    poses: Vec<(u64, Pose)>,
+    /// Each glTF model the last fill drew, by resource: the model resident
+    /// then, if any, and its rest pose. A fill resolves each resource once,
+    /// and a model reloaded under the same resource gets its pose anew.
+    models: Vec<Drawn>,
+}
+
+/// A glTF model a fill drew bodies with.
+#[derive(Debug)]
+struct Drawn {
+    resource: u64,
+    model: Option<(Arc<SceneModel>, Pose)>,
+    /// Resolved in the fill under way.
+    seen: bool,
 }
 
 impl WorldScene {
@@ -564,19 +577,23 @@ impl WorldScene {
         frame.clear_instances();
         frame.camera = camera;
         (frame.lighting, frame.background) = lighting(view.flat);
+        for drawn in &mut self.models {
+            drawn.seen = false;
+        }
         for (body, _) in self.bodies.iter().zip(all).filter(|(_, slot)| slot.live) {
             let Some(body) = body else { continue };
-            let model = match (&mut models, body.asset) {
+            let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
-                    (m.asset)(ResourceId(resource)).and_then(|asset| m.models.model(&asset))
+                    Some(resolve(&mut self.models, m, resource))
                 }
                 _ => None,
             };
-            match model {
-                Some(model) => push_asset(frame, &mut self.poses, body, &model),
+            match drawn.and_then(|d| self.models[d].model.as_ref()) {
+                Some((model, pose)) => push_asset(frame, body, model, pose),
                 None => push(frame, body, view.flat),
             }
         }
+        self.models.retain(|d| d.seen);
         for s in &self.sprites {
             let [r, g, b, a] = s.color;
             let color = LinearStraight::new(r, g, b, a);
@@ -599,22 +616,39 @@ impl WorldScene {
     }
 }
 
-/// Pushes `e` as glTF `model`, in its rest pose.
-fn push_asset(
-    frame: &mut SceneFrame,
-    poses: &mut Vec<(u64, Pose)>,
-    e: &Extracted,
-    model: &SceneModel,
-) {
-    let at = match poses.iter().position(|(id, _)| *id == e.asset) {
+/// The place in `drawn` of `resource`, resolved once a fill: the model the
+/// window holds for it, its rest pose made again when the model changed.
+fn resolve(drawn: &mut Vec<Drawn>, m: &mut Models<'_, '_>, resource: u64) -> usize {
+    let at = match drawn.iter().position(|d| d.resource == resource) {
+        Some(at) if drawn[at].seen => return at,
         Some(at) => at,
         None => {
-            poses.push((e.asset, model.rig().rest_pose()));
-            poses.len() - 1
+            drawn.push(Drawn {
+                resource,
+                model: None,
+                seen: false,
+            });
+            drawn.len() - 1
         }
     };
+    let d = &mut drawn[at];
+    d.seen = true;
+    let model = (m.asset)(ResourceId(resource)).and_then(|asset| m.models.model(&asset));
+    d.model = match (model, d.model.take()) {
+        (Some(new), Some((old, pose))) if Arc::ptr_eq(&new, &old) => Some((old, pose)),
+        (Some(new), _) => {
+            let pose = new.rig().rest_pose();
+            Some((new, pose))
+        }
+        (None, _) => None,
+    };
+    at
+}
+
+/// Pushes `e` as glTF `model`, in its rest `pose`.
+fn push_asset(frame: &mut SceneFrame, e: &Extracted, model: &SceneModel, pose: &Pose) {
     let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
-    frame.push_model(model, &poses[at].1, &model_transform(e), white);
+    frame.push_model(model, pose, &model_transform(e), white);
 }
 
 /// What a viewport keeps beside its scene: its own rig, if it has one, the

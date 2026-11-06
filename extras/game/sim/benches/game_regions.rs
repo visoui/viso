@@ -1,6 +1,7 @@
 //! A store of 1M entities in two component sets, spread over a square of
 //! regions: what a revision, the hash, holding a revision while writing one
-//! row and hashing, and iterating every row cost as the region count grows.
+//! row and hashing (directly, and from a Rust system's query), and
+//! iterating every row cost as the region count grows.
 //!
 //! Run release: `cargo bench -p viso-game --bench game_regions`.
 
@@ -9,7 +10,8 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use viso_game::storage::{RegionGrid, Stamp, Store};
+use viso_game::schedule::{FixedUpdate, Query, Res, Schedule};
+use viso_game::storage::{RegionGrid, Resource, Stamp, Store};
 use viso_math::Vec3;
 
 viso_game::component! {
@@ -20,6 +22,20 @@ viso_game::component! {
 viso_game::component! {
     "bench::Vel",
     pub struct Vel { pub v: Vec3 }
+}
+
+/// The entity the system writes.
+#[derive(Clone)]
+struct Target(viso_game::EntityId);
+
+impl Resource for Target {
+    const NAME: &'static str = "bench::Target";
+}
+
+fn nudge(mut q: Query<&mut Pos>, target: Res<Target>) {
+    if let Some(mut p) = q.get_mut(target.0) {
+        p.at.y += 1.0;
+    }
 }
 
 /// The system allocator, counting the bytes live.
@@ -103,6 +119,18 @@ fn bench(c: &mut Criterion) {
                 stamp += 1;
                 s.set_stamp(Stamp(stamp));
                 s.get_mut::<Pos>(ids[stamp as usize % N]).unwrap().at.y += 1.0;
+                black_box(s.hash());
+                held
+            })
+        });
+        let mut sched = Schedule::new();
+        sched.add_systems(FixedUpdate, nudge);
+        g.bench_function("hold_system_write_one_hash", |b| {
+            b.iter_with_large_drop(|| {
+                let held = s.clone();
+                stamp += 1;
+                s.insert_resource(Target(ids[stamp as usize % N]));
+                sched.run::<FixedUpdate>(&mut s, stamp).unwrap();
                 black_box(s.hash());
                 held
             })

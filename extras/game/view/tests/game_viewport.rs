@@ -3,12 +3,16 @@
 //! when what it draws moved, and hands each committed frame to the renderer
 //! once; freeing the viewport lets its slot go.
 
+use viso::ui::AssetPayload;
 use viso::ui::content::Content;
 use viso::ui::input::Key;
 use viso::ui::{
     BindingTable, BuildCx, EffectStore, NodeId, NodeStore, SceneSync, SemanticProjector,
     StateStore, TextEdits, VirtualLists,
 };
+use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle};
+use viso_render::Renderer;
+use viso_render::scene3d::model::ModelAsset;
 
 /// Runs the games this test starts in the frame, ticking on the frame that
 /// sends the tick (`threaded_session.rs` covers a simulation thread).
@@ -132,6 +136,32 @@ fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
 
     store.run_frame_clients(TICK);
     assert_eq!(store.assets().nodes(crate_glb), [viewport], "held once");
+
+    // Decoded and uploaded as the facade does, the model is resident: the
+    // scene resets and the fill draws its two triangles for the crate.
+    let (revision, bytes) = store
+        .assets()
+        .undecoded()
+        .find(|(id, ..)| *id == crate_glb)
+        .map(|(_, revision, bytes)| (revision, bytes.to_vec()))
+        .expect("offered");
+    let asset = std::sync::Arc::new(ModelAsset::decode_embedded(&bytes).expect("a glTF model"));
+    store.provide_asset(crate_glb, revision, AssetPayload::Model(asset.clone()));
+    let mut backend = CpuRaster::new();
+    let surface = backend.create_surface(RawWindowHandle::Headless, 64, 64);
+    let format = backend.surface_format(surface);
+    let mut renderer = Renderer::new(&mut backend, format);
+    let model = renderer.create_scene_model(&mut backend, &asset);
+    assert!(store.attach_model(crate_glb, revision, model).is_ok());
+    store.run_frame_clients(TICK);
+    let (frames, _) = sync(&mut store);
+    assert_eq!(frames, [3], "the ground, and the model's two triangles");
+    store.run_frame_clients(TICK);
+    assert_eq!(
+        sync(&mut store).0,
+        Vec::<usize>::new(),
+        "still: no new frame"
+    );
 
     let mut effects = EffectStore::new();
     store.free_tree(root, &mut effects, &mut Vec::new());

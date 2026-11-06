@@ -143,8 +143,6 @@ struct PhaseSystems {
     /// Its last run's batches whose systems ran side by side: place,
     /// start and nanoseconds, while timed.
     batch_timings: Vec<(usize, u64, u64)>,
-    /// What its systems write, together, once planned.
-    writes: Access,
 }
 
 /// Each phase's systems.
@@ -286,7 +284,6 @@ impl Schedule {
                     plan: Plan::default(),
                     planned: false,
                     batch_timings: Vec::new(),
-                    writes: Access::default(),
                 }
             })
             .collect();
@@ -451,10 +448,6 @@ impl Schedule {
             .map(|e| e.access.clone().expect("initialized"))
             .collect();
         p.plan = plan(&access, &after);
-        p.writes = Access::default();
-        for a in &access {
-            p.writes.extend(a);
-        }
         for (k, e) in p.entries.iter_mut().enumerate() {
             if let Some(c) = e.system.commands() {
                 c.writer = k as u32;
@@ -534,9 +527,6 @@ impl Schedule {
             return Err(e);
         }
         let p = &mut self.phases[phase];
-        // What the systems write through the shared store becomes the
-        // store's own first.
-        store.unshare_writes(&p.writes);
         let shared: &Store = store;
         let pool = self.pool.as_ref();
         let epoch = self.epoch;
@@ -638,6 +628,8 @@ impl Schedule {
                 }
             }
         }
+        // The nodes the systems opened for writes close.
+        store.close_writes();
         store.set_stamp(Stamp::commit(tick, phase_label).max(store.stamp()));
         before(store);
         // The entries are in `system_order`.

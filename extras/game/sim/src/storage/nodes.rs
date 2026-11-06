@@ -3,14 +3,17 @@
 //! and the first write to a region after a revision copies that region's
 //! tables once. Each node caches its region's hash.
 //!
-//! A write through `&Table` (a query's page, a settle) reaches only a table
-//! whose node [`unshare`](Tables::unshare) made the store's own first: the
-//! schedule unshares what a phase writes before its systems run.
+//! A write through `&Table` (a query's page, a settle) reaches a table only
+//! through [`Tables::for_write`], which makes its node the store's own the
+//! first time in a phase: a revision held while systems run costs the
+//! regions they write, not every region holding a component they may write.
+//! [`Tables::close`] ends the phase.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::mem::ManuallyDrop;
 use core::ops::{Index, IndexMut};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use alloc::collections::BTreeMap;
 use std::sync::Mutex;
@@ -38,11 +41,121 @@ impl Clone for Node {
     }
 }
 
+// A slot hands its node across threads as an `Arc<Node>` would.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Node>();
+};
+
+/// A region's node, which a phase may swap for the store's own copy
+/// through `&Tables`.
+struct Slot {
+    /// `Arc::into_raw` of the node: the slot holds one strong count.
+    node: AtomicPtr<Node>,
+    /// Opened for writes through `&Tables` since the last close: the node is
+    /// the store's own, its hash forgotten.
+    open: AtomicBool,
+}
+
+impl Slot {
+    fn new(node: Arc<Node>) -> Slot {
+        Slot {
+            node: AtomicPtr::new(Arc::into_raw(node).cast_mut()),
+            open: AtomicBool::new(false),
+        }
+    }
+
+    /// The node: it lives while the slot or the retired list holds it,
+    /// which outlasts every borrow of the tables.
+    fn get(&self) -> &Node {
+        // SAFETY: the pointer is a live `Arc`'s, held by the slot, or by the
+        // retired list until `&mut` access ends the phase.
+        unsafe { &*self.node.load(Ordering::Acquire) }
+    }
+
+    /// The slot's `Arc`, borrowed.
+    fn arc(&self) -> ManuallyDrop<Arc<Node>> {
+        // SAFETY: the slot holds a strong count of this pointer, which the
+        // `ManuallyDrop` never gives back.
+        ManuallyDrop::new(unsafe { Arc::from_raw(self.node.load(Ordering::Acquire)) })
+    }
+
+    /// Another strong count of the node.
+    fn share(&self) -> Arc<Node> {
+        Arc::clone(&self.arc())
+    }
+
+    /// A slot sharing `self`'s node. A node shared is closed: the next
+    /// write copies it, even within a phase that opened it.
+    fn shared(&self) -> Slot {
+        self.open.store(false, Ordering::Release);
+        Slot::new(self.share())
+    }
+
+    /// Whether the slot holds the node's only count. No `Weak` is ever made.
+    fn alone(&self) -> bool {
+        Arc::strong_count(&self.arc()) == 1
+    }
+
+    fn ptr_eq(&self, other: &Slot) -> bool {
+        self.node.load(Ordering::Relaxed) == other.node.load(Ordering::Relaxed)
+    }
+
+    /// The node for a write, if the slot alone holds it.
+    fn get_mut(&mut self) -> Option<&mut Node> {
+        let p = *self.node.get_mut();
+        // SAFETY: the only strong count, and `&mut self` excludes every
+        // borrow through the slot.
+        self.alone().then(|| unsafe { &mut *p })
+    }
+
+    /// Puts `node` in, returning the one it held.
+    fn replace(&mut self, node: Arc<Node>) -> Arc<Node> {
+        let old = core::mem::replace(self.node.get_mut(), Arc::into_raw(node).cast_mut());
+        // SAFETY: the count the slot held.
+        unsafe { Arc::from_raw(old) }
+    }
+
+    /// Puts `node` in through `&self`, returning the one it held, which
+    /// must outlive every borrow of the old node.
+    fn swap(&self, node: Arc<Node>) -> Arc<Node> {
+        let old = self
+            .node
+            .swap(Arc::into_raw(node).cast_mut(), Ordering::AcqRel);
+        // SAFETY: the count the slot held.
+        unsafe { Arc::from_raw(old) }
+    }
+
+    fn into_arc(self) -> Arc<Node> {
+        let slot = ManuallyDrop::new(self);
+        // SAFETY: the count the slot held, taken once: the slot is not
+        // dropped.
+        unsafe { Arc::from_raw(slot.node.load(Ordering::Relaxed)) }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // SAFETY: the count the slot holds.
+        drop(unsafe { Arc::from_raw(*self.node.get_mut()) });
+    }
+}
+
+/// What a phase opened for writes through `&Tables`.
+#[derive(Default)]
+struct Opened {
+    /// The nodes opened.
+    nodes: Vec<u32>,
+    /// The nodes they replaced, kept until the phase ends: a borrow taken
+    /// before the swap still reads them.
+    retired: Vec<Arc<Node>>,
+}
+
 /// The tables of a store, by [`TableId`](super::TableId), held region by
 /// region.
 #[derive(Default)]
 pub(crate) struct Tables {
-    nodes: Vec<Arc<Node>>,
+    nodes: Vec<Slot>,
     /// Each table's node and place in it.
     place: Arc<Vec<(u32, u32)>>,
     /// Each region's node.
@@ -53,12 +166,14 @@ pub(crate) struct Tables {
     /// made the store's own is copied into one, so a warm ring of
     /// revisions allocates nothing.
     spare: Arc<Mutex<Vec<Arc<Node>>>>,
+    opened: Mutex<Opened>,
 }
 
 impl Drop for Tables {
     fn drop(&mut self) {
-        for node in self.nodes.drain(..) {
-            give_back(&self.spare, node);
+        self.close();
+        for slot in self.nodes.drain(..) {
+            give_back(&self.spare, slot.into_arc());
         }
     }
 }
@@ -76,31 +191,52 @@ fn give_back(spare: &Mutex<Vec<Arc<Node>>>, node: Arc<Node>) {
     }
 }
 
+/// A copy of `node` in a spare, or a new one.
+fn copy_of(spare: &Mutex<Vec<Arc<Node>>>, node: &Node) -> Arc<Node> {
+    match spare.lock().ok().and_then(|mut s| s.pop()) {
+        Some(mut copy) => {
+            let to = Arc::get_mut(&mut copy).expect("a spare no one holds");
+            to.tables.clone_from(&node.tables);
+            *to.hash.get_mut() = UNHASHED;
+            copy
+        }
+        None => Arc::new(Node {
+            tables: node.tables.clone(),
+            hash: AtomicU64::new(UNHASHED),
+        }),
+    }
+}
+
 impl Clone for Tables {
+    /// A revision: every node shared. Taken between phases, never while
+    /// systems write.
     fn clone(&self) -> Tables {
         Tables {
-            nodes: self.nodes.clone(),
+            nodes: self.nodes.iter().map(Slot::shared).collect(),
             place: self.place.clone(),
             regions: self.regions.clone(),
             order: self.order.clone(),
             spare: self.spare.clone(),
+            opened: Mutex::default(),
         }
     }
 
     /// Reuses `self`'s node list, so a revision ring allocates nothing; the
     /// nodes it alone held become spares.
     fn clone_from(&mut self, other: &Tables) {
+        self.close();
         let common = self.nodes.len().min(other.nodes.len());
         for (mine, theirs) in self.nodes[..common].iter_mut().zip(&other.nodes) {
-            if !Arc::ptr_eq(mine, theirs) {
-                let old = core::mem::replace(mine, Arc::clone(theirs));
+            if !mine.ptr_eq(theirs) {
+                let old = mine.replace(Slot::shared(theirs).into_arc());
                 give_back(&self.spare, old);
             }
         }
         for old in self.nodes.drain(common..) {
-            give_back(&self.spare, old);
+            give_back(&self.spare, old.into_arc());
         }
-        self.nodes.extend(other.nodes[common..].iter().cloned());
+        self.nodes
+            .extend(other.nodes[common..].iter().map(Slot::shared));
         if !Arc::ptr_eq(&self.spare, &other.spare) {
             self.spare = other.spare.clone();
         }
@@ -117,14 +253,14 @@ impl Tables {
 
     pub(crate) fn get(&self, t: usize) -> Option<&Table> {
         let &(n, s) = self.place.get(t)?;
-        Some(&self.nodes[n as usize].tables[s as usize])
+        Some(&self.nodes[n as usize].get().tables[s as usize])
     }
 
     /// The tables in id order.
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Table> + Clone {
         self.place
             .iter()
-            .map(|&(n, s)| &self.nodes[n as usize].tables[s as usize])
+            .map(|&(n, s)| &self.nodes[n as usize].get().tables[s as usize])
     }
 
     /// Adds `table` of `region`, returning its id.
@@ -134,10 +270,10 @@ impl Tables {
             Some(&n) => n,
             None => {
                 let n = self.nodes.len() as u32;
-                self.nodes.push(Arc::new(Node {
+                self.nodes.push(Slot::new(Arc::new(Node {
                     tables: Vec::new(),
                     hash: AtomicU64::new(UNHASHED),
-                }));
+                })));
                 Arc::make_mut(&mut self.regions).insert(region, n);
                 let order = Arc::make_mut(&mut self.order);
                 let at = order.partition_point(|&(r, _)| r < region);
@@ -170,56 +306,74 @@ impl Tables {
             .expect("two nodes");
         let unique = "made the store's own";
         [
-            &mut Arc::get_mut(x).expect(unique).tables[sa as usize],
-            &mut Arc::get_mut(y).expect(unique).tables[sb as usize],
+            &mut x.get_mut().expect(unique).tables[sa as usize],
+            &mut y.get_mut().expect(unique).tables[sb as usize],
         ]
     }
 
     /// Node `n` for a write: the store's own, its hash forgotten.
     fn node_mut(&mut self, n: u32) -> &mut Node {
-        self.own(n as usize);
-        let node = Arc::get_mut(&mut self.nodes[n as usize]).expect("the store's own");
+        let slot = &mut self.nodes[n as usize];
+        if !slot.alone() {
+            // The one it replaces stays with the revisions holding it.
+            let copy = copy_of(&self.spare, slot.get());
+            drop(slot.replace(copy));
+        }
+        let node = slot.get_mut().expect("the store's own");
         *node.hash.get_mut() = UNHASHED;
         node
     }
 
-    /// Makes node `n` the store's own, copying it into a spare when another
-    /// revision holds it.
-    fn own(&mut self, n: usize) {
-        // No `Weak` is ever made: one strong count is the only holder.
-        if Arc::strong_count(&self.nodes[n]) == 1 {
+    /// Table `t`, opened for writes through `&self`: the first time in a
+    /// phase its node becomes the store's own (copied if a revision holds
+    /// it) and forgets its hash. The systems of a phase write disjoint
+    /// columns; any of them may open a node, once.
+    pub(crate) fn for_write(&self, t: usize) -> &Table {
+        let (n, s) = self.place[t];
+        let slot = &self.nodes[n as usize];
+        if !slot.open.load(Ordering::Acquire) {
+            self.open(n);
+        }
+        &slot.get().tables[s as usize]
+    }
+
+    #[cold]
+    fn open(&self, n: u32) {
+        let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = &self.nodes[n as usize];
+        if slot.open.load(Ordering::Acquire) {
             return;
         }
-        let spare = self.spare.lock().ok().and_then(|mut s| s.pop());
-        let copy = match spare {
-            Some(mut copy) => {
-                let to = Arc::get_mut(&mut copy).expect("a spare no one holds");
-                to.tables.clone_from(&self.nodes[n].tables);
-                copy
-            }
-            None => Arc::new(Node {
-                tables: self.nodes[n].tables.clone(),
-                hash: AtomicU64::new(UNHASHED),
-            }),
-        };
-        // The one it replaces stays with the revisions holding it.
-        self.nodes[n] = copy;
+        // No write reaches a node not open, so it can be read and copied
+        // here while other systems read it.
+        if !slot.alone() {
+            let copy = copy_of(&self.spare, slot.get());
+            opened.retired.push(slot.swap(copy));
+        }
+        slot.get().hash.store(UNHASHED, Ordering::Relaxed);
+        opened.nodes.push(n);
+        slot.open.store(true, Ordering::Release);
     }
 
-    /// Makes the nodes of `tables` the store's own and forgets their
-    /// hashes, so writes through `&Table` may reach those tables.
-    pub(crate) fn unshare(&mut self, tables: impl IntoIterator<Item = u32>) {
-        for t in tables {
-            let n = self.place[t as usize].0 as usize;
-            self.own(n);
-            self.nodes[n].hash.store(UNHASHED, Ordering::Relaxed);
+    /// Calls `f` with every table opened for writes this phase.
+    pub(crate) fn each_opened(&self, mut f: impl FnMut(&Table)) {
+        let opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+        for &n in &opened.nodes {
+            for table in &self.nodes[n as usize].get().tables {
+                f(table);
+            }
         }
     }
 
-    /// Every node the store's own, every hash forgotten.
-    pub(crate) fn unshare_all(&mut self) {
-        for n in 0..self.nodes.len() {
-            self.node_mut(n as u32);
+    /// Ends a phase: the nodes it opened close, and the ones they replaced
+    /// go back to the revisions holding them.
+    pub(crate) fn close(&mut self) {
+        let opened = self.opened.get_mut().unwrap_or_else(|p| p.into_inner());
+        for n in opened.nodes.drain(..) {
+            *self.nodes[n as usize].open.get_mut() = false;
+        }
+        for old in opened.retired.drain(..) {
+            give_back(&self.spare, old);
         }
     }
 
@@ -231,7 +385,7 @@ impl Tables {
         mut each: impl FnMut(u64),
     ) {
         for &(region, n) in self.order.iter() {
-            let cell = &self.nodes[n as usize].hash;
+            let cell = &self.nodes[n as usize].get().hash;
             if let Some(h) = cached(cell, || hash(region), region) {
                 each(h);
             }
@@ -251,7 +405,7 @@ fn cached(cell: &AtomicU64, hash: impl FnOnce() -> Option<u64>, region: u32) -> 
     let value = fresh.unwrap_or(NO_ROWS);
     debug_assert!(
         cached == UNHASHED || cached == value,
-        "region {region}'s cached hash is stale: a write skipped unsharing its node"
+        "region {region}'s cached hash is stale: a write skipped opening its node"
     );
     cell.store(value, Ordering::Relaxed);
     fresh
@@ -264,9 +418,10 @@ impl Tables {
         self.regions
             .iter()
             .filter(|&(region, &n)| {
-                other.regions.get(region).is_some_and(|&m| {
-                    Arc::ptr_eq(&self.nodes[n as usize], &other.nodes[m as usize])
-                })
+                other
+                    .regions
+                    .get(region)
+                    .is_some_and(|&m| self.nodes[n as usize].ptr_eq(&other.nodes[m as usize]))
             })
             .count()
     }
@@ -277,7 +432,7 @@ impl Index<usize> for Tables {
 
     fn index(&self, t: usize) -> &Table {
         let (n, s) = self.place[t];
-        &self.nodes[n as usize].tables[s as usize]
+        &self.nodes[n as usize].get().tables[s as usize]
     }
 }
 

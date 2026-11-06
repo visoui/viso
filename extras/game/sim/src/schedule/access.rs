@@ -140,6 +140,11 @@ impl Access {
         self.writes.contains(c.0)
     }
 
+    /// Whether it writes any component.
+    pub(crate) fn writes_any(&self) -> bool {
+        self.writes.0.iter().any(|&w| w != 0)
+    }
+
     pub fn writes_resource(&self, r: ResourceId) -> bool {
         self.resource_writes.contains(r.0)
     }

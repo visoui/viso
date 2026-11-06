@@ -16,7 +16,7 @@ use crate::EntityId;
 use crate::pool::Pool;
 use crate::storage::layout::{Layout, same_fields};
 use crate::storage::table::{Table, TableMeta};
-use crate::storage::{Component, ComponentId, Stamp, Store};
+use crate::storage::{Component, ComponentId, Stamp, Store, TableId};
 
 mod sealed {
     pub trait Sealed {}
@@ -561,6 +561,8 @@ filters!(A 0, B 1, C 2, D 3);
 pub struct QueryState<D: QueryData, F: QueryFilter> {
     data: D::State,
     filter: F::State,
+    /// Whether `D` writes: its tables are opened for writes.
+    writes: bool,
     /// The matching tables, in query order: by set, then region.
     tables: Vec<u32>,
     /// The tables looked at.
@@ -582,7 +584,10 @@ unsafe impl<D: QueryData> Sync for Fetches<D> {}
 
 impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub(crate) fn new(store: &mut Store, access: &mut Access) -> QueryState<D, F> {
-        let data = D::init(store, access);
+        let mut own = Access::default();
+        let data = D::init(store, &mut own);
+        let writes = own.writes_any();
+        access.extend(&own);
         // A filter reads only rows' stamps and tables' sets, between items:
         // it aliases none of its own query's items.
         let mut filter_access = Access::default();
@@ -591,9 +596,20 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         QueryState {
             data,
             filter,
+            writes,
             tables: Vec::new(),
             seen: 0,
             fetches: Fetches(Vec::new()),
+        }
+    }
+
+    /// Table `t` as the query reaches it: opened for writes if it writes.
+    #[inline]
+    fn table<'w>(&self, store: &'w Store, t: u32) -> &'w Table {
+        if self.writes {
+            store.table_for_write(TableId(t))
+        } else {
+            &store.tables[t as usize]
         }
     }
 
@@ -690,7 +706,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
         let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
         state.tables.iter().flat_map(move |&t| {
-            let table = &store.tables[t as usize];
+            let table = state.table(store, t);
             (0..table.pages())
                 .filter(move |&p| F::page(&state.filter, table, p, since))
                 .map(move |p| Page {
@@ -712,7 +728,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let mut fetches = core::mem::take(&mut self.state.fetches.0);
         fetches.clear();
         for &t in &self.state.tables {
-            let table = &self.store.tables[t as usize];
+            let table = self.state.table(self.store, t);
             for p in 0..table.pages() {
                 if F::page(&self.state.filter, table, p, self.since) {
                     // SAFETY: the access is granted; each page once.
@@ -736,7 +752,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let fetches = self.fetch_all();
         let (store, state, since) = (self.store, &*self.state, self.since);
         let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
-            table: &store.tables[t as usize],
+            table: state.table(store, t),
             state,
             // SAFETY: back to the lifetime it was fetched for.
             fetch: unsafe { core::mem::transmute_copy::<_, D::Fetch<'_>>(&fetch) },
@@ -783,7 +799,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let mut values: Vec<Option<T>> = (0..n).map(|_| None).collect();
         let (store, state, since) = (self.store, &*self.state, self.since);
         let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
-            table: &store.tables[t as usize],
+            table: state.table(store, t),
             state,
             // SAFETY: back to the lifetime it was fetched for.
             fetch: unsafe { core::mem::transmute_copy::<_, D::Fetch<'_>>(&fetch) },
@@ -862,7 +878,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
 
     fn locate(&self, id: EntityId) -> Option<(&'w Table, usize, usize)> {
         let (t, row) = self.store.directory.get(id)?;
-        let table = &self.store.tables[t as usize];
+        let table = self.state.table(self.store, t);
         if !(D::matches(&self.state.data, &table.meta)
             && F::matches(&self.state.filter, &table.meta))
         {
@@ -1054,7 +1070,7 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
             let Some(&t) = self.state.tables.get(self.t) else {
                 return false;
             };
-            let table = &self.store.tables[t as usize];
+            let table = self.state.table(self.store, t);
             if self.p >= table.pages() {
                 self.t += 1;
                 self.p = 0;

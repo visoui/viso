@@ -1052,24 +1052,15 @@ impl Store {
 
     // Tables and pages.
 
-    /// Makes the tables holding a component `access` writes the store's
-    /// own (every table, for an exclusive access), so systems may write
-    /// them through `&Store`.
-    pub(crate) fn unshare_writes(&mut self, access: &crate::schedule::Access) {
-        if access.is_exclusive() {
-            self.tables.unshare_all();
-            return;
-        }
-        let index = Arc::clone(&self.index);
-        for regions in &index.by_set {
-            let Some(&t) = regions.values().next() else {
-                continue;
-            };
-            let meta = &self.tables[t as usize].meta;
-            if meta.columns.iter().any(|&(c, _)| access.writes(c)) {
-                self.tables.unshare(regions.values().copied());
-            }
-        }
+    /// Table `t` for a query's writes through `&Store`: its region's node
+    /// becomes the store's own the first time in a phase.
+    pub(crate) fn table_for_write(&self, t: TableId) -> &Table {
+        self.tables.for_write(t.0 as usize)
+    }
+
+    /// Ends a phase's writes through `&Store`.
+    pub(crate) fn close_writes(&mut self) {
+        self.tables.close();
     }
 
     /// The tables holding every component of `all` and none of `none`, in
@@ -1639,10 +1630,10 @@ impl Store {
     ///
     /// No query of the store runs.
     pub(crate) unsafe fn settle_writes(&self) {
-        for table in self.tables.iter() {
+        self.tables.each_opened(|table| {
             // SAFETY: the caller's.
             unsafe { table.settle() };
-        }
+        });
     }
 
     /// The bytes of all its pages.

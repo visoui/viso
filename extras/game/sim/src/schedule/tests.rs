@@ -561,3 +561,48 @@ fn systems_writing_regions_beside_a_held_revision_leave_it_as_it_was() {
         assert_eq!(back.hash(), hash);
     }
 }
+
+#[derive(Clone)]
+struct Target(EntityId);
+
+impl Resource for Target {
+    const NAME: &'static str = "sched::Target";
+}
+
+fn nudge(mut q: Query<&mut Pos>, target: Res<Target>) {
+    if let Some(mut p) = q.get_mut(target.0) {
+        p.at.y += 1.0;
+    }
+}
+
+#[test]
+fn a_system_writing_one_row_beside_a_held_revision_copies_its_region_alone() {
+    use crate::storage::RegionGrid;
+    let mut s = Store::new();
+    let pos = s.register::<Pos>().unwrap();
+    s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+    let ids: Vec<_> = (0..64)
+        .map(|i| {
+            s.spawn((Pos {
+                at: Vec3::new((i % 16) as f32 * 10.0 + 5.0, 0.0, 0.0),
+            },))
+        })
+        .collect();
+    s.insert_resource(Target(ids[3]));
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, nudge);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    let held = s.clone();
+    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+    let regions = s.tables.shared_regions(&s.tables);
+    assert!(regions >= 16, "{regions}");
+    assert_eq!(
+        s.tables.shared_regions(&held.tables),
+        regions - 1,
+        "one region copied"
+    );
+    assert_eq!(held.get::<Pos>(ids[3]).unwrap().at.y, 1.0);
+    assert_eq!(s.get::<Pos>(ids[3]).unwrap().at.y, 2.0);
+    let (back, _) = s.restore(&s.encode()).unwrap();
+    assert_eq!(back.hash(), s.hash(), "the copied region's hash is fresh");
+}

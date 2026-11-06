@@ -4446,9 +4446,13 @@ impl NodeStore {
 
     /// Has each slot's node hold the models its fill asked for through
     /// [`SceneModels`](crate::scenes::SceneModels), offering their bytes.
+    /// The models they no longer draw, they let go of.
     pub(crate) fn hold_asked_models(&mut self) {
-        let mut asked = Vec::new();
-        self.scenes.take_asked(&mut asked);
+        let (mut asked, mut dropped) = (Vec::new(), Vec::new());
+        self.scenes.take_asked(&mut asked, &mut dropped);
+        for (node, id) in dropped {
+            self.assets.release(id, node);
+        }
         if asked.is_empty() {
             return;
         }

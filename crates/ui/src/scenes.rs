@@ -19,7 +19,9 @@
 //! filling from a frame client, with its target's [`SceneModels`]: the
 //! slot's node holds each model it asks for in the store's asset table, which
 //! the facade decodes and uploads into the window's renderer, for as long as
-//! the node shows the scene.
+//! the node shows the scene and its fills draw the model: a fill that
+//! reports a change names every model it draws, and its node lets go of the
+//! others, which the table sweeps under its budget.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -45,6 +47,10 @@ struct Entry {
     models: Vec<ResourceId>,
     /// The models a fill asked for that its node does not hold yet.
     asked: Vec<Asset>,
+    /// The models the last fill asked for.
+    used: Vec<ResourceId>,
+    /// The models a fill no longer drew, for its node to let go of.
+    dropped: Vec<ResourceId>,
 }
 
 /// The glTF models a frame client's fill draws a slot's scene with.
@@ -52,6 +58,7 @@ pub struct SceneModels<'a> {
     assets: &'a AssetTable,
     held: &'a [ResourceId],
     asked: &'a mut Vec<Asset>,
+    used: &'a mut Vec<ResourceId>,
 }
 
 impl SceneModels<'_> {
@@ -60,9 +67,14 @@ impl SceneModels<'_> {
     /// `None` until then, and for a model that does not decode. The slot's
     /// node holds it from the end of the fill on, the first ask offering its
     /// bytes; once it is resident the slot is reset, so the fill draws it.
+    /// A fill that reports a change asks for every model it draws: the
+    /// node lets go of the ones it did not ask for.
     pub fn model(&mut self, asset: &Asset) -> Option<Arc<SceneModel>> {
-        if !self.held.contains(&asset.id) && !self.asked.iter().any(|a| a.id == asset.id) {
-            self.asked.push(asset.clone());
+        if !self.used.contains(&asset.id) {
+            self.used.push(asset.id);
+            if !self.held.contains(&asset.id) && !self.asked.iter().any(|a| a.id == asset.id) {
+                self.asked.push(asset.clone());
+            }
         }
         self.assets.model(asset.id).cloned()
     }
@@ -117,6 +129,8 @@ impl SceneSlots {
             state: None,
             models: Vec::new(),
             asked: Vec::new(),
+            used: Vec::new(),
+            dropped: Vec::new(),
         };
         let at = match self.entries.iter().position(Option::is_none) {
             Some(at) => at,
@@ -226,6 +240,7 @@ impl SceneSlots {
             if !within(arena, entry.node, owner) {
                 continue;
             }
+            entry.used.clear();
             let target = SceneTarget {
                 slot: SceneSlot(at as u32),
                 frame: &mut entry.frame,
@@ -235,17 +250,37 @@ impl SceneSlots {
                     assets,
                     held: &entry.models,
                     asked: &mut entry.asked,
+                    used: &mut entry.used,
                 },
             };
             if fill(target) {
+                // The fill drew what it asked for, and nothing else.
+                let Entry {
+                    models,
+                    used,
+                    dropped,
+                    ..
+                } = entry;
+                models.retain(|id| {
+                    let keep = used.contains(id);
+                    if !keep {
+                        dropped.push(*id);
+                    }
+                    keep
+                });
                 self.commit(SceneSlot(at as u32));
             }
         }
     }
 
     /// Takes the models fills asked for that their slots' nodes do not
-    /// hold, each with its slot's node, recording that they hold them.
-    pub(crate) fn take_asked(&mut self, out: &mut Vec<(NodeId, Asset)>) {
+    /// hold, each with its slot's node, recording that they hold them, and
+    /// the models fills no longer draw, for their nodes to let go of.
+    pub(crate) fn take_asked(
+        &mut self,
+        out: &mut Vec<(NodeId, Asset)>,
+        dropped: &mut Vec<(NodeId, ResourceId)>,
+    ) {
         for entry in self.entries.iter_mut().flatten() {
             for asset in entry.asked.drain(..) {
                 if !entry.models.contains(&asset.id) {
@@ -253,6 +288,7 @@ impl SceneSlots {
                     out.push((entry.node, asset));
                 }
             }
+            dropped.extend(entry.dropped.drain(..).map(|id| (entry.node, id)));
         }
     }
 
@@ -390,12 +426,48 @@ mod tests {
             });
         };
         fill(&mut scenes);
-        let mut asked = Vec::new();
-        scenes.take_asked(&mut asked);
+        let (mut asked, mut dropped) = (Vec::new(), Vec::new());
+        scenes.take_asked(&mut asked, &mut dropped);
         assert_eq!(asked, [(node, model.clone())], "asked once");
         fill(&mut scenes);
         asked.clear();
-        scenes.take_asked(&mut asked);
+        scenes.take_asked(&mut asked, &mut dropped);
         assert!(asked.is_empty(), "the node holds it now");
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn a_fill_that_changed_and_drew_a_model_no_more_lets_go_of_it() {
+        let mut arena = NodeArena::new();
+        let node = arena.alloc();
+        let mut scenes = SceneSlots::default();
+        scenes.take(node);
+        let assets = AssetTable::default();
+        let (crate_, barrel) = (
+            Asset::bytes(&b"glTF\x02\0\0\0\x0c\0\0\0"[..]),
+            Asset::bytes(&b"glTF\x02\0\0\0\x0c\0\0\x01"[..]),
+        );
+        let (mut asked, mut dropped) = (Vec::new(), Vec::new());
+        let mut fill = |scenes: &mut SceneSlots, draws: &[&Asset], changed: bool| {
+            scenes.fill_under(&arena, &assets, node, &mut |mut t| {
+                for a in draws {
+                    t.models.model(a);
+                }
+                changed
+            });
+            asked.clear();
+            dropped.clear();
+            scenes.take_asked(&mut asked, &mut dropped);
+            (asked.len(), dropped.clone())
+        };
+        assert_eq!(fill(&mut scenes, &[&crate_, &barrel], true), (2, vec![]));
+        // Unchanged: it drew nothing anew, so it lets go of nothing.
+        assert_eq!(fill(&mut scenes, &[], false), (0, vec![]));
+        assert_eq!(
+            fill(&mut scenes, &[&barrel], true),
+            (0, vec![(node, crate_.id)]),
+            "the crate is drawn no more"
+        );
+        assert_eq!(fill(&mut scenes, &[&crate_, &barrel], true), (1, vec![]));
     }
 }
