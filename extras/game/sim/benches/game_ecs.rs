@@ -114,6 +114,45 @@ fn bench_systems(c: &mut Criterion) {
         );
         assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
+    // As a threaded host runs it: two revisions held (the one presented and
+    // the one before it, for interpolation), so every page the tick writes
+    // is copied once.
+    for threads in [1, 4] {
+        let mut game = idle();
+        game.set_threads(threads);
+        add_movers(&mut game);
+        let mut held = [game.snapshot(), game.snapshot()];
+        let mut next = 0;
+        c.bench_function(
+            &format!("ecs_move_100k/4_systems_two_revisions_held_{threads}_threads"),
+            |b| {
+                b.iter(|| {
+                    game.step(1);
+                    game.snapshot_into(&mut held[next]);
+                    next ^= 1;
+                });
+            },
+        );
+    }
+    // As a rollback session runs it: a snapshot per tick into a ring of
+    // eight, the prediction window.
+    for threads in [1, 4] {
+        let mut game = idle();
+        game.set_threads(threads);
+        add_movers(&mut game);
+        let mut ring: Vec<_> = (0..8).map(|_| game.snapshot()).collect();
+        let mut next = 0;
+        c.bench_function(
+            &format!("ecs_move_100k/4_systems_rollback_ring_{threads}_threads"),
+            |b| {
+                b.iter(|| {
+                    game.snapshot_into(&mut ring[next]);
+                    game.step(1);
+                    next = (next + 1) % ring.len();
+                });
+            },
+        );
+    }
 }
 
 #[rustfmt::skip]
