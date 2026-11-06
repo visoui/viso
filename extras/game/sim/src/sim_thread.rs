@@ -1,0 +1,425 @@
+//! The simulation thread: a game whose ticks run on a thread of their own,
+//! which owns the world, the Simulation VM and the plugins, while the thread
+//! that owns the window shows them.
+//!
+//! The main thread keeps the [`Clock`]. Each frame it works out the ticks the
+//! clock owes, freezes the device input once per tick and sends each tick its
+//! input; the simulation thread runs them in order and
+//! [publishes](Scheduler::publish) each one, then waits for the next with
+//! nothing to do (it blocks; it never spins). The main thread shows every
+//! tick published since the last frame and runs the `FrameUpdate` hooks on
+//! its own presentation VM ([`Scheduler::presenter`]) between the last two
+//! revisions; when the simulation is behind the clock it keeps the latest
+//! pose and counts a late frame. It never waits for a tick.
+//!
+//! A tick runs on the same input it would inline ([`Scheduler::frame`]), so
+//! the two reach the same world, states and hashes tick for tick; the input
+//! reaches the simulation one tick later than inline, which shows each tick
+//! in the frame that runs it.
+
+use std::boxed::Box;
+use std::collections::VecDeque;
+use std::string::{String, ToString};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+
+use viso_behavior::Vm;
+use viso_behavior::input::{Key, PadButton, PadStick, TouchButton};
+
+use crate::{
+    Clock, GameCounters, Published, Publishing, Restored, Scheduler, SystemFault, TickInput,
+};
+
+/// Makes a VM linked as the host links the game's: called once on each side
+/// of the game, so each thread has its own.
+pub type MakeVm = Arc<dyn Fn() -> Result<Vm, String> + Send + Sync>;
+
+/// The interpolation a frame shows when the simulation is behind: just short
+/// of the latest pose.
+pub const LATE_ALPHA: f32 = 0.999;
+
+enum ToSim {
+    Tick(TickInput),
+    Run(Box<dyn FnOnce(&mut Scheduler) + Send>),
+    Reload(MakeVm),
+    Stop,
+}
+
+enum FromSim {
+    Started(Result<(), String>),
+    Tick(Box<Published>),
+    Reloaded(Result<(), String>),
+}
+
+/// A game running on a simulation thread, shown on the thread that owns it.
+pub struct SimThread {
+    to_sim: mpsc::Sender<ToSim>,
+    from_sim: mpsc::Receiver<FromSim>,
+    thread: Option<thread::JoinHandle<()>>,
+    clock: Clock,
+    presenter: Scheduler,
+    /// The tick of the last tick shown.
+    shown: u64,
+    late_frames: u64,
+    counters: GameCounters,
+    /// What the simulation sent and the frames have not shown yet, in order.
+    pending: VecDeque<FromSim>,
+    /// The ticks sent, and the ticks the simulation published.
+    sent: u64,
+    published: u64,
+    /// The reloads sent, waiting for the simulation's word.
+    reloads: VecDeque<MakeVm>,
+    reload_errors: Vec<String>,
+}
+
+impl SimThread {
+    /// Starts a game on a thread of its own: there `make` makes its VM and
+    /// `start` starts the game over it (a [`Scheduler`] constructor, plugins
+    /// and settings added), and here `make` makes the presentation side's.
+    /// The start's world and commands are shown once it returns.
+    ///
+    /// # Errors
+    ///
+    /// What `make` or `start` returned, or the presentation side's fault.
+    pub fn spawn(
+        make: MakeVm,
+        start: impl FnOnce(Vm) -> Result<Scheduler, String> + Send + 'static,
+    ) -> Result<SimThread, String> {
+        let presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
+        let clock = presenter.clock().clone();
+        let (to_sim, inbox) = mpsc::channel::<ToSim>();
+        let (outbox, from_sim) = mpsc::channel::<FromSim>();
+        let thread = thread::Builder::new()
+            .name("viso-sim".into())
+            .spawn(move || simulate(&make, start, &inbox, &outbox))
+            .map_err(|e| e.to_string())?;
+        match from_sim.recv() {
+            Ok(FromSim::Started(Ok(()))) => {}
+            Ok(FromSim::Started(Err(e))) => return Err(e),
+            _ => return Err("the simulation thread stopped".into()),
+        }
+        let mut presenter = presenter;
+        // The start, shown before the first frame.
+        let shown = match from_sim.recv() {
+            Ok(FromSim::Tick(published)) => {
+                presenter.show(&published);
+                published.tick()
+            }
+            _ => return Err("the simulation thread stopped".into()),
+        };
+        Ok(SimThread {
+            to_sim,
+            from_sim,
+            thread: Some(thread),
+            clock,
+            presenter,
+            shown,
+            pending: VecDeque::new(),
+            sent: shown,
+            published: shown,
+            late_frames: 0,
+            counters: GameCounters::default(),
+            reloads: VecDeque::new(),
+            reload_errors: Vec::new(),
+        })
+    }
+
+    /// Runs one frame of `wall_dt` seconds: sends every tick the clock owes
+    /// its input, shows the ticks published up to the one before the clock's
+    /// (the simulation computes the next meanwhile), then runs every
+    /// `FrameUpdate` at the clock's interpolation. When the simulation has
+    /// not published that far, the frame keeps the latest pose and counts
+    /// late. It never waits. Returns the ticks sent.
+    pub fn frame(&mut self, wall_dt: f64) -> u32 {
+        let ticks = self.send_ticks(wall_dt);
+        self.receive(false);
+        let target = self.clock.tick().saturating_sub(1);
+        self.show_through(target);
+        let alpha = if self.shown < target {
+            self.late_frames += 1;
+            LATE_ALPHA
+        } else {
+            self.clock.alpha()
+        };
+        self.presenter.present_at(wall_dt, self.clock.time(), alpha);
+        ticks
+    }
+
+    /// [`frame`](Self::frame), waiting for the simulation to publish the
+    /// ticks sent and showing them all: the frame an inline game shows, for
+    /// tests and tools, never a frame's path.
+    pub fn frame_caught_up(&mut self, wall_dt: f64) -> u32 {
+        let ticks = self.send_ticks(wall_dt);
+        self.catch_up();
+        self.presenter
+            .present_at(wall_dt, self.clock.time(), self.clock.alpha());
+        ticks
+    }
+
+    /// Waits until the simulation published every tick sent and answered
+    /// every reload, and shows them: for tests and tools, never a frame's
+    /// path.
+    pub fn catch_up(&mut self) {
+        self.receive(true);
+        self.show_through(u64::MAX);
+    }
+
+    /// Waits until the simulation published every tick sent, showing
+    /// nothing: the next [`frame`](Self::frame) then shows exactly one tick
+    /// behind the clock. For tests and tools.
+    pub fn settle(&mut self) {
+        self.receive(true);
+    }
+
+    /// Sends each tick the clock owes after `wall_dt` its input.
+    fn send_ticks(&mut self, wall_dt: f64) -> u32 {
+        let ticks = self.clock.advance(wall_dt);
+        for _ in 0..ticks {
+            let input = self.presenter.sample_input();
+            if self.to_sim.send(ToSim::Tick(input)).is_err() {
+                break;
+            }
+            self.sent += 1;
+            self.clock.finish_tick();
+        }
+        ticks
+    }
+
+    /// Takes what the simulation sent; with `wait`, until it published every
+    /// tick sent and answered every reload sent.
+    fn receive(&mut self, wait: bool) {
+        loop {
+            let answered = self.reloads.len()
+                == self
+                    .pending
+                    .iter()
+                    .filter(|m| matches!(m, FromSim::Reloaded(_)))
+                    .count();
+            let message = if wait && (self.published < self.sent || !answered) {
+                match self.from_sim.recv() {
+                    Ok(m) => m,
+                    Err(_) => return,
+                }
+            } else {
+                match self.from_sim.try_recv() {
+                    Ok(m) => m,
+                    Err(_) => return,
+                }
+            };
+            if let FromSim::Tick(published) = &message {
+                self.published = self.published.max(published.tick());
+            }
+            self.pending.push_back(message);
+        }
+    }
+
+    /// Shows the pending ticks up to `target`, in order, and takes each
+    /// reload when its turn comes.
+    fn show_through(&mut self, target: u64) {
+        while let Some(message) = self.pending.front() {
+            if let FromSim::Tick(published) = message
+                && published.tick() > target
+            {
+                return;
+            }
+            match self.pending.pop_front() {
+                Some(FromSim::Tick(published)) => {
+                    if self.presenter.show(&published) {
+                        self.shown = published.tick();
+                        self.counters = published.counters();
+                    }
+                }
+                Some(FromSim::Reloaded(result)) => {
+                    let Some(make) = self.reloads.pop_front() else {
+                        continue;
+                    };
+                    if let Err(e) = result.and_then(|()| self.reload_presenter(&make)) {
+                        self.reload_errors.push(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Swaps the presentation side's build for `make`'s, keeping its
+    /// `@local` states, once the simulation took it.
+    fn reload_presenter(&mut self, make: &MakeVm) -> Result<(), String> {
+        let restored: Result<Restored, String> =
+            self.presenter.reload(make()?).map_err(|e| e.to_string());
+        if restored.is_err() {
+            // The presentation side's own smoke tick failed: start it afresh.
+            self.presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
+        }
+        self.presenter.forget_shown();
+        Ok(())
+    }
+
+    /// Swaps in the build `make` makes, on both threads: the simulation
+    /// reloads it ([`Scheduler::reload`]) between two ticks, and the
+    /// presentation side follows when it hears so. The ticks published
+    /// before are shown under the old build.
+    pub fn reload(&mut self, make: MakeVm) {
+        if self.to_sim.send(ToSim::Reload(make.clone())).is_ok() {
+            self.reloads.push_back(make);
+        }
+    }
+
+    /// The reloads the simulation or the presentation side refused, since the
+    /// last call.
+    pub fn take_reload_errors(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.reload_errors)
+    }
+
+    /// Runs `f` on the simulation thread after the ticks sent so far,
+    /// without waiting for it.
+    pub fn run(&mut self, f: impl FnOnce(&mut Scheduler) + Send + 'static) {
+        let _ = self.to_sim.send(ToSim::Run(Box::new(f)));
+    }
+
+    /// Runs `f` on the simulation thread after the ticks sent so far, and
+    /// waits for what it returns: for tests and tools.
+    ///
+    /// # Panics
+    ///
+    /// If the simulation thread stopped.
+    pub fn with<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&mut Scheduler) -> R + Send + 'static,
+    ) -> R {
+        let (tx, rx) = mpsc::channel();
+        self.to_sim
+            .send(ToSim::Run(Box::new(move |game| {
+                let _ = tx.send(f(game));
+            })))
+            .expect("the simulation thread runs");
+        rx.recv().expect("the simulation thread runs")
+    }
+
+    /// The clock: pause, slow motion and catch-up are the main thread's.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    pub fn clock_mut(&mut self) -> &mut Clock {
+        &mut self.clock
+    }
+
+    /// The presentation side: the world as last shown, the systems' states,
+    /// the `@query` functions, the stage.
+    pub fn presenter(&self) -> &Scheduler {
+        &self.presenter
+    }
+
+    pub fn presenter_mut(&mut self) -> &mut Scheduler {
+        &mut self.presenter
+    }
+
+    /// The tick last shown.
+    pub fn shown_tick(&self) -> u64 {
+        self.shown
+    }
+
+    /// The simulation's counters as last published, with the frames that
+    /// showed the latest pose because it was behind (`late_frames`).
+    pub fn counters(&self) -> GameCounters {
+        GameCounters {
+            late_frames: self.late_frames,
+            ..self.counters
+        }
+    }
+
+    /// The faults shown since the last call: the simulation's hooks' and the
+    /// presentation side's.
+    pub fn take_faults(&mut self) -> Vec<SystemFault> {
+        self.presenter.take_faults()
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        self.presenter.key(key, down);
+    }
+
+    pub fn pad(&mut self, button: PadButton, down: bool) {
+        self.presenter.pad(button, down);
+    }
+
+    pub fn stick(&mut self, stick: PadStick, x: f64, y: f64) {
+        self.presenter.stick(stick, x, y);
+    }
+
+    pub fn touch(&mut self, button: TouchButton, down: bool) {
+        self.presenter.touch(button, down);
+    }
+}
+
+impl Drop for SimThread {
+    fn drop(&mut self) {
+        let _ = self.to_sim.send(ToSim::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The simulation thread: starts the game, publishes the start, then runs
+/// and publishes each tick sent until told to stop.
+fn simulate(
+    make: &MakeVm,
+    start: impl FnOnce(Vm) -> Result<Scheduler, String>,
+    inbox: &mpsc::Receiver<ToSim>,
+    outbox: &mpsc::Sender<FromSim>,
+) {
+    raise_priority();
+    let started = make().and_then(|mut vm| {
+        vm.services_mut().insert(Publishing);
+        start(vm)
+    });
+    let mut game = match started {
+        Ok(game) => game,
+        Err(e) => {
+            let _ = outbox.send(FromSim::Started(Err(e)));
+            return;
+        }
+    };
+    let _ = outbox.send(FromSim::Started(Ok(())));
+    let _ = outbox.send(FromSim::Tick(Box::new(game.publish())));
+    while let Ok(message) = inbox.recv() {
+        match message {
+            ToSim::Tick(input) => {
+                game.step_with(&[input]);
+                if outbox
+                    .send(FromSim::Tick(Box::new(game.publish())))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            ToSim::Run(f) => f(&mut game),
+            ToSim::Reload(make) => {
+                let reloaded =
+                    make().and_then(|vm| game.reload(vm).map(|_| ()).map_err(|e| e.to_string()));
+                let _ = outbox.send(FromSim::Reloaded(reloaded));
+            }
+            ToSim::Stop => return,
+        }
+    }
+}
+
+/// Asks the scheduler to run the simulation thread ahead of background work:
+/// the user-interactive class on Apple platforms. Elsewhere the thread keeps
+/// the default priority.
+fn raise_priority() {
+    #[cfg(target_vendor = "apple")]
+    {
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
+        }
+        // SAFETY: sets the calling thread's own QoS class; it takes no
+        // pointer and only fails for an invalid class.
+        unsafe {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
+}

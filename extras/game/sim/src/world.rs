@@ -47,6 +47,7 @@ pub use super::entity::EntityId;
 use super::kit::Model;
 use super::kit::steer::{self, Control, Routes, Steer};
 use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
+use alloc::sync::Arc;
 use crate::storage::{
     Commands, Component, ComponentId, Resource, ResourceId, Stamp, Store, TableId, Txn, UndoLog,
 };
@@ -1024,6 +1025,43 @@ impl GameWorld {
         }
         let skipped = store.commit(commands.iter_mut());
         self.skipped.set(self.skipped.get() + u64::from(skipped));
+    }
+
+    /// What a presentation side draws the world from after a tick: the
+    /// revision, the one the tick started from (its poses), and the tick's
+    /// interpolation breaks.
+    pub(crate) fn published(&self, into: &mut (Store, Store, Vec<EntityId>)) {
+        into.0.clone_from(&self.store.borrow());
+        into.1.clone_from(&self.prev.borrow());
+        into.2.clone_from(&self.breaks.borrow());
+    }
+
+    /// Shows a revision the simulation published at the end of `tick`
+    /// ([`published`](Self::published)), for a world that only presents: no
+    /// engine state, nothing buffered. Returns whether the revision registers
+    /// other components than the one shown before, so the records bind again.
+    pub(crate) fn present(
+        &self,
+        (store, prev, breaks): &(Store, Store, Vec<EntityId>),
+        rng: u64,
+        tick: u64,
+    ) -> bool {
+        let rebind = {
+            let mut live = self.store.borrow_mut();
+            let rebind = !Arc::ptr_eq(&live.registry, &store.registry);
+            live.clone_from(store);
+            rebind
+        };
+        self.prev.borrow_mut().clone_from(prev);
+        self.truncate_breaks(0);
+        for &id in breaks {
+            self.break_at(id);
+        }
+        self.rng.set(rng);
+        self.tick.set(tick);
+        self.step.borrow_mut().bodies.invalidate();
+        self.propagation.borrow_mut().valid = false;
+        rebind
     }
 
     /// The revision at a commit point.

@@ -95,6 +95,8 @@ pub mod reload;
 pub mod scenario;
 pub mod schedule;
 mod scheduler;
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod sim_thread;
 mod snapshot;
 pub mod storage;
 mod tape;
@@ -133,8 +135,10 @@ pub use physics::{Arcade, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use scheduler::{
     CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker, MAX_THREADS,
-    Players, PreparedSwap, Rebuild, Scheduler, SystemFault,
+    Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
 };
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+pub use sim_thread::{LATE_ALPHA, MakeVm, SimThread};
 pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};

@@ -13,6 +13,9 @@ use core::mem;
 
 pub use viso_schema::game::Rebuild;
 
+mod publish;
+pub use publish::{Published, Publishing};
+
 use super::audio::AUDIO_EVENT;
 #[cfg(feature = "std")]
 use super::audio::AudioLink;
@@ -288,6 +291,11 @@ pub struct Scheduler {
     systems: Schedule,
     /// The delivery a collision hook runs at, in the tick's collision phase.
     deliveries: u16,
+    /// On a simulation thread: what each tick publishes, its Presentation
+    /// commands encoded instead of delivered.
+    outbox: Option<Box<publish::Outbox>>,
+    /// On a presentation side: the published states it shows, by system.
+    shown: Option<Box<publish::Shown>>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -356,6 +364,7 @@ impl Scheduler {
         physics: Box<dyn Physics>,
     ) -> Result<Scheduler, SystemFault> {
         let module = vm.module().clone();
+        let publishing = vm.services_mut().remove::<Publishing>().is_some();
         let clock = Clock::at_rate(module.tick_rate());
         let instances = instantiate(&mut vm, clock.tick())?;
         let schema = input_schema(&module);
@@ -402,6 +411,8 @@ impl Scheduler {
             systems: Schedule::new(),
             plugins: Vec::new(),
             deliveries: 0,
+            outbox: publishing.then(Box::default),
+            shown: None,
             instances,
         })
     }
@@ -423,6 +434,7 @@ impl Scheduler {
     pub fn rebuild_world(&mut self, keep: Rebuild) -> Result<u32, SystemFault> {
         let instances = instantiate(&mut self.vm, 0)?;
         let instances = mem::replace(&mut self.instances, instances);
+        self.forget_published_states();
         if self.persist.is_some() {
             let module = self.vm.module().clone();
             carry_persisted(
@@ -450,6 +462,7 @@ impl Scheduler {
             }
             Err(fault) => {
                 self.instances = instances;
+                self.forget_published_states();
                 let _ = self.world.restore(store, rng, physics.as_deref());
                 let _ = self.bind_records();
                 self.systems.reset();
@@ -591,6 +604,9 @@ impl Scheduler {
                 shadow.replayed_commands = self.replayed_commands;
                 shadow.persist = incoming.or_else(|| self.persist.take());
                 shadow.persist_reports = mem::take(&mut self.persist_reports);
+                // A publishing game keeps publishing, its states encoded anew.
+                shadow.outbox = self.outbox.take();
+                shadow.forget_published_states();
                 shadow.deliver_queued(0);
                 carry_audio(self.vm.services_mut(), shadow.vm.services_mut());
                 *self = shadow;
@@ -759,6 +775,7 @@ impl Scheduler {
 
     /// Puts the build a reload displaced back in its place.
     fn put_back(&mut self, old: OldBuild) {
+        self.forget_published_states();
         self.vm = old.vm;
         self.instances = old.instances;
         self.sequences = old.sequences;
@@ -1389,6 +1406,7 @@ impl Scheduler {
     /// Sets every Simulation state `snapshot` holds under the same identity
     /// and schema.
     fn restore_states(&mut self, snapshot: &GameSnapshot) -> Restored {
+        self.forget_published_states();
         let mut restored = Restored::default();
         let module = self.vm.module().clone();
         for (system, instance) in module.systems().iter().zip(&mut self.instances) {
@@ -1491,14 +1509,20 @@ impl Scheduler {
     /// and every `FrameUpdate`, at the clock's time and interpolation, with
     /// no tick run.
     pub fn present(&mut self, wall_dt: f64) {
+        self.present_at(wall_dt, self.clock.time(), self.clock.alpha());
+    }
+
+    /// [`present`](Self::present) at game time `time` and interpolation
+    /// `alpha`, as a presentation side's clock gives them.
+    pub(crate) fn present_at(&mut self, wall_dt: f64, time: f64, alpha: f32) {
         let frame = object::<RenderFrame>(&self.cx.render_frame);
         frame.dt.set(if wall_dt.is_finite() && wall_dt > 0.0 {
             wall_dt
         } else {
             0.0
         });
-        frame.time.set(self.clock.time());
-        frame.alpha.set(self.clock.alpha());
+        frame.time.set(time);
+        frame.alpha.set(alpha);
         let (dt, alpha) = (frame.dt.get() as f32, frame.alpha.get());
         self.stage.borrow_mut().begin_frame();
         self.deliver_audio_events();
@@ -1537,6 +1561,14 @@ impl Scheduler {
             for i in 0..self.hooks.listen.len() {
                 self.run_hook(self.hooks.listen[i], Value::Int(event), Phase::Frame);
             }
+        }
+    }
+
+    /// Forgets the states a publishing scheduler encoded last: they were
+    /// set from outside a transaction.
+    fn forget_published_states(&mut self) {
+        if let Some(outbox) = &mut self.outbox {
+            outbox.forget_states();
         }
     }
 
@@ -2064,6 +2096,15 @@ impl Scheduler {
         // Hooks issue in run order, which the key order follows except across
         // collision events; a stable sort keeps each system's sequence.
         commands.sort_by_key(|(key, _)| *key);
+        if let Some(outbox) = &mut self.outbox {
+            // The presentation side delivers them.
+            self.delivered_commands += commands.len() as u64;
+            for (key, command) in commands.drain(..) {
+                outbox.push_command(key.system, &command);
+            }
+            self.commands = commands;
+            return;
+        }
         for (key, command) in commands.drain(..) {
             self.delivered_commands += 1;
             if let Err(fault) = self.vm.deliver(&command) {
@@ -2271,6 +2312,9 @@ impl Hooks {
 
 /// The handles hooks receive, over one world.
 struct Contexts {
+    /// The session's world, physics and kit handles: what a published
+    /// command names by type.
+    handles: [Value; 3],
     game_start: Value,
     quick_start: Value,
     fixed_frame: Value,
@@ -2310,6 +2354,11 @@ impl Contexts {
             kit: kit.clone(),
         });
         Contexts {
+            handles: [
+                world.clone().into_value(),
+                physics.clone().into_value(),
+                kit.clone().into_value(),
+            ],
             quick_start: handle(QuickStart {
                 start: game_start.clone(),
             }),
