@@ -416,12 +416,12 @@ pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
     })
     .deterministic()
     .realtime_safe(),
-    viso_behavior::native!(fn "axis" |_cx, this: Obj<InputSnapshot>, axis: InputAxis| -> f64 {
+    viso_behavior::native!(fn "axis" |_cx, this: Obj<InputSnapshot>, axis: InputAxis| -> f32 {
         let (x, z) = this.move_axes();
         Ok(match axis {
             InputAxis::MoveX => x,
             InputAxis::MoveZ => z,
-        })
+        } as f32)
     })
     .deterministic()
     .realtime_safe(),
@@ -433,16 +433,16 @@ pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
 ];
 
 pub(super) static MOVE_AXES_METHODS: [NativeFunction; 4] = [
-    viso_behavior::native!(fn "x" |_cx, this: Obj<MoveAxes>| -> f64 { Ok(this.x.get()) })
+    viso_behavior::native!(fn "x" |_cx, this: Obj<MoveAxes>| -> f32 { Ok(this.x.get() as f32) })
         .deterministic()
         .realtime_safe()
         .property(),
-    viso_behavior::native!(fn "y" |_cx, this: Obj<MoveAxes>| -> f64 { Ok(this.y.get()) })
+    viso_behavior::native!(fn "y" |_cx, this: Obj<MoveAxes>| -> f32 { Ok(this.y.get() as f32) })
         .deterministic()
         .realtime_safe()
         .property(),
-    viso_behavior::native!(fn "length" |_cx, this: Obj<MoveAxes>| -> f64 {
-        Ok(libm::hypot(this.x.get(), this.y.get()))
+    viso_behavior::native!(fn "length" |_cx, this: Obj<MoveAxes>| -> f32 {
+        Ok(libm::hypot(this.x.get(), this.y.get()) as f32)
     })
     .deterministic()
     .realtime_safe(),

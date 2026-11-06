@@ -693,7 +693,7 @@ export system Kitted implements QuickGame {
 /// `tape()` reach: every Tier-1 target must reproduce them bit for bit. A
 /// snapshot hash covers the build, so a change to the compiled module repins
 /// them.
-const CROSS_PLATFORM_HASHES: [u64; 2] = [0x03be_3e8d_9d6e_62a0, 0x1b1d_0ebb_a02c_f0ad];
+const CROSS_PLATFORM_HASHES: [u64; 2] = [0x83be_202d_b47b_dc29, 0x2a12_7190_3ee6_4a24];
 
 #[test]
 fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {

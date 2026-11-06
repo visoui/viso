@@ -95,7 +95,7 @@ fn a_frame_delivers_an_edge_to_one_tick_and_held_to_every_tick() {
     let Value::Float(x) = state(&game, "x") else {
         panic!("a float");
     };
-    assert!((x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+    assert!((x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-7);
     assert_eq!(state(&game, "z"), Value::Float(x));
     assert!(game.faults().is_empty(), "{:#?}", game.faults());
 }

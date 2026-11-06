@@ -282,7 +282,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             for id in list {
                 if world.is_alive(id) {
                     kit.stop_emit(id)
-                    world.remove(id)
+                    world.despawn(id)
                 }
             }
         }
@@ -291,7 +291,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 Option::Some(id) => {
                     if world.is_alive(id) {
                         kit.stop_emit(id)
-                        world.remove(id)
+                        world.despawn(id)
                     }
                 }
                 Option::None => {}
@@ -529,7 +529,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         match jeep {
             Option::Some(car) => {
                 frame.kit.stop_emit(id)
-                frame.world.remove(id)
+                frame.world.despawn(id)
                 pip = Option::None
                 in_jeep = true
                 jeep_near = false
@@ -676,7 +676,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         if world.has_tag(other, Tag::shard) {
             let p = world.position(other)
             kit.stop_emit(other)
-            world.remove(other)
+            world.despawn(other)
             shards.retain(|s| s != other)
             left -= 1
             points += 100
@@ -695,7 +695,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             }
         } else if world.has_tag(other, Tag::coin) {
             let p = world.position(other)
-            world.remove(other)
+            world.despawn(other)
             coins.retain(|c| c != other)
             points += 10
             kit.burst(Particle::confetti, p, 14)

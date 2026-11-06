@@ -328,11 +328,11 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let w = frame.world
         for m in mints {
             frame.kit.stop_emit(m.id)
-            w.remove(m.id)
+            w.despawn(m.id)
         }
         for f in foes {
             frame.kit.stop_emit(f.id)
-            w.remove(f.id)
+            w.despawn(f.id)
         }
         // How long the title waited stirs the night's random source.
         for i in 0..(phase_ticks % 37) {
@@ -381,7 +381,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         }
         let w = frame.world
         let input = frame.input
-        let mut run = input.move_axes().x
+        let mut run = input.move_axes().x as F64
         if input.held(Act::Left) { run -= 1.0 }
         if input.held(Act::Right) { run += 1.0 }
         run = clamp(run, -1.0, 1.0)
@@ -439,7 +439,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             if age >= shelf(night) {
                 let p = w.position(m.id)
                 frame.kit.stop_emit(m.id)
-                w.remove(m.id)
+                w.despawn(m.id)
                 frame.kit.burst(Particle::smoke, p, 18)
                 if foes.len() < foe_cap(night) {
                     frame.kit.sound(Sfx::angry)
@@ -527,7 +527,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                 if age > 720 {
                     frame.kit.stop_emit(f.id)
                     frame.kit.burst(Particle::smoke, p, 14)
-                    w.remove(f.id)
+                    w.despawn(f.id)
                     continue
                 }
                 // Held up against gravity and bobbing about its height.
@@ -551,7 +551,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let w = event.world
         let p = w.position(id)
         event.kit.stop_emit(id)
-        w.remove(id)
+        w.despawn(id)
         mints.retain(|m| m.id != id)
         chain += 1
         chain_left = CHAIN
@@ -579,7 +579,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let vy = w.velocity(id).y as F64
         if (me.y as F64) - (it.y as F64) > 0.7 && vy < 1.0 {
             event.kit.stop_emit(foe)
-            w.remove(foe)
+            w.despawn(foe)
             foes.retain(|f| f.id != foe)
             w.jump(id, BOUNCE - vy)
             chain += 1

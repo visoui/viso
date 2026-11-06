@@ -10,7 +10,9 @@
 //! over the same world. What `start` spawns exists before the first tick.
 
 use super::kit::Kit;
-use super::{Bundle, EntityId, FixedFrame, GameStart, GameWorld, InputSnapshot, signed};
+use super::{
+    Bundle, EntityId, FixedFrame, GameStart, GameWorld, InputSnapshot, WorldPhysics, signed,
+};
 use viso_behavior::native::{
     Determinism, HookDomain, NativeFunction, NativeHook, NativeId, NativeLibrary, NativeObject,
     NativeTrait, NativeType, Obj, Param, SchemaTy,
@@ -43,7 +45,7 @@ impl NativeObject for QuickFrame {
     const PATH: &'static str = "viso::game::quick::QuickFrame";
 }
 
-static QUICK_START_METHODS: [NativeFunction; 4] = [
+static QUICK_START_METHODS: [NativeFunction; 5] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<QuickStart>| -> i64 {
         Ok(signed(this.start.tick.get()))
     })
@@ -51,6 +53,12 @@ static QUICK_START_METHODS: [NativeFunction; 4] = [
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<QuickStart>| -> Obj<GameWorld> {
         Ok(this.start.world.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<QuickStart>| -> Obj<WorldPhysics> {
+        Ok(this.start.physics.clone())
     })
     .deterministic()
     .realtime_safe()
@@ -65,7 +73,7 @@ static QUICK_START_METHODS: [NativeFunction; 4] = [
     .reproducible(Determinism::CrossPlatform),
 ];
 
-static QUICK_FRAME_METHODS: [NativeFunction; 8] = [
+static QUICK_FRAME_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<QuickFrame>| -> i64 {
         Ok(signed(this.frame.tick.get()))
     })
@@ -97,6 +105,12 @@ static QUICK_FRAME_METHODS: [NativeFunction; 8] = [
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<QuickFrame>| -> Obj<GameWorld> {
         Ok(this.frame.world.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<QuickFrame>| -> Obj<WorldPhysics> {
+        Ok(this.frame.physics.clone())
     })
     .deterministic()
     .realtime_safe()

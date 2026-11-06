@@ -438,7 +438,7 @@ export system Combat implements CollisionListener {
                 Option::Some(other) => {
                     if event.world.has_tag(other, GameTag::coin) {
                         score += 1;
-                        event.world.remove(other);
+                        event.world.despawn(other);
                         event.kit.sound(Sfx::coin);
                     } else if event.world.has_tag(other, GameTag::enemy) {
                         hits += 1;
@@ -459,7 +459,7 @@ export system Referee implements PostPhysics {
         ticks += 1;
         for id in frame.world.entities() {
             if frame.world.position(id).y < -10.0f32 {
-                frame.world.remove(id);
+                frame.world.despawn(id);
             }
         }
         let mut left = 0;
@@ -525,4 +525,42 @@ fn a_multi_system_game_runs_deterministically_over_every_phase() {
         resumed.step(1);
         assert_eq!(resumed.snapshot().hash(), *hash, "tick {tick}");
     }
+}
+
+/// The `viso` block of the game spec declaring `system`.
+fn spec_example(system: &str) -> String {
+    let spec = include_str!("../../../../Viso_DSL_Game.md");
+    spec.split("```viso\n")
+        .skip(1)
+        .filter_map(|block| block.split("\n```").next())
+        .find(|block| block.contains(&format!("export system {system} ")))
+        .unwrap_or_else(|| panic!("the spec declares {system}"))
+        .to_owned()
+}
+
+#[test]
+fn the_specs_games_move_through_the_physics_handle() {
+    let tape =
+        || InputTape::parse("5..120: axis move = (1, 0)\n40: tap jump", 3, 60).expect("a tape");
+    // `TinyGame`: walks right, jumps once on the floor.
+    let mut game = Scheduler::with_seed(vm(module(&spec_example("TinyGame"))), 3).expect("starts");
+    game.play(tape()).expect("plays");
+    game.step(30);
+    let rest = x_of(&game);
+    game.step(90);
+    assert!(game.faults().is_empty(), "{:#?}", game.faults());
+    assert!(
+        x_of(&game) > rest + 1.0,
+        "it walked: {rest} → {}",
+        x_of(&game)
+    );
+
+    // `PlayerController`: the same through `let physics = frame.physics`,
+    // collecting the coin it walks into.
+    let mut game =
+        Scheduler::with_seed(vm(module(&spec_example("PlayerController"))), 3).expect("starts");
+    game.play(tape()).expect("plays");
+    game.step(120);
+    assert!(game.faults().is_empty(), "{:#?}", game.faults());
+    assert_eq!(int(state(&game, "PlayerController", "score")), 1);
 }

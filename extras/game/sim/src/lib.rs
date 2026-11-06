@@ -143,6 +143,7 @@ pub use world::{
     Appearance, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider, EVENT_DERIVE,
     EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, GlobalTransform,
     Joint, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags, Transform, Velocity,
+    WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
@@ -164,6 +165,7 @@ pub const STARTUP: NativeId = NativeId::of("viso::game::Startup::startup");
 pub struct GameStart {
     tick: Cell<u64>,
     world: Obj<GameWorld>,
+    physics: Obj<WorldPhysics>,
     kit: Obj<Kit>,
 }
 
@@ -184,6 +186,7 @@ pub struct FixedFrame {
     players: Box<[Obj<InputSnapshot>]>,
     count: Cell<u32>,
     world: Obj<GameWorld>,
+    physics: Obj<WorldPhysics>,
     kit: Obj<Kit>,
 }
 
@@ -199,6 +202,7 @@ pub struct RenderFrame {
     time: Cell<f64>,
     alpha: Cell<f32>,
     world: Obj<GameWorld>,
+    physics: Obj<WorldPhysics>,
     kit: Obj<Kit>,
 }
 
@@ -215,6 +219,7 @@ pub struct CollisionEvent {
     first: Cell<EntityId>,
     second: Cell<EntityId>,
     world: Obj<GameWorld>,
+    physics: Obj<WorldPhysics>,
     kit: Obj<Kit>,
 }
 
@@ -242,7 +247,7 @@ fn input_of(frame: &FixedFrame, player: i64) -> Result<Obj<InputSnapshot>, Nativ
     }
 }
 
-static FIXED_FRAME_METHODS: [NativeFunction; 8] = [
+static FIXED_FRAME_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<FixedFrame>| -> i64 { Ok(signed(this.tick.get())) })
         .deterministic()
         .realtime_safe(),
@@ -276,18 +281,30 @@ static FIXED_FRAME_METHODS: [NativeFunction; 8] = [
     .deterministic()
     .realtime_safe()
     .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<FixedFrame>| -> Obj<WorldPhysics> {
+        Ok(this.physics.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<FixedFrame>| -> Obj<Kit> { Ok(this.kit.clone()) })
         .deterministic()
         .realtime_safe()
         .property(),
 ];
 
-static GAME_START_METHODS: [NativeFunction; 4] = [
+static GAME_START_METHODS: [NativeFunction; 5] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<GameStart>| -> i64 { Ok(signed(this.tick.get())) })
         .deterministic()
         .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<GameStart>| -> Obj<GameWorld> {
         Ok(this.world.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<GameStart>| -> Obj<WorldPhysics> {
+        Ok(this.physics.clone())
     })
     .deterministic()
     .realtime_safe()
@@ -302,7 +319,7 @@ static GAME_START_METHODS: [NativeFunction; 4] = [
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
 ];
 
-static RENDER_FRAME_METHODS: [NativeFunction; 6] = [
+static RENDER_FRAME_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "dt" |_cx, this: Obj<RenderFrame>| -> f64 { Ok(this.dt.get()) })
         .deterministic()
         .realtime_safe(),
@@ -314,6 +331,12 @@ static RENDER_FRAME_METHODS: [NativeFunction; 6] = [
         .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<RenderFrame>| -> Obj<GameWorld> {
         Ok(this.world.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<RenderFrame>| -> Obj<WorldPhysics> {
+        Ok(this.physics.clone())
     })
     .deterministic()
     .realtime_safe()
@@ -330,7 +353,7 @@ static RENDER_FRAME_METHODS: [NativeFunction; 6] = [
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
 ];
 
-static COLLISION_EVENT_METHODS: [NativeFunction; 6] = [
+static COLLISION_EVENT_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<CollisionEvent>| -> i64 {
         Ok(signed(this.tick.get()))
     })
@@ -366,6 +389,12 @@ static COLLISION_EVENT_METHODS: [NativeFunction; 6] = [
     .deterministic()
     .realtime_safe()
     .property(),
+    viso_behavior::native!(fn "physics" |_cx, this: Obj<CollisionEvent>| -> Obj<WorldPhysics> {
+        Ok(this.physics.clone())
+    })
+    .deterministic()
+    .realtime_safe()
+    .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<CollisionEvent>| -> Obj<Kit> { Ok(this.kit.clone()) })
         .deterministic()
         .realtime_safe()
@@ -382,7 +411,8 @@ static VIEWPORT_PROPERTIES: [WidgetProperty; 1] = [WidgetProperty::new(
 
 /// The package's native libraries: the scheduler traits and the world, the
 /// session a view reads, the quick profile and the kit.
-pub static NATIVES: &[&NativeLibrary] = &[&GAME, &SESSION, &quick::QUICK, &kit::KIT];
+pub static NATIVES: &[&NativeLibrary] =
+    &[&GAME, &world::PHYSICS, &SESSION, &quick::QUICK, &kit::KIT];
 
 /// The standard libraries with the game's, one registry shared by every
 /// caller: what a tool links a game module against.

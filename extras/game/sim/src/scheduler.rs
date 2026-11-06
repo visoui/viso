@@ -33,7 +33,7 @@ use super::world::{COLLISION_PHASE, PHYSICS_PHASE, POST_PHASE, PRE_PHASE};
 use super::{
     COLLISION, Clock, CollisionDelivery, CollisionEvent, EntityId, FIXED_UPDATE, FRAME_UPDATE,
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
-    RenderFrame, STARTUP, TickInput,
+    RenderFrame, STARTUP, TickInput, WorldPhysics,
 };
 use viso_behavior::aot::build_hash;
 use viso_behavior::input::Action;
@@ -2255,9 +2255,11 @@ impl Contexts {
         fixed_dt: f64,
     ) -> Contexts {
         let kit = Kit::new(world, stage);
+        let physics = WorldPhysics::new(world);
         let game_start = Obj::new(GameStart {
             tick: 0.into(),
             world: world.clone(),
+            physics: physics.clone(),
             kit: kit.clone(),
         });
         let players: Box<[Obj<InputSnapshot>]> = (0..MAX_PLAYERS)
@@ -2270,6 +2272,7 @@ impl Contexts {
             players,
             count: 1.into(),
             world: world.clone(),
+            physics: physics.clone(),
             kit: kit.clone(),
         });
         Contexts {
@@ -2286,6 +2289,7 @@ impl Contexts {
                 time: 0.0.into(),
                 alpha: 0.0.into(),
                 world: world.clone(),
+                physics: physics.clone(),
                 kit: kit.clone(),
             }),
             collision_event: handle(CollisionEvent {
@@ -2293,6 +2297,7 @@ impl Contexts {
                 first: Default::default(),
                 second: Default::default(),
                 world: world.clone(),
+                physics,
                 kit,
             }),
         }

@@ -131,7 +131,7 @@ export system Combat implements CollisionListener {
                 Option::Some(other) => {
                     if event.world.has_tag(other, GameTag::coin) {
                         score += 1
-                        event.world.remove(other)
+                        event.world.despawn(other)
                         event.kit.sound(Sfx::coin)
                         log = "coin {score} at {event.tick()}"
                     } else if event.world.has_tag(other, GameTag::enemy) {
@@ -183,7 +183,7 @@ export system Ledger implements PostPhysics {
         }
         for id in frame.world.entities() {
             if frame.world.position(id).y < -10.0f32 {
-                frame.world.remove(id)
+                frame.world.despawn(id)
                 fell += 1
             }
         }

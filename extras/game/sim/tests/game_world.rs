@@ -167,7 +167,7 @@ system Early implements FixedUpdate {
                 frame.world.teleport(id, Vec3F32::new(9.0f32, 0.0f32, 0.0f32));
                 frame.world.teleport(id, Vec3F32::new(5.0f32, 0.0f32, 0.0f32));
             }
-            if mode == 2 { frame.world.remove(id); }
+            if mode == 2 { frame.world.despawn(id); }
         }
     }
 }
@@ -238,7 +238,7 @@ system Spawner implements FixedUpdate {
             ids = [a, b, c];
         }
         if frame.tick() == 1 {
-            w.remove(ids[1]);
+            w.despawn(ids[1]);
         }
         if frame.tick() == 2 {
             let d = w.spawn(Bundle::sensor(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).tag(GameTag::coin));
@@ -386,7 +386,7 @@ system Collector implements Startup + FixedUpdate + CollisionListener {
                 match event.other_of(id) {
                     Option::Some(other) => {
                         if event.world.has_tag(other, GameTag::coin) {
-                            event.world.remove(other);
+                            event.world.despawn(other);
                             score += 1;
                         }
                     },
@@ -656,7 +656,7 @@ export system PlayerController implements Startup + FixedUpdate + CollisionListe
                 match event.other_of(id) {
                     Option::Some(other) => {
                         if event.world.has_tag(other, GameTag::coin) {
-                            event.world.remove(other);
+                            event.world.despawn(other);
                             score += 1;
                         }
                     },

@@ -53,6 +53,7 @@ use crate::storage::{
 
 mod bodies;
 mod components;
+mod handle;
 mod records;
 mod slots;
 
@@ -63,6 +64,8 @@ pub use components::{
     Appearance, Body, Character, Collider, Facing, GlobalTransform, Joint, NOBODY, Parent, Tags,
     Transform, Velocity,
 };
+pub(crate) use handle::PHYSICS;
+pub use handle::WorldPhysics;
 pub(crate) use records::FIELD_TYPES;
 pub use records::{COMPONENT_DERIVE, EVENT_DERIVE};
 
@@ -1876,7 +1879,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
         }),
     ),
     world(
-        viso_behavior::native!(action "remove" |_cx, this: Obj<GameWorld>, id: EntityId| -> () {
+        viso_behavior::native!(action "despawn" |_cx, this: Obj<GameWorld>, id: EntityId| -> () {
             this.remove(id)
         }),
     ),
