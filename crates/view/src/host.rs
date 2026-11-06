@@ -542,6 +542,11 @@ impl ViewHost {
         }
     }
 
+    /// The encoded bytes of every asset the view ships, by resource.
+    pub fn assets(&self) -> &[(ResourceId, AssetBytes)] {
+        &self.assets
+    }
+
     /// The encoded bytes of asset `id`, when the view can show it.
     pub fn asset_bytes(&self, id: ResourceId) -> Option<&AssetBytes> {
         let at = self.assets.binary_search_by_key(&id, |(id, _)| *id).ok()?;

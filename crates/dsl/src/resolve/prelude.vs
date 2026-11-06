@@ -237,11 +237,13 @@ export record Time { hour: U32 = 0; minute: U32 = 0; second: U32 = 0 }
 export record DateTime { date: Date; time: Time }
 
 // Assets: only `asset("…")` makes an `ImageAsset` (a raster), which an `Image`
-// shows, an `SvgAsset`, which an `Svg` shows, or a `VideoAsset` (MP4,
-// QuickTime, WebM, Matroska), which a `Video` plays.
+// shows, an `SvgAsset`, which an `Svg` shows, a `VideoAsset` (MP4,
+// QuickTime, WebM, Matroska), which a `Video` plays, or a `ModelAsset` (glTF),
+// which a game's entity is drawn as.
 export record ImageAsset { resource: I64 }
 export record SvgAsset { resource: I64 }
 export record VideoAsset { resource: I64 }
+export record ModelAsset { resource: I64 }
 export enum ImageFit { contain; cover; fill; tile }
 // Which way a `CameraView`'s camera faces: toward the user, away, or
 // wherever it is put.

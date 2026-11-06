@@ -41,6 +41,7 @@ pub fn mount_effects(store: &mut NodeStore, host: &Rc<RefCell<ViewHost>>, owner:
                 view.natives(),
                 view.native(),
                 owner,
+                view.assets(),
             );
             if let Some(session) = session {
                 view.attach_session(&session);

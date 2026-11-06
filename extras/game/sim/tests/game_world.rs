@@ -1055,3 +1055,46 @@ fn regions_group_rows_and_the_game_stays_deterministic() {
         assert!(grid.stays(region, x, z), "{id:?} at {x} {z} in {region}");
     }
 }
+
+#[test]
+fn a_bundle_drawn_as_a_model_carries_its_resource_to_the_frame() {
+    use viso_dsl::assets::{AssetCatalog, AssetFormat, ResourceId};
+    use viso_dsl::frontend::compile_file_for;
+    use viso_dsl::hir::TargetProfile;
+
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("models/crate.glb".to_owned(), AssetFormat::Gltf)],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    let source = format!(
+        "{IMPORTS}
+system Setup implements Startup {{
+    state boxed: Option<EntityId> = Option::None;
+    state plain: Option<EntityId> = Option::None;
+
+    action startup(cx: GameStart) {{
+        boxed = Option::Some(cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).asset(asset(\"models/crate.glb\"))));
+        plain = Option::Some(cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(3.0f32, 0.0f32, 0.0f32))));
+    }}
+}}
+"
+    );
+    let compiled = compile_file_for(&source, &origin(), viso_game::natives(), profile);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = compiled.behavior.bytecode().expect("verified bytecode");
+    let module = Rc::new(module.with_tick_rate(60).expect("a tick rate"));
+    let mut game = seeded(module, 7).expect("a started game");
+    game.step(1);
+    let boxed = entity(&state(&game, "Setup", "boxed"));
+    let plain = entity(&state(&game, "Setup", "plain"));
+    let mut drawn = Vec::new();
+    game.world().extract(1.0, &mut drawn);
+    let of = |id| drawn.iter().find(|e| e.id == id).expect("drawn").asset;
+    assert_eq!(of(boxed), ResourceId::of("models/crate.glb").0);
+    assert_eq!(of(plain), 0, "no model: the kit draws it");
+}

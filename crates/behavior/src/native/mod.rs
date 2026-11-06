@@ -78,8 +78,8 @@ pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
 pub use value::{
-    Applied, Generic, KernelFn, NativeData, NativeHandle, NativeObject, NativeValue, Obj, Ticks,
-    TypeArg, TypeKey, TypeKeys,
+    Applied, Generic, KernelFn, ModelRef, NativeData, NativeHandle, NativeObject, NativeValue, Obj,
+    Ticks, TypeArg, TypeKey, TypeKeys,
 };
 pub use vector::{
     QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
@@ -260,6 +260,9 @@ pub enum SchemaTy {
     /// ([`NativeDerive::record`]), so a component may hold a state machine's
     /// state.
     UnitEnum,
+    /// A glTF model asset: the prelude `ModelAsset` that `asset("….glb")`
+    /// makes, an aggregate of its resource id ([`ModelRef`]).
+    ModelAsset,
 }
 
 impl fmt::Display for SchemaTy {
@@ -316,6 +319,7 @@ impl fmt::Display for SchemaTy {
             SchemaTy::Generic(i) => write!(f, "G{i}"),
             SchemaTy::TypeKey(i) => write!(f, "TypeKey{i}"),
             SchemaTy::UnitEnum => f.write_str("a payload-free enum"),
+            SchemaTy::ModelAsset => f.write_str("ModelAsset"),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }

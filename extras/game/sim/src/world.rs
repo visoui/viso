@@ -35,8 +35,8 @@ use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 
 use viso_behavior::native::{
-    Determinism, Generic, NativeError, NativeFunction, NativeObject, NativeValue, Obj, SchemaTy,
-    TypeKey, TypeParam, Vec3,
+    Determinism, Generic, ModelRef, NativeError, NativeFunction, NativeObject, NativeValue, Obj,
+    SchemaTy, TypeKey, TypeParam, Vec3,
 };
 use viso_behavior::schema_enum;
 use viso_behavior::{Aggregate, Value};
@@ -64,8 +64,8 @@ pub use slots::{RenderSlot, RenderSlots};
 
 pub(crate) use bodies::Bodies;
 pub use components::{
-    Appearance, Body, Character, Collider, Facing, GlobalTransform, Joint, NOBODY, Parent, Tags,
-    Transform, Velocity,
+    Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, NOBODY,
+    Parent, Tags, Transform, Velocity,
 };
 pub(crate) use handle::PHYSICS;
 pub use handle::WorldPhysics;
@@ -163,6 +163,8 @@ pub struct Bundle {
     at: Option<[f32; 3]>,
     tags: u64,
     model: Model,
+    /// The glTF model's resource id, 0 for none.
+    asset: u64,
     /// The package's components: each record's key and value.
     parts: Vec<(i64, Value)>,
 }
@@ -180,6 +182,7 @@ impl Bundle {
             at: None,
             tags: 0,
             model: Model::Auto,
+            asset: 0,
             parts: Vec::new(),
         }
     }
@@ -191,6 +194,7 @@ impl Bundle {
             at: None,
             tags: 0,
             model: Model::Auto,
+            asset: 0,
             parts: Vec::new(),
         }
     }
@@ -221,6 +225,15 @@ impl Bundle {
         Bundle { model, ..self }
     }
 
+    /// Drawn as the glTF model `asset`, its Kit model shown until the model
+    /// is resident.
+    pub fn asset(self, asset: ModelRef) -> Bundle {
+        Bundle {
+            asset: asset.0,
+            ..self
+        }
+    }
+
     /// With the package's component of record `key`, `value`, replacing one
     /// of that record it held.
     fn with(mut self, key: i64, value: Value) -> Bundle {
@@ -242,7 +255,21 @@ impl NativeValue for Bundle {
         let Value::Agg(agg) = value else {
             return None;
         };
-        let [kind, ax, ay, az, hx, hy, hz, placed, tags, model, parts] = &agg.fields[..] else {
+        let [
+            kind,
+            ax,
+            ay,
+            az,
+            hx,
+            hy,
+            hz,
+            placed,
+            tags,
+            model,
+            asset,
+            parts,
+        ] = &agg.fields[..]
+        else {
             return None;
         };
         let f = |v: &Value| v.as_float().map(|v| v as f32);
@@ -269,6 +296,7 @@ impl NativeValue for Bundle {
             at: (placed.as_int()? != 0).then_some([f(ax)?, f(ay)?, f(az)?]),
             tags: tags.as_int()? as u64,
             model: Model::from_index(model.as_int()?)?,
+            asset: asset.as_int()?.cast_unsigned(),
             parts,
         })
     }
@@ -300,6 +328,7 @@ impl NativeValue for Bundle {
                 Value::Int(i64::from(self.at.is_some())),
                 Value::Int(self.tags as i64),
                 Value::Int(self.model as i64),
+                Value::Int(self.asset.cast_signed()),
                 Value::List(Rc::new(parts)),
             ]),
         }))
@@ -363,6 +392,7 @@ pub(crate) struct Ids {
     pub(crate) facing: ComponentId,
     pub(crate) steer: ComponentId,
     pub(crate) parent: ComponentId,
+    pub(crate) asset_model: ComponentId,
     pub(crate) routes: ResourceId,
 }
 
@@ -384,8 +414,14 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         steer: c(s.register::<Steer>()),
         parent: c(s.register::<Parent>()),
         routes: s.register_resource::<Routes>(),
+        asset_model: ComponentId(0),
     };
     let _ = c(s.register::<Joint>());
+    // After the others, so their ids stay as they were.
+    let ids = Ids {
+        asset_model: c(s.register::<AssetModel>()),
+        ..ids
+    };
     s.register_resource::<Contacts>();
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
@@ -407,6 +443,8 @@ pub struct Extracted {
     pub half_extents: Vec3,
     /// What it is drawn as.
     pub model: Model,
+    /// The glTF model it is drawn as instead, by resource id; 0 for none.
+    pub asset: u64,
     /// The horizontal direction it faces, a unit `(x, z)`.
     pub facing: [f32; 2],
 }
@@ -832,6 +870,7 @@ impl GameWorld {
                 let collider = table.column::<Collider>(p).unwrap_or_default();
                 let tags = table.column::<Tags>(p);
                 let appearance = table.column::<Appearance>(p);
+                let asset = table.column::<AssetModel>(p);
                 let facing = table.column::<Facing>(p);
                 // A child draws at its global pose.
                 let child = table.has(ids.parent) && table.has(ids.global);
@@ -870,6 +909,7 @@ impl GameWorld {
                         model: appearance
                             .and_then(|a| Model::from_index(i64::from(a[r].model)))
                             .unwrap_or(Model::Auto),
+                        asset: asset.map_or(0, |a| a[r].resource),
                         facing: facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]),
                     });
                 }
@@ -1225,6 +1265,12 @@ impl GameWorld {
                     model: bundle.model as u16,
                 };
                 scratch.part(&store, ids.appearance, &appearance);
+            }
+            if bundle.asset != 0 {
+                let asset = AssetModel {
+                    resource: bundle.asset,
+                };
+                scratch.part(&store, ids.asset_model, &asset);
             }
         }
         let extra = bundle.parts.iter().try_for_each(|(key, value)| {
@@ -1975,7 +2021,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 23] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 10] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 11] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2009,6 +2055,10 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 10] = [
         .deterministic(),
     viso_behavior::native!(fn "model" |_cx, this: Bundle, model: Model| -> Bundle {
         Ok(this.model(model))
+    })
+    .deterministic(),
+    viso_behavior::native!(fn "asset" |_cx, this: Bundle, asset: ModelRef| -> Bundle {
+        Ok(this.asset(asset))
     })
     .deterministic(),
 ];

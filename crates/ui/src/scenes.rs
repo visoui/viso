@@ -15,17 +15,20 @@
 //! releases the renderer's side of it.
 //!
 //! A slot's filler draws glTF models with
-//! [`NodeStore::scene_model`](crate::component::NodeStore::scene_model): the
+//! [`NodeStore::scene_model`](crate::component::NodeStore::scene_model), or,
+//! filling from a frame client, with its target's [`SceneModels`]: the
 //! slot's node holds each model it asks for in the store's asset table, which
 //! the facade decodes and uploads into the window's renderer, for as long as
 //! the node shows the scene.
 
 use std::any::Any;
+use std::sync::Arc;
 
 pub use viso_render::SceneSlot;
-pub use viso_render::scene3d::SceneFrame;
+pub use viso_render::scene3d::{SceneFrame, SceneModel};
 
 use crate::NodeId;
+use crate::asset::{Asset, AssetTable};
 use crate::node::NodeArena;
 use viso_render::asset::ResourceId;
 
@@ -40,6 +43,29 @@ struct Entry {
     state: Option<Box<dyn Any>>,
     /// The models its node holds in the asset table.
     models: Vec<ResourceId>,
+    /// The models a fill asked for that its node does not hold yet.
+    asked: Vec<Asset>,
+}
+
+/// The glTF models a frame client's fill draws a slot's scene with.
+pub struct SceneModels<'a> {
+    assets: &'a AssetTable,
+    held: &'a [ResourceId],
+    asked: &'a mut Vec<Asset>,
+}
+
+impl SceneModels<'_> {
+    /// glTF model `asset` resident in the window, to draw with
+    /// [`SceneFrame::push_model`](viso_render::scene3d::SceneFrame::push_model):
+    /// `None` until then, and for a model that does not decode. The slot's
+    /// node holds it from the end of the fill on, the first ask offering its
+    /// bytes; once it is resident the slot is reset, so the fill draws it.
+    pub fn model(&mut self, asset: &Asset) -> Option<Arc<SceneModel>> {
+        if !self.held.contains(&asset.id) && !self.asked.iter().any(|a| a.id == asset.id) {
+            self.asked.push(asset.clone());
+        }
+        self.assets.model(asset.id).cloned()
+    }
 }
 
 /// The scenes of one node store, by slot.
@@ -75,6 +101,8 @@ pub struct SceneTarget<'a> {
     pub frame: &'a mut SceneFrame,
     pub state: &'a mut Option<Box<dyn Any>>,
     pub fresh: bool,
+    /// The glTF models it may draw.
+    pub models: SceneModels<'a>,
 }
 
 impl SceneSlots {
@@ -88,6 +116,7 @@ impl SceneSlots {
             fresh: true,
             state: None,
             models: Vec::new(),
+            asked: Vec::new(),
         };
         let at = match self.entries.iter().position(Option::is_none) {
             Some(at) => at,
@@ -186,6 +215,7 @@ impl SceneSlots {
     pub(crate) fn fill_under(
         &mut self,
         arena: &NodeArena,
+        assets: &AssetTable,
         owner: NodeId,
         fill: &mut dyn FnMut(SceneTarget<'_>) -> bool,
     ) {
@@ -201,9 +231,27 @@ impl SceneSlots {
                 frame: &mut entry.frame,
                 state: &mut entry.state,
                 fresh: entry.fresh,
+                models: SceneModels {
+                    assets,
+                    held: &entry.models,
+                    asked: &mut entry.asked,
+                },
             };
             if fill(target) {
                 self.commit(SceneSlot(at as u32));
+            }
+        }
+    }
+
+    /// Takes the models fills asked for that their slots' nodes do not
+    /// hold, each with its slot's node, recording that they hold them.
+    pub(crate) fn take_asked(&mut self, out: &mut Vec<(NodeId, Asset)>) {
+        for entry in self.entries.iter_mut().flatten() {
+            for asset in entry.asked.drain(..) {
+                if !entry.models.contains(&asset.id) {
+                    entry.models.push(asset.id);
+                    out.push((entry.node, asset));
+                }
             }
         }
     }
@@ -303,8 +351,9 @@ mod tests {
         arena.append_child(root, inside);
         let mut scenes = SceneSlots::default();
         let (si, so) = (scenes.take(inside), scenes.take(outside));
+        let assets = AssetTable::default();
         let mut seen = Vec::new();
-        scenes.fill_under(&arena, root, &mut |t| {
+        scenes.fill_under(&arena, &assets, root, &mut |t| {
             seen.push((t.slot, t.fresh));
             true
         });
@@ -312,16 +361,41 @@ mod tests {
         assert_eq!((scenes.revision(si), scenes.revision(so)), (1, 0));
 
         seen.clear();
-        scenes.fill_under(&arena, root, &mut |t| {
+        scenes.fill_under(&arena, &assets, root, &mut |t| {
             seen.push((t.slot, t.fresh));
             false
         });
         assert_eq!(seen, [(si, false)], "filled, so no longer fresh");
         assert_eq!(scenes.revision(si), 1, "unchanged, not committed");
         scenes.reset(si);
-        scenes.fill_under(&arena, inside, &mut |t| {
+        scenes.fill_under(&arena, &assets, inside, &mut |t| {
             assert!(t.fresh, "a reset slot draws afresh");
             false
         });
+    }
+
+    #[test]
+    fn a_fill_asks_for_each_model_once_until_its_node_holds_it() {
+        let mut arena = NodeArena::new();
+        let node = arena.alloc();
+        let mut scenes = SceneSlots::default();
+        scenes.take(node);
+        let assets = AssetTable::default();
+        let model = Asset::bytes(&b"glTF\x02\0\0\0\x0c\0\0\0"[..]);
+        let fill = |scenes: &mut SceneSlots| {
+            scenes.fill_under(&arena, &assets, node, &mut |mut t| {
+                assert!(t.models.model(&model).is_none(), "not resident");
+                assert!(t.models.model(&model).is_none());
+                false
+            });
+        };
+        fill(&mut scenes);
+        let mut asked = Vec::new();
+        scenes.take_asked(&mut asked);
+        assert_eq!(asked, [(node, model.clone())], "asked once");
+        fill(&mut scenes);
+        asked.clear();
+        scenes.take_asked(&mut asked);
+        assert!(asked.is_empty(), "the node holds it now");
     }
 }

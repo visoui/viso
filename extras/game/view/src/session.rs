@@ -42,7 +42,10 @@ use viso_game::{
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
-use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
+use viso_ui::resource::{AssetKind, ResourceId};
+use viso_ui::{
+    Asset, AssetBytes, AssetSource, FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue,
+};
 
 use crate::threaded::{SessionExecutor, Threaded, link_bare, session_executor};
 use viso_view::{
@@ -213,6 +216,9 @@ pub struct GameSession {
     /// Its ticks in the profile capture open.
     #[cfg(not(target_family = "wasm"))]
     captured: crate::capture::Captured,
+    /// The encoded bytes of the assets its view ships, by resource: the
+    /// glTF models its entities are drawn as.
+    assets: Vec<(ResourceId, AssetBytes)>,
 }
 
 /// A value every game has, which a view reads by its name in the session's
@@ -338,6 +344,7 @@ impl GameSession {
             control: GameControl::new(),
             #[cfg(not(target_family = "wasm"))]
             captured: Default::default(),
+            assets: Vec::new(),
         };
         if let (Some(seconds), Some(game)) = (viso_view::session_history(), session.inline_mut()) {
             game.keep_history(seconds);
@@ -429,6 +436,28 @@ impl GameSession {
         }
         #[cfg(not(target_family = "wasm"))]
         self.captured.frame(&mut self.game);
+    }
+
+    /// Gives the session the encoded bytes of the assets its view ships:
+    /// an entity drawn as `asset("….glb")` is drawn from these. A resource
+    /// given again takes the newer bytes.
+    pub fn set_assets(&mut self, assets: impl IntoIterator<Item = (ResourceId, AssetBytes)>) {
+        for (id, bytes) in assets {
+            match self.assets.binary_search_by_key(&id, |(id, _)| *id) {
+                Ok(at) => self.assets[at].1 = bytes,
+                Err(at) => self.assets.insert(at, (id, bytes)),
+            }
+        }
+    }
+
+    /// The model asset of resource `id`, when the view ships its bytes.
+    pub(crate) fn model_asset(&self, id: ResourceId) -> Option<Asset> {
+        let at = self.assets.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+        Some(Asset {
+            id,
+            kind: AssetKind::Model,
+            source: AssetSource::Bytes(self.assets[at].1.clone()),
+        })
     }
 
     /// The module the running build was made from.
@@ -969,7 +998,9 @@ impl FrameClient for GameClient {
         let session = self.0.borrow();
         let dt = self.1;
         scenes.under(owner, |target| {
-            crate::scene::fill_viewport(target, session.scheduler(), dt)
+            crate::scene::fill_viewport(target, session.scheduler(), dt, &|id| {
+                session.model_asset(id)
+            })
         });
     }
 
@@ -1135,6 +1166,9 @@ fn mount_host(cx: &mut MountCx<'_>) -> Result<Option<SharedSession>, String> {
             error => error.to_string(),
         };
         return Err(format!("the game did not start: {why}"));
+    }
+    if let Some(session) = game_session(cx.store, cx.owner) {
+        session.borrow_mut().set_assets(cx.assets.iter().cloned());
     }
     Ok(running_host(cx.store, cx.owner))
 }

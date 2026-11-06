@@ -439,6 +439,7 @@ fn ty(w: &mut JsonWriter, ty: &SchemaTy) {
         SchemaTy::String => "String",
         SchemaTy::Action => "Action",
         SchemaTy::UnitEnum => "UnitEnum",
+        SchemaTy::ModelAsset => "ModelAsset",
         SchemaTy::Derived(name) => {
             w.begin_object();
             w.name("Derived");
@@ -960,6 +961,7 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
             "String" => SchemaTy::String,
             "Action" => SchemaTy::Action,
             "UnitEnum" => SchemaTy::UnitEnum,
+            "ModelAsset" => SchemaTy::ModelAsset,
             other => return Err(format!("`{other}` is not a schema type")),
         });
     }

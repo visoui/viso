@@ -15,12 +15,15 @@
 
 use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
 use viso_game::{Extracted, Scheduler};
+use viso_ui::resource::ResourceId;
+use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
     Camera, Lighting, LinearStraight, Projection, SceneFrame, SceneInstance, SceneSprite, Shape,
     Vec3, affine, vec3,
 };
-use viso_ui::scenes::SceneSlot;
-use viso_ui::{NodeStore, SceneTarget};
+use viso_ui::scene3d::{Mat4, SceneModel};
+use viso_ui::scenes::{SceneModels, SceneSlot};
+use viso_ui::{Asset, NodeStore, SceneTarget};
 
 /// One shape of a composite model, in metres about the model's centre at
 /// its reference size.
@@ -345,6 +348,30 @@ fn push(frame: &mut SceneFrame, e: &Extracted, flat: bool) {
     }
 }
 
+/// Where `e`'s glTF model goes: its origin at the bottom of the body, turned
+/// to its facing, at the model's own size.
+fn model_transform(e: &Extracted) -> Mat4 {
+    let turn = turn(e.facing);
+    let at = e.position.to_array();
+    let foot = [at[0], at[1] - e.half_extents.y, at[2]];
+    let mut v = [0.0; 16];
+    for c in 0..3 {
+        for r in 0..3 {
+            v[c * 4 + r] = turn[r][c];
+        }
+    }
+    v[12..15].copy_from_slice(&foot);
+    v[15] = 1.0;
+    Mat4 { v }
+}
+
+/// What a fill draws glTF models with: the models of its slot, and the
+/// asset of each resource the view ships.
+pub(crate) struct Models<'a, 'b> {
+    pub(crate) models: &'a mut SceneModels<'b>,
+    pub(crate) asset: &'a dyn Fn(ResourceId) -> Option<Asset>,
+}
+
 /// The color of debug shapes.
 const DEBUG: [f32; 3] = [0.25, 1.0, 0.35];
 /// How thick a debug line is per metre of distance from the eye: about two
@@ -458,6 +485,8 @@ pub struct WorldScene {
     camera: Option<CameraView>,
     /// The bodies the last fill changed.
     uploaded: usize,
+    /// Each glTF model drawn, by resource, with its rest pose.
+    poses: Vec<(u64, Pose)>,
 }
 
 impl WorldScene {
@@ -474,6 +503,18 @@ impl WorldScene {
         scheduler: &Scheduler,
         view: Option<CameraView>,
         frame: &mut SceneFrame,
+    ) -> bool {
+        self.fill_with(scheduler, view, frame, None)
+    }
+
+    /// [`fill`](Self::fill), an entity drawn as a glTF model drawn from
+    /// `models` once the model is resident, as its Kit model until then.
+    pub(crate) fn fill_with(
+        &mut self,
+        scheduler: &Scheduler,
+        view: Option<CameraView>,
+        frame: &mut SceneFrame,
+        mut models: Option<Models<'_, '_>>,
     ) -> bool {
         let stage = scheduler.stage();
         let view = view.unwrap_or_else(|| stage.view());
@@ -524,8 +565,16 @@ impl WorldScene {
         frame.camera = camera;
         (frame.lighting, frame.background) = lighting(view.flat);
         for (body, _) in self.bodies.iter().zip(all).filter(|(_, slot)| slot.live) {
-            if let Some(body) = body {
-                push(frame, body, view.flat);
+            let Some(body) = body else { continue };
+            let model = match (&mut models, body.asset) {
+                (Some(m), resource) if resource != 0 => {
+                    (m.asset)(ResourceId(resource)).and_then(|asset| m.models.model(&asset))
+                }
+                _ => None,
+            };
+            match model {
+                Some(model) => push_asset(frame, &mut self.poses, body, &model),
+                None => push(frame, body, view.flat),
             }
         }
         for s in &self.sprites {
@@ -548,6 +597,24 @@ impl WorldScene {
     pub fn invalidate(&mut self) {
         self.camera = None;
     }
+}
+
+/// Pushes `e` as glTF `model`, in its rest pose.
+fn push_asset(
+    frame: &mut SceneFrame,
+    poses: &mut Vec<(u64, Pose)>,
+    e: &Extracted,
+    model: &SceneModel,
+) {
+    let at = match poses.iter().position(|(id, _)| *id == e.asset) {
+        Some(at) => at,
+        None => {
+            poses.push((e.asset, model.rig().rest_pose()));
+            poses.len() - 1
+        }
+    };
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    frame.push_model(model, &poses[at].1, &model_transform(e), white);
 }
 
 /// What a viewport keeps beside its scene: its own rig, if it has one, the
@@ -596,7 +663,12 @@ pub(crate) fn set_viewport_rig(store: &mut NodeStore, slot: SceneSlot, rig: Opti
 /// Fills a viewport's scene from the World `scheduler` runs, `dt` seconds
 /// after the last frame; whether the frame changed.
 /// A scene that is not a viewport's is left to whoever fills it.
-pub(crate) fn fill_viewport(target: SceneTarget<'_>, scheduler: &Scheduler, dt: f32) -> bool {
+pub(crate) fn fill_viewport(
+    mut target: SceneTarget<'_>,
+    scheduler: &Scheduler,
+    dt: f32,
+    asset: &dyn Fn(ResourceId) -> Option<Asset>,
+) -> bool {
     let Some(viewport) = target
         .state
         .as_mut()
@@ -612,7 +684,13 @@ pub(crate) fn fill_viewport(target: SceneTarget<'_>, scheduler: &Scheduler, dt: 
         viewport.camera.advance(dt, scheduler.world(), alpha);
         viewport.camera.view()
     });
-    viewport.scene.fill(scheduler, view, target.frame)
+    let models = Models {
+        models: &mut target.models,
+        asset,
+    };
+    viewport
+        .scene
+        .fill_with(scheduler, view, target.frame, Some(models))
 }
 
 #[cfg(test)]
@@ -647,6 +725,7 @@ mod tests {
             half_extents: vec3(0.4, 0.9, 0.4),
             model: Model::Hero,
             facing: [1.0, 0.0],
+            asset: 0,
         };
         let mut frame = SceneFrame::new();
         push(&mut frame, &hero, true);

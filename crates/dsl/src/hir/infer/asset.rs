@@ -1,7 +1,7 @@
 //! The `asset("…")` built-in: a string literal naming a file under the
 //! package's `assets/`, checked when compiling, and typed by the file's format —
 //! an `ImageAsset` for a raster, an `SvgAsset` for an SVG, a `VideoAsset` for a
-//! video (`E3713` otherwise).
+//! video, a `ModelAsset` for a glTF model (`E3713` otherwise).
 
 use super::InferCx;
 use super::interpolation::string_literal;
@@ -10,7 +10,7 @@ use crate::assets::{AssetIssue, AssetUse};
 use crate::ast::{AstNode, Expr};
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::Ty;
-use crate::resolve::prelude::{image_record, svg_record, video_record};
+use crate::resolve::prelude::{image_record, model_record, svg_record, video_record};
 use crate::syntax::SyntaxNode;
 use viso_schema::resource::{AssetFormat, AssetKind, ResourceId, normalize_path};
 
@@ -28,20 +28,19 @@ pub(crate) fn asset_resource(arg: &Expr) -> Option<ResourceId> {
     Some(ResourceId::of(&normalize_path(&asset_path(arg)?)?))
 }
 
-/// The prelude record of an asset of `format`; `None` for a model, which a
-/// view does not show.
-pub(crate) fn asset_record(format: AssetFormat) -> Option<crate::resolve::SymbolId> {
+/// The prelude record of an asset of `format`.
+pub(crate) fn asset_record(format: AssetFormat) -> crate::resolve::SymbolId {
     match format.kind() {
-        AssetKind::Raster => Some(image_record()),
-        AssetKind::Vector => Some(svg_record()),
-        AssetKind::Video => Some(video_record()),
-        AssetKind::Model => None,
+        AssetKind::Raster => image_record(),
+        AssetKind::Vector => svg_record(),
+        AssetKind::Video => video_record(),
+        AssetKind::Model => model_record(),
     }
 }
 
 impl InferCx<'_> {
-    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset` or `VideoAsset` by the format of the file
-    /// `path` names, which must be a string literal under `assets/`.
+    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset`, `VideoAsset` or `ModelAsset` by the
+    /// format of the file `path` names, which must be a string literal under `assets/`.
     pub(super) fn check_asset(&mut self, args: &[Expr], node: &SyntaxNode) -> Ty {
         let [arg] = args else {
             for arg in args {
@@ -74,25 +73,13 @@ impl InferCx<'_> {
             return Ty::Unknown;
         };
         match catalog.lookup(&path) {
-            Ok((_, _, format)) if asset_record(format).is_none() => {
-                self.diagnostics.push(Diagnostic::error(
-                    ASSET,
-                    at,
-                    format!(
-                        "`assets/{path}` is a {} model: a view shows images, SVGs and \
-                         videos, and a scene draws a model from Rust",
-                        format.name()
-                    ),
-                ));
-                Ty::Unknown
-            }
             Ok((normal, id, format)) => {
                 self.env.record_asset(AssetUse {
                     id,
                     path: normal,
                     format,
                 });
-                asset_record(format).map_or(Ty::Unknown, Ty::named)
+                Ty::named(asset_record(format))
             }
             Err(issue) => {
                 let mut diagnostic = Diagnostic::error(
@@ -105,7 +92,7 @@ impl InferCx<'_> {
                         ),
                         AssetIssue::Missing { .. } => format!("`assets/{path}` does not exist"),
                         AssetIssue::Format => {
-                            format!("`assets/{path}` is not an image, SVG or video file")
+                            format!("`assets/{path}` is not an image, SVG, video or glTF file")
                         }
                     },
                 );

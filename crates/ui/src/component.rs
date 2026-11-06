@@ -4433,9 +4433,30 @@ impl NodeStore {
     ) -> (
         &NodeArena,
         &mut crate::scenes::SceneSlots,
+        &AssetTable,
         &crate::frame_client::FrameClients,
     ) {
-        (&self.arena, &mut self.scenes, &self.frame_clients)
+        (
+            &self.arena,
+            &mut self.scenes,
+            &self.assets,
+            &self.frame_clients,
+        )
+    }
+
+    /// Has each slot's node hold the models its fill asked for through
+    /// [`SceneModels`](crate::scenes::SceneModels), offering their bytes.
+    pub(crate) fn hold_asked_models(&mut self) {
+        let mut asked = Vec::new();
+        self.scenes.take_asked(&mut asked);
+        if asked.is_empty() {
+            return;
+        }
+        viso_render::scene3d::model::ModelAsset::link();
+        for (node, asset) in asked {
+            self.offer_asset(&asset);
+            self.assets.hold(asset.id, node);
+        }
     }
 
     /// Frees node `node`'s slot, letting go of the program it paints with, its

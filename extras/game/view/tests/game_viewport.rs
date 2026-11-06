@@ -98,3 +98,42 @@ fn a_viewport_draws_its_game_and_redraws_only_what_moved() {
     assert_eq!(sync(&mut store).1, 1, "the freed viewport lets its slot go");
     assert!(store.scenes().is_empty());
 }
+
+#[test]
+fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/modelled.vs")(&mut cx).id()
+    };
+    assert!(viso_view::take_session_faults().is_empty());
+    let viewport = store.arena().children(root).next().expect("the viewport");
+    let crate_glb = viso::ui::resource::ResourceId::of("models/crate.glb");
+    assert!(!store.assets().knows(crate_glb), "asked for by the fill");
+
+    store.run_frame_clients(TICK);
+    assert!(store.assets().knows(crate_glb), "its bytes are offered");
+    assert_eq!(store.assets().nodes(crate_glb), [viewport]);
+    let (frames, _) = sync(&mut store);
+    assert_eq!(frames, [2], "the kit draws it until the model is resident");
+
+    store.run_frame_clients(TICK);
+    assert_eq!(store.assets().nodes(crate_glb), [viewport], "held once");
+
+    let mut effects = EffectStore::new();
+    store.free_tree(root, &mut effects, &mut Vec::new());
+    assert!(store.assets().nodes(crate_glb).is_empty(), "let go with it");
+}

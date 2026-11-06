@@ -519,6 +519,7 @@ impl Ty {
             SchemaTy::TypeKey(_) => Ty::I64,
             // A class of types, not one: derive checks match it by kind.
             SchemaTy::UnitEnum => Ty::Unknown,
+            SchemaTy::ModelAsset => Ty::named(crate::resolve::prelude::model_record()),
         }
     }
 

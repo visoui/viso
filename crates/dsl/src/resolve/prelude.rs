@@ -105,6 +105,16 @@ pub(crate) fn svg_record() -> SymbolId {
     })
 }
 
+/// The prelude record of a glTF model asset, which only `asset("…")` makes.
+pub(crate) fn model_record() -> SymbolId {
+    fingerprint(SymbolIdentity {
+        package: PRELUDE_MODULE,
+        module_path: PRELUDE_MODULE,
+        kind: SymbolKind::Record,
+        decl_path: "ModelAsset",
+    })
+}
+
 /// The prelude record of a video asset, which only `asset("…")` makes.
 pub(crate) fn video_record() -> SymbolId {
     fingerprint(SymbolIdentity {
@@ -210,6 +220,7 @@ mod tests {
             "ImageAsset",
             "SvgAsset",
             "VideoAsset",
+            "ModelAsset",
             "ImageFit",
         ] {
             assert!(names.contains(&expected), "missing {expected}");
@@ -219,5 +230,6 @@ mod tests {
         assert!(types.contains(&("ImageAsset", image_record())));
         assert!(types.contains(&("SvgAsset", svg_record())));
         assert!(types.contains(&("VideoAsset", video_record())));
+        assert!(types.contains(&("ModelAsset", model_record())));
     }
 }

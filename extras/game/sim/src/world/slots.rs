@@ -17,8 +17,8 @@ use alloc::vec::Vec;
 use viso_math::Vec3;
 
 use super::{
-    Appearance, Body, BodyKind, Collider, Extracted, FORWARD, Facing, GameWorld, GlobalTransform,
-    Model, Tags, Transform,
+    Appearance, AssetModel, Body, BodyKind, Collider, Extracted, FORWARD, Facing, GameWorld,
+    GlobalTransform, Model, Tags, Transform,
 };
 use crate::EntityId;
 use crate::storage::{Stamp, TableId};
@@ -46,6 +46,8 @@ pub struct RenderSlot {
     pub tick: u64,
     pub half_extents: Vec3,
     pub model: Model,
+    /// The glTF model it is drawn as instead, by resource id; 0 for none.
+    pub asset: u64,
     pub facing: [f32; 2],
     /// Its culling cell.
     cell: (i32, i32),
@@ -56,8 +58,9 @@ pub struct RenderSlot {
 struct Synced {
     table: TableId,
     rows: Stamp,
-    /// The pose, body, collider, tags, appearance and facing columns.
-    columns: [Stamp; 6],
+    /// The pose, body, collider, tags, appearance, facing and model asset
+    /// columns.
+    columns: [Stamp; 7],
     len: usize,
 }
 
@@ -147,6 +150,7 @@ impl RenderSlots {
                         stamp(ids.tags),
                         stamp(ids.appearance),
                         stamp(ids.facing),
+                        stamp(ids.asset_model),
                     ],
                     len: table.page_len(p),
                 };
@@ -168,6 +172,7 @@ impl RenderSlots {
                 let tags = table.column::<Tags>(p);
                 let appearance = table.column::<Appearance>(p);
                 let facing = table.column::<Facing>(p);
+                let asset = table.column::<AssetModel>(p);
                 let same_rows = before.as_ref().is_some_and(|b| table.same_rows(b, p));
                 let from_local = before
                     .as_ref()
@@ -203,6 +208,7 @@ impl RenderSlots {
                         model: appearance
                             .and_then(|a| Model::from_index(i64::from(a[r].model)))
                             .unwrap_or(Model::Auto),
+                        asset: asset.map_or(0, |a| a[r].resource),
                         facing: facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]),
                         cell: cell_of(at),
                     };
@@ -430,6 +436,7 @@ impl RenderSlots {
             position,
             half_extents: slot.half_extents,
             model: slot.model,
+            asset: slot.asset,
             facing: slot.facing,
         }
     }

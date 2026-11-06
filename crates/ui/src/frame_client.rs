@@ -82,13 +82,15 @@ pub trait FrameClient: Any {
 pub struct SceneFill<'a> {
     arena: &'a crate::node::NodeArena,
     scenes: &'a mut crate::scenes::SceneSlots,
+    assets: &'a crate::asset::AssetTable,
 }
 
 impl SceneFill<'_> {
     /// Calls `fill` with every scene whose node lies under `owner` (or is
     /// it), committing each it returns `true` for.
     pub fn under(&mut self, owner: NodeId, mut fill: impl FnMut(SceneTarget<'_>) -> bool) {
-        self.scenes.fill_under(self.arena, owner, &mut fill);
+        self.scenes
+            .fill_under(self.arena, self.assets, owner, &mut fill);
     }
 }
 
@@ -171,13 +173,18 @@ impl NodeStore {
         if self.scenes().is_empty() {
             return;
         }
-        let (arena, scenes, clients) = self.scenes_and_frame_clients();
-        let mut fill = SceneFill { arena, scenes };
+        let (arena, scenes, assets, clients) = self.scenes_and_frame_clients();
+        let mut fill = SceneFill {
+            arena,
+            scenes,
+            assets,
+        };
         for (owner, client) in &clients.clients {
             if let Ok(mut client) = client.try_borrow_mut() {
                 client.fill_scenes(*owner, &mut fill);
             }
         }
+        self.hold_asked_models();
         self.mark_committed_scenes();
     }
 

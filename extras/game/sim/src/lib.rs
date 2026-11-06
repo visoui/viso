@@ -146,10 +146,10 @@ pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;
 pub use world::{
-    Appearance, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider, EVENT_DERIVE,
-    EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, GlobalTransform,
-    Joint, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags, Transform, Velocity,
-    WorldPhysics,
+    Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider,
+    EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld,
+    GlobalTransform, Joint, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, Tag, Tags, Transform,
+    Velocity, WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.

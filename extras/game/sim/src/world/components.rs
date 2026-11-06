@@ -129,6 +129,13 @@ crate::component! {
 }
 
 crate::component! {
+    "viso::game::AssetModel",
+    /// The glTF model the entity is drawn as, by its resource id (the hash
+    /// of the path `asset("….glb")` named), in place of its Kit model.
+    pub struct AssetModel { pub resource: u64 }
+}
+
+crate::component! {
     "viso::game::kit::Facing",
     /// The horizontal direction it faces, a unit `(x, z)`.
     pub struct Facing { pub dir: Vec2 }

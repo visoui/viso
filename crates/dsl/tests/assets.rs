@@ -265,18 +265,19 @@ fn every_misuse_of_an_asset_is_reported() {
     assert_eq!(scanned.files().count(), 0);
     let (code, message, _) = misuse("asset(\"notes.txt\")", scanned);
     assert!(
-        code == "E3713" && message.contains("not an image, SVG or video"),
+        code == "E3713" && message.contains("not an image, SVG, video or glTF"),
         "{message}"
     );
-    // A model, which a scene draws from Rust, not a view.
+    // A model is a `ModelAsset`, which no view node shows.
     std::fs::write(dir.join("fox.glb"), b"glTF\x02\0\0\0\x0c\0\0\0").unwrap();
     let scanned = AssetCatalog::scan(&dir).unwrap();
     assert_eq!(scanned.files().count(), 1);
-    let (code, message, _) = misuse("asset(\"fox.glb\")", scanned);
-    assert!(
-        code == "E3713" && message.contains("is a glTF model"),
-        "{message}"
-    );
+    let model =
+        "export component C { state m: ModelAsset = asset(\"fox.glb\"); view { Text(\"x\") } }";
+    let compiled = compile_with(model, scanned.clone());
+    assert!(errors(&compiled).is_empty(), "{:?}", errors(&compiled));
+    let (code, _, _) = misuse("asset(\"fox.glb\")", scanned);
+    assert!(code.starts_with('E'), "an Image does not show a model");
     std::fs::remove_dir_all(&dir).unwrap();
 
     // Only `asset` makes an asset value.

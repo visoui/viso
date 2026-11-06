@@ -30,6 +30,7 @@ use viso_behavior::{Module, Value};
 use viso_dev_protocol::headless::SessionSheet;
 use viso_dev_protocol::wire::{RecordSpan, SessionRefusal, SessionTier};
 use viso_schema::view::SessionRead;
+use viso_ui::resource::{AssetBytes, ResourceId};
 use viso_ui::{NodeId, NodeStore, StateId};
 
 /// A session a view root runs, as its views see it.
@@ -213,6 +214,9 @@ pub struct MountCx<'a> {
     pub native: Option<&'static NativeCode>,
     /// The root the session runs on.
     pub owner: NodeId,
+    /// The encoded bytes of the assets the view ships, by resource: what
+    /// the session's scenes draw.
+    pub assets: &'a [(ResourceId, AssetBytes)],
 }
 
 /// Starts the sessions of one binding.
@@ -301,6 +305,7 @@ pub fn mount_session(
     natives: &Arc<Natives>,
     native: Option<&'static NativeCode>,
     owner: NodeId,
+    assets: &[(ResourceId, AssetBytes)],
 ) -> Option<SharedSession> {
     let Some(host) = session_host(module, natives) else {
         if !module.systems().is_empty() {
@@ -314,6 +319,7 @@ pub fn mount_session(
         natives,
         native,
         owner,
+        assets,
     };
     match (host.mount)(&mut cx) {
         Ok(session) => session,
@@ -350,7 +356,14 @@ pub fn mount_view_session(
     if !view.reads_session() {
         return;
     }
-    let session = mount_session(store, view.module(), view.natives(), view.native(), root);
+    let session = mount_session(
+        store,
+        view.module(),
+        view.natives(),
+        view.native(),
+        root,
+        view.assets(),
+    );
     if let Some(session) = session {
         view.attach_session(&session);
     }

@@ -108,6 +108,32 @@ impl NativeValue for Ticks {
     }
 }
 
+/// A glTF model asset a native takes or returns ([`SchemaTy::ModelAsset`]):
+/// the resource id of the file `asset("….glb")` named, its path's hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModelRef(pub u64);
+
+impl NativeValue for ModelRef {
+    const TY: SchemaTy = SchemaTy::ModelAsset;
+
+    fn from_value(value: &Value) -> Option<ModelRef> {
+        let Value::Agg(asset) = value else {
+            return None;
+        };
+        match &asset.fields[..] {
+            [Value::Int(id)] => Some(ModelRef(id.cast_unsigned())),
+            _ => None,
+        }
+    }
+
+    fn into_value(self) -> Value {
+        Value::Agg(Rc::new(crate::value::Aggregate {
+            tag: 0,
+            fields: alloc::vec![Value::Int(self.0.cast_signed())].into(),
+        }))
+    }
+}
+
 /// A value of a generic native's type parameter `I` ([`SchemaTy::Generic`]),
 /// untyped: the compiler checked it against the call's type argument.
 #[derive(Debug, Clone)]
