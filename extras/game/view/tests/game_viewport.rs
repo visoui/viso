@@ -10,6 +10,12 @@ use viso::ui::{
     StateStore, TextEdits, VirtualLists,
 };
 
+/// Runs the games this test starts in the frame, ticking on the frame that
+/// sends the tick (`threaded_session.rs` covers a simulation thread).
+fn inline() {
+    viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+}
+
 const TICK: f64 = 1.0 / 60.0;
 
 fn revision(store: &NodeStore, node: NodeId) -> u64 {
@@ -32,6 +38,7 @@ fn sync(store: &mut NodeStore) -> (Vec<usize>, usize) {
 
 #[test]
 fn a_viewport_draws_its_game_and_redraws_only_what_moved() {
+    inline();
     let mut store = NodeStore::new();
     let mut states = StateStore::new();
     let mut bindings = BindingTable::new();

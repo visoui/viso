@@ -2311,6 +2311,8 @@ mod tests {
 
     /// A window whose build `mount`s one view, its mount recorded.
     fn mounted(mount: impl FnOnce(&mut BuildCx<'_>) -> NodeId) -> WindowState {
+        // A dev run's games run inline, where its tools reach them.
+        viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
         let mut ws = WindowState::new(WindowId(1));
         ws.root = Some(build(&mut ws, mount));
         ws
@@ -5052,7 +5054,11 @@ mod tests {
                 ticks: 600,
                 ..viso_game::InputTape::new(0, 60)
             };
-            game.borrow_mut().scheduler_mut().play(tape).expect("plays");
+            game.borrow_mut()
+                .inline_mut()
+                .expect("a dev session runs inline")
+                .play(tape)
+                .expect("plays");
             ws.store.run_frame_clients(TICK);
 
             let faster = GAME.edit("steps += 1\n", "steps += 10\n");
@@ -5192,7 +5198,10 @@ mod tests {
                 Ok(SessionReply::Replayed { from: f, .. }) if f == from
             ));
 
-            game.borrow_mut().scheduler_mut().drop_history();
+            game.borrow_mut()
+                .inline_mut()
+                .expect("a dev session runs inline")
+                .drop_history();
             ask(&mut session, &mut host, &mut ws, replay(3, Some(1000)));
             assert_eq!(answered(&mut host).reply, Err(SessionRefusal::NoHistory));
         }

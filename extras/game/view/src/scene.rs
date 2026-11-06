@@ -478,7 +478,7 @@ impl WorldScene {
         let stage = scheduler.stage();
         let view = view.unwrap_or_else(|| stage.view());
         self.slots.sync(scheduler.world());
-        let alpha = scheduler.clock().alpha();
+        let alpha = scheduler.frame_alpha();
         let slots = &self.slots;
         let all = slots.slots();
         if self.bodies.len() < all.len() {
@@ -608,7 +608,7 @@ pub(crate) fn fill_viewport(target: SceneTarget<'_>, scheduler: &Scheduler, dt: 
         viewport.scene.invalidate();
     }
     let view = viewport.rig.map(|_| {
-        let alpha = scheduler.clock().alpha();
+        let alpha = scheduler.frame_alpha();
         viewport.camera.advance(dt, scheduler.world(), alpha);
         viewport.camera.view()
     });

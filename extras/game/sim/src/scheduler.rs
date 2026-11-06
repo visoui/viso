@@ -1516,6 +1516,14 @@ impl Scheduler {
         self.present_at(wall_dt, self.clock.time(), self.clock.alpha());
     }
 
+    /// The interpolation between the last two ticks the last frame
+    /// presented at: the clock's on an inline game, the one a simulation
+    /// thread's frame chose on its presentation side. What a viewport draws
+    /// the world at.
+    pub fn frame_alpha(&self) -> f32 {
+        object::<RenderFrame>(&self.cx.render_frame).alpha.get()
+    }
+
     /// [`present`](Self::present) at game time `time` and interpolation
     /// `alpha`, as a presentation side's clock gives them.
     pub(crate) fn present_at(&mut self, wall_dt: f64, time: f64, alpha: f32) {

@@ -406,9 +406,11 @@ fn simulate(
     }
 }
 
-/// Asks the scheduler to run the simulation thread ahead of background work:
-/// the user-interactive class on Apple platforms. Elsewhere the thread keeps
-/// the default priority.
+/// Asks the OS to run the simulation thread ahead of background work, best
+/// effort: the user-interactive QoS class on Apple platforms, the highest
+/// normal priority on Windows, and on Linux and Android a nice value of -4
+/// (Android's display priority, which an app may take). A refusal keeps the
+/// default priority.
 fn raise_priority() {
     #[cfg(target_vendor = "apple")]
     {
@@ -420,6 +422,34 @@ fn raise_priority() {
         // pointer and only fails for an invalid class.
         unsafe {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
+    #[cfg(windows)]
+    {
+        const THREAD_PRIORITY_HIGHEST: i32 = 2;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut core::ffi::c_void;
+            fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
+        }
+        // SAFETY: `GetCurrentThread` returns the calling thread's
+        // pseudo-handle, valid for this call, and `SetThreadPriority` only
+        // reads it and the priority.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const PRIO_PROCESS: i32 = 0;
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+        }
+        // SAFETY: on Linux the nice value is the thread's own, and `who` 0
+        // names the calling thread; it takes no pointer, and a refusal
+        // (without the right to raise it) changes nothing.
+        unsafe {
+            setpriority(PRIO_PROCESS, 0, -4);
         }
     }
 }

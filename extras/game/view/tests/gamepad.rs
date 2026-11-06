@@ -14,6 +14,12 @@ use viso_game_view::game_session;
 use viso_platform::backend::headless::HeadlessGamepads;
 use viso_platform::{GamepadButton, GamepadState, Rumble};
 
+/// Runs the games this test starts in the frame, ticking on the frame that
+/// sends the tick (`threaded_session.rs` covers a simulation thread).
+fn inline() {
+    viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+}
+
 thread_local! {
     static ROOT: Cell<Option<NodeId>> = const { Cell::new(None) };
 }
@@ -55,6 +61,7 @@ fn state(app: &viso::__test_support::DrivenApp<Game>, name: &str) -> Option<Valu
 
 #[test]
 fn a_pad_presses_the_games_actions_and_moves_it() {
+    inline();
     let pads = HeadlessGamepads::default();
     let pad = pads.connect("Test Pad");
     pads.set(pad, south(true));
@@ -99,6 +106,7 @@ fn a_pad_presses_the_games_actions_and_moves_it() {
 
 #[test]
 fn a_pad_that_goes_away_releases_what_it_held_and_is_no_longer_available() {
+    inline();
     let pads = HeadlessGamepads::default();
     let first = pads.connect("First");
     let second = pads.connect("Second");

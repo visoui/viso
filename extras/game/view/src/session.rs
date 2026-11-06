@@ -32,18 +32,19 @@ use viso_behavior::aot::NativeCode;
 use viso_behavior::input::{Key as GameKey, PadStick};
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
-use viso_behavior::{Budget, Module, Value, Vm};
+use viso_behavior::{Module, Value, Vm};
 use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
 use viso_game::kit::Cue;
 use viso_game::{
-    AudioLink, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap, Rebuild,
-    Scheduler, SystemFault, has_audio_systems,
+    AudioLink, Clock, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap,
+    Rebuild, Scheduler, SystemFault, has_audio_systems,
 };
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
 use viso_ui::{FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue};
 
+use crate::threaded::{SessionExecutor, Threaded, link_bare, session_executor};
 use viso_view::{
     MountCx, Proved, SessionHost, SessionRestore, SessionSwap, SharedSession, Staged, ViewSession,
     queue_session_fault as queue_fault,
@@ -117,6 +118,9 @@ pub fn install_game_audio(start: Option<GameAudioStart>) {
 pub enum GameReloadError {
     /// The candidate module does not link.
     Link(String),
+    /// The game did not start on its simulation thread, or a reload did not
+    /// take there: why, naming the system.
+    Thread(String),
     /// A system faulted building the candidate's instances, its start or its
     /// smoke tick, or the physics tier does not hold; the last good runs on.
     Game(GameError),
@@ -132,6 +136,7 @@ impl std::fmt::Display for GameReloadError {
                 fault.system, fault.tick, fault.fault
             ),
             GameReloadError::Game(GameError::Physics(tier)) => write!(f, "{tier:?}"),
+            GameReloadError::Thread(why) => f.write_str(why),
         }
     }
 }
@@ -145,9 +150,18 @@ pub fn describe_fault(module: &Module, fault: &SystemFault) -> String {
     format!("`{name}` faulted at tick {}: {}", fault.tick, fault.fault)
 }
 
+/// Where a session's game runs: in the frame, or on a simulation thread.
+// One a session, never moved after the start: the variants' sizes do not
+// matter.
+#[allow(clippy::large_enum_variant)]
+enum Game {
+    Inline(Scheduler),
+    Thread(Threaded),
+}
+
 /// A running game.
 pub struct GameSession {
-    scheduler: Scheduler,
+    game: Game,
     /// The module the running build was made from.
     module: Rc<Module>,
     /// The libraries the game's builds link against.
@@ -218,7 +232,8 @@ struct Observed {
 impl std::fmt::Debug for GameSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GameSession")
-            .field("tick", &self.scheduler.clock().tick())
+            .field("tick", &self.clock().tick())
+            .field("thread", &matches!(self.game, Game::Thread(_)))
             .field("audio", &self.audio.is_some())
             .finish_non_exhaustive()
     }
@@ -232,12 +247,7 @@ fn link(
     natives: &Natives,
     native: Option<&'static NativeCode>,
 ) -> Result<Vm, String> {
-    let grant: Vec<&str> = module.capabilities().iter().map(|c| &**c).collect();
-    let mut vm = Vm::new(Rc::clone(module), Budget::default());
-    vm.link(natives, &grant).map_err(|e| e.to_string())?;
-    if let Some(native) = native {
-        vm.install_native(native).map_err(|e| e.to_string())?;
-    }
+    let mut vm = link_bare(module, natives, native)?;
     if let Some(shared) = viso_view::installed_persistence() {
         vm.services_mut().insert(Persist::new(shared));
     }
@@ -246,7 +256,8 @@ fn link(
 
 impl GameSession {
     /// Starts the game `module`'s systems make, running `native`, the module
-    /// compiled to Rust, when given.
+    /// compiled to Rust, when given: on a simulation thread, or inline in a
+    /// dev run ([`set_session_executor`](crate::set_session_executor)).
     ///
     /// # Errors
     ///
@@ -270,16 +281,24 @@ impl GameSession {
         natives: Arc<Natives>,
         native: Option<&'static NativeCode>,
     ) -> Result<GameSession, GameReloadError> {
-        let vm = link(&module, &natives, native).map_err(GameReloadError::Link)?;
-        let mut scheduler =
-            Scheduler::new(vm).map_err(|fault| GameReloadError::Game(GameError::Fault(fault)))?;
-        // A replayed tape's patches link as the game's own build did.
-        let linking = Arc::clone(&natives);
-        scheduler.set_linker(Rc::new(move |module: Rc<Module>| {
-            link(&module, &linking, None)
-        }));
+        let game = match session_executor() {
+            SessionExecutor::Inline => {
+                let vm = link(&module, &natives, native).map_err(GameReloadError::Link)?;
+                let mut scheduler = Scheduler::new(vm)
+                    .map_err(|fault| GameReloadError::Game(GameError::Fault(fault)))?;
+                // A replayed tape's patches link as the game's own build did.
+                let linking = Arc::clone(&natives);
+                scheduler.set_linker(Rc::new(move |module: Rc<Module>| {
+                    link(&module, &linking, None)
+                }));
+                Game::Inline(scheduler)
+            }
+            SessionExecutor::Thread => Game::Thread(
+                Threaded::start(&module, &natives, native).map_err(GameReloadError::Thread)?,
+            ),
+        };
         let mut session = GameSession {
-            scheduler,
+            game,
             module,
             natives,
             native,
@@ -291,21 +310,94 @@ impl GameSession {
             observed: Vec::new(),
             control: GameControl::new(),
         };
-        if let Some(seconds) = viso_view::session_history() {
-            session.scheduler.keep_history(seconds);
+        if let (Some(seconds), Some(game)) = (viso_view::session_history(), session.inline_mut()) {
+            game.keep_history(seconds);
         }
         session.start_audio();
         Ok(session)
     }
 
-    /// The running game.
+    /// The game as the frame shows it: the running game when it runs
+    /// inline, the presentation side of one on a simulation thread — the
+    /// world as last shown, the systems' states, the stage.
     pub fn scheduler(&self) -> &Scheduler {
-        &self.scheduler
+        match &self.game {
+            Game::Inline(game) => game,
+            Game::Thread(threaded) => threaded.sim.presenter(),
+        }
     }
 
-    /// The running game, to drive or inspect it.
-    pub fn scheduler_mut(&mut self) -> &mut Scheduler {
-        &mut self.scheduler
+    /// [`scheduler`](Self::scheduler), to give it input or take its stage.
+    fn shown_mut(&mut self) -> &mut Scheduler {
+        match &mut self.game {
+            Game::Inline(game) => game,
+            Game::Thread(threaded) => threaded.sim.presenter_mut(),
+        }
+    }
+
+    /// The running game when it runs inline, to drive or inspect it between
+    /// two frames: what the dev tools reach into; `None` on a simulation
+    /// thread ([`with`](Self::with)).
+    pub fn inline_mut(&mut self) -> Option<&mut Scheduler> {
+        match &mut self.game {
+            Game::Inline(game) => Some(game),
+            Game::Thread(_) => None,
+        }
+    }
+
+    /// Runs `f` on the running game wherever it runs, and returns what it
+    /// returns; on a simulation thread it waits for the ticks sent so far:
+    /// for tests and tools, never a frame's path.
+    pub fn with<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&mut Scheduler) -> R + Send + 'static,
+    ) -> R {
+        match &mut self.game {
+            Game::Inline(game) => f(game),
+            Game::Thread(threaded) => threaded.sim.with(f),
+        }
+    }
+
+    /// Whether the ticks run on a simulation thread.
+    pub fn on_thread(&self) -> bool {
+        matches!(self.game, Game::Thread(_))
+    }
+
+    /// Waits until the simulation thread ran and published every tick the
+    /// clock sent, and shows them; nothing inline. For tests and tools.
+    pub fn catch_up(&mut self) {
+        if let Game::Thread(threaded) = &mut self.game {
+            threaded.sim.catch_up();
+        }
+    }
+
+    /// The clock: the frames' ticks, pause and slow motion.
+    pub fn clock(&self) -> &Clock {
+        match &self.game {
+            Game::Inline(game) => game.clock(),
+            Game::Thread(threaded) => threaded.sim.clock(),
+        }
+    }
+
+    fn clock_mut(&mut self) -> &mut Clock {
+        match &mut self.game {
+            Game::Inline(game) => game.clock_mut(),
+            Game::Thread(threaded) => threaded.sim.clock_mut(),
+        }
+    }
+
+    /// Runs one frame of `wall_dt` seconds: the ticks the clock owes and
+    /// every `FrameUpdate`.
+    fn frame(&mut self, wall_dt: f64) {
+        match &mut self.game {
+            Game::Inline(game) => {
+                game.frame(wall_dt);
+            }
+            Game::Thread(threaded) => {
+                threaded.sim.frame(wall_dt);
+                threaded.apply_writes();
+            }
+        }
     }
 
     /// The module the running build was made from.
@@ -316,13 +408,13 @@ impl GameSession {
     /// The value of state `state` of system `system`, as the running build
     /// holds it: what `viso game peek <session> System.state` reads.
     pub fn state(&self, system: &str, state: &str) -> Option<Value> {
-        let module = self.scheduler.vm().module();
+        let module = self.scheduler().vm().module();
         let (index, layout) = module.systems().iter().enumerate().find_map(|(i, s)| {
             let layout = module.layout(s.component);
             (&*layout.name == system).then_some((i, layout))
         })?;
         let slot = layout.state(state)?;
-        self.scheduler.instance(index).states().get(slot).cloned()
+        self.scheduler().instance(index).states().get(slot).cloned()
     }
 
     /// The control a view pauses the game through.
@@ -380,7 +472,7 @@ impl GameSession {
         let SessionRead::System { system, function } = query else {
             return None;
         };
-        let module = self.scheduler.vm().module();
+        let module = self.scheduler().vm().module();
         module.systems().iter().enumerate().find_map(|(at, s)| {
             let layout = module.layout(s.component);
             (*layout.name == **system)
@@ -394,11 +486,11 @@ impl GameSession {
     /// fault keeps the last value.
     fn run_query(&mut self, at: usize) {
         let observed = &self.observed[at];
-        let clock = self.scheduler.clock();
+        let (paused, tick) = (self.clock().paused(), self.clock().tick());
         let value = match (observed.standard, observed.target) {
-            (Some(Standard::Paused), _) => Ok(Value::bool(clock.paused())),
-            (Some(Standard::Tick), _) => Ok(Value::Int(clock.tick() as i64)),
-            (None, Some((system, chunk))) => self.scheduler.query(system, chunk),
+            (Some(Standard::Paused), _) => Ok(Value::bool(paused)),
+            (Some(Standard::Tick), _) => Ok(Value::Int(tick as i64)),
+            (None, Some((system, chunk))) => self.shown_mut().query(system, chunk),
             (None, None) => return,
         };
         let observed = &mut self.observed[at];
@@ -467,17 +559,32 @@ impl GameSession {
     ///
     /// The fault of a system that could not be created or of the start: the
     /// game runs on as it was, unrecorded.
-    pub fn record(&mut self) -> Result<(), SystemFault> {
-        self.scheduler.rebuild_world(Rebuild::Fresh)?;
-        self.scheduler.record();
+    pub fn record(&mut self) -> Result<(), SessionRefusal> {
+        let module = Rc::clone(&self.module);
+        let game = self.inline_mut().ok_or_else(|| {
+            SessionRefusal::Fault(
+                "the game runs on a simulation thread, which records no tape".into(),
+            )
+        })?;
+        game.rebuild_world(Rebuild::Fresh)
+            .map_err(|fault| SessionRefusal::Fault(describe_fault(&module, &fault)))?;
+        game.record();
         self.reported = None;
         Ok(())
+    }
+
+    /// The running game when it runs inline.
+    fn inline(&self) -> Option<&Scheduler> {
+        match &self.game {
+            Game::Inline(game) => Some(game),
+            Game::Thread(_) => None,
+        }
     }
 
     /// Stops recording and returns the tape through the last tick run;
     /// `None` when not recording.
     pub fn stop_recording(&mut self) -> Option<InputTape> {
-        self.scheduler.stop_recording()
+        self.inline_mut()?.stop_recording()
     }
 
     /// Starts the module's audio on the installed device, if it has audio
@@ -500,8 +607,10 @@ impl GameSession {
     /// the audio systems it renders through `link`, when given.
     pub fn attach_audio(&mut self, link: Option<AudioLink>, device: Box<dyn GameAudioDevice>) {
         self.audio_systems = link.is_some();
+        // The frame delivers the audio events, and the Presentation
+        // commands that send to the audio systems run on its side.
         if let Some(link) = link {
-            self.scheduler.attach_audio(link);
+            self.shown_mut().attach_audio(link);
         }
         self.audio = Some(device);
     }
@@ -509,7 +618,11 @@ impl GameSession {
     /// Hands the sounds the game cued since the last frame to the device,
     /// in the order cued; without one they are dropped.
     fn play_cues(&mut self) {
-        let mut stage = self.scheduler.stage_mut();
+        let shown = match &mut self.game {
+            Game::Inline(game) => game,
+            Game::Thread(threaded) => threaded.sim.presenter_mut(),
+        };
+        let mut stage = shown.stage_mut();
         let cues = stage.drain_cues();
         match &mut self.audio {
             Some(audio) => cues.for_each(|cue| audio.play(cue)),
@@ -521,8 +634,14 @@ impl GameSession {
     /// output, the app going to the background or the window closing; what
     /// did not store is queued for [`take_persist_reports`](viso_view::take_persist_reports).
     pub fn suspend(&mut self) {
-        self.scheduler.suspend();
-        viso_view::queue_persist_reports(self.scheduler.take_persist_reports());
+        let reports = match &mut self.game {
+            Game::Inline(game) => {
+                game.suspend();
+                game.take_persist_reports()
+            }
+            Game::Thread(threaded) => threaded.suspend(),
+        };
+        viso_view::queue_persist_reports(reports);
         if let Some(audio) = &mut self.audio
             && !self.audio_held
         {
@@ -548,10 +667,19 @@ impl GameSession {
         self.audio.is_some()
     }
 
+    /// Whether the game reaches audio systems on the device: a link is
+    /// attached to the side that runs its frames.
+    pub fn audio_linked(&mut self) -> bool {
+        self.shown_mut().audio().is_some()
+    }
+
     /// The faults the systems raised since the frame loop last reported
     /// them to [`take_session_faults`](viso_view::take_session_faults).
     pub fn take_faults(&mut self) -> Vec<SystemFault> {
-        self.scheduler.take_faults()
+        match &mut self.game {
+            Game::Inline(game) => game.take_faults(),
+            Game::Thread(threaded) => threaded.sim.take_faults(),
+        }
     }
 
     /// Queues the faults raised since the last frame for
@@ -561,29 +689,31 @@ impl GameSession {
         if let Some(audio) = &mut self.audio {
             audio.collect();
         }
-        if let Some(link) = self.scheduler.audio() {
+        let seen = self.audio_faults;
+        let audio = self.shown_mut().audio().and_then(|link| {
             let status = link.status();
-            if status.faults() != self.audio_faults {
-                self.audio_faults = status.faults();
-                if let Some(fault) = status.take_fault() {
-                    let module = self.scheduler.vm().module();
-                    let name = module
-                        .systems()
-                        .get(fault.system)
-                        .map_or("an audio system", |s| &*module.layout(s.component).name);
-                    queue_fault(format!(
-                        "`{name}` faulted on the audio thread: {}",
-                        fault.fault
-                    ));
-                }
+            (status.faults() != seen).then(|| (status.faults(), status.take_fault()))
+        });
+        if let Some((faults, fault)) = audio {
+            self.audio_faults = faults;
+            if let Some(fault) = fault {
+                let module = self.scheduler().vm().module();
+                let name = module
+                    .systems()
+                    .get(fault.system)
+                    .map_or("an audio system", |s| &*module.layout(s.component).name);
+                queue_fault(format!(
+                    "`{name}` faulted on the audio thread: {}",
+                    fault.fault
+                ));
             }
         }
-        let faults = self.scheduler.take_faults();
+        let faults = self.take_faults();
         for fault in &faults {
             let key = (fault.system, fault.code);
             if self.reported != Some(key) {
                 self.reported = Some(key);
-                queue_fault(describe_fault(self.scheduler.vm().module(), fault));
+                queue_fault(describe_fault(self.scheduler().vm().module(), fault));
             }
         }
     }
@@ -619,6 +749,21 @@ impl GameSession {
         vm: Vm,
         rebuild: Option<Rebuild>,
     ) -> Result<SessionSwap, GameReloadError> {
+        if let Game::Thread(threaded) = &mut self.game {
+            // Each side links its own VM from the module.
+            drop(vm);
+            if rebuild.is_some() {
+                return Err(GameReloadError::Thread(
+                    "a game on a simulation thread reloads its logic, not its World".into(),
+                ));
+            }
+            threaded.reload(&module).map_err(GameReloadError::Thread)?;
+            self.took(module);
+            return Ok(SessionSwap {
+                tick: self.clock().tick(),
+                ..SessionSwap::default()
+            });
+        }
         let prepared = self.prepare(vm, rebuild)?;
         Ok(self.commit(module, prepared, 0))
     }
@@ -636,9 +781,14 @@ impl GameSession {
         vm: Vm,
         rebuild: Option<Rebuild>,
     ) -> Result<PreparedSwap, GameReloadError> {
+        let Some(game) = self.inline_mut() else {
+            return Err(GameReloadError::Thread(
+                "a game on a simulation thread swaps whole, not in two halves".into(),
+            ));
+        };
         match rebuild {
-            Some(keep) => self.scheduler.prepare_rebuild(vm, keep),
-            None => self.scheduler.prepare_reload(vm),
+            Some(keep) => game.prepare_rebuild(vm, keep),
+            None => game.prepare_reload(vm),
         }
         .map_err(GameReloadError::Game)
     }
@@ -646,25 +796,39 @@ impl GameSession {
     /// Commits the swap [`prepare`](Self::prepare) proved from `module` as
     /// dev revision `revision` (0 off a dev session), the audio systems
     /// swapping with it; a recording tape records it.
+    ///
+    /// # Panics
+    ///
+    /// On a simulation thread, where no swap is prepared.
     pub fn commit(
         &mut self,
         module: Rc<Module>,
         prepared: PreparedSwap,
         revision: u64,
     ) -> SessionSwap {
-        let swap = match self.scheduler.commit_swap(prepared, revision) {
+        let game = self
+            .inline_mut()
+            .expect("only an inline game prepares a swap");
+        let swap = match game.commit_swap(prepared, revision) {
             Committed::Rebuilt { characters } => SessionSwap {
-                tick: self.scheduler.clock().tick(),
+                tick: game.clock().tick(),
                 characters,
                 ..SessionSwap::default()
             },
             Committed::Reloaded(restored) => SessionSwap {
-                tick: self.scheduler.clock().tick(),
+                tick: game.clock().tick(),
                 carried: restored.states + restored.locals,
                 reset: restored.mismatched + restored.missing,
                 characters: 0,
             },
         };
+        self.took(module);
+        swap
+    }
+
+    /// Follows a swap to `module`'s build: the queries, the reported faults
+    /// and the audio systems.
+    fn took(&mut self, module: Rc<Module>) {
         self.module = module;
         self.native = None;
         self.reported = None;
@@ -686,12 +850,13 @@ impl GameSession {
             // A reload that adds audio systems starts them.
             None => self.start_audio(),
         }
-        swap
     }
 
     /// Puts back the build [`prepare`](Self::prepare) displaced.
     pub fn abort(&mut self, prepared: PreparedSwap) {
-        self.scheduler.abort_swap(prepared);
+        if let Some(game) = self.inline_mut() {
+            game.abort_swap(prepared);
+        }
     }
 }
 
@@ -760,9 +925,9 @@ impl FrameClient for GameClient {
     fn frame(&mut self, dt: f64) {
         let mut session = self.0.borrow_mut();
         if let Some(paused) = session.control.take() {
-            session.scheduler.clock_mut().set_paused(paused);
+            session.clock_mut().set_paused(paused);
         }
-        session.scheduler.frame(dt);
+        session.frame(dt);
         session.play_cues();
         session.report_faults();
         session.refresh();
@@ -773,7 +938,7 @@ impl FrameClient for GameClient {
         let session = self.0.borrow();
         let dt = self.1;
         scenes.under(owner, |target| {
-            crate::scene::fill_viewport(target, &session.scheduler, dt)
+            crate::scene::fill_viewport(target, session.scheduler(), dt)
         });
     }
 
@@ -787,22 +952,23 @@ impl FrameClient for GameClient {
         let Some(key) = game_key(key) else {
             return false;
         };
-        let scheduler = &mut self.0.borrow_mut().scheduler;
-        scheduler.key(key, pressed);
-        scheduler.binds_key(key)
+        let mut session = self.0.borrow_mut();
+        let shown = session.shown_mut();
+        shown.key(key, pressed);
+        shown.binds_key(key)
     }
 
     fn release_input(&mut self) {
-        self.0.borrow_mut().scheduler.release_input();
+        self.0.borrow_mut().shown_mut().release_input();
         self.2.release();
     }
 
     fn gamepad(&mut self, event: &GamepadEvent) {
-        self.2.apply(event, &mut self.0.borrow_mut().scheduler);
+        self.2.apply(event, self.0.borrow_mut().shown_mut());
     }
 
     fn take_rumble(&mut self) -> Option<Rumble> {
-        let cue = self.0.borrow_mut().scheduler.stage_mut().take_rumble()?;
+        let cue = self.0.borrow_mut().shown_mut().stage_mut().take_rumble()?;
         Some(Rumble {
             strong: cue.strong,
             weak: cue.weak,
@@ -811,7 +977,7 @@ impl FrameClient for GameClient {
     }
 
     fn wants_frame(&self) -> bool {
-        !self.0.borrow().scheduler.clock().paused()
+        !self.0.borrow().clock().paused()
     }
 
     fn suspend(&mut self) {
@@ -969,7 +1135,7 @@ impl ViewSession for GameSession {
     }
 
     fn refuses_patch(&self) -> Option<(&'static str, &'static str)> {
-        self.scheduler.replaying().then_some((
+        self.inline().is_some_and(Scheduler::replaying).then_some((
             viso_dev_protocol::wire::NACK_REPLAYING,
             "the game replays a tape, so it takes no live patch",
         ))
@@ -1005,18 +1171,20 @@ impl ViewSession for GameSession {
     }
 
     fn keep_history(&mut self, seconds: u32) {
-        if !self.scheduler.keeps_history() {
-            self.scheduler.keep_history(seconds);
+        if let Some(game) = self.inline_mut()
+            && !game.keeps_history()
+        {
+            game.keep_history(seconds);
         }
     }
 
     fn snapshot(&self) -> Option<Vec<u8>> {
-        Some(self.scheduler.snapshot().encode())
+        Some(self.inline()?.snapshot().encode())
     }
 
     fn restore(&mut self, snapshot: &[u8]) -> Option<SessionRestore> {
         let snapshot = GameSnapshot::decode(snapshot).ok()?;
-        let restored = self.scheduler.restore(&snapshot);
+        let restored = self.inline_mut()?.restore(&snapshot);
         Some(SessionRestore {
             tick: snapshot.tick(),
             states: restored.states,
@@ -1029,14 +1197,14 @@ impl ViewSession for GameSession {
         let value = self
             .state(system, state)
             .ok_or(SessionRefusal::UnknownState)?;
-        Ok((value, self.scheduler.clock().tick()))
+        Ok((value, self.clock().tick()))
     }
 
     fn start_recording(&mut self, span: RecordSpan) -> Result<u64, SessionRefusal> {
-        if self.scheduler.replaying() {
+        if self.inline().is_some_and(Scheduler::replaying) {
             return Err(SessionRefusal::Replaying);
         }
-        if self.scheduler.recording() {
+        if self.inline().is_some_and(Scheduler::recording) {
             return Err(SessionRefusal::Recording);
         }
         let ticks = match span {
@@ -1045,14 +1213,12 @@ impl ViewSession for GameSession {
                 .saturating_mul(u64::from(self.module.tick_rate()))
                 .div_ceil(1000),
         };
-        if let Err(fault) = self.record() {
-            return Err(SessionRefusal::Fault(describe_fault(&self.module, &fault)));
-        }
+        self.record()?;
         Ok(ticks.clamp(1, MAX_RECORD_TICKS))
     }
 
     fn finish_recording(&mut self, until: u64) -> Option<Result<Vec<u8>, SessionRefusal>> {
-        if self.scheduler.clock().tick() < until {
+        if self.clock().tick() < until {
             return None;
         }
         Some(
@@ -1063,8 +1229,11 @@ impl ViewSession for GameSession {
     }
 
     fn replay_start(&self, millis: Option<u64>) -> Result<u64, SessionRefusal> {
-        let (oldest, _) = self.scheduler.history().ok_or(SessionRefusal::NoHistory)?;
-        let now = self.scheduler.clock().tick();
+        let (oldest, _) = self
+            .inline()
+            .and_then(Scheduler::history)
+            .ok_or(SessionRefusal::NoHistory)?;
+        let now = self.clock().tick();
         let back = millis.map_or(u64::MAX, |ms| {
             ms.saturating_mul(u64::from(self.module.tick_rate()))
                 .div_ceil(1000)
@@ -1074,7 +1243,8 @@ impl ViewSession for GameSession {
 
     fn replay_from(&mut self, tick: u64) -> Result<(u64, u64), SessionRefusal> {
         let replayed = self
-            .scheduler
+            .inline_mut()
+            .ok_or(SessionRefusal::NoHistory)?
             .replay_from(tick)
             .map_err(|_| SessionRefusal::NoHistory)?;
         Ok((replayed.from, replayed.ticks))

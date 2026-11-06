@@ -18,6 +18,7 @@ mod audio;
 mod scene;
 mod session;
 mod sheet;
+mod threaded;
 mod viewport;
 
 use viso_view::{SessionHost, WidgetImpl};
@@ -31,6 +32,7 @@ pub use session::{
     describe_fault, game_session, install_game_audio, mount_game,
 };
 pub use sheet::render as render_sheet;
+pub use threaded::{SessionExecutor, set_session_executor};
 pub use viso_game;
 pub use viso_game::NATIVES;
 

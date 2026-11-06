@@ -13,8 +13,16 @@ use viso_game_view::game_session;
 
 const TICK: f64 = 1.0 / 60.0;
 
+/// Runs the games this test starts in the frame: the frame loop and the
+/// input reach them on the tick they are sent (`threaded_session.rs` covers
+/// a simulation thread).
+fn inline() {
+    viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+}
+
 #[test]
 fn a_mounted_game_runs_on_the_frame_loop_until_its_root_goes() {
+    inline();
     let mut store = NodeStore::new();
     let mut states = StateStore::new();
     let mut bindings = BindingTable::new();
@@ -80,6 +88,7 @@ fn a_mounted_game_runs_on_the_frame_loop_until_its_root_goes() {
 
 #[test]
 fn a_view_macro_hud_reads_its_game() {
+    inline();
     let mut store = NodeStore::new();
     let mut states = StateStore::new();
     let mut bindings = BindingTable::new();
@@ -122,6 +131,7 @@ fn a_view_macro_hud_reads_its_game() {
 }
 
 mod facade_loop {
+    use super::inline;
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -168,6 +178,7 @@ mod facade_loop {
 
     #[test]
     fn a_key_the_game_does_not_bind_reaches_the_shortcuts() {
+        inline();
         let step = Duration::from_secs_f64(1.0 / 60.0);
         let app = viso::__test_support::drive_scripted_frames::<Game>(
             vec![
@@ -201,6 +212,7 @@ mod facade_loop {
 
     #[test]
     fn the_frame_loop_ticks_the_game_and_hands_it_the_unfocused_keys() {
+        inline();
         let step = Duration::from_secs_f64(1.0 / 60.0);
         let app = viso::__test_support::drive_scripted_frames::<Game>(
             vec![key(true), key(false)],
@@ -227,6 +239,7 @@ mod facade_loop {
 
     #[test]
     fn escape_reaches_the_game_when_nothing_takes_it() {
+        inline();
         let step = Duration::from_secs_f64(1.0 / 60.0);
         let app = viso::__test_support::drive_scripted_frames::<Game>(
             vec![
@@ -247,6 +260,7 @@ mod facade_loop {
 }
 
 mod audio {
+    use super::inline;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -343,6 +357,7 @@ system Synth implements AudioProcess {
 
     #[test]
     fn a_game_starts_its_audio_when_a_reload_adds_it_and_swaps_it_after() {
+        inline();
         install_game_audio(Some(start));
         let mut store = NodeStore::new();
         let mut states = StateStore::new();
@@ -376,10 +391,7 @@ system Synth implements AudioProcess {
         swap(&session, true);
         assert_eq!(STARTS.with(Cell::get), 2, "the reload added a synth");
         assert!(session.borrow().has_audio());
-        assert!(
-            session.borrow_mut().scheduler_mut().audio().is_some(),
-            "linked"
-        );
+        assert!(session.borrow_mut().audio_linked(), "linked");
 
         swap(&session, true);
         assert_eq!(RELOADS.with(Cell::get), 1, "swapped on the running device");
@@ -437,6 +449,7 @@ system Synth implements AudioProcess {
 
     #[test]
     fn the_sounds_a_game_cues_reach_its_device_once_each() {
+        inline();
         install_game_audio(Some(speak));
         let mut store = NodeStore::new();
         let mut states = StateStore::new();
@@ -461,7 +474,7 @@ system Synth implements AudioProcess {
             "a game that cues sounds opens one"
         );
         assert!(
-            session.borrow_mut().scheduler_mut().audio().is_none(),
+            !session.borrow_mut().audio_linked(),
             "no audio system to link"
         );
         for _ in 0..3 {

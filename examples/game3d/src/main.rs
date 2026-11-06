@@ -464,7 +464,7 @@ mod tests {
         let session = session.borrow();
         eprintln!(
             "{path}: tick {} mode {:?} left {:?} round {:?} ticks {:?} points {:?}",
-            session.scheduler().clock().tick(),
+            session.clock().tick(),
             session.state("Starfall", "mode"),
             session.state("Starfall", "ticks_left"),
             session.state("Starfall", "round"),

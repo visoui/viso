@@ -10,6 +10,12 @@ use support::{Rt, origin};
 use viso_dsl::frontend::compile_file_in;
 use viso_game_view::game_session;
 
+/// Runs the games this test starts in the frame, ticking on the frame that
+/// sends the tick (`viso-game-view`'s `threaded_session.rs` covers a simulation thread).
+fn inline() {
+    viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+}
+
 const TICK: f64 = 1.0 / 60.0;
 
 const SOURCE: &str = r#"
@@ -79,7 +85,7 @@ fn plays(mut rt: Rt) {
     tick(&mut rt);
     let root = rt.root.expect("mounted");
     let session = game_session(&rt.store, root).expect("the root runs the game");
-    assert!(session.borrow().scheduler().clock().paused());
+    assert!(session.borrow().clock().paused());
     assert_eq!(rt.region(2).len(), 1, "the paused banner shows");
     for _ in 0..4 {
         tick(&mut rt);
@@ -96,18 +102,21 @@ fn plays(mut rt: Rt) {
 
 #[test]
 fn a_hud_reads_and_pauses_its_game_under_hot_reload() {
+    inline();
     link_game();
     plays(Rt::mount(SOURCE));
 }
 
 #[test]
 fn a_packaged_hud_reads_and_pauses_its_game() {
+    inline();
     link_game();
     plays(Rt::packaged(SOURCE));
 }
 
 #[test]
 fn a_reload_keeps_the_hud_on_the_running_game() {
+    inline();
     link_game();
     let mut rt = Rt::mount(SOURCE);
     for _ in 0..4 {
@@ -130,6 +139,7 @@ fn codes(source: &str) -> Vec<String> {
 
 #[test]
 fn a_misused_query_or_game_is_reported() {
+    inline();
     link_game();
     let with = |system: &str, view: &str| {
         format!(
