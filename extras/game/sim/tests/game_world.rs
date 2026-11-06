@@ -971,3 +971,87 @@ export system Pad implements FixedUpdate {
     game.step(1);
     assert_eq!(state(&game, "Pad", "held"), Value::bool(false));
 }
+
+/// Characters spread over the ground, walking out and bumping into each
+/// other and the walls.
+const ROAMERS: &str = "
+export system Roam implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(60.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(0.0f32, 0.5f32, 9.0f32)));
+        for i in 0..40 {
+            let at = Vec3F32::new(((i * 7) % 23) as F32 - 11.0f32, 0.9f32, ((i * 5) % 17) as F32 - 8.0f32);
+            cx.spawn(Bundle::player().at(at).tag(GameTag::enemy));
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        let s = if (frame.tick() / 50) % 2 == 0 { 4.0 } else { -4.0 };
+        for id in frame.world.tagged(GameTag::enemy) {
+            frame.world.walk(id, s, s * 0.5);
+        }
+    }
+}
+";
+
+fn roamers(cell: Option<f32>) -> Scheduler {
+    let cell = cell.map(|c| viso_behavior::CellSize::new(c).expect("a cell size"));
+    let module = Rc::unwrap_or_clone(module(&format!("{IMPORTS}{ROAMERS}"))).with_cell_size(cell);
+    seeded(Rc::new(module), 7).expect("a started game")
+}
+
+/// Each entity's position, by id.
+fn poses(game: &Scheduler) -> Vec<(EntityId, [u32; 3])> {
+    let mut out: Vec<_> = game
+        .world()
+        .entities()
+        .into_iter()
+        .filter_map(|id| Some((id, game.world().position(id)?.to_array().map(f32::to_bits))))
+        .collect();
+    out.sort_by_key(|(id, _)| (id.index(), id.generation()));
+    out
+}
+
+#[test]
+fn regions_group_rows_and_the_game_stays_deterministic() {
+    let (mut one, mut cells, mut twin) = (roamers(None), roamers(Some(4.0)), roamers(Some(4.0)));
+    let mut moves = 0;
+    for _ in 0..240 {
+        one.step(1);
+        cells.step(1);
+        twin.step(1);
+        assert_eq!(one.counters().region_moves, 0, "one region");
+        moves += cells.counters().region_moves;
+        assert_eq!(cells.counters().region_moves, twin.counters().region_moves);
+        assert_eq!(cells.snapshot().hash(), twin.snapshot().hash());
+    }
+    // Their walks do not hang on the order a query lists them in, so the
+    // regions change nothing they do.
+    assert_eq!(poses(&one), poses(&cells));
+    assert!(moves > 40, "they crossed cells: {moves}");
+    assert!(cells.counters().tables > one.counters().tables);
+    // A snapshot carries the regions: restored, the game goes on alike.
+    let snapshot = cells.snapshot();
+    cells.step(60);
+    let after = cells.snapshot().hash();
+    cells.restore(&snapshot);
+    cells.step(60);
+    assert_eq!(cells.snapshot().hash(), after);
+    let mut fresh = roamers(Some(4.0));
+    fresh.restore(&GameSnapshot::decode(&snapshot.encode()).expect("decodes"));
+    fresh.step(60);
+    assert_eq!(fresh.snapshot().hash(), after, "a saved game resumes");
+    // The same game regrouped by another build: the next tick regroups it.
+    let mut wider = roamers(Some(16.0));
+    wider.restore(&snapshot);
+    wider.step(60);
+    one.step(60);
+    assert_eq!(poses(&wider), poses(&one));
+    let store = wider.world().store();
+    let grid = store.grid().expect("a grid");
+    assert_eq!(grid.cell, 16.0);
+    for id in wider.world().entities() {
+        let [x, _, z] = at(&wider, id);
+        let region = store.region_of(id).expect("alive");
+        assert!(grid.stays(region, x, z), "{id:?} at {x} {z} in {region}");
+    }
+}

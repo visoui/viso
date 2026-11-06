@@ -47,10 +47,11 @@ pub use super::entity::EntityId;
 use super::kit::Model;
 use super::kit::steer::{self, Control, Routes, Steer};
 use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
-use alloc::sync::Arc;
 use crate::storage::{
-    Commands, Component, ComponentId, Resource, ResourceId, Stamp, Store, TableId, Txn, UndoLog,
+    Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, Stamp, Store, TableId, Txn,
+    UndoLog,
 };
+use alloc::sync::Arc;
 
 mod bodies;
 mod components;
@@ -1507,6 +1508,31 @@ impl GameWorld {
             b.touch_slot(slot);
         }
         b.store_back(&mut store, self.ids);
+    }
+
+    /// Groups the rows by the `cell`-metre cells their world position stands
+    /// in (one region without a cell size), moving each entity that left its
+    /// region; returns the moves. A root's position is its `Transform`'s, a
+    /// child's its `GlobalTransform`'s.
+    pub(super) fn group(&self, cell: Option<viso_behavior::CellSize>) -> u32 {
+        let mut store = self.store.borrow_mut();
+        let want = cell.map(|c| c.get());
+        if store.grid().map(|g| g.cell) != want {
+            const {
+                assert!(
+                    core::mem::offset_of!(Transform, at)
+                        == core::mem::offset_of!(GlobalTransform, at)
+                )
+            };
+            let offset = core::mem::offset_of!(Transform, at) as u32;
+            let ids = self.ids;
+            store.set_grid(
+                want.map(|c| {
+                    RegionGrid::new(c, ids.transform, offset).nested(ids.parent, ids.global)
+                }),
+            );
+        }
+        store.regroup()
     }
 
     /// Brings `GlobalTransform` in line with `Transform` along `Parent` for

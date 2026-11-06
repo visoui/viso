@@ -406,6 +406,7 @@ pub struct Module {
     pub(crate) net: NetModel,
     /// The contacts a tick delivers to its `CollisionListener`s at most.
     pub(crate) max_contacts: u32,
+    pub(crate) cell_size: Option<CellSize>,
     pub(crate) migrators: Box<[Migrator]>,
     /// The closures compiled to column kernels, by chunk.
     pub(crate) kernels: Box<[Kernel]>,
@@ -429,6 +430,26 @@ pub const DEFAULT_TICK_RATE: u32 = 60;
 /// The contacts a tick delivers at most when the module sets no
 /// `[simulation] max_contacts`.
 pub const DEFAULT_MAX_CONTACTS: u32 = 1024;
+
+/// The side of a world's cells, in metres (`[world] cell_size`): finite and
+/// above 0.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct CellSize(f32);
+
+// A cell size is never NaN, so equality is total.
+impl Eq for CellSize {}
+
+impl CellSize {
+    /// `metres` as a cell size, when it is one.
+    pub fn new(metres: f32) -> Option<CellSize> {
+        (metres.is_finite() && metres > 0.0).then_some(CellSize(metres))
+    }
+
+    /// The side in metres.
+    pub const fn get(self) -> f32 {
+        self.0
+    }
+}
 
 /// The order a tick hands the contacts that began to its
 /// `CollisionListener`s (`[simulation] collision_delivery`).
@@ -521,6 +542,7 @@ impl Module {
             collision_delivery: CollisionDelivery::EventMajor,
             net: NetModel::None,
             max_contacts: DEFAULT_MAX_CONTACTS,
+            cell_size: None,
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),
@@ -798,6 +820,13 @@ impl Module {
 
     /// The module delivering at most `max` contacts a tick to its
     /// `CollisionListener`s (`[simulation] max_contacts`), at least 1.
+    /// The module whose world groups rows by cells of the ground plane;
+    /// `None` keeps one region.
+    pub fn with_cell_size(mut self, cell: Option<CellSize>) -> Module {
+        self.cell_size = cell;
+        self
+    }
+
     pub fn with_max_contacts(mut self, max: u32) -> Module {
         self.max_contacts = max.max(1);
         self
@@ -1051,6 +1080,10 @@ impl Module {
 
     /// The contacts a tick delivers at most (`[simulation] max_contacts`):
     /// a tick's hook fuel is at most its hooks and these, each a call's.
+    pub fn cell_size(&self) -> Option<CellSize> {
+        self.cell_size
+    }
+
     pub fn max_contacts(&self) -> u32 {
         self.max_contacts
     }

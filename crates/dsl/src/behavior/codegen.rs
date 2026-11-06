@@ -95,6 +95,7 @@ impl Program {
             module = module.with_simulation_profile(determinism, delivery);
         }
         module = module.with_net(self.net);
+        module = module.with_cell_size(self.cell_size);
         if let Some(max) = self.max_contacts {
             module = module.with_max_contacts(max);
         }

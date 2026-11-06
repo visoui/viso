@@ -519,6 +519,11 @@ impl ProgramBuilder {
     }
 
     /// Sets the contacts a tick delivers at most.
+    /// Sets the world's cell size.
+    pub(crate) fn cell_size(&mut self, cell: Option<viso_behavior::CellSize>) {
+        self.program.cell_size = cell;
+    }
+
     pub(crate) fn max_contacts(&mut self, max: u32) {
         self.program.max_contacts = Some(max);
     }

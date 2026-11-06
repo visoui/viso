@@ -7,7 +7,11 @@
 //! - `herd`: 100k entities whose `Pos` a `.vs` system moves every tick (the
 //!   lowered build), a world written everywhere.
 //!
-//! These are the numbers the paged world (ADR 0065) is measured against.
+//! `statics/cells64` is `statics` grouped by 64-metre cells. `herd`'s `Pos`
+//! is no world position, so its rows stay in one region whatever the cell
+//! (and its lowered build is for the module without one).
+//!
+//! These are the numbers the paged world is measured against.
 //! Run release: `cargo bench -p viso-game --bench game_baseline`.
 
 use std::rc::Rc;
@@ -45,7 +49,7 @@ export system Level implements Startup + FixedUpdate {
 }
 "#;
 
-fn game(source: &str, native: bool) -> Scheduler {
+fn game(source: &str, native: bool, cell: Option<f32>) -> Scheduler {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -63,7 +67,8 @@ fn game(source: &str, native: bool) -> Scheduler {
     );
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
-    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    let module = compiled.behavior.bytecode().expect("bytecode");
+    let module = Rc::new(module.with_cell_size(cell.and_then(viso_behavior::CellSize::new)));
     let budget = Budget {
         instructions: 1 << 40,
         memory: 1 << 34,
@@ -89,7 +94,16 @@ fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
     // holds the pages the ticks after it rewrote.
     let world = game.world().store().bytes();
     game.keep_history(10);
-    game.step(600);
+    let mut moves = 0;
+    for _ in 0..600 {
+        game.step(1);
+        moves += game.counters().region_moves;
+    }
+    println!(
+        "{name}: {:.2} region moves a tick, {} tables",
+        moves as f64 / 600.0,
+        game.counters().tables
+    );
     let (_, kept) = game.history().expect("a history");
     println!(
         "{name}: world pages {:.1} MB; dev history of {kept} snapshots holds {:.1} MB beyond it",
@@ -136,12 +150,10 @@ fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
 }
 
 fn bench(c: &mut Criterion) {
-    scene(c, "statics", game(STATICS, false));
-    scene(
-        c,
-        "herd",
-        game(include_str!("../tests/native/herd.vs"), true),
-    );
+    scene(c, "statics", game(STATICS, false, None));
+    scene(c, "statics/cells64", game(STATICS, false, Some(64.0)));
+    let herd = include_str!("../tests/native/herd.vs");
+    scene(c, "herd", game(herd, true, None));
 }
 
 criterion_group! {

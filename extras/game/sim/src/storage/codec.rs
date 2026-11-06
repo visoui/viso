@@ -347,7 +347,8 @@ impl Store {
             for c in &table.meta.components {
                 enc.write_varint(u64::from(c.0));
             }
-            enc.write_varint(u64::from(table.meta.shift));
+            // A table of region 0 encodes as before regions.
+            enc.write_varint(u64::from(table.meta.shift) | u64::from(table.meta.region) << 8);
             enc.write_varint(u64::from(table.len()));
             for p in 0..table.pages() {
                 enc.write_varint(table.entity_page(p).stamp().0);
@@ -575,7 +576,12 @@ fn restore_into(
             for _ in 0..k {
                 set.push(dec.read_count(components.len().saturating_sub(1))?);
             }
-            let shift = dec.read_count(20)? as u32;
+            let at = dec.position();
+            let packed = dec.read_varint()?;
+            let (shift, region) = ((packed & 0xff) as u32, (packed >> 8) as u32);
+            if shift > 20 || packed >> 40 != 0 {
+                return Err(DecodeError::Malformed { offset: at });
+            }
             let rows = dec.read_count(u32::MAX as usize)?;
             out.set.clear();
             out.set
@@ -585,7 +591,7 @@ fn restore_into(
                 }));
             out.set.sort_unstable();
             out.set.dedup();
-            let t = out.table_for_set() as usize;
+            let t = out.table_for_set(region) as usize;
             // A table restored whole, into pages of as many rows, takes its
             // pages as they were, stamps included.
             let fresh = out.tables[t].len() == 0 && out.tables[t].meta.shift == shift;

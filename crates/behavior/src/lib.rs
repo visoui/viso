@@ -71,7 +71,7 @@ mod wire;
 
 pub use memo::Reads;
 pub use module::{
-    Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
+    Body, BodyReads, CellSize, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
     ComponentEffect, DEFAULT_MAX_CONTACTS, DEFAULT_TICK_RATE, DerivedField, DerivedType, EffectRun,
     Migrator, Module, NativeImport, NetModel, PersistSlot, ResourceLoad, SnapshotSlot, Span,
     StableId, System, TaskPolicy, VerifyError,

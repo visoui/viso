@@ -55,6 +55,9 @@ pub struct TargetProfile {
     /// The contacts a tick delivers to its `CollisionListener`s at most
     /// (`[simulation] max_contacts`), at least 1: what bounds a tick's fuel.
     pub max_contacts: u32,
+    /// The world's cell size in metres (`[world] cell_size`); `None` keeps
+    /// one region.
+    pub cell_size: Option<viso_behavior::CellSize>,
     /// A release build, which removes debug draw.
     pub release: bool,
     /// The capabilities the package is granted (`[package] capabilities`).
@@ -92,6 +95,7 @@ impl Default for TargetProfile {
             collision_delivery: viso_behavior::CollisionDelivery::EventMajor,
             net: viso_behavior::NetModel::None,
             max_contacts: viso_behavior::DEFAULT_MAX_CONTACTS,
+            cell_size: None,
             release: false,
             capabilities: CapabilitySet::new(),
             a11y_strict: false,

@@ -668,6 +668,8 @@ pub struct Program {
     /// The contacts a tick delivers at most (`[simulation] max_contacts`);
     /// `None` for the default.
     pub max_contacts: Option<u32>,
+    /// The world's cell size (`[world] cell_size`), in metres.
+    pub cell_size: Option<viso_behavior::CellSize>,
     /// The native library whose session runs its systems; `None` without
     /// systems.
     pub session: Option<String>,

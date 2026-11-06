@@ -872,3 +872,112 @@ fn a_pending_part_is_the_last_one_given_and_forgotten_by_a_truncate() {
     c.clear();
     assert_eq!(c.pending_part::<Pos>(ids[7]), None);
 }
+
+fn at(x: f32, z: f32) -> Pos {
+    Pos {
+        at: Vec3::new(x, 0.0, z),
+    }
+}
+
+/// A store grouping `Pos` by 10-metre cells.
+fn gridded() -> (Store, ComponentId) {
+    let mut s = Store::new();
+    let c = s.register::<Pos>().unwrap();
+    s.set_grid(Some(RegionGrid::new(10.0, c, 0)));
+    (s, c)
+}
+
+#[test]
+fn rows_group_by_the_cell_they_stand_in() {
+    let (mut s, _) = gridded();
+    let a = s.spawn(at(1.0, 1.0));
+    let b = s.spawn(at(25.0, -3.0));
+    let c = s.spawn(at(2.0, 8.0));
+    let d = s.spawn(Hp { alive: true, hp: 1 });
+    let cell = |x, z| RegionGrid::region(x, z);
+    assert_eq!(s.region_of(a), Some(cell(0, 0)));
+    assert_eq!(s.region_of(b), Some(cell(2, -1)));
+    assert_eq!(s.region_of(c), s.region_of(a), "one cell, one table");
+    assert_eq!(s.region_of(d), Some(NO_REGION), "no position");
+    assert_eq!(s.tables(), 3 + 1, "the empty table and three");
+    assert_eq!(RegionGrid::cell(cell(2, -1)), Some((2, -1)));
+    assert_eq!(s.regroup(), 0, "spawned in place");
+    // Losing the position leaves the grid.
+    s.remove::<Pos>(c);
+    assert_eq!(s.region_of(c), Some(NO_REGION));
+}
+
+#[test]
+fn an_entity_moves_once_past_the_margin_and_in_id_order() {
+    let (mut s, _) = gridded();
+    let a = s.spawn(at(5.0, 5.0));
+    let b = s.spawn(at(6.0, 5.0));
+    s.regroup();
+    s.set_stamp(Stamp(5));
+    // Within the margin (1.25 m) past the edge: it stays.
+    s.get_mut::<Pos>(b).unwrap().at.x = 11.0;
+    assert_eq!(s.regroup(), 0);
+    assert_eq!(s.region_of(b), Some(RegionGrid::region(0, 0)));
+    // Past it: it moves, then stays as it wobbles back over the edge.
+    s.set_stamp(Stamp(6));
+    s.get_mut::<Pos>(b).unwrap().at.x = 11.5;
+    s.get_mut::<Pos>(a).unwrap().at.z = -1.5;
+    assert_eq!(s.regroup(), 2);
+    assert_eq!(s.region_of(b), Some(RegionGrid::region(1, 0)));
+    assert_eq!(s.region_of(a), Some(RegionGrid::region(0, -1)));
+    s.set_stamp(Stamp(7));
+    s.get_mut::<Pos>(b).unwrap().at.x = 9.0;
+    assert_eq!(s.regroup(), 0, "hysteresis");
+    // The same moves in another order reach the same store.
+    let (mut t, _) = gridded();
+    let a2 = t.spawn(at(5.0, 5.0));
+    let b2 = t.spawn(at(6.0, 5.0));
+    t.regroup();
+    t.set_stamp(Stamp(6));
+    t.get_mut::<Pos>(a2).unwrap().at.z = -1.5;
+    t.get_mut::<Pos>(b2).unwrap().at.x = 11.5;
+    assert_eq!(t.regroup(), 2);
+    t.set_stamp(Stamp(7));
+    t.get_mut::<Pos>(b2).unwrap().at.x = 9.0;
+    assert_eq!(t.hash(), s.hash());
+}
+
+#[test]
+fn a_regroup_reads_only_the_pages_written_since() {
+    let (mut s, _) = gridded();
+    let ids: Vec<_> = (0..2000)
+        .map(|i| s.spawn(at((i % 7) as f32, 0.0)))
+        .collect();
+    s.regroup();
+    s.set_stamp(Stamp(3));
+    assert_eq!(s.regroup(), 0, "nothing written");
+    // Only the written page is read.
+    s.get_mut::<Pos>(ids[1500]).unwrap().at.x = 40.0;
+    assert_eq!(s.regroup(), 1);
+    assert_eq!(s.region_of(ids[1500]), Some(RegionGrid::region(4, 0)));
+}
+
+#[test]
+fn one_region_hashes_and_encodes_as_before_and_regions_round_trip() {
+    let mut plain = Store::new();
+    plain.register::<Pos>().unwrap();
+    let (mut s, _) = gridded();
+    for i in 0..50 {
+        plain.spawn(at(i as f32 * 3.0, 0.0));
+        s.spawn(at(i as f32 * 3.0, 0.0));
+    }
+    // Without a grid nothing moves; with one, the rows sit in 15 regions.
+    assert_eq!(plain.regroup(), 0);
+    assert_eq!(plain.tables(), 2);
+    assert_eq!(s.tables(), 1 + 15, "the empty table and a region a cell");
+    assert_ne!(plain.hash(), s.hash(), "the regions are in the hash");
+    for store in [&plain, &s] {
+        let (back, _) = store.restore(&store.encode()).unwrap();
+        assert_eq!(back.hash(), store.hash());
+        assert_eq!(back.encode(), store.encode());
+    }
+    // Dropping the grid folds every row back into region 0, in id order.
+    s.set_grid(None);
+    assert_eq!(order(&s), order(&plain));
+    s.each::<Pos>(|id, _| assert_eq!(s.region_of(id), Some(NO_REGION)));
+}

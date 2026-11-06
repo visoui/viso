@@ -158,6 +158,7 @@ pub const KEYS: &[&str] = &[
     "simulation.collision_delivery",
     "simulation.net",
     "simulation.max_contacts",
+    "world.cell_size",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -457,6 +458,12 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             .max_contacts
             .map(|r| r.map(|r| Value::Integer(r.into()))),
         Value::Integer(defaults::MAX_CONTACTS.into()),
+    );
+    push_value(
+        &mut push,
+        "world.cell_size",
+        m.world.cell_size.map(|c| c.map(|c| Value::Number(c.get()))),
+        Value::Text("none".into()),
     );
     let surface = &m.test.surface;
     push_value(

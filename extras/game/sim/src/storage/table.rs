@@ -31,6 +31,8 @@ pub(crate) struct TableMeta {
     pub(crate) columns: Box<[(ComponentId, u32)]>,
     /// `R = 1 << shift` rows per page.
     pub(crate) shift: u32,
+    /// The region its rows are in.
+    pub(crate) region: u32,
 }
 
 impl TableMeta {
@@ -38,6 +40,7 @@ impl TableMeta {
     /// one's record size.
     pub(crate) fn new(
         components: Box<[ComponentId]>,
+        region: u32,
         size: impl Fn(ComponentId) -> u32,
     ) -> TableMeta {
         let mut columns = Vec::new();
@@ -58,6 +61,7 @@ impl TableMeta {
             column,
             columns: columns.into(),
             shift,
+            region,
         }
     }
 

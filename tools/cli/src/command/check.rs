@@ -801,6 +801,11 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
             .simulation
             .max_contacts
             .map_or(TargetProfile::default().max_contacts, |max| max.value),
+        cell_size: project
+            .manifest
+            .world
+            .cell_size
+            .and_then(|cell| viso_dsl::hir::CellSize::new(cell.value.get() as f32)),
         release: false,
         capabilities: {
             let mut granted = CapabilitySet::new();

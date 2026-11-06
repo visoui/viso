@@ -115,6 +115,7 @@ impl Module {
             NetModel::Server => 2,
         });
         enc.write_varint(u64::from(self.max_contacts()));
+        enc.write_u32(self.cell_size().map_or(0, |c| c.get().to_bits()));
         write_list(&mut enc, self.migrators(), |enc, m| {
             enc.write_str(&m.from);
             m.param.encode(enc);
@@ -229,6 +230,14 @@ impl Module {
         if max_contacts == 0 {
             return Err(DecodeError::Malformed { offset }.into());
         }
+        let offset = dec.position();
+        let cell_size = match dec.read_u32()? {
+            0 => None,
+            bits => match crate::CellSize::new(f32::from_bits(bits)) {
+                Some(cell) => Some(cell),
+                None => return Err(DecodeError::Malformed { offset }.into()),
+            },
+        };
         let migrators = read_list(&mut dec, |dec| {
             Ok(Migrator {
                 from: read_text(dec, keep)?,
@@ -280,6 +289,7 @@ impl Module {
                 m.with_simulation_profile(determinism, delivery)
                     .with_net(net)
                     .with_max_contacts(max_contacts)
+                    .with_cell_size(cell_size)
             })
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_kernels(kernels))
@@ -1462,6 +1472,12 @@ mod tests {
         assert_eq!(decoded.theme("Dark"), Some(3));
         assert_eq!(decoded.theme("Light"), None);
         assert_eq!(decoded, module);
+        assert_eq!(decoded.cell_size(), None);
+        let cell = crate::CellSize::new(64.0);
+        let gridded = sample().with_cell_size(cell);
+        assert_eq!(Module::decode(&gridded.encode()).unwrap().cell_size(), cell);
+        assert_eq!(crate::CellSize::new(0.0), None);
+        assert_eq!(crate::CellSize::new(f32::INFINITY), None);
     }
 
     #[test]
@@ -1543,6 +1559,7 @@ mod tests {
             collision_delivery: module.collision_delivery(),
             net: module.net(),
             max_contacts: module.max_contacts(),
+            cell_size: module.cell_size(),
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),

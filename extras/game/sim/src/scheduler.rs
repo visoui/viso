@@ -251,6 +251,7 @@ pub struct Scheduler {
     rows_uploaded: core::cell::Cell<u64>,
     /// The contacts the last tick dropped over `[simulation] max_contacts`.
     contacts_dropped: u64,
+    region_moves: u64,
     instances: Vec<Instance>,
     hooks: Hooks,
     cx: Contexts,
@@ -384,6 +385,7 @@ impl Scheduler {
             fuel_warnings: Vec::new(),
             rows_uploaded: core::cell::Cell::new(0),
             contacts_dropped: 0,
+            region_moves: 0,
             build: build_hash(&module),
             vm,
             hooks: Hooks::of(&module),
@@ -833,6 +835,7 @@ impl Scheduler {
             return Err(fault);
         }
         self.world.propagate();
+        self.region_moves = self.world.group(self.vm.module().cell_size()).into();
         Ok(())
     }
 
@@ -1081,6 +1084,7 @@ impl Scheduler {
             pages: self.tick_pages,
             rows_uploaded: self.rows_uploaded.get(),
             contacts_dropped: self.contacts_dropped,
+            region_moves: self.region_moves,
             tables: store.tables(),
             history_bytes: self.history_bytes(),
         }
@@ -1705,6 +1709,7 @@ impl Scheduler {
         self.systems.hold_awake(false);
         self.vm.defer_presentation(false);
         self.world.propagate();
+        self.region_moves = self.world.group(self.vm.module().cell_size()).into();
         self.delivering.clear();
         self.deliver_commands(tick);
         self.clock.finish_tick();
@@ -2219,6 +2224,9 @@ pub struct GameCounters {
     /// `game.contacts_dropped`: the contacts the last tick did not deliver,
     /// over `[simulation] max_contacts`.
     pub contacts_dropped: u64,
+    /// `game.region_moves`: the entities the last tick moved to another
+    /// region of `[world] cell_size`.
+    pub region_moves: u64,
     /// `game.tables`: the world's tables.
     pub tables: usize,
     /// `game.history_bytes`: what the dev history holds beyond the world.

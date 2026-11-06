@@ -15,6 +15,7 @@ use super::event::EventQueue;
 use super::hash::{Hasher, column_hash, page_hash, words_hash};
 use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
 use super::page::{PageRef, Pool};
+use super::region::{NO_REGION, RegionGrid};
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
 use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
@@ -86,7 +87,8 @@ const UNSAVED: u64 = 1;
 /// to when it gains or loses a component.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Index {
-    pub(crate) tables: BTreeMap<Box<[ComponentId]>, u32>,
+    /// By component set, then region.
+    pub(crate) tables: BTreeMap<Box<[ComponentId]>, BTreeMap<u32, u32>>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
 }
 
@@ -101,9 +103,13 @@ pub struct Store {
     pub(crate) resources: Vec<WriteCell<Option<ResourceSlot>>>,
     pub(crate) events: Vec<WriteCell<EventQueue>>,
     pub(crate) stamp: Stamp,
+    /// How rows group by position, if they do.
+    pub(crate) grid: Option<RegionGrid>,
     /// The parts of the spawn being applied.
     scratch: Vec<(ComponentId, *const u8)>,
     pub(super) set: Vec<ComponentId>,
+    /// The moves a regroup found.
+    moves: Vec<(EntityId, u32)>,
 }
 
 // SAFETY: `scratch` holds pointers only while a spawn applies, under
@@ -123,8 +129,10 @@ impl Clone for Store {
             resources: Vec::new(),
             events: Vec::new(),
             stamp: self.stamp,
+            grid: self.grid,
             scratch: Vec::new(),
             set: Vec::new(),
+            moves: Vec::new(),
         };
         store.clone_from(self);
         store
@@ -141,6 +149,7 @@ impl Clone for Store {
         self.resources.clone_from(&other.resources);
         self.events.clone_from(&other.events);
         self.stamp = other.stamp;
+        self.grid = other.grid;
     }
 }
 
@@ -197,10 +206,12 @@ impl Store {
             resources: Vec::new(),
             events: Vec::new(),
             stamp: Stamp(0),
+            grid: None,
             scratch: Vec::new(),
             set: Vec::new(),
+            moves: Vec::new(),
         };
-        store.table_for_set();
+        store.table_for_set(NO_REGION);
         store
     }
 
@@ -414,7 +425,16 @@ impl Store {
         self.scratch.dedup_by_key(|&mut (c, _)| c);
         self.set.clear();
         self.set.extend(self.scratch.iter().map(|&(c, _)| c));
-        let t = self.table_for_set();
+        // Bundles placed by position go to their regions one by one.
+        if self
+            .grid
+            .is_some_and(|g| self.set.binary_search(&g.component).is_ok())
+        {
+            self.scratch.clear();
+            ids.extend(bundles.map(|b| self.spawn(b)));
+            return;
+        }
+        let t = self.table_for_set(NO_REGION);
         let stamp = self.stamp;
         // Each column, its part's offset in a `B` and its record size.
         let parts: Vec<(usize, usize, usize)> = self
@@ -489,7 +509,8 @@ impl Store {
         self.scratch.dedup_by_key(|&mut (c, _)| c);
         self.set.clear();
         self.set.extend(self.scratch.iter().map(|&(c, _)| c));
-        let t = self.table_for_set();
+        let region = self.spawn_region();
+        let t = self.table_for_set(region);
         let stamp = self.stamp;
         let table = &mut self.tables[t as usize];
         let id = match reserved {
@@ -620,18 +641,139 @@ impl Store {
     }
 
     /// The table of the components in `set`, made if new.
-    pub(super) fn table_for_set(&mut self) -> u32 {
-        if let Some(&t) = self.index.tables.get(self.set.as_slice()) {
+    pub(super) fn table_for_set(&mut self, region: u32) -> u32 {
+        if let Some(&t) = self
+            .index
+            .tables
+            .get(self.set.as_slice())
+            .and_then(|regions| regions.get(&region))
+        {
             return t;
         }
         let t = self.tables.len() as u32;
         let set: Box<[ComponentId]> = self.set.as_slice().into();
         let registry = &self.registry;
-        let meta = TableMeta::new(set.clone(), |c| registry.layout(c).size);
+        let meta = TableMeta::new(set.clone(), region, |c| registry.layout(c).size);
         self.tables
             .push(Table::new(Arc::new(meta), |c| registry.is_tracked(c)));
-        Arc::make_mut(&mut self.index).tables.insert(set, t);
+        Arc::make_mut(&mut self.index)
+            .tables
+            .entry(set)
+            .or_default()
+            .insert(region, t);
         t
+    }
+
+    /// The region a spawn of the parts in `scratch` goes to: its position's
+    /// when the store groups by position and the parts hold one.
+    fn spawn_region(&self) -> u32 {
+        let Some(grid) = self.grid else {
+            return NO_REGION;
+        };
+        let part = |c| self.scratch.iter().find(|&&(p, _)| p == c);
+        let source = grid.source(|c| part(c).is_some());
+        match source.and_then(part) {
+            // SAFETY: the part is a record of the grid's component while the
+            // spawn applies, its position a `Vec3` at `offset`.
+            Some(&(_, at)) => unsafe { grid_region(&grid, at) },
+            None => NO_REGION,
+        }
+    }
+
+    /// Groups rows by position from now on (`Some`): rows already placed
+    /// move at the next [`regroup`](Self::regroup), which then reads every
+    /// page. `None` moves every row to region 0 now.
+    pub fn set_grid(&mut self, grid: Option<RegionGrid>) {
+        let had = self.grid.is_some();
+        self.grid = grid.map(|g| RegionGrid { seen: None, ..g });
+        if had && self.grid.is_none() {
+            // Without a grid every row is in region 0.
+            let mut moves = core::mem::take(&mut self.moves);
+            moves.clear();
+            for table in self.tables.iter().filter(|t| t.meta.region != NO_REGION) {
+                for p in 0..table.pages() {
+                    moves.extend(table.entities(p).iter().map(|&id| (id, NO_REGION)));
+                }
+            }
+            moves.sort_unstable_by_key(|&(id, _)| (id.index(), id.generation()));
+            for &(id, _) in &moves {
+                self.move_to_region(id, NO_REGION);
+            }
+            self.moves = moves;
+        }
+    }
+
+    pub fn grid(&self) -> Option<RegionGrid> {
+        self.grid
+    }
+
+    /// Moves each entity that left its region's cell by more than the
+    /// margin to the region it is in, in id order, reading only the pages
+    /// of the position written since the last regroup. Returns the moves.
+    pub fn regroup(&mut self) -> u32 {
+        let Some(grid) = self.grid else {
+            return 0;
+        };
+        let mut moves = core::mem::take(&mut self.moves);
+        moves.clear();
+        for table in &self.tables {
+            let source = grid.source(|c| table.meta.has(c));
+            let Some(column) = source.and_then(|c| table.meta.column(c)) else {
+                continue;
+            };
+            let size = table.meta.columns[column].1 as usize;
+            for p in 0..table.pages() {
+                let page = table.column_page(column, p);
+                if grid.seen.is_some_and(|seen| page.stamp() < seen) {
+                    continue;
+                }
+                let ids = table.entities(p);
+                for (r, &id) in ids.iter().enumerate() {
+                    // SAFETY: row `r` of the page is a record of the grid's
+                    // component.
+                    let (x, z) = unsafe { grid_point(&grid, page.ptr().add(r * size)) };
+                    if grid.stays(table.meta.region, x, z) {
+                        continue;
+                    }
+                    let to = grid.region_of(x, z);
+                    if to != table.meta.region {
+                        moves.push((id, to));
+                    }
+                }
+            }
+        }
+        moves.sort_unstable_by_key(|&(id, _)| (id.index(), id.generation()));
+        for &(id, region) in &moves {
+            self.move_to_region(id, region);
+        }
+        let n = moves.len() as u32;
+        self.moves = moves;
+        if let Some(g) = &mut self.grid {
+            g.seen = Some(self.stamp);
+        }
+        n
+    }
+
+    /// Moves `id`'s row to the table of its components in `region`.
+    pub fn move_to_region(&mut self, id: EntityId, region: u32) -> bool {
+        let Some(at) = self.at(id) else {
+            return false;
+        };
+        let from = &self.tables[at.table as usize].meta;
+        if from.region == region {
+            return true;
+        }
+        self.set.clear();
+        self.set.extend_from_slice(&from.components);
+        let to = self.table_for_set(region);
+        self.move_entity(id, at, to);
+        true
+    }
+
+    /// The region `id`'s row is in.
+    pub fn region_of(&self, id: EntityId) -> Option<u32> {
+        let at = self.at(id)?;
+        Some(self.tables[at.table as usize].meta.region)
     }
 
     /// The table an entity of `from` moves to on gaining (`add`) or losing
@@ -640,15 +782,20 @@ impl Store {
         if let Some(&t) = self.index.edges.get(&(from, component, add)) {
             return t;
         }
+        let meta = &self.tables[from as usize].meta;
+        // An entity that loses its position has no region.
+        let region = match self.grid {
+            Some(grid) if !add && component == grid.component => NO_REGION,
+            _ => meta.region,
+        };
         self.set.clear();
-        let components = &self.tables[from as usize].meta.components;
         self.set
-            .extend(components.iter().copied().filter(|&c| c != component));
+            .extend(meta.components.iter().copied().filter(|&c| c != component));
         if add {
             let at = self.set.partition_point(|&c| c < component);
             self.set.insert(at, component);
         }
-        let t = self.table_for_set();
+        let t = self.table_for_set(region);
         Arc::make_mut(&mut self.index)
             .edges
             .insert((from, component, add), t);
@@ -909,14 +1056,16 @@ impl Store {
             split: Vec::new(),
         };
         let marker = |c: &ComponentId| self.registry.layout(*c).size == 0;
-        let mut groups: BTreeMap<Vec<ComponentId>, (usize, usize, Vec<ComponentId>)> =
-            BTreeMap::new();
+        // By region and data components: the tables, the sparse ones, the
+        // markers splitting them.
+        type Group = (usize, usize, Vec<ComponentId>);
+        let mut groups: BTreeMap<(u32, Vec<ComponentId>), Group> = BTreeMap::new();
         for table in &self.tables {
             let sparse = table.len() > 0 && table.len() < table.rows_per_page();
             stats.sparse += usize::from(sparse);
             let m = &table.meta.components;
             let data: Vec<ComponentId> = m.iter().copied().filter(|c| !marker(c)).collect();
-            let group = groups.entry(data).or_default();
+            let group = groups.entry((table.meta.region, data)).or_default();
             group.0 += 1;
             group.1 += usize::from(sparse);
             for c in m.iter().copied().filter(marker) {
@@ -1264,7 +1413,8 @@ impl Store {
         self.directory.hash(&mut h);
         h.word(self.tables.len() as u64);
         for table in &self.tables {
-            h.word(table.meta.components.len() as u64);
+            // A table of region 0 hashes as before regions.
+            h.word(table.meta.components.len() as u64 | u64::from(table.meta.region) << 32);
             for &c in &table.meta.components {
                 h.bytes(self.registry.layout(c).name.as_bytes());
             }
@@ -1575,4 +1725,28 @@ impl<T: Component> Drop for Mut<'_, T> {
             }
         }
     }
+}
+
+/// The ground-plane point of the position at `record`.
+///
+/// # Safety
+///
+/// `record` is a record of `grid`'s component.
+unsafe fn grid_point(grid: &RegionGrid, record: *const u8) -> (f32, f32) {
+    // SAFETY: the caller's: an `F32` x at `offset`, z eight bytes on.
+    unsafe {
+        let at = record.add(grid.offset as usize).cast::<f32>();
+        (at.read_unaligned(), at.add(2).read_unaligned())
+    }
+}
+
+/// The region of the position at `record`.
+///
+/// # Safety
+///
+/// As [`grid_point`].
+unsafe fn grid_region(grid: &RegionGrid, record: *const u8) -> u32 {
+    // SAFETY: the caller's.
+    let (x, z) = unsafe { grid_point(grid, record) };
+    grid.region_of(x, z)
 }

@@ -416,6 +416,37 @@ pub struct Simulation {
     pub max_contacts: Option<Spanned<u32>>,
 }
 
+/// `[world]`: the game world's layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct World {
+    /// `cell_size`: the side, in metres, of the ground-plane cells the
+    /// world groups its entities by; one region when absent.
+    pub cell_size: Option<Spanned<CellSize>>,
+}
+
+/// A world cell's side in metres: finite, above 0 and at most
+/// [`CellSize::MAX`].
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct CellSize(f64);
+
+// A cell size is never NaN, so equality is total.
+impl Eq for CellSize {}
+
+impl CellSize {
+    /// The largest cell: a hundred kilometres.
+    pub const MAX: f64 = 100_000.0;
+
+    /// `value` as a cell size, when it is one.
+    pub fn new(value: f64) -> Option<CellSize> {
+        (value > 0.0 && value <= Self::MAX).then_some(CellSize(value))
+    }
+
+    /// The size in metres.
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
 /// Device pixels per logical pixel: finite, above 0 and at most
 /// [`SurfaceScale::MAX`].
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -1193,6 +1224,8 @@ pub struct Manifest {
     pub workspace: Workspace,
     /// `[simulation]`.
     pub simulation: Simulation,
+    /// `[world]`.
+    pub world: World,
     /// `[test]`.
     pub test: Test,
     /// `[i18n]`.
@@ -1588,6 +1621,7 @@ impl<'a> Reader<'a> {
                 "export",
                 "workspace",
                 "simulation",
+                "world",
                 "test",
                 "i18n",
                 "images",
@@ -1877,6 +1911,16 @@ impl<'a> Reader<'a> {
             None => Simulation::default(),
         };
 
+        let world = match self.table(root, "world") {
+            Some(t) => {
+                self.deny_unknown(t, &["cell_size"], "world");
+                World {
+                    cell_size: self.cell_size(t, "cell_size", "world"),
+                }
+            }
+            None => World::default(),
+        };
+
         let test = match self.table(root, "test") {
             Some(t) => {
                 self.deny_unknown(t, &["surface"], "test");
@@ -1920,6 +1964,7 @@ impl<'a> Reader<'a> {
             export,
             workspace,
             simulation,
+            world,
             test,
             i18n,
             images,
@@ -2881,6 +2926,36 @@ impl<'a> Reader<'a> {
                         format!(
                             "`{path}.{key}` is above 0 and at most {}",
                             SurfaceScale::MAX
+                        ),
+                    )
+                    .at(self.path)
+                    .span(span),
+                );
+                None
+            }
+        }
+    }
+
+    /// A cell size in metres, written as an integer or a float.
+    fn cell_size(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<CellSize>> {
+        let item = t.get(key)?;
+        let span = self.value_span(t, key, item);
+        let Some(value) = item
+            .as_float()
+            .or_else(|| item.as_integer().map(|n| n as f64))
+        else {
+            self.wrong_type(t, key, item, "a number", path);
+            return None;
+        };
+        match CellSize::new(value) {
+            Some(cell) => Some(Spanned::new(cell, span)),
+            None => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!(
+                            "`{path}.{key}` is a length in metres above 0 and at most {}",
+                            CellSize::MAX
                         ),
                     )
                     .at(self.path)
@@ -4244,6 +4319,30 @@ profile = "embedded-cpu"
             ));
             assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{bad}");
         }
+    }
+
+    #[test]
+    fn world_cell_size_is_a_positive_length() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[world]\ncell_size = 64\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(m.world.cell_size.unwrap().value.get(), 64.0);
+        let (m, _) = parse("[package]\nname = \"g\"\n[world]\ncell_size = 12.5\n");
+        assert_eq!(m.world.cell_size.unwrap().value.get(), 12.5);
+        assert!(
+            parse("[package]\nname = \"g\"\n")
+                .0
+                .world
+                .cell_size
+                .is_none()
+        );
+        for bad in ["0", "-3.0", "1e9", "\"big\""] {
+            let diags = errors(&format!(
+                "[package]\nname = \"g\"\n[world]\ncell_size = {bad}\n"
+            ));
+            assert!(!diags.is_empty(), "{bad}");
+        }
+        let diags = errors("[package]\nname = \"g\"\n[world]\nsize = 3\n");
+        assert!(!diags.is_empty(), "unknown key");
     }
 
     #[test]
