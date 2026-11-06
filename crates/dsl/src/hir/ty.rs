@@ -513,6 +513,8 @@ impl Ty {
                 .cloned()
                 .unwrap_or(Ty::Unknown),
             SchemaTy::TypeKey(_) => Ty::I64,
+            // A class of types, not one: derive checks match it by kind.
+            SchemaTy::UnitEnum => Ty::Unknown,
         }
     }
 

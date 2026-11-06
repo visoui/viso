@@ -581,3 +581,65 @@ fn sized_integer_fields_keep_their_ranges() {
     assert_eq!(store.field::<u32>(id, c, 1), Some(4_000_000_002));
     assert_eq!(store.field::<u64>(id, c, 2), Some(u64::MAX - 2));
 }
+
+const MOODS: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
+
+enum Mood { calm; wary; angry; }
+
+@derive(Component)
+record Temper { mood: Mood; level: I32 }
+
+system Moods implements FixedUpdate {
+    state ticks = 0
+
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        ticks += 1
+        if ticks == 1 {
+            let a = world.spawn(Bundle::player())
+            world.set(a, Temper { mood: Mood::calm, level: 0 })
+        } else {
+            for (id, t) in world.each::<Temper>() {
+                let next = match t.mood {
+                    Mood::calm => Mood::wary
+                    _ => Mood::angry
+                }
+                world.set(id, Temper { mood: next, level: t.level + 1 })
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_payload_free_enum_field_holds_its_variant() {
+    let mut game = Scheduler::new(vm(module(MOODS))).expect("start");
+    game.step(2);
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+    let store = game.world().store();
+    let c = store.component_named("main::Temper").expect("registered");
+    let kinds: Vec<FieldKind> = store.layout(c).fields.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FieldKind::U32, FieldKind::I32]);
+    let id = holders(&store, "main::Temper")[0];
+    assert_eq!(store.field::<u32>(id, c, 0), Some(1), "wary");
+    drop(store);
+    game.step(2);
+    let store = game.world().store();
+    assert_eq!(store.field::<u32>(id, c, 0), Some(2), "angry, and stays");
+    assert_eq!(store.field::<i32>(id, c, 1), Some(3));
+}
+
+#[test]
+fn an_enum_field_with_a_payload_is_e2201() {
+    let errors = errors(&format!(
+        "{PRELUDE}enum Shot {{ none; at(I64); }}\n@derive(Component)\nrecord Gun {{ shot: Shot }}\n"
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|(c, m)| c == "E2201" && m.contains("`shot` is not")),
+        "{errors:?}"
+    );
+}

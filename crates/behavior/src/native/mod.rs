@@ -243,6 +243,11 @@ pub enum SchemaTy {
     /// [`Module::derived`](crate::Module) order. A parameter type only, which
     /// the compiler fills: the call does not write it.
     TypeKey(u8),
+    /// Any enum of the compiled package whose variants carry nothing: its
+    /// value is the variant's index. A record derive's field type only
+    /// ([`NativeDerive::record`]), so a component may hold a state machine's
+    /// state.
+    UnitEnum,
 }
 
 impl fmt::Display for SchemaTy {
@@ -277,6 +282,7 @@ impl fmt::Display for SchemaTy {
             }
             SchemaTy::Generic(i) => write!(f, "G{i}"),
             SchemaTy::TypeKey(i) => write!(f, "TypeKey{i}"),
+            SchemaTy::UnitEnum => f.write_str("a payload-free enum"),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }

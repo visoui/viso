@@ -128,9 +128,7 @@ pub(super) fn table(
                     .iter()
                     .map(|f| DerivedField {
                         name: f.name.as_str().into(),
-                        ty: allowed
-                            .iter()
-                            .position(|t| *t == f.ty)
+                        ty: field_class(d.fields.unwrap_or(&[]), &allowed, &f.ty, &decls.types)
                             .map_or(u8::MAX, |i| i as u8),
                     })
                     .collect(),
@@ -138,6 +136,35 @@ pub(super) fn table(
         }
     }
     out
+}
+
+/// The index among a record derive's field types (`schema`, as types
+/// `allowed`) of the class a field of type `ty` falls in: its own type, or
+/// [`SchemaTy::UnitEnum`] for an enum of the package whose variants carry
+/// nothing.
+///
+/// [`SchemaTy::UnitEnum`]: viso_behavior::native::SchemaTy::UnitEnum
+fn field_class(
+    schema: &[viso_behavior::native::SchemaTy],
+    allowed: &[Ty],
+    ty: &Ty,
+    types: &crate::hir::infer::TypeSchemas,
+) -> Option<usize> {
+    use viso_behavior::native::SchemaTy;
+    let unit_enum = || match ty {
+        Ty::Named(symbol, args) if args.is_empty() => types.enums.get(symbol).is_some_and(|v| {
+            v.iter()
+                .all(|v| matches!(v.payload, crate::hir::infer::VariantPayload::Unit))
+        }),
+        _ => false,
+    };
+    schema
+        .iter()
+        .zip(allowed)
+        .position(|(class, allowed)| match class {
+            SchemaTy::UnitEnum => unit_enum(),
+            _ => allowed == ty,
+        })
 }
 
 /// The type `derive` stands for in a package deriving none.
@@ -328,7 +355,7 @@ fn check_record_fields(
     for field in fields {
         // An unresolved type is no component's either: the runtime lays
         // out every field it binds.
-        if allowed_tys.contains(&field.ty) {
+        if field_class(allowed, &allowed_tys, &field.ty, &env.decls.types).is_some() {
             continue;
         }
         let names: Vec<String> = allowed.iter().map(ToString::to_string).collect();
