@@ -126,15 +126,12 @@ impl EventQueue {
         }
     }
 
-    /// Hashes every kept event, its stamp and record, into `h`.
+    /// Hashes every kept event's record into `h`, in order.
     pub(crate) fn hash(&self, layout: &Layout, h: &mut Hasher, scratch: &mut Vec<u8>) {
         h.word(self.pages.len() as u64);
         for p in &self.pages {
             let hash = p.cached_hash().unwrap_or_else(|| {
                 let mut ph = Hasher::new(u64::from(p.len()));
-                for s in Self::stamps(p) {
-                    ph.word(s.0);
-                }
                 // SAFETY: the records follow the stamps in the page.
                 let records = unsafe { p.ptr().add(self.records()) };
                 // SAFETY: the page's first `len` records are written.
@@ -142,6 +139,16 @@ impl EventQueue {
                 p.cache_hash(ph.finish())
             });
             h.word(hash);
+        }
+    }
+
+    /// Hashes every kept event's stamp into `h`, in order.
+    pub(crate) fn hash_stamps(&self, h: &mut Hasher) {
+        h.word(self.pages.len() as u64);
+        for p in &self.pages {
+            for s in Self::stamps(p) {
+                h.word(s.0);
+            }
         }
     }
 

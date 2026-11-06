@@ -312,11 +312,28 @@ fn the_hash_follows_content_and_rehashes_only_written_pages() {
     assert_ne!(s.hash(), h0);
     s.get_mut::<Pos>(ids[10]).unwrap().at.x = 10.0;
 
-    // A write stamped later is another revision.
+    // A write stamped later holds the same content: only the full hash,
+    // which keeps the stamps, tells the two apart.
+    let full = before.full_hash();
+    assert_eq!(s.full_hash(), full);
     s.set_stamp(Stamp(1));
     s.get_mut::<Pos>(ids[10]).unwrap().at.x = 10.0;
-    assert_ne!(s.hash(), h0);
-    assert_eq!(before.hash(), h0);
+    assert_eq!(s.hash(), h0);
+    assert_ne!(s.full_hash(), full);
+    assert_eq!((before.hash(), before.full_hash()), (h0, full));
+    // So does an event sent later.
+    let mut later = before.clone();
+    later.set_stamp(Stamp(2));
+    let mut sooner = before.clone();
+    sooner.set_stamp(Stamp(1));
+    for s in [&mut later, &mut sooner] {
+        s.send(Hit {
+            who: ids[1],
+            damage: 2,
+        });
+    }
+    assert_eq!(later.hash(), sooner.hash());
+    assert_ne!(later.full_hash(), sooner.full_hash());
 
     let mut other = before.clone();
     other.despawn(ids[4999]);

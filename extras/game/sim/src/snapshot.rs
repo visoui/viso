@@ -212,12 +212,13 @@ impl GameSnapshot {
         })
     }
 
-    /// The snapshot hash: the world's Merkle hash ([`Store::hash`], whose
-    /// pages cache theirs, so after a tick only the pages it wrote are
-    /// hashed again) with the build, tick, random state, engine state and
-    /// Simulation states. Two runs of one build agree on it exactly when
-    /// their worlds, random states and Simulation states are bit for bit
-    /// equal.
+    /// The snapshot hash, a content hash: the world's ([`Store::hash`],
+    /// whose pages cache theirs, so after a tick only the pages it wrote are
+    /// hashed again) with the tick, random state, engine state and
+    /// Simulation states. It leaves out the build and every stamp: two runs
+    /// agree on it exactly when their worlds, random states and Simulation
+    /// states hold the same content, and a change to the module's encoding
+    /// moves it not. A snapshot checks its build on its own.
     pub fn hash(&self) -> u64 {
         self.hash_with(&mut Encoder::new(), &mut Vec::new())
     }
@@ -228,11 +229,21 @@ impl GameSnapshot {
     pub fn hash_with(&self, enc: &mut Encoder, scratch: &mut Vec<u8>) -> u64 {
         enc.clear();
         enc.write_raw(&MAGIC);
-        enc.write_u64(self.build);
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
         enc.write_u64(self.world.hash_with(scratch));
         self.write_rest(enc);
+        viso_ende::content_hash(enc.as_bytes())
+    }
+
+    /// The snapshot hash with the build and the world's stamps
+    /// ([`Store::full_hash`]): where two runs' snapshot hashes agree and
+    /// their next ticks part, this finds the stamp that differed. For tools.
+    pub fn full_hash(&self) -> u64 {
+        let mut enc = Encoder::new();
+        enc.write_u64(self.hash());
+        enc.write_u64(self.build);
+        enc.write_u64(self.world.full_hash());
         viso_ende::content_hash(enc.as_bytes())
     }
 

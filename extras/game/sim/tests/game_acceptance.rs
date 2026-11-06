@@ -691,9 +691,9 @@ export system Kitted implements QuickGame {
 
 /// The snapshot hashes `cross_platform` runs of `QUICK` and `KITTED` on
 /// `tape()` reach: every Tier-1 target must reproduce them bit for bit. A
-/// snapshot hash covers the build, so a change to the compiled module repins
-/// them.
-const CROSS_PLATFORM_HASHES: [u64; 2] = [0x4100_08c1_4f86_cea1, 0x2013_758c_0fc9_789c];
+/// snapshot hash is a content hash, without the build: a change to the
+/// module's encoding moves them not, only one to what the games compute.
+const CROSS_PLATFORM_HASHES: [u64; 2] = [0x2427_96d8_41cd_205e, 0xb22e_a476_69ea_1cca];
 
 #[test]
 fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {
@@ -705,4 +705,22 @@ fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {
         game.snapshot().hash()
     });
     assert_eq!(hashes, CROSS_PLATFORM_HASHES, "{hashes:#018x?}");
+}
+
+#[test]
+fn another_build_computing_the_same_reaches_the_same_snapshot_hash() {
+    let run = |source: &str| {
+        let mut game = game_with(&program(source), 0x5eed);
+        game.play(tape()).expect("plays");
+        game.step(60);
+        let snapshot = game.snapshot();
+        (game.build(), snapshot.hash(), snapshot.full_hash())
+    };
+    let (build, hash, full) = run(QUICK);
+    let extra = format!("{QUICK}\nfn unused(x: I64) -> I64 {{ x * 3 + 1 }}\n");
+    let (other_build, other_hash, other_full) = run(&extra);
+    assert_ne!(build, other_build, "the module's encoding changed");
+    assert_eq!(hash, other_hash);
+    // The full hash keeps the build, for tools that must tell them apart.
+    assert_ne!(full, other_full);
 }

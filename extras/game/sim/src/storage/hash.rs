@@ -94,11 +94,9 @@ pub(crate) fn words_hash(page: &PageRef, rows: usize) -> u64 {
 }
 
 /// The hash of a column's pages, cached in its page table: each page's
-/// hash (by `page`, given the page and its rows) and, if `stamped`, its
-/// stamp. Row stamp pages are hashed by content only.
+/// hash, by `page` given the page and its rows; not their stamps.
 pub(crate) fn column_hash(
     pages: &PageVec,
-    stamped: bool,
     rows: impl Fn(usize) -> usize,
     mut page: impl FnMut(&PageRef, usize) -> u64,
 ) -> u64 {
@@ -108,9 +106,6 @@ pub(crate) fn column_hash(
     let mut h = Hasher::new(pages.len() as u64);
     for (p, pg) in pages.iter().enumerate() {
         h.word(page(pg, rows(p)));
-        if stamped {
-            h.word(pg.stamp().0);
-        }
     }
     pages.cache_hash(h.finish())
 }

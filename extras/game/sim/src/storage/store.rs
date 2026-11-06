@@ -14,7 +14,7 @@ use super::directory::Directory;
 use super::event::EventQueue;
 use super::hash::{Hasher, column_hash, page_hash, words_hash};
 use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
-use super::page::{PageRef, Pool};
+use super::page::{PageRef, PageVec, Pool};
 use super::region::{NO_REGION, RegionGrid};
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
@@ -1398,10 +1398,12 @@ impl Store {
 
     // Revisions.
 
-    /// The hash of everything the revision holds: every slot, table, page
-    /// and its stamp, saved resource and kept event, in fixed order. A
-    /// page's hash is cached in it, so after a tick only the pages it wrote
-    /// are hashed again.
+    /// The content hash of the revision: every slot, table, page's
+    /// canonical bytes, saved resource and kept event, in fixed order, and
+    /// none of their stamps — revisions holding the same content hash
+    /// alike, whatever was copied, given back or restamped. A page's hash is
+    /// cached in it, so after a tick only the pages it wrote are hashed
+    /// again.
     pub fn hash(&self) -> u64 {
         self.hash_with(&mut Vec::new())
     }
@@ -1420,16 +1422,13 @@ impl Store {
             }
             h.word(u64::from(table.len()));
             let rows = |p| table.page_len(p);
-            h.word(column_hash(table.entity_pages(), true, rows, words_hash));
+            h.word(column_hash(table.entity_pages(), rows, words_hash));
             for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
                 let layout = self.registry.layout(c);
-                let (pages, stamps) = table.column_pages(column);
-                h.word(column_hash(pages, true, rows, |page, n| {
+                let (pages, _) = table.column_pages(column);
+                h.word(column_hash(pages, rows, |page, n| {
                     page_hash(page, layout, n, scratch)
                 }));
-                if let Some(stamps) = stamps {
-                    h.word(column_hash(stamps, false, rows, words_hash));
-                }
             }
         }
         for (r, slot) in self.resources.iter().enumerate() {
@@ -1445,7 +1444,6 @@ impl Store {
                         let mut rh = Hasher::new(0);
                         rh.bytes(info.name.as_bytes());
                         rh.bytes(scratch);
-                        rh.word(slot.stamp.0);
                         rh.finish().max(UNSAVED + 1)
                     }
                     false => UNSAVED,
@@ -1464,6 +1462,42 @@ impl Store {
                 &mut h,
                 scratch,
             );
+        }
+        h.finish()
+    }
+
+    /// The content hash with every stamp: each page's, each row's, each
+    /// saved resource's and each kept event's. Two runs whose content
+    /// hashes agree but whose stamps differ will see different `changed()`
+    /// rows; this tells them apart, to find where. For tools: it hashes the
+    /// stamps afresh each call.
+    pub fn full_hash(&self) -> u64 {
+        let mut scratch = Vec::new();
+        let mut h = Hasher::new(self.hash_with(&mut scratch));
+        let page_stamps = |h: &mut Hasher, pages: &PageVec| {
+            h.word(pages.len() as u64);
+            for page in pages.iter() {
+                h.word(page.stamp().0);
+            }
+        };
+        for table in &self.tables {
+            page_stamps(&mut h, table.entity_pages());
+            let rows = |p| table.page_len(p);
+            for column in 0..table.meta.columns.len() {
+                let (pages, stamps) = table.column_pages(column);
+                page_stamps(&mut h, pages);
+                if let Some(stamps) = stamps {
+                    h.word(column_hash(stamps, rows, words_hash));
+                }
+            }
+        }
+        for slot in self.resources.iter().filter_map(|s| s.get().as_ref()) {
+            if slot.hash.load(Ordering::Relaxed) != UNSAVED {
+                h.word(slot.stamp.0);
+            }
+        }
+        for q in &self.events {
+            q.get().hash_stamps(&mut h);
         }
         h.finish()
     }
