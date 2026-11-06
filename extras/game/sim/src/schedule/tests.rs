@@ -430,31 +430,87 @@ fn nudge_one(mut q: Query<&mut Pos>) {
 }
 
 #[test]
-fn a_mutable_query_gives_back_the_pages_it_changed_nothing_on() {
-    let mut s = Store::new();
-    let ids: Vec<EntityId> = (0..4096)
-        .map(|i| {
-            s.spawn((Pos {
-                at: Vec3::new(i as f32, 0.0, 0.0),
-            },))
-        })
-        .collect();
-    let mut sched = Schedule::new();
-    sched.add_systems(FixedUpdate, nudge_one);
-    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
-    let held = s.clone();
-    let pos = s.component::<Pos>().unwrap();
-    let t = s.matching(&[pos], &[]).next().unwrap();
-    let pages = s.table(t).pages();
-    assert!(pages > 2, "{pages}");
-    let stamps: Vec<_> = (0..pages).map(|p| s.table(t).stamp(pos, p)).collect();
-    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
-    // Only the page holding x = 3 was copied and stamped anew.
-    let (table, before) = (s.table(t), held.table(t));
-    for (p, &stamp) in stamps.iter().enumerate() {
-        let same = table.same_column(&before, pos, p);
-        assert_eq!(same, p != 0, "page {p}");
-        assert_eq!(table.stamp(pos, p) == stamp, p != 0, "page {p}");
+fn a_mutable_query_gives_back_the_tracked_pages_it_changed_nothing_on() {
+    for track in [false, true] {
+        let mut s = Store::new();
+        let ids: Vec<EntityId> = (0..4096)
+            .map(|i| {
+                s.spawn((Pos {
+                    at: Vec3::new(i as f32, 0.0, 0.0),
+                },))
+            })
+            .collect();
+        let pos = s.component::<Pos>().unwrap();
+        if track {
+            s.track(pos);
+        }
+        let mut sched = Schedule::new();
+        sched.add_systems(FixedUpdate, nudge_one);
+        sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+        let held = s.clone();
+        let t = s.matching(&[pos], &[]).next().unwrap();
+        let pages = s.table(t).pages();
+        assert!(pages > 2, "{pages}");
+        let stamps: Vec<_> = (0..pages).map(|p| s.table(t).stamp(pos, p)).collect();
+        sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+        // Tracked, only the page holding x = 3 was copied and stamped anew;
+        // untracked, every page the query took.
+        let (table, before) = (s.table(t), held.table(t));
+        for (p, &stamp) in stamps.iter().enumerate() {
+            let kept = track && p != 0;
+            assert_eq!(
+                table.same_column(&before, pos, p),
+                kept,
+                "page {p}, {track}"
+            );
+            assert_eq!(table.stamp(pos, p) == stamp, kept, "page {p}, {track}");
+        }
+        assert_eq!(s.get::<Pos>(ids[3]).unwrap().at.y, 2.0);
     }
-    assert_eq!(s.get::<Pos>(ids[3]).unwrap().at.y, 2.0);
+}
+
+/// Every page's stamp of `c` in every table holding it.
+fn page_stamps(s: &Store, c: crate::storage::ComponentId) -> Vec<Option<Stamp>> {
+    let tables: Vec<_> = s.matching(&[c], &[]).collect();
+    tables
+        .into_iter()
+        .flat_map(|t| (0..s.table(t).pages()).map(move |p| (t, p)))
+        .map(|(t, p)| s.table(t).stamp(c, p))
+        .collect()
+}
+
+#[test]
+fn a_tick_comes_out_the_same_whether_or_not_a_revision_is_held() {
+    // One world tracked, one not: in both, whether the tick copies pages
+    // another revision shares must not change its stamps or its hash.
+    for track in [false, true] {
+        let world = || {
+            let mut s = Store::new();
+            for i in 0..4096 {
+                s.spawn((Pos {
+                    at: Vec3::new(i as f32, 0.0, 0.0),
+                },));
+            }
+            let pos = s.component::<Pos>().unwrap();
+            if track {
+                s.track(pos);
+            }
+            let mut sched = Schedule::new();
+            sched.add_systems(FixedUpdate, nudge_one);
+            sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+            (s, sched, pos)
+        };
+        let (mut free, mut a, pos) = world();
+        let (mut shared, mut b, _) = world();
+        let held = shared.clone();
+        a.run::<FixedUpdate>(&mut free, 2).unwrap();
+        b.run::<FixedUpdate>(&mut shared, 2).unwrap();
+        assert_eq!(free.hash(), shared.hash(), "tracked: {track}");
+        assert_eq!(
+            page_stamps(&free, pos),
+            page_stamps(&shared, pos),
+            "tracked: {track}"
+        );
+        drop(held);
+    }
 }

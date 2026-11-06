@@ -167,10 +167,14 @@ fn slots_stay_put_through_swap_removes_and_write_only_what_changed() {
     assert!(near > 0 && near < all, "{near} of {all}");
     assert_eq!(all, 411);
 
-    // A restore forgets the slots and syncs again whole.
+    // A restore reads every page again but writes only what differs: for
+    // a world at rest, nothing, each body keeping its slot.
+    let kept: Vec<_> = characters.iter().map(|&id| slots.slot_of(id)).collect();
     let snapshot = game.snapshot();
     game.step(1);
     game.restore(&snapshot);
-    assert_eq!(slots.sync(game.world()), 411 * 2, "freed, then written");
+    assert_eq!(slots.sync(game.world()), 0, "nothing differs");
+    let now: Vec<_> = characters.iter().map(|&id| slots.slot_of(id)).collect();
+    assert_eq!(now, kept);
     same_as_extract(&game, &slots, 0.5);
 }

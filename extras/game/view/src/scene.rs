@@ -451,24 +451,24 @@ fn lighting(flat: bool) -> (Lighting, LinearStraight) {
 #[derive(Debug, Default)]
 pub struct WorldScene {
     slots: viso_game::RenderSlots,
-    read: Drawn,
-    drawn: Drawn,
-    camera: Option<CameraView>,
-}
-
-/// What a fill reads: the World's bodies, the particles and the debug
-/// shapes.
-#[derive(Debug, Default, PartialEq)]
-struct Drawn {
-    bodies: Vec<Extracted>,
+    /// By render slot: each body as last drawn; a free slot's is stale.
+    bodies: Vec<Option<Extracted>>,
     sprites: Vec<Sprite>,
     shapes: Vec<DebugShape>,
+    camera: Option<CameraView>,
+    /// The bodies the last fill changed.
+    uploaded: usize,
 }
 
 impl WorldScene {
     /// Fills `frame` with the World `scheduler` runs, seen from `view` or
     /// the stage's camera; `false`, leaving `frame` as it was, when neither
     /// the World as drawn nor the camera moved since the last fill.
+    ///
+    /// Only the bodies the sync wrote, those moving in the latest tick and
+    /// those that stopped are drawn again, so a still frame costs what the
+    /// stage's particles and lines do; `game.rows_uploaded` counts the
+    /// bodies that changed.
     pub fn fill(
         &mut self,
         scheduler: &Scheduler,
@@ -477,40 +477,71 @@ impl WorldScene {
     ) -> bool {
         let stage = scheduler.stage();
         let view = view.unwrap_or_else(|| stage.view());
-        let read = &mut self.read;
-        // The slots sync only the pages that changed; a frame with no tick
-        // and nothing moving in the latest one reads what it drew.
-        let written = self.slots.sync(scheduler.world());
-        if written > 0 || !self.slots.moving().is_empty() || self.camera.is_none() {
-            self.slots.draw(scheduler.clock().alpha(), &mut read.bodies);
-        } else {
-            read.bodies.clone_from(&self.drawn.bodies);
+        self.slots.sync(scheduler.world());
+        let alpha = scheduler.clock().alpha();
+        let slots = &self.slots;
+        let all = slots.slots();
+        if self.bodies.len() < all.len() {
+            self.bodies.resize(all.len(), None);
         }
-        read.sprites.clear();
-        read.sprites.extend(stage.sprites());
-        read.shapes.clear();
-        read.shapes.extend(stage.debug_shapes().copied());
-        if self.camera == Some(view) && self.read == self.drawn {
+        let mut uploaded = 0;
+        let mut freed = false;
+        for &s in slots
+            .written()
+            .iter()
+            .chain(slots.moving())
+            .chain(slots.settled())
+        {
+            let slot = &all[s as usize];
+            if !slot.live {
+                freed = true;
+                continue;
+            }
+            let body = slots.extracted(slot, alpha);
+            if self.bodies[s as usize] != Some(body) {
+                self.bodies[s as usize] = Some(body);
+                uploaded += 1;
+            }
+        }
+        self.uploaded = uploaded;
+        scheduler.note_rows_uploaded(uploaded as u64);
+        let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
+        let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
+        if uploaded == 0 && !freed && same_sprites && same_shapes && self.camera == Some(view) {
             return false;
         }
-        core::mem::swap(&mut self.read, &mut self.drawn);
+        if !same_sprites {
+            self.sprites.clear();
+            self.sprites.extend(stage.sprites());
+        }
+        if !same_shapes {
+            self.shapes.clear();
+            self.shapes.extend(stage.debug_shapes().copied());
+        }
         self.camera = Some(view);
         let camera = camera_of(&view);
         frame.clear_instances();
         frame.camera = camera;
         (frame.lighting, frame.background) = lighting(view.flat);
-        for e in &self.drawn.bodies {
-            push(frame, e, view.flat);
+        for (body, _) in self.bodies.iter().zip(all).filter(|(_, slot)| slot.live) {
+            if let Some(body) = body {
+                push(frame, body, view.flat);
+            }
         }
-        for s in &self.drawn.sprites {
+        for s in &self.sprites {
             let [r, g, b, a] = s.color;
             let color = LinearStraight::new(r, g, b, a);
             frame.push_sprite(SceneSprite::new(s.position, s.size * 0.5, color));
         }
-        for shape in &self.drawn.shapes {
+        for shape in &self.shapes {
             push_debug(frame, camera.eye, shape);
         }
         true
+    }
+
+    /// The bodies the last fill drew anew.
+    pub fn rows_uploaded(&self) -> usize {
+        self.uploaded
     }
 
     /// Forgets what it drew, so the next fill draws.

@@ -650,8 +650,14 @@ impl GameWorld {
             *into = None;
             return;
         }
-        if into.as_deref() != Some(&scratch[..]) {
-            *into = Some(Rc::from(&scratch[..]));
+        if into.as_deref() == Some(&scratch[..]) {
+            return;
+        }
+        // The bytes it held, when no other snapshot shares them and they
+        // are as long, take the new ones in place.
+        match into.as_mut().and_then(Rc::get_mut) {
+            Some(bytes) if bytes.len() == scratch.len() => bytes.copy_from_slice(&scratch),
+            _ => *into = Some(Rc::from(&scratch[..])),
         }
     }
 

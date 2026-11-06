@@ -186,6 +186,30 @@ fn contacts_reach_the_listeners_in_the_profiles_order() {
     assert_ne!((e_a2, e_b1), (l_a2, l_b1), "the orders differ");
 }
 
+#[test]
+fn a_tick_delivers_no_more_contacts_than_the_profile_allows() {
+    let profile = TargetProfile {
+        max_contacts: 2,
+        ..TargetProfile::default()
+    };
+    let module = module_for(LISTENERS, profile);
+    assert_eq!(module.max_contacts(), 2);
+    let mut game = Scheduler::with_seed(vm(module), 7).expect("a started game");
+    let id = viso_game::EntityId::new;
+    for i in 0..5 {
+        game.push_collision(id(2 * i + 1, 0), id(2 * i + 2, 0));
+    }
+    game.step(1);
+    // Two contacts, each to both listeners: two draws apiece.
+    for system in ["A", "B"] {
+        let seen = int(state(&game, system, "seen"));
+        assert!((100..10_000).contains(&seen), "{system}: {seen}");
+    }
+    assert_eq!(game.counters().contacts_dropped, 3);
+    game.step(1);
+    assert_eq!(game.counters().contacts_dropped, 0);
+}
+
 /// A test engine: each step moves every character one unit along x per
 /// step it has taken, so what it keeps between steps shapes the motion.
 #[derive(Debug)]

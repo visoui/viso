@@ -52,6 +52,9 @@ pub struct TargetProfile {
     pub collision_delivery: viso_behavior::CollisionDelivery,
     /// How its games are played over a network (`[simulation] net`).
     pub net: viso_behavior::NetModel,
+    /// The contacts a tick delivers to its `CollisionListener`s at most
+    /// (`[simulation] max_contacts`), at least 1: what bounds a tick's fuel.
+    pub max_contacts: u32,
     /// A release build, which removes debug draw.
     pub release: bool,
     /// The capabilities the package is granted (`[package] capabilities`).
@@ -88,6 +91,7 @@ impl Default for TargetProfile {
             tick_rate: viso_behavior::DEFAULT_TICK_RATE,
             collision_delivery: viso_behavior::CollisionDelivery::EventMajor,
             net: viso_behavior::NetModel::None,
+            max_contacts: viso_behavior::DEFAULT_MAX_CONTACTS,
             release: false,
             capabilities: CapabilitySet::new(),
             a11y_strict: false,

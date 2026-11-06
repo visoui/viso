@@ -113,6 +113,7 @@ impl Module {
             NetModel::Rollback => 1,
             NetModel::Server => 2,
         });
+        enc.write_varint(u64::from(self.max_contacts()));
         write_list(&mut enc, self.migrators(), |enc, m| {
             enc.write_str(&m.from);
             m.param.encode(enc);
@@ -221,6 +222,11 @@ impl Module {
             2 => NetModel::Server,
             _ => return Err(DecodeError::Malformed { offset }.into()),
         };
+        let offset = dec.position();
+        let max_contacts = read_u32_varint(&mut dec)?;
+        if max_contacts == 0 {
+            return Err(DecodeError::Malformed { offset }.into());
+        }
         let migrators = read_list(&mut dec, |dec| {
             Ok(Migrator {
                 from: read_text(dec, keep)?,
@@ -270,6 +276,7 @@ impl Module {
             .map(|m| {
                 m.with_simulation_profile(determinism, delivery)
                     .with_net(net)
+                    .with_max_contacts(max_contacts)
             })
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_themes(themes))
@@ -1531,6 +1538,7 @@ mod tests {
             determinism: module.determinism(),
             collision_delivery: module.collision_delivery(),
             net: module.net(),
+            max_contacts: module.max_contacts(),
             migrators: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),

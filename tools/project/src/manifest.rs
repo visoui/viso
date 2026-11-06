@@ -411,6 +411,9 @@ pub struct Simulation {
     pub collision_delivery: Option<Spanned<CollisionDelivery>>,
     /// `net`; absent for a single-player game.
     pub net: Option<Spanned<NetModel>>,
+    /// `max_contacts`: the contacts a tick delivers to its
+    /// `CollisionListener`s at most, 1 to 1048576; 1024 when absent.
+    pub max_contacts: Option<Spanned<u32>>,
 }
 
 /// Device pixels per logical pixel: finite, above 0 and at most
@@ -1850,7 +1853,13 @@ impl<'a> Reader<'a> {
             Some(t) => {
                 self.deny_unknown(
                     t,
-                    &["determinism", "tick_rate", "collision_delivery", "net"],
+                    &[
+                        "determinism",
+                        "tick_rate",
+                        "collision_delivery",
+                        "net",
+                        "max_contacts",
+                    ],
                     "simulation",
                 );
                 Simulation {
@@ -1862,6 +1871,7 @@ impl<'a> Reader<'a> {
                         "simulation",
                     ),
                     net: self.net(t, "net", "simulation"),
+                    max_contacts: self.max_contacts(t, "max_contacts", "simulation"),
                 }
             }
             None => Simulation::default(),
@@ -2890,6 +2900,24 @@ impl<'a> Reader<'a> {
                     ConfigDiagnostic::error(
                         ConfigCode::InvalidValue,
                         format!("`{path}.{key}` is a tick rate from 1 to 1000 Hz"),
+                    )
+                    .at(self.path)
+                    .span(raw.span),
+                );
+                None
+            }
+        }
+    }
+
+    fn max_contacts(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<u32>> {
+        let raw = self.integer(t, key, path)?;
+        match u32::try_from(raw.value) {
+            Ok(max @ 1..=1_048_576) => Some(Spanned::new(max, raw.span)),
+            _ => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!("`{path}.{key}` is a contact count from 1 to 1048576"),
                     )
                     .at(self.path)
                     .span(raw.span),
@@ -4200,6 +4228,19 @@ profile = "embedded-cpu"
         for bad in ["0", "1001", "-5"] {
             let diags = errors(&format!(
                 "[package]\nname = \"g\"\n[simulation]\ntick_rate = {bad}\n"
+            ));
+            assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{bad}");
+        }
+    }
+
+    #[test]
+    fn simulation_max_contacts_is_from_1_to_a_million() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[simulation]\nmax_contacts = 64\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(m.simulation.max_contacts.unwrap().value, 64);
+        for bad in ["0", "1048577", "-5"] {
+            let diags = errors(&format!(
+                "[package]\nname = \"g\"\n[simulation]\nmax_contacts = {bad}\n"
             ));
             assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{bad}");
         }

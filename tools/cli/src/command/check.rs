@@ -796,6 +796,11 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
             Some(viso_project::NetModel::Server) => viso_dsl::hir::NetModel::Server,
             None => viso_dsl::hir::NetModel::None,
         },
+        max_contacts: project
+            .manifest
+            .simulation
+            .max_contacts
+            .map_or(TargetProfile::default().max_contacts, |max| max.value),
         release: false,
         capabilities: {
             let mut granted = CapabilitySet::new();

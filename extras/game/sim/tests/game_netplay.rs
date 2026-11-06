@@ -431,3 +431,61 @@ fn the_net_model_is_never_inferred_and_rollback_needs_every_tick_saved() {
     assert_eq!(error.code(), Some("E9113"));
     assert!(error.to_string().contains("`confirmed`"), "{error}");
 }
+
+/// `packet` with its acknowledgement of the receiver's inputs set to `ack`.
+fn with_ack(packet: &[u8], ack: u64) -> Vec<u8> {
+    let past = |mut i: usize| {
+        while packet[i] & 0x80 != 0 {
+            i += 1;
+        }
+        i + 1
+    };
+    // After the tag and the build: the sender, then the acknowledgement.
+    let sender = packet
+        .windows(4)
+        .position(|w| w == b"GNP1")
+        .expect("a packet")
+        + 4
+        + 8;
+    let at = past(sender);
+    let mut out = packet[..at].to_vec();
+    let mut v = ack;
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+    out.extend_from_slice(&packet[past(at)..]);
+    out
+}
+
+#[test]
+fn a_peer_that_never_acknowledges_is_reported_stalled() {
+    let module = module();
+    let mut a = RollbackSession::new(game(&module, 5), SessionConfig::new(2, 0)).expect("a");
+    // A twin of `a` feeds b, so b plays on while a hears it acknowledge
+    // nothing.
+    let mut twin = RollbackSession::new(game(&module, 5), SessionConfig::new(2, 0)).expect("a");
+    let mut b = RollbackSession::new(game(&module, 5), SessionConfig::new(2, 1)).expect("b");
+    for _ in 0..1200 {
+        a.advance(1);
+        twin.advance(1);
+        b.advance(1);
+        b.receive(&twin.packet_for(1)).expect("a's packet");
+        twin.receive(&b.packet_for(0)).expect("b's packet");
+        a.receive(&with_ack(&b.packet_for(0), 0))
+            .expect("b's packet");
+    }
+    // The game runs on, holding a horizon of the inputs b never took.
+    assert!(
+        a.game().clock().tick() > 1100,
+        "{}",
+        a.game().clock().tick()
+    );
+    assert_eq!(a.stats().stalled, 1 << 1);
+    assert_eq!(b.stats().stalled, 0);
+}

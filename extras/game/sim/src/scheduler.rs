@@ -244,6 +244,10 @@ pub struct Scheduler {
     last_fuel: u64,
     fuel_warning: Option<u64>,
     fuel_warnings: Vec<(u64, u64)>,
+    /// What the viewport last noted it drew anew.
+    rows_uploaded: core::cell::Cell<u64>,
+    /// The contacts the last tick dropped over `[simulation] max_contacts`.
+    contacts_dropped: u64,
     instances: Vec<Instance>,
     hooks: Hooks,
     cx: Contexts,
@@ -369,6 +373,8 @@ impl Scheduler {
             tick_pages: PageCounts::default(),
             fuel_warning: None,
             fuel_warnings: Vec::new(),
+            rows_uploaded: core::cell::Cell::new(0),
+            contacts_dropped: 0,
             build: build_hash(&module),
             vm,
             hooks: Hooks::of(&module),
@@ -1040,6 +1046,12 @@ impl Scheduler {
         self.budget = budget;
     }
 
+    /// Notes the instance rows a viewport's last frame drew anew
+    /// (`game.rows_uploaded`).
+    pub fn note_rows_uploaded(&self, rows: u64) {
+        self.rows_uploaded.set(rows);
+    }
+
     /// The game's counters as of the last tick: what dev tools and benches
     /// read.
     pub fn counters(&self) -> GameCounters {
@@ -1050,7 +1062,8 @@ impl Scheduler {
             batches: self.systems.batch_count(),
             late_frames: 0,
             pages: self.tick_pages,
-            rows_uploaded: 0,
+            rows_uploaded: self.rows_uploaded.get(),
+            contacts_dropped: self.contacts_dropped,
             tables: store.tables(),
             history_bytes: self.history_bytes(),
         }
@@ -1314,21 +1327,22 @@ impl Scheduler {
     pub fn snapshot_into(&self, into: &mut GameSnapshot) {
         let module = self.vm.module();
         let systems = module.systems();
+        // A snapshot's systems are sorted by id.
+        let at = |into: &GameSnapshot, id| into.systems.binary_search_by_key(&id, |s| s.id).ok();
         let same_shape = into.systems.len() == systems.len()
             && systems.iter().zip(&self.instances).all(|(system, _)| {
-                into.systems
-                    .iter()
-                    .find(|s| s.id == system.id)
-                    .is_some_and(|s| s.states.len() == system.snapshot.len())
+                at(into, system.id)
+                    .is_some_and(|i| into.systems[i].states.len() == system.snapshot.len())
             });
         if !same_shape {
             *into = self.snapshot();
             return;
         }
         for (system, instance) in systems.iter().zip(&self.instances) {
-            let Some(state) = into.systems.iter_mut().find(|s| s.id == system.id) else {
+            let Some(i) = at(into, system.id) else {
                 continue;
             };
+            let state = &mut into.systems[i];
             for (slot, s) in state.states.iter_mut().zip(system.snapshot.iter()) {
                 *slot = (s.id, s.schema, instance.states()[s.slot as usize].clone());
             }
@@ -1556,8 +1570,15 @@ impl Scheduler {
         if self.playback.is_some() {
             self.apply_tape_patch(tick);
         }
-        if self.history.as_ref().is_some_and(|h| h.due(tick)) {
-            let snapshot = self.snapshot();
+        if let Some(history) = self.history.as_mut().filter(|h| h.due(tick)) {
+            let spare = history.take_spare();
+            let snapshot = match spare {
+                Some(mut s) => {
+                    self.snapshot_into(&mut s);
+                    s
+                }
+                None => self.snapshot(),
+            };
             if let Some(history) = &mut self.history {
                 history.push(snapshot);
             }
@@ -1599,6 +1620,7 @@ impl Scheduler {
             history.input_mut().observe(tick, bits, input.move_axes());
         }
         self.world.begin_tick(tick);
+        self.contacts_dropped = 0;
         mem::swap(&mut self.collisions, &mut self.delivering);
         self.sequences.fill(0);
         self.vm.defer_presentation(true);
@@ -1891,10 +1913,18 @@ impl Scheduler {
     }
 
     /// Hands each contact of the tick to every `CollisionListener`, in the
-    /// module's [`CollisionDelivery`] order.
+    /// module's [`CollisionDelivery`] order: the first `[simulation]
+    /// max_contacts` of them, the rest dropped and counted
+    /// (`game.contacts_dropped`), so a tick's hook fuel stays bounded.
     fn deliver_collisions(&mut self, tick: u64) {
         self.deliveries = 0;
-        let (events, listeners) = (self.delivering.len(), self.hooks.collision.len());
+        let max = self.vm.module().max_contacts() as usize;
+        let listeners = self.hooks.collision.len();
+        let events = self.delivering.len().min(max);
+        self.contacts_dropped = match listeners {
+            0 => 0,
+            _ => (self.delivering.len() - events) as u64,
+        };
         let major = self.vm.module().collision_delivery();
         let (outer, inner) = match major {
             CollisionDelivery::EventMajor => (events, listeners),
@@ -2141,9 +2171,13 @@ pub struct GameCounters {
     /// `game.pages_written` / `_hashed` / `_allocated` / `_pooled` over the
     /// last tick.
     pub pages: PageCounts,
-    /// `game.rows_uploaded`: instance rows the last frame uploaded; the
-    /// renderer's count, 0 here.
+    /// `game.rows_uploaded`: the instance rows the last frame drew anew, as
+    /// the viewport noted them ([`Scheduler::note_rows_uploaded`]); 0
+    /// without one.
     pub rows_uploaded: u64,
+    /// `game.contacts_dropped`: the contacts the last tick did not deliver,
+    /// over `[simulation] max_contacts`.
+    pub contacts_dropped: u64,
     /// `game.tables`: the world's tables.
     pub tables: usize,
     /// `game.history_bytes`: what the dev history holds beyond the world.

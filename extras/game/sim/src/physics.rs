@@ -345,11 +345,13 @@ impl Physics for Arcade {
             let (pos_in, vel_in) = (b.pos[slot], b.vel[slot]);
             let still = push == [0.0; 3];
             if still
-                && let Some(r) = &bp.rest[slot]
+                && let Some(r) = bp.rest[slot]
+                && r.id == b.ids[slot]
                 && bits(r.pos) == bits(pos_in)
                 && bits(r.vel) == bits(vel_in)
                 && bits(r.half) == bits(b.half[slot])
                 && r.dt.to_bits() == dt.to_bits()
+                && bp.same_blocks(b, order, slot, &r)
             {
                 b.floor[slot] = r.floor;
                 continue;
@@ -437,19 +439,40 @@ impl Physics for Arcade {
                     break;
                 }
             }
-            if still && bits(b.pos[slot]) == bits(pos_in) && bits(b.vel[slot]) == bits(vel_in) {
+            // Only a sweep no block pushed out of its range read no blocks
+            // but those the query found.
+            if still
+                && swept
+                && bits(b.pos[slot]) == bits(pos_in)
+                && bits(b.vel[slot]) == bits(vel_in)
+            {
                 bp.rest[slot] = Some(Rest {
+                    region,
+                    id: b.ids[slot],
                     pos: pos_in,
                     vel: vel_in,
                     half: b.half[slot],
                     dt,
                     floor: b.floor[slot],
+                    blocks: bp.blocks_gen,
+                    near: near_hash(b, order, &bp.found),
                 });
             }
         }
-        // The contacts are a function of the movers' order, kinds and boxes
-        // alone: unchanged, they are the last step's.
-        if bp.regrid_movers(b, movers, bodies.epoch) {
+        // The contacts are a function of the movers' kinds and boxes alone:
+        // unchanged, they are the last step's pairs, in the order the ranks
+        // put them now.
+        if bp.regrid_movers(b, movers) {
+            if bp.met_ranked != bp.ranked {
+                let rank = &bp.rank;
+                bp.met.clear();
+                bp.met.extend(bp.met_slots.iter().map(|&(a, o)| {
+                    let (a, o) = (rank[a as usize], rank[o as usize]);
+                    (a.min(o), a.max(o))
+                }));
+                bp.met.sort_unstable();
+                bp.met_ranked = bp.ranked;
+            }
             contacts.extend_from_slice(&bp.met);
             return;
         }
@@ -463,6 +486,7 @@ impl Physics for Arcade {
         };
         let rank = |slot: usize| bp.rank[slot];
         let ordered = |a: u32, o: u32| (a.min(o), a.max(o));
+        bp.met_slots.clear();
         for (cell, run) in bp.movers.cells() {
             for (i, &(_, a)) in run.iter().enumerate() {
                 let a = a as usize;
@@ -475,6 +499,7 @@ impl Physics for Arcade {
                     let (la, lo) = (bp.low[a], bp.low[o]);
                     if (0..3).all(|k| la[k].max(lo[k]) == cell[k]) && b.touch(a, o) {
                         contacts.push(ordered(rank(a), rank(o)));
+                        bp.met_slots.push((a as u32, o as u32));
                     }
                 }
             }
@@ -490,6 +515,7 @@ impl Physics for Arcade {
                 let counted = o == w || wide[..i].contains(&(o as u32));
                 if !counted && kinds(w, o) && b.touch(w, o) {
                     contacts.push(ordered(rank(w), rank(o)));
+                    bp.met_slots.push((w as u32, o as u32));
                 }
             }
         }
@@ -497,6 +523,7 @@ impl Physics for Arcade {
         contacts[first..].sort_unstable();
         bp.met.clear();
         bp.met.extend_from_slice(&contacts[first..]);
+        bp.met_ranked = bp.ranked;
     }
 }
 
@@ -509,6 +536,9 @@ struct Broadphase {
     /// The blocks, valid while `fresh`.
     blocks: Grid,
     fresh: bool,
+    /// Bumped whenever the blocks are regridded: a rest recorded at
+    /// another looks again at the blocks around it.
+    blocks_gen: u64,
     /// The sensors and characters, regridded when one enters other cells.
     movers: Grid,
     /// Each live slot's place in allocation order.
@@ -525,27 +555,60 @@ struct Broadphase {
     low: Vec<[i32; 3]>,
     /// Each mover's highest cell.
     high: Vec<[i32; 3]>,
-    /// The order epoch and cell size the movers grid was built at.
-    gridded: Option<(u64, u32)>,
-    /// Each mover's box as last gridded, by its bits.
-    placed: Vec<[u32; 6]>,
-    /// The contacts found among the movers so placed.
+    /// The cell size the movers grid was built at.
+    gridded: Option<u32>,
+    /// Which movers the grid holds: by slot, the grid's generation when
+    /// it took the slot, and how many it holds.
+    in_grid: Vec<u32>,
+    grid_gen: u32,
+    grid_len: usize,
+    /// Each mover's kind and box as last gridded, by its bits.
+    placed: Vec<[u32; 7]>,
+    /// The contacts found among the movers so placed, as rank pairs at the
+    /// order epoch `met_ranked`, and as slot pairs.
     met: Vec<(u32, u32)>,
+    met_ranked: Option<u64>,
+    met_slots: Vec<(u32, u32)>,
     /// By slot: the step a character last came to rest in, while the
     /// blocks are those it rested among.
     rest: Vec<Option<Rest>>,
 }
 
 /// A character's step that left it as it found it: from `pos` at `vel`,
-/// pushed by nothing, it ended at `pos` at `vel`, `floor` on the floor.
+/// pushed by nothing, it ended at `pos` at `vel`, `floor` on the floor,
+/// among the blocks in `region` that hashed to `near` (regridded at
+/// `blocks`).
 #[derive(Debug, Clone, Copy)]
 struct Rest {
+    id: EntityId,
+    region: Bounds,
+    blocks: u64,
+    near: u64,
     pos: [f32; 3],
     vel: [f32; 3],
     half: [f32; 3],
     dt: f32,
     floor: bool,
 }
+
+/// A hash of the blocks at ranks `found`, in their order: which they are,
+/// where and how large, what a rest among them depends on.
+fn near_hash(b: &Bodies, order: &[u32], found: &[u32]) -> u64 {
+    let mut h = FNV_OFFSET;
+    let mut mix = |v: u64| h = (h ^ v).wrapping_mul(FNV_PRIME);
+    for &rank in found {
+        let s = order[rank as usize] as usize;
+        let id = b.ids[s];
+        mix(u64::from(id.index()) | (u64::from(id.generation()) << 32));
+        for v in bits(b.pos[s]).into_iter().chain(bits(b.half[s])) {
+            mix(u64::from(v));
+        }
+    }
+    h
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// The bits of a vector, for an exact comparison (`-0.0` is not `0.0`).
 fn bits(v: [f32; 3]) -> [u32; 3] {
@@ -560,8 +623,6 @@ impl Broadphase {
     fn prepare(&mut self, b: &Bodies, order: &[u32], movers: &[u32], epoch: u64) {
         // The ranks hold while the order does.
         if self.ranked != Some(epoch) || self.rank.len() < b.slots() {
-            // Slots may hold other bodies now.
-            self.rest.clear();
             self.rank.resize(b.slots(), 0);
             for (i, &slot) in order.iter().enumerate() {
                 self.rank[slot as usize] = i as u32;
@@ -584,8 +645,8 @@ impl Broadphase {
         if self.fresh && self.cell == cell {
             return;
         }
-        // Other blocks: no character is known to rest among them.
-        self.rest.fill(None);
+        // Other blocks: a rest checks those around it again.
+        self.blocks_gen += 1;
         self.cell = cell;
         self.blocks.clear(cell);
         for &slot in order {
@@ -598,21 +659,24 @@ impl Broadphase {
         self.fresh = true;
     }
 
-    /// Grids the movers where they stand, unless none moved to other cells
-    /// since the grid was built over the same movers: the grid depends on
-    /// their order and cells alone. Whether none moved at all, so the
-    /// contacts last found among them stand.
-    fn regrid_movers(&mut self, b: &Bodies, movers: &[u32], epoch: u64) -> bool {
+    /// Grids the movers where they stand, unless the grid holds the same
+    /// movers and none moved to other cells: the contacts are a set, so the
+    /// grid's order does not matter. Whether none moved or changed kind at
+    /// all, so the contacts last found among them stand. A body that joins
+    /// or leaves, however far, regrids the movers but disturbs no rest.
+    fn regrid_movers(&mut self, b: &Bodies, movers: &[u32]) -> bool {
         self.low.resize(b.slots(), [0; 3]);
         self.high.resize(b.slots(), [0; 3]);
-        self.placed.resize(b.slots(), [0; 6]);
-        let gridded = self.gridded == Some((epoch, self.cell.to_bits()));
+        self.placed.resize(b.slots(), [0; 7]);
+        self.in_grid.resize(b.slots(), 0);
+        let gridded = self.gridded == Some(self.cell.to_bits()) && self.grid_len == movers.len();
         let (mut same, mut still) = (gridded, gridded);
         let inv = 1.0 / self.cell;
         for &slot in movers {
             let s = slot as usize;
             let [p, h] = [bits(b.pos[s]), bits(b.half[s])];
-            let placed = [p[0], p[1], p[2], h[0], h[1], h[2]];
+            let placed = [p[0], p[1], p[2], h[0], h[1], h[2], b.kind[s] as u32];
+            same &= self.in_grid[s] == self.grid_gen;
             still &= self.placed[s] == placed;
             self.placed[s] = placed;
             let (lo, hi) = bounds(b.pos[s], b.half[s]);
@@ -625,13 +689,32 @@ impl Broadphase {
             return still;
         }
         self.movers.clear(self.cell);
+        self.grid_gen = self.grid_gen.wrapping_add(1).max(1);
         for &slot in movers {
             let s = slot as usize;
             self.movers.insert(slot, bounds(b.pos[s], b.half[s]));
+            self.in_grid[s] = self.grid_gen;
         }
         self.movers.finish();
-        self.gridded = Some((epoch, self.cell.to_bits()));
+        self.gridded = Some(self.cell.to_bits());
+        self.grid_len = movers.len();
         false
+    }
+
+    /// Whether the blocks around a rest are those it was recorded among: at
+    /// once if none was regridded since, else by looking again.
+    fn same_blocks(&mut self, b: &Bodies, order: &[u32], slot: usize, r: &Rest) -> bool {
+        if r.blocks == self.blocks_gen {
+            return true;
+        }
+        self.blocks_near(b, order, r.region);
+        if near_hash(b, order, &self.found) != r.near {
+            return false;
+        }
+        if let Some(rest) = &mut self.rest[slot] {
+            rest.blocks = self.blocks_gen;
+        }
+        true
     }
 
     /// The ranks of the blocks near `region`, every block when the region is

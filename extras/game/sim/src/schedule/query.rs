@@ -203,7 +203,7 @@ unsafe impl<T: Component> QueryData for &mut T {
             };
         };
         // SAFETY: the access grants this column to this system alone.
-        let col = unsafe { table.cell(column).write() };
+        let col = unsafe { table.cell_for_query(column).write() };
         // Taken for a write, given back after the system if no row changed.
         let (values, stamps) = col.page_for_query(p, stamp);
         let (values, stamps) = (values.cast(), stamps.cast());

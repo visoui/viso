@@ -514,6 +514,11 @@ impl ProgramBuilder {
         self.program.net = net;
     }
 
+    /// Sets the contacts a tick delivers at most.
+    pub(crate) fn max_contacts(&mut self, max: u32) {
+        self.program.max_contacts = Some(max);
+    }
+
     /// Runs the systems under the session driving the first of their hooks
     /// a session of `natives` drives.
     pub(crate) fn choose_session(&mut self, natives: &viso_behavior::native::Natives) {

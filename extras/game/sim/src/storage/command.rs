@@ -90,11 +90,13 @@ pub struct Commands {
 const NONE: u32 = u32::MAX;
 
 /// An open-addressing table from an entity to the last command naming it,
-/// at most half full, cleared in place.
+/// at most half full. A slot is filled only if it carries the table's
+/// generation, so a clear is a new generation, whatever the table's size.
 #[derive(Default)]
 struct OpIndex {
-    slots: Vec<(EntityId, u32)>,
+    slots: Vec<(EntityId, u32, u32)>,
     len: usize,
+    generation: u32,
 }
 
 impl OpIndex {
@@ -105,9 +107,9 @@ impl OpIndex {
         let mask = self.slots.len() - 1;
         let mut i = spread(id) & mask;
         loop {
-            match self.slots[i].0 {
-                e if e == id => return Some(i),
-                NOBODY => return None,
+            match self.slots[i] {
+                (_, _, g) if g != self.generation => return None,
+                (e, _, _) if e == id => return Some(i),
                 _ => i = (i + 1) & mask,
             }
         }
@@ -124,28 +126,36 @@ impl OpIndex {
         }
         if (self.len + 1) * 2 > self.slots.len() {
             let old = core::mem::take(&mut self.slots);
-            self.slots = alloc::vec![(NOBODY, NONE); (old.len() * 2).max(16)];
+            let generation = self.generation;
+            // A new table: every slot of another generation is empty.
+            self.generation = 1;
+            self.slots = alloc::vec![(NOBODY, NONE, 0); (old.len() * 2).max(16)];
             self.len = 0;
-            for (e, op) in old {
-                if e != NOBODY {
+            for (e, op, g) in old {
+                if g == generation {
                     self.set(e, op);
                 }
             }
         }
         let mask = self.slots.len() - 1;
         let mut i = spread(id) & mask;
-        while self.slots[i].0 != NOBODY {
+        while self.slots[i].2 == self.generation {
             i = (i + 1) & mask;
         }
-        self.slots[i] = (id, op);
+        self.slots[i] = (id, op, self.generation);
         self.len += 1;
         NONE
     }
 
     fn clear(&mut self) {
         if self.len > 0 {
-            self.slots.fill((NOBODY, NONE));
             self.len = 0;
+            self.generation = self.generation.wrapping_add(1);
+            if self.generation == 0 {
+                // Wrapped: no slot may still read as filled.
+                self.slots.fill((NOBODY, NONE, 0));
+                self.generation = 1;
+            }
         }
     }
 }

@@ -1346,10 +1346,11 @@ impl Store {
         self.pool.page_counts()
     }
 
-    /// Gives back each page a query took for a write whose rows
-    /// all came out unchanged: the page it was if the write copied it, or
-    /// its old stamp. A system that touches every row and changes few then
-    /// leaves the rest shared with the revisions holding them.
+    /// Gives back each page of a tracked column a query took for a write
+    /// whose rows all came out unchanged: the page it was if the write
+    /// copied it, or its old stamp. A system that touches every row and
+    /// changes few then leaves the rest shared with the revisions holding
+    /// them. Only the tables a query wrote are visited.
     ///
     /// # Safety
     ///

@@ -403,6 +403,8 @@ pub struct Module {
     pub(crate) determinism: Determinism,
     pub(crate) collision_delivery: CollisionDelivery,
     pub(crate) net: NetModel,
+    /// The contacts a tick delivers to its `CollisionListener`s at most.
+    pub(crate) max_contacts: u32,
     pub(crate) migrators: Box<[Migrator]>,
     /// The package's types deriving library record derives, each derive's in
     /// key order ([`SchemaTy::TypeKey`](crate::native::SchemaTy::TypeKey)).
@@ -420,6 +422,10 @@ pub struct Module {
 
 /// The tick rate of a module that declares none, 60 Hz.
 pub const DEFAULT_TICK_RATE: u32 = 60;
+
+/// The contacts a tick delivers at most when the module sets no
+/// `[simulation] max_contacts`.
+pub const DEFAULT_MAX_CONTACTS: u32 = 1024;
 
 /// The order a tick hands the contacts that began to its
 /// `CollisionListener`s (`[simulation] collision_delivery`).
@@ -511,6 +517,7 @@ impl Module {
             determinism: Determinism::SameBinary,
             collision_delivery: CollisionDelivery::EventMajor,
             net: NetModel::None,
+            max_contacts: DEFAULT_MAX_CONTACTS,
             migrators: Box::new([]),
             derived: Box::new([]),
             capabilities: Box::new([]),
@@ -785,6 +792,13 @@ impl Module {
         self
     }
 
+    /// The module delivering at most `max` contacts a tick to its
+    /// `CollisionListener`s (`[simulation] max_contacts`), at least 1.
+    pub fn with_max_contacts(mut self, max: u32) -> Module {
+        self.max_contacts = max.max(1);
+        self
+    }
+
     /// The module played over the network by `net`.
     pub fn with_net(mut self, net: NetModel) -> Module {
         self.net = net;
@@ -981,6 +995,12 @@ impl Module {
     /// The order its ticks deliver contacts in (`[simulation] collision_delivery`).
     pub fn collision_delivery(&self) -> CollisionDelivery {
         self.collision_delivery
+    }
+
+    /// The contacts a tick delivers at most (`[simulation] max_contacts`):
+    /// a tick's hook fuel is at most its hooks and these, each a call's.
+    pub fn max_contacts(&self) -> u32 {
+        self.max_contacts
     }
 
     /// How its games are played over a network (`[simulation] net`).

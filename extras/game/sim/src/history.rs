@@ -36,6 +36,8 @@ pub(super) struct History {
     cap: usize,
     /// The input of every tick from the oldest snapshot on.
     input: Recorder,
+    /// The last snapshot let go of, which the next one is taken into.
+    spare: Option<GameSnapshot>,
 }
 
 impl History {
@@ -49,6 +51,7 @@ impl History {
             own: VecDeque::new(),
             cap: DEFAULT_HISTORY_BYTES,
             input,
+            spare: None,
         }
     }
 
@@ -87,7 +90,7 @@ impl History {
         let edge = tick.saturating_sub(self.window);
         // The oldest kept snapshot is the last at or before the window's edge.
         while self.snapshots.get(1).is_some_and(|s| s.tick <= edge) {
-            self.snapshots.pop_front();
+            self.spare = self.snapshots.pop_front();
             self.own.pop_front();
         }
         self.fit();
@@ -109,16 +112,21 @@ impl History {
                 .min();
             match thin {
                 Some((_, i)) => {
-                    self.snapshots.remove(i);
+                    self.spare = self.snapshots.remove(i);
                     self.own.remove(i);
                     self.own[i - 1] = held(&self.snapshots[i - 1], &self.snapshots[i]);
                 }
                 None => {
-                    self.snapshots.pop_front();
+                    self.spare = self.snapshots.pop_front();
                     self.own.pop_front();
                 }
             }
         }
+    }
+
+    /// The snapshot to take the next one into, if one was let go of.
+    pub(super) fn take_spare(&mut self) -> Option<GameSnapshot> {
+        self.spare.take()
     }
 
     /// The input recorder.

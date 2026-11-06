@@ -199,6 +199,10 @@ pub struct SessionStats {
     /// Inputs, hashes and desyncs a peer sent past what the session keeps
     /// (beyond its horizon, or over a cap), dropped.
     pub dropped: u64,
+    /// The peers, by player bit, whose acknowledgement fell more than the
+    /// horizon behind the local inputs: the oldest they lack were dropped,
+    /// so they cannot catch up.
+    pub stalled: u32,
 }
 
 /// One player's inputs known, a contiguous run of ticks.
@@ -264,7 +268,8 @@ pub struct RollbackSession {
     /// The snapshot at each tick boundary from the last confirmed one up to
     /// the current tick, exclusive.
     saved: VecDeque<GameSnapshot>,
-    /// Snapshots out of the ring, reused for the next ones.
+    /// Snapshots out of the ring, reused for the next ones: no more than
+    /// the ring can take, as each holds pages until reused.
     spare: Vec<GameSnapshot>,
     /// The inputs each of those ticks ran on, the first `players`.
     used: VecDeque<[TickInput; MAX_PLAYERS as usize]>,
@@ -397,7 +402,7 @@ impl RollbackSession {
 
     /// The bytes the rollback ring's revisions hold beyond the live world:
     /// per revision the pages the next one, or the world for the newest, does
-    /// not share.
+    /// not share, and per spare the pages the world does not.
     pub fn ring_bytes(&self) -> usize {
         let world = self.game.world().store();
         let newer = self
@@ -406,11 +411,28 @@ impl RollbackSession {
             .skip(1)
             .map(GameSnapshot::store)
             .chain([&*world]);
-        self.saved
+        let ring: usize = self
+            .saved
             .iter()
             .zip(newer)
             .map(|(s, n)| s.store().unshared_bytes(n))
-            .sum()
+            .sum();
+        let spare: usize = self
+            .spare
+            .iter()
+            .map(|s| s.store().unshared_bytes(&world))
+            .sum();
+        ring + spare
+    }
+
+    /// Keeps `snapshot` for reuse, unless the ring and the spares already
+    /// hold as many as the ring can: the prediction window, the snapshot
+    /// before it, and one to hash with.
+    fn keep_spare(&mut self, snapshot: GameSnapshot) {
+        let most = self.config.max_prediction as usize + 2;
+        if self.saved.len() + self.spare.len() < most {
+            self.spare.push(snapshot);
+        }
     }
 
     /// What it did so far.
@@ -618,12 +640,12 @@ impl RollbackSession {
         let at = (tick - self.confirmed) as usize;
         while self.saved.len() > at + 1 {
             let s = self.saved.pop_back().expect("a snapshot past `at`");
-            self.spare.push(s);
+            self.keep_spare(s);
         }
         let snapshot = self.saved.pop_back().expect("the snapshot of `at`");
         self.used.truncate(at);
         self.game.restore(&snapshot);
-        self.spare.push(snapshot);
+        self.keep_spare(snapshot);
         self.stats.rollbacks += 1;
         for _ in tick..now {
             self.run_tick();
@@ -639,7 +661,7 @@ impl RollbackSession {
         let target = known.min(now);
         while self.confirmed < target {
             if let Some(s) = self.saved.pop_front() {
-                self.spare.push(s);
+                self.keep_spare(s);
             }
             self.used.pop_front();
             self.confirmed += 1;
@@ -653,7 +675,7 @@ impl RollbackSession {
                         let mut s = self.spare.pop().unwrap_or_else(|| self.game.snapshot());
                         self.game.snapshot_into(&mut s);
                         let hash = s.hash_with(&mut self.scratch, &mut self.hash_scratch);
-                        self.spare.push(s);
+                        self.keep_spare(s);
                         hash
                     }
                 };
@@ -683,7 +705,11 @@ impl RollbackSession {
             .unwrap_or(confirmed);
         for (p, track) in self.tracks.iter_mut().enumerate() {
             let keep = if p == local {
-                confirmed.min(acked)
+                // A peer that never acknowledges holds no more than the
+                // horizon.
+                confirmed
+                    .min(acked)
+                    .max(track.end().saturating_sub(HORIZON))
             } else {
                 confirmed
             };
@@ -693,6 +719,12 @@ impl RollbackSession {
             }
         }
         self.pending.retain(|p| p.1 > confirmed);
+        let start = self.tracks[local].start;
+        for (p, track) in self.tracks.iter().enumerate() {
+            if p != local && track.acked < start {
+                self.stats.stalled |= 1 << p;
+            }
+        }
     }
 
     /// Checks `peer`'s `hash` of `tick` against this peer's, now or once

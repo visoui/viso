@@ -120,22 +120,26 @@ impl Clone for Column {
 }
 
 impl Column {
-    /// Page `p` and its row stamps for a query's write at `stamp`: what the
-    /// page was is kept until [`settle`](Self::settle), which puts it back if
-    /// no row changed.
+    /// Page `p` and its row stamps for a query's write at `stamp`. For a
+    /// tracked column, what the page was is kept until
+    /// [`settle`](Self::settle), which puts it back if no row was stamped.
+    /// An untracked page keeps the write's stamp: whether it changed is not
+    /// known without comparing every row, and deciding by whether it was
+    /// shared would make the stamp, which the hash covers, depend on what
+    /// other revisions held.
     pub(crate) fn page_for_query(&mut self, p: usize, stamp: Stamp) -> (*mut u8, *mut u8) {
         let page = &self.pages[p];
-        if page.stamp() != stamp {
-            let rows = self.tracked.then(|| &self.stamps[p]);
+        if self.tracked && page.stamp() != stamp {
+            let rows = &self.stamps[p];
             self.pending.push(Pending {
                 p: p as u32,
                 at: stamp,
                 page: page.is_shared().then(|| page.clone()),
                 stamp: page.stamp(),
                 hash: page.raw_hash(),
-                rows: rows.filter(|r| r.is_shared()).cloned(),
-                rows_stamp: rows.map_or(Stamp(0), PageRef::stamp),
-                rows_hash: rows.map_or(0, PageRef::raw_hash),
+                rows: rows.is_shared().then(|| rows.clone()),
+                rows_stamp: rows.stamp(),
+                rows_hash: rows.raw_hash(),
             });
         }
         let values = self.pages.get_mut(p).write(stamp).ptr_mut();
@@ -147,34 +151,20 @@ impl Column {
     }
 
     /// Settles the pages queries took since the last call, given each
-    /// page's rows and the record size: a page none of whose rows changed
-    /// gets back the page it was (when the write copied it) or its stamp
-    /// and hash (when written in place; known only for a tracked column,
-    /// whose changed rows carry the write's stamp).
-    pub(crate) fn settle(&mut self, len: impl Fn(usize) -> usize, size: usize) {
+    /// page's rows: a tracked page none of whose rows the write stamped gets
+    /// back the page it was (when the write copied it) or its stamp and
+    /// hash (when written in place). The row stamps alone decide, so the
+    /// outcome is the same whether or not another revision shared the page.
+    pub(crate) fn settle(&mut self, len: impl Fn(usize) -> usize) {
         // The buffer goes back after, keeping its room.
         let mut taken = core::mem::take(&mut self.pending);
         for pending in taken.drain(..).rev() {
             let p = pending.p as usize;
             let rows = len(p);
-            let same = match &pending.page {
-                Some(old) => {
-                    // SAFETY: both pages hold `rows` written records.
-                    unsafe {
-                        core::slice::from_raw_parts(old.ptr(), rows * size)
-                            == core::slice::from_raw_parts(self.pages[p].ptr(), rows * size)
-                    }
-                }
-                None if self.tracked => {
-                    // SAFETY: the page holds a stamp per written row.
-                    let stamps = unsafe {
-                        core::slice::from_raw_parts(self.stamps[p].ptr().cast::<Stamp>(), rows)
-                    };
-                    !stamps.contains(&pending.at)
-                }
-                None => false,
-            };
-            if !same {
+            // SAFETY: the page holds a stamp per written row.
+            let stamps =
+                unsafe { core::slice::from_raw_parts(self.stamps[p].ptr().cast::<Stamp>(), rows) };
+            if stamps.contains(&pending.at) {
                 continue;
             }
             match pending.page {
@@ -182,16 +172,14 @@ impl Column {
                 // SAFETY: unique (not shared when taken), its rows unchanged.
                 None => unsafe { self.pages.get_mut(p).unwrite(pending.stamp, pending.hash) },
             }
-            if self.tracked {
-                match pending.rows {
-                    Some(old) => *self.stamps.get_mut(p) = old,
-                    // SAFETY: as above: no row was stamped.
-                    None => unsafe {
-                        self.stamps
-                            .get_mut(p)
-                            .unwrite(pending.rows_stamp, pending.rows_hash)
-                    },
-                }
+            match pending.rows {
+                Some(old) => *self.stamps.get_mut(p) = old,
+                // SAFETY: as above: no row was stamped.
+                None => unsafe {
+                    self.stamps
+                        .get_mut(p)
+                        .unwrite(pending.rows_stamp, pending.rows_hash)
+                },
             }
         }
         self.pending = taken;
@@ -234,6 +222,9 @@ pub(crate) struct Table {
     first: u32,
     entities: PageVec,
     columns: Vec<WriteCell<Column>>,
+    /// Whether a query took a page of a column for a write since the last
+    /// settle, so a settle visits only such tables.
+    pending: core::sync::atomic::AtomicBool,
 }
 
 const STAMP: u32 = core::mem::size_of::<Stamp>() as u32;
@@ -246,6 +237,7 @@ impl Clone for Table {
             first: self.first,
             entities: self.entities.clone(),
             columns: self.columns.clone(),
+            pending: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -312,6 +304,7 @@ impl Table {
             len: 0,
             first: 0,
             entities: PageVec::new(),
+            pending: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -329,18 +322,30 @@ impl Table {
     ///
     /// No query of this table runs.
     pub(crate) unsafe fn settle(&self) {
-        for (c, cell) in self.columns.iter().enumerate() {
+        if !self
+            .pending
+            .swap(false, core::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        for cell in &self.columns {
             if !cell.get().has_pending() {
                 continue;
             }
-            let size = self.meta.columns[c].1 as usize;
             // SAFETY: the caller's: no one else holds the column.
-            unsafe { cell.write() }.settle(|p| self.page_len(p), size);
+            unsafe { cell.write() }.settle(|p| self.page_len(p));
         }
     }
 
     /// `column`'s cell, for a write through a shared store.
     pub(crate) fn cell(&self, column: usize) -> &WriteCell<Column> {
+        &self.columns[column]
+    }
+
+    /// `column`'s cell, for a query's writes, which the next settle visits.
+    pub(crate) fn cell_for_query(&self, column: usize) -> &WriteCell<Column> {
+        self.pending
+            .store(true, core::sync::atomic::Ordering::Relaxed);
         &self.columns[column]
     }
 

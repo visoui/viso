@@ -95,6 +95,9 @@ impl Program {
             module = module.with_simulation_profile(determinism, delivery);
         }
         module = module.with_net(self.net);
+        if let Some(max) = self.max_contacts {
+            module = module.with_max_contacts(max);
+        }
         if !self.migrators.is_empty() {
             module = module.with_migrators(self.migrators.clone())?;
         }

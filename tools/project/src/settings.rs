@@ -24,6 +24,8 @@ pub mod defaults {
     pub const SERVE_OPEN: bool = false;
     /// `simulation.tick_rate`.
     pub const TICK_RATE: u32 = 60;
+    /// `simulation.max_contacts`.
+    pub const MAX_CONTACTS: u32 = 1024;
     /// `i18n.source`.
     pub const I18N_SOURCE: &str = "en";
     /// `target.android.min_sdk`.
@@ -155,6 +157,7 @@ pub const KEYS: &[&str] = &[
     "simulation.tick_rate",
     "simulation.collision_delivery",
     "simulation.net",
+    "simulation.max_contacts",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -446,6 +449,14 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
         "simulation.net",
         m.simulation.net.map(|n| n.map(|n| text(&n.as_str()))),
         Value::Text("none".into()),
+    );
+    push_value(
+        &mut push,
+        "simulation.max_contacts",
+        m.simulation
+            .max_contacts
+            .map(|r| r.map(|r| Value::Integer(r.into()))),
+        Value::Integer(defaults::MAX_CONTACTS.into()),
     );
     let surface = &m.test.surface;
     push_value(

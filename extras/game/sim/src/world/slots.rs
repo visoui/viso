@@ -7,7 +7,9 @@
 //! frame then interpolates only the slots that moved in the latest tick.
 //! Culling is by a uniform grid of cells over the ground plane, each listing
 //! its slots, the visible list rebuilt only when the box or a cell's
-//! membership changed.
+//! membership changed. Every list a slot is on knows its place in it, so
+//! a slot joins and leaves each in constant time, and a sync looks for
+//! freed entities only among the rows of the pages that changed.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -19,7 +21,7 @@ use super::{
     Model, Tags, Transform,
 };
 use crate::EntityId;
-use crate::storage::{Stamp, Store, TableId};
+use crate::storage::{Stamp, TableId};
 
 /// No slot.
 const NONE: u32 = u32::MAX;
@@ -68,15 +70,29 @@ pub struct RenderSlots {
     of_entity: Vec<u32>,
     /// By matching table and page, in walk order.
     pages: Vec<Synced>,
+    /// Beside `pages`: the slots of each page's rows when it was synced.
+    page_slots: Vec<Vec<u32>>,
+    /// The slots of the rows of the pages a sync rewrites: those not seen
+    /// again in it are freed.
+    gone: Vec<u32>,
     /// The slots the last sync wrote.
     written: Vec<u32>,
     /// The slots that moved in the latest tick.
     moving: Vec<u32>,
+    /// By slot: its place in `moving`, or [`NONE`].
+    moving_at: Vec<u32>,
+    /// The slots that moved in the tick before, at a sync that starts a
+    /// tick: they now draw where they ended.
+    settled: Vec<u32>,
     /// The latest tick synced.
     tick: u64,
+    /// By slot: the last sync that saw its entity.
     seen: Vec<u32>,
     epoch: u32,
+    /// The non-empty cells.
     cells: BTreeMap<(i32, i32), Vec<u32>>,
+    /// By slot: its place in its cell's list.
+    cell_at: Vec<u32>,
     /// The box last culled against, and whether a cell's membership changed
     /// since.
     culled: Option<[i32; 4]>,
@@ -90,28 +106,29 @@ impl RenderSlots {
     /// Brings the slots up to `world`: returns how many it wrote.
     pub fn sync(&mut self, world: &GameWorld) -> usize {
         self.written.clear();
+        self.epoch = self.epoch.wrapping_add(1).max(1);
         if self.restores != world.restores.get() {
-            // A restored world's stamps say nothing of what was synced.
-            let restores = world.restores.get();
-            for s in 0..self.slots.len() as u32 {
-                if self.slots[s as usize].live {
-                    self.release(s);
-                }
+            // A restored world's stamps say nothing of what was synced: every
+            // page is read again, and only the slots that differ are written.
+            for rows in &mut self.page_slots {
+                self.gone.append(rows);
             }
             self.pages.clear();
-            self.restores = restores;
+            self.restores = world.restores.get();
         }
         let tick = world.tick.get();
         let store = world.store.borrow();
         let prev = world.prev.borrow();
         let ids = world.ids;
         let any_breaks = !world.breaks.borrow().is_empty();
-        let mut rows_changed = false;
         let mut k = 0;
-        let latest = tick != self.tick;
-        if latest {
+        self.settled.clear();
+        if tick != self.tick {
             // A new tick: who moved in it is found again.
-            self.moving.clear();
+            for &s in &self.moving {
+                self.moving_at[s as usize] = NONE;
+            }
+            core::mem::swap(&mut self.moving, &mut self.settled);
         }
         for t in store.matching(&[ids.transform, ids.body, ids.collider], &[]) {
             let table = store.table(t);
@@ -133,20 +150,16 @@ impl RenderSlots {
                     ],
                     len: table.page_len(p),
                 };
-                let clean = self.pages.get(k) == Some(&synced);
-                if !clean {
-                    rows_changed |= self.pages.get(k).is_none_or(|s| {
-                        s.table != t || s.rows != synced.rows || s.len != synced.len
-                    });
-                    if k < self.pages.len() {
-                        self.pages[k] = synced;
-                    } else {
-                        self.pages.push(synced);
-                    }
-                }
-                k += 1;
-                if clean {
+                if self.pages.get(k) == Some(&synced) {
+                    k += 1;
                     continue;
+                }
+                if k < self.pages.len() {
+                    self.pages[k] = synced;
+                    self.gone.append(&mut self.page_slots[k]);
+                } else {
+                    self.pages.push(synced);
+                    self.page_slots.push(Vec::new());
                 }
                 let transform = table.column::<Transform>(p).unwrap_or_default();
                 let global = table.column::<GlobalTransform>(p).filter(|_| child);
@@ -193,22 +206,34 @@ impl RenderSlots {
                         facing: facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]),
                         cell: cell_of(at),
                     };
-                    self.put(slot);
+                    let s = self.put(slot);
+                    self.seen[s as usize] = self.epoch;
+                    self.page_slots[k].push(s);
                 }
+                k += 1;
             }
         }
-        rows_changed |= k != self.pages.len();
-        self.pages.truncate(k);
-        if rows_changed {
-            self.sweep(&store, world);
+        for rows in self.page_slots.iter_mut().skip(k) {
+            self.gone.append(rows);
         }
+        self.pages.truncate(k);
+        self.page_slots.truncate(k);
+        // The rows of the pages rewritten that no page holds now.
+        let mut gone = core::mem::take(&mut self.gone);
+        for s in gone.drain(..) {
+            if self.slots[s as usize].live && self.seen[s as usize] != self.epoch {
+                self.release(s);
+            }
+        }
+        self.gone = gone;
         self.tick = tick;
         self.written.len()
     }
 
     /// Writes `slot` into its entity's slot if anything changed, a new
-    /// entity taking a free slot with its interpolation broken.
-    fn put(&mut self, mut slot: RenderSlot) {
+    /// entity taking a free slot with its interpolation broken; returns
+    /// the slot.
+    fn put(&mut self, mut slot: RenderSlot) -> u32 {
         let e = slot.id.index() as usize;
         if e >= self.of_entity.len() {
             self.of_entity.resize(e + 1, NONE);
@@ -234,17 +259,18 @@ impl RenderSlots {
                 None => {
                     self.slots.push(slot);
                     self.seen.push(0);
+                    self.moving_at.push(NONE);
+                    self.cell_at.push(NONE);
                     (self.slots.len() - 1) as u32
                 }
             };
             self.of_entity[e] = s;
             if moved {
-                self.moving.push(s);
+                self.start_moving(s);
             }
-            self.cells.entry(slot.cell).or_default().push(s);
-            self.regrid = true;
+            self.join_cell(s, slot.cell);
             self.written.push(s);
-            return;
+            return s;
         }
         let old = self.slots[s as usize];
         if !moved {
@@ -252,43 +278,49 @@ impl RenderSlots {
             slot.tick = old.tick;
             slot.prev = slot.at;
         }
-        if moved && !self.moving.contains(&s) {
-            self.moving.push(s);
+        if moved && self.moving_at[s as usize] == NONE {
+            self.start_moving(s);
         }
         if slot == old {
-            return;
+            return s;
         }
         if slot.cell != old.cell {
-            if let Some(cell) = self.cells.get_mut(&old.cell) {
-                cell.retain(|&x| x != s);
-            }
-            self.cells.entry(slot.cell).or_default().push(s);
-            self.regrid = true;
+            self.leave_cell(s, old.cell);
+            self.join_cell(s, slot.cell);
         }
         self.slots[s as usize] = slot;
         self.written.push(s);
+        s
     }
 
-    /// Frees the slots of entities no longer drawn.
-    fn sweep(&mut self, store: &Store, world: &GameWorld) {
-        self.epoch = self.epoch.wrapping_add(1).max(1);
-        let ids = world.ids;
-        for t in store.matching(&[ids.transform, ids.body, ids.collider], &[]) {
-            let table = store.table(t);
-            for p in 0..table.pages() {
-                for id in table.entities(p) {
-                    let s = self.of_entity[id.index() as usize];
-                    if s != NONE {
-                        self.seen[s as usize] = self.epoch;
-                    }
-                }
-            }
+    fn start_moving(&mut self, s: u32) {
+        self.moving_at[s as usize] = self.moving.len() as u32;
+        self.moving.push(s);
+    }
+
+    fn join_cell(&mut self, s: u32, cell: (i32, i32)) {
+        let list = self.cells.entry(cell).or_default();
+        self.cell_at[s as usize] = list.len() as u32;
+        list.push(s);
+        self.regrid = true;
+    }
+
+    /// Takes `s` out of `cell`'s list by moving the last in its place, and
+    /// drops the cell if that leaves it empty.
+    fn leave_cell(&mut self, s: u32, cell: (i32, i32)) {
+        let Some(list) = self.cells.get_mut(&cell) else {
+            return;
+        };
+        let at = self.cell_at[s as usize] as usize;
+        list.swap_remove(at);
+        if let Some(&moved) = list.get(at) {
+            self.cell_at[moved as usize] = at as u32;
         }
-        for s in 0..self.slots.len() as u32 {
-            if self.slots[s as usize].live && self.seen[s as usize] != self.epoch {
-                self.release(s);
-            }
+        if list.is_empty() {
+            self.cells.remove(&cell);
         }
+        self.cell_at[s as usize] = NONE;
+        self.regrid = true;
     }
 
     fn release(&mut self, s: u32) {
@@ -298,12 +330,15 @@ impl RenderSlots {
         if self.of_entity.get(id.index() as usize) == Some(&s) {
             self.of_entity[id.index() as usize] = NONE;
         }
-        if let Some(c) = self.cells.get_mut(&cell) {
-            c.retain(|&x| x != s);
+        self.leave_cell(s, cell);
+        let at = core::mem::replace(&mut self.moving_at[s as usize], NONE);
+        if at != NONE {
+            self.moving.swap_remove(at as usize);
+            if let Some(&moved) = self.moving.get(at as usize) {
+                self.moving_at[moved as usize] = at;
+            }
         }
-        self.moving.retain(|&x| x != s);
         self.free.push(s);
-        self.regrid = true;
         self.written.push(s);
     }
 
@@ -330,6 +365,14 @@ impl RenderSlots {
         &self.moving
     }
 
+    /// The slots that moved in the tick before the latest, when the last
+    /// sync started a tick: each now draws at its end pose, so a frame
+    /// redraws them once. A slot may also be in [`written`](Self::written)
+    /// or [`moving`](Self::moving), or freed since.
+    pub fn settled(&self) -> &[u32] {
+        &self.settled
+    }
+
     /// The live slots whose culling cells overlap the ground box from
     /// `min` to `max` (x and z), by slot; rebuilt only when the box covers
     /// other cells or a cell's membership changed.
@@ -339,13 +382,24 @@ impl RenderSlots {
         let key = [x0, z0, x1, z1];
         if self.culled != Some(key) || self.regrid {
             self.visible.clear();
-            for (_, cell) in self.cells.range((x0, z0)..=(x1, z1)) {
-                // The range runs by x then z; the z bound is checked per cell.
-                self.visible.extend_from_slice(cell);
+            // A column of cells at a time, so the cells beyond the box's z
+            // are never visited; a wide box walks the cells there are.
+            let columns = i64::from(x1) - i64::from(x0) + 1;
+            if columns <= self.cells.len() as i64 {
+                for x in x0..=x1 {
+                    for (_, cell) in self.cells.range((x, z0)..=(x, z1)) {
+                        self.visible.extend_from_slice(cell);
+                    }
+                }
+            } else {
+                for (_, cell) in self
+                    .cells
+                    .range((x0, z0)..=(x1, z1))
+                    .filter(|((_, z), _)| (z0..=z1).contains(z))
+                {
+                    self.visible.extend_from_slice(cell);
+                }
             }
-            let slots = &self.slots;
-            self.visible
-                .retain(|&s| (z0..=z1).contains(&slots[s as usize].cell.1));
             self.visible.sort_unstable();
             self.culled = Some(key);
             self.regrid = false;

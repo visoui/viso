@@ -187,7 +187,9 @@ fn presentation_commands_land_on_the_stage_once() {
         coin.pan
     );
     assert!(stage.particles() > 0 && stage.particles() <= 40);
-    assert_eq!(stage.debug_shapes().count(), 1, "the last tick's line");
+    // Release builds strip debug drawing.
+    let lines = if cfg!(debug_assertions) { 1 } else { 0 };
+    assert_eq!(stage.debug_shapes().count(), lines, "the last tick's line");
     assert_eq!(
         stage.rumble_cue(),
         Some(RumbleCue {
