@@ -998,3 +998,37 @@ fn one_region_hashes_and_encodes_as_before_and_regions_round_trip() {
     assert_eq!(order(&s), order(&plain));
     s.each::<Pos>(|id, _| assert_eq!(s.region_of(id), Some(NO_REGION)));
 }
+
+#[test]
+fn queries_visit_sets_then_regions_and_an_emptied_table_hashes_as_none() {
+    let (mut s, _) = gridded();
+    // The far region's table is made first, the near one's after, then the
+    // second set's.
+    let far = s.spawn(at(25.0, 0.0));
+    let near = s.spawn(at(5.0, 0.0));
+    let both = s.spawn((at(15.0, 0.0), Hp { alive: true, hp: 1 }));
+    assert!(s.region_of(near) < s.region_of(far));
+    let ids: Vec<_> = order(&s).iter().map(|&(id, _)| id).collect();
+    assert_eq!(ids, [near, far, both], "by set, then region");
+
+    // Worlds of the same rows hash alike whatever tables they made and
+    // emptied.
+    let world = |extra: Box<dyn Fn(&mut Store) -> EntityId>| {
+        let (mut t, _) = gridded();
+        t.spawn(at(25.0, 0.0));
+        t.spawn(at(5.0, 0.0));
+        t.spawn((at(15.0, 0.0), Hp { alive: true, hp: 1 }));
+        let gone = extra(&mut t);
+        t.despawn(gone);
+        t
+    };
+    let a = world(Box::new(|t| t.spawn(at(95.0, 0.0))));
+    let b = world(Box::new(|t| t.spawn(Hp { alive: true, hp: 9 })));
+    assert_eq!(
+        (a.tables(), b.tables()),
+        (5, 5),
+        "each keeps its emptied table"
+    );
+    assert_ne!(a.encode(), b.encode());
+    assert_eq!(a.hash(), b.hash(), "which is no part of the content");
+}

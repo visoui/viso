@@ -83,12 +83,16 @@ impl Clone for ResourceSlot {
 /// what a revision encodes, so none of its hash.
 const UNSAVED: u64 = 1;
 
-/// The tables by component set, and the table an entity of one table moves
-/// to when it gains or loses a component.
+/// The tables by component set and by region, and the table an entity of
+/// one table moves to when it gains or loses a component.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Index {
-    /// By component set, then region.
-    pub(crate) tables: BTreeMap<Box<[ComponentId]>, BTreeMap<u32, u32>>,
+    /// Each component set's place, by when its first table was made.
+    sets: BTreeMap<Box<[ComponentId]>, u32>,
+    /// By set's place, each region's table.
+    pub(crate) by_set: Vec<BTreeMap<u32, u32>>,
+    /// By region, each set's table, by the set's place.
+    pub(crate) by_region: BTreeMap<u32, BTreeMap<u32, u32>>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
 }
 
@@ -642,25 +646,25 @@ impl Store {
 
     /// The table of the components in `set`, made if new.
     pub(super) fn table_for_set(&mut self, region: u32) -> u32 {
-        if let Some(&t) = self
-            .index
-            .tables
-            .get(self.set.as_slice())
-            .and_then(|regions| regions.get(&region))
-        {
-            return t;
+        let place = self.index.sets.get(self.set.as_slice()).copied();
+        if let Some(t) = place.and_then(|s| self.index.by_set[s as usize].get(&region)) {
+            return *t;
         }
         let t = self.tables.len() as u32;
-        let set: Box<[ComponentId]> = self.set.as_slice().into();
+        let index = Arc::make_mut(&mut self.index);
+        let place = place.unwrap_or_else(|| {
+            let s = index.by_set.len() as u32;
+            index.sets.insert(self.set.as_slice().into(), s);
+            index.by_set.push(BTreeMap::new());
+            s
+        });
+        index.by_set[place as usize].insert(region, t);
+        index.by_region.entry(region).or_default().insert(place, t);
         let registry = &self.registry;
-        let meta = TableMeta::new(set.clone(), region, |c| registry.layout(c).size);
+        let set: Box<[ComponentId]> = self.set.as_slice().into();
+        let meta = TableMeta::new(set, place, region, |c| registry.layout(c).size);
         self.tables
             .push(Table::new(Arc::new(meta), |c| registry.is_tracked(c)));
-        Arc::make_mut(&mut self.index)
-            .tables
-            .entry(set)
-            .or_default()
-            .insert(region, t);
         t
     }
 
@@ -1024,20 +1028,24 @@ impl Store {
     // Tables and pages.
 
     /// The tables holding every component of `all` and none of `none`, in
-    /// creation order.
+    /// query order: by component set, the sets in the order their first
+    /// tables were made, then by region.
     pub fn matching<'a>(
         &'a self,
         all: &'a [ComponentId],
         none: &'a [ComponentId],
     ) -> impl Iterator<Item = TableId> + 'a {
-        self.tables
+        self.index
+            .by_set
             .iter()
-            .enumerate()
-            .filter_map(move |(t, table)| {
-                let m = &table.meta;
-                (all.iter().all(|&c| m.has(c)) && !none.iter().any(|&c| m.has(c)))
-                    .then_some(TableId(t as u32))
+            .filter(move |regions| {
+                let Some(&t) = regions.values().next() else {
+                    return false;
+                };
+                let m = &self.tables[t as usize].meta;
+                all.iter().all(|&c| m.has(c)) && !none.iter().any(|&c| m.has(c))
             })
+            .flat_map(|regions| regions.values().map(|&t| TableId(t)))
     }
 
     pub fn tables(&self) -> usize {
@@ -1130,8 +1138,11 @@ impl Store {
     pub fn pages<T: Component>(&self) -> impl Iterator<Item = (&[EntityId], &[T])> {
         let c = self.component::<T>();
         let tables = self
-            .tables
+            .index
+            .by_set
             .iter()
+            .flat_map(|regions| regions.values())
+            .map(|&t| &self.tables[t as usize])
             .filter(move |t| c.is_some_and(|c| t.meta.column(c).is_some()));
         tables.flat_map(move |table| {
             let column = c.and_then(|c| table.meta.column(c)).expect("a column");
@@ -1173,7 +1184,9 @@ impl Store {
             return;
         };
         let stamp = self.stamp;
-        for table in &mut self.tables {
+        let index = Arc::clone(&self.index);
+        for &t in index.by_set.iter().flat_map(|regions| regions.values()) {
+            let table = &mut self.tables[t as usize];
             let Some(column) = table.meta.column(c) else {
                 continue;
             };
@@ -1413,22 +1426,12 @@ impl Store {
     pub fn hash_with(&self, scratch: &mut Vec<u8>) -> u64 {
         let mut h = Hasher::new(0x5649_534f_5354_4f52);
         self.directory.hash(&mut h);
-        h.word(self.tables.len() as u64);
-        for table in &self.tables {
-            // A table of region 0 hashes as before regions.
-            h.word(table.meta.components.len() as u64 | u64::from(table.meta.region) << 32);
-            for &c in &table.meta.components {
-                h.bytes(self.registry.layout(c).name.as_bytes());
-            }
-            h.word(u64::from(table.len()));
-            let rows = |p| table.page_len(p);
-            h.word(column_hash(table.entity_pages(), rows, words_hash));
-            for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
-                let layout = self.registry.layout(c);
-                let (pages, _) = table.column_pages(column);
-                h.word(column_hash(pages, rows, |page, n| {
-                    page_hash(page, layout, n, scratch)
-                }));
+        // Region by region, each holding rows: what tables were made and
+        // emptied is no part of the content.
+        for (&region, tables) in &self.index.by_region {
+            if let Some(hash) = self.region_hash(tables.values(), scratch) {
+                h.word(u64::from(region));
+                h.word(hash);
             }
         }
         for (r, slot) in self.resources.iter().enumerate() {
@@ -1466,6 +1469,40 @@ impl Store {
         h.finish()
     }
 
+    /// The hash of a region of `tables`, by their sets' places: each
+    /// table holding rows, its set, length and columns. `None` when none
+    /// holds rows.
+    fn region_hash<'t>(
+        &self,
+        tables: impl Iterator<Item = &'t u32>,
+        scratch: &mut Vec<u8>,
+    ) -> Option<u64> {
+        let mut h = Hasher::new(0x5245_4749_4f4e);
+        let mut any = false;
+        for &t in tables {
+            let table = &self.tables[t as usize];
+            if table.len() == 0 {
+                continue;
+            }
+            any = true;
+            h.word(table.meta.components.len() as u64);
+            for &c in &table.meta.components {
+                h.bytes(self.registry.layout(c).name.as_bytes());
+            }
+            h.word(u64::from(table.len()));
+            let rows = |p| table.page_len(p);
+            h.word(column_hash(table.entity_pages(), rows, words_hash));
+            for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
+                let layout = self.registry.layout(c);
+                let (pages, _) = table.column_pages(column);
+                h.word(column_hash(pages, rows, |page, n| {
+                    page_hash(page, layout, n, scratch)
+                }));
+            }
+        }
+        any.then(|| h.finish())
+    }
+
     /// The content hash with every stamp: each page's, each row's, each
     /// saved resource's and each kept event's. Two runs whose content
     /// hashes agree but whose stamps differ will see different `changed()`
@@ -1480,7 +1517,11 @@ impl Store {
                 h.word(page.stamp().0);
             }
         };
-        for table in &self.tables {
+        let tables = self.index.by_region.values().flat_map(|t| t.values());
+        for table in tables.map(|&t| &self.tables[t as usize]) {
+            if table.len() == 0 {
+                continue;
+            }
             page_stamps(&mut h, table.entity_pages());
             let rows = |p| table.page_len(p);
             for column in 0..table.meta.columns.len() {

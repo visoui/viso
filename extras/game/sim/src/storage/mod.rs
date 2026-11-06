@@ -13,7 +13,8 @@
 //! components added or removed go through [`Commands`] a commit applies in
 //! writer order, so the tables after a tick depend on the systems' order,
 //! not on where or when they ran. Rows leave by swap-remove: iteration order
-//! (table creation order, then row order) is a function of that history.
+//! (by component set, the sets in the order their first tables were made,
+//! then by region, then row order) is a function of that history.
 
 pub(crate) mod cell;
 mod codec;

@@ -561,7 +561,7 @@ filters!(A 0, B 1, C 2, D 3);
 pub struct QueryState<D: QueryData, F: QueryFilter> {
     data: D::State,
     filter: F::State,
-    /// The matching tables, in creation order.
+    /// The matching tables, in query order: by set, then region.
     tables: Vec<u32>,
     /// The tables looked at.
     seen: usize,
@@ -599,17 +599,28 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     /// Takes in the tables created since it last looked.
     pub(crate) fn update(&mut self, store: &Store) {
+        if self.seen == store.tables.len() {
+            return;
+        }
+        let had = self.tables.len();
         for (t, table) in store.tables.iter().enumerate().skip(self.seen) {
             if D::matches(&self.data, &table.meta) && F::matches(&self.filter, &table.meta) {
                 self.tables.push(t as u32);
             }
         }
         self.seen = store.tables.len();
+        if self.tables.len() > had {
+            self.tables.sort_unstable_by_key(|&t| {
+                let meta = &store.tables[t as usize].meta;
+                (meta.set, meta.region)
+            });
+        }
     }
 }
 
 /// The entities holding `D`'s components and kept by `F`, in query order:
-/// table creation order, then row order.
+/// by component set (in the order their first tables were made), then by
+/// region, then row order.
 pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
     store: &'w Store,
     state: &'s mut QueryState<D, F>,
@@ -851,8 +862,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
 
     fn locate(&self, id: EntityId) -> Option<(&'w Table, usize, usize)> {
         let (t, row) = self.store.directory.get(id)?;
-        self.state.tables.binary_search(&t).ok()?;
         let table = &self.store.tables[t as usize];
+        if !(D::matches(&self.state.data, &table.meta)
+            && F::matches(&self.state.filter, &table.meta))
+        {
+            return None;
+        }
         let (p, r) = table.split(row);
         (F::page(&self.state.filter, table, p, self.since)
             && F::row(&self.state.filter, table, p, r, self.since))

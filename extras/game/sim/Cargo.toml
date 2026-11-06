@@ -60,6 +60,10 @@ name = "game_storage"
 harness = false
 
 [[bench]]
+name = "game_regions"
+harness = false
+
+[[bench]]
 name = "game_threads"
 harness = false
 

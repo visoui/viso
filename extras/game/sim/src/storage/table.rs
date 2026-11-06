@@ -33,13 +33,17 @@ pub(crate) struct TableMeta {
     pub(crate) shift: u32,
     /// The region its rows are in.
     pub(crate) region: u32,
+    /// Its component set's place among the store's sets, by when the set's
+    /// first table was made: queries visit tables by set, then region.
+    pub(crate) set: u32,
 }
 
 impl TableMeta {
-    /// The table of `components` (sorted, distinct), `size` giving each
-    /// one's record size.
+    /// The table of `components` (sorted, distinct), set `set` of the
+    /// store, in `region`, `size` giving each one's record size.
     pub(crate) fn new(
         components: Box<[ComponentId]>,
+        set: u32,
         region: u32,
         size: impl Fn(ComponentId) -> u32,
     ) -> TableMeta {
@@ -62,6 +66,7 @@ impl TableMeta {
             columns: columns.into(),
             shift,
             region,
+            set,
         }
     }
 
