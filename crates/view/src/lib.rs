@@ -51,6 +51,8 @@ mod shaders;
 mod tasks;
 mod text_style;
 mod theme;
+#[cfg(not(target_family = "wasm"))]
+mod tick_capture;
 mod timers;
 mod values;
 mod widget;
@@ -94,6 +96,10 @@ pub use session::{
     session_devices_allowed, session_history, session_host, sheet_hosts, take_session_faults,
 };
 pub use shaders::{__embedded_shader, load_shader, load_shaders};
+#[cfg(not(target_family = "wasm"))]
+pub use tick_capture::{
+    close_tick_capture, hand_over_ticks, open_tick_capture, take_captured_ticks, tick_capture,
+};
 pub use timers::{MakeTimers, install_timers};
 pub use viso_dev_protocol::{headless, profile, tape};
 // The expression `view!` picks the target backend's code of a shader with.

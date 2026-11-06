@@ -24,6 +24,7 @@ use super::input::InputLatch;
 use super::kit::{Kit, Stage};
 use super::physics::{Arcade, Physics, PhysicsTier};
 use super::plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
+use super::profile::{Profiler, SpanKind, TICK_THREAD, TickProfile};
 use super::quick::{QUICK_FIXED, QUICK_START, QuickFrame, QuickStart};
 use super::schedule::{
     Collision, FixedUpdate, IntoConfig, PhaseLabel, Physics as PhysicsPhase, PostPhysics,
@@ -252,6 +253,8 @@ pub struct Scheduler {
     /// The contacts the last tick dropped over `[simulation] max_contacts`.
     contacts_dropped: u64,
     region_moves: u64,
+    /// The tick profiler, while on.
+    profiler: Option<Box<Profiler>>,
     instances: Vec<Instance>,
     hooks: Hooks,
     cx: Contexts,
@@ -386,6 +389,7 @@ impl Scheduler {
             rows_uploaded: core::cell::Cell::new(0),
             contacts_dropped: 0,
             region_moves: 0,
+            profiler: None,
             build: build_hash(&module),
             vm,
             hooks: Hooks::of(&module),
@@ -608,6 +612,10 @@ impl Scheduler {
                 shadow.persist_reports = mem::take(&mut self.persist_reports);
                 // A publishing game keeps publishing, its states encoded anew.
                 shadow.outbox = self.outbox.take();
+                shadow.profiler = self.profiler.take();
+                shadow
+                    .systems
+                    .set_timing(shadow.profiler.as_ref().map(|p| p.epoch));
                 shadow.forget_published_states();
                 shadow.deliver_queued(0);
                 carry_audio(self.vm.services_mut(), shadow.vm.services_mut());
@@ -1601,7 +1609,14 @@ impl Scheduler {
         let pages = self.world.store().page_counts();
         #[cfg(feature = "std")]
         let started = std::time::Instant::now();
+        let tick = self.clock.tick();
+        if let Some(profiler) = &mut self.profiler {
+            profiler.begin(tick);
+        }
         self.run_tick_inner(inputs);
+        if let Some(profiler) = &mut self.profiler {
+            profiler.end();
+        }
         #[cfg(feature = "std")]
         {
             self.tick_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -1664,6 +1679,7 @@ impl Scheduler {
             history.input_mut().observe(tick, bits, input.move_axes());
         }
         self.world.begin_tick(tick);
+        let at = self.mark();
         self.contacts_dropped = 0;
         mem::swap(&mut self.collisions, &mut self.delivering);
         self.sequences.fill(0);
@@ -1680,30 +1696,37 @@ impl Scheduler {
             self.run_hook(hook, arg, Phase::Tick);
         }
         self.run_systems(FixedUpdate::PHASE);
+        let at = self.spanned("fixed_update", at);
         if !self.hooks.pre.is_empty() || self.systems.runs(PrePhysics::PHASE) {
             self.world.enter(PRE_PHASE);
             self.run_phase(Around::Pre);
             self.run_systems(PrePhysics::PHASE);
         }
+        let at = self.spanned("pre_physics", at);
         // Children stand where their parents' poses put them.
         self.world.propagate();
+        let at = self.spanned("propagate", at);
         self.world
             .step(self.clock.fixed_dt() as f32, &mut self.delivering);
+        let at = self.spanned("step", at);
         if self.systems.runs(PhysicsPhase::PHASE) {
             self.world.enter(PHYSICS_PHASE);
             self.run_systems(PhysicsPhase::PHASE);
         }
         self.world.propagate();
+        let at = self.spanned("physics", at);
         if !self.hooks.collision.is_empty() || self.systems.runs(Collision::PHASE) {
             self.world.enter(COLLISION_PHASE);
             self.deliver_collisions(tick);
             self.run_systems(Collision::PHASE);
         }
+        let at = self.spanned("collision", at);
         if !self.hooks.post.is_empty() || self.systems.runs(PostPhysics::PHASE) {
             self.world.enter(POST_PHASE);
             self.run_phase(Around::Post);
             self.run_systems(PostPhysics::PHASE);
         }
+        let at = self.spanned("post_physics", at);
         self.last_fuel = self.fuel;
         if let Some(limit) = self.fuel_warning
             && self.fuel > limit
@@ -1718,10 +1741,89 @@ impl Scheduler {
         self.vm.defer_presentation(false);
         self.world.propagate();
         self.region_moves = self.world.group(self.vm.module().cell_size()).into();
+        let at = self.spanned("regroup", at);
         self.delivering.clear();
         self.deliver_commands(tick);
         self.clock.finish_tick();
         self.write_persisted(false);
+        self.spanned("commands", at);
+    }
+
+    /// Now, when profiling: where the next span begins.
+    fn mark(&self) -> Option<u64> {
+        self.profiler.as_ref().map(|p| p.epoch.now())
+    }
+
+    /// Records a phase span `name` from `start` to now, when profiling;
+    /// returns now, where the next begins.
+    fn spanned(&mut self, name: &str, start: Option<u64>) -> Option<u64> {
+        let (profiler, start) = (self.profiler.as_mut()?, start?);
+        let id = profiler.intern(name);
+        let now = profiler.epoch.now();
+        profiler.span_at(
+            id,
+            SpanKind::Phase,
+            start,
+            now.saturating_sub(start),
+            TICK_THREAD,
+        );
+        Some(now)
+    }
+
+    /// Starts recording each tick's spans ([`take_profile`](Self::take_profile)),
+    /// or stops and drops what was recorded. Off, a tick records nothing and
+    /// reads one flag per span.
+    pub fn set_profiling(&mut self, on: bool) {
+        match (on, self.profiler.is_some()) {
+            (true, false) => self.profiler = Some(Box::new(Profiler::new())),
+            (false, true) => self.profiler = None,
+            _ => {}
+        }
+        self.systems
+            .set_timing(self.profiler.as_ref().map(|p| p.epoch));
+    }
+
+    /// Whether ticks are profiled.
+    pub fn profiling(&self) -> bool {
+        self.profiler.is_some()
+    }
+
+    /// When profiling began, while on: the profile's ticks are timed from it.
+    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+    pub fn profile_origin(&self) -> Option<std::time::Instant> {
+        self.profiler.as_ref().map(|p| p.epoch.origin())
+    }
+
+    /// The ticks profiled since the last call; empty while not profiling.
+    pub fn take_profile(&mut self) -> TickProfile {
+        self.profiler
+            .as_mut()
+            .map_or_else(TickProfile::default, |p| p.take())
+    }
+
+    /// `game.system_us`: each system's time in the last tick profiled and
+    /// not taken, `.vs` and Rust, in microseconds, in the order they ran.
+    pub fn system_us(&self) -> Vec<(String, f64)> {
+        let Some(profiler) = &self.profiler else {
+            return Vec::new();
+        };
+        let Some(last) = profiler.last() else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, f64)> = Vec::new();
+        for span in last
+            .spans
+            .iter()
+            .filter(|s| matches!(s.kind, SpanKind::System | SpanKind::Rust))
+        {
+            let name = profiler.name(span.name);
+            let us = span.nanos as f64 / 1e3;
+            match out.iter_mut().find(|(n, _)| n == name) {
+                Some((_, total)) => *total += us,
+                None => out.push((name.into(), us)),
+            }
+        }
+        out
     }
 
     /// Adds Rust systems to phase `phase` (one of
@@ -1867,6 +1969,13 @@ impl Scheduler {
                 })
         });
         world.rebind_commands();
+        if let Some(profiler) = &mut self.profiler {
+            self.systems
+                .take_timings(phase, |name, kind, start, nanos, thread| {
+                    let id = profiler.intern(name);
+                    profiler.span_at(id, kind, start, nanos, thread);
+                });
+        }
         for fault in self.systems.take_faults() {
             let kind = FaultKind::NativeFailure;
             self.faults.push(SystemFault {
@@ -2147,9 +2256,16 @@ impl Scheduler {
             };
             self.world.open(hook.system, order)
         });
+        let at = self.mark().filter(|_| phase != Phase::Frame);
         let result = self
             .vm
             .call(&mut self.instances[hook.system], hook.chunk, &[arg]);
+        if let (Some(start), Some(profiler)) = (at, &mut self.profiler) {
+            let module = self.vm.module();
+            let name = &*module.layout(module.systems()[hook.system].component).name;
+            let id = profiler.intern(name);
+            profiler.span(id, SpanKind::System, start, TICK_THREAD);
+        }
         if let Some(mark) = mark {
             self.world.close(mark, result.is_ok());
         }

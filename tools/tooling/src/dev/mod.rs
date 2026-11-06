@@ -1120,8 +1120,19 @@ impl DevSession {
                 id,
                 frames,
                 dropped,
+                ticks,
                 done,
-            } => self.profiled(at, id, frames, dropped, done, out),
+            } => self.profiled(
+                at,
+                profile::Sampled {
+                    id,
+                    frames,
+                    dropped,
+                    ticks,
+                    done,
+                },
+                out,
+            ),
             // The link thread delivers no second hello.
             RuntimeMessage::Hello(_) => {}
         }

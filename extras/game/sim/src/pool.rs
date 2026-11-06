@@ -38,6 +38,16 @@ fn spin_until(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
     }
 }
 
+std::thread_local! {
+    /// The pool worker this thread is, from 1; 0 on any other thread.
+    static WORKER: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// The pool worker the calling thread is, from 1; 0 if it is none.
+pub(crate) fn worker_index() -> u32 {
+    WORKER.get()
+}
+
 /// A job with its borrow erased: valid until the batch posting it returns.
 #[derive(Clone, Copy)]
 struct Job(*mut (dyn FnMut() + Send));
@@ -167,7 +177,10 @@ impl Pool {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()
                     .name(std::format!("viso-game-{k}"))
-                    .spawn(move || worker(&shared))
+                    .spawn(move || {
+                        WORKER.set(k as u32 + 1);
+                        worker(&shared)
+                    })
                     .expect("spawns a game worker thread")
             })
             .collect();

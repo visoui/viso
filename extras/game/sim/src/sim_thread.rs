@@ -29,6 +29,7 @@ use viso_behavior::input::{Key, PadButton, PadStick, TouchButton};
 
 use crate::{
     Clock, GameCounters, Published, Publishing, Restored, Scheduler, SystemFault, TickInput,
+    TickProfile,
 };
 
 /// Makes a VM linked as the host links the game's: called once on each side
@@ -50,6 +51,8 @@ enum FromSim {
     Started(Result<(), String>),
     Tick(Box<Published>),
     Reloaded(Result<(), String>),
+    /// The tick about to be published, profiled.
+    Profiled(TickProfile),
 }
 
 /// A game running on a simulation thread, shown on the thread that owns it.
@@ -71,6 +74,8 @@ pub struct SimThread {
     /// The reloads sent, waiting for the simulation's word.
     reloads: VecDeque<MakeVm>,
     reload_errors: Vec<String>,
+    /// The ticks profiled and received, while profiling.
+    profile: TickProfile,
 }
 
 impl SimThread {
@@ -122,6 +127,7 @@ impl SimThread {
             counters: GameCounters::default(),
             reloads: VecDeque::new(),
             reload_errors: Vec::new(),
+            profile: TickProfile::default(),
         })
     }
 
@@ -207,8 +213,15 @@ impl SimThread {
                     Err(_) => return,
                 }
             };
-            if let FromSim::Tick(published) = &message {
-                self.published = self.published.max(published.tick());
+            match message {
+                FromSim::Profiled(profile) => {
+                    self.profile.append(profile);
+                    continue;
+                }
+                FromSim::Tick(ref published) => {
+                    self.published = self.published.max(published.tick());
+                }
+                _ => {}
             }
             self.pending.push_back(message);
         }
@@ -295,6 +308,26 @@ impl SimThread {
             })))
             .expect("the simulation thread runs");
         rx.recv().expect("the simulation thread runs")
+    }
+
+    /// Starts profiling the simulation's ticks, or stops and drops what it
+    /// recorded, after the ticks sent so far; returns when profiling began,
+    /// while on.
+    pub fn set_profiling(&mut self, on: bool) -> Option<std::time::Instant> {
+        if !on {
+            self.profile = TickProfile::default();
+        }
+        self.with(move |game| {
+            game.set_profiling(on);
+            game.profile_origin()
+        })
+    }
+
+    /// The ticks the simulation profiled and the frames received since the
+    /// last call; the ones it is running come later.
+    pub fn take_profile(&mut self) -> TickProfile {
+        self.receive(false);
+        core::mem::take(&mut self.profile)
     }
 
     /// The clock: pause, slow motion and catch-up are the main thread's.
@@ -388,6 +421,10 @@ fn simulate(
         match message {
             ToSim::Tick(input) => {
                 game.step_with(&[input]);
+                // Ahead of the tick, so a frame that shows it has its profile.
+                if game.profiling() {
+                    let _ = outbox.send(FromSim::Profiled(game.take_profile()));
+                }
                 if outbox
                     .send(FromSim::Tick(Box::new(game.publish())))
                     .is_err()

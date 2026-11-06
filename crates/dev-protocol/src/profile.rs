@@ -362,11 +362,13 @@ pub struct Trace {
     /// Frames the runtime sampled but could not hand over in time.
     pub dropped: u32,
     pub frames: Vec<FrameSample>,
+    /// The simulation ticks of the games it ran, on the frames' clock.
+    pub ticks: Ticks,
 }
 
 /// What follows the stream tag of a trace file, then its version.
 const TRACE_KIND: &[u8; 5] = b"trace";
-const TRACE_VERSION: u16 = 2;
+const TRACE_VERSION: u16 = 3;
 
 impl Trace {
     /// The trace as its `.ende` file holds it.
@@ -388,6 +390,7 @@ impl Trace {
         enc.write_varint(self.nanos);
         enc.write_varint(u64::from(self.dropped));
         write_frames(&mut enc, &self.frames);
+        write_ticks(&mut enc, &self.ticks);
         enc.into_bytes()
     }
 
@@ -420,6 +423,7 @@ impl Trace {
             nanos: dec.read_varint()?,
             dropped: u32::try_from(dec.read_varint()?).unwrap_or(u32::MAX),
             frames: read_frames(&mut dec)?,
+            ticks: read_ticks(&mut dec)?,
         };
         dec.finish()?;
         Ok(trace)
@@ -529,7 +533,9 @@ fn stat(values: &mut [f64]) -> Option<Stat> {
 }
 
 /// `trace` as Chrome trace-event JSON: each frame and its spans as complete
-/// events on the UI thread, the GPU's time and the counts as counters.
+/// events on the UI thread, the GPU's time and the counts as counters, and
+/// each simulation tick and its spans on the thread they ran on. Tracy reads
+/// it through its `import-chrome` tool.
 pub fn chrome_trace(trace: &Trace) -> String {
     let mut w = JsonWriter::new();
     let micros = |nanos: u64| nanos as f64 / 1e3;
@@ -631,9 +637,360 @@ pub fn chrome_trace(trace: &Trace) -> String {
         w.end_object();
         w.end_object();
     }
+    tick_events(&mut w, &trace.ticks);
     w.end_array();
     w.end_object();
     w.into_string()
+}
+
+/// The Chrome thread id of tick thread `thread`: the UI is 1.
+fn chrome_tid(thread: u32) -> u64 {
+    u64::from(thread) + 1
+}
+
+/// Each tick of `ticks` and its spans as complete events, with a name for
+/// each thread beside the UI's.
+fn tick_events(w: &mut JsonWriter, ticks: &Ticks) {
+    let mut threads: Vec<u32> = ticks
+        .samples
+        .iter()
+        .flat_map(|t| core::iter::once(t.thread).chain(t.spans.iter().map(|s| s.thread)))
+        .filter(|&t| t != UI_THREAD)
+        .collect();
+    threads.sort_unstable();
+    threads.dedup();
+    for thread in threads {
+        let name = match thread {
+            SIM_THREAD => "simulation".to_owned(),
+            worker => format!("worker {}", worker - SIM_THREAD),
+        };
+        w.begin_object();
+        w.name("name");
+        w.string("thread_name");
+        w.name("ph");
+        w.string("M");
+        w.name("pid");
+        w.uint(1);
+        w.name("tid");
+        w.uint(chrome_tid(thread));
+        w.name("args");
+        w.begin_object();
+        w.name("name");
+        w.string(&name);
+        w.end_object();
+        w.end_object();
+    }
+    let micros = |nanos: u64| nanos as f64 / 1e3;
+    let complete =
+        |w: &mut JsonWriter, name: &str, cat: &str, at: u64, nanos: u64, thread: u32, tick: u64| {
+            w.begin_object();
+            w.name("name");
+            w.string(name);
+            w.name("cat");
+            w.string(cat);
+            w.name("ph");
+            w.string("X");
+            w.name("ts");
+            w.number(micros(at));
+            w.name("dur");
+            w.number(micros(nanos));
+            w.name("pid");
+            w.uint(1);
+            w.name("tid");
+            w.uint(chrome_tid(thread));
+            w.name("args");
+            w.begin_object();
+            w.name("tick");
+            w.uint(tick);
+            w.end_object();
+            w.end_object();
+        };
+    for sample in &ticks.samples {
+        complete(
+            w,
+            "tick",
+            "tick",
+            sample.at,
+            sample.nanos,
+            sample.thread,
+            sample.tick,
+        );
+        for span in &sample.spans {
+            let name = ticks
+                .names
+                .get(span.name as usize)
+                .map_or("?", String::as_str);
+            complete(
+                w,
+                name,
+                span.kind.name(),
+                sample.at + span.start,
+                span.nanos,
+                span.thread,
+                sample.tick,
+            );
+        }
+    }
+}
+
+/// The most simulation ticks a capture keeps.
+pub const MAX_TICKS: usize = 1 << 17;
+
+/// The thread a game ticks on when it runs inline, the UI thread.
+pub const UI_THREAD: u32 = 0;
+/// The thread a game ticks on when it runs on a simulation thread of its
+/// own; a pool worker `k`, from 1, is thread `SIM_THREAD + k`.
+pub const SIM_THREAD: u32 = 1;
+
+/// What a stretch of a simulation tick times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TickKind {
+    /// A phase of the tick, or the step, propagation or regrouping in it.
+    Phase = 0,
+    /// A `.vs` system's hook.
+    System = 1,
+    /// A Rust system.
+    Rust = 2,
+    /// A batch of Rust systems run side by side.
+    Batch = 3,
+}
+
+impl TickKind {
+    pub const ALL: [TickKind; 4] = [Self::Phase, Self::System, Self::Rust, Self::Batch];
+
+    pub fn from_u8(byte: u8) -> Option<TickKind> {
+        Self::ALL.into_iter().find(|k| *k as u8 == byte)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Phase => "phase",
+            Self::System => "system",
+            Self::Rust => "rust",
+            Self::Batch => "batch",
+        }
+    }
+}
+
+/// A stretch of a simulation tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickSpan {
+    /// Its name, in its [`Ticks`]' names.
+    pub name: u32,
+    pub kind: TickKind,
+    /// When it began, in nanoseconds after its tick did.
+    pub start: u64,
+    pub nanos: u64,
+    /// The thread it ran on: [`UI_THREAD`], [`SIM_THREAD`] or a worker.
+    pub thread: u32,
+}
+
+/// One simulation tick.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TickSample {
+    pub tick: u64,
+    /// When it began, in nanoseconds after the capture did.
+    pub at: u64,
+    pub nanos: u64,
+    /// The thread it ran on: [`UI_THREAD`] or [`SIM_THREAD`].
+    pub thread: u32,
+    pub spans: Vec<TickSpan>,
+}
+
+/// The simulation ticks a capture sampled beside its frames: what each
+/// phase, `.vs` system, Rust system and batch of them took, and on which
+/// thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ticks {
+    /// The names the spans use.
+    pub names: Vec<String>,
+    pub samples: Vec<TickSample>,
+    /// Ticks sampled but not kept, for want of room.
+    pub dropped: u64,
+}
+
+impl Ticks {
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty() && self.dropped == 0
+    }
+
+    /// The id of `name`, added if new.
+    pub fn intern(&mut self, name: &str) -> u32 {
+        match self.names.iter().position(|n| n == name) {
+            Some(at) => at as u32,
+            None => {
+                self.names.push(name.to_owned());
+                (self.names.len() - 1) as u32
+            }
+        }
+    }
+
+    /// Adds `other`'s ticks after these, their names mapped into these,
+    /// keeping at most [`MAX_TICKS`].
+    pub fn append(&mut self, other: Ticks) {
+        let map: Vec<u32> = other.names.iter().map(|n| self.intern(n)).collect();
+        self.dropped += other.dropped;
+        for mut sample in other.samples {
+            if self.samples.len() >= MAX_TICKS {
+                self.dropped += 1;
+                continue;
+            }
+            for span in &mut sample.spans {
+                span.name = map.get(span.name as usize).copied().unwrap_or(span.name);
+            }
+            self.samples.push(sample);
+        }
+    }
+
+    /// Each name of `kinds`' time over the ticks, its spans summed per tick
+    /// (a tick that did not run it spent nothing), in order of first
+    /// appearance.
+    pub fn per_name(&self, kinds: &[TickKind]) -> Vec<(&str, TickKind, Vec<u64>)> {
+        let mut out: Vec<(&str, TickKind, Vec<u64>)> = Vec::new();
+        let mut at: Vec<Option<usize>> = vec![None; self.names.len()];
+        for (t, sample) in self.samples.iter().enumerate() {
+            for span in sample.spans.iter().filter(|s| kinds.contains(&s.kind)) {
+                let Some(slot) = at.get_mut(span.name as usize) else {
+                    continue;
+                };
+                let i = *slot.get_or_insert_with(|| {
+                    out.push((
+                        &self.names[span.name as usize],
+                        span.kind,
+                        vec![0; self.samples.len()],
+                    ));
+                    out.len() - 1
+                });
+                out[i].2[t] += span.nanos;
+            }
+        }
+        out
+    }
+}
+
+/// Writes `ticks`.
+pub fn write_ticks(enc: &mut Encoder, ticks: &Ticks) {
+    enc.write_varint(ticks.names.len() as u64);
+    for name in &ticks.names {
+        enc.write_str(name);
+    }
+    enc.write_varint(ticks.samples.len() as u64);
+    for sample in &ticks.samples {
+        enc.write_varint(sample.tick);
+        enc.write_varint(sample.at);
+        enc.write_varint(sample.nanos);
+        enc.write_varint(u64::from(sample.thread));
+        enc.write_varint(sample.spans.len() as u64);
+        for span in &sample.spans {
+            enc.write_varint(u64::from(span.name));
+            enc.write_u8(span.kind as u8);
+            enc.write_varint(span.start);
+            enc.write_varint(span.nanos);
+            enc.write_varint(u64::from(span.thread));
+        }
+    }
+    enc.write_varint(ticks.dropped);
+}
+
+/// Reads ticks [`write_ticks`] wrote.
+///
+/// # Errors
+///
+/// Bytes that are not ticks, more than [`MAX_TICKS`], or a span naming no
+/// name.
+pub fn read_ticks(dec: &mut Decoder<'_>) -> Result<Ticks, DecodeError> {
+    let malformed = |dec: &Decoder<'_>| DecodeError::Malformed {
+        offset: dec.position(),
+    };
+    let u32_of = |dec: &mut Decoder<'_>| -> Result<u32, DecodeError> {
+        let at = dec.position();
+        u32::try_from(dec.read_varint()?).map_err(|_| DecodeError::Malformed { offset: at })
+    };
+    let count = dec.read_varint()?;
+    if count > dec.remaining() as u64 {
+        return Err(malformed(dec));
+    }
+    let names = (0..count)
+        .map(|_| dec.read_str().map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    let count = dec.read_varint()?;
+    if count > MAX_TICKS as u64 {
+        return Err(malformed(dec));
+    }
+    let mut samples = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let mut sample = TickSample {
+            tick: dec.read_varint()?,
+            at: dec.read_varint()?,
+            nanos: dec.read_varint()?,
+            thread: u32_of(dec)?,
+            spans: Vec::new(),
+        };
+        let spans = dec.read_varint()?;
+        if spans > dec.remaining() as u64 {
+            return Err(malformed(dec));
+        }
+        for _ in 0..spans {
+            let name = u32_of(dec)?;
+            if name as usize >= names.len() {
+                return Err(malformed(dec));
+            }
+            let kind = TickKind::from_u8(dec.read_u8()?).ok_or_else(|| malformed(dec))?;
+            sample.spans.push(TickSpan {
+                name,
+                kind,
+                start: dec.read_varint()?,
+                nanos: dec.read_varint()?,
+                thread: u32_of(dec)?,
+            });
+        }
+        samples.push(sample);
+    }
+    Ok(Ticks {
+        names,
+        samples,
+        dropped: dec.read_varint()?,
+    })
+}
+
+/// A name's time over the ticks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TickMetric {
+    /// `tick` for the whole tick, else a phase's or a system's name.
+    pub name: String,
+    /// `None` for the whole tick.
+    pub kind: Option<TickKind>,
+    /// In milliseconds.
+    pub stat: Stat,
+}
+
+/// The metrics of `ticks`: the tick, each phase, then each system, `.vs`
+/// and Rust, over every tick; empty without ticks.
+pub fn summarize_ticks(ticks: &Ticks) -> Vec<TickMetric> {
+    let millis = |nanos: u64| nanos as f64 / 1e6;
+    let mut values: Vec<f64> = ticks.samples.iter().map(|t| millis(t.nanos)).collect();
+    let Some(tick) = stat(&mut values) else {
+        return Vec::new();
+    };
+    let mut metrics = vec![TickMetric {
+        name: "tick".into(),
+        kind: None,
+        stat: tick,
+    }];
+    for kinds in [&[TickKind::Phase][..], &[TickKind::System, TickKind::Rust]] {
+        for (name, kind, nanos) in ticks.per_name(kinds) {
+            let mut values: Vec<f64> = nanos.into_iter().map(millis).collect();
+            if let Some(spread) = stat(&mut values) {
+                metrics.push(TickMetric {
+                    name: name.to_owned(),
+                    kind: Some(kind),
+                    stat: spread,
+                });
+            }
+        }
+    }
+    metrics
 }
 
 #[cfg(test)]
@@ -667,6 +1024,7 @@ mod tests {
             nanos: 5_000_000_000,
             dropped: 2,
             frames: vec![sample(0, 2_000_000), gpu],
+            ticks: Ticks::default(),
         };
         let bytes = trace.to_bytes();
         assert_eq!(Trace::from_bytes(&bytes).unwrap(), trace);
@@ -695,6 +1053,101 @@ mod tests {
         assert_eq!(missing.first(), Some(&"gpu"));
         let input = metrics.iter().find(|m| m.name == "input").unwrap();
         assert_eq!(input.stat.max, 0.0);
+    }
+
+    fn ticks() -> Ticks {
+        let span = |name, kind, start, nanos, thread| TickSpan {
+            name,
+            kind,
+            start,
+            nanos,
+            thread,
+        };
+        Ticks {
+            names: vec!["fixed_update".into(), "Count".into(), "walk".into()],
+            samples: (0..4)
+                .map(|n| TickSample {
+                    tick: 10 + n,
+                    at: n * 16_000_000,
+                    nanos: 2_000_000,
+                    thread: SIM_THREAD,
+                    spans: vec![
+                        span(0, TickKind::Phase, 0, 1_500_000, SIM_THREAD),
+                        span(1, TickKind::System, 100, 500_000 * (n + 1), SIM_THREAD),
+                        span(2, TickKind::Rust, 600_000, 200_000, SIM_THREAD + 2),
+                    ],
+                })
+                .collect(),
+            dropped: 1,
+        }
+    }
+
+    #[test]
+    fn ticks_ride_a_trace_and_summarize_per_phase_and_system() {
+        let trace = Trace {
+            app: "game".into(),
+            target: "host".into(),
+            ticks: ticks(),
+            ..Trace::default()
+        };
+        let bytes = trace.to_bytes();
+        assert_eq!(Trace::from_bytes(&bytes).unwrap(), trace);
+        // A span naming no name is refused.
+        let mut bad = trace.clone();
+        bad.ticks.samples[0].spans[0].name = 9;
+        assert!(Trace::from_bytes(&bad.to_bytes()).is_err());
+
+        let metrics = summarize_ticks(&trace.ticks);
+        let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["tick", "fixed_update", "Count", "walk"]);
+        assert_eq!(metrics[0].stat.max, 2.0);
+        assert_eq!(metrics[2].kind, Some(TickKind::System));
+        assert_eq!(metrics[2].stat.max, 2.0);
+        assert_eq!(metrics[2].stat.p50, 1.0);
+        assert!(summarize_ticks(&Ticks::default()).is_empty());
+
+        let mut all = trace.ticks.clone();
+        all.append(Ticks {
+            names: vec!["walk".into(), "spin".into()],
+            samples: vec![TickSample {
+                spans: vec![TickSpan {
+                    name: 1,
+                    kind: TickKind::Rust,
+                    start: 0,
+                    nanos: 5,
+                    thread: SIM_THREAD,
+                }],
+                ..TickSample::default()
+            }],
+            dropped: 2,
+        });
+        assert_eq!(all.names, ["fixed_update", "Count", "walk", "spin"]);
+        assert_eq!(all.samples[4].spans[0].name, 3);
+        assert_eq!(all.dropped, 3);
+    }
+
+    #[test]
+    fn the_chrome_trace_puts_ticks_on_the_threads_they_ran_on() {
+        let trace = Trace {
+            ticks: ticks(),
+            ..Trace::default()
+        };
+        let json = chrome_trace(&trace);
+        let value = viso_ende::JsonValue::parse(&json).unwrap();
+        let events = value.get("traceEvents").unwrap().as_array().unwrap();
+        let threads: Vec<&str> = events
+            .iter()
+            .filter(|e| e.get("name").and_then(|n| n.as_str()) == Some("thread_name"))
+            .filter_map(|e| e.get("args")?.get("name")?.as_str())
+            .collect();
+        assert_eq!(threads, ["UI", "simulation", "worker 2"]);
+        let walk = events
+            .iter()
+            .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("walk"))
+            .unwrap();
+        assert_eq!(walk.get("tid").unwrap().as_f64(), Some(4.0));
+        assert_eq!(walk.get("ts").unwrap().as_f64(), Some(600.0));
+        assert_eq!(walk.get("cat").unwrap().as_str(), Some("rust"));
     }
 
     #[test]

@@ -34,7 +34,9 @@ pub use crate::patch::{
     SessionTier, StateAction, StatePlan, StructuralOp, SystemPatch, UiPatch, ViewPatch,
 };
 use crate::patch::{read_systems, read_tier, read_ui, write_systems, write_tier, write_ui};
-use crate::profile::{FrameSample, ProfileDrive, read_frames, write_frames};
+use crate::profile::{
+    FrameSample, ProfileDrive, Ticks, read_frames, read_ticks, write_frames, write_ticks,
+};
 pub use crate::query::{
     MAX_RECORD_TICKS, RecordSpan, SessionAnswer, SessionAsk, SessionQuery, SessionRefusal,
     SessionReply,
@@ -48,7 +50,7 @@ use crate::resource::{read_chunk, read_resources, write_chunk, write_resources};
 pub use viso_schema::Rebuild;
 
 /// The dev channel protocol version.
-pub const DEV_PROTOCOL_VERSION: u16 = 25;
+pub const DEV_PROTOCOL_VERSION: u16 = 26;
 
 /// The environment variable `viso run` passes the dev channel's loopback
 /// address in.
@@ -998,6 +1000,8 @@ pub enum RuntimeMessage {
         id: u32,
         frames: Vec<FrameSample>,
         dropped: u32,
+        /// The simulation ticks its games ran meanwhile.
+        ticks: Ticks,
         done: bool,
     },
     /// A diagnostic the app raised while it ran.
@@ -2037,12 +2041,14 @@ impl Message for RuntimeMessage {
                 id,
                 frames,
                 dropped,
+                ticks,
                 done,
             } => {
                 enc.write_u8(RUNTIME_PROFILE);
                 enc.write_varint(u64::from(*id));
                 write_frames(enc, frames);
                 enc.write_varint(u64::from(*dropped));
+                write_ticks(enc, ticks);
                 enc.write_u8(u8::from(*done));
             }
             RuntimeMessage::Diagnostic(diagnostic) => {
@@ -2218,6 +2224,7 @@ impl Message for RuntimeMessage {
                 id: read_u32(dec)?,
                 frames: read_frames(dec)?,
                 dropped: read_u32(dec)?,
+                ticks: read_ticks(dec)?,
                 done: match dec.read_u8()? {
                     0 => false,
                     1 => true,
@@ -2758,6 +2765,23 @@ mod tests {
                     ..Default::default()
                 }],
                 dropped: 1,
+                ticks: crate::profile::Ticks {
+                    names: vec!["Count".into()],
+                    samples: vec![crate::profile::TickSample {
+                        tick: 3,
+                        at: 30_000_000,
+                        nanos: 90_000,
+                        thread: crate::profile::SIM_THREAD,
+                        spans: vec![crate::profile::TickSpan {
+                            name: 0,
+                            kind: crate::profile::TickKind::System,
+                            start: 1_000,
+                            nanos: 40_000,
+                            thread: crate::profile::SIM_THREAD,
+                        }],
+                    }],
+                    dropped: 0,
+                },
                 done: true,
             },
             RuntimeMessage::Diagnostic(RuntimeDiagnostic {

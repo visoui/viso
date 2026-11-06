@@ -15,6 +15,8 @@
 //! The headless runtime is [`viso_game`], which tools link without a view.
 
 mod audio;
+#[cfg(not(target_family = "wasm"))]
+mod capture;
 mod scene;
 mod session;
 mod sheet;

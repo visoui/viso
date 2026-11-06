@@ -10,6 +10,8 @@
 use viso_view::profile::Span;
 
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
+#[cfg(feature = "hot-reload")]
+pub(crate) use live::Batch;
 pub(crate) use live::{Profiler, time};
 
 /// Times nothing: the build has no tool to capture for.
@@ -41,7 +43,7 @@ mod live {
     use viso_platform::Instant;
     #[cfg(feature = "hot-reload")]
     use viso_view::profile::ProfileDrive;
-    use viso_view::profile::{Count, FrameSample, MAX_FRAMES, Span, Timed};
+    use viso_view::profile::{Count, FrameSample, MAX_FRAMES, Span, Ticks, Timed};
 
     use viso_gpu::GpuBackend;
     use viso_runtime::RuntimeCx;
@@ -216,9 +218,24 @@ mod live {
         pub(crate) allocations: Option<(u64, u64)>,
     }
 
-    /// What a capture handed over: its id, its samples and those it could
-    /// not keep.
-    pub(crate) type Batch = (u32, Vec<FrameSample>, u32);
+    /// What a capture handed over.
+    #[derive(Debug, Default)]
+    pub(crate) struct Batch {
+        pub(crate) id: u32,
+        pub(crate) frames: Vec<FrameSample>,
+        /// The frames it could not keep.
+        pub(crate) dropped: u32,
+        /// The simulation ticks the games ran meanwhile.
+        pub(crate) ticks: Ticks,
+    }
+
+    /// The ticks the games handed the capture, taken.
+    fn take_ticks() -> Ticks {
+        #[cfg(not(target_family = "wasm"))]
+        return viso_view::take_captured_ticks();
+        #[cfg(target_family = "wasm")]
+        return Ticks::default();
+    }
 
     impl Profiler {
         /// Whether a capture runs.
@@ -247,6 +264,8 @@ mod live {
             let ended = self.end();
             let origin = Instant::now();
             ORIGIN.with(|o| o.set(Some(origin)));
+            #[cfg(not(target_family = "wasm"))]
+            viso_view::open_tick_capture(origin);
             SPANS.with(|spans| spans.set([None; Span::COUNT]));
             self.capture = Some(Capture {
                 id,
@@ -279,7 +298,16 @@ mod live {
             for (sample, _) in held {
                 capture.keep(sample);
             }
-            Some((capture.id, capture.ready, capture.dropped))
+            #[cfg(not(target_family = "wasm"))]
+            let ticks = viso_view::close_tick_capture().unwrap_or_default();
+            #[cfg(target_family = "wasm")]
+            let ticks = Ticks::default();
+            Some(Batch {
+                id: capture.id,
+                frames: capture.ready,
+                dropped: capture.dropped,
+                ticks,
+            })
         }
 
         /// The capture's id, if one runs.
@@ -419,11 +447,12 @@ mod live {
                 return None;
             }
             capture.batched = end;
-            Some((
-                capture.id,
-                std::mem::take(&mut capture.ready),
-                std::mem::take(&mut capture.dropped),
-            ))
+            Some(Batch {
+                id: capture.id,
+                frames: std::mem::take(&mut capture.ready),
+                dropped: std::mem::take(&mut capture.dropped),
+                ticks: take_ticks(),
+            })
         }
     }
 
@@ -605,7 +634,13 @@ mod live {
         #[cfg(feature = "hot-reload")]
         pub(crate) fn end_profile(&mut self, id: u32, cx: &mut RuntimeCx<'_>) {
             if self.profiler.id() != Some(id) {
-                return self.hand_over((id, Vec::new(), 0), true);
+                return self.hand_over(
+                    Batch {
+                        id,
+                        ..Batch::default()
+                    },
+                    true,
+                );
             }
             self.stop_driving(cx);
             if let Some(gpu) = self.windows.first_mut().and_then(|ws| ws.gpu.as_mut()) {
@@ -616,11 +651,11 @@ mod live {
             }
         }
 
-        fn hand_over(&mut self, (id, frames, dropped): Batch, done: bool) {
+        fn hand_over(&mut self, batch: Batch, done: bool) {
             #[cfg(feature = "hot-reload")]
-            self.hot_reload.send_profile(id, frames, dropped, done);
+            self.hot_reload.send_profile(batch, done);
             #[cfg(not(feature = "hot-reload"))]
-            let _ = (id, frames, dropped, done);
+            let _ = (batch.id, done);
         }
     }
 
@@ -657,15 +692,19 @@ mod live {
             for _ in 0..BATCH_FRAMES - 1 {
                 assert!(frame(&mut profiler, 0, &[]).is_none());
             }
-            let (id, samples, dropped) = frame(&mut profiler, 0, &[]).expect("a batch");
-            assert_eq!((id, samples.len(), dropped), (7, BATCH_FRAMES, 0));
+            let batch = frame(&mut profiler, 0, &[]).expect("a batch");
+            let samples = batch.frames;
+            assert_eq!(
+                (batch.id, samples.len(), batch.dropped),
+                (7, BATCH_FRAMES, 0)
+            );
             let first = &samples[0];
             assert_eq!(first.frame, 0);
             assert_eq!(first.count(Count::Nodes), Some(5));
             assert!(first.span(Span::Layout).is_some());
             assert!(first.span(Span::Paint).is_none());
             assert_eq!(samples[1].frame, 1);
-            assert!(profiler.end().is_some_and(|(_, rest, _)| rest.is_empty()));
+            assert!(profiler.end().is_some_and(|rest| rest.frames.is_empty()));
             assert!(time(Span::Input).started.is_none());
         }
 
@@ -675,7 +714,7 @@ mod live {
             profiler.start(1, false, true, Baseline::default());
             frame(&mut profiler, 10, &[]);
             frame(&mut profiler, 11, &[(10, 500)]);
-            let (_, samples, _) = profiler.end().expect("the capture");
+            let samples = profiler.end().expect("the capture").frames;
             assert_eq!(samples[0].gpu, Some(500));
             assert_eq!(samples[1].gpu, None);
 
@@ -686,6 +725,43 @@ mod live {
             let capture = profiler.capture.as_ref().expect("the capture");
             assert_eq!(capture.ready.len(), 1);
             assert!(capture.ready[0].gpu.is_none());
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        #[test]
+        fn a_capture_takes_the_ticks_the_games_hand_it() {
+            use viso_view::profile::{TickSample, Ticks};
+            let ticks = |n: u64| Ticks {
+                names: vec!["fixed_update".into()],
+                samples: vec![TickSample {
+                    tick: n,
+                    ..TickSample::default()
+                }],
+                dropped: 0,
+            };
+            let mut profiler = Profiler::default();
+            viso_view::hand_over_ticks(ticks(0));
+            profiler.start(1, false, true, Baseline::default());
+            assert!(viso_view::tick_capture().is_some());
+            viso_view::hand_over_ticks(ticks(1));
+            let mut batch = None;
+            for _ in 0..BATCH_FRAMES {
+                batch = batch.or(frame(&mut profiler, 0, &[]));
+            }
+            let batch = batch.expect("a batch");
+            assert_eq!(
+                batch
+                    .ticks
+                    .samples
+                    .iter()
+                    .map(|t| t.tick)
+                    .collect::<Vec<_>>(),
+                [1]
+            );
+            viso_view::hand_over_ticks(ticks(2));
+            let rest = profiler.end().expect("the capture");
+            assert_eq!(rest.ticks.samples[0].tick, 2);
+            assert!(viso_view::tick_capture().is_none());
         }
 
         #[test]
@@ -699,7 +775,7 @@ mod live {
             profiler.begin_frame();
             profiler.grew(at(130));
             profiler.end_frame(|_| {});
-            let (_, samples, _) = profiler.end().expect("the capture");
+            let samples = profiler.end().expect("the capture").frames;
             assert_eq!(samples[0].count(Count::ReactiveEvals), Some(30));
         }
 
@@ -720,7 +796,7 @@ mod live {
             profiler.begin_frame();
             profiler.grew(at(Some((13, 700))));
             profiler.end_frame(|_| {});
-            let (_, samples, _) = profiler.end().expect("the capture");
+            let samples = profiler.end().expect("the capture").frames;
             assert_eq!(samples[0].count(Count::Allocations), None);
             assert_eq!(samples[1].count(Count::Allocations), None);
             assert_eq!(samples[2].count(Count::Allocations), Some(3));

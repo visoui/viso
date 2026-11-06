@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use viso_dev_protocol::profile::{
-    Count, FrameSample, MAX_FRAMES, ProfileDrive, Span, Trace, Unit, summarize,
+    Count, FrameSample, MAX_FRAMES, ProfileDrive, Span, Ticks, Trace, Unit, summarize,
 };
 use viso_dev_protocol::wire::HostMessage;
 use viso_ende::JsonWriter;
@@ -36,6 +36,16 @@ pub(super) struct Capture {
     drive: Option<ProfileDrive>,
 }
 
+/// What a runtime sent of a capture: its frames, those it could not keep,
+/// the ticks its games ran, and whether it ended.
+pub(super) struct Sampled {
+    pub(super) id: u32,
+    pub(super) frames: Vec<FrameSample>,
+    pub(super) dropped: u32,
+    pub(super) ticks: Ticks,
+    pub(super) done: bool,
+}
+
 /// A `viso profile` waiting for frames.
 struct Wait {
     reply: Sender<ControlReply>,
@@ -49,6 +59,8 @@ struct Wait {
     started_ms: u64,
     samples: Vec<FrameSample>,
     dropped: u32,
+    /// The simulation ticks the games ran over its frames.
+    ticks: Ticks,
 }
 
 impl DevSession {
@@ -108,6 +120,7 @@ impl DevSession {
                 .map_or(0, |d| d.as_millis() as u64),
             samples: Vec::new(),
             dropped: 0,
+            ticks: Ticks::default(),
         };
         // A capture already ending is not joined, nor one that drives the
         // window otherwise: a new one ends it.
@@ -148,15 +161,14 @@ impl DevSession {
 
     /// Takes the frames capture `id` of runtime `at` sent: each consumer's
     /// share, answering those it completes.
-    pub(super) fn profiled(
-        &mut self,
-        at: usize,
-        id: u32,
-        frames: Vec<FrameSample>,
-        dropped: u32,
-        done: bool,
-        out: &mut dyn Reporter,
-    ) {
+    pub(super) fn profiled(&mut self, at: usize, sampled: Sampled, out: &mut dyn Reporter) {
+        let Sampled {
+            id,
+            frames,
+            dropped,
+            ticks,
+            done,
+        } = sampled;
         let target = self.runtimes[at].hello.target.as_str();
         let runtime = &mut self.runtimes[at];
         let capture = if runtime.capture.as_ref().is_some_and(|c| c.id == id) {
@@ -192,6 +204,20 @@ impl DevSession {
                 wait.frames as usize
             }
             .saturating_sub(wait.samples.len());
+            // The ticks up to the first frame it has no room for.
+            let cut = frames.get(room).map_or(u64::MAX, |f| f.at);
+            if room > 0 {
+                wait.ticks.append(Ticks {
+                    names: ticks.names.clone(),
+                    samples: ticks
+                        .samples
+                        .iter()
+                        .filter(|t| t.at < cut)
+                        .cloned()
+                        .collect(),
+                    dropped: ticks.dropped,
+                });
+            }
             wait.samples.extend(frames.iter().take(room));
             if done || (wait.frames > 0 && wait.samples.len() >= wait.frames as usize) {
                 finished.push(index);
@@ -302,11 +328,22 @@ pub(super) fn gone(runtime: &super::Runtime) {
 /// of `target`.
 fn answer(wait: Wait, target: &str) {
     let mut frames = wait.samples;
+    let mut ticks = wait.ticks;
+    let base = frames
+        .first()
+        .map(|f| f.at)
+        .into_iter()
+        .chain(ticks.samples.first().map(|t| t.at))
+        .min()
+        .unwrap_or(0);
     if let Some(first) = frames.first().copied() {
         for frame in &mut frames {
             frame.frame = frame.frame.saturating_sub(first.frame);
-            frame.at = frame.at.saturating_sub(first.at);
+            frame.at = frame.at.saturating_sub(base);
         }
+    }
+    for tick in &mut ticks.samples {
+        tick.at = tick.at.saturating_sub(base);
     }
     let trace = Trace {
         app: String::new(),
@@ -316,6 +353,7 @@ fn answer(wait: Wait, target: &str) {
         nanos: u64::try_from(wait.started.elapsed().as_nanos()).unwrap_or(u64::MAX),
         dropped: wait.dropped,
         frames,
+        ticks,
     };
     let _ = wait.reply.send(ControlReply::Profiled {
         trace: trace.to_bytes(),

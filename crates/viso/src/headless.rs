@@ -129,11 +129,12 @@ pub(crate) fn run<A: Application>() {
     }
     let mut driver = Scheduler::with_clock(app, driver, clock).run_returning();
     if let Some(path) = profile {
-        let (_, frames, dropped) = driver.profiler.end().unwrap_or_default();
+        let batch = driver.profiler.end().unwrap_or_default();
         let trace = Trace {
             target: "headless".into(),
-            dropped,
-            frames,
+            dropped: batch.dropped,
+            frames: batch.frames,
+            ticks: batch.ticks,
             ..Trace::default()
         };
         if let Err(error) = std::fs::write(&path, trace.to_bytes()) {

@@ -88,6 +88,7 @@ mod physics;
 mod plugin;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod pool;
+pub mod profile;
 pub mod quick;
 #[cfg(feature = "dsl")]
 pub mod reload;
@@ -133,6 +134,7 @@ pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{Arcade, Physics, PhysicsError, PhysicsTier, StepBodies};
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
+pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
 pub use scheduler::{
     CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker, MAX_THREADS,
     Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,

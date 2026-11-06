@@ -9,7 +9,8 @@ use super::access::{Access, Conflict};
 use super::param::Run;
 use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
-use crate::pool::Pool;
+use crate::pool::{Pool, worker_index};
+use crate::profile::{Epoch, SpanKind, TICK_THREAD};
 use crate::storage::{Stamp, Store};
 
 /// The most jobs a batch posts at once.
@@ -124,7 +125,13 @@ struct Entry {
     /// What its last run in a parallel batch returned; `Err` if it
     /// panicked.
     outcome: Option<Result<Result<(), SystemError>, ()>>,
+    /// Its last run's start, length and thread, while timed.
+    timing: Option<Timing>,
 }
+
+/// A run's start since profiling began, its length in nanoseconds, and the
+/// thread it ran on.
+type Timing = (u64, u64, u32);
 
 #[derive(Default)]
 struct PhaseSystems {
@@ -133,6 +140,9 @@ struct PhaseSystems {
     /// Batches of positions in `system_order`.
     plan: Plan,
     planned: bool,
+    /// Its last run's batches whose systems ran side by side: place,
+    /// start and nanoseconds, while timed.
+    batch_timings: Vec<(usize, u64, u64)>,
 }
 
 /// Each phase's systems.
@@ -149,6 +159,8 @@ pub struct Schedule {
     /// The `.vs` systems' full names, which `after` may name: they run
     /// before every Rust system of their phase.
     vs: Vec<String>,
+    /// The clock each run is timed by, while profiling.
+    epoch: Option<Epoch>,
 }
 
 impl Schedule {
@@ -215,6 +227,7 @@ impl Schedule {
             access: None,
             last: Run::NEVER,
             outcome: None,
+            timing: None,
         });
         p.planned = false;
     }
@@ -262,6 +275,7 @@ impl Schedule {
                         seq: e.seq,
                         index: e.index,
                         outcome: None,
+                        timing: None,
                     })
                     .collect();
                 entries.sort_by_key(|e| e.seq);
@@ -269,6 +283,7 @@ impl Schedule {
                     entries,
                     plan: Plan::default(),
                     planned: false,
+                    batch_timings: Vec::new(),
                 }
             })
             .collect();
@@ -279,6 +294,7 @@ impl Schedule {
             held: false,
             added: self.added,
             vs: self.vs.clone(),
+            epoch: None,
         };
         fork.set_threads(self.threads());
         fork
@@ -441,6 +457,41 @@ impl Schedule {
         Ok(())
     }
 
+    /// Times each system's and batch's run by `epoch`, or none.
+    pub(crate) fn set_timing(&mut self, epoch: Option<Epoch>) {
+        self.epoch = epoch;
+        if epoch.is_none() {
+            for p in &mut self.phases {
+                p.batch_timings.clear();
+                for e in &mut p.entries {
+                    e.timing = None;
+                }
+            }
+        }
+    }
+
+    /// Hands each timing of phase `phase`'s last run to `f` — name, kind,
+    /// start, nanoseconds, thread: the batches run side by side, then the
+    /// systems in `system_order` — and forgets them.
+    pub(crate) fn take_timings(
+        &mut self,
+        phase: u8,
+        mut f: impl FnMut(&str, SpanKind, u64, u64, u32),
+    ) {
+        let Some(p) = self.phases.get_mut(phase as usize) else {
+            return;
+        };
+        for (at, start, nanos) in p.batch_timings.drain(..) {
+            let name = alloc::format!("batch {phase}.{at}");
+            f(&name, SpanKind::Batch, start, nanos, TICK_THREAD);
+        }
+        for e in &mut p.entries {
+            if let Some((start, nanos, thread)) = e.timing.take() {
+                f(e.system.name(), SpanKind::Rust, start, nanos, thread);
+            }
+        }
+    }
+
     /// Runs phase `P` of `tick`: its systems batch by batch, each at its
     /// stamp, then their commands at the commit point in `system_order`.
     pub fn run<P: PhaseLabel>(
@@ -478,14 +529,18 @@ impl Schedule {
         let p = &mut self.phases[phase];
         let shared: &Store = store;
         let pool = self.pool.as_ref();
+        let epoch = self.epoch;
         // The workers spin between the phase's batches, and sleep after
         // unless held.
         let _awake = pool.map(Pool::awake);
         let mut panicked = None;
-        for batch in &p.plan.batches {
+        for (at, batch) in p.plan.batches.iter().enumerate() {
             if panicked.is_some() {
                 break;
             }
+            let batch_start = epoch
+                .filter(|_| batch.len() > 1 && pool.is_some())
+                .map(|c| c.now());
             let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
                 tick,
                 stamp: Stamp::at(tick, phase_label, offset.saturating_add(k as u16))
@@ -499,6 +554,7 @@ impl Schedule {
                         let e = &mut p.entries[k];
                         let run = run(k, e, if batch.len() == 1 { pool } else { None });
                         let system = &mut e.system;
+                        let start = epoch.map(|c| c.now());
                         // SAFETY: the batch's systems conflict with none of
                         // the others, and run one at a time here.
                         let outcome =
@@ -506,6 +562,7 @@ impl Schedule {
                                 system.run(shared, &run)
                             }))
                             .map_err(|_| ());
+                        e.timing = timed(epoch, start, TICK_THREAD);
                         e.outcome = Some(outcome);
                         e.last = run.stamp;
                     }
@@ -528,6 +585,7 @@ impl Schedule {
                             let run = run(k, e, None);
                             *slot = Some(move || {
                                 let system = &mut e.system;
+                                let start = epoch.map(|c| c.now());
                                 // SAFETY: the batch's systems conflict with
                                 // none of the others.
                                 let outcome =
@@ -535,6 +593,7 @@ impl Schedule {
                                         || unsafe { system.run(shared, &run) },
                                     ))
                                     .map_err(|_| ());
+                                e.timing = timed(epoch, start, worker_index());
                                 e.outcome = Some(outcome);
                                 e.last = run.stamp;
                             });
@@ -549,6 +608,10 @@ impl Schedule {
             }
             // SAFETY: the batch is done: no query of it runs.
             unsafe { shared.settle_writes() };
+            if let (Some(clock), Some(start)) = (epoch, batch_start) {
+                p.batch_timings
+                    .push((at, start, clock.now().saturating_sub(start)));
+            }
             // Faults in `system_order`.
             for &k in batch {
                 let e = &mut p.entries[k];
@@ -574,4 +637,10 @@ impl Schedule {
             None => Ok(()),
         }
     }
+}
+
+/// A run from `start` to now on `thread`, while timed.
+fn timed(epoch: Option<Epoch>, start: Option<u64>, thread: u32) -> Option<Timing> {
+    let (clock, start) = (epoch?, start?);
+    Some((start, clock.now().saturating_sub(start), thread))
 }

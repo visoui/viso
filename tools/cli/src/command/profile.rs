@@ -17,7 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use viso_dev_protocol::headless::HeadlessSurface;
-use viso_dev_protocol::profile::{Metric, Trace, Unit, chrome_trace, summarize};
+use viso_dev_protocol::profile::{
+    Metric, TickMetric, Trace, Unit, chrome_trace, summarize, summarize_ticks,
+};
 use viso_ende::JsonWriter;
 use viso_project::Target;
 
@@ -291,6 +293,7 @@ fn report(
     }
 
     let (metrics, missing) = summarize(&trace.frames);
+    let tick_metrics = summarize_ticks(&trace.ticks);
     let unavailable: Vec<&str> = missing;
     let caveats = caveats(&trace.target);
     let duration_ms = trace.nanos as f64 / 1e6;
@@ -317,6 +320,12 @@ fn report(
             w.uint(u64::from(trace.dropped));
             w.name("metrics");
             write_metrics(w, &metrics);
+            w.name("ticks");
+            w.uint(trace.ticks.samples.len() as u64);
+            w.name("ticks_dropped");
+            w.uint(trace.ticks.dropped);
+            w.name("tick_metrics");
+            write_tick_metrics(w, &tick_metrics);
             w.name("unavailable");
             w.begin_array();
             for name in &unavailable {
@@ -331,7 +340,11 @@ fn report(
             w.end_array();
             w.end_object();
         },
-        || Some(table(trace, args, &metrics, &unavailable, &caveats)),
+        || {
+            let mut text = table(trace, args, &metrics, &unavailable, &caveats);
+            text.push_str(&tick_table(trace, &tick_metrics));
+            Some(text)
+        },
     );
     for (kind, path, bytes) in &written {
         let shown = if path.starts_with(root) {
@@ -381,6 +394,72 @@ fn write_metrics(w: &mut JsonWriter, metrics: &[Metric]) {
         w.end_object();
     }
     w.end_object();
+}
+
+/// Each tick metric in order, as `{name, kind, p50, p95, max}`: the tick's
+/// kind is `null`.
+fn write_tick_metrics(w: &mut JsonWriter, metrics: &[TickMetric]) {
+    w.begin_array();
+    for metric in metrics {
+        w.begin_object();
+        w.name("name");
+        w.string(&metric.name);
+        w.name("kind");
+        match metric.kind {
+            Some(kind) => w.string(kind.name()),
+            None => w.null(),
+        }
+        for (name, value) in [
+            ("p50", metric.stat.p50),
+            ("p95", metric.stat.p95),
+            ("max", metric.stat.max),
+        ] {
+            w.name(name);
+            w.number(round(value));
+        }
+        w.end_object();
+    }
+    w.end_array();
+}
+
+/// The simulation's part of the summary: a line on its ticks, a row for the
+/// tick, each phase and each system; nothing when no game ticked.
+fn tick_table(trace: &Trace, metrics: &[TickMetric]) -> String {
+    if metrics.is_empty() {
+        return String::new();
+    }
+    let mut text = format!("Simulated {} ticks\n", trace.ticks.samples.len());
+    let width = metrics
+        .iter()
+        .map(|m| m.name.len() + m.kind.map_or(0, |k| k.name().len() + 3))
+        .max()
+        .unwrap_or(0)
+        .max(20);
+    text.push_str(&format!(
+        "  {:<width$} {:>10} {:>10} {:>10}\n",
+        "", "p50", "p95", "max"
+    ));
+    for metric in metrics {
+        let name = match metric.kind {
+            Some(kind) => format!("{} ({})", metric.name, kind.name()),
+            None => metric.name.clone(),
+        };
+        let cell = |v: f64| format!("{v:.3} ms");
+        text.push_str(&format!(
+            "  {:<width$} {:>10} {:>10} {:>10}\n",
+            name,
+            cell(metric.stat.p50),
+            cell(metric.stat.p95),
+            cell(metric.stat.max)
+        ));
+    }
+    if trace.ticks.dropped > 0 {
+        text.push_str(&format!(
+            "  {} ticks were sampled but not kept\n",
+            trace.ticks.dropped
+        ));
+    }
+    text
 }
 
 /// The summary as a person reads it: a line on the capture, a row per

@@ -64,6 +64,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/view/src/session.rs", "DEVICES"),
     ("crates/view/src/session.rs", "FAULTS"),
     ("crates/view/src/session.rs", "HISTORY"),
+    ("crates/view/src/tick_capture.rs", "CAPTURE"),
     ("crates/view/src/timers.rs", "INSTALLED"),
     ("crates/viso/src/dom.rs", "OFFERED"),
     ("crates/viso/src/paged.rs", "ASKED"),
@@ -77,7 +78,9 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/viso/src/test_support.rs", "FRAME_PROBE"),
     ("crates/viso/src/test_support.rs", "LOSE_DEVICE"),
     ("crates/widgets/src/controls/tooltip.rs", "TIPS"),
+    ("extras/game/sim/src/pool.rs", "WORKER"),
     ("extras/game/view/src/session.rs", "AUDIO"),
+    ("extras/game/view/src/threaded.rs", "EXECUTOR"),
     ("extras/map/src/load.rs", "SCRATCH"),
     ("extras/map/src/view/mod.rs", "AROUND"),
 ];

@@ -159,6 +159,30 @@ enum Game {
     Thread(Threaded),
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl crate::capture::Profiled for Game {
+    fn set_profiling(&mut self, on: bool) -> Option<std::time::Instant> {
+        match self {
+            Game::Inline(game) => {
+                game.set_profiling(on);
+                game.profile_origin()
+            }
+            Game::Thread(threaded) => threaded.sim.set_profiling(on),
+        }
+    }
+
+    fn take_profile(&mut self) -> viso_game::TickProfile {
+        match self {
+            Game::Inline(game) => game.take_profile(),
+            Game::Thread(threaded) => threaded.sim.take_profile(),
+        }
+    }
+
+    fn on_thread(&self) -> bool {
+        matches!(self, Game::Thread(_))
+    }
+}
+
 /// A running game.
 pub struct GameSession {
     game: Game,
@@ -186,6 +210,9 @@ pub struct GameSession {
     observed: Vec<Observed>,
     /// The pause the views ask for.
     control: GameControl,
+    /// Its ticks in the profile capture open.
+    #[cfg(not(target_family = "wasm"))]
+    captured: crate::capture::Captured,
 }
 
 /// A value every game has, which a view reads by its name in the session's
@@ -309,6 +336,8 @@ impl GameSession {
             audio_faults: 0,
             observed: Vec::new(),
             control: GameControl::new(),
+            #[cfg(not(target_family = "wasm"))]
+            captured: Default::default(),
         };
         if let (Some(seconds), Some(game)) = (viso_view::session_history(), session.inline_mut()) {
             game.keep_history(seconds);
@@ -398,6 +427,8 @@ impl GameSession {
                 threaded.apply_writes();
             }
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.captured.frame(&mut self.game);
     }
 
     /// The module the running build was made from.

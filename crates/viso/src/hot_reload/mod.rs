@@ -99,7 +99,6 @@ use viso_view::headless::Reported;
 use viso_view::inspect::{
     self, Census, CensusView, EventLog, InspectAsk, InspectorCaps, WindowCensus,
 };
-use viso_view::profile::FrameSample;
 use viso_view::{MountRecord, ViewHost, take_mounts};
 
 use crate::assets::Assets;
@@ -531,18 +530,13 @@ impl HotReloadSession {
 
     /// Sends the host the frames of capture `id` sampled since the last
     /// batch, the samples it could not keep, and whether it ended.
-    pub(crate) fn send_profile(
-        &mut self,
-        id: u32,
-        frames: Vec<FrameSample>,
-        dropped: u32,
-        done: bool,
-    ) {
+    pub(crate) fn send_profile(&mut self, batch: crate::profile::Batch, done: bool) {
         if let Some(link) = &mut self.link {
             link.send(RuntimeMessage::Profile {
-                id,
-                frames,
-                dropped,
+                id: batch.id,
+                frames: batch.frames,
+                dropped: batch.dropped,
+                ticks: batch.ticks,
                 done,
             });
         }
