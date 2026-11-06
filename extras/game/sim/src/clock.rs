@@ -161,6 +161,14 @@ impl Clock {
     /// Adds a frame's `wall_dt` seconds and returns the ticks it owes. A
     /// negative or non-finite `wall_dt` adds nothing.
     pub fn advance(&mut self, wall_dt: f64) -> u32 {
+        self.advance_at_most(wall_dt, self.max_catch_up_steps)
+    }
+
+    /// [`advance`](Self::advance) owing at most `room` ticks this frame, for
+    /// a simulation that has that many free: the ticks beyond count as
+    /// overrun and go to the [`TickOverrun`] policy, which keeps at most
+    /// `max_catch_up_steps` of backlog.
+    pub(crate) fn advance_at_most(&mut self, wall_dt: f64, room: u32) -> u32 {
         if self.paused {
             return 0;
         }
@@ -171,7 +179,7 @@ impl Clock {
         };
         self.accumulator += wall * self.time_scale;
         let owed = (self.accumulator / self.fixed_dt).floor();
-        let cap = f64::from(self.max_catch_up_steps);
+        let cap = f64::from(room.min(self.max_catch_up_steps));
         if owed <= cap {
             self.accumulator -= owed * self.fixed_dt;
             return owed as u32;
@@ -185,14 +193,14 @@ impl Clock {
             }
             TickOverrun::SlowMotion => {
                 self.accumulator -= cap * self.fixed_dt;
-                let backlog = cap * self.fixed_dt;
+                let backlog = f64::from(self.max_catch_up_steps) * self.fixed_dt;
                 if self.accumulator > backlog {
                     self.dropped_time += self.accumulator - backlog;
                     self.accumulator = backlog;
                 }
             }
         }
-        self.max_catch_up_steps
+        cap as u32
     }
 
     /// Ends the running tick.

@@ -161,3 +161,19 @@ fn a_threaded_game_persists_through_the_apps_store() {
     last.suspend();
     viso_view::install_persistence(None);
 }
+
+#[test]
+fn a_threaded_game_dropped_without_a_suspend_keeps_its_last_writes() {
+    let memory = MemoryStore::default();
+    viso_view::install_persistence(Some(SharedStore::new(memory.clone())));
+    set_session_executor(Some(SessionExecutor::Thread));
+    let module = persisting();
+    let mut game = GameSession::start(Rc::clone(&module), None).expect("starts");
+    game.with(|game| game.step(7));
+    // The simulation's drop writes them; the session's hands them on.
+    drop(game);
+    let mut again = GameSession::start(module, None).expect("starts");
+    assert_eq!(again.state("Progress", "seen"), Some(Value::Int(7)));
+    again.suspend();
+    viso_view::install_persistence(None);
+}

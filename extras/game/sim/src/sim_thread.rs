@@ -21,6 +21,7 @@ use std::boxed::Box;
 use std::collections::VecDeque;
 use std::string::{String, ToString};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
@@ -39,6 +40,12 @@ pub type MakeVm = Arc<dyn Fn() -> Result<Vm, String> + Send + Sync>;
 /// The interpolation a frame shows when the simulation is behind: just short
 /// of the latest pose.
 pub const LATE_ALPHA: f32 = 0.999;
+
+/// A frame sends the ticks it owes only while fewer than this many are on
+/// their way: a simulation that keeps falling behind gets no more, and the
+/// clock's [`TickOverrun`](crate::TickOverrun) policy takes the time owed,
+/// so the queue, the frame's lag and the input's latency stay bounded.
+pub const MAX_IN_FLIGHT: u64 = 2;
 
 enum ToSim {
     Tick(TickInput),
@@ -60,6 +67,8 @@ pub struct SimThread {
     to_sim: mpsc::Sender<ToSim>,
     from_sim: mpsc::Receiver<FromSim>,
     thread: Option<thread::JoinHandle<()>>,
+    /// Set to stop the simulation before the messages queued.
+    stop: Arc<AtomicBool>,
     clock: Clock,
     presenter: Scheduler,
     /// The tick of the last tick shown.
@@ -95,9 +104,11 @@ impl SimThread {
         let clock = presenter.clock().clone();
         let (to_sim, inbox) = mpsc::channel::<ToSim>();
         let (outbox, from_sim) = mpsc::channel::<FromSim>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("viso-sim".into())
-            .spawn(move || simulate(&make, start, &inbox, &outbox))
+            .spawn(move || simulate(&make, start, &inbox, &outbox, &stopped))
             .map_err(|e| e.to_string())?;
         match from_sim.recv() {
             Ok(FromSim::Started(Ok(()))) => {}
@@ -117,6 +128,7 @@ impl SimThread {
             to_sim,
             from_sim,
             thread: Some(thread),
+            stop,
             clock,
             presenter,
             shown,
@@ -132,13 +144,20 @@ impl SimThread {
     }
 
     /// Runs one frame of `wall_dt` seconds: sends every tick the clock owes
-    /// its input, shows the ticks published up to the one before the clock's
-    /// (the simulation computes the next meanwhile), then runs every
+    /// its input while fewer than [`MAX_IN_FLIGHT`] are on their way,
+    /// shows the ticks published up to the one before the clock's (the
+    /// simulation computes the next meanwhile), then runs every
     /// `FrameUpdate` at the clock's interpolation. When the simulation has
     /// not published that far, the frame keeps the latest pose and counts
     /// late. It never waits. Returns the ticks sent.
     pub fn frame(&mut self, wall_dt: f64) -> u32 {
-        let ticks = self.send_ticks(wall_dt);
+        self.receive(false);
+        let room = if self.sent - self.published < MAX_IN_FLIGHT {
+            u32::MAX
+        } else {
+            0
+        };
+        let ticks = self.send_ticks(wall_dt, room);
         self.receive(false);
         let target = self.clock.tick().saturating_sub(1);
         self.show_through(target);
@@ -156,7 +175,7 @@ impl SimThread {
     /// ticks sent and showing them all: the frame an inline game shows, for
     /// tests and tools, never a frame's path.
     pub fn frame_caught_up(&mut self, wall_dt: f64) -> u32 {
-        let ticks = self.send_ticks(wall_dt);
+        let ticks = self.send_ticks(wall_dt, u32::MAX);
         self.catch_up();
         self.presenter
             .present_at(wall_dt, self.clock.time(), self.clock.alpha());
@@ -178,9 +197,10 @@ impl SimThread {
         self.receive(true);
     }
 
-    /// Sends each tick the clock owes after `wall_dt` its input.
-    fn send_ticks(&mut self, wall_dt: f64) -> u32 {
-        let ticks = self.clock.advance(wall_dt);
+    /// Sends each tick the clock owes after `wall_dt` its input, at most
+    /// `room`.
+    fn send_ticks(&mut self, wall_dt: f64, room: u32) -> u32 {
+        let ticks = self.clock.advance_at_most(wall_dt, room);
         for _ in 0..ticks {
             let input = self.presenter.sample_input();
             if self.to_sim.send(ToSim::Tick(input)).is_err() {
@@ -386,12 +406,22 @@ impl SimThread {
     }
 }
 
-impl Drop for SimThread {
-    fn drop(&mut self) {
+impl SimThread {
+    /// Stops the simulation after the tick it is running, ahead of the
+    /// messages queued, and waits for its thread: the game is dropped there,
+    /// its last `@persist` writes sent.
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         let _ = self.to_sim.send(ToSim::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for SimThread {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -402,6 +432,7 @@ fn simulate(
     start: impl FnOnce(Vm) -> Result<Scheduler, String>,
     inbox: &mpsc::Receiver<ToSim>,
     outbox: &mpsc::Sender<FromSim>,
+    stop: &AtomicBool,
 ) {
     raise_priority();
     let started = make().and_then(|mut vm| {
@@ -418,6 +449,9 @@ fn simulate(
     let _ = outbox.send(FromSim::Started(Ok(())));
     let _ = outbox.send(FromSim::Tick(Box::new(game.publish())));
     while let Ok(message) = inbox.recv() {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
         match message {
             ToSim::Tick(input) => {
                 game.step_with(&[input]);

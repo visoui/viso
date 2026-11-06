@@ -142,7 +142,7 @@ pub use scheduler::{
     Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
 };
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
-pub use sim_thread::{LATE_ALPHA, MakeVm, SimThread};
+pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};
 pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};

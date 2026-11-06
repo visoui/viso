@@ -318,3 +318,60 @@ fn a_fault_on_the_simulation_thread_reaches_the_main_thread() {
     assert_eq!(faults.iter().map(|f| f.tick).collect::<Vec<_>>(), [2, 3, 4]);
     assert!(faults[0].fault.message.contains("out of bounds"));
 }
+
+#[test]
+fn a_simulation_that_falls_behind_gets_two_ticks_and_the_clock_drops_the_rest() {
+    let bytes = module_bytes(GAME);
+    let mut game = threaded(&bytes);
+    game.frame_caught_up(1.0 / 30.0);
+    let (go, wait) = mpsc::channel::<()>();
+    game.run(move |_| {
+        let _ = wait.recv();
+    });
+    let sent: u32 = (0..10).map(|_| game.frame(1.0 / 30.0)).sum();
+    assert_eq!(
+        sent,
+        viso_game::MAX_IN_FLIGHT as u32,
+        "no more than in flight"
+    );
+    assert_eq!(game.clock().tick(), 1 + viso_game::MAX_IN_FLIGHT);
+    assert_eq!(game.clock().overrun_ticks(), 10 - viso_game::MAX_IN_FLIGHT);
+    go.send(()).unwrap();
+    game.catch_up();
+    assert_eq!(game.shown_tick(), 1 + viso_game::MAX_IN_FLIGHT);
+    // Caught up, it gets every tick owed again.
+    assert_eq!(game.frame(1.0 / 30.0), 1);
+}
+
+#[test]
+fn a_stop_overtakes_what_is_queued() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let bytes = module_bytes(GAME);
+    let mut game = threaded(&bytes);
+    let (go, wait) = mpsc::channel::<()>();
+    game.run(move |_| {
+        let _ = wait.recv();
+    });
+    let ran = Arc::new(AtomicUsize::new(0));
+    for _ in 0..50 {
+        let ran = Arc::clone(&ran);
+        game.run(move |_| {
+            std::thread::sleep(Duration::from_millis(20));
+            ran.fetch_add(1, Ordering::Relaxed);
+        });
+    }
+    let stopping = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        go.send(()).unwrap();
+    });
+    let at = Instant::now();
+    game.stop();
+    stopping.join().unwrap();
+    assert!(
+        at.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        at.elapsed()
+    );
+    assert_eq!(ran.load(Ordering::Relaxed), 0, "nothing queued ran");
+}

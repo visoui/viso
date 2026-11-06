@@ -212,6 +212,19 @@ impl Threaded {
     }
 }
 
+impl Drop for Threaded {
+    /// Stops the simulation and waits for it, so the game's last `@persist`
+    /// writes are sent, then hands them to the app's store and makes it
+    /// durable, as an inline session's drop does.
+    fn drop(&mut self) {
+        self.sim.stop();
+        self.apply_writes();
+        if let Some(persisted) = &mut self.persisted {
+            let _ = persisted.store.flush();
+        }
+    }
+}
+
 /// How each side of a threaded game makes its VM: `module` decoded from its
 /// encoding, linked as the session links, persisting through the mailbox.
 fn make_vm(
