@@ -23,6 +23,7 @@ pub(crate) mod directory;
 pub(crate) mod event;
 mod hash;
 pub(crate) mod layout;
+mod nodes;
 pub(crate) mod page;
 pub(crate) mod region;
 pub(crate) mod registry;

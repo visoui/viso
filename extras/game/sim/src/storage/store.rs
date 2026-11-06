@@ -12,8 +12,9 @@ use super::cell::WriteCell;
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
 use super::event::EventQueue;
-use super::hash::{Hasher, column_hash, page_hash, words_hash};
+use super::hash::{Hasher, Lanes, column_hash, page_hash, words_hash};
 use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
+use super::nodes::Tables;
 use super::page::{PageRef, PageVec, Pool};
 use super::region::{NO_REGION, RegionGrid};
 use super::registry::{RegisterError, Registry, Resource};
@@ -30,11 +31,14 @@ const SPLIT_TABLES: usize = 8;
 pub struct TableStats {
     /// All its tables.
     pub tables: usize,
-    /// Those holding rows but less than a page of them.
+    /// Those holding rows but less than a page of them. A world split
+    /// into regions has many: each region's last page is partial.
     pub sparse: usize,
-    /// The markers splitting rows of the same components into many sparse
-    /// tables, by name; empty when none does.
+    /// The markers splitting rows of the same components within one region
+    /// into many sparse tables, by name; empty when none does.
     pub split: Vec<Box<str>>,
+    /// The sparse tables of the rows those markers split.
+    pub split_sparse: usize,
 }
 
 impl TableStats {
@@ -44,7 +48,7 @@ impl TableStats {
             alloc::format!(
                 "{} of {} tables hold less than a page; markers {} split rows of the same \
                  components apart (a gameplay flag belongs in `Tags`)",
-                self.sparse,
+                self.split_sparse,
                 self.tables,
                 self.split.join(", ")
             )
@@ -90,19 +94,41 @@ pub(super) struct Index {
     /// Each component set's place, by when its first table was made.
     sets: BTreeMap<Box<[ComponentId]>, u32>,
     /// By set's place, each region's table.
-    pub(crate) by_set: Vec<BTreeMap<u32, u32>>,
+    pub(crate) by_set: Vec<RegionTables>,
     /// By region, each set's table, by the set's place.
     pub(crate) by_region: BTreeMap<u32, BTreeMap<u32, u32>>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
 }
 
-/// One revision of a world's storage. Cloning it is a revision: O(pages),
-/// sharing every page until one of the two writes it.
+/// One component set's tables, by region: contiguous, as queries walk them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RegionTables(Vec<(u32, u32)>);
+
+impl RegionTables {
+    fn get(&self, region: &u32) -> Option<&u32> {
+        let at = self.0.binary_search_by_key(region, |&(r, _)| r).ok()?;
+        Some(&self.0[at].1)
+    }
+
+    fn insert(&mut self, region: u32, t: u32) {
+        let at = self.0.partition_point(|&(r, _)| r < region);
+        self.0.insert(at, (region, t));
+    }
+
+    /// The tables, by region.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &u32> + Clone {
+        self.0.iter().map(|(_, t)| t)
+    }
+}
+
+/// One revision of a world's storage. Cloning it is a revision: O(regions),
+/// sharing every region's tables, and their pages, until one of the two
+/// writes them.
 pub struct Store {
     pub(crate) pool: Pool,
     pub(crate) registry: Arc<Registry>,
     pub(crate) directory: Directory,
-    pub(crate) tables: Vec<Table>,
+    pub(crate) tables: Tables,
     pub(super) index: Arc<Index>,
     pub(crate) resources: Vec<WriteCell<Option<ResourceSlot>>>,
     pub(crate) events: Vec<WriteCell<EventQueue>>,
@@ -128,7 +154,7 @@ impl Clone for Store {
             pool: self.pool.clone(),
             registry: self.registry.clone(),
             directory: Directory::default(),
-            tables: Vec::new(),
+            tables: Tables::default(),
             index: self.index.clone(),
             resources: Vec::new(),
             events: Vec::new(),
@@ -171,15 +197,16 @@ impl Store {
         into.resources.clear();
         into.events.clear();
         into.stamp = self.stamp;
-        into.tables.truncate(self.tables.len());
+        if into.tables.len() > self.tables.len() {
+            into.tables = Tables::default();
+        }
         for (i, table) in self.tables.iter().enumerate() {
-            match into.tables.get_mut(i) {
-                Some(to) => to.clone_columns_from(table, keep),
-                None => {
-                    let mut to = Table::new(table.meta.clone(), |_| false);
-                    to.clone_columns_from(table, keep);
-                    into.tables.push(to);
-                }
+            if i < into.tables.len() {
+                into.tables[i].clone_columns_from(table, keep);
+            } else {
+                let mut to = Table::new(table.meta.clone(), |_| false);
+                to.clone_columns_from(table, keep);
+                into.tables.push(table.meta.region, to);
             }
         }
     }
@@ -205,7 +232,7 @@ impl Store {
             pool: Pool::default(),
             registry: Arc::default(),
             directory: Directory::default(),
-            tables: Vec::new(),
+            tables: Tables::default(),
             index: Arc::default(),
             resources: Vec::new(),
             events: Vec::new(),
@@ -631,10 +658,7 @@ impl Store {
     /// components `to` adds.
     fn move_entity(&mut self, id: EntityId, at: At, to: u32) -> u32 {
         let stamp = self.stamp;
-        let [from, into] = self
-            .tables
-            .get_disjoint_mut([at.table as usize, to as usize])
-            .expect("two tables");
+        let [from, into] = self.tables.pair_mut(at.table as usize, to as usize);
         let row = into.push(&self.pool, id, stamp);
         from.copy_shared(at.row, into, row, stamp);
         if let Some(moved) = from.swap_remove(at.row, stamp) {
@@ -655,7 +679,7 @@ impl Store {
         let place = place.unwrap_or_else(|| {
             let s = index.by_set.len() as u32;
             index.sets.insert(self.set.as_slice().into(), s);
-            index.by_set.push(BTreeMap::new());
+            index.by_set.push(RegionTables::default());
             s
         });
         index.by_set[place as usize].insert(region, t);
@@ -663,8 +687,9 @@ impl Store {
         let registry = &self.registry;
         let set: Box<[ComponentId]> = self.set.as_slice().into();
         let meta = TableMeta::new(set, place, region, |c| registry.layout(c).size);
-        self.tables
-            .push(Table::new(Arc::new(meta), |c| registry.is_tracked(c)));
+        let table = Table::new(Arc::new(meta), |c| registry.is_tracked(c));
+        let pushed = self.tables.push(region, table);
+        debug_assert_eq!(pushed, t);
         t
     }
 
@@ -720,7 +745,7 @@ impl Store {
         };
         let mut moves = core::mem::take(&mut self.moves);
         moves.clear();
-        for table in &self.tables {
+        for table in self.tables.iter() {
             let source = grid.source(|c| table.meta.has(c));
             let Some(column) = source.and_then(|c| table.meta.column(c)) else {
                 continue;
@@ -1027,6 +1052,26 @@ impl Store {
 
     // Tables and pages.
 
+    /// Makes the tables holding a component `access` writes the store's
+    /// own (every table, for an exclusive access), so systems may write
+    /// them through `&Store`.
+    pub(crate) fn unshare_writes(&mut self, access: &crate::schedule::Access) {
+        if access.is_exclusive() {
+            self.tables.unshare_all();
+            return;
+        }
+        let index = Arc::clone(&self.index);
+        for regions in &index.by_set {
+            let Some(&t) = regions.values().next() else {
+                continue;
+            };
+            let meta = &self.tables[t as usize].meta;
+            if meta.columns.iter().any(|&(c, _)| access.writes(c)) {
+                self.tables.unshare(regions.values().copied());
+            }
+        }
+    }
+
     /// The tables holding every component of `all` and none of `none`, in
     /// query order: by component set, the sets in the order their first
     /// tables were made, then by region.
@@ -1062,13 +1107,14 @@ impl Store {
             tables: self.tables.len(),
             sparse: 0,
             split: Vec::new(),
+            split_sparse: 0,
         };
         let marker = |c: &ComponentId| self.registry.layout(*c).size == 0;
         // By region and data components: the tables, the sparse ones, the
         // markers splitting them.
         type Group = (usize, usize, Vec<ComponentId>);
         let mut groups: BTreeMap<(u32, Vec<ComponentId>), Group> = BTreeMap::new();
-        for table in &self.tables {
+        for table in self.tables.iter() {
             let sparse = table.len() > 0 && table.len() < table.rows_per_page();
             stats.sparse += usize::from(sparse);
             let m = &table.meta.components;
@@ -1084,6 +1130,7 @@ impl Store {
         }
         for (_, (tables, sparse, markers)) in groups {
             if tables >= SPLIT_TABLES && sparse * 2 >= tables {
+                stats.split_sparse += sparse;
                 for c in markers {
                     let name = self.registry.layout(c).name.clone();
                     if !stats.split.contains(&name) {
@@ -1162,15 +1209,25 @@ impl Store {
         let Some(c) = self.component::<T>() else {
             return;
         };
-        for t in self.matching(&[c], &[]) {
-            let table = self.table(t);
-            for p in 0..table.pages() {
-                for (&id, value) in table
-                    .entities(p)
-                    .iter()
-                    .zip(table.column::<T>(p).unwrap_or(&[]))
-                {
-                    f(id, value);
+        for regions in &self.index.by_set {
+            let Some(&first) = regions.values().next() else {
+                continue;
+            };
+            let Some(column) = self.tables[first as usize].meta.column(c) else {
+                continue;
+            };
+            for &t in regions.values() {
+                let table = &self.tables[t as usize];
+                for p in 0..table.pages() {
+                    let page = table.column_page(column, p);
+                    let len = table.page_len(p);
+                    // SAFETY: the page's first `len` rows are written
+                    // records of `T`.
+                    let values =
+                        unsafe { core::slice::from_raw_parts(page.ptr().cast::<T>(), len) };
+                    for (&id, value) in table.entities(p).iter().zip(values) {
+                        f(id, value);
+                    }
                 }
             }
         }
@@ -1233,9 +1290,9 @@ impl Store {
             return;
         }
         Arc::make_mut(&mut self.registry).track(c);
-        for table in &mut self.tables {
-            if let Some(column) = table.meta.column(c) {
-                table.track(&self.pool, column);
+        for t in 0..self.tables.len() {
+            if let Some(column) = self.tables[t].meta.column(c) {
+                self.tables[t].track(&self.pool, column);
             }
         }
     }
@@ -1428,12 +1485,12 @@ impl Store {
         self.directory.hash(&mut h);
         // Region by region, each holding rows: what tables were made and
         // emptied is no part of the content.
-        for (&region, tables) in &self.index.by_region {
-            if let Some(hash) = self.region_hash(tables.values(), scratch) {
-                h.word(u64::from(region));
-                h.word(hash);
-            }
-        }
+        let mut regions = Lanes::new(0x52_4547_494f_4e53);
+        self.tables.each_region_hash(
+            |region| self.region_hash(region, self.index.by_region[&region].values(), scratch),
+            |hash| regions.push(hash),
+        );
+        h.word(regions.finish());
         for (r, slot) in self.resources.iter().enumerate() {
             let Some(slot) = slot.get() else { continue };
             let cached = slot.hash.load(Ordering::Relaxed);
@@ -1469,15 +1526,16 @@ impl Store {
         h.finish()
     }
 
-    /// The hash of a region of `tables`, by their sets' places: each
-    /// table holding rows, its set, length and columns. `None` when none
-    /// holds rows.
+    /// The hash of `region`, of `tables` by their sets' places: the region
+    /// and each table holding rows, its set, length and columns. `None`
+    /// when none holds rows.
     fn region_hash<'t>(
         &self,
+        region: u32,
         tables: impl Iterator<Item = &'t u32>,
         scratch: &mut Vec<u8>,
     ) -> Option<u64> {
-        let mut h = Hasher::new(0x5245_4749_4f4e);
+        let mut h = Hasher::new(0x5245_4749_4f4e ^ u64::from(region) << 16);
         let mut any = false;
         for &t in tables {
             let table = &self.tables[t as usize];
@@ -1581,7 +1639,7 @@ impl Store {
     ///
     /// No query of the store runs.
     pub(crate) unsafe fn settle_writes(&self) {
-        for table in &self.tables {
+        for table in self.tables.iter() {
             // SAFETY: the caller's.
             unsafe { table.settle() };
         }
@@ -1590,7 +1648,7 @@ impl Store {
     /// The bytes of all its pages.
     pub fn bytes(&self) -> usize {
         let mut bytes = self.directory.unshared_bytes(&Directory::default());
-        for table in &self.tables {
+        for table in self.tables.iter() {
             bytes += table.unshared_bytes(None);
         }
         bytes

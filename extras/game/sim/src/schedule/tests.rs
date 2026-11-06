@@ -514,3 +514,50 @@ fn a_tick_comes_out_the_same_whether_or_not_a_revision_is_held() {
         drop(held);
     }
 }
+
+#[test]
+fn systems_writing_regions_beside_a_held_revision_leave_it_as_it_was() {
+    use crate::storage::RegionGrid;
+    // Four regions of two sets; the movement and the damage run side by
+    // side on two threads, both writing through the shared store.
+    for threads in [1, 2] {
+        let mut s = Store::new();
+        let pos = s.register::<Pos>().unwrap();
+        s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+        let ids: Vec<_> = (0..64)
+            .map(|i| {
+                let p = Pos {
+                    at: Vec3::new((i % 4) as f32 * 10.0 + 5.0, 0.0, 0.0),
+                };
+                let v = Vel {
+                    v: Vec3::new(0.0, 1.0, 0.0),
+                };
+                match i % 2 {
+                    0 => s.spawn((p, v)),
+                    _ => s.spawn((p, v, Hp { hp: 10 })),
+                }
+            })
+            .collect();
+        s.insert_resource(Dt(0.5));
+        s.insert_resource(Log::default());
+        let mut sched = Schedule::new();
+        sched.set_threads(threads);
+        sched.add_systems(FixedUpdate, movement);
+        sched.add_systems(FixedUpdate, damage);
+        sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+        let held = s.clone();
+        let (hash, bytes) = (held.hash(), held.encode());
+        sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+        assert_eq!(
+            (held.hash(), held.encode()),
+            (hash, bytes),
+            "threads: {threads}"
+        );
+        assert_eq!(held.get::<Pos>(ids[0]).unwrap().at.y, 0.5);
+        assert_eq!(s.get::<Pos>(ids[0]).unwrap().at.y, 1.0);
+        assert_ne!(s.hash(), hash);
+        // The revision restored hashes as the store it was taken from.
+        let (back, _) = held.restore(&held.encode()).unwrap();
+        assert_eq!(back.hash(), hash);
+    }
+}

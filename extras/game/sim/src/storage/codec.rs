@@ -342,7 +342,7 @@ impl Store {
         // The tables, page by page.
         let mut bytes = Vec::new();
         enc.write_varint(self.tables.len() as u64);
-        for table in &self.tables {
+        for table in self.tables.iter() {
             enc.write_varint(table.meta.components.len() as u64);
             for c in &table.meta.components {
                 enc.write_varint(u64::from(c.0));

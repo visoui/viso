@@ -62,6 +62,33 @@ impl Hasher {
     }
 }
 
+/// Hashes of their own combined in order over four independent lanes, so
+/// the multiplies of a long run overlap.
+pub(crate) struct Lanes {
+    lanes: [u64; 4],
+    n: u64,
+}
+
+impl Lanes {
+    pub(crate) fn new(seed: u64) -> Lanes {
+        Lanes {
+            lanes: [seed ^ P0, seed ^ P1, seed ^ P2, seed],
+            n: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, h: u64) {
+        let lane = &mut self.lanes[(self.n & 3) as usize];
+        *lane = mum(*lane ^ h ^ P2, P1 ^ h.rotate_left(29));
+        self.n += 1;
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        let [a, b, c, d] = self.lanes;
+        mum(mum(a ^ P0, c ^ P1) ^ b, d ^ P2 ^ self.n)
+    }
+}
+
 /// The hash of the first `rows` records of `layout` on `page`, cached in
 /// it. `scratch` holds the canonical bytes while they are hashed.
 pub(crate) fn page_hash(

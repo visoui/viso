@@ -347,8 +347,8 @@ impl Table {
     }
 
     /// `column`'s cell, for a write through a shared store.
-    pub(crate) fn cell(&self, column: usize) -> &WriteCell<Column> {
-        &self.columns[column]
+    pub(crate) fn cell_mut(&mut self, column: usize) -> &mut Column {
+        self.columns[column].get_mut()
     }
 
     /// `column`'s cell, for a query's writes, which the next settle visits.

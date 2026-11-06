@@ -4,7 +4,9 @@
 //!
 //! Run release: `cargo bench -p viso-game --bench game_regions`.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use viso_game::storage::{RegionGrid, Stamp, Store};
@@ -19,6 +21,29 @@ viso_game::component! {
     "bench::Vel",
     pub struct Vel { pub v: Vec3 }
 }
+
+/// The system allocator, counting the bytes live.
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: forwards to the system allocator, counting what it hands out.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: the caller's.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: the caller's.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
 
 const N: usize = 1_000_000;
 const CELL: f32 = 64.0;
@@ -51,8 +76,22 @@ fn world(side: u32) -> (Store, Vec<viso_game::EntityId>) {
 }
 
 fn bench(c: &mut Criterion) {
+    let mut flat = 0;
     for (name, side) in [("none", 0), ("100", 10), ("400", 20), ("3600", 60)] {
+        let before = LIVE.load(Ordering::Relaxed);
         let (mut s, ids) = world(side);
+        // What the store holds, ids aside, beyond the world without regions.
+        let held = LIVE.load(Ordering::Relaxed) - before - ids.capacity() * 8;
+        if side == 0 {
+            flat = held;
+        } else {
+            let regions = (side * side) as usize;
+            eprintln!(
+                "regions/{name}: {} MB held, {} bytes a region over none",
+                held / 1_000_000,
+                (held.saturating_sub(flat)) / regions
+            );
+        }
         let mut stamp = 1;
         s.hash();
         let mut g = c.benchmark_group(format!("regions/{name}"));

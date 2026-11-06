@@ -841,6 +841,37 @@ fn markers_splitting_rows_into_sparse_tables_are_named() {
 }
 
 #[test]
+fn region_splits_are_no_marker_splits() {
+    // A few rows in each of many regions: every region table is sparse,
+    // and nothing is to blame.
+    let (mut s, _) = gridded();
+    for i in 0..400 {
+        s.spawn(at((i % 100) as f32 * 10.0 + 5.0, 0.0));
+    }
+    let stats = s.table_stats();
+    assert_eq!(stats.sparse, 100);
+    assert_eq!((stats.split_sparse, stats.warning()), (0, None));
+    // Markers splitting the rows of one region are still named, and only
+    // their tables counted.
+    for i in 0..24u32 {
+        let id = s.spawn(at(5.0, 0.0));
+        if i & 1 != 0 {
+            s.insert(id, M0 {});
+        }
+        if i & 2 != 0 {
+            s.insert(id, M1 {});
+        }
+        if i & 4 != 0 {
+            s.insert(id, M2 {});
+        }
+    }
+    let stats = s.table_stats();
+    assert_eq!(stats.split_sparse, 8);
+    let warning = stats.warning().expect("a warning");
+    assert!(warning.starts_with("8 of "), "{warning}");
+}
+
+#[test]
 fn a_transaction_writing_the_same_value_copies_and_stamps_nothing() {
     let mut s = Store::new();
     let ids: Vec<EntityId> = (0..8).map(|i| s.spawn((pos(i as f32),))).collect();
@@ -1031,4 +1062,31 @@ fn queries_visit_sets_then_regions_and_an_emptied_table_hashes_as_none() {
     );
     assert_ne!(a.encode(), b.encode());
     assert_eq!(a.hash(), b.hash(), "which is no part of the content");
+}
+
+#[test]
+fn a_revision_shares_the_regions_neither_writes() {
+    let (mut s, _) = gridded();
+    let ids: Vec<_> = (0..40)
+        .map(|i| s.spawn(at((i % 4) as f32 * 10.0 + 5.0, 0.0)))
+        .collect();
+    let before = s.hash();
+    let held = s.clone();
+    assert_eq!(s.tables.shared_regions(&held.tables), 1 + 4, "all of them");
+    s.set_stamp(Stamp(9));
+    s.get_mut::<Pos>(ids[1]).unwrap().at.y = 3.0;
+    assert_eq!(
+        s.tables.shared_regions(&held.tables),
+        1 + 3,
+        "all but the one written"
+    );
+    assert_eq!(held.hash(), before);
+    assert_eq!(held.get::<Pos>(ids[1]).unwrap().at.y, 0.0);
+    assert_ne!(s.hash(), before);
+    // Moving a row writes both regions.
+    s.set_stamp(Stamp(10));
+    s.get_mut::<Pos>(ids[2]).unwrap().at.x = 35.0;
+    s.regroup();
+    assert_eq!(s.tables.shared_regions(&held.tables), 1 + 1);
+    assert_eq!(held.hash(), before);
 }

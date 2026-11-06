@@ -92,7 +92,7 @@ impl UndoLog {
 
 /// A hook's writes to a store, undone by [`abort`](Txn::abort).
 pub struct Txn<'a> {
-    store: &'a Store,
+    store: &'a mut Store,
     log: &'a mut UndoLog,
     stamp: Stamp,
 }
@@ -100,8 +100,12 @@ pub struct Txn<'a> {
 impl Store {
     /// A transaction over this store, its writes at `stamp`.
     pub fn transaction<'a>(&'a mut self, log: &'a mut UndoLog, stamp: Stamp) -> Txn<'a> {
-        // SAFETY: `&mut self` grants everything.
-        unsafe { Txn::shared(self, log, stamp) }
+        log.clear();
+        Txn {
+            store: self,
+            log,
+            stamp,
+        }
     }
 
     /// A transaction continuing the one `log` holds: its writes join the
@@ -117,20 +121,10 @@ impl Store {
 }
 
 impl<'a> Txn<'a> {
-    /// A transaction over a store a batch shares.
-    ///
-    /// # Safety
-    ///
-    /// While it lives, the columns, queues and resources it writes are the
-    /// caller's alone, as the hook's access set grants them.
-    pub unsafe fn shared(store: &'a Store, log: &'a mut UndoLog, stamp: Stamp) -> Txn<'a> {
-        log.clear();
-        Txn { store, log, stamp }
-    }
-
+    /// Column `column` of `table` for a write: the table's region becomes
+    /// the store's own.
     fn column(&mut self, table: u32, column: usize) -> &mut Column {
-        // SAFETY: the transaction's grant.
-        unsafe { self.store.tables[table as usize].cell(column).write() }
+        self.store.tables[table as usize].cell_mut(column)
     }
 
     /// Where `id`'s record of `c` is: its table, column and row.
@@ -142,7 +136,7 @@ impl<'a> Txn<'a> {
 
     /// Row `row` of `column` for a write, its old record logged.
     fn row_for_write(&mut self, t: u32, column: usize, row: u32) -> *mut u8 {
-        let store = self.store;
+        let store = &*self.store;
         let table = &store.tables[t as usize];
         let (p, r) = table.split(row);
         let size = table.meta.columns[column].1 as usize;
@@ -168,7 +162,7 @@ impl<'a> Txn<'a> {
     /// Stamps row `row` of a tracked `column` if its record now differs
     /// from `old`.
     fn settle(&mut self, t: u32, column: usize, row: u32, layout: &Layout, old: *const u8) {
-        let store = self.store;
+        let store = &*self.store;
         let table = &store.tables[t as usize];
         if !table.is_tracked(column) {
             return;
@@ -185,7 +179,8 @@ impl<'a> Txn<'a> {
     /// Sets `id`'s `c` to the record `bytes`; false if `id` lacks it or the
     /// bytes are no record of it.
     pub fn set_record(&mut self, id: EntityId, c: ComponentId, bytes: &[u8]) -> bool {
-        let layout = self.store.registry.layout(c);
+        let registry = Arc::clone(&self.store.registry);
+        let layout = registry.layout(c);
         if !valid_record(layout, bytes) {
             return false;
         }
@@ -220,7 +215,8 @@ impl<'a> Txn<'a> {
         c: ComponentId,
         f: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
-        let layout = self.store.registry.layout(c);
+        let registry = Arc::clone(&self.store.registry);
+        let layout = registry.layout(c);
         debug_assert_eq!(
             &*layout.name,
             T::NAME,
@@ -263,7 +259,8 @@ impl<'a> Txn<'a> {
         field: usize,
         value: F,
     ) -> bool {
-        let layout = self.store.registry.layout(c);
+        let registry = Arc::clone(&self.store.registry);
+        let layout = registry.layout(c);
         let Some(f) = layout.fields.get(field).filter(|f| f.kind == F::KIND) else {
             return false;
         };
@@ -298,8 +295,7 @@ impl<'a> Txn<'a> {
         if !valid_record(self.store.registry.event_layout(e), bytes) {
             return false;
         }
-        // SAFETY: the transaction's grant.
-        let queue = unsafe { self.store.events[e.0 as usize].write() };
+        let queue = self.store.events[e.0 as usize].get_mut();
         if !self.log.events.contains(&e.0) {
             self.log.events.push(e.0);
             self.log.entries.push(Undo::Events {
@@ -315,8 +311,7 @@ impl<'a> Txn<'a> {
 
     /// Resource `R` for a write, its old value logged on the first.
     pub fn resource_mut<R: Resource>(&mut self, id: ResourceId) -> Option<&mut R> {
-        // SAFETY: the transaction's grant.
-        let slot = unsafe { self.store.resources.get(id.0 as usize)?.write() };
+        let slot = self.store.resources.get_mut(id.0 as usize)?.get_mut();
         if !self.log.resources.contains(&id.0) {
             self.log.resources.push(id.0);
             self.log.entries.push(Undo::Resource {
@@ -344,7 +339,8 @@ impl<'a> Txn<'a> {
         c: ComponentId,
         mut f: impl FnMut(EntityId, &[u8], &mut [u8]) -> Result<(), E>,
     ) -> Result<(), E> {
-        let layout = self.store.registry.layout(c);
+        let registry = Arc::clone(&self.store.registry);
+        let layout = registry.layout(c);
         let size = layout.size as usize;
         let bools = layout
             .fields
@@ -396,7 +392,7 @@ impl<'a> Txn<'a> {
         c: ComponentId,
         mut row: impl FnMut(EntityId, *const u8, *mut u8) -> Result<(), E>,
     ) -> Result<(), E> {
-        let store = self.store;
+        let store = &*self.store;
         let stamp = self.stamp;
         let layout = store.registry.layout(c);
         let size = layout.size as usize;
@@ -479,8 +475,7 @@ impl<'a> Txn<'a> {
             stamps,
         } in log.fresh.drain(..)
         {
-            // SAFETY: the transaction's grant.
-            let col = unsafe { store.tables[table as usize].cell(column as usize).write() };
+            let col = self.store.tables[table as usize].cell_mut(column as usize);
             let old_records = core::mem::replace(col.pages.get_mut(p as usize), records);
             let old_stamps = stamps.map(|s| core::mem::replace(col.stamps.get_mut(p as usize), s));
             log.entries.push(Undo::Page {
@@ -515,7 +510,7 @@ impl<'a> Txn<'a> {
     ) -> Result<(), E> {
         const MAX: usize = 8;
         assert!(reads.len() <= MAX && writes.len() <= MAX);
-        let store = self.store;
+        let store = &*self.store;
         let stamp = self.stamp;
         let pool = &store.pool;
         let fresh = &mut self.log.fresh;
@@ -633,8 +628,7 @@ impl<'a> Txn<'a> {
             stamps,
         } in log.fresh.drain(..)
         {
-            // SAFETY: the transaction's grant.
-            let col = unsafe { store.tables[table as usize].cell(column as usize).write() };
+            let col = self.store.tables[table as usize].cell_mut(column as usize);
             let old_records = core::mem::replace(col.pages.get_mut(p as usize), records);
             let old_stamps = stamps.map(|s| core::mem::replace(col.stamps.get_mut(p as usize), s));
             log.entries.push(Undo::Page {
@@ -667,10 +661,9 @@ impl<'a> Txn<'a> {
                     row_stamp,
                     page,
                 } => {
-                    let t = &self.store.tables[table as usize];
+                    let t = &mut self.store.tables[table as usize];
                     let (p, r) = t.split(row);
-                    // SAFETY: the transaction's grant.
-                    let col = unsafe { t.cell(column as usize).write() };
+                    let col = t.cell_mut(column as usize);
                     let mut records = col.page_mut(p, page);
                     // SAFETY: row `r` holds a record of `size` bytes.
                     unsafe {
@@ -694,21 +687,19 @@ impl<'a> Txn<'a> {
                     records,
                     stamps,
                 } => {
-                    let t = &self.store.tables[table as usize];
-                    // SAFETY: the transaction's grant.
-                    let col = unsafe { t.cell(column as usize).write() };
+                    let col = self.store.tables[table as usize].cell_mut(column as usize);
                     *col.pages.get_mut(p as usize) = records;
                     if let Some(s) = stamps {
                         *col.stamps.get_mut(p as usize) = s;
                     }
                 }
                 Undo::Events { event, len } => {
-                    // SAFETY: the transaction's grant.
-                    unsafe { self.store.events[event as usize].write() }.truncate(len as usize);
+                    self.store.events[event as usize]
+                        .get_mut()
+                        .truncate(len as usize);
                 }
                 Undo::Resource { id, old } => {
-                    // SAFETY: the transaction's grant.
-                    *unsafe { self.store.resources[id as usize].write() } = old;
+                    *self.store.resources[id as usize].get_mut() = old;
                 }
             }
         }
