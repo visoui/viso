@@ -540,3 +540,44 @@ fn rust_systems_on_any_thread_count_match_the_serial_run() {
         "{last:?}"
     );
 }
+
+const SIZED: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
+
+@derive(Component)
+record Sized { small: I32; count: U32; bits: U64 }
+
+system Counter implements FixedUpdate {
+    state ticks = 0
+
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        ticks += 1
+        if ticks == 1 {
+            let a = world.spawn(Bundle::player())
+            let half: U64 = 9223372036854775807
+            world.set(a, Sized { small: -5, count: 4000000000, bits: half * 2 + 1 })
+        } else {
+            for (id, s) in world.each::<Sized>() {
+                world.set(id, Sized { small: s.small - 1, count: s.count + 1, bits: s.bits - 1 })
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn sized_integer_fields_keep_their_ranges() {
+    let mut game = Scheduler::new(vm(module(SIZED))).expect("start");
+    game.step(3);
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+    let store = game.world().store();
+    let c = store.component_named("main::Sized").expect("registered");
+    let kinds: Vec<FieldKind> = store.layout(c).fields.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FieldKind::I32, FieldKind::U32, FieldKind::U64]);
+    let id = holders(&store, "main::Sized")[0];
+    assert_eq!(store.field::<i32>(id, c, 0), Some(-7));
+    assert_eq!(store.field::<u32>(id, c, 1), Some(4_000_000_002));
+    assert_eq!(store.field::<u64>(id, c, 2), Some(u64::MAX - 2));
+}

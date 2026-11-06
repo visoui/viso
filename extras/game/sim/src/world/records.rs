@@ -47,6 +47,9 @@ pub(crate) const FIELD_TYPES: &[SchemaTy] = &[
     SchemaTy::Value(VEC3_PATH),
     SchemaTy::Value(VEC4_PATH),
     SchemaTy::Value(QUAT_PATH),
+    SchemaTy::I32,
+    SchemaTy::U32,
+    SchemaTy::U64,
 ];
 
 /// The field kind of the field type at `index` of [`FIELD_TYPES`].
@@ -61,6 +64,9 @@ fn kind_of(index: u8) -> Option<FieldKind> {
         6 => FieldKind::Vec3,
         7 => FieldKind::Vec4,
         8 => FieldKind::Quat,
+        9 => FieldKind::I32,
+        10 => FieldKind::U32,
+        11 => FieldKind::U64,
         _ => return None,
     })
 }
@@ -140,6 +146,9 @@ fn write_field(kind: FieldKind, v: &Value, out: &mut [u8]) -> Option<()> {
     match kind {
         FieldKind::Bool => out[0] = u8::from(v.as_int()? != 0),
         FieldKind::I64 => out.copy_from_slice(&v.as_int()?.to_ne_bytes()),
+        FieldKind::I32 => out.copy_from_slice(&i32::try_from(v.as_int()?).ok()?.to_ne_bytes()),
+        FieldKind::U32 => out.copy_from_slice(&u32::try_from(v.as_int()?).ok()?.to_ne_bytes()),
+        FieldKind::U64 => out.copy_from_slice(&(v.as_int()? as u64).to_ne_bytes()),
         FieldKind::F32 => out.copy_from_slice(&(v.as_float()? as f32).to_ne_bytes()),
         FieldKind::F64 => out.copy_from_slice(&v.as_float()?.to_ne_bytes()),
         FieldKind::Entity => {
@@ -163,6 +172,11 @@ fn read_field(kind: FieldKind, at: &[u8]) -> Value {
     match kind {
         FieldKind::Bool => Value::Int(i64::from(at[0])),
         FieldKind::I64 => Value::Int(i64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))),
+        FieldKind::I32 => Value::Int(i64::from(u32_at(0) as i32)),
+        FieldKind::U32 => Value::Int(i64::from(u32_at(0))),
+        FieldKind::U64 => {
+            Value::Int(u64::from_ne_bytes(at[..8].try_into().expect("8 bytes")) as i64)
+        }
         FieldKind::F32 => f32_at(0),
         FieldKind::F64 => Value::Float(f64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))),
         FieldKind::Entity => EntityId::new(u32_at(0), u32_at(1)).into_value(),

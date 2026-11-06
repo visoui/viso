@@ -454,6 +454,9 @@ impl ModuleCx<'_> {
         match name.as_str() {
             "Bool" => simple(SchemaTy::Bool),
             "I64" => simple(SchemaTy::I64),
+            "I32" => simple(SchemaTy::I32),
+            "U32" => simple(SchemaTy::U32),
+            "U64" => simple(SchemaTy::U64),
             "F32" => simple(SchemaTy::F32),
             "F64" => simple(SchemaTy::F64),
             "Duration" => simple(SchemaTy::Duration),

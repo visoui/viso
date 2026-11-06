@@ -188,6 +188,12 @@ pub enum SchemaTy {
     Bool,
     /// `I64`.
     I64,
+    /// `I32`, an `Int` within its range.
+    I32,
+    /// `U32`, an `Int` within its range.
+    U32,
+    /// `U64`, an `Int` holding its bits.
+    U64,
     /// `F32`.
     F32,
     /// `F64`.
@@ -245,6 +251,9 @@ impl fmt::Display for SchemaTy {
             SchemaTy::Unit => f.write_str("()"),
             SchemaTy::Bool => f.write_str("Bool"),
             SchemaTy::I64 => f.write_str("I64"),
+            SchemaTy::I32 => f.write_str("I32"),
+            SchemaTy::U32 => f.write_str("U32"),
+            SchemaTy::U64 => f.write_str("U64"),
             SchemaTy::F32 => f.write_str("F32"),
             SchemaTy::F64 => f.write_str("F64"),
             SchemaTy::Duration | SchemaTy::Ticks => f.write_str("Duration"),
