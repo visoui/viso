@@ -1612,15 +1612,15 @@ impl HotReloadSession {
         // The views committed: the sessions swap with them.
         let mut swapped: Vec<SessionSwapped> = Vec::with_capacity(swaps.len());
         for proof in proved {
-            let swap = &swaps[proof.swap];
+            let request = &swaps[proof.swap];
             let swap = proof.session.borrow_mut().commit(proof.proved, revision.0);
-            let file = FileId(swap.file as u32);
+            let file = FileId(request.file as u32);
             let commit = match swapped.iter_mut().find(|c| c.file == file) {
                 Some(commit) => commit,
                 None => {
                     swapped.push(SessionSwapped {
                         file,
-                        tier: swap.tier,
+                        tier: request.tier,
                         sessions: 0,
                         tick: swap.tick,
                         carried: 0,
@@ -1641,7 +1641,7 @@ impl HotReloadSession {
             files,
             notices,
             state_resets,
-            swaps: swapped,
+            swapped,
             resources,
             timings: PatchTimings {
                 decode_us: micros(staged.decode),
@@ -4728,8 +4728,9 @@ mod tests {
                 RuntimeMessage::Ack(ack) => {
                     // A mutation the patch's checks cannot tell from an
                     // edit: it applied whole, and the next frames start from
-                    // a fresh app.
-                    assert_eq!(ack.revision, Revision(2));
+                    // a fresh app. A mutated revision past the base is a
+                    // revision the host may send.
+                    assert!(ack.revision > Revision(before.0), "{:?}", ack.revision);
                     assert!(ws.store.arena().is_live(ws.root.unwrap()));
                     (ws, session, host, body) = fuzzed();
                 }
