@@ -895,7 +895,8 @@ mod tests {
             &mut projectors,
         );
         let nav: Navigator<Route> = cx.handle();
-        let seen: Rc<RefCell<Vec<Option<(Route, usize)>>>> = Rc::default();
+        type Seen = Rc<RefCell<Vec<Option<(Route, usize)>>>>;
+        let seen: Seen = Rc::default();
         let saw = Rc::clone(&seen);
         router_view(Route::Inbox, move |cx: &mut BuildCx<'_>, _: &Route| {
             let shared = nav.share(cx);

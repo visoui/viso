@@ -46,6 +46,18 @@ mod tests {
 
     const TICK: f64 = 1.0 / 60.0;
 
+    /// Has the game this test starts tick in the frame that sends the tick,
+    /// so each frame shows what its input did, the same on every run.
+    fn inline() {
+        viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+    }
+
+    /// The app driven through the frame loop, its game ticking inline.
+    fn driven(script: Vec<RawEvent>, stride: Duration, extra: u32) -> DrivenApp<super::Game> {
+        inline();
+        drive_scripted_frames::<super::Game>(script, stride, extra)
+    }
+
     /// The screen built into a bare node store, its game ticked one tick a
     /// frame and its HUD settled after each, with nothing drawn: the
     /// gameplay runs as fast as the rules do.
@@ -62,6 +74,7 @@ mod tests {
 
     impl Screen {
         fn new() -> Screen {
+            inline();
             let mut store = NodeStore::new();
             let mut states = StateStore::new();
             let mut bindings = BindingTable::new();
@@ -248,7 +261,7 @@ mod tests {
             height: 100,
         }];
         events.extend_from_slice(script);
-        drive_scripted_frames::<super::Game>(
+        driven(
             events,
             Duration::from_nanos(16_666_667),
             script.len() as u32 + 6,
@@ -316,7 +329,7 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         let shoot = |script: &[RawEvent], ticks: u32, name: &str| {
-            let app = drive_scripted_frames::<super::Game>(
+            let app = driven(
                 script.to_vec(),
                 Duration::from_nanos(16_666_667) * ticks,
                 script.len() as u32 + 2,
@@ -359,8 +372,7 @@ mod tests {
         script.push(raw(KeyCode::D, true));
         // The script lands first, then nine beats of four ticks each run
         // Pip onto the mint just as it is caught.
-        let app =
-            drive_scripted_frames::<super::Game>(script, Duration::from_nanos(16_666_667) * 4, 9);
+        let app = driven(script, Duration::from_nanos(16_666_667) * 4, 9);
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/first-catch.png");
