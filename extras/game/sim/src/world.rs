@@ -693,6 +693,8 @@ pub struct GameWorld {
     /// in `every`, spread by `offset`; what its queries' `changed` looks back
     /// to and which ticks they yield a reduced region on.
     pub(crate) hook_rate: Cell<(u32, u32)>,
+    /// The ticks of events kept: the most ticks apart a reader runs.
+    pub(crate) event_ticks: Cell<u64>,
     /// The tables each `.vs` query's components and exclusions match, kept
     /// while the store's tables stay.
     pub(crate) query_tables: RefCell<query::Matched>,
@@ -832,6 +834,7 @@ impl GameWorld {
             confirmed: Cell::new(None),
             history_from: Cell::new(None),
             hook_rate: Cell::new((1, 0)),
+            event_ticks: Cell::new(1),
             query_tables: RefCell::default(),
             update_tables: RefCell::default(),
             update_sinces: RefCell::default(),
@@ -1308,12 +1311,12 @@ impl GameWorld {
     }
 
     /// Starts tick `tick`: the frame interpolates from here, and events
-    /// older than a tick are dropped.
+    /// older than the slowest reader's last run are dropped.
     pub(super) fn begin_tick(&self, tick: u64) {
         self.tick.set(tick);
         self.phase.set(FIXED_PHASE);
         let mut store = self.store.borrow_mut();
-        store.drop_events_before(Stamp::at(tick.saturating_sub(1), 0, 0));
+        store.drop_events_before(Stamp::at(tick.saturating_sub(self.event_ticks.get()), 0, 0));
         store.columns_into(
             &[self.ids.transform, self.ids.global],
             &mut self.prev.borrow_mut(),

@@ -2,6 +2,7 @@
 //! a store, their commands committed at the phase's commit point.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -11,6 +12,7 @@ use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
 use crate::pool::{Pool, worker_index};
 use crate::profile::{Epoch, SpanKind, TICK_THREAD};
+use crate::storage::registry::Registry;
 use crate::storage::{Stamp, Store};
 
 /// The most jobs a batch posts at once.
@@ -190,6 +192,9 @@ pub struct Schedule {
     vs: Vec<String>,
     /// The clock each run is timed by, while profiling.
     epoch: Option<Epoch>,
+    /// The registry the systems' component, event and resource ids are
+    /// of, once set up.
+    bound: Option<Arc<Registry>>,
 }
 
 impl Schedule {
@@ -227,6 +232,18 @@ impl Schedule {
                 false => pool.release(),
             }
         }
+    }
+
+    /// The most ticks apart a system reading events runs (one not set up
+    /// yet counts): the ticks of events kept for it to read them all.
+    pub fn event_reader_every(&self) -> u32 {
+        self.phases
+            .iter()
+            .flat_map(|p| &p.entries)
+            .filter(|e| e.access.as_ref().is_none_or(Access::reads_events))
+            .map(|e| e.every.max(1))
+            .max()
+            .unwrap_or(1)
     }
 
     pub fn threads(&self) -> usize {
@@ -340,6 +357,7 @@ impl Schedule {
             added: self.added,
             vs: self.vs.clone(),
             epoch: None,
+            bound: None,
         };
         fork.set_threads(self.threads());
         fork
@@ -408,6 +426,23 @@ impl Schedule {
     }
 
     fn prepare(&mut self, phase: usize, store: &mut Store) -> Result<(), ScheduleError> {
+        if let Some(bound) = &self.bound
+            && !Arc::ptr_eq(bound, &store.registry)
+        {
+            if store.take_ids(bound) {
+                self.bound = Some(store.registry.clone());
+            } else {
+                // The store's ids mean other things than the systems'
+                // (a revision of another branch): set them all up again.
+                for p in &mut self.phases {
+                    p.planned = false;
+                    for e in &mut p.entries {
+                        e.access = None;
+                    }
+                }
+                self.bound = None;
+            }
+        }
         let p = &mut self.phases[phase];
         if p.planned {
             return Ok(());
@@ -499,6 +534,7 @@ impl Schedule {
             }
         }
         p.planned = true;
+        self.bound = Some(store.registry.clone());
         Ok(())
     }
 

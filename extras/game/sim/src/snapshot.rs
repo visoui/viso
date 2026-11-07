@@ -48,7 +48,8 @@ pub struct GameSnapshot {
     /// The data of the static cells resident in the revision, which the
     /// world keeps while the snapshot holds it; empty when decoded, whose
     /// cells the host or a streaming level provides.
-    pub(super) statics: Vec<alloc::sync::Arc<crate::level::StaticCell>>,
+    /// The resident static cells' data, by content hash.
+    pub(super) statics: Vec<(u64, alloc::sync::Arc<crate::level::StaticCell>)>,
 }
 
 impl core::fmt::Debug for GameSnapshot {

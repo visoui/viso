@@ -144,6 +144,16 @@ impl Kinds {
     fn is_typed(&self, id: u32) -> bool {
         self.types.values().any(|&t| t == id)
     }
+
+    /// Whether every id of `base` names here what it names there.
+    fn extends(&self, base: &Kinds) -> bool {
+        self.layouts.len() >= base.layouts.len()
+            && self.layouts[..base.layouts.len()] == base.layouts[..]
+            && base
+                .types
+                .iter()
+                .all(|(t, id)| self.types.get(t) == Some(id))
+    }
 }
 
 /// A record's payload-free enum fields, by field name, each with its
@@ -248,6 +258,24 @@ impl Registry {
             self.tracked.resize(c.0 as usize + 1, false);
         }
         self.tracked[c.0 as usize] = true;
+    }
+
+    /// Whether every component, event and resource id of `base` names here
+    /// what it names there, tracked where it is tracked there: what a
+    /// system bound to `base` reads by may read this.
+    pub(crate) fn extends(&self, base: &Registry) -> bool {
+        self.components.extends(&base.components)
+            && self.events.extends(&base.events)
+            && self.resources.len() >= base.resources.len()
+            && base
+                .resource_types
+                .iter()
+                .all(|(t, id)| self.resource_types.get(t) == Some(id))
+            && base
+                .tracked
+                .iter()
+                .enumerate()
+                .all(|(c, &t)| !t || self.is_tracked(ComponentId(c as u32)))
     }
 
     pub(crate) fn layout(&self, c: ComponentId) -> &Layout {

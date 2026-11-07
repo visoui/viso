@@ -461,6 +461,38 @@ impl Store {
         Ok(e)
     }
 
+    /// Makes this store's ids mean what those of `bound`, the registry a
+    /// schedule's systems were set up by, mean, returning whether they do:
+    /// they already do when this registry extends `bound`, and when `bound`
+    /// extends this one it takes the ids it lacks, which no row holds. An id
+    /// meaning something else in the two (a revision of another branch)
+    /// takes nothing: set the systems up again.
+    pub(crate) fn take_ids(&mut self, bound: &Arc<Registry>) -> bool {
+        if Arc::ptr_eq(&self.registry, bound) || self.registry.extends(bound) {
+            return true;
+        }
+        if !bound.extends(&self.registry) {
+            return false;
+        }
+        // What the enum indices of its rows mean stays this store's.
+        let known = self.registry.components.layouts.len() as u32;
+        let mut names = self.registry.enum_names.clone();
+        for (c, n) in bound.enum_names.range(known..) {
+            names.insert(*c, n.clone());
+        }
+        if names == bound.enum_names {
+            self.registry = bound.clone();
+        } else {
+            let mut registry = (**bound).clone();
+            registry.enum_names = names;
+            self.registry = Arc::new(registry);
+        }
+        if let Some(last) = self.registry.events.layouts.len().checked_sub(1) {
+            self.ensure_queue(EventId(last as u32));
+        }
+        true
+    }
+
     fn ensure_queue(&mut self, e: EventId) {
         while self.events.len() <= e.0 as usize {
             let size = self
@@ -1275,6 +1307,15 @@ impl Store {
 
     /// A mark of table `t`'s region that stays while nothing writes it:
     /// whoever mirrors the table may keep what it read.
+    /// The identity of the last table, 0 without one: with the count, what
+    /// a cache of table indices checks the tables it saw are these.
+    pub(crate) fn last_table_uid(&self, seen: usize) -> u64 {
+        match seen.checked_sub(1) {
+            Some(t) if t < self.tables.len() => self.tables[t].uid,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn table_written(&self, t: TableId) -> u64 {
         self.tables.written(t.0 as usize)
     }

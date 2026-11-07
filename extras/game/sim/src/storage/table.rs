@@ -232,6 +232,9 @@ impl Column {
 /// access grants.
 pub(crate) struct Table {
     pub(crate) meta: Arc<TableMeta>,
+    /// Unique to the table among every store's, kept by its clones: a cache
+    /// of table indices holds while the index's table has the same.
+    pub(crate) uid: u64,
     len: u32,
     /// The rows the first page has room for.
     first: u32,
@@ -244,10 +247,17 @@ pub(crate) struct Table {
 
 const STAMP: u32 = core::mem::size_of::<Stamp>() as u32;
 
+/// A table identity no table had.
+fn next_uid() -> u64 {
+    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
 impl Clone for Table {
     fn clone(&self) -> Table {
         Table {
             meta: self.meta.clone(),
+            uid: self.uid,
             len: self.len,
             first: self.first,
             entities: self.entities.clone(),
@@ -259,6 +269,7 @@ impl Clone for Table {
     /// Reuses `self`'s page tables, so a revision ring allocates nothing.
     fn clone_from(&mut self, other: &Table) {
         self.meta.clone_from(&other.meta);
+        self.uid = other.uid;
         self.len = other.len;
         self.first = other.first;
         self.entities.clone_from(&other.entities);
@@ -271,6 +282,7 @@ impl Table {
     /// left without pages: a revision of those columns alone.
     pub(crate) fn clone_columns_from(&mut self, other: &Table, keep: &[ComponentId]) {
         self.meta.clone_from(&other.meta);
+        self.uid = other.uid;
         self.len = other.len;
         self.first = other.first;
         self.entities.clone_from(&other.entities);
@@ -316,6 +328,7 @@ impl Table {
                 })
                 .collect(),
             meta,
+            uid: next_uid(),
             len: 0,
             first: 0,
             entities: PageVec::new(),

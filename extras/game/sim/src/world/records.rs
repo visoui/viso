@@ -546,12 +546,14 @@ impl GameWorld {
     }
 
     /// The events of record `key` a reader at the current moment reads: the
-    /// ones sent from the same moment of the tick before on, up to it.
+    /// ones sent from the same moment of the tick its hook last ran on (the
+    /// tick before, for a hook of every tick) on, up to it.
     fn events_of_record(&self, key: usize) -> Result<Vec<Generic<0>>, NativeError> {
         let (e, layout) = self.event_of(key)?;
         let now = self.now();
+        let (every, offset) = self.hook_rate.get();
         let from = Stamp::at(
-            now.tick().saturating_sub(1),
+            super::query::due_before(now.tick(), every, offset).unwrap_or(0),
             now.phase(),
             if now.phase() == super::COLLISION_PHASE {
                 0

@@ -974,3 +974,48 @@ fn a_spatial_query_reads_only_the_pages_whose_bounds_meet_its_box() {
     want.sort_by_key(|id| id.index());
     assert_eq!(near_ids(&s), want);
 }
+
+/// Sums every `Vel`'s x into `Seen`, a row a tick.
+fn sum_vel(q: Query<(&Pos, &Vel)>, mut seen: ResMut<Seen>) {
+    let sum: f32 = q.iter().map(|(_, v)| v.v.x).sum();
+    let n = q.iter().count() as u64;
+    seen.0.push((n, sum as usize, 0));
+}
+
+#[test]
+fn a_query_finds_its_tables_anew_in_a_revision_of_another_branch() {
+    let mut s = Store::new();
+    s.insert_resource(Seen::default());
+    s.spawn((Pos { at: Vec3::ZERO },));
+    let root = s.clone();
+    // This branch adds the (Pos, Vel) table second.
+    s.spawn((
+        Pos { at: Vec3::ZERO },
+        Vel {
+            v: Vec3::new(3.0, 0.0, 0.0),
+        },
+    ));
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, sum_vel);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(s.resource::<Seen>().unwrap().0.last(), Some(&(1, 3, 0)));
+    // Another branch from the root adds a (Pos, Hp) table second: as many
+    // tables as the query saw, none of them holding a `Vel`.
+    s.clone_from(&root);
+    s.spawn((Pos { at: Vec3::ZERO }, Hp { hp: 1 }));
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(s.resource::<Seen>().unwrap().0.last(), Some(&(0, 0, 0)));
+    // A store read from bytes holds tables of its own.
+    let mut back = s.clone();
+    back.spawn((
+        Pos { at: Vec3::ZERO },
+        Vel {
+            v: Vec3::new(5.0, 0.0, 0.0),
+        },
+    ));
+    let bytes = back.encode();
+    let (mut read, _) = s.restore(&bytes).unwrap();
+    read.insert_resource(Seen::default());
+    sched.run::<FixedUpdate>(&mut read, 1).unwrap();
+    assert_eq!(read.resource::<Seen>().unwrap().0.last(), Some(&(1, 5, 0)));
+}

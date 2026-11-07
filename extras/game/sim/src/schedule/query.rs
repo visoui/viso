@@ -597,6 +597,10 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     seen: usize,
     /// The store's layout epoch when it looked.
     epoch: u64,
+    /// The identity of the last table it saw: another (a revision of
+    /// another branch, a store read from bytes) means its indices are not
+    /// this store's.
+    last: u64,
     /// When the store has activities: the tables of `tables` of regions
     /// not dormant, each with its region and activity, for the activities
     /// the key says; whether any is reduced.
@@ -643,6 +647,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             tables: Vec::new(),
             seen: 0,
             epoch: store.layout_epoch(),
+            last: 0,
             regions: Vec::new(),
             regions_key: None,
             any_reduced: false,
@@ -750,12 +755,19 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     /// Takes in the tables created since it last looked.
     pub(crate) fn update(&mut self, store: &Store) {
-        if self.epoch != store.layout_epoch() || self.seen > store.tables.len() {
-            // Tables were dropped or taken again, or a restored revision
-            // holds fewer: find them anew.
+        if self.epoch != store.layout_epoch()
+            || self.seen > store.tables.len()
+            || store.last_table_uid(self.seen) != self.last
+        {
+            // Tables were dropped or taken again, or the store is another
+            // (a restored revision, of fewer tables or another branch's, or
+            // one read from bytes): find them anew.
             self.tables.clear();
             self.seen = 0;
             self.epoch = store.layout_epoch();
+            self.last = 0;
+            self.regions_key = None;
+            self.live_key = None;
         }
         if self.seen == store.tables.len() {
             return;
@@ -776,6 +788,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             self.tables.sort_by(|a, b| key(a).cmp(&key(b)));
         }
         self.seen = store.tables.len();
+        self.last = store.last_table_uid(self.seen);
     }
 }
 
@@ -815,6 +828,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         QueryIter {
             store: self.store,
             state: &*self.state,
+            runs: self.state.runs(),
             stamp: self.stamp,
             since: self.since,
             base: self.since,
@@ -1265,6 +1279,9 @@ unsafe fn fetch_page<'w, D: QueryData>(
 pub struct QueryIter<'a, D: QueryData, F: QueryFilter> {
     store: &'a Store,
     state: &'a QueryState<D, F>,
+    /// The state's tables to run, taken once: read through the state each
+    /// page, the branch spills the iterator out of its registers.
+    runs: &'a [u32],
     stamp: Stamp,
     /// The current table's `since`, and the run's.
     since: Stamp,
@@ -1288,7 +1305,7 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
     #[inline]
     fn advance(&mut self) -> bool {
         loop {
-            let Some(&t) = self.state.runs().get(self.t) else {
+            let Some(&t) = self.runs.get(self.t) else {
                 return false;
             };
             let read = self.state.read(self.store, t);

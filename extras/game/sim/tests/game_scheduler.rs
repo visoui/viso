@@ -461,3 +461,66 @@ fn two_traits_declaring_one_hook_are_ambiguous() {
         .collect();
     assert_eq!(codes, ["E2202"]);
 }
+
+#[test]
+fn a_system_of_every_n_reads_every_event_sent_since_its_run_before() {
+    let mut game = scheduler(module(
+        "@derive(Event) record Ping { n: I64 }\n\
+         system Send implements FixedUpdate { action fixed_update(frame: FixedFrame) { frame.world.emit(Ping { n: 1 }) } }\n\
+         @every(4) system Read implements FixedUpdate { state got = 0; action fixed_update(frame: FixedFrame) { for p in frame.world.events::<Ping>() { got += p.n } } }",
+    ));
+    let mut runs = Vec::new();
+    for _ in 0..40 {
+        let before = state(&game, "Read", "got");
+        game.step(1);
+        if let (Value::Int(got), Value::Int(before)) = (state(&game, "Read", "got"), before)
+            && got != before
+        {
+            runs.push(got - before);
+        }
+    }
+    // After its first, each run reads the four pings sent since the run
+    // before: none dropped, none twice.
+    assert_eq!(runs.len(), 10, "{runs:?}");
+    assert!(runs[1..].iter().all(|&n| n == 4), "{runs:?}");
+}
+
+viso_game::component! {
+    "test::Ping",
+    pub struct Ping { pub n: i32 }
+}
+
+#[derive(Clone, Default)]
+struct Got(i64);
+
+impl viso_game::storage::Resource for Got {
+    const NAME: &'static str = "test::Got";
+}
+
+fn ping(mut pings: viso_game::schedule::EventWriter<Ping>) {
+    pings.send(Ping { n: 1 });
+}
+
+fn slow_read(pings: viso_game::schedule::Events<Ping>, mut got: viso_game::schedule::ResMut<Got>) {
+    got.0 += pings.iter().map(|p| i64::from(p.n)).sum::<i64>();
+}
+
+#[test]
+fn a_rust_system_of_every_n_reads_every_event_sent_since_its_run_before() {
+    use viso_game::schedule::{FixedUpdate, IntoConfig};
+    let mut game = scheduler(module("system Idle {}"));
+    game.add_systems(FixedUpdate, ping);
+    game.add_systems(FixedUpdate, slow_read.every(3));
+    game.world().insert_resource(Got(0));
+    let mut runs = 0;
+    for tick in 1..=30 {
+        let before = game.world().store().resource::<Got>().map_or(0, |g| g.0);
+        game.step(1);
+        let got = game.world().store().resource::<Got>().map_or(0, |g| g.0);
+        if got != before {
+            runs += 1;
+            assert_eq!(got, tick, "tick {tick}");
+        }
+    }
+    assert_eq!(runs, 10);
+}

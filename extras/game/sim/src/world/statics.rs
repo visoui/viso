@@ -130,6 +130,8 @@ pub struct ResidentCell {
 pub struct ResidentStatic {
     pub data: Arc<StaticCell>,
     pub removed: Removed,
+    /// Its data's content hash.
+    pub hash: u64,
 }
 
 /// The static cells resident in a revision, by cell, each by its content
@@ -266,6 +268,7 @@ impl StaticLibrary {
                 Some(data) => self.resident.push(ResidentStatic {
                     data: data.clone(),
                     removed: c.removed.clone(),
+                    hash: c.hash,
                 }),
                 None => self.missing.push(c.hash),
             }
@@ -320,11 +323,19 @@ impl GameWorld {
     /// without making it resident: what a revision restored from elsewhere
     /// finds.
     pub(crate) fn hold_static(&self, data: Arc<StaticCell>) {
-        let mut library = self.statics.borrow_mut();
         let hash = data.hash();
-        if library.cells.insert(hash, data).is_none() {
-            library.candidates.push_back(hash);
+        self.hold_static_hashed(hash, data);
+    }
+
+    /// [`hold_static`](Self::hold_static) of data whose hash is known: a
+    /// restore holds its snapshot's cells without hashing them again.
+    pub(crate) fn hold_static_hashed(&self, hash: u64, data: Arc<StaticCell>) {
+        let mut library = self.statics.borrow_mut();
+        if library.cells.contains_key(&hash) {
+            return;
         }
+        library.cells.insert(hash, data);
+        library.candidates.push_back(hash);
     }
 
     /// Makes the static cell at `cell` no longer resident; false if none
@@ -470,13 +481,15 @@ impl GameWorld {
     }
 
     /// The data of the resident static cells the world holds.
-    pub(crate) fn resident_static_data(&self) -> Vec<Arc<StaticCell>> {
-        self.statics
-            .borrow()
-            .resident
-            .iter()
-            .map(|r| r.data.clone())
-            .collect()
+    pub(crate) fn resident_static_into(&self, out: &mut Vec<(u64, Arc<StaticCell>)>) {
+        out.clear();
+        out.extend(
+            self.statics
+                .borrow()
+                .resident
+                .iter()
+                .map(|r| (r.hash, r.data.clone())),
+        );
     }
 
     /// The resident static cells, by cell, each with its content hash and

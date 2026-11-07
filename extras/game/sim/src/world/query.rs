@@ -459,7 +459,7 @@ const PAGES_PER_JOB: usize = 4;
 
 /// The last tick before `tick` a hook running one tick in `every`, spread
 /// by `offset`, ran on.
-fn due_before(tick: u64, every: u32, offset: u32) -> Option<u64> {
+pub(super) fn due_before(tick: u64, every: u32, offset: u32) -> Option<u64> {
     let every = u64::from(every.max(1));
     let t = tick.checked_sub(1)?;
     t.checked_sub((t + u64::from(offset)) % every)
@@ -470,7 +470,7 @@ fn due_before(tick: u64, every: u32, offset: u32) -> Option<u64> {
 /// tables are dropped or taken again.
 #[derive(Default)]
 pub(crate) struct Matched {
-    key: (u64, usize),
+    key: (u64, usize, u64),
     sets: Vec<MatchedSet>,
 }
 
@@ -484,7 +484,11 @@ impl Matched {
         all: impl Iterator<Item = ComponentId> + Clone,
         none: &[ComponentId],
     ) -> Rc<[TableId]> {
-        let key = (store.layout_epoch(), store.tables());
+        let key = (
+            store.layout_epoch(),
+            store.tables(),
+            store.last_table_uid(store.tables()),
+        );
         if self.key != key {
             self.key = key;
             self.sets.clear();

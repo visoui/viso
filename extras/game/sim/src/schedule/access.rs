@@ -106,6 +106,11 @@ impl Access {
         self
     }
 
+    /// Whether it reads events of any type, or everything.
+    pub fn reads_events(&self) -> bool {
+        self.exclusive || self.event_reads.0.iter().any(|&w| w != 0)
+    }
+
     /// Sending appends in order: two senders of one event type conflict, as
     /// a sender and a reader do.
     pub fn send_events(&mut self, e: EventId) -> &mut Access {

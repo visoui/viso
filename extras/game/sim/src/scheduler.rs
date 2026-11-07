@@ -1410,7 +1410,11 @@ impl Scheduler {
             blob: None,
             physics: self.world.save_physics(),
             systems: systems.into(),
-            statics: self.world.resident_static_data(),
+            statics: {
+                let mut statics = Vec::new();
+                self.world.resident_static_into(&mut statics);
+                statics
+            },
         }
     }
 
@@ -1446,8 +1450,7 @@ impl Scheduler {
         into.world.clone_from(&self.world.store());
         into.blob = None;
         self.world.save_physics_into(&mut into.physics);
-        into.statics.clear();
-        into.statics.extend(self.world.resident_static_data());
+        self.world.resident_static_into(&mut into.statics);
     }
 
     /// Restores `snapshot`: the clock goes to its tick, a replayed tape and a
@@ -1461,8 +1464,8 @@ impl Scheduler {
     /// starts the physics engine afresh over the restored bodies and says so
     /// in [`Restored::degraded`].
     pub fn restore(&mut self, snapshot: &GameSnapshot) -> Restored {
-        for data in &snapshot.statics {
-            self.world.hold_static(data.clone());
+        for (hash, data) in &snapshot.statics {
+            self.world.hold_static_hashed(*hash, data.clone());
         }
         let mut restored = self.restore_states(snapshot);
         let store = match &snapshot.blob {
@@ -1753,6 +1756,17 @@ impl Scheduler {
             history.input_mut().observe(tick, bits, input.move_axes());
         }
         let at = self.mark();
+        // Events stay until the slowest reader has run since: a `.vs` system
+        // may read them in any of its hooks.
+        let slowest = self
+            .vm
+            .module()
+            .systems()
+            .iter()
+            .map(|s| s.every.max(1))
+            .max();
+        let every = slowest.unwrap_or(1).max(self.systems.event_reader_every());
+        self.world.event_ticks.set(u64::from(every));
         self.world.begin_tick(tick);
         self.world.stream_tick(tick);
         let at = self.spanned("stream", at);
@@ -2353,7 +2367,7 @@ impl Scheduler {
             };
             self.world.open(hook.system, order)
         });
-        if mark.is_some() {
+        {
             let system = &self.vm.module().systems()[hook.system];
             let every = match phase {
                 Phase::Tick => system.every.max(1),
