@@ -73,6 +73,8 @@ impl SceneModels<'_> {
         if !self.used.contains(&asset.id) {
             self.used.push(asset.id);
             if !self.held.contains(&asset.id) && !self.asked.iter().any(|a| a.id == asset.id) {
+                // Only an app asking for a model links its decoder.
+                viso_render::scene3d::model::ModelAsset::link();
                 self.asked.push(asset.clone());
             }
         }

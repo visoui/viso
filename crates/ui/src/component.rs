@@ -4453,10 +4453,6 @@ impl NodeStore {
         for (node, id) in dropped {
             self.assets.release(id, node);
         }
-        if asked.is_empty() {
-            return;
-        }
-        viso_render::scene3d::model::ModelAsset::link();
         for (node, asset) in asked {
             self.offer_asset(&asset);
             self.assets.hold(asset.id, node);
