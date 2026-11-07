@@ -142,15 +142,26 @@ impl Agg {
     #[inline]
     pub fn of(tag: u32, mut items: impl ExactSizeIterator<Item = Value>) -> Agg {
         let len = items.len();
-        let agg = Agg::alloc(tag, len);
+        let agg = core::mem::ManuallyDrop::new(Agg::alloc(tag, len));
+        // Until every field is written, a panic of `items` drops the ones
+        // written and frees the allocation.
+        let mut partial = Partial {
+            header: agg.0,
+            written: 0,
+            len,
+        };
         // SAFETY: the allocation holds `len` fields, each written once.
         unsafe {
             let fields = Agg::fields_ptr(agg.0);
-            for i in 0..len {
-                fields.add(i).write(items.next().unwrap_or(Value::Nil));
+            while partial.written < len {
+                fields
+                    .add(partial.written)
+                    .write(items.next().unwrap_or(Value::Nil));
+                partial.written += 1;
             }
         }
-        agg
+        core::mem::forget(partial);
+        core::mem::ManuallyDrop::into_inner(agg)
     }
 
     /// An allocation of `len` fields under a header of `tag`: the fields
@@ -265,6 +276,27 @@ impl Clone for Agg {
         let strong = &self.header().strong;
         strong.set(strong.get().checked_add(1).expect("an aggregate's count"));
         Agg(self.0)
+    }
+}
+
+/// An aggregate whose fields are being written: the first `written` of its
+/// `len`.
+struct Partial {
+    header: NonNull<Header>,
+    written: usize,
+    len: usize,
+}
+
+impl Drop for Partial {
+    #[cold]
+    fn drop(&mut self) {
+        // SAFETY: the allocation, of `len` fields, is no value's yet; its
+        // first `written` fields are initialized and dropped once.
+        unsafe {
+            let fields = Agg::fields_ptr(self.header);
+            core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(fields, self.written));
+            alloc::alloc::dealloc(self.header.as_ptr().cast::<u8>(), Agg::layout(self.len));
+        }
     }
 }
 
@@ -745,6 +777,39 @@ mod tests {
         let many = Value::record((0..9).map(Value::Int).collect::<Fields>());
         assert_eq!(many.fields().map(<[Value]>::len), Some(9));
         assert_eq!(many.fields().unwrap()[8], Value::Int(8));
+    }
+
+    #[test]
+    fn an_aggregate_whose_fields_panic_drops_only_those_written() {
+        let text = Rc::new(Text::Owned("held".into()));
+        // Says three fields and panics on the third.
+        struct Sized3<I>(I, usize);
+        impl<I: Iterator<Item = Value>> Iterator for Sized3<I> {
+            type Item = Value;
+            fn next(&mut self) -> Option<Value> {
+                self.1 -= 1;
+                self.0.next()
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (self.1, Some(self.1))
+            }
+        }
+        impl<I: Iterator<Item = Value>> ExactSizeIterator for Sized3<I> {}
+        let t = Rc::clone(&text);
+        let items = Sized3(
+            (0..3).map(move |i| match i {
+                2 => panic!("the third field"),
+                _ => Value::Str(Rc::clone(&t)),
+            }),
+            3,
+        );
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Agg::of(0, items)));
+        assert!(built.is_err());
+        assert_eq!(
+            Rc::strong_count(&text),
+            1,
+            "the two written fields dropped once"
+        );
     }
 
     #[test]
