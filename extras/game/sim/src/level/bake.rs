@@ -12,8 +12,8 @@ use viso_ende::Encoder;
 
 use super::{BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, StaticCell};
 use crate::scene::{Scene, SceneItem};
-use crate::storage::{Hasher, RegionGrid};
-use crate::world::{Bundle, GameWorld};
+use crate::storage::Hasher;
+use crate::world::{Bundle, GameWorld, static_key};
 
 /// Why a scene did not bake.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,13 +103,9 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
     let mut cells: BTreeMap<Option<(i32, i32)>, CellItems<'_>> = BTreeMap::new();
     for item in scene.items() {
         let bundle = item.bundle();
-        let cell = match (bundle.placed(), cell_size) {
-            (None, _) if matches!(item, SceneItem::Entity(_)) => None,
-            (at, Some(size)) => {
-                let at = at.unwrap_or_default();
-                Some(RegionGrid::cell_at(size, at[0], at[2]))
-            }
-            (_, None) => Some((0, 0)),
+        let cell = match bundle.placed() {
+            None if matches!(item, SceneItem::Entity(_)) => None,
+            at => Some(static_key(cell_size, at.unwrap_or_default())),
         };
         let items = cells.entry(cell).or_default();
         match item {

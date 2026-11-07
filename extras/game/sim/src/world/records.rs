@@ -278,6 +278,8 @@ impl GameWorld {
         *self.records.borrow_mut() = records;
         self.kernels.borrow_mut().clear();
         self.templates.borrow_mut().clear();
+        self.cell_size
+            .set(module.cell_size().map(viso_behavior::CellSize::get));
         self.rebind_commands();
         Ok(())
     }

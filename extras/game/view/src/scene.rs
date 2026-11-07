@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
-use viso_game::{Extracted, Scheduler};
+use viso_game::{Extracted, Scheduler, StaticCellKey};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
@@ -485,6 +485,9 @@ pub struct WorldScene {
     sprites: Vec<Sprite>,
     shapes: Vec<DebugShape>,
     camera: Option<CameraView>,
+    /// The resident static cells as last drawn, and their boxes as bodies.
+    static_set: Vec<(StaticCellKey, u64)>,
+    statics: Vec<Extracted>,
     /// The bodies the last fill changed.
     uploaded: usize,
     /// Each glTF model the last fill drew, by resource: the model resident
@@ -561,7 +564,19 @@ impl WorldScene {
         scheduler.note_rows_uploaded(uploaded as u64);
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
-        if uploaded == 0 && !freed && same_sprites && same_shapes && self.camera == Some(view) {
+        let world = scheduler.world();
+        let same_statics = !world.sync_static_set(&mut self.static_set);
+        if !same_statics {
+            self.statics.clear();
+            world.extract_statics(&mut self.statics);
+        }
+        if uploaded == 0
+            && !freed
+            && same_sprites
+            && same_shapes
+            && same_statics
+            && self.camera == Some(view)
+        {
             return false;
         }
         if !same_sprites {
@@ -580,8 +595,9 @@ impl WorldScene {
         for drawn in &mut self.models {
             drawn.seen = false;
         }
-        for (body, _) in self.bodies.iter().zip(all).filter(|(_, slot)| slot.live) {
-            let Some(body) = body else { continue };
+        let live = self.bodies.iter().zip(all).filter(|(_, slot)| slot.live);
+        let bodies = live.filter_map(|(body, _)| body.as_ref());
+        for body in bodies.chain(&self.statics) {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
                     Some(resolve(&mut self.models, m, resource))
@@ -863,5 +879,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The resident static cells draw with the bodies, once each change: a
+    /// still World with the same cells draws no new frame.
+    #[test]
+    fn static_cells_draw_with_the_bodies_and_only_anew_when_they_change() {
+        use std::sync::Arc;
+        use viso_game::{StaticBox, StaticCell};
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let cell = |n: usize| {
+            let boxes = (0..n)
+                .map(|i| StaticBox {
+                    at: [i as f32 * 2.0, 0.5, 0.0],
+                    half: [0.5; 3],
+                })
+                .collect::<Vec<_>>();
+            Arc::new(StaticCell {
+                boxes,
+                batches: vec![viso_game::level::StaticBatch {
+                    mesh: viso_game::level::StaticMesh::Kit(Model::Cube),
+                    boxes: (0..n as u32).collect(),
+                }],
+            })
+        };
+        let drawn = |frame: &SceneFrame| frame.batches().map(|(_, _, i)| i.len()).sum::<usize>();
+
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        game.world().load_static(Some((0, 0)), cell(3));
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(drawn(&frame), 3);
+        assert!(!scene.fill(&game, None, &mut frame), "nothing changed");
+        game.world().load_static(Some((1, 0)), cell(2));
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(drawn(&frame), 5);
+        assert!(game.world().unload_static(Some((0, 0))));
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(drawn(&frame), 2);
     }
 }

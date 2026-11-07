@@ -109,9 +109,21 @@ fn arena() -> String {
 fn the_kit_builds_terrain_spawns_prefabs_and_steers_them() {
     let mut game = game_for(&arena(), 7);
     let all = entities(&game);
-    let ground = all.iter().filter(|e| e.model == Model::Ground).count();
-    assert!(ground > 1, "hills are more than the ground block");
+    assert!(
+        all.iter().all(|e| e.model != Model::Ground),
+        "terrain is static"
+    );
     assert!(all.iter().all(|e| e.model != Model::Auto));
+    // The terrain's blocks are static cells, drawn as ground.
+    let ground: usize = game
+        .world()
+        .static_cells()
+        .iter()
+        .flat_map(|(_, _, data)| data.as_ref().expect("the data").batches.clone())
+        .filter(|b| b.mesh == viso_game::level::StaticMesh::Kit(Model::Ground))
+        .map(|b| b.boxes.len())
+        .sum();
+    assert!(ground > 1, "hills are more than the ground block");
     let hero = by_model(&game, Model::Hero);
     assert_eq!(hero.kind, BodyKind::Character);
     let monster = by_model(&game, Model::Monster);

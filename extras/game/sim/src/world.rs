@@ -64,6 +64,7 @@ mod slots;
 mod statics;
 
 pub use slots::{RenderSlot, RenderSlots};
+pub(crate) use statics::static_key;
 pub use statics::{StaticCellKey, StaticCells};
 
 pub(crate) use bodies::{BlockBox, Bodies};
@@ -479,6 +480,7 @@ pub(crate) struct Ids {
     pub(crate) asset_model: ComponentId,
     pub(crate) keyed: ComponentId,
     pub(crate) routes: ResourceId,
+    pub(crate) static_cells: ResourceId,
 }
 
 /// A store holding no entity, the built-in components and resources
@@ -499,6 +501,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         steer: c(s.register::<Steer>()),
         parent: c(s.register::<Parent>()),
         routes: s.register_resource::<Routes>(),
+        static_cells: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
     };
@@ -511,8 +514,11 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     };
     s.register_resource::<Contacts>();
     // Registered, so a revision decoded into a world yet to load a static
-    // cell keeps its resident set; it saves nothing until one is loaded.
-    s.register_resource::<StaticCells>();
+    // cell keeps its resident set; it saves nothing while none is.
+    let ids = Ids {
+        static_cells: s.register_resource::<StaticCells>(),
+        ..ids
+    };
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
@@ -631,6 +637,8 @@ pub struct GameWorld {
     templates: RefCell<Vec<SpawnTemplate>>,
     /// The static cells' data, and the resident ones as the step reads them.
     statics: RefCell<statics::StaticLibrary>,
+    /// The module's cell size, which places static items in their cells.
+    cell_size: Cell<Option<f32>>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -748,6 +756,7 @@ impl GameWorld {
             spawn_scratch: RefCell::default(),
             templates: RefCell::default(),
             statics: RefCell::default(),
+            cell_size: Cell::new(None),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -1085,14 +1094,14 @@ impl GameWorld {
         self.truncate_breaks(mark.breaks);
     }
 
-    fn writer(&self) -> Result<usize, NativeError> {
+    pub(super) fn writer(&self) -> Result<usize, NativeError> {
         self.writer
             .get()
             .ok_or_else(|| NativeError::new("the world changes only in a Simulation hook"))
     }
 
     /// Runs `f` in the running hook's transaction.
-    fn with_txn<R>(&self, f: impl FnOnce(&mut Txn<'_>) -> R) -> R {
+    pub(super) fn with_txn<R>(&self, f: impl FnOnce(&mut Txn<'_>) -> R) -> R {
         let mut store = self.store.borrow_mut();
         let mut log = self.log.borrow_mut();
         let mut txn = store.resume(&mut log, self.stamp.get());

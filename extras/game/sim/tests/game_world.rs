@@ -1149,32 +1149,40 @@ fn keyed(game: &Scheduler, key: &str) -> Option<EntityId> {
 
 #[test]
 fn a_start_spawns_a_scene_its_keyed_entities_under_their_keys() {
-    let game = start(&town(TOWN));
+    let mut game = start(&town(TOWN));
     assert_eq!(state(&game, "Setup", "spawned"), Value::Int(4));
     let world = game.world();
-    assert_eq!(world.entities().len(), 4);
+    assert_eq!(
+        world.entities().len(),
+        2,
+        "the static items are no entities"
+    );
     let mut frame = Vec::new();
     world.extract(1.0, &mut frame);
-    let mut kinds: Vec<_> = frame.iter().map(|e| e.kind).collect();
-    kinds.sort_by_key(|k| *k as u8);
-    assert_eq!(
-        kinds,
-        [
-            BodyKind::Character,
-            BodyKind::Character,
-            BodyKind::Block,
-            BodyKind::Block
-        ]
-    );
+    let kinds: Vec<_> = frame.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [BodyKind::Character, BodyKind::Character]);
     let hero = keyed(&game, "hero").expect("the hero is keyed");
     let tagged: Vec<_> = frame.iter().filter(|e| e.tags != 0).map(|e| e.id).collect();
     assert_eq!(tagged, [hero]);
     assert_eq!(at(&game, hero), [0.0, 0.9, 0.0]);
-    let wall = frame
-        .iter()
-        .find(|e| e.position.to_array() == [10.0, 1.5, 0.0])
-        .expect("the wall where the yard put it");
-    assert_eq!(wall.kind, BodyKind::Block);
+
+    // The ground and the wall, in the one cell of a world without a cell
+    // size, in scene order.
+    let cells = world.static_cells();
+    assert_eq!(cells.len(), 1);
+    let (cell, _, data) = &cells[0];
+    assert_eq!(*cell, Some((0, 0)));
+    let data = data.as_ref().expect("the data");
+    let places: Vec<_> = data.boxes.iter().map(|b| b.at).collect();
+    assert_eq!(places, [[0.0, -0.5, 0.0], [10.0, 1.5, 0.0]]);
+    // The hero walks on the ground and into the wall.
+    game.step(600);
+    let stop = at(&game, hero);
+    assert_eq!(stop[1], 0.9, "on the ground: {stop:?}");
+    assert!(
+        (stop[0] - (10.0 - 2.0 - 0.4)).abs() < 1e-3,
+        "at the wall: {stop:?}"
+    );
     assert_eq!(
         keyed(&game, "villager"),
         None,

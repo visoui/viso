@@ -7,7 +7,8 @@
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
 //!
-//! A start spawns a scene with `cx.spawn_scene(SCENE)`. An entity spawned
+//! A start spawns a scene with `cx.spawn_scene(SCENE)`: its entities as
+//! entities, its static items into the static cells they stand in. An entity spawned
 //! under a key carries it ([`Keyed`](crate::Keyed)), and a World Rebuild
 //! finds it by it: the rebuilt world's entity of a key takes the place and
 //! motion of the running world's.
@@ -68,8 +69,8 @@ impl NativeValue for SceneKey {
 pub enum SceneItem {
     /// An entity.
     Entity(Bundle),
-    /// Static geometry: a block, a static Kit prefab. Spawned as a static
-    /// body for now; the bake puts it into the static cells.
+    /// Static geometry: a block, a static Kit prefab or model. A spawn and
+    /// a bake put it into the static cell it stands in, no entity.
     Static(Bundle),
 }
 

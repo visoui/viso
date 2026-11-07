@@ -141,3 +141,85 @@ fn replacing_a_cell_changes_the_hash_and_the_blocks() {
     game.step(120);
     assert_eq!(height(&game), 1.9);
 }
+
+fn start(source: &str) -> Scheduler {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_in(source, &origin, viso_game::natives());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = compiled.behavior.bytecode().expect("bytecode");
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    let module = module.with_cell_size(viso_behavior::CellSize::new(16.0));
+    let mut vm = Vm::new(Rc::new(module), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    Scheduler::new(vm).expect("a game")
+}
+
+#[test]
+fn a_start_places_static_items_in_the_cells_they_stand_in() {
+    let game = start(
+        r#"
+import viso::game::{Startup, GameStart};
+import viso::game::kit::{Prefab, Terrain};
+import viso::game::scene::Scene;
+import viso::math::Vec3F32;
+
+const ROCKS: Scene = Scene::new()
+    .static_mesh(Prefab::rock, Vec3F32::new(1.0f32, 0.5f32, 1.0f32))
+    .static_mesh(Prefab::rock, Vec3F32::new(40.0f32, 0.5f32, 1.0f32));
+
+system Setup implements Startup {
+    state boxes = 0;
+    action startup(cx: GameStart) {
+        boxes = cx.kit.terrain(Terrain::flat(20.0));
+        cx.spawn_scene(ROCKS);
+    }
+}
+"#,
+    );
+    let cells: Vec<_> = game
+        .world()
+        .static_cells()
+        .into_iter()
+        .map(|(cell, _, data)| (cell, data.expect("the data").boxes.len()))
+        .collect();
+    // The ground and the near rock in the cell at the origin, the far rock
+    // in its own.
+    assert_eq!(cells, [(Some((0, 0)), 2), (Some((2, 0)), 1)]);
+    assert!(game.world().entities().is_empty());
+}
+
+#[test]
+fn a_hook_that_faults_takes_back_the_static_items_it_placed() {
+    let mut game = start(
+        r#"
+import viso::game::{FixedUpdate, FixedFrame};
+import viso::game::kit::Terrain;
+
+system Builder implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        if frame.tick() == 2 {
+            frame.kit.terrain(Terrain::flat(20.0));
+        }
+        if frame.tick() == 3 {
+            frame.kit.terrain(Terrain::flat(30.0));
+            let none: List<I64> = [];
+            let _ = none[3];
+        }
+    }
+}
+"#,
+    );
+    game.step(5);
+    assert_eq!(game.take_faults().len(), 1);
+    let cells = game.world().static_cells();
+    assert_eq!(cells.len(), 1);
+    let ground = &cells[0].2.as_ref().expect("the data").boxes;
+    assert_eq!(ground.len(), 1, "the second ground went with the fault");
+    assert_eq!(ground[0].half, [10.0, 0.5, 10.0]);
+}

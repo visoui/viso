@@ -178,12 +178,9 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
 
 static KIT_METHODS: [NativeFunction; 18] = [
     simulation(
-        viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> Vec<EntityId> {
-            terrain
-                .blocks()?
-                .into_iter()
-                .map(|bundle| this.world.spawn(bundle))
-                .collect()
+        viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
+            let blocks = terrain.blocks()?;
+            Ok(this.world.place_statics(&blocks)? as i64)
         }),
     ),
     simulation(

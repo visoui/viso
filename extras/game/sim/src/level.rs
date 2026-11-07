@@ -164,9 +164,23 @@ impl StaticCell {
     /// The static cell of `items`, in order: each a box of its place and
     /// half extents, batched by the mesh it draws.
     pub fn of<'a>(items: impl IntoIterator<Item = &'a Bundle>) -> StaticCell {
-        let mut cell = StaticCell::default();
-        let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = BTreeMap::new();
+        StaticCell::default().with(items)
+    }
+
+    /// It with `items` after its own boxes, batched with them by mesh.
+    pub fn with<'a>(&self, items: impl IntoIterator<Item = &'a Bundle>) -> StaticCell {
+        let mut cell = StaticCell {
+            boxes: self.boxes.clone(),
+            batches: Vec::new(),
+        };
+        let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = self
+            .batches
+            .iter()
+            .map(|b| (b.mesh, b.boxes.clone()))
+            .collect();
+        let first = cell.boxes.len();
         for (i, bundle) in items.into_iter().enumerate() {
+            let i = first + i;
             cell.boxes.push(StaticBox {
                 at: bundle.placed().unwrap_or_default(),
                 half: bundle.half_extents().unwrap_or([0.5; 3]),

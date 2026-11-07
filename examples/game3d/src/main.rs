@@ -184,10 +184,10 @@ mod tests {
         let mut game = game(BEGUN);
         run(&mut game, 3);
         assert_eq!(phase(&mut game), TITLE);
-        assert!(
-            bodies(&game).len() > 80,
-            "terrain, trees and the round's bodies"
-        );
+        assert!(bodies(&game).len() > 50, "trees and the round's bodies");
+        let mut terrain = Vec::new();
+        game.world().extract_statics(&mut terrain);
+        assert!(terrain.len() > 30, "the terrain's static blocks");
         assert_eq!(tagged(&game, SHARD).len(), 10);
         assert_eq!(tagged(&game, COIN).len(), 12);
         assert_eq!(tagged(&game, MOSSBACK).len(), 4);
