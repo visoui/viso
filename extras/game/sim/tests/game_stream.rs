@@ -534,3 +534,40 @@ fn a_reloaded_bake_splices_its_changed_cells_again_and_keeps_the_rest() {
         );
     }
 }
+
+#[test]
+fn a_rollback_to_before_a_level_reload_streams_on_from_the_new_bake() {
+    let level = baked(40);
+    let mut game = game(&level, config(2));
+    game.step(2);
+    let column = |game: &Scheduler, column: i32| -> Vec<f32> {
+        let world = game.world();
+        let mut out: Vec<f32> = world
+            .entities()
+            .into_iter()
+            .filter_map(|id| world.position(id))
+            .filter(|at| (at.x / CELL).floor() as i32 == column && at.y < 1.0)
+            .map(|at| at.x)
+            .collect();
+        out.sort_by(f32::total_cmp);
+        out
+    };
+    let before = column(&game, 1);
+    let snapshot = game.snapshot();
+    let moved = Arc::new(
+        level::bake(&module(), &strip_moving(40, Some(1)), &mut NoCache)
+            .expect("a bake")
+            .level,
+    );
+    game.world().reload_level(moved).expect("a reload");
+    let reloaded = column(&game, 1);
+    // Back to a world of the old bake: the next step brings it to the new.
+    game.restore(&snapshot);
+    assert_eq!(column(&game, 1), before);
+    game.step(1);
+    assert_eq!(column(&game, 1), reloaded);
+    let stats = game.world().stream_stats().expect("streams");
+    assert!(!stats.stopped);
+    game.step(30);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+}

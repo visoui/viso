@@ -340,6 +340,10 @@ pub struct StreamStats {
     pub stream_bytes: u64,
     /// The decoded images the streamer holds.
     pub images: usize,
+    /// The world is of a bake the streamer does not know (a restore of a
+    /// world streamed from another level): nothing streams until a
+    /// `stream_level` of it.
+    pub stopped: bool,
 }
 
 /// What [`GameWorld::reload_level`] did, each list by cell.
@@ -577,7 +581,15 @@ pub(crate) struct Streamer {
     spliced: Vec<(u64, u64)>,
     /// The world's registry its images were last checked against.
     registry: usize,
+    /// The bakes it streamed before, the latest last: what a rollback to
+    /// before a reload finds its world of.
+    earlier: Vec<Arc<Level>>,
+    /// The world is of a bake it does not stream: nothing streams.
+    stopped: bool,
 }
+
+/// The earlier bakes a streamer keeps.
+const EARLIER_LEVELS: usize = 4;
 
 impl Streamer {
     /// The image cell `cell` comes back from: its dormant rows, else its
@@ -814,6 +826,8 @@ impl GameWorld {
             encoded: BTreeMap::new(),
             spliced: Vec::new(),
             registry: 0,
+            earlier: Vec::new(),
+            stopped: false,
         };
         // A revision restored from another peer or a snapshot names the
         // static cells it had resident: the world holds them all.
@@ -874,7 +888,6 @@ impl GameWorld {
             return Err(StreamError::NotStreaming);
         };
         let old = core::mem::replace(&mut st.level, level.clone());
-        let old_cells = core::mem::take(&mut st.cells);
         st.cells = level
             .cells
             .iter()
@@ -886,6 +899,29 @@ impl GameWorld {
             .iter()
             .map(|c| Arc::new(c.statics.clone()))
             .collect();
+        // A rollback to before now finds the world of this bake.
+        st.earlier.retain(|l| l.hash() != old.hash());
+        st.earlier.push(old.clone());
+        if st.earlier.len() > EARLIER_LEVELS {
+            st.earlier.remove(0);
+        }
+        let report = self.relevel(st, &mut state, &old);
+        self.store.borrow_mut().insert_resource(state);
+        Ok(report)
+    }
+
+    /// Brings `state`, a world of the bake `old`, to the streaming one:
+    /// each resident cell whose bake changed taken out and spliced again,
+    /// the changes of each dormant one dropped, a cell the bake no longer
+    /// has taken out.
+    fn relevel(&self, st: &mut Streamer, state: &mut Streamed, old: &Level) -> LevelReload {
+        let level = st.level.clone();
+        let old_cells: BTreeMap<StreamCell, usize> = old
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((c.cell?, i)))
+            .collect();
         let new_cells = st.cells.clone();
         let changed = |cell: StreamCell| match (old_cells.get(&cell), new_cells.get(&cell)) {
             (Some(&a), Some(&b)) => old.cells[a].hash != level.cells[b].hash,
@@ -896,10 +932,10 @@ impl GameWorld {
             if !changed(cell) {
                 continue;
             }
-            self.unload_cell_with(&mut state, cell, &old, &old_cells);
+            self.unload_cell_with(state, cell, old, &old_cells);
             state.dormant.retain(|&(c, _)| c != cell);
             if new_cells.contains_key(&cell) {
-                self.splice_cell(st, &mut state, cell);
+                self.splice_cell(st, state, cell);
                 report.respliced.push(cell);
             } else {
                 report.removed.push(cell);
@@ -921,8 +957,7 @@ impl GameWorld {
             }
         }
         state.level = level.hash();
-        self.store.borrow_mut().insert_resource(state);
-        Ok(report)
+        report
     }
 
     /// The world's cells for the counters: streamed, else its regions.
@@ -972,6 +1007,7 @@ impl GameWorld {
             stalls: st.stalls,
             stream_bytes: st.stream_bytes,
             images: st.images.len(),
+            stopped: st.stopped,
         })
     }
 
@@ -989,16 +1025,25 @@ impl GameWorld {
         let Some(mut state) = self.store.borrow().resource::<Streamed>().cloned() else {
             return;
         };
-        if state.level != st.level.hash() {
-            return;
+        let relevelled = state.level != st.level.hash();
+        if relevelled {
+            // A world of an earlier bake (a rollback to before a reload of
+            // the level) is brought to this one, as the reload brought it;
+            // one of a bake it never streamed stops streaming, told.
+            let Some(old) = st.earlier.iter().find(|l| l.hash() == state.level).cloned() else {
+                st.stopped = true;
+                return;
+            };
+            self.relevel(st, &mut state, &old);
         }
+        st.stopped = false;
         {
             let mut store = self.store.borrow_mut();
             let at = Stamp::commit(tick, 0).max(store.stamp());
             store.set_stamp(at);
         }
         st.collect();
-        let mut changed = st.place_encoded(&mut state);
+        let mut changed = st.place_encoded(&mut state) | relevelled;
         {
             // The world's layouts changed (a reset, a restore across
             // builds): the images that no longer fit go.
