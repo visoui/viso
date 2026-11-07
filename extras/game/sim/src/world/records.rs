@@ -242,6 +242,27 @@ impl Records {
             })
             .map(|r| r.layout.clone())
             .collect();
+        // A Rust component or event reads its rows by its type's layout: a
+        // record of its name laid out otherwise conflicts with it.
+        let rust = changed_c
+            .iter()
+            .filter(|l| {
+                store
+                    .component_named(&l.name)
+                    .is_some_and(|c| store.is_rust_component(c))
+            })
+            .chain(changed_e.iter().filter(|l| {
+                store
+                    .event_named(&l.name)
+                    .is_some_and(|e| store.is_rust_event(e))
+            }))
+            .next();
+        if let Some(l) = rust {
+            return Err(format!(
+                "`{}` is a Rust type's: its record cannot change its fields while the game runs",
+                l.name
+            ));
+        }
         if !changed_c.is_empty() || !changed_e.is_empty() {
             *store = store
                 .retype(&changed_c, &changed_e)

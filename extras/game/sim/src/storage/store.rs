@@ -399,6 +399,17 @@ impl Store {
         self.registry.component_named(name)
     }
 
+    /// Whether `c` is a Rust component: its layout is its type's, and no
+    /// record may change it.
+    pub fn is_rust_component(&self, c: ComponentId) -> bool {
+        self.registry.is_rust_component(c)
+    }
+
+    /// Whether `e` is a Rust event.
+    pub fn is_rust_event(&self, e: EventId) -> bool {
+        self.registry.is_rust_event(e)
+    }
+
     pub fn layout(&self, c: ComponentId) -> &Layout {
         self.registry.layout(c)
     }

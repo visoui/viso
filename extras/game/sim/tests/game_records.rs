@@ -757,3 +757,26 @@ system Spawn implements Startup + FixedUpdate {
         [0.0f32.to_bits(), (-0.0f32).to_bits(), 0.0f32.to_bits()]
     );
 }
+
+/// A record a Rust component shares: a reload changing its fields is
+/// refused, as Rust reads its rows by its type's layout; the game runs on
+/// as it was.
+#[test]
+fn a_reload_changing_a_record_a_rust_component_shares_is_refused() {
+    let mut game = game();
+    game.world().insert_resource(Census::default());
+    game.add_systems(PostPhysics, census);
+    game.step(2);
+    let before = healths(&game);
+    let refused = game.reload(vm(module(RETYPED)));
+    assert!(
+        matches!(&refused, Err(viso_game::GameError::Fault(f)) if f.fault.message.contains("Rust type")),
+        "{refused:?}"
+    );
+    assert_eq!(health_fields(&game), ["hp", "regen", "alive"]);
+    assert_eq!(healths(&game), before);
+    game.step(2);
+    assert!(game.take_faults().is_empty());
+    let read = game.world().store().resource::<Census>().unwrap().clone();
+    assert!(read.living > 0, "{read:?}");
+}

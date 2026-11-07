@@ -139,6 +139,11 @@ impl Kinds {
     fn typed(&self, ty: TypeId) -> Option<u32> {
         self.types.get(&ty).copied()
     }
+
+    /// Whether a Rust type is registered as `id`: its layout is the type's.
+    fn is_typed(&self, id: u32) -> bool {
+        self.types.values().any(|&t| t == id)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -192,6 +197,16 @@ impl Registry {
 
     pub(crate) fn component_named(&self, name: &str) -> Option<ComponentId> {
         self.components.named(name).map(ComponentId)
+    }
+
+    /// Whether `c` is a Rust component, whose layout a type fixes.
+    pub(crate) fn is_rust_component(&self, c: ComponentId) -> bool {
+        self.components.is_typed(c.0)
+    }
+
+    /// Whether `e` is a Rust event, whose layout a type fixes.
+    pub(crate) fn is_rust_event(&self, e: EventId) -> bool {
+        self.events.is_typed(e.0)
     }
 
     pub(crate) fn event<E: Component>(&self) -> Option<EventId> {

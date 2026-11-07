@@ -485,6 +485,10 @@ impl Store {
         let refused = |_| DecodeError::Malformed { offset: 0 };
         for l in components {
             match registry.component_named(&l.name) {
+                // A Rust type reads its rows by its own layout.
+                Some(c) if registry.is_rust_component(c) => {
+                    return Err(DecodeError::Malformed { offset: 0 });
+                }
                 Some(c) => registry.components.layouts[c.0 as usize] = l.clone(),
                 None => {
                     registry
@@ -495,6 +499,9 @@ impl Store {
         }
         for l in events {
             match registry.event_named(&l.name) {
+                Some(e) if registry.is_rust_event(e) => {
+                    return Err(DecodeError::Malformed { offset: 0 });
+                }
                 Some(e) => registry.events.layouts[e.0 as usize] = l.clone(),
                 None => {
                     registry.register_event(l.clone(), None).map_err(refused)?;
