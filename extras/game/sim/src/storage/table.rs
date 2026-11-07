@@ -235,6 +235,10 @@ pub(crate) struct Table {
     /// Unique to the table among every store's, kept by its clones: a cache
     /// of table indices holds while the index's table has the same.
     pub(crate) uid: u64,
+    /// When rows last arrived whose stamps are older (spliced in from an
+    /// image): a filter by change looks at every row of a table its run
+    /// before saw without them.
+    pub(crate) arrived: Stamp,
     len: u32,
     /// The rows the first page has room for.
     first: u32,
@@ -258,6 +262,7 @@ impl Clone for Table {
         Table {
             meta: self.meta.clone(),
             uid: self.uid,
+            arrived: self.arrived,
             len: self.len,
             first: self.first,
             entities: self.entities.clone(),
@@ -270,6 +275,7 @@ impl Clone for Table {
     fn clone_from(&mut self, other: &Table) {
         self.meta.clone_from(&other.meta);
         self.uid = other.uid;
+        self.arrived = other.arrived;
         self.len = other.len;
         self.first = other.first;
         self.entities.clone_from(&other.entities);
@@ -283,6 +289,7 @@ impl Table {
     pub(crate) fn clone_columns_from(&mut self, other: &Table, keep: &[ComponentId]) {
         self.meta.clone_from(&other.meta);
         self.uid = other.uid;
+        self.arrived = other.arrived;
         self.len = other.len;
         self.first = other.first;
         self.entities.clone_from(&other.entities);
@@ -329,6 +336,7 @@ impl Table {
                 .collect(),
             meta,
             uid: next_uid(),
+            arrived: Stamp(0),
             len: 0,
             first: 0,
             entities: PageVec::new(),

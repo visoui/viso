@@ -1019,3 +1019,24 @@ fn a_query_finds_its_tables_anew_in_a_revision_of_another_branch() {
     sched.run::<FixedUpdate>(&mut read, 1).unwrap();
     assert_eq!(read.resource::<Seen>().unwrap().0.last(), Some(&(1, 5, 0)));
 }
+
+#[test]
+fn rows_spliced_in_with_older_stamps_are_changed_to_the_next_run() {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, changed_hp);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    sched.run::<FixedUpdate>(&mut s, 2).unwrap();
+    // Out to an image and back, as a region streams out and in: the rows
+    // keep the stamps they had.
+    let image = s.take_rows(None);
+    s.splice(&image);
+    sched.run::<FixedUpdate>(&mut s, 3).unwrap();
+    sched.run::<FixedUpdate>(&mut s, 4).unwrap();
+    assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "0", "50", "0"]);
+    // A store read from bytes knows when they arrived.
+    let (read, _) = s.restore(&s.encode()).unwrap();
+    let arrived = |s: &Store| s.tables.iter().map(|t| t.arrived).max();
+    assert_eq!(arrived(&read), arrived(&s));
+    assert_ne!(arrived(&s), Some(Stamp(0)));
+}

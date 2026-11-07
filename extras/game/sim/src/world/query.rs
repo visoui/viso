@@ -103,7 +103,7 @@ impl GameQuery {
         let Some(a) = activity else {
             let since = due_before(tick, every, offset).map(stamp);
             for &t in tables.iter() {
-                f(t, since);
+                f(t, store.table(t).new_since(since));
             }
             return;
         };
@@ -116,7 +116,7 @@ impl GameQuery {
                 true => a.yielded_before(region, tick, every, offset, 0).map(stamp),
                 false => None,
             };
-            f(t, since);
+            f(t, store.table(t).new_since(since));
         }
     }
 

@@ -388,8 +388,15 @@ impl Store {
             for c in &table.meta.components {
                 enc.write_varint(u64::from(c.0));
             }
-            // A table of region 0 encodes as before regions.
-            enc.write_varint(u64::from(table.meta.shift) | u64::from(table.meta.region) << 8);
+            // A table of region 0 encodes as before regions; one rows
+            // arrived in by splice says when after.
+            let arrived = (table.arrived.0 != 0) as u64;
+            enc.write_varint(
+                u64::from(table.meta.shift) | u64::from(table.meta.region) << 8 | arrived << 40,
+            );
+            if arrived != 0 {
+                enc.write_varint(table.arrived.0);
+            }
             enc.write_varint(u64::from(table.len()));
             for p in 0..table.pages() {
                 enc.write_varint(table.entity_page(p).stamp().0);
@@ -632,9 +639,13 @@ fn restore_into(
             let at = dec.position();
             let packed = dec.read_varint()?;
             let (shift, region) = ((packed & 0xff) as u32, (packed >> 8) as u32);
-            if shift > 20 || packed >> 40 != 0 {
+            if shift > 20 || packed >> 41 != 0 {
                 return Err(DecodeError::Malformed { offset: at });
             }
+            let arrived = match packed >> 40 {
+                0 => Stamp(0),
+                _ => Stamp(dec.read_varint()?),
+            };
             let rows = dec.read_count(u32::MAX as usize)?;
             out.set.clear();
             out.set
@@ -645,6 +656,7 @@ fn restore_into(
             out.set.sort_unstable();
             out.set.dedup();
             let t = out.table_for_set(region) as usize;
+            out.tables[t].arrived = out.tables[t].arrived.max(arrived);
             // A table restored whole, into pages of as many rows, takes its
             // pages as they were, stamps included.
             let fresh = out.tables[t].len() == 0 && out.tables[t].meta.shift == shift;

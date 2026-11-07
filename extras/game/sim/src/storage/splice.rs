@@ -118,6 +118,7 @@ impl Store {
             let fields = self.id_fields(&from.meta);
             let pool = self.pool.clone();
             let table = &mut self.tables[t as usize];
+            table.arrived = stamp;
             if first == 0 && table.adopt(&pool, from, stamp, &fields, &to) {
                 continue;
             }

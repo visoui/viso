@@ -726,12 +726,18 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         }
     }
 
-    /// Where the rows of the `i`th table of the run are new from: `since`
-    /// unless the run filters by region.
+    /// Where the rows of the `i`th table of the run, `t`, are new from:
+    /// `since` unless the run filters by region; from the start when rows
+    /// whose stamps are older arrived in the table since (spliced in).
     #[inline]
-    fn since_at(&self, i: usize, since: Stamp) -> Stamp {
-        if F::SINCE && self.filtered {
+    fn since_at(&self, store: &Store, i: usize, t: u32, since: Stamp) -> Stamp {
+        let since = if F::SINCE && self.filtered {
             self.live_since[i]
+        } else {
+            since
+        };
+        if F::SINCE && since != Run::NEVER && store.tables[t as usize].arrived > since {
+            Run::NEVER
         } else {
             since
         }
@@ -866,7 +872,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
         let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
         state.runs().iter().enumerate().flat_map(move |(i, &t)| {
-            let since = state.since_at(i, since);
+            let since = state.since_at(store, i, t, since);
             // Filtered before it is opened: a page no row of passes is
             // not copied for a write.
             let read = state.read(store, t);
@@ -896,7 +902,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let placing = Placing::of(self.store);
         let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
         state.runs().iter().enumerate().flat_map(move |(i, &t)| {
-            let since = state.since_at(i, since);
+            let since = state.since_at(store, i, t, since);
             let read = state.read(store, t);
             let column = placing.and_then(|pl| Some((pl, pl.column(read)?)));
             (0..read.pages())
@@ -944,7 +950,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let mut fetches = core::mem::take(&mut self.state.fetches.0);
         fetches.clear();
         for (i, &t) in self.state.runs().iter().enumerate() {
-            let since = self.state.since_at(i, self.since);
+            let since = self.state.since_at(self.store, i, t, self.since);
             let read = self.state.read(self.store, t);
             for p in 0..read.pages() {
                 if F::page(&self.state.filter, read, p, since) {
@@ -1076,7 +1082,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         if F::BY_ROW {
             let mut n = 0;
             for (i, &t) in self.state.runs().iter().enumerate() {
-                let since = self.state.since_at(i, self.since);
+                let since = self.state.since_at(self.store, i, t, self.since);
                 let table = &self.store.tables[t as usize];
                 for p in 0..table.pages() {
                     if F::page(&self.state.filter, table, p, since) {
@@ -1105,9 +1111,9 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         // A region the run does not yield holds nothing for it.
         let since = if self.state.filtered {
             let i = self.state.runs().iter().position(|&u| u == t)?;
-            self.state.since_at(i, self.since)
+            self.state.since_at(self.store, i, t, self.since)
         } else {
-            self.since
+            self.state.since_at(self.store, 0, t, self.since)
         };
         let (p, r) = read.split(row);
         (F::page(&self.state.filter, read, p, since)
@@ -1317,7 +1323,7 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
             let p = self.p;
             self.p += 1;
             if F::SINCE && p == 0 {
-                self.since = self.state.since_at(self.t, self.base);
+                self.since = self.state.since_at(self.store, self.t, t, self.base);
             }
             // Filtered before it is opened: a page no row of passes is not
             // copied for a write.

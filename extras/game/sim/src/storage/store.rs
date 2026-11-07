@@ -1983,6 +1983,13 @@ impl<'a> TableView<'a> {
         self.table.meta.region
     }
 
+    /// Where its rows are new from for a reader that last looked at
+    /// `since` (`None`: all of them): from the start when rows whose stamps
+    /// are older arrived since, spliced in from an image.
+    pub fn new_since(&self, since: Option<Stamp>) -> Option<Stamp> {
+        since.filter(|&s| self.table.arrived <= s)
+    }
+
     /// The rows a page holds when full: `R`.
     pub fn rows_per_page(&self) -> usize {
         self.table.rows_per_page() as usize
