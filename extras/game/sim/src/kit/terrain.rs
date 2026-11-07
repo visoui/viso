@@ -18,8 +18,8 @@ use super::Model;
 use crate::world::{BodyKind, Bundle};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
-use viso_behavior::native::{NativeError, NativeValue, SchemaTy, Vec3};
 use viso_behavior::Value;
+use viso_behavior::native::{NativeError, NativeValue, SchemaTy, Vec3};
 
 /// The most cells a side of a terrain has.
 const MAX_CELLS: u32 = 256;

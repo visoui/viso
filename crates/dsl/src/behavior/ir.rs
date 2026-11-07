@@ -675,6 +675,8 @@ pub struct Program {
     /// The ticks apart the world's reduced regions are queried (`[world]
     /// reduced_every`); `None` for the default.
     pub reduced_every: Option<u32>,
+    /// The world's streaming and memory budgets (`[world]`).
+    pub budget: viso_behavior::WorldBudget,
     /// The native library whose session runs its systems; `None` without
     /// systems.
     pub session: Option<String>,

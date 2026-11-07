@@ -100,6 +100,7 @@ impl Program {
         if let Some(n) = self.reduced_every {
             module = module.with_reduced_every(n);
         }
+        module = module.with_budget(self.budget);
         if let Some(max) = self.max_contacts {
             module = module.with_max_contacts(max);
         }

@@ -811,6 +811,7 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
             .world
             .reduced_every
             .map_or(TargetProfile::default().reduced_every, |n| n.value),
+        budget: world_budget(&project.manifest.world),
         release: false,
         capabilities: {
             let mut granted = CapabilitySet::new();
@@ -948,6 +949,22 @@ fn text_range(span: Span) -> TextRange {
 
 fn relative<'a>(root: &Path, path: &'a Path) -> &'a Path {
     path.strip_prefix(root).unwrap_or(path)
+}
+
+/// `[world]`'s budgets as the module carries them.
+fn world_budget(w: &viso_project::manifest::World) -> viso_dsl::hir::WorldBudget {
+    let n = |s: Option<viso_project::Spanned<u32>>| s.map(|s| s.value);
+    let b = |s: Option<viso_project::Spanned<u64>>| s.map(|s| s.value);
+    viso_dsl::hir::WorldBudget {
+        stream_lead: n(w.stream_lead),
+        resident_cells: n(w.resident_cells),
+        prefetch_radius: n(w.prefetch_radius),
+        decode_threads: n(w.decode_threads),
+        pool_bytes: b(w.pool_bytes),
+        dormant_bytes: b(w.dormant_bytes),
+        gpu_bytes: b(w.gpu_bytes),
+        upload_bytes_per_frame: b(w.upload_bytes_per_frame),
+    }
 }
 
 #[cfg(test)]

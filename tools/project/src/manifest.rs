@@ -416,7 +416,21 @@ pub struct Simulation {
     pub max_contacts: Option<Spanned<u32>>,
 }
 
-/// `[world]`: the game world's layout.
+/// The keys of `[world]`.
+pub const WORLD_KEYS: &[&str] = &[
+    "cell_size",
+    "reduced_every",
+    "stream_lead",
+    "resident_cells",
+    "prefetch_radius",
+    "decode_threads",
+    "pool_bytes",
+    "dormant_bytes",
+    "gpu_bytes",
+    "upload_bytes_per_frame",
+];
+
+/// `[world]`: the game world's layout and budgets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct World {
     /// `cell_size`: the side, in metres, of the ground-plane cells the
@@ -425,6 +439,24 @@ pub struct World {
     /// `reduced_every`: a reduced region's rows are queried one tick in
     /// this many, 1 to 65535; 4 when absent.
     pub reduced_every: Option<Spanned<u32>>,
+    /// `stream_lead`: the ticks from deciding to load a cell to its splice,
+    /// 1 to 600.
+    pub stream_lead: Option<Spanned<u32>>,
+    /// `resident_cells`: the cells resident at most, 1 to 65535.
+    pub resident_cells: Option<Spanned<u32>>,
+    /// `prefetch_radius`: whole metres around a focus within which cells
+    /// are decoded ahead, 0 to 100000.
+    pub prefetch_radius: Option<Spanned<u32>>,
+    /// `decode_threads`: the threads decoding cells, 0 to 64.
+    pub decode_threads: Option<Spanned<u32>>,
+    /// `pool_bytes`: the free pages kept for reuse.
+    pub pool_bytes: Option<Spanned<u64>>,
+    /// `dormant_bytes`: the dormant cells kept as pages.
+    pub dormant_bytes: Option<Spanned<u64>>,
+    /// `gpu_bytes`: what a viewport keeps resident on the GPU.
+    pub gpu_bytes: Option<Spanned<u64>>,
+    /// `upload_bytes_per_frame`: what a viewport uploads in a frame.
+    pub upload_bytes_per_frame: Option<Spanned<u64>>,
 }
 
 /// A world cell's side in metres: finite, above 0 and at most
@@ -1916,10 +1948,36 @@ impl<'a> Reader<'a> {
 
         let world = match self.table(root, "world") {
             Some(t) => {
-                self.deny_unknown(t, &["cell_size", "reduced_every"], "world");
+                self.deny_unknown(t, WORLD_KEYS, "world");
                 World {
                     cell_size: self.cell_size(t, "cell_size", "world"),
                     reduced_every: self.reduced_every(t, "reduced_every", "world"),
+                    stream_lead: self.count(t, "stream_lead", "world", 1..=600, "a tick count"),
+                    resident_cells: self.count(
+                        t,
+                        "resident_cells",
+                        "world",
+                        1..=65_535,
+                        "a cell count",
+                    ),
+                    prefetch_radius: self.count(
+                        t,
+                        "prefetch_radius",
+                        "world",
+                        0..=100_000,
+                        "a distance in whole metres",
+                    ),
+                    decode_threads: self.count(
+                        t,
+                        "decode_threads",
+                        "world",
+                        0..=64,
+                        "a thread count",
+                    ),
+                    pool_bytes: self.size(t, "pool_bytes", "world"),
+                    dormant_bytes: self.size(t, "dormant_bytes", "world"),
+                    gpu_bytes: self.size(t, "gpu_bytes", "world"),
+                    upload_bytes_per_frame: self.size(t, "upload_bytes_per_frame", "world"),
                 }
             }
             None => World::default(),
@@ -2982,6 +3040,66 @@ impl<'a> Reader<'a> {
                     )
                     .at(self.path)
                     .span(raw.span),
+                );
+                None
+            }
+        }
+    }
+
+    /// A whole number in `range`, `what` naming it in the error.
+    fn count(
+        &mut self,
+        t: &dyn TableLike,
+        key: &str,
+        path: &str,
+        range: core::ops::RangeInclusive<u32>,
+        what: &str,
+    ) -> Option<Spanned<u32>> {
+        let raw = self.integer(t, key, path)?;
+        match u32::try_from(raw.value) {
+            Ok(n) if range.contains(&n) => Some(Spanned::new(n, raw.span)),
+            _ => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!(
+                            "`{path}.{key}` is {what} from {} to {}",
+                            range.start(),
+                            range.end()
+                        ),
+                    )
+                    .at(self.path)
+                    .span(raw.span),
+                );
+                None
+            }
+        }
+    }
+
+    /// A size above 0: a string with a unit, such as `"64MiB"`, or an
+    /// integer of bytes.
+    fn size(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<u64>> {
+        let item = t.get(key)?;
+        let span = self.value_span(t, key, item);
+        let bytes = match (item.as_str(), item.as_integer()) {
+            (Some(text), _) => byte_size(text),
+            (_, Some(n)) => u64::try_from(n).ok(),
+            _ => {
+                self.wrong_type(t, key, item, "a size such as \"64MiB\"", path);
+                return None;
+            }
+        };
+        match bytes {
+            Some(bytes) if bytes > 0 => Some(Spanned::new(bytes, span)),
+            _ => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!("`{path}.{key}` is not a size above 0"),
+                    )
+                    .at(self.path)
+                    .span(span)
+                    .note("a whole number with a unit of B, KiB, MiB or GiB, such as \"64MiB\""),
                 );
                 None
             }
@@ -4365,6 +4483,39 @@ profile = "embedded-cpu"
         }
         let diags = errors("[package]\nname = \"g\"\n[world]\nsize = 3\n");
         assert!(!diags.is_empty(), "unknown key");
+    }
+
+    #[test]
+    fn world_budgets_are_counts_and_sizes() {
+        let (m, warnings) = parse(
+            "[package]\nname = \"g\"\n[world]\nstream_lead = 3\nresident_cells = 25\n\
+             prefetch_radius = 256\ndecode_threads = 0\npool_bytes = \"32MiB\"\n\
+             dormant_bytes = 4096\ngpu_bytes = \"1GiB\"\nupload_bytes_per_frame = \"4MiB\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let w = m.world;
+        assert_eq!(w.stream_lead.unwrap().value, 3);
+        assert_eq!(w.resident_cells.unwrap().value, 25);
+        assert_eq!(w.prefetch_radius.unwrap().value, 256);
+        assert_eq!(w.decode_threads.unwrap().value, 0);
+        assert_eq!(w.pool_bytes.unwrap().value, 32 << 20);
+        assert_eq!(w.dormant_bytes.unwrap().value, 4096);
+        assert_eq!(w.gpu_bytes.unwrap().value, 1 << 30);
+        assert_eq!(w.upload_bytes_per_frame.unwrap().value, 4 << 20);
+        for bad in [
+            "stream_lead = 0",
+            "stream_lead = 601",
+            "resident_cells = 0",
+            "prefetch_radius = -1",
+            "decode_threads = 65",
+            "pool_bytes = 0",
+            "dormant_bytes = \"lots\"",
+            "gpu_bytes = 1.5",
+            "upload_bytes = 1",
+        ] {
+            let diags = errors(&format!("[package]\nname = \"g\"\n[world]\n{bad}\n"));
+            assert!(!diags.is_empty(), "{bad}");
+        }
     }
 
     #[test]

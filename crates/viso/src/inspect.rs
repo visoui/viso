@@ -261,6 +261,17 @@ pub(crate) fn frame(ws: &WindowState, window: u32, assets: &Assets) -> FrameDeta
             note: Some(format!("{} B/node", memory.per_node(bytes))),
         });
     }
+    // What the window's frame clients hold: a game's cells.
+    for r in ws.store.frame_client_resources() {
+        resources.push(ResourceDetail {
+            group: r.group.into(),
+            name: r.name.into(),
+            count: r.count,
+            bytes: r.bytes,
+            budget: r.budget,
+            note: None,
+        });
+    }
     // What the session's memory budget limits, and how close this window is:
     // the heap is the process's.
     let budget = crate::footprint::budget();

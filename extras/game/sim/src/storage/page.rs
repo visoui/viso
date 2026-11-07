@@ -575,9 +575,9 @@ impl PageCounts {
     }
 }
 
-/// The most free page bytes a pool keeps; past it, pages go back to the
-/// allocator.
-const RETAIN: usize = 64 << 20;
+/// The most free page bytes a pool keeps unless told otherwise
+/// (`[world] pool_bytes`); past it, pages go back to the allocator.
+pub(crate) const RETAIN: usize = 64 << 20;
 
 /// A world's pages: a free list per size class, each behind an OS mutex,
 /// shared by the world's revisions.
@@ -593,6 +593,8 @@ pub(crate) struct PoolInner {
     /// Each class's free pages, chained through their headers.
     free: [Mutex<FreeList>; CLASSES],
     retained: AtomicUsize,
+    /// The most free page bytes it keeps.
+    retain: AtomicUsize,
     allocated: AtomicU64,
     pooled: AtomicU64,
     written: AtomicU64,
@@ -604,6 +606,7 @@ impl Default for Pool {
         Pool(Arc::new(PoolInner {
             free: core::array::from_fn(|_| Mutex::new(FreeList(core::ptr::null_mut()))),
             retained: AtomicUsize::new(0),
+            retain: AtomicUsize::new(RETAIN),
             allocated: AtomicU64::new(0),
             pooled: AtomicU64::new(0),
             written: AtomicU64::new(0),
@@ -614,6 +617,12 @@ impl Default for Pool {
 
 impl Pool {
     /// How many pages came from the allocator, and how many from the pool.
+    /// Keeps at most `bytes` of free pages from now on; what it holds
+    /// past that goes back to the allocator as it is next taken.
+    pub(crate) fn set_retain(&self, bytes: usize) {
+        self.0.retain.store(bytes, Ordering::Relaxed);
+    }
+
     pub(crate) fn counters(&self) -> (u64, u64) {
         (
             self.0.allocated.load(Ordering::Relaxed),
@@ -678,7 +687,9 @@ impl PoolInner {
         // SAFETY: the last reference is gone; the page is ours.
         let blocks = unsafe { page.as_ref().blocks };
         let size = layout(blocks).size();
-        if self.retained.fetch_add(size, Ordering::Relaxed) + size > RETAIN {
+        if self.retained.fetch_add(size, Ordering::Relaxed) + size
+            > self.retain.load(Ordering::Relaxed)
+        {
             self.retained.fetch_sub(size, Ordering::Relaxed);
             // SAFETY: allocated with this layout.
             unsafe { dealloc(page.as_ptr().cast(), layout(blocks)) };
@@ -774,6 +785,19 @@ mod tests {
         put(&mut a, 2, [[7.0, 7.0, 7.0], [8.0, 8.0, 8.0]]);
         assert_eq!(bounds(&a, 2), Some([7.0, 7.0, 7.0, 8.0, 8.0, 8.0]));
         assert_eq!(bounds(&b, 1), Some([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn a_pool_keeps_free_pages_within_its_budget() {
+        let pool = Pool::default();
+        pool.set_retain(0);
+        drop(PageRef::new(&pool, 48, Stamp(1)));
+        let _ = PageRef::new(&pool, 48, Stamp(2));
+        assert_eq!(pool.counters(), (2, 0), "none kept: both allocated");
+        pool.set_retain(1 << 20);
+        drop(PageRef::new(&pool, 48, Stamp(3)));
+        let _ = PageRef::new(&pool, 48, Stamp(4));
+        assert_eq!(pool.counters(), (3, 1), "kept and taken again");
     }
 
     #[test]

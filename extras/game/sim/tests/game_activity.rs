@@ -104,6 +104,9 @@ fn queries_follow_the_activity_the_player_sets() {
         assert_eq!(a.of(RegionGrid::region(3, 0)), Activity::Reduced);
         assert_eq!(a.of(RegionGrid::region(4, 0)), Activity::Dormant);
     }
+    // The counters: 20 cells hold rows, the two nearest the player active.
+    let cells = game.counters().cells;
+    assert_eq!((cells.resident, cells.active, cells.dormant), (20, 2, 0));
     let start = field(&game, "main::Ticker", 0);
     let mut lives = Vec::new();
     for _ in 0..40 {

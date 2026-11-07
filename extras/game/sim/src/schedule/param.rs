@@ -346,11 +346,7 @@ unsafe impl<E: Component> SystemParam for Events<'_, E> {
         e
     }
 
-    unsafe fn fetch<'w, 's>(
-        state: &'s mut EventId,
-        store: &'w Store,
-        run: &Run,
-    ) -> Events<'w, E> {
+    unsafe fn fetch<'w, 's>(state: &'s mut EventId, store: &'w Store, run: &Run) -> Events<'w, E> {
         // From its run before, as its queries look: a function of the tick,
         // so a tick run again reads what it read.
         let after = match run.since {

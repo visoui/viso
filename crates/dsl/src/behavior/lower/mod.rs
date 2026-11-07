@@ -527,6 +527,11 @@ impl ProgramBuilder {
         self.program.cell_size = cell;
     }
 
+    /// Sets the world's streaming and memory budgets.
+    pub(crate) fn budget(&mut self, budget: viso_behavior::WorldBudget) {
+        self.program.budget = budget;
+    }
+
     /// Sets the ticks apart the world's reduced regions are queried.
     pub(crate) fn reduced_every(&mut self, n: u32) {
         self.program.reduced_every = Some(n);

@@ -69,7 +69,7 @@ pub use activity::ActivityConfig;
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
-pub use stream::{StreamCell, StreamConfig, StreamError, StreamStats, Streamed};
+pub use stream::{LevelReload, StreamCell, StreamConfig, StreamError, StreamStats, Streamed};
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
@@ -975,6 +975,15 @@ impl GameWorld {
         let mut out = Vec::new();
         self.each_tagged(tag.bit(), |id| out.push(id));
         out
+    }
+
+    /// Keeps at most `bytes` of free pages for reuse (`[world]
+    /// pool_bytes`), or the default 64 MiB for `None`.
+    pub fn set_pool_bytes(&self, bytes: Option<u64>) {
+        let bytes = bytes.map_or(crate::storage::page::RETAIN, |b| {
+            usize::try_from(b).unwrap_or(usize::MAX)
+        });
+        self.store.borrow().pool.set_retain(bytes);
     }
 
     /// The live entities placed within `min..=max`, in query order: a root

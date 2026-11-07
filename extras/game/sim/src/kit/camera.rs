@@ -23,12 +23,11 @@
 //!
 //! [`Stage`]: super::Stage
 
-
 use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
-use viso_behavior::native::{NativeValue, SchemaTy, Vec3};
 use viso_behavior::Value;
+use viso_behavior::native::{NativeValue, SchemaTy, Vec3};
 
 /// The camera's near plane, in metres.
 const NEAR: f32 = 0.1;

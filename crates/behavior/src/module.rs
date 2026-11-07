@@ -424,6 +424,7 @@ pub struct Module {
     pub(crate) cell_size: Option<CellSize>,
     /// The ticks apart its reduced regions are queried.
     pub(crate) reduced_every: u32,
+    pub(crate) budget: WorldBudget,
     pub(crate) migrators: Box<[Migrator]>,
     /// The closures compiled to column kernels, by chunk.
     pub(crate) kernels: Box<[Kernel]>,
@@ -451,6 +452,45 @@ pub const DEFAULT_MAX_CONTACTS: u32 = 1024;
 /// The ticks apart a reduced region is queried when the module sets no
 /// `[world] reduced_every`.
 pub const DEFAULT_REDUCED_EVERY: u32 = 4;
+
+/// A world's streaming and memory budgets (`[world]`): `None` for a key the
+/// package leaves out. `stream_lead` and `resident_cells` decide which cells
+/// a world holds on which tick, so they are part of the build hash; the rest
+/// bound memory and work and change no result, so they are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct WorldBudget {
+    /// `stream_lead`: the ticks from deciding to load a cell to its splice,
+    /// at least 1.
+    pub stream_lead: Option<u32>,
+    /// `resident_cells`: the cells resident at most, the nearest kept.
+    pub resident_cells: Option<u32>,
+    /// `prefetch_radius`: cells within this many whole metres of a focus
+    /// are decoded ahead.
+    pub prefetch_radius: Option<u32>,
+    /// `decode_threads`: the threads decoding cells.
+    pub decode_threads: Option<u32>,
+    /// `pool_bytes`: the free pages a world keeps for reuse.
+    pub pool_bytes: Option<u64>,
+    /// `dormant_bytes`: the dormant cells kept as pages; past it they are
+    /// encoded.
+    pub dormant_bytes: Option<u64>,
+    /// `gpu_bytes`: what a viewport keeps resident on the GPU.
+    pub gpu_bytes: Option<u64>,
+    /// `upload_bytes_per_frame`: what a viewport uploads in a frame.
+    pub upload_bytes_per_frame: Option<u64>,
+}
+
+impl WorldBudget {
+    /// The budget with only what decides a world's cells: the part the
+    /// build hash covers.
+    pub fn deciding(&self) -> WorldBudget {
+        WorldBudget {
+            stream_lead: self.stream_lead,
+            resident_cells: self.resident_cells,
+            ..WorldBudget::default()
+        }
+    }
+}
 
 /// The side of a world's cells, in metres (`[world] cell_size`): finite and
 /// above 0.
@@ -565,6 +605,7 @@ impl Module {
             max_contacts: DEFAULT_MAX_CONTACTS,
             cell_size: None,
             reduced_every: DEFAULT_REDUCED_EVERY,
+            budget: WorldBudget::default(),
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),
@@ -860,6 +901,13 @@ impl Module {
         self
     }
 
+    /// The module with the streaming and memory budgets `budget`
+    /// (`[world]`).
+    pub fn with_budget(mut self, budget: WorldBudget) -> Module {
+        self.budget = budget;
+        self
+    }
+
     /// The module delivering at most `max` contacts a tick to its
     /// `CollisionListener`s (`[simulation] max_contacts`), at least 1.
     pub fn with_max_contacts(mut self, max: u32) -> Module {
@@ -1123,6 +1171,11 @@ impl Module {
     /// reduced_every`).
     pub fn reduced_every(&self) -> u32 {
         self.reduced_every
+    }
+
+    /// Its world's streaming and memory budgets (`[world]`).
+    pub fn budget(&self) -> &WorldBudget {
+        &self.budget
     }
 
     /// The contacts a tick delivers at most (`[simulation] max_contacts`):

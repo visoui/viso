@@ -151,7 +151,7 @@ pub use flush::{
     run_effects, settle_adaptive, settle_states,
 };
 pub use focus_ring::FocusRingStyle;
-pub use frame_client::{FrameClient, SharedClient};
+pub use frame_client::{ClientResource, FrameClient, SharedClient};
 pub use grid::{
     AdaptiveColumns, AutoRepeat, GridAreas, GridPlacement, GridStyle, LineNames, TrackMax,
     TrackSizing, repeat, repeated,

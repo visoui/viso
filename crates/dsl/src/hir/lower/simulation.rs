@@ -61,6 +61,8 @@ pub struct TargetProfile {
     /// The ticks apart the world's reduced regions are queried (`[world]
     /// reduced_every`), at least 1.
     pub reduced_every: u32,
+    /// The world's streaming and memory budgets (`[world]`).
+    pub budget: viso_behavior::WorldBudget,
     /// A release build, which removes debug draw.
     pub release: bool,
     /// The capabilities the package is granted (`[package] capabilities`).
@@ -100,6 +102,7 @@ impl Default for TargetProfile {
             max_contacts: viso_behavior::DEFAULT_MAX_CONTACTS,
             cell_size: None,
             reduced_every: viso_behavior::DEFAULT_REDUCED_EVERY,
+            budget: viso_behavior::WorldBudget::default(),
             release: false,
             capabilities: CapabilitySet::new(),
             a11y_strict: false,

@@ -140,8 +140,8 @@ pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
 pub use scene::{Scene, SceneKey};
 pub use scheduler::{
-    CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker, MAX_THREADS,
-    Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
+    CellCounts, CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker,
+    MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
 };
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};
@@ -152,9 +152,9 @@ pub use viso_behavior::CollisionDelivery;
 pub use world::{
     ActivityConfig, Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character,
     Collider, EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag,
-    GameWorld, GlobalTransform, Joint, Keyed, NOBODY, Parent, Removed, RenderSlot, RenderSlots,
-    ResidentCell, ResidentStatic, STEP_UP, StaticCellKey, StaticCells, StreamCell, StreamConfig,
-    StreamError, StreamStats, Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
+    GameWorld, GlobalTransform, Joint, Keyed, LevelReload, NOBODY, Parent, Removed, RenderSlot,
+    RenderSlots, ResidentCell, ResidentStatic, STEP_UP, StaticCellKey, StaticCells, StreamCell,
+    StreamConfig, StreamError, StreamStats, Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.

@@ -71,6 +71,14 @@ simulation.net                      none         default
 simulation.max_contacts             1024         default
 world.cell_size                     none         default
 world.reduced_every                 4            default
+world.stream_lead                   6            default
+world.resident_cells                none         default
+world.prefetch_radius               4 cells      default
+world.decode_threads                2            default
+world.pool_bytes                    67108864     default
+world.dormant_bytes                 67108864     default
+world.gpu_bytes                     none         default
+world.upload_bytes_per_frame        none         default
 test.surface.width                  1280         default
 test.surface.height                 720          default
 test.surface.scale                  1            default

@@ -70,6 +70,16 @@ impl From<DecodeError> for LoadError {
 impl Module {
     /// The module as a self-describing blob [`Module::decode`] reads back.
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(self.budget())
+    }
+
+    /// The encoding the build hash is of: the budgets that change no
+    /// result left out.
+    pub(crate) fn encode_for_hash(&self) -> Vec<u8> {
+        self.encode_with(&self.budget().deciding())
+    }
+
+    fn encode_with(&self, budget: &crate::WorldBudget) -> Vec<u8> {
         let mut enc = Encoder::new();
         ProtocolTag::current().encode(&mut enc);
         write_list(&mut enc, self.chunks(), write_chunk);
@@ -118,6 +128,7 @@ impl Module {
         enc.write_varint(u64::from(self.max_contacts()));
         enc.write_u32(self.cell_size().map_or(0, |c| c.get().to_bits()));
         enc.write_varint(u64::from(self.reduced_every()));
+        write_budget(&mut enc, budget);
         write_list(&mut enc, self.migrators(), |enc, m| {
             enc.write_str(&m.from);
             m.param.encode(enc);
@@ -247,6 +258,7 @@ impl Module {
         if reduced_every == 0 {
             return Err(DecodeError::Malformed { offset }.into());
         }
+        let budget = read_budget(&mut dec)?;
         let migrators = read_list(&mut dec, |dec| {
             Ok(Migrator {
                 from: read_text(dec, keep)?,
@@ -301,6 +313,7 @@ impl Module {
                     .with_max_contacts(max_contacts)
                     .with_cell_size(cell_size)
                     .with_reduced_every(reduced_every)
+                    .with_budget(budget)
             })
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_kernels(kernels))
@@ -495,6 +508,81 @@ fn read_input(dec: &mut Decoder<'_>) -> Result<InputSchema, DecodeError> {
             dead_zone,
         },
     })
+}
+
+/// A world budget: a byte of which keys are set, then each set one.
+fn write_budget(enc: &mut Encoder, b: &crate::WorldBudget) {
+    let set = [
+        b.stream_lead.is_some(),
+        b.resident_cells.is_some(),
+        b.prefetch_radius.is_some(),
+        b.decode_threads.is_some(),
+        b.pool_bytes.is_some(),
+        b.dormant_bytes.is_some(),
+        b.gpu_bytes.is_some(),
+        b.upload_bytes_per_frame.is_some(),
+    ];
+    enc.write_u8(
+        set.iter()
+            .enumerate()
+            .fold(0, |m, (i, &on)| m | u8::from(on) << i),
+    );
+    for v in [
+        b.stream_lead,
+        b.resident_cells,
+        b.prefetch_radius,
+        b.decode_threads,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        enc.write_varint(u64::from(v));
+    }
+    for v in [
+        b.pool_bytes,
+        b.dormant_bytes,
+        b.gpu_bytes,
+        b.upload_bytes_per_frame,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        enc.write_varint(v);
+    }
+}
+
+fn read_budget(dec: &mut Decoder<'_>) -> Result<crate::WorldBudget, DecodeError> {
+    let offset = dec.position();
+    let set = dec.read_u8()?;
+    let on = |i: u8| set & (1 << i) != 0;
+    let mut b = crate::WorldBudget::default();
+    if on(0) {
+        b.stream_lead = Some(read_u32_varint(dec)?).filter(|&n| n > 0);
+        if b.stream_lead.is_none() {
+            return Err(DecodeError::Malformed { offset });
+        }
+    }
+    if on(1) {
+        b.resident_cells = Some(read_u32_varint(dec)?);
+    }
+    if on(2) {
+        b.prefetch_radius = Some(read_u32_varint(dec)?);
+    }
+    if on(3) {
+        b.decode_threads = Some(read_u32_varint(dec)?);
+    }
+    let mut bytes = |i: u8| -> Result<Option<u64>, DecodeError> {
+        Ok(if on(i) {
+            Some(dec.read_varint()?)
+        } else {
+            None
+        })
+    };
+    b.pool_bytes = bytes(4)?;
+    b.dormant_bytes = bytes(5)?;
+    b.gpu_bytes = bytes(6)?;
+    b.upload_bytes_per_frame = bytes(7)?;
+    Ok(b)
 }
 
 pub fn read_u32_varint(dec: &mut Decoder<'_>) -> Result<u32, DecodeError> {
@@ -1497,6 +1585,51 @@ mod tests {
     }
 
     #[test]
+    fn a_world_budget_round_trips_and_only_its_deciding_keys_change_the_build() {
+        let budget = crate::WorldBudget {
+            stream_lead: Some(3),
+            resident_cells: Some(25),
+            prefetch_radius: Some(256),
+            decode_threads: Some(0),
+            pool_bytes: Some(32 << 20),
+            dormant_bytes: Some(1),
+            gpu_bytes: Some(u64::MAX),
+            upload_bytes_per_frame: Some(4 << 20),
+        };
+        let module = sample().with_budget(budget);
+        assert_eq!(*Module::decode(&module.encode()).unwrap().budget(), budget);
+        assert_eq!(*sample().budget(), crate::WorldBudget::default());
+        let hash = |b: crate::WorldBudget| crate::aot::build_hash(&sample().with_budget(b));
+        let base = hash(crate::WorldBudget::default());
+        // What bounds memory and work changes no result, nor the build.
+        assert_eq!(
+            hash(crate::WorldBudget {
+                stream_lead: None,
+                resident_cells: None,
+                ..budget
+            }),
+            base
+        );
+        // What decides the cells a world holds does.
+        let lead = crate::WorldBudget {
+            stream_lead: Some(3),
+            ..Default::default()
+        };
+        let cells = crate::WorldBudget {
+            resident_cells: Some(25),
+            ..Default::default()
+        };
+        assert_ne!(hash(lead), base);
+        assert_ne!(hash(cells), base);
+        assert_ne!(hash(lead), hash(cells));
+        // The compiled build carries the same hash.
+        assert_eq!(
+            crate::aot::build_hash(&module.compiled()),
+            crate::aot::build_hash(&module)
+        );
+    }
+
+    #[test]
     fn a_system_snapshots_its_own_states_in_identity_order() {
         let module = sample();
         let rebuild = |states: Vec<SnapshotSlot>| {
@@ -1577,6 +1710,7 @@ mod tests {
             max_contacts: module.max_contacts(),
             cell_size: module.cell_size(),
             reduced_every: module.reduced_every(),
+            budget: *module.budget(),
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),

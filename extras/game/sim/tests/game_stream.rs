@@ -86,6 +86,11 @@ fn module_of(source: &str) -> Rc<Module> {
 /// A strip of `long` × 3 cells: each a floor and two blocks, standing
 /// where they rest, and a crate in every fourth.
 fn strip(long: i32) -> Scene {
+    strip_moving(long, None)
+}
+
+/// [`strip`] with the blocks of column `moved` set a metre further on.
+fn strip_moving(long: i32, moved: Option<i32>) -> Scene {
     let mut items = Vec::new();
     for cx in 0..long {
         for cz in -1..2 {
@@ -97,8 +102,9 @@ fn strip(long: i32) -> Scene {
             ));
             items.push(SceneItem::Static(floor));
             for k in 0..2 {
+                let shift = if moved == Some(cx) { 1.0 } else { 0.0 };
                 let block = Bundle::new(BodyKind::Block, Vec3::new(1.0, 1.0, 1.0))
-                    .at(Vec3::new(x + 6.0 + 9.0 * k as f32, 0.5, z + 5.0))
+                    .at(Vec3::new(x + 6.0 + 9.0 * k as f32 + shift, 0.5, z + 5.0))
                     .model(Model::Cube);
                 items.push(SceneItem::Entity(block));
             }
@@ -392,4 +398,139 @@ fn a_spliced_image_is_kept_until_the_session_confirms_past_its_splice() {
     free.step(1);
     assert_eq!(images(&held), images(&free));
     assert_eq!(held.world().store().hash(), free.world().store().hash());
+}
+
+#[test]
+fn resident_cells_bounds_the_cells_held_to_the_nearest() {
+    let level = baked(40);
+    let four = StreamConfig {
+        resident_cells: Some(4),
+        ..config(2)
+    };
+    let mut game = game(&level, four);
+    let streamed = |game: &Scheduler| {
+        let store = game.world().store();
+        store.resource::<Streamed>().expect("streaming").clone()
+    };
+    // The walker's cell and the three nearest it: across the strip, then
+    // ahead.
+    assert_eq!(
+        streamed(&game).resident(),
+        [(0, -1), (0, 0), (0, 1), (1, 0)]
+    );
+    assert_eq!(game.world().entities().len(), 4 * 2 + 1);
+    let counted = game.counters().cells;
+    assert_eq!((counted.resident, counted.dormant), (4, 0));
+    for _ in 0..300 {
+        game.step(1);
+        let s = streamed(&game);
+        assert!(s.resident().len() + s.pending().len() <= 4, "{s:?}");
+        let x = walker_x(&game);
+        let cell = ((x / CELL).floor() as i32, 0);
+        // The cell it walks in comes no later than the lead.
+        let held = s.resident().contains(&cell) || s.pending().iter().any(|&(c, _)| c == cell);
+        assert!(held, "{cell:?} at {x}: {s:?}");
+    }
+    assert!(walker_x(&game) > 2.0 * CELL);
+    assert_eq!(
+        game.counters().cells.resident,
+        streamed(&game).resident().len()
+    );
+}
+
+#[test]
+fn a_modules_world_budget_configures_its_streaming() {
+    let module = (*module()).clone().with_budget(viso_behavior::WorldBudget {
+        stream_lead: Some(3),
+        resident_cells: Some(16),
+        prefetch_radius: Some(200),
+        decode_threads: Some(0),
+        dormant_bytes: Some(1 << 20),
+        ..Default::default()
+    });
+    let config = StreamConfig::for_module(&module).expect("a cell size");
+    assert_eq!(
+        (
+            config.lead,
+            config.resident_cells,
+            config.prefetch,
+            config.decode_threads
+        ),
+        (3, Some(16), 200.0, 0)
+    );
+    assert_eq!(config.dormant_bytes, 1 << 20);
+    let plain = StreamConfig::for_module(&module.with_budget(Default::default())).unwrap();
+    assert_eq!(plain, StreamConfig::for_cells(CELL));
+    let flat = (*module_of(WALKER)).clone().with_cell_size(None);
+    assert!(StreamConfig::for_module(&flat).is_none());
+}
+
+#[test]
+fn a_reloaded_bake_splices_its_changed_cells_again_and_keeps_the_rest() {
+    let level = baked(40);
+    let mut game = game(&level, config(2));
+    game.step(2);
+    let blocks_in = |game: &Scheduler, column: i32| -> Vec<(viso_game::EntityId, f32)> {
+        let world = game.world();
+        let mut out: Vec<_> = world
+            .entities()
+            .into_iter()
+            .filter_map(|id| Some((id, world.position(id)?)))
+            .filter(|(_, at)| (at.x / CELL).floor() as i32 == column && at.y < 1.0)
+            .map(|(id, at)| (id, at.x))
+            .collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out
+    };
+    let kept = blocks_in(&game, 0);
+    let before = blocks_in(&game, 1);
+    assert_eq!(before.len(), 6);
+    let hash = game.world().store().hash();
+
+    // Column 1's blocks move a metre: its three cells change, the rest not.
+    let moved = Arc::new(
+        level::bake(&module(), &strip_moving(40, Some(1)), &mut NoCache)
+            .expect("a bake")
+            .level,
+    );
+    let report = game.world().reload_level(moved.clone()).expect("a reload");
+    assert_eq!(report.respliced, [(1, -1), (1, 0), (1, 1)]);
+    assert!(report.dropped.is_empty() && report.removed.is_empty());
+    assert_eq!(
+        blocks_in(&game, 0),
+        kept,
+        "unchanged cells keep their entities"
+    );
+    let after = blocks_in(&game, 1);
+    assert_eq!(after.len(), 6);
+    for ((_, a), (_, b)) in before.iter().zip(&after) {
+        assert_eq!(*b, a + 1.0);
+    }
+    assert_ne!(game.world().store().hash(), hash);
+    // It streams on from the new bake.
+    game.step(60);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+
+    // A shorter strip takes out what it no longer has; a bake against other
+    // layouts is a world rebuild.
+    let mut game2 = self::game(&level, config(2));
+    let short = baked(1);
+    let report = game2.world().reload_level(short).expect("a reload");
+    assert_eq!(
+        report.removed,
+        [(1, -1), (1, 0), (1, 1), (2, -1), (2, 0), (2, 1)]
+    );
+    assert_eq!(game2.world().stream_stats().unwrap().resident, 3);
+    game2.step(5);
+    let other = Arc::new(
+        level::bake(&module_of(AND_BACK), &strip(4), &mut NoCache)
+            .expect("a bake")
+            .level,
+    );
+    if other.layouts != level.layouts {
+        assert_eq!(
+            game2.world().reload_level(other),
+            Err(viso_game::StreamError::Layouts)
+        );
+    }
 }

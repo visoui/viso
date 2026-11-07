@@ -90,6 +90,8 @@ pub enum SystemChangeKind {
     /// The ticks apart a system runs (`@every(n)`), or the world's reduced
     /// regions are queried (`[world] reduced_every`).
     SystemRate,
+    /// The world's streaming and memory budgets (`[world]`).
+    WorldBudget,
 }
 
 impl SystemChangeKind {
@@ -103,7 +105,8 @@ impl SystemChangeKind {
             | SystemChangeKind::InputMap
             | SystemChangeKind::TickRate
             | SystemChangeKind::SystemOrder
-            | SystemChangeKind::SystemRate => ReloadTier::Logic,
+            | SystemChangeKind::SystemRate
+            | SystemChangeKind::WorldBudget => ReloadTier::Logic,
             SystemChangeKind::StateAdded
             | SystemChangeKind::StateRemoved
             | SystemChangeKind::StateRetyped
@@ -126,6 +129,7 @@ impl SystemChangeKind {
             SystemChangeKind::TickRate => "tick rate changed",
             SystemChangeKind::SystemOrder => "system order changed",
             SystemChangeKind::SystemRate => "system rate changed",
+            SystemChangeKind::WorldBudget => "world budget changed",
         }
     }
 }
@@ -200,6 +204,9 @@ pub fn classify(last_good: &Program, candidate: &Program) -> SystemsReload {
             "reduced_every".to_owned(),
             None,
         );
+    }
+    if last_good.budget != candidate.budget {
+        cx.change(SystemChangeKind::WorldBudget, "world".to_owned(), None);
     }
     let kept = |a: &Program, b: &Program| -> Vec<SymbolId> {
         a.systems

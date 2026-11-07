@@ -1096,6 +1096,40 @@ impl FrameClient for GameClient {
         self.0.borrow_mut().resume();
     }
 
+    fn resources(&self, out: &mut Vec<viso_ui::ClientResource>) {
+        let Ok(session) = self.0.try_borrow() else {
+            return;
+        };
+        let game = session.scheduler();
+        let c = game.counters();
+        let budget = *game.vm().module().budget();
+        let row =
+            |name, count: usize, bytes: Option<u64>, budget: Option<u64>| viso_ui::ClientResource {
+                group: "game",
+                name,
+                count: count as u64,
+                bytes,
+                budget,
+            };
+        let cells = c.cells;
+        let resident_budget = budget.resident_cells.map(u64::from);
+        out.push(row("cells_resident", cells.resident, None, resident_budget));
+        out.push(row("cells_active", cells.active, None, None));
+        out.push(row(
+            "cells_dormant",
+            cells.dormant,
+            Some(cells.dormant_bytes as u64),
+            budget.dormant_bytes,
+        ));
+        out.push(row(
+            "stream_stalls",
+            usize::try_from(cells.stream_stalls).unwrap_or(usize::MAX),
+            Some(cells.stream_bytes),
+            None,
+        ));
+        out.push(row("tables", c.tables, None, None));
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }

@@ -81,8 +81,24 @@ pub trait FrameClient: Any {
     /// nothing plays.
     fn resume(&mut self) {}
 
+    /// Adds what it holds to the inspector's resources. Default: nothing.
+    fn resources(&self, out: &mut Vec<ClientResource>) {
+        let _ = out;
+    }
+
     /// The client, to reach its concrete type.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// A resource a frame client holds, as the inspector lists it: a count, its
+/// bytes and the budget they are held within, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientResource {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub count: u64,
+    pub bytes: Option<u64>,
+    pub budget: Option<u64>,
 }
 
 /// The scenes a frame client fills.
@@ -295,6 +311,17 @@ impl NodeStore {
                 client.release_input();
             }
         }
+    }
+
+    /// What the clients hold, for the inspector.
+    pub fn frame_client_resources(&self) -> Vec<ClientResource> {
+        let mut out = Vec::new();
+        for (_, client) in &self.frame_clients().clients {
+            if let Ok(client) = client.try_borrow() {
+                client.resources(&mut out);
+            }
+        }
+        out
     }
 
     /// Whether a client needs the next frame.

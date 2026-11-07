@@ -1125,8 +1125,10 @@ impl Scheduler {
     /// The game's counters as of the last tick: what dev tools and benches
     /// read.
     pub fn counters(&self) -> GameCounters {
+        let cells = self.world.cell_counts();
         let store = self.world.store();
         GameCounters {
+            cells,
             tick_ms: self.tick_ns as f64 / 1e6,
             tick_fuel: self.last_fuel,
             batches: self.systems.batch_count(),
@@ -1817,6 +1819,8 @@ impl Scheduler {
         self.vm.defer_presentation(false);
         self.world.propagate();
         self.region_moves = self.world.group(self.vm.module().cell_size()).into();
+        self.world
+            .set_pool_bytes(self.vm.module().budget().pool_bytes);
         let at = self.spanned("regroup", at);
         self.delivering.clear();
         self.deliver_commands(tick);
@@ -2456,6 +2460,27 @@ pub struct GameCounters {
     pub tables: usize,
     /// `game.history_bytes`: what the dev history holds beyond the world.
     pub history_bytes: usize,
+    /// The cells and what streams them.
+    pub cells: CellCounts,
+}
+
+/// A world's cells as the counters show them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CellCounts {
+    /// `game.cells_resident`: the cells streamed in, or without streaming
+    /// the regions holding rows.
+    pub resident: usize,
+    /// `game.cells_active`: the regions holding rows that are active (every
+    /// one without activities).
+    pub active: usize,
+    /// `game.cells_dormant`: the streamed cells unloaded with changes kept.
+    pub dormant: usize,
+    /// `game.stream_stalls`: the splices that waited for their decode.
+    pub stream_stalls: u64,
+    /// `game.stream_bytes`: the image bytes spliced.
+    pub stream_bytes: u64,
+    /// `game.dormant_bytes`: what the dormant cells hold.
+    pub dormant_bytes: usize,
 }
 
 /// Each player's input of the tick, by player: a resource the Rust systems

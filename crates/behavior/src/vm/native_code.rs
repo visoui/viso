@@ -109,13 +109,14 @@ impl fmt::Display for NativeCodeMismatch {
 
 impl core::error::Error for NativeCodeMismatch {}
 
-/// The build hash of `module`: 64-bit FNV-1a of its encoding, the hash a
+/// The build hash of `module`: 64-bit FNV-1a of its encoding (less the
+/// budgets that change no result), the hash a
 /// game's snapshots carry. A [`compiled`](Module::compiled) module has the
 /// hash of the module it was compiled from.
 pub fn build_hash(module: &Module) -> u64 {
     module
         .build
-        .unwrap_or_else(|| viso_ende::content_hash(&module.encode()))
+        .unwrap_or_else(|| viso_ende::content_hash(&module.encode_for_hash()))
 }
 
 /// One step of a [`set_path`] write.

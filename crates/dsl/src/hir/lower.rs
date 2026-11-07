@@ -227,6 +227,7 @@ pub(crate) fn lower_with(
     behavior.borrow_mut().max_contacts(profile.max_contacts);
     behavior.borrow_mut().cell_size(profile.cell_size);
     behavior.borrow_mut().reduced_every(profile.reduced_every);
+    behavior.borrow_mut().budget(profile.budget);
     behavior
         .borrow_mut()
         .capabilities(profile.capabilities.iter().map(str::to_owned).collect());

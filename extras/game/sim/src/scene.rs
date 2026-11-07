@@ -247,7 +247,10 @@ mod tests {
 
     fn boxes(scene: &Scene) -> Vec<f32> {
         let items = scene.items();
-        items.iter().map(|i| i.bundle().placed().unwrap()[0]).collect()
+        items
+            .iter()
+            .map(|i| i.bundle().placed().unwrap()[0])
+            .collect()
     }
 
     fn at(x: f32) -> SceneItem {

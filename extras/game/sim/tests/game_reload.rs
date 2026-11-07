@@ -237,6 +237,23 @@ fn the_input_map_and_the_tick_rate_are_logic_reloads() {
 }
 
 #[test]
+fn a_world_budget_change_is_a_logic_reload() {
+    let budgeted = TargetProfile {
+        budget: viso_behavior::WorldBudget {
+            resident_cells: Some(9),
+            ..Default::default()
+        },
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(GAME, &origin(), viso_game::natives(), budgeted);
+    let reload = classify(&program(GAME), &compiled.behavior);
+    assert_eq!(reload.tier, ReloadTier::Logic);
+    assert_eq!(reload.changes[0].kind, SystemChangeKind::WorldBudget);
+    let module = compiled.behavior.bytecode().expect("bytecode");
+    assert_eq!(module.budget().resident_cells, Some(9));
+}
+
+#[test]
 fn the_reload_note_names_the_deciding_change_first() {
     let both = GAME
         .replace("x * 0.5f32", "x * 0.25f32")

@@ -3,9 +3,8 @@
 //! run time they only compare ticks and never accumulate floating-point time;
 //! as values they snapshot, replay and migrate like any other state.
 
-
-use viso_behavior::native::{NativeFunction, NativeValue, SchemaTy, Ticks};
 use viso_behavior::Value;
+use viso_behavior::native::{NativeFunction, NativeValue, SchemaTy, Ticks};
 
 /// A cooldown: ready until fired, then not ready again for its period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

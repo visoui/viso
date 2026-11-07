@@ -238,7 +238,7 @@ pub struct BatchDetail {
 /// A resource or cache: what it holds, and how much.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceDetail {
-    /// `gpu`, `cache` or `asset`.
+    /// `gpu`, `cache`, `asset`, `nodes`, `budget`, or a frame client's (`game`).
     pub group: String,
     pub name: String,
     pub count: u64,

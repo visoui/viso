@@ -58,6 +58,9 @@ pub struct StreamConfig {
     /// The dormant images kept as pages, in bytes; past it they are
     /// encoded.
     pub dormant_bytes: usize,
+    /// The cells resident or pending at most, the nearest kept; `None`
+    /// for no bound.
+    pub resident_cells: Option<u32>,
     /// A wait before each decode: a slow decode, for tests.
     pub decode_delay: Option<Duration>,
 }
@@ -76,8 +79,27 @@ impl StreamConfig {
             decode_threads: 2,
             focus: Tag(0),
             dormant_bytes: 64 << 20,
+            resident_cells: None,
             decode_delay: None,
         }
+    }
+
+    /// For `module`'s cells and `[world]` budgets: [`for_cells`](Self::for_cells)
+    /// with what the budgets set; `None` without a cell size.
+    pub fn for_module(module: &viso_behavior::Module) -> Option<StreamConfig> {
+        let size = module.cell_size()?.get();
+        let b = module.budget();
+        let d = StreamConfig::for_cells(size);
+        Some(StreamConfig {
+            prefetch: b.prefetch_radius.map_or(d.prefetch, |r| r as f32),
+            lead: b.stream_lead.unwrap_or(d.lead).max(1),
+            decode_threads: b.decode_threads.map_or(d.decode_threads, |n| n as usize),
+            dormant_bytes: b.dormant_bytes.map_or(d.dormant_bytes, |n| {
+                usize::try_from(n).unwrap_or(usize::MAX)
+            }),
+            resident_cells: b.resident_cells.or(d.resident_cells),
+            ..d
+        })
     }
 }
 
@@ -91,6 +113,11 @@ pub enum StreamError {
     },
     /// The level was baked against other component layouts.
     Layouts,
+    /// No level streams to reload.
+    NotStreaming,
+    /// The reloaded level's entities of no cell changed: they are spliced
+    /// once, as the game starts, so only a world rebuild replaces them.
+    Unplaced,
 }
 
 impl core::fmt::Display for StreamError {
@@ -101,6 +128,10 @@ impl core::fmt::Display for StreamError {
                 "the level's cell size ({level:?}) is not the world's ({world:?})"
             ),
             StreamError::Layouts => f.write_str("the level was baked against other layouts"),
+            StreamError::NotStreaming => f.write_str("no level streams"),
+            StreamError::Unplaced => f.write_str(
+                "the level's entities of no cell changed: a world rebuild replaces them",
+            ),
         }
     }
 }
@@ -309,6 +340,17 @@ pub struct StreamStats {
     pub stream_bytes: u64,
     /// The decoded images the streamer holds.
     pub images: usize,
+}
+
+/// What [`GameWorld::reload_level`] did, each list by cell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LevelReload {
+    /// The resident cells spliced again from the new bake.
+    pub respliced: Vec<StreamCell>,
+    /// The dormant cells whose changes were dropped.
+    pub dropped: Vec<StreamCell>,
+    /// The resident cells the new bake no longer has, taken out.
+    pub removed: Vec<StreamCell>,
 }
 
 /// A cell's image: kept as pages, or to decode, by its content hash.
@@ -801,6 +843,115 @@ impl GameWorld {
         Ok(())
     }
 
+    /// Streams `level`, a new bake of the streaming one, from now on, between
+    /// ticks: each resident cell whose bake changed is taken out and spliced
+    /// again from the new bake (its changes since dropped), each dormant
+    /// one's changes are dropped, and a cell the new bake no longer has is
+    /// taken out. Unchanged cells, and pending ones, carry on.
+    ///
+    /// # Errors
+    ///
+    /// When nothing streams, the bake is for another cell size, or it
+    /// changes what only a world rebuild can (the layouts, the entities of
+    /// no cell): the world is left as it was.
+    pub fn reload_level(&self, level: Arc<Level>) -> Result<LevelReload, StreamError> {
+        let mut stream = self.stream.borrow_mut();
+        let st = stream.as_mut().ok_or(StreamError::NotStreaming)?;
+        if level.cell_size != st.level.cell_size {
+            return Err(StreamError::CellSize {
+                level: level.cell_size,
+                world: self.cell_size.get(),
+            });
+        }
+        if level.layouts != self.layouts_hash() {
+            return Err(StreamError::Layouts);
+        }
+        let unplaced = |l: &Level| l.cells.iter().find(|c| c.cell.is_none()).map(|c| c.hash);
+        if unplaced(&level) != unplaced(&st.level) {
+            return Err(StreamError::Unplaced);
+        }
+        let Some(mut state) = self.store.borrow().resource::<Streamed>().cloned() else {
+            return Err(StreamError::NotStreaming);
+        };
+        let old = core::mem::replace(&mut st.level, level.clone());
+        let old_cells = core::mem::take(&mut st.cells);
+        st.cells = level
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((c.cell?, i)))
+            .collect();
+        st.statics = level
+            .cells
+            .iter()
+            .map(|c| Arc::new(c.statics.clone()))
+            .collect();
+        let new_cells = st.cells.clone();
+        let changed = |cell: StreamCell| match (old_cells.get(&cell), new_cells.get(&cell)) {
+            (Some(&a), Some(&b)) => old.cells[a].hash != level.cells[b].hash,
+            _ => true,
+        };
+        let mut report = LevelReload::default();
+        for cell in state.resident.clone() {
+            if !changed(cell) {
+                continue;
+            }
+            self.unload_cell_with(&mut state, cell, &old, &old_cells);
+            state.dormant.retain(|&(c, _)| c != cell);
+            if new_cells.contains_key(&cell) {
+                self.splice_cell(st, &mut state, cell);
+                report.respliced.push(cell);
+            } else {
+                report.removed.push(cell);
+            }
+        }
+        let before = state.dormant.len();
+        state.dormant.retain(|&(c, _)| {
+            let drop = changed(c);
+            if drop {
+                report.dropped.push(c);
+            }
+            !drop
+        });
+        debug_assert_eq!(before, state.dormant.len() + report.dropped.len());
+        state.pending.retain(|&(c, _)| new_cells.contains_key(&c));
+        for data in &st.statics {
+            if !data.boxes.is_empty() {
+                self.hold_static(data.clone());
+            }
+        }
+        state.level = level.hash();
+        self.store.borrow_mut().insert_resource(state);
+        Ok(report)
+    }
+
+    /// The world's cells for the counters: streamed, else its regions.
+    pub(crate) fn cell_counts(&self) -> crate::CellCounts {
+        let store = self.store.borrow();
+        let activities = store.resource::<crate::storage::Activities>();
+        let mut regions = BTreeSet::new();
+        for t in store.matching(&[], &[]) {
+            let table = store.table(t);
+            if !table.is_empty() && table.region() != 0 {
+                regions.insert(table.region());
+            }
+        }
+        let active = regions
+            .iter()
+            .filter(|&&r| activities.is_none_or(|a| a.of(r) == crate::storage::Activity::Active))
+            .count();
+        drop(store);
+        let stats = self.stream_stats();
+        crate::CellCounts {
+            resident: stats.map_or(regions.len(), |s| s.resident),
+            active,
+            dormant: stats.map_or(0, |s| s.dormant),
+            stream_stalls: stats.map_or(0, |s| s.stalls),
+            stream_bytes: stats.map_or(0, |s| s.stream_bytes),
+            dormant_bytes: stats.map_or(0, |s| s.dormant_bytes),
+        }
+    }
+
     /// The streaming level's counters; `None` when none streams.
     pub fn stream_stats(&self) -> Option<StreamStats> {
         let stream = self.stream.borrow();
@@ -893,10 +1044,43 @@ impl GameWorld {
         let pending = state.pending.len();
         state.pending.retain(|&(c, _)| st.nearest(c, &foci) <= keep);
         changed |= state.pending.len() != pending;
-        for cell in st.near(&foci, radius) {
+        let near = st.near(&foci, radius);
+        // Within `resident_cells`, the nearest cells held, resident or
+        // pending, ties by cell: the farther ones go, and no farther one
+        // comes.
+        let held: Option<BTreeSet<StreamCell>> = st.config.resident_cells.map(|n| {
+            let mut all: Vec<(f32, StreamCell)> = state
+                .resident
+                .iter()
+                .copied()
+                .chain(state.pending.iter().map(|&(c, _)| c))
+                .chain(near.iter().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|c| (st.nearest(c, &foci), c))
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            all.into_iter().take(n as usize).map(|(_, c)| c).collect()
+        });
+        if let Some(held) = &held {
+            let over: Vec<StreamCell> = state
+                .resident
+                .iter()
+                .copied()
+                .filter(|c| !held.contains(c))
+                .collect();
+            changed |= !over.is_empty();
+            for cell in over {
+                self.unload_cell(st, &mut state, cell);
+            }
+            let pending = state.pending.len();
+            state.pending.retain(|(c, _)| held.contains(c));
+            changed |= state.pending.len() != pending;
+        }
+        for cell in near {
             let known = state.resident.binary_search(&cell).is_ok()
                 || state.pending.iter().any(|&(c, _)| c == cell);
-            if known {
+            if known || held.as_ref().is_some_and(|h| !h.contains(&cell)) {
                 continue;
             }
             changed = true;
@@ -1013,14 +1197,26 @@ impl GameWorld {
     /// Takes cell `cell`'s rows and static cell out, keeping what changed
     /// of them as a dormant cell.
     fn unload_cell(&self, st: &mut Streamer, state: &mut Streamed, cell: StreamCell) {
+        self.unload_cell_with(state, cell, &st.level, &st.cells);
+    }
+
+    /// [`unload_cell`](Self::unload_cell), its rows compared with the bake
+    /// of `level` whose cells are `cells`.
+    fn unload_cell_with(
+        &self,
+        state: &mut Streamed,
+        cell: StreamCell,
+        level: &Level,
+        cells: &BTreeMap<StreamCell, usize>,
+    ) {
         let region = RegionGrid::region(cell.0, cell.1);
         let image = self.store.borrow_mut().take_rows(Some(region));
         let key = Some(cell);
         let removed = self.removed_of(key);
         self.unload_static(key);
-        let i = st.cells[&cell];
         let hash = image.hash();
-        let rows = (hash != st.level.cells[i].image.hash).then(|| (hash, Rows::image(image)));
+        let baked = cells.get(&cell).map(|&i| level.cells[i].image.hash);
+        let rows = (Some(hash) != baked).then(|| (hash, Rows::image(image)));
         state.resident.retain(|&c| c != cell);
         state.dormant.retain(|&(c, _)| c != cell);
         if rows.is_some() || !removed.is_empty() {

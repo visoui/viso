@@ -28,6 +28,14 @@ pub mod defaults {
     pub const MAX_CONTACTS: u32 = 1024;
     /// `world.reduced_every`.
     pub const REDUCED_EVERY: u32 = 4;
+    /// `world.stream_lead`.
+    pub const STREAM_LEAD: u32 = 6;
+    /// `world.decode_threads`.
+    pub const DECODE_THREADS: u32 = 2;
+    /// `world.pool_bytes`.
+    pub const POOL_BYTES: u64 = 64 << 20;
+    /// `world.dormant_bytes`.
+    pub const DORMANT_BYTES: u64 = 64 << 20;
     /// `i18n.source`.
     pub const I18N_SOURCE: &str = "en";
     /// `target.android.min_sdk`.
@@ -162,6 +170,14 @@ pub const KEYS: &[&str] = &[
     "simulation.max_contacts",
     "world.cell_size",
     "world.reduced_every",
+    "world.stream_lead",
+    "world.resident_cells",
+    "world.prefetch_radius",
+    "world.decode_threads",
+    "world.pool_bytes",
+    "world.dormant_bytes",
+    "world.gpu_bytes",
+    "world.upload_bytes_per_frame",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -475,6 +491,59 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             .reduced_every
             .map(|r| r.map(|r| Value::Integer(r.into()))),
         Value::Integer(defaults::REDUCED_EVERY.into()),
+    );
+    let count = |v: Option<Spanned<u32>>| v.map(|r| r.map(|r| Value::Integer(r.into())));
+    let bytes = |v: Option<Spanned<u64>>| {
+        v.map(|r| r.map(|r| Value::Integer(i64::try_from(r).unwrap_or(i64::MAX))))
+    };
+    let w = &m.world;
+    push_value(
+        &mut push,
+        "world.stream_lead",
+        count(w.stream_lead),
+        Value::Integer(defaults::STREAM_LEAD.into()),
+    );
+    push_value(
+        &mut push,
+        "world.resident_cells",
+        count(w.resident_cells),
+        Value::Text("none".into()),
+    );
+    push_value(
+        &mut push,
+        "world.prefetch_radius",
+        count(w.prefetch_radius),
+        Value::Text("4 cells".into()),
+    );
+    push_value(
+        &mut push,
+        "world.decode_threads",
+        count(w.decode_threads),
+        Value::Integer(defaults::DECODE_THREADS.into()),
+    );
+    push_value(
+        &mut push,
+        "world.pool_bytes",
+        bytes(w.pool_bytes),
+        Value::Integer(defaults::POOL_BYTES as i64),
+    );
+    push_value(
+        &mut push,
+        "world.dormant_bytes",
+        bytes(w.dormant_bytes),
+        Value::Integer(defaults::DORMANT_BYTES as i64),
+    );
+    push_value(
+        &mut push,
+        "world.gpu_bytes",
+        bytes(w.gpu_bytes),
+        Value::Text("none".into()),
+    );
+    push_value(
+        &mut push,
+        "world.upload_bytes_per_frame",
+        bytes(w.upload_bytes_per_frame),
+        Value::Text("none".into()),
     );
     let surface = &m.test.surface;
     push_value(

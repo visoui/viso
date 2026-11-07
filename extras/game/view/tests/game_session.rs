@@ -53,6 +53,16 @@ fn a_mounted_game_runs_on_the_frame_loop_until_its_root_goes() {
     assert_eq!(steps(), Some(Value::Int(3)));
     let world = session.borrow().scheduler().world().entities().len();
     assert_eq!(world, 1, "the start spawned the player");
+    // The inspector lists the game's cells: one world, no grid, no region
+    // past the global one.
+    let rows = store.frame_client_resources();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|r| r.name == name)
+            .map(|r| (r.group, r.count))
+    };
+    assert_eq!(row("cells_resident"), Some(("game", 0)));
+    assert_eq!(row("tables").map(|(g, _)| g), Some("game"));
 
     // Space is the jump; it reaches the game while nothing is focused. An
     // auto-repeat of a key goes to the game only when it binds the key: P
