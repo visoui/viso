@@ -9,6 +9,10 @@
 //! when it names a crate its crate must never depend on (the `NEVER`
 //! table), which a stray `extern crate` or a path through a re-export would
 //! otherwise reach.
+//!
+//! Every core crate (under `crates/` and `tools/`) is scanned once more for
+//! the game ([`game_names`]): no production path names its crates, and no
+//! string, macro bodies' included, names its `.vs` library.
 
 use std::path::{Path, PathBuf};
 
@@ -336,6 +340,132 @@ fn resolve(module: &[String], segments: &[String]) -> Option<String> {
     Some(path.join("::"))
 }
 
+/// The game's crates, as Rust names them.
+const GAME_CRATES: &[&str] = &["viso_game", "viso_game_view"];
+
+/// What a string naming the game holds: its `.vs` library, or a crate's path.
+const GAME_STRINGS: &[&str] = &["viso::game", "viso_game"];
+
+/// The files whose strings may name the game's library, and why.
+const GAME_STRINGS_ALLOWED: &[(&str, &str)] = &[(
+    "crates/dsl/src/diag/codes.rs",
+    "`viso explain`'s examples of the system rules the compiler checks import \
+     their hooks from the official game library",
+)];
+
+/// Every name of the game in the production sources of the crates at
+/// `dirs` under `root`, each as `file:line: what`: the game is an extension
+/// no core crate knows of.
+pub(crate) fn game_names(root: &Path, dirs: &[&str]) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for dir in dirs {
+        let src = root.join(dir).join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        for file in sources(&src)? {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            let parsed = syn::parse_file(&text)
+                .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+            let shown = file
+                .strip_prefix(root)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            let mut names = GameNames {
+                strings: !GAME_STRINGS_ALLOWED.iter().any(|(f, _)| *f == shown),
+                found: Vec::new(),
+            };
+            names.visit_file(&parsed);
+            for (line, what) in names.found {
+                found.push(format!("{shown}:{line}: {what} (the game is an extension)"));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The game's names a file's production code holds, with their lines.
+struct GameNames {
+    /// Whether its strings are read.
+    strings: bool,
+    found: Vec<(usize, String)>,
+}
+
+impl GameNames {
+    fn ident(&mut self, ident: &proc_macro2::Ident) {
+        let name = ident.to_string();
+        if GAME_CRATES.contains(&name.as_str()) {
+            self.found
+                .push((ident.span().start().line, format!("the crate `{name}`")));
+        }
+    }
+
+    fn string(&mut self, value: &str, line: usize) {
+        if self.strings && GAME_STRINGS.iter().any(|g| value.contains(g)) {
+            self.found.push((line, format!("the string {value:?}")));
+        }
+    }
+
+    /// A macro's tokens, which the parse leaves unread.
+    fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Ident(ident) => self.ident(&ident),
+                proc_macro2::TokenTree::Literal(literal) => {
+                    let line = literal.span().start().line;
+                    if let Ok(lit) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
+                        self.string(&lit.value(), line);
+                    }
+                }
+                proc_macro2::TokenTree::Group(group) => self.tokens(group.stream()),
+                proc_macro2::TokenTree::Punct(_) => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for GameNames {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if !item_attrs(item).is_some_and(is_test) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    // Doc comments may tell of the game.
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+        self.ident(ident);
+    }
+
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        self.string(&lit.value(), lit.span().start().line);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        syn::visit::visit_path(self, &mac.path);
+        self.tokens(mac.tokens.clone());
+    }
+}
+
+/// The attributes of `item`, for the kinds test code comes as.
+fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
+    Some(match item {
+        syn::Item::Fn(f) => &f.attrs,
+        syn::Item::Mod(m) => &m.attrs,
+        syn::Item::Impl(i) => &i.attrs,
+        syn::Item::Use(u) => &u.attrs,
+        syn::Item::Const(c) => &c.attrs,
+        syn::Item::Static(s) => &s.attrs,
+        syn::Item::Struct(s) => &s.attrs,
+        syn::Item::Enum(e) => &e.attrs,
+        syn::Item::Trait(t) => &t.attrs,
+        _ => return None,
+    })
+}
+
 /// Whether `attrs` mark test code: `#[cfg(test)]` or `#[test]`.
 pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
@@ -351,19 +481,7 @@ pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
 
 impl<'ast> Visit<'ast> for Paths {
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        let attrs = match item {
-            syn::Item::Fn(f) => &f.attrs,
-            syn::Item::Mod(m) => &m.attrs,
-            syn::Item::Impl(i) => &i.attrs,
-            syn::Item::Use(u) => &u.attrs,
-            syn::Item::Const(c) => &c.attrs,
-            syn::Item::Static(s) => &s.attrs,
-            syn::Item::Struct(s) => &s.attrs,
-            syn::Item::Enum(e) => &e.attrs,
-            syn::Item::Trait(t) => &t.attrs,
-            _ => return syn::visit::visit_item(self, item),
-        };
-        if !is_test(attrs) {
+        if !item_attrs(item).is_some_and(is_test) {
             syn::visit::visit_item(self, item);
         }
     }
@@ -510,5 +628,23 @@ mod tests {
             module_of(src, Path::new("/w/src/paint/glyph.rs")),
             ["paint", "glyph"]
         );
+    }
+
+    #[test]
+    fn the_game_is_found_in_paths_strings_and_macros_but_not_docs_or_tests() {
+        let source = "/// Runs a `viso::game` system.\n\
+             use viso_game::Scheduler;\n\
+             fn f() { let _ = \"viso::game::kit\"; }\n\
+             fn g() { let _ = format!(\"{}\", ::viso_game_view::HOST.binding); }\n\
+             fn h() { println!(\"import viso::game::{{FixedUpdate}}\"); }\n\
+             #[cfg(test)] mod tests { use viso_game::World; }\n";
+        let parsed = syn::parse_file(source).expect("parses");
+        let mut names = GameNames {
+            strings: true,
+            found: Vec::new(),
+        };
+        names.visit_file(&parsed);
+        let lines: Vec<usize> = names.found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [2, 3, 4, 5], "{:?}", names.found);
     }
 }

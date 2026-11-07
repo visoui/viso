@@ -752,6 +752,23 @@ fn check_deps() -> ExitCode {
         Err(why) => violations.push(format!("import scan: {why}")),
     }
     let dirs: Vec<&str> = allowed.values().map(|entry| entry.dir).collect();
+    // The core crates the allowlist keeps from the game (the CLI runs and
+    // bakes games, and may name them).
+    let core: Vec<&str> = allowed
+        .values()
+        .filter(|entry| entry.dir.starts_with("crates/") || entry.dir.starts_with("tools/"))
+        .filter(|entry| {
+            !entry
+                .deps
+                .iter()
+                .any(|dep| *dep == "viso-game" || *dep == "viso-game-view")
+        })
+        .map(|entry| entry.dir)
+        .collect();
+    match imports::game_names(&root, &core) {
+        Ok(found) => violations.extend(found.into_iter().map(|f| format!("GAME IN CORE: {f}"))),
+        Err(why) => violations.push(format!("game scan: {why}")),
+    }
     match thread_scope::check(&root, &dirs) {
         Ok(found) => violations.extend(found),
         Err(why) => violations.push(format!("thread-local scan: {why}")),
