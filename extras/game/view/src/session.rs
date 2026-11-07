@@ -1182,7 +1182,12 @@ pub static HOST: SessionHost = SessionHost {
     mount: mount_host,
     running: running_host,
     stage: stage_host,
-    sheet: Some(crate::sheet::draw),
+    // Only a headless build draws a sheet: another links no raster for it.
+    sheet: if viso_gpu::HEADLESS {
+        Some(crate::sheet::draw)
+    } else {
+        None
+    },
 };
 
 /// A reloaded build linked for a game.

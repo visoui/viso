@@ -12,16 +12,26 @@ use std::time::{Duration, Instant};
 /// with `files` (path and bytes) and depending on this repository's crates by
 /// path.
 pub fn project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    project_with(name, &[], files)
+}
+
+/// [`project`], depending also on each of `extra`'s crates, a name and its
+/// path from the repository's root.
+pub fn project_with(name: &str, extra: &[(&str, &str)], files: &[(&str, &[u8])]) -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let repo = repo.canonicalize().expect("the repository");
     let app = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(name)
         .join("app");
     let crate_path = |name: &str| repo.join("crates").join(name).display().to_string();
+    let extra: String = extra
+        .iter()
+        .map(|(name, path)| format!("{name} = {{ path = {:?} }}\n", repo.join(path).display()))
+        .collect();
     let manifest = format!(
         "[package]\nname = \"{name}-probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
          publish = false\n\n[dependencies]\nviso = {{ path = {:?} }}\n\
-         viso-ui = {{ path = {:?} }}\nviso-view = {{ path = {:?} }}\n\n[workspace]\n",
+         viso-ui = {{ path = {:?} }}\nviso-view = {{ path = {:?} }}\n{extra}\n[workspace]\n",
         crate_path("viso"),
         crate_path("ui"),
         crate_path("view"),

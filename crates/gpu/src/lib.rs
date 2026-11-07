@@ -78,6 +78,11 @@ pub use web::{WebBackend, WebCompiler, WebProgram};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use webgpu::{WebGpuBackend, WebGpuCompiler, WebGpuProgram};
 
+/// Whether this is a headless build, its backend the software raster
+/// drawing to memory (the `headless` feature): what a crate above keeps its
+/// headless-only code behind, so another build links none of it.
+pub const HEADLESS: bool = cfg!(feature = "headless");
+
 /// The concrete GPU backend for this target, selected at compile time.
 ///
 /// There is one [`GpuBackend`] trait for source-level unification, but

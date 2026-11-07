@@ -249,8 +249,9 @@ fn a_sheet_is_the_game_domain_s() {
 #[test]
 #[ignore = "builds a probe app headless"]
 fn a_run_is_drawn_as_a_sheet_of_its_frames() {
-    let app = support::project(
+    let app = support::project_with(
         "test_game_sheet",
+        &[("viso-game-view", "extras/game/view")],
         &[
             (
                 "src/main.rs",
@@ -260,11 +261,9 @@ fn a_run_is_drawn_as_a_sheet_of_its_frames() {
                   fn main() { viso::run::<App>(); }\n",
             ),
             (
+                // The view runs the game: the session host it links draws
+                // the sheet.
                 "src/app.vs",
-                b"export component App { view { Text(\"Hi\") } }\n",
-            ),
-            (
-                "src/game.vs",
                 b"import viso::game::quick::{QuickGame, QuickStart, QuickFrame};\n\
                   import viso::game::{Bundle};\nimport viso::input::InputAxis;\n\
                   import viso::game::kit::{CameraRig, Terrain, Prefab};\n\
@@ -275,7 +274,8 @@ fn a_run_is_drawn_as_a_sheet_of_its_frames() {
                   cx.kit.terrain(Terrain::flat(40.0));\n        \
                   let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(0.0f32, 0.9f32, 0.0f32)));\n        \
                   cx.kit.camera(CameraRig::third_person(h).distance(6.0));\n    }\n    \
-                  action fixed(frame: QuickFrame) { ticks += 1; }\n}\n",
+                  action fixed(frame: QuickFrame) { ticks += 1; }\n}\n\
+                  export component App { view { Text(\"Hi\") } }\n",
             ),
             ("tests/game/walk.tape", b"seed 3\n23: expect Walk.ticks == 24\n"),
         ],
