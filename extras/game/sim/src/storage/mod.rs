@@ -37,6 +37,7 @@ mod tests;
 
 pub use codec::Restored;
 pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
+pub(crate) use hash::Hasher;
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
 pub use page::PageCounts;
 pub use region::{NO_REGION, RegionGrid};

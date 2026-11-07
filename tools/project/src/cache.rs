@@ -52,6 +52,8 @@ pub enum CacheKind {
     Schema,
     /// Web bundling intermediates.
     Web,
+    /// Baked level cells, by the hash of what each is baked from.
+    Bake,
 }
 
 impl CacheKind {
@@ -62,6 +64,7 @@ impl CacheKind {
             CacheKind::Shader => "shader",
             CacheKind::Schema => "schema",
             CacheKind::Web => "web",
+            CacheKind::Bake => "bake",
         }
     }
 
@@ -71,6 +74,7 @@ impl CacheKind {
         CacheKind::Shader,
         CacheKind::Schema,
         CacheKind::Web,
+        CacheKind::Bake,
     ];
 }
 
@@ -166,6 +170,11 @@ impl Layout {
     /// `target/viso/traces/`.
     pub fn traces(&self) -> PathBuf {
         self.viso_dir().join("traces")
+    }
+
+    /// `target/viso/levels/`: the levels `viso game bake` writes.
+    pub fn levels(&self) -> PathBuf {
+        self.viso_dir().join("levels")
     }
 
     /// `target/viso/test/`: what `viso test` runs its cases in.

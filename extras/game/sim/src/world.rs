@@ -262,6 +262,57 @@ impl Bundle {
     pub fn kind(&self) -> Option<BodyKind> {
         self.body.map(|(kind, _)| kind)
     }
+
+    /// Where its centre is placed, if it is.
+    pub fn placed(&self) -> Option<[f32; 3]> {
+        self.at
+    }
+
+    /// A body's half extents.
+    pub fn half_extents(&self) -> Option<[f32; 3]> {
+        self.body.map(|(_, half)| half)
+    }
+
+    /// The Kit model it is drawn as, `auto` resolved by its kind.
+    pub fn drawn_as(&self) -> Model {
+        match self.body {
+            Some((kind, _)) => self.model.resolve(kind),
+            None => self.model,
+        }
+    }
+
+    /// The glTF model's resource id, 0 for none.
+    pub fn asset_id(&self) -> u64 {
+        self.asset
+    }
+
+    /// Writes what it spawns, canonically: the same bytes on every platform
+    /// for bundles that spawn the same rows.
+    pub(crate) fn write_canonical(&self, enc: &mut Encoder) {
+        match self.body {
+            Some((kind, half)) => {
+                enc.write_u8(kind as u8 + 1);
+                half.iter().for_each(|&v| enc.write_f32(v));
+            }
+            None => enc.write_u8(0),
+        }
+        match self.at {
+            Some(at) => {
+                enc.write_bool(true);
+                at.iter().for_each(|&v| enc.write_f32(v));
+            }
+            None => enc.write_bool(false),
+        }
+        enc.write_u64(self.tags);
+        enc.write_varint(self.model as u64);
+        enc.write_u64(self.asset);
+        enc.write_u64(self.key);
+        enc.write_varint(self.parts.len() as u64);
+        for (key, value) in &self.parts {
+            enc.write_varint(key.cast_unsigned());
+            viso_behavior::codec::write_value(enc, value);
+        }
+    }
 }
 
 impl NativeValue for Bundle {

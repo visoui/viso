@@ -32,6 +32,7 @@ const PEEK_WAIT: Duration = Duration::from_secs(10);
 
 pub fn run(ctx: &Context<'_>, command: &GameCommand, out: &mut Output) -> u8 {
     match command {
+        GameCommand::Bake(args) => super::level::bake(ctx, args, out),
         GameCommand::Peek(args) => peek(ctx, args, out),
         GameCommand::Record(args) => record(ctx, args, out),
         GameCommand::Replay(args) => replay(ctx, args, out),

@@ -78,7 +78,13 @@ impl RegionGrid {
     /// The cell of the ground-plane point `(x, z)`, clamped to the grid's
     /// reach.
     pub fn cell_of(&self, x: f32, z: f32) -> (i32, i32) {
-        let axis = |v: f32| ((v / self.cell).floor() as i32).clamp(-REACH, REACH);
+        RegionGrid::cell_at(self.cell, x, z)
+    }
+
+    /// The cell of the ground-plane point `(x, z)` on a grid of `cell`-metre
+    /// cells, clamped to the reach.
+    pub fn cell_at(cell: f32, x: f32, z: f32) -> (i32, i32) {
+        let axis = |v: f32| ((v / cell).floor() as i32).clamp(-REACH, REACH);
         (axis(x), axis(z))
     }
 

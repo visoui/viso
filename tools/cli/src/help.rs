@@ -370,17 +370,24 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "game",
         &[
+            ("viso game bake", "bake the package's scenes into levels"),
             (
                 "viso game peek movement Player.score",
                 "read a state of the running game",
             ),
             (
-                "viso game record movement --output runs/jump.tape",
-                "record ten seconds of play",
-            ),
-            (
                 "viso game replay movement",
                 "replay the last seconds on the reloaded code",
+            ),
+        ],
+    ),
+    (
+        "game bake",
+        &[
+            ("viso game bake", "into target/viso/levels/"),
+            (
+                "viso game bake --out assets/levels",
+                "into a directory of your own",
             ),
         ],
     ),
@@ -877,7 +884,7 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "game",
-        "Both ask the app of this project's running `viso run` session: start one first.",
+        "`peek`, `record` and `replay` ask the app of this project's running `viso run` session: start one first.",
     ),
     (
         "inspect",

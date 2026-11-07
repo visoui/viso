@@ -242,6 +242,8 @@ pub struct Scheduler {
     vm: Vm,
     /// A hash of the module, identifying the build a snapshot came from.
     build: u64,
+    /// The hash of the level played, 0 for none.
+    content: u64,
     clock: Clock,
     budget: Budget,
     /// The fuel the running tick's hooks spent so far, and the last tick's.
@@ -392,6 +394,7 @@ impl Scheduler {
             region_moves: 0,
             profiler: None,
             build: build_hash(&module),
+            content: 0,
             vm,
             hooks: Hooks::of(&module),
             cx: Contexts::new(&world, &stage, schema.actions.len(), clock.fixed_dt()),
@@ -870,6 +873,15 @@ impl Scheduler {
                 ),
             });
         }
+        if tape.content != 0 && tape.content != self.content {
+            return Err(TapeError {
+                line: None,
+                message: format!(
+                    "the tape was recorded on level {:#018x}, the game plays {:#018x}",
+                    tape.content, self.content
+                ),
+            });
+        }
         if let Some(start) = &tape.start
             && Module::decode(start).map(|m| build_hash(&m)) != Ok(self.build)
         {
@@ -973,13 +985,28 @@ impl Scheduler {
     /// Stops recording and returns the tape, of this build and seed, through
     /// the last tick run; `None` when not recording.
     pub fn stop_recording(&mut self) -> Option<InputTape> {
-        Some(self.recorder.take()?.finish(self.build))
+        let mut tape = self.recorder.take()?.finish(self.build);
+        tape.content = self.content;
+        Some(tape)
     }
 
     /// The hash identifying the running build, as a snapshot and a tape
     /// record it.
     pub fn build(&self) -> u64 {
         self.build
+    }
+
+    /// The hash of the level the game plays ([`Level::hash`](crate::Level::hash)),
+    /// 0 for none: what a tape records and rollback peers check beside the
+    /// build.
+    pub fn content(&self) -> u64 {
+        self.content
+    }
+
+    /// Plays level `hash` from here on; the session sets it as it loads
+    /// the level.
+    pub fn set_content(&mut self, hash: u64) {
+        self.content = hash;
     }
 
     /// Maps a replayed or recorded tape onto the running build's actions,

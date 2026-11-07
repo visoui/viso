@@ -327,6 +327,7 @@ const STAGED_KINDS: &[&str] = &[
     "view",
     "brotli",
     "gzip",
+    "level",
 ];
 
 /// What staging `job` from the executable `exe` depends on: the executable

@@ -1,0 +1,201 @@
+//! Baking a scene into a level: its items split by cell, each cell's
+//! entities as runtime rows with cell-local ids, its statics boxed and
+//! batched by mesh, every cell kept by the hash of what it was baked from.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use viso_behavior::{Budget, CellSize, Module, Vm};
+use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_game::level::{self, StaticMesh};
+use viso_game::{Baked, Keyed, Level, NoCache, Scene, SceneKey, Scheduler, Transform};
+
+const SOURCE: &str = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::game::kit::Prefab;
+import viso::game::scene::{Scene, SceneKey};
+import viso::math::Vec3F32;
+
+const YARD: Scene = Scene::new()
+    .static_box(Vec3F32::new(0.0f32, -0.5f32, 0.0f32), Vec3F32::new(30.0f32, 1.0f32, 30.0f32))
+    .static_mesh(Prefab::wall, Vec3F32::new(10.0f32, 1.5f32, 0.0f32))
+    .static_mesh(Prefab::tree, Vec3F32::new(12.0f32, 2.0f32, 3.0f32))
+    .static_mesh(Prefab::wall, Vec3F32::new(20.0f32, 1.5f32, 0.0f32));
+
+const TOWN: Scene = Scene::new()
+    .include(YARD)
+    .prefab(Prefab::villager, Vec3F32::new(4.0f32, 0.85f32, 2.0f32))
+    .prefab(Prefab::villager, Vec3F32::new(VILLAGER_X, 0.85f32, 2.0f32))
+    .entity(Bundle::player().at(Vec3F32::new(1.0f32, 0.9f32, 1.0f32)), SceneKey::new("hero"));
+
+const VILLAGER_X: F32 = 40.0f32;
+
+system Setup implements Startup {
+    state spawned = 0;
+    action startup(cx: GameStart) {
+        spawned = cx.spawn_scene(TOWN);
+    }
+}
+"#;
+
+fn module_of(source: &str, cell: Option<f32>) -> Rc<Module> {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_in(source, &origin, viso_game::natives());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = compiled.behavior.bytecode().expect("verified bytecode");
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    Rc::new(module.with_cell_size(cell.and_then(CellSize::new)))
+}
+
+fn vm(module: &Rc<Module>) -> Vm {
+    let mut vm = Vm::new(module.clone(), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    vm
+}
+
+fn scene(module: &Rc<Module>, name: &str) -> Scene {
+    level::scenes(&mut vm(module))
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, s)| s)
+        .expect("the scene")
+}
+
+fn baked(source: &str, cache: &mut BTreeMap<u64, Vec<u8>>) -> Baked {
+    let module = module_of(source, Some(16.0));
+    level::bake(&module, &scene(&module, "TOWN"), cache).expect("a bake")
+}
+
+fn cell<'l>(level: &'l Level, at: (i32, i32)) -> &'l viso_game::LevelCell {
+    level
+        .cells
+        .iter()
+        .find(|c| c.cell == Some(at))
+        .expect("the cell")
+}
+
+#[test]
+fn the_package_scenes_are_its_scene_constants() {
+    let module = module_of(SOURCE, Some(16.0));
+    let names: Vec<String> = level::scenes(&mut vm(&module))
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, ["YARD", "TOWN"]);
+}
+
+#[test]
+fn a_scene_bakes_into_its_cells_entities_as_rows_and_statics_as_batches() {
+    let level = baked(SOURCE, &mut BTreeMap::new()).level;
+    let cells: Vec<_> = level.cells.iter().map(|c| c.cell).collect();
+    assert_eq!(cells, [Some((0, 0)), Some((1, 0)), Some((2, 0))]);
+
+    let home = cell(&level, (0, 0));
+    assert_eq!(home.image.entities, 2, "a villager and the hero");
+    // The ground, a wall and a tree: cubes in one batch, the tree in another.
+    assert_eq!(home.statics.boxes.len(), 3);
+    let meshes: Vec<_> = home
+        .statics
+        .batches
+        .iter()
+        .map(|b| (b.mesh, b.boxes.clone()))
+        .collect();
+    assert_eq!(
+        meshes,
+        [
+            (StaticMesh::Kit(viso_game::kit::Model::Cube), vec![0, 1]),
+            (StaticMesh::Kit(viso_game::kit::Model::Tree), vec![2]),
+        ]
+    );
+    assert_eq!(home.hlod.len(), 2, "a proxy box a batch");
+    assert_eq!(home.bounds.min[0], -15.0, "the ground's edge");
+    assert!(home.nav.is_empty());
+
+    let east = cell(&level, (1, 0));
+    assert_eq!((east.image.entities, east.statics.boxes.len()), (0, 1));
+    let far = cell(&level, (2, 0));
+    assert_eq!((far.image.entities, far.statics.boxes.len()), (1, 0));
+
+    // Each image holds its cell's rows alone, ids from 0.
+    let (index, hero) = level.key(SceneKey::new("hero")).expect("the hero");
+    assert_eq!(level.cells[index].cell, Some((0, 0)));
+    assert_eq!(hero.index(), 1, "after the villager");
+    let module = module_of(SOURCE, Some(16.0));
+    let game = Scheduler::new(vm(&module)).expect("a game");
+    let (rows, _) = game
+        .world()
+        .store()
+        .restore(&home.image.bytes)
+        .expect("the image restores");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.get::<Keyed>(hero).map(|k| k.key),
+        Some(SceneKey::new("hero").0)
+    );
+    assert_eq!(
+        rows.get::<Transform>(hero).map(|t| t.at.to_array()),
+        Some([1.0, 0.9, 1.0])
+    );
+    // The statics are no rows.
+    assert!(rows.region_of(hero).is_some());
+}
+
+#[test]
+fn a_level_encodes_and_decodes_as_it_was() {
+    let level = baked(SOURCE, &mut BTreeMap::new()).level;
+    let decoded = Level::decode(&level.encode()).expect("a level");
+    assert_eq!(decoded, level);
+    assert_eq!(decoded.hash(), level.hash());
+    let mut bytes = level.encode();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    assert!(Level::decode(&bytes).is_err(), "a cell's hash checks it");
+}
+
+#[test]
+fn a_bake_reuses_the_cells_whose_items_did_not_change() {
+    let mut cache = BTreeMap::new();
+    let first = baked(SOURCE, &mut cache);
+    assert_eq!((first.baked, first.reused), (3, 0));
+    let again = baked(SOURCE, &mut cache);
+    assert_eq!((again.baked, again.reused), (0, 3));
+    assert_eq!(again.level, first.level);
+
+    // The far villager moves within its cell: that cell bakes again.
+    let moved = SOURCE.replace("VILLAGER_X: F32 = 40.0f32", "VILLAGER_X: F32 = 41.0f32");
+    let changed = baked(&moved, &mut cache);
+    assert_eq!((changed.baked, changed.reused), (1, 2));
+    assert_ne!(changed.level.hash(), first.level.hash());
+    assert_eq!(cell(&changed.level, (0, 0)), cell(&first.level, (0, 0)));
+    assert_ne!(
+        cell(&changed.level, (2, 0)).hash,
+        cell(&first.level, (2, 0)).hash
+    );
+
+    // The same bake from nothing gives the same level.
+    let fresh = level::bake(
+        &module_of(&moved, Some(16.0)),
+        &scene(&module_of(&moved, Some(16.0)), "TOWN"),
+        &mut NoCache,
+    )
+    .expect("a bake");
+    assert_eq!(fresh.level.hash(), changed.level.hash());
+}
+
+#[test]
+fn a_world_without_cells_bakes_into_one() {
+    let module = module_of(SOURCE, None);
+    let level = level::bake(&module, &scene(&module, "TOWN"), &mut NoCache)
+        .expect("a bake")
+        .level;
+    assert_eq!(level.cell_size, None);
+    assert_eq!(level.cells.len(), 1);
+    assert_eq!(level.cells[0].image.entities, 3);
+    assert_eq!(level.cells[0].statics.boxes.len(), 4);
+}

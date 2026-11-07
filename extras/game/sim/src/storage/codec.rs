@@ -310,6 +310,35 @@ enum Map {
 impl Store {
     /// The canonical encoding of this revision.
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(true)
+    }
+
+    /// The encoding of this revision's entities alone: its layouts, its
+    /// directory and its tables, no resource and no event. A
+    /// [`restore`](Store::restore) reads it as any other.
+    pub fn encode_rows(&self) -> Vec<u8> {
+        self.encode_with(false)
+    }
+
+    /// A hash of the component and event layouts, by name and fields, in
+    /// registration order: two stores of one hash read each other's rows as
+    /// they are.
+    pub fn layouts_hash(&self) -> u64 {
+        let mut enc = Encoder::new();
+        let reg = &self.registry;
+        for l in &reg.components.layouts {
+            write_layout(&mut enc, l);
+        }
+        enc.write_varint(reg.events.layouts.len() as u64);
+        for l in &reg.events.layouts {
+            write_layout(&mut enc, l);
+        }
+        let mut h = super::hash::Hasher::new(0x006c_6179_6f75_7473);
+        h.bytes(enc.as_bytes());
+        h.finish()
+    }
+
+    fn encode_with(&self, state: bool) -> Vec<u8> {
         let mut enc = Encoder::new();
         enc.write_raw(MAGIC);
         enc.write_varint(self.stamp.0);
@@ -383,6 +412,7 @@ impl Store {
             .resources
             .iter()
             .enumerate()
+            .filter(|_| state)
             .filter_map(|(r, s)| Some((r, s.get().as_ref()?)))
             .collect();
         let mut kept = Vec::new();
@@ -404,6 +434,10 @@ impl Store {
         for (e, q) in self.events.iter().enumerate() {
             let q = q.get();
             let layout = reg.event_layout(EventId(e as u32));
+            if !state {
+                enc.write_varint(0);
+                continue;
+            }
             enc.write_varint(q.len() as u64);
             for (stamp, record) in q.all() {
                 enc.write_varint(stamp.0);

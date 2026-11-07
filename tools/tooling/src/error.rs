@@ -638,6 +638,12 @@ codes! {
         fix: "Fix the fault the game's diagnostics report, then record again.",
         commands: [],
     }
+    GAME_BAKE = DIAGNOSTICS {
+        summary: "A scene did not bake into a level.",
+        explanation: "`viso game bake` and `viso build` bake each `const` of type `Scene` into the cells of `[world] cell_size`; spawning a cell's entities failed (a component that does not fit the package), or the package's natives did not link.",
+        fix: "Fix what the message names in the scene, then bake again.",
+        commands: ["viso game bake"],
+    }
     GAME_ANSWER_INVALID = INTERNAL {
         summary: "The running session's answer did not decode or outgrew a dev frame.",
         explanation: "The dev session answered with a frame the CLI could not decode, or one larger than the dev protocol allows; the CLI and the app speak different protocol versions or the session failed.",

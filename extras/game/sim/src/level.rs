@@ -1,0 +1,488 @@
+//! Levels: a [`Scene`](crate::Scene) baked into cells of `[world]
+//! cell_size`, what a release game loads instead of running the scene.
+//!
+//! Each cell holds:
+//! - a dynamic page image: the rows its entities spawn, in the runtime's
+//!   tables and pages ([`Store::encode_rows`](crate::storage::Store)), with
+//!   cell-local ids, checked against the build by the layouts' hash;
+//! - a static cell: the static geometry as boxes, a collider each, and the
+//!   batches drawing them, by mesh;
+//! - nav tile slots, empty until navigation bakes;
+//! - its bounds, and an HLOD proxy: a box per batch.
+//!
+//! A cell is baked from its items alone, so the bake is incremental: a
+//! [`BakeCache`] keeps each cell's encoding by the hash of what it is baked
+//! from, and a scene changed in one cell bakes that cell again.
+//!
+//! A level's [`hash`](Level::hash) covers every cell's content and the
+//! layouts. It names the content a run is played on, as the build hash names
+//! its code: a tape and a rollback session carry it.
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+use viso_behavior::native::ModelRef;
+use viso_ende::{DecodeError, Decoder, Encoder};
+
+use crate::EntityId;
+use crate::kit::Model;
+use crate::scene::SceneKey;
+use crate::storage::Hasher;
+
+mod bake;
+
+#[cfg(feature = "std")]
+pub use bake::bake_module;
+pub use bake::{BakeError, bake, scenes};
+
+const MAGIC: [u8; 4] = *b"VLV1";
+const CELL_MAGIC: [u8; 4] = *b"VLC1";
+
+/// The bake's own version: a change to what a cell holds bakes every cell
+/// again.
+pub(crate) const BAKE_VERSION: u64 = 1;
+
+/// An axis-aligned box, by its corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Bounds {
+    /// The box holding nothing, which any box grows it to.
+    pub const EMPTY: Bounds = Bounds {
+        min: [f32::INFINITY; 3],
+        max: [f32::NEG_INFINITY; 3],
+    };
+
+    /// The box of centre `at` and half extents `half`.
+    pub fn around(at: [f32; 3], half: [f32; 3]) -> Bounds {
+        Bounds {
+            min: [at[0] - half[0], at[1] - half[1], at[2] - half[2]],
+            max: [at[0] + half[0], at[1] + half[1], at[2] + half[2]],
+        }
+    }
+
+    /// Whether it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        (0..3).any(|i| self.min[i] > self.max[i])
+    }
+
+    /// Grown to hold `other` too.
+    pub fn union(self, other: Bounds) -> Bounds {
+        Bounds {
+            min: core::array::from_fn(|i| self.min[i].min(other.min[i])),
+            max: core::array::from_fn(|i| self.max[i].max(other.max[i])),
+        }
+    }
+
+    fn write(&self, enc: &mut Encoder) {
+        self.min
+            .iter()
+            .chain(&self.max)
+            .for_each(|&v| enc.write_f32(v));
+    }
+
+    fn read(dec: &mut Decoder<'_>) -> Result<Bounds, DecodeError> {
+        let mut v = [0.0f32; 6];
+        for x in &mut v {
+            *x = dec.read_f32()?;
+        }
+        Ok(Bounds {
+            min: [v[0], v[1], v[2]],
+            max: [v[3], v[4], v[5]],
+        })
+    }
+}
+
+/// What a static batch draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticMesh {
+    /// A Kit model.
+    Kit(Model),
+    /// A glTF model.
+    Asset(ModelRef),
+}
+
+impl StaticMesh {
+    fn order(self) -> (u8, u64) {
+        match self {
+            StaticMesh::Kit(model) => (0, model as u64),
+            StaticMesh::Asset(asset) => (1, asset.0),
+        }
+    }
+}
+
+impl Ord for StaticMesh {
+    fn cmp(&self, other: &StaticMesh) -> core::cmp::Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+
+impl PartialOrd for StaticMesh {
+    fn partial_cmp(&self, other: &StaticMesh) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A static cell's boxes of one mesh.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticBatch {
+    pub mesh: StaticMesh,
+    /// The boxes it draws, by index into [`StaticCell::boxes`], ascending.
+    pub boxes: Vec<u32>,
+}
+
+/// A cell's static geometry: no entity, component or page.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StaticCell {
+    /// Each static item's box, in scene order: its placement and collider.
+    pub boxes: Vec<Bounds>,
+    /// The boxes by mesh, ordered by mesh.
+    pub batches: Vec<StaticBatch>,
+}
+
+/// A cell's entities as runtime pages.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PageImage {
+    /// The rows, as [`Store::encode_rows`](crate::storage::Store::encode_rows)
+    /// writes them: ids from 0, local to the cell.
+    pub bytes: Vec<u8>,
+    /// The entities it holds.
+    pub entities: u32,
+}
+
+/// A navigation tile's baked data.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NavTile {
+    pub bytes: Vec<u8>,
+}
+
+/// One baked cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelCell {
+    /// The cell, `None` for the entities with no position.
+    pub cell: Option<(i32, i32)>,
+    /// The hash of what it was baked from: its cache key.
+    pub input: u64,
+    pub bounds: Bounds,
+    pub image: PageImage,
+    pub statics: StaticCell,
+    pub nav: Vec<NavTile>,
+    /// A box per static batch, drawn far away and before the cell is
+    /// resident.
+    pub hlod: Vec<Bounds>,
+    /// The cell-local entity of each scene key it holds, by key.
+    pub keys: Vec<(SceneKey, EntityId)>,
+    /// The hash of its encoding.
+    pub hash: u64,
+}
+
+impl LevelCell {
+    /// The cell as a cache keeps it.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut enc = Encoder::new();
+        self.write(&mut enc);
+        enc.into_bytes()
+    }
+
+    /// A cell [`encode`](LevelCell::encode) wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no cell.
+    pub fn decode(bytes: &[u8]) -> Result<LevelCell, DecodeError> {
+        let mut dec = Decoder::new(bytes);
+        let cell = LevelCell::read(&mut dec, bytes)?;
+        dec.finish()?;
+        Ok(cell)
+    }
+
+    /// Its encoding, its hash set to the encoding's.
+    pub(crate) fn seal(&mut self) -> Vec<u8> {
+        let bytes = self.encode();
+        let tail: [u8; 8] = bytes[bytes.len() - 8..].try_into().expect("8 bytes");
+        self.hash = u64::from_le_bytes(tail);
+        bytes
+    }
+
+    fn write(&self, enc: &mut Encoder) {
+        enc.write_raw(&CELL_MAGIC);
+        let start = enc.as_bytes().len();
+        self.write_body(enc);
+        // The hash closes the cell, over what came before it.
+        let mut h = Hasher::new(BAKE_VERSION);
+        h.bytes(&enc.as_bytes()[start..]);
+        enc.write_u64(h.finish());
+    }
+
+    fn write_body(&self, enc: &mut Encoder) {
+        match self.cell {
+            Some((x, z)) => {
+                enc.write_bool(true);
+                enc.write_varint_signed(i64::from(x));
+                enc.write_varint_signed(i64::from(z));
+            }
+            None => enc.write_bool(false),
+        }
+        enc.write_u64(self.input);
+        self.bounds.write(enc);
+        enc.write_varint(u64::from(self.image.entities));
+        enc.write_bytes(&self.image.bytes);
+        enc.write_varint(self.statics.boxes.len() as u64);
+        for b in &self.statics.boxes {
+            b.write(enc);
+        }
+        enc.write_varint(self.statics.batches.len() as u64);
+        for batch in &self.statics.batches {
+            match batch.mesh {
+                StaticMesh::Kit(model) => {
+                    enc.write_u8(0);
+                    enc.write_varint(model as u64);
+                }
+                StaticMesh::Asset(asset) => {
+                    enc.write_u8(1);
+                    enc.write_u64(asset.0);
+                }
+            }
+            enc.write_varint(batch.boxes.len() as u64);
+            batch
+                .boxes
+                .iter()
+                .for_each(|&b| enc.write_varint(u64::from(b)));
+        }
+        enc.write_varint(self.nav.len() as u64);
+        for tile in &self.nav {
+            enc.write_bytes(&tile.bytes);
+        }
+        enc.write_varint(self.hlod.len() as u64);
+        for b in &self.hlod {
+            b.write(enc);
+        }
+        enc.write_varint(self.keys.len() as u64);
+        for (key, id) in &self.keys {
+            enc.write_u64(key.0);
+            enc.write_varint(u64::from(id.index()));
+            enc.write_varint(u64::from(id.generation()));
+        }
+    }
+
+    fn read(dec: &mut Decoder<'_>, bytes: &[u8]) -> Result<LevelCell, DecodeError> {
+        let offset = dec.position();
+        if *dec.read_array::<4>()? != CELL_MAGIC {
+            return Err(DecodeError::Malformed { offset });
+        }
+        let start = dec.position();
+        let int = |dec: &mut Decoder<'_>| {
+            let at = dec.position();
+            i32::try_from(dec.read_varint_signed()?)
+                .map_err(|_| DecodeError::Malformed { offset: at })
+        };
+        let u32_of = |dec: &mut Decoder<'_>| {
+            let at = dec.position();
+            u32::try_from(dec.read_varint()?).map_err(|_| DecodeError::Malformed { offset: at })
+        };
+        let cell = match dec.read_bool()? {
+            true => Some((int(dec)?, int(dec)?)),
+            false => None,
+        };
+        let input = dec.read_u64()?;
+        let bounds = Bounds::read(dec)?;
+        let entities = u32_of(dec)?;
+        let image = dec.read_bytes()?.to_vec();
+        let n = dec.read_count(usize::MAX)?;
+        let boxes = (0..n)
+            .map(|_| Bounds::read(dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let n = dec.read_count(usize::MAX)?;
+        let mut batches = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            let at = dec.position();
+            let mesh = match dec.read_u8()? {
+                0 => {
+                    let index = i64::try_from(dec.read_varint()?).unwrap_or(-1);
+                    StaticMesh::Kit(
+                        Model::from_index(index).ok_or(DecodeError::Malformed { offset: at })?,
+                    )
+                }
+                1 => StaticMesh::Asset(ModelRef(dec.read_u64()?)),
+                _ => return Err(DecodeError::Malformed { offset: at }),
+            };
+            let k = dec.read_count(boxes.len())?;
+            let mut indices = Vec::with_capacity(k);
+            for _ in 0..k {
+                let at = dec.position();
+                let b = u32_of(dec)?;
+                if b as usize >= boxes.len() {
+                    return Err(DecodeError::Malformed { offset: at });
+                }
+                indices.push(b);
+            }
+            batches.push(StaticBatch {
+                mesh,
+                boxes: indices,
+            });
+        }
+        let n = dec.read_count(usize::MAX)?;
+        let nav = (0..n)
+            .map(|_| {
+                Ok(NavTile {
+                    bytes: dec.read_bytes()?.to_vec(),
+                })
+            })
+            .collect::<Result<Vec<_>, DecodeError>>()?;
+        let n = dec.read_count(usize::MAX)?;
+        let hlod = (0..n)
+            .map(|_| Bounds::read(dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let n = dec.read_count(usize::MAX)?;
+        let mut keys = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            let key = SceneKey(dec.read_u64()?);
+            keys.push((key, EntityId::new(u32_of(dec)?, u32_of(dec)?)));
+        }
+        let end = dec.position();
+        let hash = dec.read_u64()?;
+        let mut h = Hasher::new(BAKE_VERSION);
+        h.bytes(&bytes[start..end]);
+        if h.finish() != hash {
+            return Err(DecodeError::Malformed { offset: end });
+        }
+        Ok(LevelCell {
+            cell,
+            input,
+            bounds,
+            image: PageImage {
+                bytes: image,
+                entities,
+            },
+            statics: StaticCell { boxes, batches },
+            nav,
+            hlod,
+            keys,
+            hash,
+        })
+    }
+}
+
+/// A baked scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+    /// The side of its cells, `None` for a world without cells: one cell
+    /// holds everything.
+    pub cell_size: Option<f32>,
+    /// The hash of the layouts its page images are written in.
+    pub layouts: u64,
+    /// Its cells, by cell (the cell without position first).
+    pub cells: Vec<LevelCell>,
+    hash: u64,
+}
+
+impl Level {
+    /// The level of `cells`, sorted by cell.
+    pub(crate) fn new(cell_size: Option<f32>, layouts: u64, mut cells: Vec<LevelCell>) -> Level {
+        cells.sort_by_key(|c| c.cell);
+        let mut h = Hasher::new(BAKE_VERSION);
+        h.word(u64::from(cell_size.map_or(0, f32::to_bits)));
+        h.word(layouts);
+        for c in &cells {
+            h.word(c.hash);
+        }
+        Level {
+            cell_size,
+            layouts,
+            cells,
+            hash: h.finish(),
+        }
+    }
+
+    /// The hash of its content: the same for the same scene, layouts and
+    /// cell size on every platform.
+    pub fn hash(&self) -> u64 {
+        self.hash
+    }
+
+    /// The cell holding `key`'s entity and the entity's cell-local id.
+    pub fn key(&self, key: SceneKey) -> Option<(usize, EntityId)> {
+        self.cells.iter().enumerate().find_map(|(i, c)| {
+            let at = c.keys.binary_search_by_key(&key, |&(k, _)| k).ok()?;
+            Some((i, c.keys[at].1))
+        })
+    }
+
+    /// The level as a level asset holds it.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut enc = Encoder::new();
+        enc.write_raw(&MAGIC);
+        enc.write_u32(self.cell_size.map_or(0, f32::to_bits));
+        enc.write_u64(self.layouts);
+        enc.write_varint(self.cells.len() as u64);
+        for c in &self.cells {
+            c.write(&mut enc);
+        }
+        enc.into_bytes()
+    }
+
+    /// A level [`encode`](Level::encode) wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes are no level, or a cell's hash does not match it.
+    pub fn decode(bytes: &[u8]) -> Result<Level, DecodeError> {
+        let mut dec = Decoder::new(bytes);
+        if *dec.read_array::<4>()? != MAGIC {
+            return Err(DecodeError::Malformed { offset: 0 });
+        }
+        let bits = dec.read_u32()?;
+        let cell_size = (bits != 0).then(|| f32::from_bits(bits));
+        let layouts = dec.read_u64()?;
+        let n = dec.read_count(usize::MAX)?;
+        let cells = (0..n)
+            .map(|_| LevelCell::read(&mut dec, bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        dec.finish()?;
+        Ok(Level::new(cell_size, layouts, cells))
+    }
+}
+
+/// Where a bake keeps the cells it baked, by the hash of what each is baked
+/// from.
+pub trait BakeCache {
+    /// The cell baked from input `input`, as [`LevelCell::encode`] wrote it.
+    fn get(&mut self, input: u64) -> Option<Vec<u8>>;
+    /// Keeps `cell`, baked from input `input`.
+    fn put(&mut self, input: u64, cell: Vec<u8>);
+}
+
+impl BakeCache for BTreeMap<u64, Vec<u8>> {
+    fn get(&mut self, input: u64) -> Option<Vec<u8>> {
+        BTreeMap::get(self, &input).cloned()
+    }
+
+    fn put(&mut self, input: u64, cell: Vec<u8>) {
+        self.insert(input, cell);
+    }
+}
+
+/// A cache keeping nothing: every cell bakes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoCache;
+
+impl BakeCache for NoCache {
+    fn get(&mut self, _: u64) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn put(&mut self, _: u64, _: Vec<u8>) {}
+}
+
+/// A baked scene and how much of it the cache gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Baked {
+    pub level: Level,
+    /// The cells baked.
+    pub baked: u32,
+    /// The cells the cache had.
+    pub reused: u32,
+}

@@ -390,6 +390,19 @@ fn diverged_games_are_reported_and_foreign_packets_refused() {
     third.advance(1);
     // Player 2 is no player of a two-player session.
     assert_eq!(a.receive(&third.packet_for(0)), Err(PacketError::Peer(2)));
+
+    // A peer on another level is refused before its inputs count.
+    let mut elsewhere = game(&module, 5);
+    elsewhere.set_content(0x1e7e1);
+    let mut c = RollbackSession::new(elsewhere, config(1)).expect("a session");
+    c.advance(1);
+    assert_eq!(
+        a.receive(&c.packet_for(0)),
+        Err(PacketError::Content {
+            expected: 0,
+            found: 0x1e7e1
+        })
+    );
 }
 
 /// A plugin keeping state it saves only at confirmed ticks.
@@ -440,12 +453,14 @@ fn with_ack(packet: &[u8], ack: u64) -> Vec<u8> {
         }
         i + 1
     };
-    // After the tag and the build: the sender, then the acknowledgement.
+    // After the tag, the build and the level: the sender, then the
+    // acknowledgement.
     let sender = packet
         .windows(4)
-        .position(|w| w == b"GNP1")
+        .position(|w| w == b"GNP2")
         .expect("a packet")
         + 4
+        + 8
         + 8;
     let at = past(sender);
     let mut out = packet[..at].to_vec();

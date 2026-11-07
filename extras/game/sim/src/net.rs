@@ -142,6 +142,13 @@ pub enum PacketError {
         /// The sender's.
         found: u64,
     },
+    /// The packet came from a peer playing another level.
+    Content {
+        /// This peer's level hash.
+        expected: u64,
+        /// The sender's.
+        found: u64,
+    },
     /// The sender is not a remote player of this game.
     Peer(u32),
 }
@@ -153,6 +160,10 @@ impl fmt::Display for PacketError {
             PacketError::Build { expected, found } => write!(
                 f,
                 "the packet is from build {found:#018x}, not this game's {expected:#018x}"
+            ),
+            PacketError::Content { expected, found } => write!(
+                f,
+                "the packet is from level {found:#018x}, not this game's {expected:#018x}"
             ),
             PacketError::Peer(peer) => write!(f, "player {peer} is no remote player of this game"),
         }
@@ -243,7 +254,7 @@ impl Track {
 }
 
 /// The tag a packet starts with after its protocol header.
-const MAGIC: [u8; 4] = *b"GNP1";
+const MAGIC: [u8; 4] = *b"GNP2";
 /// The most inputs one packet repeats.
 const PACKET_INPUTS: usize = 128;
 /// The confirmed hashes kept, and how many recent ones a packet carries.
@@ -264,6 +275,8 @@ pub struct RollbackSession {
     game: Scheduler,
     config: SessionConfig,
     build: u64,
+    /// The level hash its peers must play too.
+    content: u64,
     tracks: Vec<Track>,
     /// The snapshot at each tick boundary from the last confirmed one up to
     /// the current tick, exclusive.
@@ -344,6 +357,7 @@ impl RollbackSession {
         };
         Ok(RollbackSession {
             build: game.build(),
+            content: game.content(),
             game,
             tracks: vec![track; config.players as usize],
             saved: VecDeque::new(),
@@ -538,6 +552,7 @@ impl RollbackSession {
         ProtocolTag::current().encode(enc);
         enc.write_raw(&MAGIC);
         enc.write_u64(self.build);
+        enc.write_u64(self.content);
         enc.write_varint(u64::from(self.config.local));
         enc.write_varint(self.tracks[peer as usize].end());
         enc.write_varint(from);
@@ -573,6 +588,7 @@ impl RollbackSession {
             return Err(DecodeError::Malformed { offset }.into());
         }
         let build = dec.read_u64()?;
+        let content = dec.read_u64()?;
         let from = dec.read_varint()?;
         let ack = dec.read_varint()?;
         let first = dec.read_varint()?;
@@ -591,6 +607,12 @@ impl RollbackSession {
             return Err(PacketError::Build {
                 expected: self.build,
                 found: build,
+            });
+        }
+        if content != self.content {
+            return Err(PacketError::Content {
+                expected: self.content,
+                found: content,
             });
         }
         let peer = u32::try_from(from)

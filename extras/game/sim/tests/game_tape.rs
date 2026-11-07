@@ -124,6 +124,7 @@ fn a_malformed_text_tape_names_its_line() {
 fn the_binary_form_round_trips_and_rejects_truncations() {
     let mut tape = InputTape::new(42, 60);
     tape.build = 0xfeed;
+    tape.content = 0xbeef;
     tape.determinism = Determinism::CrossPlatform;
     tape.ticks = 9;
     let jump = tape.action("jump");
@@ -221,6 +222,30 @@ fn a_tape_must_fit_the_build() {
         error.message,
         "the tape steps 30 ticks a second, the build 60"
     );
+}
+
+#[test]
+fn a_tape_names_the_level_it_was_played_on() {
+    let mut live = game(3);
+    live.set_content(0x1e7e1);
+    live.record();
+    live.step(2);
+    let tape = live.stop_recording().expect("recording");
+    assert_eq!(tape.content, 0x1e7e1);
+    assert!(tape.to_text().contains("content 0x000000000001e7e1"));
+    let text = InputTape::parse(&tape.to_text(), 0, 1).expect("a tape");
+    assert_eq!(text.content, tape.content);
+
+    // Another level refuses it; a game on the same one plays it.
+    let error = game(3).play(tape.clone()).expect_err("another level");
+    assert!(
+        error.message.contains("recorded on level"),
+        "{}",
+        error.message
+    );
+    let mut same = game(3);
+    same.set_content(0x1e7e1);
+    same.play(tape).expect("the same level");
 }
 
 #[test]

@@ -38,6 +38,9 @@ use crate::interrupt;
 use crate::output::sayln;
 use crate::output::{Artifact, Output, human};
 
+/// The directory of the levels in a build's output.
+const LEVELS: &str = "levels";
+
 /// How long the command waits for the build between checks for Ctrl-C.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -228,17 +231,30 @@ pub(super) fn stage_loaded(
     let profile = config.profile.value;
 
     // Nothing is compiled from sources that do not check.
-    let (project, page) = match check {
+    let (project, page, levels) = match check {
         Check::Run => {
             let checked = check::package_for(project, &check::Options::target(target), out)?;
             let code = checked.code(out);
             if code != SUCCESS {
                 return Err(code);
             }
-            (checked.project, checked.page)
+            let levels = super::level::bake_package(&checked, &layout, out)?;
+            (checked.project, checked.page, levels)
         }
-        Check::Done => (project, None),
+        Check::Done => (project, None, Vec::new()),
     };
+    if !levels.is_empty() {
+        let (baked, reused): (u32, u32) = levels
+            .iter()
+            .fold((0, 0), |(b, r), l| (b + l.baked, r + l.reused));
+        out.progress(
+            "bake",
+            &format!(
+                "{} levels: {baked} cells baked, {reused} from cache",
+                levels.len()
+            ),
+        );
+    }
     let root = project.root.clone();
     // A `web-dom` or `web-hybrid` app is its page's: the check lowered the
     // root view to it.
@@ -426,7 +442,7 @@ pub(super) fn stage_loaded(
     interrupt::catch();
     let started = Instant::now();
     let staging = job.dir.join("out");
-    let staged = match produce(job, &canonical, out) {
+    let mut staged = match produce(job, &canonical, out) {
         Ok(staged) => staged,
         Err(failure) => {
             // A failed or cancelled build leaves no output that looks whole.
@@ -436,6 +452,20 @@ pub(super) fn stage_loaded(
     };
     if interrupt::count() > 0 {
         return Err(INTERRUPTED);
+    }
+    // The levels ship beside the app, each listed with its hash.
+    if !levels.is_empty() {
+        let dir = staged.out.join(LEVELS);
+        let paths = super::level::write(&levels, &dir)
+            .map_err(|why| out.failure(ENV_BUILD_WRITE, &why, &[]))?;
+        for path in paths {
+            let relative = path
+                .strip_prefix(&staged.out)
+                .unwrap_or(&path)
+                .to_path_buf();
+            staged.artifacts.retain(|(_, p)| *p != relative);
+            staged.artifacts.push(("level", relative));
+        }
     }
     Ok(Built {
         staged,

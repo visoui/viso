@@ -3,7 +3,8 @@
 //!
 //! A tape holds actions and the move vector, never raw keys, so remapping an
 //! `InputMap` leaves it valid. Its header names the run it reproduces: the
-//! world's seed, the build hash, the determinism tier and the tick rate. Its
+//! world's seed, the build hash, the level hash, the determinism tier and the
+//! tick rate. Its
 //! body is the input each tick sees, stored as the changes between
 //! consecutive ticks: an action pressed (held, with a press edge), released
 //! (let go, with a release edge) or set quietly (held or let go without an
@@ -31,7 +32,7 @@
 //!
 //! A range `a..b` applies the change at tick `a` and undoes it at `b`
 //! (`a..=b`: after `b`): a ranged press releases, a ranged move vector
-//! returns to `(0, 0)`. Header lines are `seed`, `build`, `determinism`
+//! returns to `(0, 0)`. Header lines are `seed`, `build`, `content`, `determinism`
 //! (`same_binary` or `cross_platform`), `tick_rate` and `ticks`, the ticks
 //! the tape covers (by default, through its last change).
 
@@ -92,6 +93,10 @@ pub struct InputTape {
     pub seed: u64,
     /// The hash of the build it was recorded on; 0 when written by hand.
     pub build: u64,
+    /// The hash of the level it was recorded on
+    /// ([`Level::hash`](crate::Level::hash)); 0 for none, or when written by
+    /// hand.
+    pub content: u64,
     /// The tier its snapshot hashes agree under.
     pub determinism: Determinism,
     /// The fixed step's ticks a second.
@@ -129,7 +134,7 @@ impl fmt::Display for TapeError {
 impl core::error::Error for TapeError {}
 
 /// The tag a tape blob starts with after its protocol header.
-const MAGIC: [u8; 4] = *b"GTP1";
+const MAGIC: [u8; 4] = *b"GTP2";
 
 impl InputTape {
     /// An empty tape for a run seeded with `seed` at `tick_rate`.
@@ -137,6 +142,7 @@ impl InputTape {
         InputTape {
             seed,
             build: 0,
+            content: 0,
             determinism: Determinism::SameBinary,
             tick_rate,
             ticks: 0,
@@ -171,6 +177,7 @@ impl InputTape {
         enc.write_raw(&MAGIC);
         enc.write_u64(self.seed);
         enc.write_u64(self.build);
+        enc.write_u64(self.content);
         enc.write_u8(match self.determinism {
             Determinism::None => 0,
             Determinism::SameBinary => 1,
@@ -236,6 +243,7 @@ impl InputTape {
         }
         let seed = dec.read_u64()?;
         let build = dec.read_u64()?;
+        let content = dec.read_u64()?;
         let determinism = match dec.read_u8()? {
             0 => Determinism::None,
             1 => Determinism::SameBinary,
@@ -295,6 +303,7 @@ impl InputTape {
         Ok(InputTape {
             seed,
             build,
+            content,
             determinism,
             tick_rate,
             ticks,
@@ -334,6 +343,7 @@ impl InputTape {
                 match key {
                     "seed" => tape.seed = number(value)?,
                     "build" => tape.build = number(value)?,
+                    "content" => tape.content = number(value)?,
                     "ticks" => ticks = Some(number(value)?),
                     "tick_rate" => {
                         tape.tick_rate = u32::try_from(number(value)?)
@@ -413,6 +423,9 @@ impl InputTape {
         let _ = writeln!(out, "seed {}", self.seed);
         if self.build != 0 {
             let _ = writeln!(out, "build 0x{:016x}", self.build);
+        }
+        if self.content != 0 {
+            let _ = writeln!(out, "content 0x{:016x}", self.content);
         }
         let tier = match self.determinism {
             Determinism::CrossPlatform => "cross_platform",

@@ -15,6 +15,7 @@ mod export;
 mod fmt;
 mod game;
 mod inspect;
+mod level;
 mod ios;
 mod lsp;
 mod new;

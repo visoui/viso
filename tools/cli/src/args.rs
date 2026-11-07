@@ -121,7 +121,8 @@ pub enum Command {
     /// Show where each configuration value comes from, or validate it.
     #[command(subcommand)]
     Config(ConfigCommand),
-    /// Read a state of, or record input from, the game `viso run` is playing.
+    /// Bake the package's scenes, or read a state of, record or replay the
+    /// game `viso run` is playing.
     #[command(subcommand)]
     Game(GameCommand),
     /// Inspect the running app: its nodes and their source, what it holds for them, what it drew.
@@ -959,9 +960,12 @@ impl InspectTarget {
     }
 }
 
-/// What `viso game` does with a running game.
+/// What `viso game` does with a running game, or with the package's scenes.
 #[derive(Debug, Subcommand)]
 pub enum GameCommand {
+    /// Bake the package's scenes into levels: each `const` of type `Scene`
+    /// into cells of `[world] cell_size`.
+    Bake(BakeArgs),
     /// Print a state of the running game as JSON.
     Peek(PeekArgs),
     /// Restart the running game's World and record the next stretch of
@@ -970,6 +974,15 @@ pub enum GameCommand {
     /// Run the last seconds of play again on the code running now, as a
     /// logic reload left it.
     Replay(ReplayArgs),
+}
+
+/// Where `viso game bake` writes the levels.
+#[derive(Debug, Args)]
+pub struct BakeArgs {
+    /// The directory to write each level into, as `<SCENE>.vlevel`;
+    /// `target/viso/levels/` by default.
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub out: Option<PathBuf>,
 }
 
 /// What `viso game peek` reads.
@@ -1455,6 +1468,7 @@ impl Command {
             Command::Config(ConfigCommand::Get(_)) => "config get",
             Command::Config(ConfigCommand::Path) => "config path",
             Command::Config(ConfigCommand::Validate) => "config validate",
+            Command::Game(GameCommand::Bake(_)) => "game bake",
             Command::Game(GameCommand::Peek(_)) => "game peek",
             Command::Game(GameCommand::Record(_)) => "game record",
             Command::Game(GameCommand::Replay(_)) => "game replay",

@@ -43,7 +43,7 @@ TEST / DEBUG
   preview     Show generated `.vs` code alone in a sandboxed headless run: only the preview grant, a native outside it faulting `E6103`
   inspect     Inspect the running app: its nodes and their source, what it holds for them, what it drew
   profile     Sample the frames the running app draws: their time, phase by phase, and the work they count
-  game        Read a state of, or record input from, the game `viso run` is playing
+  game        Bake the package's scenes, or read a state of, record or replay the game `viso run` is playing
 
 DELIVERY
   package     Build the app as its platform ships it, signed: an `.app` and `.dmg`, an `.ipa`, an APK and app bundle, an archive and an MSIX
