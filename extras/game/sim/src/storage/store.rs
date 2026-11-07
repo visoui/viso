@@ -133,7 +133,7 @@ const UNSAVED: u64 = 1;
 pub(super) struct Index {
     /// Each component set's slot in `by_set`, by when its first table was
     /// made.
-    sets: BTreeMap<Box<[ComponentId]>, u32>,
+    pub(super) sets: BTreeMap<Box<[ComponentId]>, u32>,
     /// By set's slot, each region's table.
     pub(crate) by_set: Vec<RegionTables>,
     /// The slots in query order: by component set, the sets compared by
@@ -142,7 +142,14 @@ pub(super) struct Index {
     order: Vec<u32>,
     /// By region, each set's table, in query order.
     pub(crate) by_region: BTreeMap<u32, Vec<u32>>,
-    edges: BTreeMap<(u32, ComponentId, bool), u32>,
+    pub(super) edges: BTreeMap<(u32, ComponentId, bool), u32>,
+    /// By set's slot, its tables of dropped regions, which a new region of
+    /// the set takes before a table is made.
+    pub(super) idle: Vec<Vec<u32>>,
+    /// Which tables are where: a value no other layout of any store had,
+    /// taken anew when a region's tables are dropped or taken again, so a
+    /// query that kept its tables finds them again.
+    pub(super) epoch: u64,
 }
 
 impl Index {
@@ -162,9 +169,13 @@ impl RegionTables {
         Some(&self.0[at].1)
     }
 
-    fn insert(&mut self, region: u32, t: u32) {
+    pub(super) fn insert(&mut self, region: u32, t: u32) {
         let at = self.0.partition_point(|&(r, _)| r < region);
         self.0.insert(at, (region, t));
+    }
+
+    pub(super) fn remove(&mut self, region: u32) {
+        self.0.retain(|&(r, _)| r != region);
     }
 
     /// The tables, by region.
@@ -807,6 +818,9 @@ impl Store {
         let place = self.index.sets.get(self.set.as_slice()).copied();
         if let Some(t) = place.and_then(|s| self.index.by_set[s as usize].get(&region)) {
             return *t;
+        }
+        if let Some(t) = place.and_then(|s| self.reuse_table(s, region)) {
+            return t;
         }
         let t = self.tables.len() as u32;
         let index = Arc::make_mut(&mut self.index);
@@ -1640,7 +1654,11 @@ impl Store {
         // emptied is no part of the content.
         let mut regions = Lanes::new(0x52_4547_494f_4e53);
         self.tables.each_region_hash(
-            |region| self.region_hash(region, self.index.by_region[&region].iter(), scratch),
+            // A dropped region's idle tables hold no rows.
+            |region| {
+                let tables = self.index.by_region.get(&region)?;
+                self.region_hash(region, tables.iter(), scratch)
+            },
             |hash| regions.push(hash),
         );
         h.word(regions.finish());

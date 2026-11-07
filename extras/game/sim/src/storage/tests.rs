@@ -1060,8 +1060,8 @@ fn queries_visit_sets_then_regions_and_an_emptied_table_hashes_as_none() {
         (5, 5),
         "each keeps its emptied table"
     );
-    assert_ne!(a.encode(), b.encode());
     assert_eq!(a.hash(), b.hash(), "which is no part of the content");
+    assert_eq!(a.encode(), b.encode(), "nor of the encoding");
 }
 
 #[test]
@@ -1183,4 +1183,130 @@ fn a_template_spawn_is_the_spawn_of_its_records() {
     assert_eq!(copied.hash(), listed.hash());
     assert_eq!(copied.encode(), listed.encode());
     assert_eq!(copied.tables(), listed.tables(), "one table a cell");
+}
+
+/// A gridded store of a few `Pos` rows and `Hit` rows naming them, region
+/// by region.
+fn hits(s: &mut Store, x: f32) -> (EntityId, EntityId) {
+    let a = s.spawn(at(x, 0.0));
+    let b = s.spawn((at(x + 1.0, 0.0), Hit { who: a, damage: 3 }));
+    (a, b)
+}
+
+fn hit_of(s: &Store, id: EntityId) -> Option<EntityId> {
+    s.get::<Hit>(id).map(|h| h.who)
+}
+
+#[test]
+fn a_region_taken_out_and_spliced_back_holds_the_same_rows_under_new_ids() {
+    let (mut s, _) = gridded();
+    s.register::<Hit>().unwrap();
+    let (a, b) = hits(&mut s, 1.0);
+    let (c, d) = hits(&mut s, 21.0);
+    // A hit across regions names nobody once its region is taken out.
+    let across = s.spawn((at(22.0, 0.0), Hit { who: a, damage: 1 }));
+    let before = s.hash();
+    let region = s.region_of(a).unwrap();
+    let image = s.take_rows(Some(region));
+    assert_eq!((image.len(), s.len()), (2, 3));
+    assert!(!s.contains(a) && !s.contains(b));
+    assert_eq!(hit_of(&s, d), Some(c), "the other region is as it was");
+    assert_eq!(hit_of(&s, across), Some(a), "a stale id, found nowhere");
+    assert!(s.get::<Pos>(hit_of(&s, across).unwrap()).is_none());
+    // The image's ids are its own, from 0, its hits through them.
+    let ids: Vec<_> = order(&image).iter().map(|&(id, _)| id).collect();
+    assert_eq!(ids, [EntityId::new(0, 0), EntityId::new(1, 0)]);
+    assert_eq!(hit_of(&image, ids[1]), Some(ids[0]));
+    // It encodes and restores as any store.
+    let (back, _) = s.restore(&image.encode_rows()).unwrap();
+    assert_eq!(back.hash(), image.hash());
+
+    let n = s.splice(&back);
+    assert_eq!((n, s.len()), (2, 5));
+    let spliced: Vec<_> = order(&s)
+        .into_iter()
+        .filter(|&(_, x)| x < 10.0)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(spliced.len(), 2);
+    // New ids (the freed slots, last freed first), the hit through them.
+    assert_eq!(hit_of(&s, spliced[1]), Some(spliced[0]));
+    assert_eq!(s.region_of(spliced[0]), Some(region));
+    assert!(
+        spliced
+            .iter()
+            .all(|id| !matches!(*id, x if x == a || x == b))
+    );
+    assert_ne!(s.hash(), before, "the ids changed");
+    // A second image splices next to the first, row by row.
+    let more = s.restore(&image.encode_rows()).unwrap().0;
+    s.splice(&more);
+    assert_eq!(s.len(), 7);
+    let (back, _) = s.restore(&s.encode()).unwrap();
+    assert_eq!(back.hash(), s.hash());
+}
+
+#[test]
+fn a_splice_into_an_empty_table_shares_the_image_pages() {
+    let (mut s, _) = gridded();
+    s.register::<Hit>().unwrap();
+    for i in 0..300 {
+        s.spawn(at(1.0 + (i % 8) as f32, 0.0));
+    }
+    let image = s.take_rows(Some(RegionGrid::region(0, 0)));
+    let (pages, _) = image.shared_pages(&s);
+    assert_eq!(pages, 0);
+    s.splice(&image);
+    let (shared, total) = image.shared_pages(&s);
+    // Every `Pos` page is shared; the entity pages are new.
+    assert!(shared > 0 && shared < total, "{shared} of {total}");
+    let xs: Vec<f32> = order(&s).iter().map(|&(_, x)| x).collect();
+    let ys: Vec<f32> = order(&image).iter().map(|&(_, x)| x).collect();
+    assert_eq!(xs, ys);
+}
+
+#[test]
+fn dropped_regions_lend_their_tables_to_new_ones_and_the_count_stays_bounded() {
+    let (mut s, _) = gridded();
+    s.register::<Hit>().unwrap();
+    hits(&mut s, -5.0);
+    // A walk east, three regions held at a time.
+    for step in 0..40 {
+        let x = step as f32 * 10.0 + 1.0;
+        hits(&mut s, x);
+        if step >= 3 {
+            let old = RegionGrid::region(step - 3, 0);
+            let image = s.take_rows(Some(old));
+            assert_eq!(image.len(), 2);
+        }
+        assert!(s.tables() <= 2 + 2 * 5, "{} tables at {step}", s.tables());
+    }
+    assert_eq!(s.len(), 2 + 3 * 2);
+    // The world is as one that never held the dropped regions.
+    let (mut fresh, _) = gridded();
+    fresh.register::<Hit>().unwrap();
+    let mut queried = Vec::new();
+    s.each::<Pos>(|_, p| queried.push(p.at.x));
+    hits(&mut fresh, -5.0);
+    for step in 37..40 {
+        hits(&mut fresh, step as f32 * 10.0 + 1.0);
+    }
+    let mut expected = Vec::new();
+    fresh.each::<Pos>(|_, p| expected.push(p.at.x));
+    assert_eq!(queried, expected, "query order is by set, then region");
+    // Emptied by a despawn, a region drops too.
+    let last = order(&s).last().unwrap().0;
+    let gone = s.region_of(last).unwrap();
+    s.each::<Pos>(|_, _| {});
+    let in_gone: Vec<_> = order(&s)
+        .into_iter()
+        .filter(|&(id, _)| s.region_of(id) == Some(gone))
+        .map(|(id, _)| id)
+        .collect();
+    for id in in_gone {
+        s.despawn(id);
+    }
+    assert_eq!(s.drop_empty_regions(), 1);
+    let (back, _) = s.restore(&s.encode()).unwrap();
+    assert_eq!(back.hash(), s.hash());
 }

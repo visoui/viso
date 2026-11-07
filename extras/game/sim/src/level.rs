@@ -41,7 +41,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 2;
+pub(crate) const BAKE_VERSION: u64 = 3;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]

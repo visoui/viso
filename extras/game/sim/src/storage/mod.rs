@@ -28,6 +28,7 @@ mod nodes;
 pub(crate) mod page;
 pub(crate) mod region;
 pub(crate) mod registry;
+mod splice;
 pub(crate) mod store;
 pub(crate) mod table;
 mod template;

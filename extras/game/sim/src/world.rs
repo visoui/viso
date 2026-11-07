@@ -639,6 +639,8 @@ pub struct GameWorld {
     statics: RefCell<statics::StaticLibrary>,
     /// The module's cell size, which places static items in their cells.
     cell_size: Cell<Option<f32>>,
+    /// The entities after the last regroup.
+    grouped: Cell<usize>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -757,6 +759,7 @@ impl GameWorld {
             templates: RefCell::default(),
             statics: RefCell::default(),
             cell_size: Cell::new(None),
+            grouped: Cell::new(0),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -833,6 +836,11 @@ impl GameWorld {
     /// The store: every entity and component, the resources and events.
     pub fn store(&self) -> Ref<'_, Store> {
         self.store.borrow()
+    }
+
+    /// The store, for a write outside any hook.
+    pub(crate) fn store_mut(&self) -> core::cell::RefMut<'_, Store> {
+        self.store.borrow_mut()
     }
 
     /// Puts resource `value` in the world, as a host configuring its Rust
@@ -1815,7 +1823,13 @@ impl GameWorld {
                 }),
             );
         }
-        store.regroup()
+        let moves = store.regroup();
+        // A move or a despawn may have emptied a region: its tables go.
+        if moves > 0 || store.len() < self.grouped.get() {
+            store.drop_empty_regions();
+        }
+        self.grouped.set(store.len());
+        moves
     }
 
     /// Brings `GlobalTransform` in line with `Transform` along `Parent` for

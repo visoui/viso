@@ -11,7 +11,8 @@ use viso_behavior::{ChunkKind, Instance, Module, Vm};
 use viso_ende::Encoder;
 
 use super::{BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, StaticCell};
-use crate::scene::{Scene, SceneItem};
+use crate::Keyed;
+use crate::scene::{Scene, SceneItem, SceneKey};
 use crate::storage::Hasher;
 use crate::world::{Bundle, GameWorld, static_key};
 
@@ -180,18 +181,11 @@ fn bake_cell(
     world.bind_records(module).map_err(failed)?;
     world.begin_start(0);
     let mark = world.open(0, 0);
-    let mut keys = Vec::new();
     let mut bounds = Bounds::EMPTY;
     for &bundle in &items.entities {
-        let id = match world.spawn(bundle.clone()) {
-            Ok(id) => id,
-            Err(e) => {
-                world.close(mark, false);
-                return Err(failed(e.message));
-            }
-        };
-        if let Some(key) = bundle.scene_key() {
-            keys.push((key, id));
+        if let Err(e) = world.spawn(bundle.clone()) {
+            world.close(mark, false);
+            return Err(failed(e.message));
         }
         if let Some(at) = bundle.placed() {
             bounds = bounds.union(Bounds::around(
@@ -204,10 +198,15 @@ fn bake_cell(
     world.commit();
     world.propagate();
     world.group(module.cell_size());
+    // Taken out as a splice would take it again: ids in table and row
+    // order, so an image unloaded unchanged is the image baked.
+    let rows = world.store_mut().take_rows(None);
+    let mut keys = Vec::new();
+    rows.each::<Keyed>(|id, k| keys.push((SceneKey(k.key), id)));
     keys.sort_unstable_by_key(|&(k, _)| k);
     let image = PageImage {
-        bytes: world.store().encode_rows(),
-        entities: items.entities.len() as u32,
+        bytes: rows.encode_rows(),
+        entities: rows.len() as u32,
     };
 
     let statics = StaticCell::of(items.statics.iter().copied());

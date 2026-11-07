@@ -77,6 +77,17 @@ impl TableMeta {
     pub(crate) fn has(&self, component: ComponentId) -> bool {
         self.components.binary_search(&component).is_ok()
     }
+
+    /// The table of its components in `region`.
+    pub(crate) fn in_region(&self, region: u32) -> TableMeta {
+        TableMeta {
+            components: self.components.clone(),
+            column: self.column.clone(),
+            columns: self.columns.clone(),
+            shift: self.shift,
+            region,
+        }
+    }
 }
 
 /// One column of a table: its pages and, if tracked, its row stamps.
@@ -713,6 +724,113 @@ impl Table {
                     into.mark(target, to, kept);
                 }
             }
+        }
+    }
+}
+
+impl Table {
+    /// Takes the rows of `from`, a table of the same components in another
+    /// store of the pool, into this empty one, each entity and each id
+    /// field of the columns `fields` names (by column, the fields' offsets)
+    /// as `map` gives it. The pages of the other columns, and every row
+    /// stamp, are shared as they are; the entity pages and those holding ids
+    /// are written anew at `stamp`. False, taking nothing, if a column is
+    /// tracked in one table and not the other.
+    pub(crate) fn adopt(
+        &mut self,
+        pool: &Pool,
+        from: &Table,
+        stamp: Stamp,
+        fields: &[Vec<u32>],
+        map: &dyn Fn(EntityId) -> EntityId,
+    ) -> bool {
+        debug_assert!(self.len == 0 && self.meta.components == from.meta.components);
+        if (0..self.columns.len()).any(|c| self.col(c).tracked != from.col(c).tracked) {
+            return false;
+        }
+        let mut entities = PageVec::new();
+        for p in 0..from.pages() {
+            let src = from.entity_page(p);
+            let mut page = PageRef::new(pool, src.bytes(), stamp);
+            let ptr = page.write(stamp).ptr_mut().cast::<EntityId>();
+            for (k, &id) in from.entities(p).iter().enumerate() {
+                // SAFETY: the page has room for as many ids as `src`.
+                unsafe { ptr.add(k).write(map(id)) };
+            }
+            entities.push(pool, page);
+        }
+        self.entities = entities;
+        for (c, cell) in self.columns.iter_mut().enumerate() {
+            let src = from.columns[c].get();
+            let column = cell.get_mut();
+            column.stamps = src.stamps.clone();
+            if fields[c].is_empty() {
+                column.pages = src.pages.clone();
+                continue;
+            }
+            let size = self.meta.columns[c].1 as usize;
+            let mut pages = PageVec::new();
+            for (p, s) in src.pages.iter().enumerate() {
+                let mut page = PageRef::new(pool, s.bytes(), stamp);
+                let dst = page.write(stamp).ptr_mut();
+                // SAFETY: the copy is as large as `s`; an untyped copy.
+                unsafe { core::ptr::copy_nonoverlapping(s.ptr(), dst, s.bytes()) };
+                for k in 0..from.page_len(p) {
+                    // SAFETY: row `k` of the page is a record of the column's
+                    // layout, its id fields at `fields[c]`.
+                    unsafe { remap_ids(dst.add(k * size), &fields[c], map) };
+                }
+                pages.push(pool, page);
+            }
+            column.pages = pages;
+        }
+        self.len = from.len;
+        self.first = from.first;
+        true
+    }
+
+    /// Appends the rows of `from`, a table of the same components, as
+    /// `ids` (one a row, in order) at `stamp`, each id field of the columns
+    /// `fields` names as `map` gives it: copied row by row, every row new
+    /// at `stamp`.
+    pub(crate) fn append(
+        &mut self,
+        pool: &Pool,
+        from: &Table,
+        ids: &[EntityId],
+        stamp: Stamp,
+        fields: &[Vec<u32>],
+        map: &dyn Fn(EntityId) -> EntityId,
+    ) {
+        let first = self.push_rows(pool, ids, stamp);
+        let meta = self.meta.clone();
+        for (c, &(_, size)) in meta.columns.iter().enumerate() {
+            for k in 0..from.len {
+                let src = from.row_ptr(c, k);
+                let dst = self.row_ptr_mut(c, first + k, stamp);
+                // SAFETY: records of `size` bytes in distinct pages; the
+                // id fields at `fields[c]`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(src, dst, size as usize);
+                    remap_ids(dst, &fields[c], map);
+                }
+            }
+        }
+    }
+}
+
+/// Rewrites each `EntityId` at `offsets` in the record at `record` as `map`
+/// gives it.
+///
+/// # Safety
+///
+/// `record` is a writable record holding an id at each offset.
+unsafe fn remap_ids(record: *mut u8, offsets: &[u32], map: &dyn Fn(EntityId) -> EntityId) {
+    for &o in offsets {
+        // SAFETY: an id field of the record, maybe unaligned.
+        unsafe {
+            let at = record.add(o as usize).cast::<EntityId>();
+            at.write_unaligned(map(at.read_unaligned()));
         }
     }
 }

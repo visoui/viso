@@ -567,6 +567,8 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     tables: Vec<u32>,
     /// The tables looked at.
     seen: usize,
+    /// The store's layout epoch when it looked.
+    epoch: u64,
     /// The pages `par_pages` hands out, fetched before the work starts.
     fetches: Fetches<D>,
 }
@@ -599,6 +601,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             writes,
             tables: Vec::new(),
             seen: 0,
+            epoch: store.layout_epoch(),
             fetches: Fetches(Vec::new()),
         }
     }
@@ -615,6 +618,12 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     /// Takes in the tables created since it last looked.
     pub(crate) fn update(&mut self, store: &Store) {
+        if self.epoch != store.layout_epoch() {
+            // Tables were dropped or taken again: find them anew.
+            self.tables.clear();
+            self.seen = 0;
+            self.epoch = store.layout_epoch();
+        }
         if self.seen == store.tables.len() {
             return;
         }

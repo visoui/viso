@@ -370,8 +370,9 @@ impl Store {
 
         // The tables, page by page.
         let mut bytes = Vec::new();
-        enc.write_varint(self.tables.len() as u64);
-        for table in self.tables.iter() {
+        // Tables holding no rows are no part of the content.
+        enc.write_varint(self.tables.iter().filter(|t| t.len() > 0).count() as u64);
+        for table in self.tables.iter().filter(|t| t.len() > 0) {
             enc.write_varint(table.meta.components.len() as u64);
             for c in &table.meta.components {
                 enc.write_varint(u64::from(c.0));

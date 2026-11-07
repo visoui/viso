@@ -162,6 +162,9 @@ pub(crate) struct Tables {
     regions: Arc<BTreeMap<u32, u32>>,
     /// The regions and their nodes, by region.
     order: Arc<Vec<(u32, u32)>>,
+    /// The nodes of no region, emptied as their tables moved away, which a
+    /// new region takes before a node is added.
+    idle: Arc<Vec<u32>>,
     /// Nodes no revision holds, shared by the store's revisions: a node
     /// made the store's own is copied into one, so a warm ring of
     /// revisions allocates nothing.
@@ -216,6 +219,7 @@ impl Clone for Tables {
             place: self.place.clone(),
             regions: self.regions.clone(),
             order: self.order.clone(),
+            idle: self.idle.clone(),
             spare: self.spare.clone(),
             opened: Mutex::default(),
         }
@@ -243,6 +247,7 @@ impl Clone for Tables {
         self.place.clone_from(&other.place);
         self.regions.clone_from(&other.regions);
         self.order.clone_from(&other.order);
+        self.idle.clone_from(&other.idle);
     }
 }
 
@@ -266,26 +271,66 @@ impl Tables {
     /// Adds `table` of `region`, returning its id.
     pub(crate) fn push(&mut self, region: u32, table: Table) -> u32 {
         let t = self.place.len() as u32;
-        let n = match self.regions.get(&region) {
-            Some(&n) => n,
-            None => {
-                let n = self.nodes.len() as u32;
-                self.nodes.push(Slot::new(Arc::new(Node {
-                    tables: Vec::new(),
-                    hash: AtomicU64::new(UNHASHED),
-                })));
-                Arc::make_mut(&mut self.regions).insert(region, n);
-                let order = Arc::make_mut(&mut self.order);
-                let at = order.partition_point(|&(r, _)| r < region);
-                order.insert(at, (region, n));
-                n
-            }
-        };
+        let n = self.node_of(region);
         let node = self.node_mut(n);
         node.tables.push(table);
         let s = node.tables.len() as u32 - 1;
         Arc::make_mut(&mut self.place).push((n, s));
         t
+    }
+
+    /// The node of `region`: an idle one or a new one if it has none.
+    fn node_of(&mut self, region: u32) -> u32 {
+        if let Some(&n) = self.regions.get(&region) {
+            return n;
+        }
+        let n = match Arc::make_mut(&mut self.idle).pop() {
+            Some(n) => n,
+            None => {
+                self.nodes.push(Slot::new(Arc::new(Node {
+                    tables: Vec::new(),
+                    hash: AtomicU64::new(UNHASHED),
+                })));
+                self.nodes.len() as u32 - 1
+            }
+        };
+        Arc::make_mut(&mut self.regions).insert(region, n);
+        let order = Arc::make_mut(&mut self.order);
+        let at = order.partition_point(|&(r, _)| r < region);
+        order.insert(at, (region, n));
+        n
+    }
+
+    /// Makes table `t`, in its old region holding no rows, `table` of
+    /// `region`: it moves to that region's node, and a node it leaves
+    /// without tables goes idle.
+    pub(crate) fn move_table(&mut self, t: u32, region: u32, table: Table) {
+        let (n, s) = self.place[t as usize];
+        let node = self.node_mut(n);
+        debug_assert_eq!(node.tables[s as usize].len(), 0, "a table moves empty");
+        node.tables.swap_remove(s as usize);
+        let last = node.tables.len() as u32;
+        let empty = last == 0;
+        let place = Arc::make_mut(&mut self.place);
+        if s < last {
+            // The node's last table took its place.
+            let moved = place
+                .iter()
+                .position(|&p| p == (n, last))
+                .expect("a placed table");
+            place[moved].1 = s;
+        }
+        if empty {
+            let regions = Arc::make_mut(&mut self.regions);
+            regions.retain(|_, &mut m| m != n);
+            Arc::make_mut(&mut self.order).retain(|&(_, m)| m != n);
+            Arc::make_mut(&mut self.idle).push(n);
+        }
+        let to = self.node_of(region);
+        let node = self.node_mut(to);
+        node.tables.push(table);
+        let s = node.tables.len() as u32 - 1;
+        Arc::make_mut(&mut self.place)[t as usize] = (to, s);
     }
 
     /// Tables `a` and `b` (distinct) for a write.
