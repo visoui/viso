@@ -476,14 +476,18 @@ fn a_character_walks_up_a_terrace_but_not_a_wall() {
 /// pair tested for contact.
 fn reference_step(
     b: &mut world::Bodies,
-    statics: &[Arc<crate::level::StaticCell>],
+    statics: &[world::ResidentStatic],
     dt: f32,
     began: &mut Vec<(EntityId, EntityId)>,
 ) {
     let order = b.order.clone();
     let boxes: Vec<_> = statics
         .iter()
-        .flat_map(|c| c.boxes.iter().map(|x| (x.at, x.half)))
+        .flat_map(|c| {
+            let kept = c.data.boxes.iter().enumerate();
+            kept.filter(|(i, _)| !c.removed.contains(*i))
+                .map(|(_, x)| (x.at, x.half))
+        })
         .collect();
     for &slot in &order {
         let slot = slot as usize;
@@ -667,6 +671,19 @@ fn grid_step_equals_testing_every_pair(statics: bool) {
                             None => assert!(world.unload_static(cell)),
                         }
                     }
+                }
+                // Now and then a static box is promoted out of its cell
+                // into a block entity.
+                if tick % 30 == 15 {
+                    let cells = fast.static_cells();
+                    let (_, _, data) = &cells[rng.pick(cells.len() as u64) as usize];
+                    let data = data.as_ref().expect("the data");
+                    let point = data.boxes[rng.pick(data.boxes.len() as u64) as usize].at;
+                    let promoted = [&fast, &slow].map(|world| {
+                        world.begin_tick(tick);
+                        hook(world, 0, |w| w.promote_static_at(point).expect("open"))
+                    });
+                    assert_eq!(promoted[0], promoted[1]);
                 }
             }
             // The same commands to both worlds: spawns early, then walks,

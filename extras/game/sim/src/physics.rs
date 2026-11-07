@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 
 use super::grid::{Bounds, Grid, bounds, cell_at};
 use super::level::StaticCell;
-use super::world::{BlockBox, Bodies, BodyKind, EntityId, GRAVITY};
+use super::world::{BlockBox, Bodies, BodyKind, EntityId, GRAVITY, Removed, ResidentStatic};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::Determinism;
@@ -164,7 +164,7 @@ pub struct StepBodies<'a> {
     pub(super) order: &'a [u32],
     pub(super) movers: &'a [u32],
     pub(super) epoch: u64,
-    pub(super) statics: &'a [Arc<StaticCell>],
+    pub(super) statics: &'a [ResidentStatic],
     pub(super) statics_epoch: u64,
 }
 
@@ -192,9 +192,10 @@ impl<'a> StepBodies<'a> {
     }
 
     /// The resident static cells, by cell: their boxes are blocks, before
-    /// every block body in the order blocks stop a character.
+    /// every block body in the order blocks stop a character, but for those
+    /// removed, which stop nothing.
     #[inline]
-    pub fn statics(&self) -> &'a [Arc<StaticCell>] {
+    pub fn statics(&self) -> &'a [ResidentStatic] {
         self.statics
     }
 
@@ -673,6 +674,8 @@ struct NearScratch {
 #[derive(Debug)]
 struct StaticGrid {
     data: Arc<StaticCell>,
+    /// Its boxes removed as last copied into the flat array.
+    removed: Removed,
     grid: Grid,
     /// Its first box's rank.
     base: u32,
@@ -696,6 +699,7 @@ impl StaticGrid {
         grid.finish();
         StaticGrid {
             data,
+            removed: Removed::default(),
             grid,
             base: 0,
             bounds: all,
@@ -811,10 +815,7 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
                     continue;
                 }
                 lift.clear();
-                let hit = |i: u32| {
-                    let x = g.data.boxes[i as usize];
-                    b.overlap_box(slot, (x.at, x.half), axis)
-                };
+                let hit = |i: u32| b.overlap_box(slot, self.flat[(g.base + i) as usize], axis);
                 let blocked = if g.grid.query(around, lift) {
                     lift.iter().any(|&i| hit(i))
                 } else {
@@ -1017,33 +1018,63 @@ impl Broadphase {
     /// Grids the resident static cells at the step's cell size: a cell kept
     /// resident keeps its grid, one that arrives is gridded, one that left
     /// is dropped. A change makes every rest look again at its blocks.
-    fn prepare_statics(&mut self, statics: &[Arc<StaticCell>], epoch: u64) {
+    fn prepare_statics(&mut self, statics: &[ResidentStatic], epoch: u64) {
         if self.statics_epoch == Some(epoch) && self.statics_cell == self.cell {
             return;
         }
         let cell = self.cell;
         let regrid = self.statics_cell != cell;
+        self.statics_epoch = Some(epoch);
+        self.statics_cell = cell;
+        self.blocks_gen += 1;
+        // The same cells: only the boxes removed since are copied anew.
+        let same_cells = !regrid
+            && self.statics.len() == statics.len()
+            && self
+                .statics
+                .iter()
+                .zip(statics)
+                .all(|(g, r)| Arc::ptr_eq(&g.data, &r.data));
+        if same_cells {
+            for (g, r) in self.statics.iter_mut().zip(statics) {
+                if !g.removed.same(&r.removed) {
+                    g.removed = r.removed.clone();
+                    let at = g.base as usize;
+                    fill_flat(
+                        &mut self.flat[at..at + g.data.boxes.len()],
+                        &g.data,
+                        &g.removed,
+                    );
+                }
+            }
+            return;
+        }
         let mut old = core::mem::take(&mut self.statics);
         let mut base = 0;
-        for data in statics {
+        for r in statics {
             let kept = if regrid {
                 None
             } else {
-                old.iter().position(|g| Arc::ptr_eq(&g.data, data))
+                old.iter().position(|g| Arc::ptr_eq(&g.data, &r.data))
             };
             let mut g = match kept {
                 Some(i) => old.swap_remove(i),
-                None => StaticGrid::new(data.clone(), cell),
+                None => StaticGrid::new(r.data.clone(), cell),
             };
+            g.removed = r.removed.clone();
             g.base = base;
-            base += data.boxes.len() as u32;
+            base += r.data.boxes.len() as u32;
             self.statics.push(g);
         }
         self.static_count = base;
-        self.flat.clear();
+        self.flat.resize(base as usize, REMOVED);
         for g in &self.statics {
-            self.flat
-                .extend(g.data.boxes.iter().map(|x| (x.at, x.half)));
+            let at = g.base as usize;
+            fill_flat(
+                &mut self.flat[at..at + g.data.boxes.len()],
+                &g.data,
+                &g.removed,
+            );
         }
         self.extents.clear();
         self.extents.extend(self.statics.iter().map(|g| g.bounds));
@@ -1056,9 +1087,20 @@ impl Broadphase {
             }
         }
         self.coarse.finish();
-        self.statics_epoch = Some(epoch);
-        self.statics_cell = cell;
-        self.blocks_gen += 1;
+    }
+}
+
+/// A removed static box: no box overlaps it.
+const REMOVED: BlockBox = ([0.0; 3], [f32::NEG_INFINITY; 3]);
+
+/// Copies `data`'s boxes into `flat`, those in `removed` as [`REMOVED`].
+fn fill_flat(flat: &mut [BlockBox], data: &StaticCell, removed: &Removed) {
+    for (i, (to, b)) in flat.iter_mut().zip(&data.boxes).enumerate() {
+        *to = if removed.contains(i) {
+            REMOVED
+        } else {
+            (b.at, b.half)
+        };
     }
 }
 

@@ -152,8 +152,9 @@ pub use viso_behavior::CollisionDelivery;
 pub use world::{
     Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character, Collider,
     EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld,
-    GlobalTransform, Joint, Keyed, NOBODY, Parent, RenderSlot, RenderSlots, STEP_UP, StaticCellKey,
-    StaticCells, Tag, Tags, Transform, Velocity, WorldPhysics,
+    GlobalTransform, Joint, Keyed, NOBODY, Parent, Removed, RenderSlot, RenderSlots, ResidentCell,
+    ResidentStatic, STEP_UP, StaticCellKey, StaticCells, Tag, Tags, Transform, Velocity,
+    WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.

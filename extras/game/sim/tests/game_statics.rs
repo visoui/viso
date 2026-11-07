@@ -223,3 +223,91 @@ system Builder implements FixedUpdate {
     assert_eq!(ground.len(), 1, "the second ground went with the fault");
     assert_eq!(ground[0].half, [10.0, 0.5, 10.0]);
 }
+
+#[test]
+fn a_promoted_static_box_becomes_a_block_entity_and_stops_blocking_as_static() {
+    let mut game = start(
+        r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
+import viso::game::kit::Terrain;
+import viso::game::scene::Scene;
+import viso::math::Vec3F32;
+
+const PILLAR: Scene = Scene::new()
+    .static_box(Vec3F32::new(0.0f32, 2.0f32, 0.0f32), Vec3F32::new(1.0f32, 4.0f32, 1.0f32));
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {
+        cx.kit.terrain(Terrain::flat(20.0));
+        cx.spawn_scene(PILLAR);
+        cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 5.0f32, 0.0f32)));
+    }
+}
+
+system Breaker implements FixedUpdate {
+    state promoted: Option<EntityId> = Option::None;
+    action fixed_update(frame: FixedFrame) {
+        if frame.tick() == 60 {
+            promoted = frame.world.promote_static(Vec3F32::new(0.0f32, 2.0f32, 0.0f32));
+        }
+        if frame.tick() == 61 {
+            match promoted {
+                Option::Some(id) => frame.world.despawn(id),
+                Option::None => {},
+            }
+        }
+    }
+}
+"#,
+    );
+    let hero = game.world().entities()[0];
+    game.step(60);
+    let on_pillar = game.world().position(hero).expect("the hero").y;
+    assert!((on_pillar - 4.9).abs() < 1e-4, "on the pillar: {on_pillar}");
+    let before = game.snapshot();
+
+    game.step(1);
+    // The pillar is an entity now, the box removed from its cell.
+    let cells = game.world().static_cells();
+    let origin = cells
+        .iter()
+        .find(|c| c.0 == Some((0, 0)))
+        .expect("the cell");
+    let removed = game
+        .world()
+        .store()
+        .resource::<viso_game::StaticCells>()
+        .map(|c| {
+            c.cells()
+                .iter()
+                .map(|r| r.removed.iter().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        });
+    assert_eq!(removed, Some(vec![vec![1]]), "the pillar after the ground");
+    assert_eq!(origin.2.as_ref().expect("the data").boxes.len(), 2);
+    assert_eq!(game.world().entities().len(), 2);
+    let mut drawn = Vec::new();
+    game.world().extract_statics(&mut drawn);
+    assert_eq!(drawn.len(), 1, "the ground alone");
+
+    // Despawned, it holds the hero up no more.
+    game.step(60);
+    assert_eq!(game.world().entities().len(), 1);
+    let fell = game.world().position(hero).expect("the hero").y;
+    assert!((fell - 0.9).abs() < 1e-4, "on the ground: {fell}");
+
+    // The mask is the revision's: restoring before the promotion puts the
+    // pillar back, and a decoded snapshot carries it.
+    let after = game.snapshot();
+    let decoded = GameSnapshot::decode(&after.encode()).expect("decodes");
+    assert_eq!(decoded.hash(), after.hash());
+    assert_ne!(after.hash(), before.hash());
+    game.restore(&before);
+    let mut drawn = Vec::new();
+    game.world().extract_statics(&mut drawn);
+    assert_eq!(drawn.len(), 2);
+    game.restore(&decoded);
+    let mut drawn = Vec::new();
+    game.world().extract_statics(&mut drawn);
+    assert_eq!(drawn.len(), 1);
+}

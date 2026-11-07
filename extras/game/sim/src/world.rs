@@ -65,7 +65,7 @@ mod statics;
 
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
-pub use statics::{StaticCellKey, StaticCells};
+pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
@@ -1777,10 +1777,7 @@ impl GameWorld {
     /// Loads the bodies, runs `f` on them in place of the step and writes
     /// back what it changed, as a test steps a reference engine.
     #[cfg(test)]
-    pub(super) fn with_bodies(
-        &self,
-        f: impl FnOnce(&mut Bodies, &[Arc<crate::level::StaticCell>]),
-    ) {
+    pub(super) fn with_bodies(&self, f: impl FnOnce(&mut Bodies, &[ResidentStatic])) {
         let mut store = self.store.borrow_mut();
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
@@ -2177,7 +2174,7 @@ const fn world(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 23] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 24] = [
     query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
@@ -2248,6 +2245,11 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 23] = [
     world(
         viso_behavior::native!(action "teleport" |_cx, this: Obj<GameWorld>, id: EntityId, to: Vec3| -> () {
             this.teleport(id, to.to_array())
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "promote_static" |_cx, this: Obj<GameWorld>, at: Vec3| -> Option<EntityId> {
+            this.promote_static_at(at.to_array())
         }),
     ),
     world(

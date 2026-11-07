@@ -4,6 +4,10 @@
 //! data behind an `Arc` each, by hash, for every revision to share. The
 //! physics step reads the resident cells' boxes as blocks before every block
 //! body.
+//!
+//! A static box a game destroys or picks up is promoted: its bit is set in
+//! its cell's removal mask, a part of the revision, and it is spawned as a
+//! block entity from its baked box and model. It is never demoted.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
@@ -13,9 +17,9 @@ use viso_ende::{Decoder, Encoder};
 
 use viso_behavior::native::NativeError;
 
-use super::{BodyKind, Bundle, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
+use super::{BodyKind, Bundle, EntityId, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
 use crate::kit::Model;
-use crate::level::{StaticCell, StaticMesh};
+use crate::level::{StaticBox, StaticCell, StaticMesh};
 use crate::storage::{RegionGrid, Resource};
 
 /// A static cell's place: its `(x, z)` cell of the world's cell size, or
@@ -28,15 +32,92 @@ pub(crate) fn static_key(cell_size: Option<f32>, at: [f32; 3]) -> (i32, i32) {
     cell_size.map_or((0, 0), |size| RegionGrid::cell_at(size, at[0], at[2]))
 }
 
+/// The boxes promoted out of a resident static cell, a bit each by box:
+/// shared between revisions until one writes it.
+#[derive(Debug, Clone, Default)]
+pub struct Removed(Arc<Vec<u64>>);
+
+impl Removed {
+    /// Whether box `i` was removed.
+    #[inline]
+    pub fn contains(&self, i: usize) -> bool {
+        self.0.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
+
+    /// How many boxes were removed.
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    /// Whether none was.
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
+
+    /// The removed boxes, ascending.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(i, &w)| {
+            (0..64)
+                .filter(move |b| w >> b & 1 == 1)
+                .map(move |b| i * 64 + b)
+        })
+    }
+
+    /// Whether `other` is this one, not a copy: what a reader checks before
+    /// it compares the bits.
+    pub fn same(&self, other: &Removed) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn insert(&mut self, i: usize) {
+        let words = Arc::make_mut(&mut self.0);
+        if words.len() <= i / 64 {
+            words.resize(i / 64 + 1, 0);
+        }
+        words[i / 64] |= 1 << (i % 64);
+    }
+}
+
+impl PartialEq for Removed {
+    fn eq(&self, other: &Removed) -> bool {
+        // Trailing zero words remove nothing.
+        let trim = |w: &[u64]| w.len() - w.iter().rev().take_while(|&&x| x == 0).count();
+        self.same(other) || self.0[..trim(&self.0)] == other.0[..trim(&other.0)]
+    }
+}
+
+impl Eq for Removed {}
+
+/// A static cell resident in a revision: where, its content hash, and the
+/// boxes promoted out of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResidentCell {
+    pub cell: StaticCellKey,
+    pub hash: u64,
+    pub removed: Removed,
+}
+
+/// A resident static cell as the physics step reads it: its data and the
+/// boxes removed from it, which stop nothing.
+#[derive(Debug, Clone)]
+pub struct ResidentStatic {
+    pub data: Arc<StaticCell>,
+    pub removed: Removed,
+}
+
 /// The static cells resident in a revision, by cell, each by its content
-/// hash.
+/// hash with its removal mask.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StaticCells(pub(crate) Vec<(StaticCellKey, u64)>);
+pub struct StaticCells(pub(crate) Vec<ResidentCell>);
 
 impl StaticCells {
-    /// Each resident cell and its content hash, by cell.
-    pub fn cells(&self) -> &[(StaticCellKey, u64)] {
+    /// The resident cells, by cell.
+    pub fn cells(&self) -> &[ResidentCell] {
         &self.0
+    }
+
+    fn at(&self, cell: StaticCellKey) -> Result<usize, usize> {
+        self.0.binary_search_by_key(&cell, |c| c.cell)
     }
 }
 
@@ -50,8 +131,8 @@ impl Resource for StaticCells {
         }
         let mut enc = Encoder::appending(core::mem::take(out));
         enc.write_varint(self.0.len() as u64);
-        for &(cell, hash) in &self.0 {
-            match cell {
+        for c in &self.0 {
+            match c.cell {
                 Some((x, z)) => {
                     enc.write_bool(true);
                     enc.write_varint_signed(i64::from(x));
@@ -59,7 +140,14 @@ impl Resource for StaticCells {
                 }
                 None => enc.write_bool(false),
             }
-            enc.write_u64(hash);
+            enc.write_u64(c.hash);
+            // The removed boxes, each as its distance from the last.
+            enc.write_varint(c.removed.len() as u64);
+            let mut last = 0;
+            for i in c.removed.iter() {
+                enc.write_varint((i - last) as u64);
+                last = i;
+            }
         }
         *out = enc.into_bytes();
         true
@@ -78,12 +166,29 @@ impl Resource for StaticCells {
                 }
                 false => None,
             };
-            cells.push((cell, dec.read_u64().ok()?));
+            let hash = dec.read_u64().ok()?;
+            let k = dec.read_count(1 << 28).ok()?;
+            let mut removed = Removed::default();
+            let mut at = 0usize;
+            for j in 0..k {
+                let step = usize::try_from(dec.read_varint().ok()?).ok()?;
+                // Ascending and once each.
+                if j > 0 && step == 0 {
+                    return None;
+                }
+                at = at.checked_add(step).filter(|&a| a < 1 << 28)?;
+                removed.insert(at);
+            }
+            cells.push(ResidentCell {
+                cell,
+                hash,
+                removed,
+            });
         }
         dec.finish().ok()?;
         cells
             .windows(2)
-            .all(|w| w[0].0 < w[1].0)
+            .all(|w| w[0].cell < w[1].cell)
             .then_some(StaticCells(cells))
     }
 }
@@ -94,8 +199,8 @@ impl Resource for StaticCells {
 pub(crate) struct StaticLibrary {
     cells: BTreeMap<u64, Arc<StaticCell>>,
     /// The resident set the step last resolved, and its data in that order.
-    resolved: Vec<(StaticCellKey, u64)>,
-    pub(crate) resident: Vec<Arc<StaticCell>>,
+    resolved: Vec<ResidentCell>,
+    pub(crate) resident: Vec<ResidentStatic>,
     /// The resident hashes the library does not hold.
     pub(crate) missing: Vec<u64>,
     /// Bumped whenever `resident` changes.
@@ -105,7 +210,7 @@ pub(crate) struct StaticLibrary {
 impl StaticLibrary {
     /// Brings `resident` up to `cells`, the resident set of the revision:
     /// whether it changed.
-    pub(crate) fn resolve(&mut self, cells: &[(StaticCellKey, u64)]) -> bool {
+    pub(crate) fn resolve(&mut self, cells: &[ResidentCell]) -> bool {
         if self.resolved == cells {
             return false;
         }
@@ -113,10 +218,13 @@ impl StaticLibrary {
         self.resolved.extend_from_slice(cells);
         self.resident.clear();
         self.missing.clear();
-        for &(_, hash) in cells {
-            match self.cells.get(&hash) {
-                Some(data) => self.resident.push(data.clone()),
-                None => self.missing.push(hash),
+        for c in cells {
+            match self.cells.get(&c.hash) {
+                Some(data) => self.resident.push(ResidentStatic {
+                    data: data.clone(),
+                    removed: c.removed.clone(),
+                }),
+                None => self.missing.push(c.hash),
             }
         }
         self.epoch += 1;
@@ -133,12 +241,15 @@ impl GameWorld {
     pub fn load_static(&self, cell: StaticCellKey, data: Arc<StaticCell>) {
         let hash = data.hash();
         self.statics.borrow_mut().cells.insert(hash, data);
-        self.write_static_cells(
-            |cells| match cells.binary_search_by_key(&cell, |&(c, _)| c) {
-                Ok(i) => cells[i].1 = hash,
-                Err(i) => cells.insert(i, (cell, hash)),
-            },
-        );
+        let resident = ResidentCell {
+            cell,
+            hash,
+            removed: Removed::default(),
+        };
+        self.write_static_cells(|cells| match cells.at(cell) {
+            Ok(i) => cells.0[i] = resident,
+            Err(i) => cells.0.insert(i, resident),
+        });
     }
 
     /// Makes the static cell at `cell` no longer resident; false if none
@@ -148,19 +259,72 @@ impl GameWorld {
             .store
             .borrow()
             .resource::<StaticCells>()
-            .is_some_and(|c| c.0.binary_search_by_key(&cell, |&(c, _)| c).is_ok());
+            .is_some_and(|c| c.at(cell).is_ok());
         if resident {
             self.write_static_cells(|cells| {
-                if let Ok(i) = cells.binary_search_by_key(&cell, |&(c, _)| c) {
-                    cells.remove(i);
+                if let Ok(i) = cells.at(cell) {
+                    cells.0.remove(i);
                 }
             });
         }
         resident
     }
 
+    /// Promotes the first static box, by cell and then box, that holds
+    /// `point`: the box is removed from its cell and spawned as a block
+    /// entity of its place, size and model, which a game then moves,
+    /// changes or despawns. None if no box holds it. Only in a Simulation
+    /// hook, which a fault undoes.
+    ///
+    /// # Errors
+    ///
+    /// Outside a hook.
+    pub fn promote_static_at(&self, point: [f32; 3]) -> Result<Option<EntityId>, NativeError> {
+        self.writer()?;
+        let holds = |b: &StaticBox| (0..3).all(|k| (point[k] - b.at[k]).abs() <= b.half[k]);
+        let found = self.static_cells().into_iter().find_map(|(cell, _, data)| {
+            let data = data?;
+            let removed = self.removed_of(cell);
+            let i =
+                (0..data.boxes.len()).find(|&i| !removed.contains(i) && holds(&data.boxes[i]))?;
+            Some((cell, data, i))
+        });
+        let Some((cell, data, i)) = found else {
+            return Ok(None);
+        };
+        let b = data.boxes[i];
+        let size = Vec3::from_array(b.half) * 2.0;
+        let mut bundle = Bundle::new(BodyKind::Block, size).at(Vec3::from_array(b.at));
+        let mesh = data
+            .batches
+            .iter()
+            .find(|batch| batch.boxes.binary_search(&(i as u32)).is_ok())
+            .map(|batch| batch.mesh);
+        bundle = match mesh {
+            Some(StaticMesh::Kit(model)) => bundle.model(model),
+            Some(StaticMesh::Asset(asset)) => bundle.asset(asset),
+            None => bundle,
+        };
+        let id = self.spawn(bundle)?;
+        self.write_static_cells(|cells| {
+            if let Ok(c) = cells.at(cell) {
+                cells.0[c].removed.insert(i);
+            }
+        });
+        Ok(Some(id))
+    }
+
+    /// The boxes removed from the resident cell at `cell`.
+    fn removed_of(&self, cell: StaticCellKey) -> Removed {
+        let store = self.store.borrow();
+        let cells = store.resource::<StaticCells>();
+        cells
+            .and_then(|c| c.at(cell).ok().map(|i| c.0[i].removed.clone()))
+            .unwrap_or_default()
+    }
+
     /// Writes the resident set: in the running hook's transaction, if any.
-    fn write_static_cells(&self, f: impl FnOnce(&mut Vec<(StaticCellKey, u64)>)) {
+    fn write_static_cells(&self, f: impl FnOnce(&mut StaticCells)) {
         {
             // An empty set saves nothing, so putting one in changes nothing a
             // revision holds.
@@ -173,11 +337,11 @@ impl GameWorld {
             let id = self.ids.static_cells;
             self.with_txn(|txn| {
                 if let Some(cells) = txn.resource_mut::<StaticCells>(id) {
-                    f(&mut cells.0);
+                    f(cells);
                 }
             });
         } else if let Some(cells) = self.store.borrow_mut().resource_mut::<StaticCells>() {
-            f(&mut cells.0);
+            f(cells);
         }
     }
 
@@ -209,7 +373,17 @@ impl GameWorld {
                 Some(data) => data.with(items),
                 None => StaticCell::of(items),
             };
+            // The boxes it held keep their places, so what was removed of
+            // them stays removed.
+            let removed = self.removed_of(key);
             self.load_static(key, Arc::new(data));
+            if !removed.is_empty() {
+                self.write_static_cells(|cells| {
+                    if let Ok(c) = cells.at(key) {
+                        cells.0[c].removed = removed;
+                    }
+                });
+            }
         }
         Ok(n)
     }
@@ -225,14 +399,14 @@ impl GameWorld {
                 cells
                     .0
                     .iter()
-                    .map(|&(cell, hash)| (cell, hash, library.cells.get(&hash).cloned()))
+                    .map(|c| (c.cell, c.hash, library.cells.get(&c.hash).cloned()))
                     .collect()
             })
     }
 
     /// Whether the resident set differs from `seen`, which then becomes
     /// it: what a view checks each frame before it draws the cells anew.
-    pub fn sync_static_set(&self, seen: &mut Vec<(StaticCellKey, u64)>) -> bool {
+    pub fn sync_static_set(&self, seen: &mut Vec<ResidentCell>) -> bool {
         let store = self.store.borrow();
         let cells = store.resource::<StaticCells>().map_or(&[][..], |c| &c.0);
         if seen.as_slice() == cells {
@@ -246,14 +420,19 @@ impl GameWorld {
     /// Appends each box of the resident static cells to `out` as a body to
     /// draw: a block of no entity, by cell, then batch, then box.
     pub fn extract_statics(&self, out: &mut Vec<Extracted>) {
-        for (_, _, data) in self.static_cells() {
+        for (cell, _, data) in self.static_cells() {
             let Some(data) = data else { continue };
+            let removed = self.removed_of(cell);
             for batch in &data.batches {
                 let (model, asset) = match batch.mesh {
                     StaticMesh::Kit(model) => (model, 0),
                     StaticMesh::Asset(asset) => (Model::Auto, asset.0),
                 };
-                out.extend(batch.boxes.iter().map(|&i| {
+                let kept = batch
+                    .boxes
+                    .iter()
+                    .filter(|&&i| !removed.contains(i as usize));
+                out.extend(kept.map(|&i| {
                     let b = data.boxes[i as usize];
                     Extracted {
                         id: NOBODY,

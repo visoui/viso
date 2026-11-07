@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
-use viso_game::{Extracted, Scheduler, StaticCellKey};
+use viso_game::{Extracted, ResidentCell, Scheduler};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
@@ -486,7 +486,7 @@ pub struct WorldScene {
     shapes: Vec<DebugShape>,
     camera: Option<CameraView>,
     /// The resident static cells as last drawn, and their boxes as bodies.
-    static_set: Vec<(StaticCellKey, u64)>,
+    static_set: Vec<ResidentCell>,
     statics: Vec<Extracted>,
     /// The bodies the last fill changed.
     uploaded: usize,
