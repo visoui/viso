@@ -35,12 +35,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, Ref, RefCell};
 
+use viso_behavior::Value;
 use viso_behavior::native::{
     Determinism, Generic, ModelRef, NativeError, NativeFunction, NativeObject, NativeValue, Obj,
     SchemaTy, TypeKey, TypeParam, Vec3,
 };
 use viso_behavior::schema_enum;
-use viso_behavior::Value;
 use viso_ende::{Decoder, Encoder};
 use viso_math::Vec2;
 
@@ -57,7 +57,7 @@ use alloc::sync::Arc;
 
 mod activity;
 mod bodies;
-mod components;
+pub(crate) mod components;
 mod handle;
 mod query;
 mod records;
@@ -517,6 +517,16 @@ pub(crate) struct Ids {
     pub(crate) static_cells: ResourceId,
 }
 
+impl Ids {
+    /// The components that place an entity.
+    pub(crate) fn placing(&self) -> components::Placing {
+        components::Placing {
+            transform: self.transform,
+            child: Some((self.global, self.parent)),
+        }
+    }
+}
+
 /// A store holding no entity, the built-in components and resources
 /// registered first.
 pub(crate) fn fresh_store() -> (Store, Ids) {
@@ -965,6 +975,39 @@ impl GameWorld {
         let mut out = Vec::new();
         self.each_tagged(tag.bit(), |id| out.push(id));
         out
+    }
+
+    /// The live entities placed within `min..=max`, in query order: a root
+    /// by its `Transform`, a child by its `GlobalTransform` (as of the last
+    /// propagation). Each page's bounds are cached until it is written, so
+    /// a page out of the box costs one comparison and its rows are not read.
+    pub fn within(&self, min: Vec3, max: Vec3) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        self.each_within(min, max, |id| out.push(id));
+        out
+    }
+
+    /// Calls `f` with every live entity [`within`](Self::within) the box.
+    pub(crate) fn each_within(&self, min: Vec3, max: Vec3, mut f: impl FnMut(EntityId)) {
+        let store = self.store.borrow();
+        let placing = self.ids.placing();
+        for t in store.matching(&[], &[]) {
+            let table = &store.tables[t.0 as usize];
+            let Some(column) = placing.column(table) else {
+                continue;
+            };
+            for p in 0..table.pages() {
+                match placing.page_bounds(table, column, p) {
+                    Some(b) if components::meets(b, min, max) => {}
+                    _ => continue,
+                }
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    if components::within(placing.at(table, column, p, r), min, max) {
+                        f(id);
+                    }
+                }
+            }
+        }
     }
 
     /// Calls `f` with every live entity holding a tag of `bits`, in query
@@ -2287,7 +2330,7 @@ const fn world(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 24] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 25] = [
     query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
@@ -2328,6 +2371,11 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 24] = [
     world(
         viso_behavior::native!(fn "tagged" |_cx, this: Obj<GameWorld>, tag: Tag| -> Vec<EntityId> {
             Ok(this.tagged(tag))
+        }),
+    ),
+    world(
+        viso_behavior::native!(fn "within" |_cx, this: Obj<GameWorld>, min: Vec3, max: Vec3| -> Vec<EntityId> {
+            Ok(this.within(min, max))
         }),
     ),
     world(

@@ -449,6 +449,29 @@ impl Table {
         &self.entities[p]
     }
 
+    /// The least and greatest x, y, z over page `p` of the `Vec3` at
+    /// `offset` in `column`'s records, cached on the page until it is
+    /// written, so revisions sharing it share them. `None` for no rows.
+    ///
+    /// # Safety
+    ///
+    /// `column`'s records hold three `F32` at `offset`.
+    pub(crate) unsafe fn page_bounds(
+        &self,
+        column: usize,
+        offset: u32,
+        p: usize,
+    ) -> Option<[f32; 6]> {
+        let size = self.meta.columns[column].1 as usize;
+        debug_assert!(offset as usize + 12 <= size);
+        // SAFETY: the page's first `page_len` records are written, each with
+        // three `F32` at `offset` (the caller's).
+        unsafe {
+            self.column_page(column, p)
+                .bounds(offset, size, self.page_len(p) as u32)
+        }
+    }
+
     pub(crate) fn column_page(&self, column: usize, p: usize) -> &PageRef {
         &self.col(column).pages[p]
     }

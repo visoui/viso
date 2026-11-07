@@ -23,13 +23,13 @@ use core::marker::PhantomData;
 use viso_behavior::kernel::{BoundKernel, KernelFault, Rows, Scalar, Side};
 use viso_behavior::native::{
     Applied, Generic, KernelFn, NativeCx, NativeError, NativeFunction, NativeObject, Obj, TypeArg,
-    TypeKey, TypeKeys, TypeParam,
+    TypeKey, TypeKeys, TypeParam, Vec3,
 };
 use viso_behavior::{FaultKind, Value};
 
-use super::Tags;
 use super::records::{COMPONENT_DERIVE, RecordLayout};
 use super::{EntityId, GameWorld, Tag, world};
+use super::{Tags, components};
 use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
 
 /// A query of `.vs` component records: the records each row holds, in the
@@ -44,6 +44,8 @@ pub struct GameQuery {
     changed: bool,
     /// Whether it yields the rows of every region, active or not.
     all_regions: bool,
+    /// The box a kept row is placed within.
+    within: Option<(Vec3, Vec3)>,
 }
 
 impl NativeObject for GameQuery {
@@ -60,6 +62,7 @@ impl GameQuery {
             tag: self.tag,
             changed: self.changed,
             all_regions: self.all_regions,
+            within: self.within,
         };
         f(&mut q);
         q
@@ -116,9 +119,35 @@ impl GameQuery {
         }
     }
 
+    /// Whether a row of page `p` of `t` may be kept: the page's cached
+    /// bounds meet the box, if the query has one; an unplaced table's
+    /// rows are never within it.
+    fn keeps_page(&self, store: &Store, t: TableId, p: usize) -> bool {
+        let Some((min, max)) = self.within else {
+            return true;
+        };
+        let placing = self.world.ids.placing();
+        let table = &store.tables[t.0 as usize];
+        placing.column(table).is_some_and(|column| {
+            placing
+                .page_bounds(table, column, p)
+                .is_some_and(|b| components::meets(b, min, max))
+        })
+    }
+
     /// Whether row `r` of page `p` of `t` is kept by the row filters,
     /// `since` where `t`'s rows are new from.
     fn keeps(&self, store: &Store, t: TableId, p: usize, r: usize, since: Option<Stamp>) -> bool {
+        if let Some((min, max)) = self.within {
+            let placing = self.world.ids.placing();
+            let raw = &store.tables[t.0 as usize];
+            let placed = placing
+                .column(raw)
+                .is_some_and(|c| components::within(placing.at(raw, c, p, r), min, max));
+            if !placed {
+                return false;
+            }
+        }
         let table = store.table(t);
         if let Some(bits) = self.tag {
             let tags = table.column::<Tags>(p).unwrap_or_default();
@@ -155,7 +184,11 @@ impl GameQuery {
         self.each_table(&store, |t, since| {
             let table = store.table(t);
             for p in 0..table.pages() {
-                if self.tag.is_none() && (!self.changed || since.is_none()) {
+                if !self.keeps_page(&store, t, p) {
+                    continue;
+                }
+                if self.tag.is_none() && self.within.is_none() && (!self.changed || since.is_none())
+                {
                     n += table.page_len(p) as i64;
                     continue;
                 }
@@ -179,6 +212,9 @@ impl GameQuery {
         self.each_table(&store, |t, since| {
             let table = store.table(t);
             for p in 0..table.pages() {
+                if !self.keeps_page(&store, t, p) {
+                    continue;
+                }
                 for (r, &id) in table.entities(p).iter().enumerate() {
                     if !self.keeps(&store, t, p, r, since) {
                         continue;
@@ -255,6 +291,8 @@ impl GameQuery {
             sinces.push(since);
         });
         let tags = world.ids.tags;
+        let placing = world.ids.placing();
+        let within = self.within;
         let cost = kernel.cost();
         // The kernel compiled to Rust when the build installed its code.
         let code = cx.kernel_code(closure.func);
@@ -266,43 +304,69 @@ impl GameQuery {
         // loads and stores within them; the fresh pages are distinct from
         // the old, and every row a filter drops gets its old record back.
         let done = unsafe {
-            txn.update_columns(&tables, &reads, &writes, |i, table, p, ins, outs| {
-                let rows = table.page_len(p);
-                cx.spend(rows as u64 * cost)?;
-                let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
-                    at: ins.get(i).copied().unwrap_or(core::ptr::null()),
-                    stride: sizes.get(i).copied().unwrap_or(0),
-                });
-                let outputs: [Rows<*mut u8>; 8] = core::array::from_fn(|o| Rows {
-                    at: outs.get(o).copied().unwrap_or(core::ptr::null_mut()),
-                    stride: writes.get(o).map_or(0, |&w| sizes[w]),
-                });
-                let ran = match code {
-                    Some(code) => kernel.run_code(code, &scratch, rows, &inputs, &outputs),
-                    None => kernel.run(&mut scratch, rows, &inputs, &outputs),
-                };
-                if let Err(e) = ran {
-                    fault = Some((table.entities(p)[e.row], e));
-                    return Err(NativeError::new("fault"));
-                }
-                let since = sinces[i];
-                if self.tag.is_some() || (self.changed && since.is_some()) {
-                    for r in 0..rows {
-                        if keeps_raw(table, p, r, tags, self.tag, &reads, since, self.changed) {
-                            continue;
-                        }
-                        for (o, &w) in writes.iter().enumerate() {
-                            let size = sizes[w];
-                            core::ptr::copy_nonoverlapping(
-                                ins[w].add(r * size),
-                                outs[o].add(r * size),
-                                size,
-                            );
+            txn.update_columns(
+                &tables,
+                &reads,
+                &writes,
+                |table, p| {
+                    // A page out of the box is not run, nor copied.
+                    within.is_none_or(|(min, max)| {
+                        placing.column(table).is_some_and(|c| {
+                            placing
+                                .page_bounds(table, c, p)
+                                .is_some_and(|b| components::meets(b, min, max))
+                        })
+                    })
+                },
+                |i, table, p, ins, outs| {
+                    let rows = table.page_len(p);
+                    cx.spend(rows as u64 * cost)?;
+                    let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
+                        at: ins.get(i).copied().unwrap_or(core::ptr::null()),
+                        stride: sizes.get(i).copied().unwrap_or(0),
+                    });
+                    let outputs: [Rows<*mut u8>; 8] = core::array::from_fn(|o| Rows {
+                        at: outs.get(o).copied().unwrap_or(core::ptr::null_mut()),
+                        stride: writes.get(o).map_or(0, |&w| sizes[w]),
+                    });
+                    let ran = match code {
+                        Some(code) => kernel.run_code(code, &scratch, rows, &inputs, &outputs),
+                        None => kernel.run(&mut scratch, rows, &inputs, &outputs),
+                    };
+                    if let Err(e) = ran {
+                        fault = Some((table.entities(p)[e.row], e));
+                        return Err(NativeError::new("fault"));
+                    }
+                    let since = sinces[i];
+                    if self.tag.is_some() || within.is_some() || (self.changed && since.is_some()) {
+                        let placed = within.map(|(min, max)| (min, max, placing));
+                        for r in 0..rows {
+                            if keeps_raw(
+                                table,
+                                p,
+                                r,
+                                tags,
+                                self.tag,
+                                &reads,
+                                since,
+                                self.changed,
+                                placed,
+                            ) {
+                                continue;
+                            }
+                            for (o, &w) in writes.iter().enumerate() {
+                                let size = sizes[w];
+                                core::ptr::copy_nonoverlapping(
+                                    ins[w].add(r * size),
+                                    outs[o].add(r * size),
+                                    size,
+                                );
+                            }
                         }
                     }
-                }
-                Ok(())
-            })
+                    Ok(())
+                },
+            )
         };
         *world.update_tables.borrow_mut() = tables;
         *world.update_sinces.borrow_mut() = sinces;
@@ -376,7 +440,16 @@ fn keeps_raw(
     reads: &[ComponentId],
     since: Option<Stamp>,
     changed: bool,
+    within: Option<(Vec3, Vec3, components::Placing)>,
 ) -> bool {
+    if let Some((min, max, placing)) = within {
+        let placed = placing
+            .column(table)
+            .is_some_and(|c| components::within(placing.at(table, c, p, r), min, max));
+        if !placed {
+            return false;
+        }
+    }
     if let Some(bits) = tag {
         let Some(column) = table.meta.column(tags) else {
             return false;
@@ -503,6 +576,7 @@ pub(super) const QUERY: NativeFunction = world(
                 tag: None,
                 changed: false,
                 all_regions: false,
+                within: None,
             }),
             PhantomData,
         ))
@@ -511,7 +585,7 @@ pub(super) const QUERY: NativeFunction = world(
 );
 
 /// A query's methods.
-pub(crate) static QUERY_METHODS: [NativeFunction; 8] = [
+pub(crate) static QUERY_METHODS: [NativeFunction; 9] = [
     world(
         viso_behavior::native!(fn "with" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
@@ -537,6 +611,11 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 8] = [
     world(
         viso_behavior::native!(fn "changed" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(Obj::new(this.filtered(|q| q.changed = true)), PhantomData))
+        }),
+    ),
+    world(
+        viso_behavior::native!(fn "within" |_cx, this: Obj<GameQuery>, min: Vec3, max: Vec3| -> Applied<GameQuery, TypeArg<0>> {
+            Ok(Applied(Obj::new(this.filtered(|q| q.within = Some((min, max)))), PhantomData))
         }),
     ),
     world(

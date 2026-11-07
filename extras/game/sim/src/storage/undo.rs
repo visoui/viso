@@ -491,7 +491,7 @@ impl<'a> Txn<'a> {
     }
 
     /// Writes some columns of the tables `tables` anew, page by page: for
-    /// each page, `page` gets the table, the page's index and rows, the
+    /// each page `keep` keeps, `page` gets the table, the page's index and rows, the
     /// pages of each of `reads` as they are, and for each of `writes` (an
     /// index into `reads`) a fresh copy to write. A fresh page whose records
     /// all stayed the same is dropped; the others are swapped in once every
@@ -507,6 +507,7 @@ impl<'a> Txn<'a> {
         tables: &[u32],
         reads: &[ComponentId],
         writes: &[usize],
+        mut keep: impl FnMut(&Table, usize) -> bool,
         mut page: impl FnMut(usize, &Table, usize, &[*const u8], &[*mut u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         const MAX: usize = 8;
@@ -526,6 +527,9 @@ impl<'a> Txn<'a> {
                     .expect("the query's tables hold its columns");
             }
             for p in 0..table.pages() {
+                if !keep(table, p) {
+                    continue;
+                }
                 let rows = table.page_len(p);
                 let mut ins = [core::ptr::null::<u8>(); MAX];
                 for i in 0..reads.len() {

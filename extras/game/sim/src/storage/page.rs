@@ -1,7 +1,8 @@
 //! Pages: the unit a revision shares, a write copies and a hash caches.
 //!
 //! A page is one allocation: a header (reference count, its pool, cached
-//! hash, write stamp, size, length) and its 16-byte blocks. Pages come from
+//! hash and position bounds, write stamp, size, length) and its 16-byte
+//! blocks. Pages come from
 //! the world's pool, by size class, and a page whose last reference drops
 //! goes back to it, so a warm tick that copies pages allocates nothing.
 
@@ -9,7 +10,7 @@ use alloc::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::Mutex;
 
 use super::Stamp;
@@ -31,9 +32,24 @@ struct Header {
     /// While it is free, the next free page: a pointer, not an integer, so
     /// it keeps its provenance. In the header's padding.
     next: UnsafeCell<*mut Header>,
+    /// What [`bounds`](Self::bounds) are of: 0 until computed after the
+    /// last write, else the field's offset and the rows (see `bounds_key`).
+    bounds_of: AtomicU64,
+    /// The least and greatest x, y, z of a `Vec3` field over its first rows,
+    /// as `f32` bits.
+    bounds: [AtomicU32; 6],
 }
 
-const _: () = assert!(core::mem::size_of::<Header>() == 48);
+const _: () = assert!(core::mem::size_of::<Header>() == 80);
+
+/// A page's bounds key while a reader writes the bounds.
+const LOCKED: u64 = u64::MAX;
+
+/// What a page's cached bounds are of: a field at `offset`, over `rows`
+/// rows. Never 0 or [`LOCKED`].
+fn bounds_key(offset: u32, rows: u32) -> u64 {
+    (u64::from(offset) + 1) << 32 | u64::from(rows)
+}
 
 const HEADER: usize = core::mem::size_of::<Header>();
 
@@ -64,6 +80,7 @@ impl PageRef {
             (*h).pool = Arc::as_ptr(&pool.0);
             (*h).refs.store(1, Ordering::Relaxed);
             (*h).hash.store(0, Ordering::Relaxed);
+            (*h).bounds_of.store(0, Ordering::Relaxed);
             *(*h).stamp.get() = stamp.0;
             *(*h).len.get() = 0;
         }
@@ -127,7 +144,67 @@ impl PageRef {
         // SAFETY: unique, so the header's cells are ours.
         unsafe { *self.header().stamp.get() = stamp.0 };
         self.header().hash.store(hash, Ordering::Relaxed);
+        self.header().bounds_of.store(0, Ordering::Relaxed);
         self.pool_ref().written.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// The least and greatest x, y, z of the `Vec3` (three `F32`) at
+    /// `offset` in each of its first `rows` records of `stride` bytes,
+    /// cached until its next write: revisions sharing the page share it.
+    /// `None` for no rows.
+    ///
+    /// # Safety
+    ///
+    /// Its first `rows` records of `stride` bytes are initialized, each with
+    /// three `F32` at `offset`.
+    pub(crate) unsafe fn bounds(&self, offset: u32, stride: usize, rows: u32) -> Option<[f32; 6]> {
+        if rows == 0 {
+            return None;
+        }
+        let h = self.header();
+        let key = bounds_key(offset, rows);
+        // A seqlock: the key, then the values, then the key again; a writer
+        // locks the key first, so a reader never takes half of two writes.
+        if h.bounds_of.load(Ordering::Acquire) == key {
+            let b: [f32; 6] =
+                core::array::from_fn(|i| f32::from_bits(h.bounds[i].load(Ordering::Relaxed)));
+            fence(Ordering::Acquire);
+            if h.bounds_of.load(Ordering::Relaxed) == key {
+                return Some(b);
+            }
+        }
+        let mut b = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for r in 0..rows as usize {
+            // SAFETY: the caller's: three `F32` at `offset` in record `r`.
+            let at = unsafe { self.ptr().add(r * stride + offset as usize).cast::<f32>() };
+            for k in 0..3 {
+                // SAFETY: as above.
+                let v = unsafe { at.add(k).read_unaligned() };
+                // A NaN widens nothing: no point is within anything of it.
+                b[k] = b[k].min(v);
+                b[k + 3] = b[k + 3].max(v);
+            }
+        }
+        let held = h.bounds_of.load(Ordering::Relaxed);
+        if held != LOCKED
+            && h.bounds_of
+                .compare_exchange(held, LOCKED, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            fence(Ordering::Release);
+            for (i, v) in b.iter().enumerate() {
+                h.bounds[i].store(v.to_bits(), Ordering::Relaxed);
+            }
+            h.bounds_of.store(key, Ordering::Release);
+        }
+        Some(b)
     }
 
     /// Its cached hash, or 0.
@@ -178,6 +255,7 @@ impl PageRef {
             *at = stamp.0;
         }
         self.header().hash.store(0, Ordering::Relaxed);
+        self.header().bounds_of.store(0, Ordering::Relaxed);
         PageMut(self)
     }
 }
@@ -589,6 +667,8 @@ impl PoolInner {
                 next: UnsafeCell::new(core::ptr::null_mut()),
                 blocks,
                 len: UnsafeCell::new(0),
+                bounds_of: AtomicU64::new(0),
+                bounds: Default::default(),
             })
         };
         page
@@ -643,6 +723,57 @@ mod tests {
             let scan = (0..CLASSES).find(|&c| class_blocks(c) >= blocks).unwrap();
             assert_eq!(class_of(blocks), scan, "{blocks}");
         }
+    }
+
+    #[test]
+    fn a_pages_bounds_are_cached_until_its_next_write_and_shared_with_its_copies() {
+        let pool = Pool::default();
+        // Two records of 16 bytes, a `Vec3` at 4.
+        let mut a = PageRef::new(&pool, 32, Stamp(1));
+        let put = |page: &mut PageRef, stamp: u64, xs: [[f32; 3]; 2]| {
+            let mut w = page.write(Stamp(stamp));
+            for (r, x) in xs.iter().enumerate() {
+                for (k, v) in x.iter().enumerate() {
+                    // SAFETY: within the page's 32 bytes.
+                    unsafe {
+                        w.ptr_mut()
+                            .add(r * 16 + 4 + k * 4)
+                            .cast::<f32>()
+                            .write_unaligned(*v)
+                    };
+                }
+            }
+        };
+        put(&mut a, 1, [[1.0, 2.0, 3.0], [-1.0, 5.0, f32::NAN]]);
+        // SAFETY: two records of 16 bytes, three `F32` at 4.
+        let bounds = |p: &PageRef, rows| unsafe { p.bounds(4, 16, rows) };
+        assert_eq!(bounds(&a, 0), None);
+        assert_eq!(
+            bounds(&a, 2),
+            Some([-1.0, 2.0, 3.0, 1.0, 5.0, 3.0]),
+            "NaN widens nothing"
+        );
+        assert_eq!(
+            bounds(&a, 1),
+            Some([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]),
+            "keyed by rows"
+        );
+        // Cached: bytes changed behind the page's back are not read again.
+        // SAFETY: unique; within the page.
+        unsafe {
+            a.ptr()
+                .cast_mut()
+                .add(4)
+                .cast::<f32>()
+                .write_unaligned(-9.0)
+        };
+        assert_eq!(bounds(&a, 1), Some([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]));
+        // A copy sharing the page shares them; a write drops them.
+        let b = a.clone();
+        assert_eq!(bounds(&b, 1), Some([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]));
+        put(&mut a, 2, [[7.0, 7.0, 7.0], [8.0, 8.0, 8.0]]);
+        assert_eq!(bounds(&a, 2), Some([7.0, 7.0, 7.0, 8.0, 8.0, 8.0]));
+        assert_eq!(bounds(&b, 1), Some([1.0, 2.0, 3.0, 1.0, 2.0, 3.0]));
     }
 
     #[test]

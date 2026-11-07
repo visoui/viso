@@ -10,6 +10,8 @@
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
+use viso_math::Vec3;
+
 use super::access::Access;
 use super::param::Run;
 use crate::EntityId;
@@ -17,6 +19,7 @@ use crate::pool::Pool;
 use crate::storage::layout::{Layout, same_fields};
 use crate::storage::table::{Table, TableMeta};
 use crate::storage::{Activities, Activity, Component, ComponentId, Stamp, Store, TableId};
+use crate::world::components::{Placing, meets, within};
 
 mod sealed {
     pub trait Sealed {}
@@ -870,6 +873,56 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         })
     }
 
+    /// The pages [`pages_mut`](Self::pages_mut) yields that hold an entity
+    /// placed within `min..=max` (a root by its `Transform`, a child by its
+    /// `GlobalTransform`) by the bounds each page caches until it is
+    /// written: a page out of the box is neither read nor copied for a
+    /// write. A page in it may hold rows outside too.
+    pub fn pages_within(&mut self, min: Vec3, max: Vec3) -> impl Iterator<Item = Page<'_, D, F>> {
+        let placing = Placing::of(self.store);
+        let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
+        state.runs().iter().enumerate().flat_map(move |(i, &t)| {
+            let since = state.since_at(i, since);
+            let read = state.read(store, t);
+            let column = placing.and_then(|pl| Some((pl, pl.column(read)?)));
+            (0..read.pages())
+                .filter(move |&p| {
+                    column.is_some_and(|(pl, c)| {
+                        pl.page_bounds(read, c, p)
+                            .is_some_and(|b| meets(b, min, max))
+                    }) && F::page(&state.filter, read, p, since)
+                })
+                .map(move |p| {
+                    let table = state.table(store, t);
+                    Page {
+                        table,
+                        state,
+                        // SAFETY: as in `pages_mut`.
+                        fetch: unsafe { D::fetch(&state.data, table, p, stamp) },
+                        p,
+                        since,
+                    }
+                })
+        })
+    }
+
+    /// Calls `f` with the item of every entity placed within `min..=max`,
+    /// in query order: [`pages_within`](Self::pages_within), then each
+    /// row's position.
+    pub fn for_each_within(&mut self, min: Vec3, max: Vec3, mut f: impl FnMut(D::Raw<'_>)) {
+        let Some(placing) = Placing::of(self.store) else {
+            return;
+        };
+        for page in self.pages_within(min, max) {
+            let (table, p) = (page.table, page.p);
+            let column = placing.column(table).expect("a placed page");
+            page.for_each_where(
+                |r| within(placing.at(table, column, p, r), min, max),
+                &mut f,
+            );
+        }
+    }
+
     /// Fetches every kept page, in query order, into the state's buffer:
     /// the one step that may copy a shared page or page table, done before
     /// any worker starts.
@@ -1148,10 +1201,18 @@ impl<'a, D: QueryData, F: QueryFilter> Page<'a, D, F> {
 
     /// Calls `f` with each kept row's item, in row order: plain references,
     /// a tracked component's row compared when `f` returns.
-    pub fn for_each(self, mut f: impl FnMut(D::Raw<'_>)) {
+    pub fn for_each(self, f: impl FnMut(D::Raw<'_>)) {
+        self.for_each_where(|_| true, f);
+    }
+
+    /// [`for_each`](Self::for_each) over the kept rows `keep` keeps too.
+    fn for_each_where(self, keep: impl Fn(usize) -> bool, mut f: impl FnMut(D::Raw<'_>)) {
         let len = self.len();
         for r in 0..len {
             if F::BY_ROW && !F::row(&self.state.filter, self.table, self.p, r, self.since) {
+                continue;
+            }
+            if !keep(r) {
                 continue;
             }
             // SAFETY: each row once; its item is gone when `f` returns.

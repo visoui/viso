@@ -2,7 +2,9 @@
 //! regions: what a revision, the hash, holding a revision while writing one
 //! row and hashing (directly, and from a Rust system's query), and
 //! iterating every row cost as the region count grows; and a system moving
-//! every row of 1M in 400 regions, every region active against 9 of them.
+//! every row of 1M in 400 regions, every region active against 9 of them;
+//! and a spatial query of a box in one region of 400, by the pages' cached
+//! bounds against row by row.
 //!
 //! Run release: `cargo bench -p viso-game --bench game_regions`.
 
@@ -11,7 +13,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use viso_game::schedule::{FixedUpdate, Query, Res, Schedule};
+use viso_game::schedule::{FixedUpdate, IntoConfig, Query, Res, Schedule};
 use viso_game::storage::{Activities, Activity, RegionGrid, Resource, Stamp, Store};
 use viso_math::Vec3;
 
@@ -207,9 +209,94 @@ fn activity(c: &mut Criterion) {
     g.finish();
 }
 
+/// The box the spatial benches look in: 40 m across, in one cell.
+const BOX: (Vec3, Vec3) = (Vec3::new(650.0, -1.0, 650.0), Vec3::new(690.0, 1.0, 690.0));
+
+fn in_box(at: Vec3) -> bool {
+    let (min, max) = BOX;
+    (min.x..=max.x).contains(&at.x)
+        && (min.y..=max.y).contains(&at.y)
+        && (min.z..=max.z).contains(&at.z)
+}
+
+fn near_by_pages(mut q: Query<&viso_game::Transform>) {
+    let mut n = 0u32;
+    q.for_each_within(BOX.0, BOX.1, |_| n += 1);
+    black_box(n);
+}
+
+fn near_by_rows(mut q: Query<&viso_game::Transform>) {
+    let mut n = 0u32;
+    q.for_each(|t| n += u32::from(in_box(t.at)));
+    black_box(n);
+}
+
+/// Moves one row of the box's cell a tick: its page's bounds go.
+fn nudge_one(mut q: Query<&mut viso_game::Transform>, target: Res<Target>) {
+    if let Some(mut t) = q.get_mut(target.0) {
+        t.at.y = -t.at.y;
+    }
+}
+
+/// A box query over 1M placed rows in 400 regions: through the pages'
+/// cached bounds, warm and with one page written each time, against
+/// testing every row.
+fn spatial(c: &mut Criterion) {
+    let mut s = Store::new();
+    let pos = s.register::<viso_game::Transform>().unwrap();
+    s.set_grid(Some(RegionGrid::new(CELL, pos, 0)));
+    let cells = 20usize;
+    let mut seed = 0x9e37_79b9_u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let ids: Vec<_> = (0..N)
+        .map(|i| {
+            let cell = i % (cells * cells);
+            let (cx, cz) = ((cell % cells) as f32, (cell / cells) as f32);
+            let at = Vec3::new((cx + next()) * CELL, 0.0, (cz + next()) * CELL);
+            s.spawn((viso_game::Transform::at(at),))
+        })
+        .collect();
+    s.set_stamp(Stamp(1));
+    s.regroup();
+    let target = ids
+        .iter()
+        .copied()
+        .find(|&id| in_box(s.get::<viso_game::Transform>(id).unwrap().at))
+        .expect("a row in the box");
+    s.insert_resource(Target(target));
+    let mut g = c.benchmark_group("spatial/400");
+    let mut tick = 1;
+    let mut by_pages = Schedule::new();
+    by_pages.add_systems(FixedUpdate, near_by_pages);
+    let mut by_rows = Schedule::new();
+    by_rows.add_systems(FixedUpdate, near_by_rows);
+    let mut written = Schedule::new();
+    written.add_systems(FixedUpdate, nudge_one);
+    written.add_systems(FixedUpdate, near_by_pages.after(nudge_one));
+    for (name, sched) in [
+        ("box_by_pages", &mut by_pages),
+        ("box_by_rows", &mut by_rows),
+        ("box_by_pages_one_written", &mut written),
+    ] {
+        g.bench_function(name, |b| {
+            b.iter(|| {
+                tick += 1;
+                s.set_stamp(Stamp::at(tick, 1, 0));
+                sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+            })
+        });
+    }
+    g.finish();
+}
+
 criterion_group! {
     name = regions;
     config = Criterion::default().sample_size(20);
-    targets = bench, activity
+    targets = bench, activity, spatial
 }
 criterion_main!(regions);

@@ -8,6 +8,8 @@
 use viso_math::{Quat, Vec2, Vec3};
 
 use crate::EntityId;
+use crate::storage::ComponentId;
+use crate::storage::table::Table;
 
 crate::component! {
     "viso::game::physics::Transform",
@@ -31,6 +33,86 @@ crate::component! {
     "viso::game::physics::GlobalTransform",
     /// The world-space pose, derived from `Transform` along `Parent`.
     pub struct GlobalTransform { pub at: Vec3, pub rot: Quat, pub scale: f32 }
+}
+
+/// Where a `Transform` and a `GlobalTransform` hold their `at`.
+const AT: u32 = core::mem::offset_of!(Transform, at) as u32;
+
+const _: () = assert!(core::mem::offset_of!(GlobalTransform, at) as u32 == AT);
+
+/// The components that place an entity: a root's `Transform`, a child's
+/// (it has a `Parent`) `GlobalTransform`.
+#[derive(Clone, Copy)]
+pub(crate) struct Placing {
+    pub(crate) transform: ComponentId,
+    /// `GlobalTransform` and `Parent`, if the store has them.
+    pub(crate) child: Option<(ComponentId, ComponentId)>,
+}
+
+impl Placing {
+    /// The placing components of `store`, if it registered `Transform`.
+    pub(crate) fn of(store: &crate::storage::Store) -> Option<Placing> {
+        Some(Placing {
+            transform: store.component::<Transform>()?,
+            child: store
+                .component::<GlobalTransform>()
+                .zip(store.component::<Parent>()),
+        })
+    }
+
+    /// The column whose `at` places `table`'s rows, if they are placed.
+    pub(crate) fn column(&self, table: &Table) -> Option<usize> {
+        let pose = match self.child {
+            Some((global, parent)) if table.meta.has(parent) && table.meta.has(global) => global,
+            _ => self.transform,
+        };
+        table.meta.column(pose)
+    }
+
+    /// The bounds of page `p`'s positions as the page caches them, from
+    /// the column [`column`](Self::column) found.
+    pub(crate) fn page_bounds(&self, table: &Table, column: usize, p: usize) -> Option<[f32; 6]> {
+        // SAFETY: the column holds `Transform` or `GlobalTransform`
+        // records, a `Vec3` at `AT`.
+        unsafe { table.page_bounds(column, AT, p) }
+    }
+
+    /// The position of row `r` of page `p`, from the column
+    /// [`column`](Self::column) found.
+    pub(crate) fn at(&self, table: &Table, column: usize, p: usize, r: usize) -> Vec3 {
+        debug_assert!(r < table.page_len(p));
+        let size = table.meta.columns[column].1 as usize;
+        // SAFETY: row `r` is a written `Transform` or `GlobalTransform`,
+        // a `Vec3` at `AT`.
+        unsafe {
+            table
+                .column_page(column, p)
+                .ptr()
+                .add(r * size + AT as usize)
+                .cast::<Vec3>()
+                .read_unaligned()
+        }
+    }
+}
+
+/// Whether the box `b` (least x, y, z then greatest) meets `min..=max`.
+pub(crate) fn meets(b: [f32; 6], min: Vec3, max: Vec3) -> bool {
+    b[0] <= max.x
+        && b[1] <= max.y
+        && b[2] <= max.z
+        && b[3] >= min.x
+        && b[4] >= min.y
+        && b[5] >= min.z
+}
+
+/// Whether `at` is within `min..=max`.
+pub(crate) fn within(at: Vec3, min: Vec3, max: Vec3) -> bool {
+    at.x >= min.x
+        && at.y >= min.y
+        && at.z >= min.z
+        && at.x <= max.x
+        && at.y <= max.y
+        && at.z <= max.z
 }
 
 crate::component! {

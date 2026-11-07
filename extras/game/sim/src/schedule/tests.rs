@@ -883,3 +883,94 @@ fn queries_yield_the_active_regions_and_the_reduced_ones_on_reduced_ticks() {
     // Spread: its reduced ticks are the activities' for its offset.
     assert_eq!(reduced.windows(4).filter(|w| w[0] && w[3]).count(), 1);
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Near {
+    found: Vec<EntityId>,
+    pages: usize,
+}
+
+impl Resource for Near {
+    const NAME: &'static str = "sched::Near";
+}
+
+fn near(mut q: Query<(EntityId, &crate::Transform)>, mut out: ResMut<Near>) {
+    let (min, max) = (Vec3::new(100.0, -1.0, -1.0), Vec3::new(199.5, 1.0, 1.0));
+    out.pages = q.pages_within(min, max).count();
+    let mut found = Vec::new();
+    q.for_each_within(min, max, |(id, _)| found.push(id));
+    out.found = found;
+}
+
+fn near_children(mut q: Query<EntityId>, mut out: ResMut<Near>) {
+    let (min, max) = (Vec3::new(500.0, -1.0, -1.0), Vec3::new(505.0, 1.0, 1.0));
+    let mut found = Vec::new();
+    q.for_each_within(min, max, |id| found.push(id));
+    found.sort_by_key(|id| id.index());
+    out.found = found;
+}
+
+fn shift(mut q: Query<&mut crate::Transform>) {
+    for mut t in q.iter_mut() {
+        t.at.x += 50.0;
+    }
+}
+
+#[test]
+fn a_spatial_query_reads_only_the_pages_whose_bounds_meet_its_box() {
+    use crate::{GlobalTransform, Parent, Transform};
+    let mut s = Store::new();
+    let roots: Vec<EntityId> = (0..1000)
+        .map(|i| s.spawn((Transform::at(Vec3::new(i as f32, 0.0, 0.0)),)))
+        .collect();
+    // Children placed by their global pose, their local one at the origin.
+    let children: Vec<EntityId> = (0..10)
+        .map(|i| {
+            let pose = Transform::at(Vec3::new(500.0 + i as f32, 0.0, 0.0));
+            s.spawn((
+                Transform::at(Vec3::ZERO),
+                Parent { entity: roots[0] },
+                GlobalTransform {
+                    at: pose.at,
+                    rot: pose.rot,
+                    scale: pose.scale,
+                },
+            ))
+        })
+        .collect();
+    s.insert_resource(Near::default());
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, near);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    let near_ids = |s: &Store| s.resource::<Near>().unwrap().found.clone();
+    assert_eq!(near_ids(&s), roots[100..200].to_vec());
+    let pages = s.resource::<Near>().unwrap().pages;
+    let all: usize = s
+        .matching(&[s.component::<Transform>().unwrap()], &[])
+        .map(|t| s.table(t).pages())
+        .sum();
+    assert!(pages > 0 && pages * 4 < all, "{pages} of {all} pages read");
+
+    // A write drops a page's bounds: the next query sees where rows are now.
+    let mut moved = Schedule::new();
+    moved.add_systems(FixedUpdate, shift);
+    moved.run::<FixedUpdate>(&mut s, 2).unwrap();
+    sched.run::<FixedUpdate>(&mut s, 3).unwrap();
+    assert_eq!(
+        near_ids(&s),
+        roots[50..150].to_vec(),
+        "x + 50 in 100..=199.5"
+    );
+
+    // A child by its global pose, a root by its own.
+    let mut by_global = Schedule::new();
+    by_global.add_systems(FixedUpdate, near_children);
+    by_global.run::<FixedUpdate>(&mut s, 4).unwrap();
+    let mut want: Vec<EntityId> = roots[450..456]
+        .iter()
+        .chain(&children[..6])
+        .copied()
+        .collect();
+    want.sort_by_key(|id| id.index());
+    assert_eq!(near_ids(&s), want);
+}
