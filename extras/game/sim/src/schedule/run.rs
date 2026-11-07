@@ -207,6 +207,11 @@ impl Schedule {
         self.hold_awake(held);
     }
 
+    /// The worker pool, when more than one thread runs.
+    pub(crate) fn pool(&self) -> Option<&Pool> {
+        self.pool.as_ref()
+    }
+
     /// Keeps the idle workers spinning between phases, as a tick's phases
     /// run back to back; off, the default, they sleep after each phase.
     /// A tick's driver holds them for the tick and lets them sleep between

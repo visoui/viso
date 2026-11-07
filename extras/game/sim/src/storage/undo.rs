@@ -45,14 +45,42 @@ enum Undo {
 }
 
 /// An update's fresh page: its table, column and page, its records and
-/// row stamps if tracked.
+/// row stamps if tracked, and whether its records changed.
 struct Fresh {
     table: u32,
     column: u32,
     p: u32,
     records: PageRef,
     stamps: Option<PageRef>,
+    changed: bool,
 }
+
+/// The most components an update reads, and writes.
+pub(crate) const MAX_COLUMNS: usize = 8;
+
+/// A page an update runs: which of its tables, the table, the page and its
+/// rows, the records of each component read, and the fresh page of each
+/// written.
+pub(crate) struct UpdatePage {
+    /// The table's index among the update's.
+    pub of: usize,
+    pub table: *const Table,
+    pub p: usize,
+    pub rows: usize,
+    pub ins: [*const u8; MAX_COLUMNS],
+    pub outs: [*mut u8; MAX_COLUMNS],
+    /// Its first fresh page.
+    at: usize,
+    /// The column of each component read.
+    columns: [usize; MAX_COLUMNS],
+}
+
+// SAFETY: the pointers are into the store's tables and pages and the
+// update's fresh pages, all alive and unchanged for the update; a run
+// writes only the fresh pages of the pages it was given, each given once.
+unsafe impl Send for UpdatePage {}
+// SAFETY: as above; shared, a page is only read.
+unsafe impl Sync for UpdatePage {}
 
 /// A hook's log, kept between hooks for its buffers.
 #[derive(Default)]
@@ -65,6 +93,8 @@ pub struct UndoLog {
     resources: Vec<u32>,
     /// An update's pages, written before any is swapped in.
     fresh: Vec<Fresh>,
+    /// The pages an update runs.
+    pages: Vec<UpdatePage>,
 }
 
 impl UndoLog {
@@ -87,6 +117,7 @@ impl UndoLog {
         self.events.clear();
         self.resources.clear();
         self.fresh.clear();
+        self.pages.clear();
     }
 }
 
@@ -463,6 +494,7 @@ impl<'a> Txn<'a> {
                     p: p as u32,
                     records,
                     stamps,
+                    changed: true,
                 });
             }
         }
@@ -474,6 +506,7 @@ impl<'a> Txn<'a> {
             p,
             records,
             stamps,
+            ..
         } in log.fresh.drain(..)
         {
             let col = self.store.tables[table as usize].cell_mut(column as usize);
@@ -490,20 +523,21 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
-    /// Writes some columns of the tables `tables` anew, page by page: for
-    /// each page `keep` keeps, `page` gets the table, the page's index and rows, the
-    /// pages of each of `reads` as they are, and for each of `writes` (an
-    /// index into `reads`) a fresh page to write: a copy of the old, or, when
-    /// `whole` says `page` writes every byte of its rows, not copied. A fresh
-    /// page whose records all stayed the same is dropped; the others are
-    /// swapped in once every page is done, their changed rows stamped if
-    /// tracked, the old pages moved into the log. If `page` returns `Err`,
-    /// nothing is written.
+    /// Writes some columns of the tables `tables` anew, page by page, in
+    /// three steps. Take: for each page `keep` keeps, in order, a fresh page
+    /// for each of `writes` (an index into `reads`): a copy of the old, or,
+    /// when `whole` says the run writes every byte of its rows, not copied.
+    /// Run: `run` gets every taken page, with the pages of each of `reads` as
+    /// they are and the fresh pages to write, and may run them on any thread.
+    /// Commit: a fresh page whose records all stayed the same is dropped; the
+    /// others are swapped in, their changed rows stamped if tracked, the old
+    /// pages moved into the log. If `keep` or `run` returns `Err`, nothing is
+    /// written.
     ///
     /// # Safety
     ///
-    /// `page` leaves valid records of their components in the fresh pages,
-    /// within the page's rows, writing every byte of them in those `whole`
+    /// `run` leaves valid records of their components in the fresh pages,
+    /// within each page's rows, writing every byte of them in those `whole`
     /// marks.
     pub(crate) unsafe fn update_columns<E>(
         &mut self,
@@ -511,19 +545,19 @@ impl<'a> Txn<'a> {
         reads: &[ComponentId],
         writes: &[usize],
         whole: &[bool],
-        mut keep: impl FnMut(&Table, usize) -> bool,
-        mut page: impl FnMut(usize, &Table, usize, &[*const u8], &[*mut u8]) -> Result<(), E>,
+        mut keep: impl FnMut(&Table, usize) -> Result<bool, E>,
+        run: impl FnOnce(&[UpdatePage]) -> Result<(), E>,
     ) -> Result<(), E> {
-        const MAX: usize = 8;
-        assert!(reads.len() <= MAX && writes.len() <= MAX);
+        assert!(reads.len() <= MAX_COLUMNS && writes.len() <= MAX_COLUMNS);
         let store = &*self.store;
         let stamp = self.stamp;
         let pool = &store.pool;
-        let fresh = &mut self.log.fresh;
-        fresh.clear();
+        let log = &mut *self.log;
+        log.fresh.clear();
+        log.pages.clear();
         for (i, &t) in tables.iter().enumerate() {
             let table = &store.tables[t as usize];
-            let mut columns = [0usize; MAX];
+            let mut columns = [0usize; MAX_COLUMNS];
             for (i, &c) in reads.iter().enumerate() {
                 columns[i] = table
                     .meta
@@ -531,16 +565,22 @@ impl<'a> Txn<'a> {
                     .expect("the query's tables hold its columns");
             }
             for p in 0..table.pages() {
-                if !keep(table, p) {
-                    continue;
+                match keep(table, p) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        log.fresh.clear();
+                        log.pages.clear();
+                        return Err(e);
+                    }
                 }
                 let rows = table.page_len(p);
-                let mut ins = [core::ptr::null::<u8>(); MAX];
+                let mut ins = [core::ptr::null::<u8>(); MAX_COLUMNS];
                 for i in 0..reads.len() {
                     ins[i] = table.column_page(columns[i], p).ptr();
                 }
-                let mut outs = [core::ptr::null_mut::<u8>(); MAX];
-                let at = fresh.len();
+                let mut outs = [core::ptr::null_mut::<u8>(); MAX_COLUMNS];
+                let at = log.fresh.len();
                 for (o, &w) in writes.iter().enumerate() {
                     let column = columns[w];
                     let old = table.column_page(column, p);
@@ -553,82 +593,89 @@ impl<'a> Txn<'a> {
                         unsafe { core::ptr::copy_nonoverlapping(old.ptr(), dst, rows * size) };
                     }
                     outs[o] = dst;
-                    fresh.push(Fresh {
+                    log.fresh.push(Fresh {
                         table: t,
                         column: column as u32,
                         p: p as u32,
                         records,
                         stamps: None,
+                        changed: false,
                     });
                 }
-                if let Err(e) = page(i, table, p, &ins[..reads.len()], &outs[..writes.len()]) {
-                    fresh.clear();
-                    return Err(e);
-                }
-                // Keep the fresh pages that changed, stamping their rows.
-                let mut k = at;
-                for &w in writes {
-                    let column = columns[w];
-                    let layout = store.registry.layout(reads[w]);
-                    let size = layout.size as usize;
-                    let old = table.column_page(column, p).ptr();
-                    let new = fresh[k].records.ptr();
-                    let changed = match table.row_stamps(column, p) {
-                        None => {
-                            // SAFETY: `rows` records in each.
-                            let (a, b) = unsafe {
-                                (
-                                    core::slice::from_raw_parts(old, rows * size),
-                                    core::slice::from_raw_parts(new, rows * size),
-                                )
-                            };
-                            a != b
-                        }
-                        Some(s) => {
-                            let mut marks: Option<PageRef> = None;
-                            for r in 0..rows {
-                                // SAFETY: row `r` of each, records of the
-                                // layout.
-                                let same = unsafe {
-                                    same_fields(layout, old.add(r * size), new.add(r * size))
-                                };
-                                if same {
-                                    continue;
-                                }
-                                let m = marks.get_or_insert_with(|| {
-                                    let mut page = PageRef::new(
-                                        pool,
-                                        table.rows_per_page() as usize * 8,
-                                        stamp,
-                                    );
-                                    // SAFETY: room for the page's stamps.
-                                    unsafe {
-                                        core::ptr::copy_nonoverlapping(
-                                            s.as_ptr(),
-                                            page.write(stamp).ptr_mut().cast::<Stamp>(),
-                                            s.len(),
-                                        )
-                                    };
-                                    page
-                                });
-                                // SAFETY: row `r` of the page's stamps.
-                                unsafe {
-                                    m.write(stamp).ptr_mut().cast::<Stamp>().add(r).write(stamp)
-                                };
-                            }
-                            let changed = marks.is_some();
-                            fresh[k].stamps = marks;
-                            changed
-                        }
-                    };
-                    if changed {
-                        k += 1;
-                    } else {
-                        fresh.remove(k);
-                    }
-                }
+                log.pages.push(UpdatePage {
+                    of: i,
+                    table,
+                    p,
+                    rows,
+                    ins,
+                    outs,
+                    at,
+                    columns,
+                });
             }
         }
+        if let Err(e) = run(&log.pages) {
+            log.fresh.clear();
+            log.pages.clear();
+            return Err(e);
+        }
+        // Keep the fresh pages that changed, stamping their rows.
+        for page in &log.pages {
+            // SAFETY: a table of the store, which the update does not change.
+            let table = unsafe { &*page.table };
+            let (p, rows) = (page.p, page.rows);
+            for (k, &w) in writes.iter().enumerate() {
+                let column = page.columns[w];
+                let layout = store.registry.layout(reads[w]);
+                let size = layout.size as usize;
+                let old = table.column_page(column, p).ptr();
+                let fresh = &mut log.fresh[page.at + k];
+                let new = fresh.records.ptr();
+                fresh.changed = match table.row_stamps(column, p) {
+                    None => {
+                        // SAFETY: `rows` records in each.
+                        let (a, b) = unsafe {
+                            (
+                                core::slice::from_raw_parts(old, rows * size),
+                                core::slice::from_raw_parts(new, rows * size),
+                            )
+                        };
+                        a != b
+                    }
+                    Some(s) => {
+                        let mut marks: Option<PageRef> = None;
+                        for r in 0..rows {
+                            // SAFETY: row `r` of each, records of the layout.
+                            let same = unsafe {
+                                same_fields(layout, old.add(r * size), new.add(r * size))
+                            };
+                            if same {
+                                continue;
+                            }
+                            let m = marks.get_or_insert_with(|| {
+                                let mut page =
+                                    PageRef::new(pool, table.rows_per_page() as usize * 8, stamp);
+                                // SAFETY: room for the page's stamps.
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        s.as_ptr(),
+                                        page.write(stamp).ptr_mut().cast::<Stamp>(),
+                                        s.len(),
+                                    )
+                                };
+                                page
+                            });
+                            // SAFETY: row `r` of the page's stamps.
+                            unsafe { m.write(stamp).ptr_mut().cast::<Stamp>().add(r).write(stamp) };
+                        }
+                        let changed = marks.is_some();
+                        fresh.stamps = marks;
+                        changed
+                    }
+                };
+            }
+        }
+        log.pages.clear();
         // Every page is done: swap the changed ones in, logging the old.
         let log = &mut *self.log;
         for Fresh {
@@ -637,8 +684,12 @@ impl<'a> Txn<'a> {
             p,
             records,
             stamps,
+            changed,
         } in log.fresh.drain(..)
         {
+            if !changed {
+                continue;
+            }
             let col = self.store.tables[table as usize].cell_mut(column as usize);
             let old_records = core::mem::replace(col.pages.get_mut(p as usize), records);
             let old_stamps = stamps.map(|s| core::mem::replace(col.stamps.get_mut(p as usize), s));

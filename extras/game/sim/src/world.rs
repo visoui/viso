@@ -728,7 +728,12 @@ pub struct GameWorld {
     scratch: RefCell<Vec<u8>>,
     /// The column kernels `update` ran, bound to their records.
     kernels: RefCell<Vec<query::BoundAt>>,
-    kernel_scratch: RefCell<viso_behavior::kernel::KernelScratch>,
+    /// The registers and captures of `update`'s kernel runs, one for each
+    /// job.
+    kernel_scratches: RefCell<Vec<viso_behavior::kernel::KernelScratch>>,
+    /// The schedule's worker pool while a hook runs, else null: what
+    /// `update` runs its pages on.
+    pub(crate) workers: core::cell::Cell<*const crate::pool::Pool>,
 }
 
 impl core::fmt::Debug for GameWorld {
@@ -849,7 +854,8 @@ impl GameWorld {
             bound: RefCell::default(),
             scratch: RefCell::default(),
             kernels: RefCell::default(),
-            kernel_scratch: RefCell::default(),
+            kernel_scratches: RefCell::default(),
+            workers: core::cell::Cell::new(core::ptr::null()),
         }
     }
 

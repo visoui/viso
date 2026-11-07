@@ -2362,9 +2362,17 @@ impl Scheduler {
             self.world.hook_rate.set((every, system.id.lo as u32));
         }
         let at = self.mark().filter(|_| phase != Phase::Frame);
+        // The hook's `update`s run their pages on the Rust systems' workers,
+        // idle while it runs.
+        let workers = self
+            .systems
+            .pool()
+            .map_or(core::ptr::null(), |p| p as *const _);
+        self.world.workers.set(workers);
         let result = self
             .vm
             .call(&mut self.instances[hook.system], hook.chunk, &[arg]);
+        self.world.workers.set(core::ptr::null());
         if let (Some(start), Some(profiler)) = (at, &mut self.profiler) {
             let module = self.vm.module();
             let name = &*module.layout(module.systems()[hook.system].component).name;

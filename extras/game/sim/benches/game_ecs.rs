@@ -232,6 +232,17 @@ fn bench_vs(c: &mut Criterion) {
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
+    // The update's pages side by side on four threads.
+    let mut game = herd_of(
+        include_str!("../tests/native/herd_query.vs"),
+        Some(&herd_query::NATIVE),
+    );
+    game.set_threads(4);
+    game.step(2);
+    c.bench_function("ecs_move_100k/vs_update_native_4_threads", |b| {
+        b.iter(|| game.step(1));
+    });
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
     // The same move as a `for` over the query setting each row: lowered as
     // the query's update.
     let source = include_str!("../tests/native/herd_for.vs");

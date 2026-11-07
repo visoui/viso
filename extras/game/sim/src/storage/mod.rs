@@ -32,7 +32,7 @@ mod splice;
 pub(crate) mod store;
 pub(crate) mod table;
 mod template;
-mod undo;
+pub(crate) mod undo;
 
 #[cfg(test)]
 mod tests;

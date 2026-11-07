@@ -676,6 +676,13 @@ pub struct KernelScratch {
     captures: Vec<u64>,
 }
 
+impl KernelScratch {
+    /// Takes the capture lanes `from` read, for a run beside its.
+    pub fn share_captures(&mut self, from: &KernelScratch) {
+        self.captures.clone_from(&from.captures);
+    }
+}
+
 impl BoundKernel {
     /// The fuel a row costs.
     pub fn cost(&self) -> u64 {

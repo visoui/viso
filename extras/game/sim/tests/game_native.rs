@@ -235,6 +235,38 @@ fn every_lane_kind_and_a_kernel_fault_match_from_the_lowered_build() {
 }
 
 #[test]
+fn an_updates_pages_run_side_by_side_to_the_same_rows_and_faults() {
+    // Enough rows for the pages to split into jobs; the doubling `n`
+    // overflows in many pages at once, the first in row order reported.
+    let source = SPIN_QUERY.replace("0..1000", "0..20000");
+    let module = compiled(&source);
+    let start = |threads: usize| {
+        let budget = Budget {
+            native_calls: u32::MAX,
+            instructions: 1 << 32,
+            ..Budget::default()
+        };
+        let mut vm = Vm::new(module.clone(), budget);
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let mut game = Scheduler::with_seed(vm, 1).expect("a started game");
+        game.set_threads(threads);
+        game
+    };
+    let mut games = [start(1), start(4), start(3)];
+    let mut faulted = 0;
+    for tick in 0..20 {
+        let mut seen = Vec::new();
+        for g in &mut games {
+            g.step(1);
+            seen.push((g.snapshot().hash(), format!("{:?}", g.take_faults())));
+        }
+        assert!(seen.iter().all(|s| *s == seen[0]), "tick {tick}: {seen:#?}");
+        faulted += usize::from(seen[0].1 != "[]");
+    }
+    assert!(faulted > 0);
+}
+
+#[test]
 fn a_bytecode_bound_crowd_matches_too() {
     let module = compiled(CROWD);
     let start = |native: bool| {

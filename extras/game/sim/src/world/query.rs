@@ -20,7 +20,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use viso_behavior::kernel::{BoundKernel, KernelFault, Rows, Scalar, Side};
+use viso_behavior::kernel::{BoundKernel, KernelFault, KernelScratch, Rows, Scalar, Side};
 use viso_behavior::native::{
     Applied, Generic, KernelFn, NativeCx, NativeError, NativeFunction, NativeObject, Obj, TypeArg,
     TypeKey, TypeKeys, TypeParam, Vec3,
@@ -30,6 +30,7 @@ use viso_behavior::{FaultKind, Value};
 use super::records::{COMPONENT_DERIVE, RecordLayout};
 use super::{EntityId, GameWorld, Tag, world};
 use super::{Tags, components};
+use crate::storage::undo::UpdatePage;
 use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
 
 /// A query of `.vs` component records: the records each row holds, in the
@@ -277,9 +278,13 @@ impl GameQuery {
         if self.changed {
             self.track();
         }
-        let mut scratch = world.kernel_scratch.borrow_mut();
+        // A scratch for each job, the first holding the captures.
+        let mut scratches = world.kernel_scratches.borrow_mut();
+        if scratches.len() < MAX_JOBS {
+            scratches.resize_with(MAX_JOBS, KernelScratch::default);
+        }
         kernel
-            .capture(&mut scratch, &closure.captures)
+            .capture(&mut scratches[0], &closure.captures)
             .map_err(NativeError::new)?;
         let reads: Vec<ComponentId> = self.reads.iter().map(|(c, _)| *c).collect();
         let sizes: Vec<usize> = self
@@ -302,10 +307,14 @@ impl GameQuery {
         let cost = kernel.cost();
         // The kernel compiled to Rust when the build installed its code.
         let code = cx.kernel_code(closure.func);
+        let (tag, changed) = (self.tag, self.changed);
+        let kernel: &BoundKernel = &kernel;
         let mut store = world.store.borrow_mut();
         let mut log = world.log.borrow_mut();
         let mut txn = store.resume(&mut log, world.now());
         let mut fault: Option<(EntityId, KernelFault)> = None;
+        // SAFETY: null, or the schedule's pool, alive while this hook runs.
+        let workers = unsafe { world.workers.get().as_ref() };
         // SAFETY: each page's records are the bound layouts', the kernel's
         // loads and stores within them; the fresh pages are distinct from
         // the old, and every row a filter drops gets its old record back; a
@@ -319,61 +328,110 @@ impl GameQuery {
                 &whole[..writes.len()],
                 |table, p| {
                     // A page out of the box is not run, nor copied.
-                    within.is_none_or(|(min, max)| {
+                    let kept = within.is_none_or(|(min, max)| {
                         placing.column(table).is_some_and(|c| {
                             placing
                                 .page_bounds(table, c, p)
                                 .is_some_and(|b| components::meets(b, min, max))
                         })
-                    })
-                },
-                |i, table, p, ins, outs| {
-                    let rows = table.page_len(p);
-                    cx.spend(rows as u64 * cost)?;
-                    let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
-                        at: ins.get(i).copied().unwrap_or(core::ptr::null()),
-                        stride: sizes.get(i).copied().unwrap_or(0),
                     });
-                    let outputs: [Rows<*mut u8>; 8] = core::array::from_fn(|o| Rows {
-                        at: outs.get(o).copied().unwrap_or(core::ptr::null_mut()),
-                        stride: writes.get(o).map_or(0, |&w| sizes[w]),
-                    });
-                    let ran = match code {
-                        Some(code) => kernel.run_code(code, &scratch, rows, &inputs, &outputs),
-                        None => kernel.run(&mut scratch, rows, &inputs, &outputs),
-                    };
-                    if let Err(e) = ran {
-                        fault = Some((table.entities(p)[e.row], e));
-                        return Err(NativeError::new("fault"));
+                    if kept {
+                        cx.spend(table.page_len(p) as u64 * cost)?;
                     }
-                    let since = sinces[i];
-                    if self.tag.is_some() || within.is_some() || (self.changed && since.is_some()) {
-                        let placed = within.map(|(min, max)| (min, max, placing));
-                        for r in 0..rows {
-                            if keeps_raw(
-                                table,
-                                p,
-                                r,
-                                tags,
-                                self.tag,
-                                &reads,
-                                since,
-                                self.changed,
-                                placed,
-                            ) {
-                                continue;
-                            }
-                            for (o, &w) in writes.iter().enumerate() {
-                                let size = sizes[w];
-                                core::ptr::copy_nonoverlapping(
-                                    ins[w].add(r * size),
-                                    outs[o].add(r * size),
-                                    size,
-                                );
+                    Ok(kept)
+                },
+                |pages| {
+                    // One page's run: the kernel, then the rows a filter
+                    // drops given their old records back.
+                    let run_page = |scratch: &mut KernelScratch, page: &UpdatePage| {
+                        // SAFETY: a table of the store, unchanged for the update.
+                        let table = &*page.table;
+                        let (p, rows) = (page.p, page.rows);
+                        let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
+                            at: page.ins[i],
+                            stride: sizes.get(i).copied().unwrap_or(0),
+                        });
+                        let outputs: [Rows<*mut u8>; 8] = core::array::from_fn(|o| Rows {
+                            at: page.outs[o],
+                            stride: writes.get(o).map_or(0, |&w| sizes[w]),
+                        });
+                        match code {
+                            Some(code) => kernel.run_code(code, scratch, rows, &inputs, &outputs),
+                            None => kernel.run(scratch, rows, &inputs, &outputs),
+                        }?;
+                        let since = sinces[page.of];
+                        if tag.is_some() || within.is_some() || (changed && since.is_some()) {
+                            let placed = within.map(|(min, max)| (min, max, placing));
+                            for r in 0..rows {
+                                if keeps_raw(table, p, r, tags, tag, &reads, since, changed, placed)
+                                {
+                                    continue;
+                                }
+                                for (o, &w) in writes.iter().enumerate() {
+                                    let size = sizes[w];
+                                    core::ptr::copy_nonoverlapping(
+                                        page.ins[w].add(r * size),
+                                        page.outs[o].add(r * size),
+                                        size,
+                                    );
+                                }
                             }
                         }
+                        Ok::<(), KernelFault>(())
+                    };
+                    // Pages side by side on the workers when there are
+                    // enough to pay the wake: each job a range of pages in
+                    // order, so the first fault in row order is the first
+                    // job's.
+                    let jobs = workers
+                        .map_or(1, |w| w.threads())
+                        .min(pages.len() / PAGES_PER_JOB)
+                        .clamp(1, MAX_JOBS);
+                    let first = if jobs == 1 {
+                        let scratch = &mut scratches[0];
+                        pages
+                            .iter()
+                            .enumerate()
+                            .find_map(|(i, page)| run_page(scratch, page).err().map(|e| (i, e)))
+                    } else {
+                        let (head, rest) = scratches.split_at_mut(1);
+                        for s in rest.iter_mut().take(jobs - 1) {
+                            s.share_captures(&head[0]);
+                        }
+                        let mut found: [Option<(usize, KernelFault)>; MAX_JOBS] =
+                            core::array::from_fn(|_| None);
+                        let n = pages.len();
+                        let run_page = &run_page;
+                        let mut run: [Option<_>; MAX_JOBS] = core::array::from_fn(|_| None);
+                        for ((j, (slot, found)), scratch) in run
+                            .iter_mut()
+                            .zip(found.iter_mut())
+                            .enumerate()
+                            .take(jobs)
+                            .zip(head.iter_mut().chain(rest.iter_mut()))
+                        {
+                            let range = j * n / jobs..(j + 1) * n / jobs;
+                            *slot = Some(move || {
+                                *found = pages[range.clone()].iter().enumerate().find_map(
+                                    |(i, page)| {
+                                        run_page(scratch, page).err().map(|e| (range.start + i, e))
+                                    },
+                                );
+                            });
+                        }
+                        workers
+                            .expect("more than one job runs on the workers")
+                            .run_beside(&mut run[..jobs], || ());
+                        found.into_iter().flatten().next()
+                    };
+                    match first {
+                        None => Ok(()),
+                        Some((i, e)) => {
+                            let page = &pages[i];
+                            fault = Some(((*page.table).entities(page.p)[e.row], e));
+                            Err(NativeError::new("fault"))
+                        }
                     }
-                    Ok(())
                 },
             )
         };
@@ -391,6 +449,13 @@ impl GameQuery {
         }
     }
 }
+
+/// The most jobs an update's pages run in.
+const MAX_JOBS: usize = 8;
+
+/// The fewest pages a job of an update runs: fewer and the wake costs more
+/// than the pages.
+const PAGES_PER_JOB: usize = 4;
 
 /// The last tick before `tick` a hook running one tick in `every`, spread
 /// by `offset`, ran on.
