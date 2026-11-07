@@ -36,3 +36,7 @@ sessions = "SESSIONS"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "viewport_fill"
+harness = false

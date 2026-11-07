@@ -16,12 +16,13 @@
 use std::sync::Arc;
 
 use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
-use viso_game::{Extracted, ResidentCell, Scheduler};
+use viso_game::level::StaticMesh;
+use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, Lighting, LinearStraight, Projection, SceneFrame, SceneInstance, SceneSprite, Shape,
-    Vec3, affine, vec3,
+    Camera, Lighting, LinearStraight, MaterialId, Projection, SceneFrame, SceneInstance,
+    SceneSprite, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
 use viso_ui::scenes::{SceneModels, SceneSlot};
@@ -306,13 +307,22 @@ fn instance(linear: &[[f32; 3]; 3], at: [f32; 3], color: [f32; 3]) -> SceneInsta
 
 /// Pushes `e` into `frame` as its model, lit or, when `flat`, unlit.
 fn push(frame: &mut SceneFrame, e: &Extracted, flat: bool) {
-    let mut put = |shape: Shape, instance: SceneInstance| {
-        if flat {
-            frame.push_unlit(shape, instance);
-        } else {
-            frame.push(shape, instance);
-        }
-    };
+    instances(e, |shape, instance| {
+        frame.push_with(shape, material(flat), instance)
+    });
+}
+
+/// The material a model draws in: lit or, when `flat`, unlit.
+fn material(flat: bool) -> MaterialId {
+    if flat {
+        MaterialId::UNLIT
+    } else {
+        MaterialId::LIT
+    }
+}
+
+/// Each shape of `e`'s model and its instance, in the order they draw.
+fn instances(e: &Extracted, mut put: impl FnMut(Shape, SceneInstance)) {
     let model = e.model.resolve(e.kind);
     let turn = turn(e.facing);
     let at = e.position.to_array();
@@ -485,15 +495,70 @@ pub struct WorldScene {
     sprites: Vec<Sprite>,
     shapes: Vec<DebugShape>,
     camera: Option<CameraView>,
-    /// The resident static cells as last drawn, and their boxes as bodies.
+    /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
-    statics: Vec<Extracted>,
+    cells: Vec<CellDraw>,
     /// The bodies the last fill changed.
     uploaded: usize,
     /// Each glTF model the last fill drew, by resource: the model resident
     /// then, if any, and its rest pose. A fill resolves each resource once,
     /// and a model reloaded under the same resource gets its pose anew.
     models: Vec<Drawn>,
+}
+
+/// A resident static cell as drawn: its Kit boxes' instances by shape, in
+/// the order its boxes give them, and its glTF boxes as bodies, which come
+/// after (a cell's batches are ordered Kit first). Made when the cell
+/// arrives or its removed boxes change, so a frame copies them.
+#[derive(Debug)]
+struct CellDraw {
+    cell: ResidentCell,
+    shapes: Vec<(Shape, Vec<SceneInstance>)>,
+    assets: Vec<Extracted>,
+}
+
+impl CellDraw {
+    fn new(cell: &ResidentCell, data: &StaticCell) -> CellDraw {
+        let mut draw = CellDraw {
+            cell: cell.clone(),
+            shapes: Vec::new(),
+            assets: Vec::new(),
+        };
+        for batch in &data.batches {
+            let (model, asset) = match batch.mesh {
+                StaticMesh::Kit(model) => (model, 0),
+                StaticMesh::Asset(asset) => (Model::Auto, asset.0),
+            };
+            let kept = batch
+                .boxes
+                .iter()
+                .filter(|&&i| !cell.removed.contains(i as usize));
+            for &i in kept {
+                let b = data.boxes[i as usize];
+                let e = Extracted {
+                    id: viso_game::NOBODY,
+                    kind: BodyKind::Block,
+                    tags: 0,
+                    position: Vec3::from_array(b.at),
+                    half_extents: Vec3::from_array(b.half),
+                    model,
+                    asset,
+                    facing: [0.0, -1.0],
+                };
+                if asset != 0 {
+                    draw.assets.push(e);
+                    continue;
+                }
+                instances(&e, |shape, instance| {
+                    match draw.shapes.iter_mut().find(|(s, _)| *s == shape) {
+                        Some((_, all)) => all.push(instance),
+                        None => draw.shapes.push((shape, vec![instance])),
+                    }
+                });
+            }
+        }
+        draw
+    }
 }
 
 /// A glTF model a fill drew bodies with.
@@ -567,8 +632,7 @@ impl WorldScene {
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set);
         if !same_statics {
-            self.statics.clear();
-            world.extract_statics(&mut self.statics);
+            redraw_cells(&self.static_set, &mut self.cells, world);
         }
         if uploaded == 0
             && !freed
@@ -597,7 +661,7 @@ impl WorldScene {
         }
         let live = self.bodies.iter().zip(all).filter(|(_, slot)| slot.live);
         let bodies = live.filter_map(|(body, _)| body.as_ref());
-        for body in bodies.chain(&self.statics) {
+        let mut draw = |frame: &mut SceneFrame, body: &Extracted| {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
                     Some(resolve(&mut self.models, m, resource))
@@ -607,6 +671,17 @@ impl WorldScene {
             match drawn.and_then(|d| self.models[d].model.as_ref()) {
                 Some((model, pose)) => push_asset(frame, body, model, pose),
                 None => push(frame, body, view.flat),
+            }
+        };
+        for body in bodies {
+            draw(frame, body);
+        }
+        for cell in &self.cells {
+            for (shape, all) in &cell.shapes {
+                frame.push_all(*shape, material(view.flat), all);
+            }
+            for body in &cell.assets {
+                draw(frame, body);
             }
         }
         self.models.retain(|d| d.seen);
@@ -629,6 +704,23 @@ impl WorldScene {
     /// Forgets what it drew, so the next fill draws.
     pub fn invalidate(&mut self) {
         self.camera = None;
+    }
+}
+
+/// Makes what the resident static cells draw: a cell resident as it
+/// was keeps what it drew.
+fn redraw_cells(set: &[ResidentCell], cells: &mut Vec<CellDraw>, world: &viso_game::GameWorld) {
+    // The set as synced, its cells' data alongside, and what was drawn,
+    // all by cell.
+    let data = world.static_cells();
+    let mut old = core::mem::take(cells).into_iter().peekable();
+    for (cell, (_, _, data)) in set.iter().zip(&data) {
+        while old.next_if(|d| d.cell.cell < cell.cell).is_some() {}
+        if let Some(d) = old.next_if(|d| d.cell == *cell) {
+            cells.push(d);
+        } else if let Some(data) = data {
+            cells.push(CellDraw::new(cell, data));
+        }
     }
 }
 
@@ -922,6 +1014,17 @@ system Idle implements FixedUpdate {
             })
         };
         let drawn = |frame: &SceneFrame| frame.batches().map(|(_, _, i)| i.len()).sum::<usize>();
+        // What pushing each static box as a body draws, batch by batch.
+        let as_bodies = |game: &Scheduler| {
+            let mut statics = Vec::new();
+            game.world().extract_statics(&mut statics);
+            let mut frame = SceneFrame::new();
+            for e in &statics {
+                push(&mut frame, e, false);
+            }
+            frame
+        };
+        let same = |a: &SceneFrame, b: &SceneFrame| a.batches().eq(b.batches());
 
         let mut scene = WorldScene::default();
         let mut frame = SceneFrame::new();
@@ -932,8 +1035,32 @@ system Idle implements FixedUpdate {
         game.world().load_static(Some((1, 0)), cell(2));
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(drawn(&frame), 5);
+        assert!(same(&frame, &as_bodies(&game)));
         assert!(game.world().unload_static(Some((0, 0))));
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(drawn(&frame), 2);
+
+        // Composites and cubes across cells: each batch holds what pushing
+        // the boxes one by one does, in that order.
+        let mixed = |x: f32| {
+            let models = [Model::Tree, Model::Cube, Model::Rock];
+            let boxes: Vec<StaticBox> = (0..12)
+                .map(|i| StaticBox {
+                    at: [x + i as f32, 0.5, 3.0],
+                    half: [0.4, 0.5, 0.4],
+                })
+                .collect();
+            let batches = (0..3)
+                .map(|m| viso_game::level::StaticBatch {
+                    mesh: viso_game::level::StaticMesh::Kit(models[m]),
+                    boxes: (0..12u32).filter(|i| *i as usize % 3 == m).collect(),
+                })
+                .collect();
+            Arc::new(StaticCell { boxes, batches })
+        };
+        game.world().load_static(Some((2, 0)), mixed(64.0));
+        game.world().load_static(Some((3, 0)), mixed(96.0));
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(same(&frame, &as_bodies(&game)));
     }
 }

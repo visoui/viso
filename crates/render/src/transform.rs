@@ -458,10 +458,10 @@ mod tests {
     fn a_clip_in_an_evenly_scaled_root_scales_with_it() {
         let mut t = Transforms::default();
         t.begin_frame(&[Affine2::IDENTITY]);
-        let viewport = Some(rect(0.0, 0.0, 100.0, 100.0));
+        let viewport = rect(0.0, 0.0, 100.0, 100.0);
         t.push(0, false);
         t.scissor();
-        let chain = t.open_clip(NO_CHAIN, viewport, rect(10.0, 10.0, 20.0, 20.0));
+        let chain = t.open_clip(NO_CHAIN, Some(viewport), rect(10.0, 10.0, 20.0, 20.0));
         let round = t.open_round(NO_ROUND, rect(10.0, 10.0, 20.0, 20.0), [4.0; 4]);
         let space = t.space(chain, round);
         t.pop();
@@ -471,7 +471,7 @@ mod tests {
         let rect_now = rect(10.0, 10.0, 20.0, 20.0).transform_bounds(&zoom);
         assert_eq!(
             t.clip(space, None),
-            Some(rect_now.intersect(viewport.unwrap()))
+            Some(rect_now.intersect(viewport))
         );
         assert_eq!(t.rounds(space, true)[0], Some((rect_now, [12.0; 4])));
 

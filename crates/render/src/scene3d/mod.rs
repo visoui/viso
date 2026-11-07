@@ -370,6 +370,19 @@ impl Batches {
         self.batches[b].instances.push(instance);
     }
 
+    fn extend(&mut self, mesh: MeshId, material: MaterialId, instances: &[SceneInstance]) {
+        let Some((first, rest)) = instances.split_first() else {
+            return;
+        };
+        self.push(mesh, material, *first);
+        let b = self.by_mesh[mesh.index()]
+            .iter()
+            .copied()
+            .find(|&b| self.batches[b as usize].material == material)
+            .expect("pushed");
+        self.batches[b as usize].instances.extend_from_slice(rest);
+    }
+
     fn iter(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {
         self.batches[..self.live]
             .iter()
@@ -460,6 +473,18 @@ impl SceneFrame {
         instance: SceneInstance,
     ) {
         self.batches.push(mesh.into(), material, instance);
+    }
+
+    /// Add each of `instances` of `mesh` in `material`, in order: what
+    /// pushing them one by one does, for instances a caller keeps between
+    /// fills.
+    pub fn push_all(
+        &mut self,
+        mesh: impl Into<MeshId>,
+        material: MaterialId,
+        instances: &[SceneInstance],
+    ) {
+        self.batches.extend(mesh.into(), material, instances);
     }
 
     /// Add `instance` of skinned mesh `mesh` (one
@@ -815,5 +840,33 @@ mod tests {
         frame.push(Shape::Cube, one);
         assert_eq!(frame.batches().count(), 1);
         assert_eq!(frame.batches.batches.len(), 3, "the storage is kept");
+    }
+
+    #[test]
+    fn pushing_all_at_once_is_pushing_each() {
+        let at = |x: f32| {
+            let color = LinearStraight::new(1.0, 0.0, 0.0, 1.0);
+            instance(
+                vec3(x, 0.0, 0.0),
+                Quat::IDENTITY,
+                vec3(1.0, 1.0, 1.0),
+                color,
+            )
+        };
+        let (cubes, spheres) = ([at(1.0), at(2.0), at(3.0)], [at(4.0), at(5.0)]);
+        let mut each = SceneFrame::new();
+        let mut all = SceneFrame::new();
+        each.push(Shape::Sphere, at(0.0));
+        all.push(Shape::Sphere, at(0.0));
+        for i in &cubes {
+            each.push(Shape::Cube, *i);
+        }
+        for i in &spheres {
+            each.push(Shape::Sphere, *i);
+        }
+        all.push_all(Shape::Cube, MaterialId::LIT, &cubes);
+        all.push_all(Shape::Sphere, MaterialId::LIT, &spheres);
+        all.push_all(Shape::Cone, MaterialId::LIT, &[]);
+        assert!(all.batches().eq(each.batches()));
     }
 }
