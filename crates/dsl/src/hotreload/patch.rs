@@ -22,9 +22,9 @@ use viso_shader::program::ShaderLang;
 use crate::aot::{emit_view_package, package_shaders};
 use crate::hotreload::compat::retype;
 use crate::hotreload::diff::{StructuralPatch, diff};
-use crate::hotreload::game::{GameReload, ReloadTier, classify};
 use crate::hotreload::migrate::{MigrationPlan, StateAction, migrate};
 use crate::hotreload::plan::CandidatePlan;
+use crate::hotreload::systems::{ReloadTier, SystemsReload, classify};
 use crate::ir::binding_ir::NodeKey;
 use crate::resolve::SymbolId;
 use crate::view_regions::{RegionKeys, StaticNodes, has_regions};
@@ -66,7 +66,7 @@ pub fn game_patch(
     last_good: Option<&CandidatePlan>,
     candidate: &CandidatePlan,
     keep: Rebuild,
-) -> Option<(SessionPatch, Option<GameReload>)> {
+) -> Option<(SessionPatch, Option<SystemsReload>)> {
     let new = candidate.game.as_ref()?;
     let Some(last_good) = last_good else {
         let tier = SessionTier::WorldRebuild { keep };

@@ -70,9 +70,10 @@ pub(super) fn dev(file: &str, event: &ReloadEvent) -> String {
                     let n = game.reset;
                     line.push_str(&format!(", {n} state{} reset", plural(n)));
                 }
-                if game.characters > 0 {
-                    let n = game.characters;
-                    line.push_str(&format!(", {n} character{} kept", plural(n)));
+                if game.kept > 0 {
+                    let n = game.kept;
+                    let entities = if n == 1 { "entity" } else { "entities" };
+                    line.push_str(&format!(", {n} {entities} kept"));
                 }
                 // The new logic can run the last seconds of play again.
                 if matches!(game.tier, SessionTier::Logic | SessionTier::LogicMigration) {
@@ -545,7 +546,7 @@ mod tests {
             tick: 312,
             carried: 4,
             reset: 1,
-            characters: 0,
+            kept: 0,
         });
         assert_eq!(
             dev("game.vs", &event),
@@ -553,15 +554,15 @@ mod tests {
         );
         event.game = Some(SessionSwapped {
             tier: SessionTier::WorldRebuild {
-                keep: Rebuild::KeepCharacters,
+                keep: Rebuild::KeepPlaces,
             },
             tick: 0,
             reset: 0,
-            characters: 2,
+            kept: 2,
             ..event.game.unwrap()
         });
         assert!(
-            dev("game.vs", &event).ends_with("game world-rebuild from tick 0, 2 characters kept")
+            dev("game.vs", &event).ends_with("game world-rebuild from tick 0, 2 entities kept")
         );
     }
 

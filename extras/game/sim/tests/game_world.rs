@@ -873,7 +873,7 @@ fn a_rebuild_swaps_the_build_and_keeps_characters_by_stable_key() {
         .replace("0.0f32, 2.0f32, 0.0f32", "9.0f32, 2.0f32, 0.0f32")
     );
     let carried = game
-        .rebuild(linked(module(&respawned)), Rebuild::KeepCharacters)
+        .rebuild(linked(module(&respawned)), Rebuild::KeepPlaces)
         .expect("rebuilds");
     assert_eq!(carried, 1);
     assert_eq!(game.clock().tick(), 0);
@@ -904,8 +904,7 @@ fn a_rebuild_whose_smoke_tick_faults_keeps_the_last_good_game() {
             "ticks += 1; let xs = [1]; ticks = xs[ticks];"
         )
     );
-    let Err(GameError::Fault(fault)) =
-        game.rebuild(linked(module(&broken)), Rebuild::KeepCharacters)
+    let Err(GameError::Fault(fault)) = game.rebuild(linked(module(&broken)), Rebuild::KeepPlaces)
     else {
         panic!("the smoke tick faults")
     };
@@ -1287,7 +1286,7 @@ fn a_rebuild_carries_a_scene_entity_by_its_key_whatever_its_tags() {
             ";",
         );
     let carried = game
-        .rebuild(linked(module(&town(&renamed))), Rebuild::KeepCharacters)
+        .rebuild(linked(module(&town(&renamed))), Rebuild::KeepPlaces)
         .expect("rebuilds");
     assert_eq!(carried, 2, "the hero by its key, the villager by its rank");
     let hero = keyed(&game, "hero").expect("the hero");

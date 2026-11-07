@@ -311,7 +311,7 @@ pub(super) fn write_tier(enc: &mut Encoder, tier: SessionTier) {
             enc.write_u8(3);
             enc.write_u8(match keep {
                 Rebuild::Fresh => 0,
-                Rebuild::KeepCharacters => 1,
+                Rebuild::KeepPlaces => 1,
             });
         }
     }
@@ -325,7 +325,7 @@ pub(super) fn read_tier(dec: &mut Decoder<'_>) -> Result<SessionTier, WireError>
         3 => SessionTier::WorldRebuild {
             keep: match dec.read_u8()? {
                 0 => Rebuild::Fresh,
-                1 => Rebuild::KeepCharacters,
+                1 => Rebuild::KeepPlaces,
                 _ => return Err(malformed(dec)),
             },
         },

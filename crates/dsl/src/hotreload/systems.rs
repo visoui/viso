@@ -1,5 +1,5 @@
-//! The reload tier of a game build: which
-//! layer a running game swaps a new build in at, chosen by comparing the
+//! The reload tier of a build's systems: which
+//! layer a running session swaps a new build in at, chosen by comparing the
 //! last-good build's Behavior IR with the candidate's by stable identity.
 //!
 //! Functions pair by declaration identity and compare instruction by
@@ -64,7 +64,7 @@ impl ReloadTier {
 
 /// What changed between two builds of a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GameChangeKind {
+pub enum SystemChangeKind {
     /// Code a start hook reaches, or the hook's binding.
     Start,
     /// Code a fixed or collision hook reaches, or the hook's binding.
@@ -92,46 +92,48 @@ pub enum GameChangeKind {
     SystemRate,
 }
 
-impl GameChangeKind {
+impl SystemChangeKind {
     /// The tier a change of this kind needs.
     pub fn tier(self) -> ReloadTier {
         match self {
-            GameChangeKind::Presentation | GameChangeKind::LocalState => ReloadTier::Presentation,
-            GameChangeKind::Simulation
-            | GameChangeKind::InputMap
-            | GameChangeKind::TickRate
-            | GameChangeKind::SystemOrder
-            | GameChangeKind::SystemRate => ReloadTier::Logic,
-            GameChangeKind::StateAdded
-            | GameChangeKind::StateRemoved
-            | GameChangeKind::StateRetyped
-            | GameChangeKind::StateInitializer => ReloadTier::LogicMigration,
-            GameChangeKind::Start => ReloadTier::WorldRebuild,
+            SystemChangeKind::Presentation | SystemChangeKind::LocalState => {
+                ReloadTier::Presentation
+            }
+            SystemChangeKind::Simulation
+            | SystemChangeKind::InputMap
+            | SystemChangeKind::TickRate
+            | SystemChangeKind::SystemOrder
+            | SystemChangeKind::SystemRate => ReloadTier::Logic,
+            SystemChangeKind::StateAdded
+            | SystemChangeKind::StateRemoved
+            | SystemChangeKind::StateRetyped
+            | SystemChangeKind::StateInitializer => ReloadTier::LogicMigration,
+            SystemChangeKind::Start => ReloadTier::WorldRebuild,
         }
     }
 
     fn describe(self) -> &'static str {
         match self {
-            GameChangeKind::Start => "start code changed",
-            GameChangeKind::Simulation => "simulation code changed",
-            GameChangeKind::Presentation => "presentation code changed",
-            GameChangeKind::StateAdded => "simulation state added",
-            GameChangeKind::StateRemoved => "simulation state removed",
-            GameChangeKind::StateRetyped => "simulation state retyped",
-            GameChangeKind::StateInitializer => "simulation state initializer changed",
-            GameChangeKind::LocalState => "`@local` state changed",
-            GameChangeKind::InputMap => "input map changed",
-            GameChangeKind::TickRate => "tick rate changed",
-            GameChangeKind::SystemOrder => "system order changed",
-            GameChangeKind::SystemRate => "system rate changed",
+            SystemChangeKind::Start => "start code changed",
+            SystemChangeKind::Simulation => "simulation code changed",
+            SystemChangeKind::Presentation => "presentation code changed",
+            SystemChangeKind::StateAdded => "simulation state added",
+            SystemChangeKind::StateRemoved => "simulation state removed",
+            SystemChangeKind::StateRetyped => "simulation state retyped",
+            SystemChangeKind::StateInitializer => "simulation state initializer changed",
+            SystemChangeKind::LocalState => "`@local` state changed",
+            SystemChangeKind::InputMap => "input map changed",
+            SystemChangeKind::TickRate => "tick rate changed",
+            SystemChangeKind::SystemOrder => "system order changed",
+            SystemChangeKind::SystemRate => "system rate changed",
         }
     }
 }
 
 /// One change, and where the candidate holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameChange {
-    pub kind: GameChangeKind,
+pub struct SystemChange {
+    pub kind: SystemChangeKind,
     /// The function, hook (`System.hook`) or state (`System.state`) changed.
     pub name: String,
     /// The candidate's module index and range, when it still has the code.
@@ -140,28 +142,28 @@ pub struct GameChange {
 
 /// A candidate's reload tier and the changes that need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GameReload {
+pub struct SystemsReload {
     /// The highest tier of `changes`; [`ReloadTier::Unchanged`] without any.
     pub tier: ReloadTier,
     /// Every change, each once, in system order, highest tier first.
-    pub changes: Vec<GameChange>,
+    pub changes: Vec<SystemChange>,
 }
 
 /// The code a reload diagnostic carries.
 pub const RELOAD_TIER: &str = "E5103";
 
-impl GameReload {
+impl SystemsReload {
     /// The note a reload reports its tier with: its primary span the first
     /// change of the deciding tier, every other change a related span of its
     /// own. `None` when nothing changed.
     pub fn diagnostic(&self) -> Option<Diagnostic> {
         let first = self.changes.first()?;
-        let range = |change: &GameChange| change.at.map_or(TextRange::empty(0.into()), |a| a.1);
+        let range = |change: &SystemChange| change.at.map_or(TextRange::empty(0.into()), |a| a.1);
         let mut diagnostic = Diagnostic::note(
             RELOAD_TIER,
             range(first),
             format!(
-                "game reload: {} ({}: `{}`)",
+                "system reload: {} ({}: `{}`)",
                 self.tier.as_str(),
                 first.kind.describe(),
                 first.name
@@ -179,7 +181,7 @@ impl GameReload {
 }
 
 /// The reload tier of `candidate` over the running `last_good`.
-pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
+pub fn classify(last_good: &Program, candidate: &Program) -> SystemsReload {
     let mut cx = Compare {
         old: Side::new(last_good),
         new: Side::new(candidate),
@@ -187,13 +189,17 @@ pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
         changes: Vec::new(),
     };
     if last_good.input != candidate.input {
-        cx.change(GameChangeKind::InputMap, "InputMap".to_owned(), None);
+        cx.change(SystemChangeKind::InputMap, "InputMap".to_owned(), None);
     }
     if last_good.tick_rate != candidate.tick_rate {
-        cx.change(GameChangeKind::TickRate, "tick_rate".to_owned(), None);
+        cx.change(SystemChangeKind::TickRate, "tick_rate".to_owned(), None);
     }
     if last_good.reduced_every != candidate.reduced_every {
-        cx.change(GameChangeKind::SystemRate, "reduced_every".to_owned(), None);
+        cx.change(
+            SystemChangeKind::SystemRate,
+            "reduced_every".to_owned(),
+            None,
+        );
     }
     let kept = |a: &Program, b: &Program| -> Vec<SymbolId> {
         a.systems
@@ -203,7 +209,7 @@ pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
             .collect()
     };
     if kept(last_good, candidate) != kept(candidate, last_good) {
-        cx.change(GameChangeKind::SystemOrder, "systems".to_owned(), None);
+        cx.change(SystemChangeKind::SystemOrder, "systems".to_owned(), None);
     }
     for system in &candidate.systems {
         let old = last_good.systems.iter().find(|s| s.symbol == system.symbol);
@@ -216,7 +222,7 @@ pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
     }
     let mut changes = cx.changes;
     changes.sort_by_key(|c| std::cmp::Reverse(c.kind.tier()));
-    GameReload {
+    SystemsReload {
         tier: changes
             .first()
             .map_or(ReloadTier::Unchanged, |c| c.kind.tier()),
@@ -227,17 +233,17 @@ pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
 /// The layer a change to `hook` reaches, as `program` records the trait
 /// declaring it: a hook that builds the world, a Presentation hook, or
 /// Simulation for the rest and for a hook no trait declares.
-fn phase(program: &Program, hook: NativeId) -> GameChangeKind {
+fn phase(program: &Program, hook: NativeId) -> SystemChangeKind {
     match program
         .hook_kinds
         .binary_search_by_key(&hook, |&(id, ..)| id)
     {
         Ok(at) => match program.hook_kinds[at] {
-            (_, _, true) => GameChangeKind::Start,
-            (_, HookDomain::Presentation, _) => GameChangeKind::Presentation,
-            _ => GameChangeKind::Simulation,
+            (_, _, true) => SystemChangeKind::Start,
+            (_, HookDomain::Presentation, _) => SystemChangeKind::Presentation,
+            _ => SystemChangeKind::Simulation,
         },
-        Err(_) => GameChangeKind::Simulation,
+        Err(_) => SystemChangeKind::Simulation,
     }
 }
 
@@ -301,17 +307,17 @@ struct Compare<'p> {
     /// Whether each candidate function differs from its last-good
     /// counterpart, once compared.
     changed: Vec<Option<bool>>,
-    changes: Vec<GameChange>,
+    changes: Vec<SystemChange>,
 }
 
 impl<'p> Compare<'p> {
-    fn change(&mut self, kind: GameChangeKind, name: String, at: Option<(usize, TextRange)>) {
+    fn change(&mut self, kind: SystemChangeKind, name: String, at: Option<(usize, TextRange)>) {
         if !self
             .changes
             .iter()
             .any(|c| c.kind == kind && c.name == name)
         {
-            self.changes.push(GameChange { kind, name, at });
+            self.changes.push(SystemChange { kind, name, at });
         }
     }
 
@@ -326,7 +332,7 @@ impl<'p> Compare<'p> {
         if let (Some(old), Some(new)) = (old, new)
             && old.every != new.every
         {
-            self.change(GameChangeKind::SystemRate, name.to_owned(), None);
+            self.change(SystemChangeKind::SystemRate, name.to_owned(), None);
         }
         let hooks = |s: Option<&'p SystemLayout>| s.map_or(&[][..], |s| &s.hooks[..]);
         let (old_hooks, new_hooks) = (hooks(old), hooks(new));
@@ -366,9 +372,9 @@ impl<'p> Compare<'p> {
                 let at = init.and_then(|f| self.at(f));
                 let Some(&(_, old_slot, old_schema)) = old_states.iter().find(|s| s.0 == id) else {
                     let kind = if local {
-                        GameChangeKind::LocalState
+                        SystemChangeKind::LocalState
                     } else {
-                        GameChangeKind::StateAdded
+                        SystemChangeKind::StateAdded
                     };
                     self.change(kind, label, at);
                     continue;
@@ -385,9 +391,9 @@ impl<'p> Compare<'p> {
                 };
                 let kind = match (local, retyped, reinit) {
                     (_, false, false) => continue,
-                    (true, ..) => GameChangeKind::LocalState,
-                    (false, true, _) => GameChangeKind::StateRetyped,
-                    (false, false, true) => GameChangeKind::StateInitializer,
+                    (true, ..) => SystemChangeKind::LocalState,
+                    (false, true, _) => SystemChangeKind::StateRetyped,
+                    (false, false, true) => SystemChangeKind::StateInitializer,
                 };
                 self.change(kind, label, at);
             }
@@ -395,9 +401,9 @@ impl<'p> Compare<'p> {
                 if !new_states.iter().any(|s| s.0 == id) {
                     let state = old_layout.map_or("", |c| c.states[slot as usize].as_str());
                     let kind = if local {
-                        GameChangeKind::LocalState
+                        SystemChangeKind::LocalState
                     } else {
-                        GameChangeKind::StateRemoved
+                        SystemChangeKind::StateRemoved
                     };
                     self.change(kind, format!("{name}.{state}"), None);
                 }
@@ -406,7 +412,7 @@ impl<'p> Compare<'p> {
     }
 
     /// Reports, under `kind`, every changed named function `root` reaches.
-    fn reach(&mut self, root: FuncId, kind: GameChangeKind) {
+    fn reach(&mut self, root: FuncId, kind: SystemChangeKind) {
         for func in self.reachable(root) {
             if self.differs(func) {
                 let at = self.at(func);

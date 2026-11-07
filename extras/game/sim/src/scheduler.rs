@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::cell::{Ref, RefCell, RefMut};
 use core::mem;
 
-pub use viso_schema::game::Rebuild;
+pub use viso_schema::systems::Rebuild;
 
 mod publish;
 pub use publish::{Published, Publishing};
@@ -437,7 +437,7 @@ impl Scheduler {
     /// Rebuilds the world, as a change to the start or the world's
     /// construction needs: every system gets a fresh instance, the world
     /// empties and takes its seed again, the clock returns to tick 0, and the
-    /// start runs again; with [`Rebuild::KeepCharacters`] the entities it
+    /// start runs again; with [`Rebuild::KeepPlaces`] the entities it
     /// spawns under a scene key, and the characters it spawns without one,
     /// take the place and motion of the old ones of their stable key.
     /// One smoke tick then runs on a copy, its commands discarded: the
@@ -656,7 +656,7 @@ impl Scheduler {
         self.run_start()?;
         let carried = match keep {
             Rebuild::Fresh => 0,
-            Rebuild::KeepCharacters => self.world.carry_characters(old),
+            Rebuild::KeepPlaces => self.world.carry_characters(old),
         };
         self.smoke_tick().map_or(Ok(carried), Err)
     }

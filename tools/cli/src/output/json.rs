@@ -550,7 +550,7 @@ fn dev(w: &mut JsonWriter, file: &str, ids: &DevIds<'_>, event: &ReloadEvent) {
             for (name, count) in [
                 ("carried", game.carried),
                 ("reset", game.reset),
-                ("characters", game.characters),
+                ("kept", game.kept),
             ] {
                 w.name(name);
                 w.uint(u64::from(count));

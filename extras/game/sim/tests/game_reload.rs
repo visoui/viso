@@ -10,7 +10,7 @@ use viso_dsl::behavior::Program;
 use viso_dsl::diag::Severity;
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::TargetProfile;
-use viso_dsl::hotreload::game::{GameChangeKind, ReloadTier, classify};
+use viso_dsl::hotreload::systems::{ReloadTier, SystemChangeKind, classify};
 use viso_game::reload::{SwapError, swap};
 use viso_game::{Rebuild, Scheduler};
 
@@ -73,7 +73,7 @@ system Mover implements FixedUpdate + FrameUpdate {
 "#;
 
 /// The tier of editing `GAME` by replacing `from` with `to`.
-fn edit(from: &str, to: &str) -> (ReloadTier, Vec<(GameChangeKind, String)>) {
+fn edit(from: &str, to: &str) -> (ReloadTier, Vec<(SystemChangeKind, String)>) {
     assert!(GAME.contains(from), "{from}");
     let reload = classify(&program(GAME), &program(&GAME.replace(from, to)));
     let changes = reload
@@ -102,14 +102,17 @@ fn a_fixed_hook_or_what_it_calls_is_a_logic_reload() {
         edit("steps += 1;", "steps += 2;"),
         (
             ReloadTier::Logic,
-            vec![(GameChangeKind::Simulation, "Mover.fixed_update".to_owned())]
+            vec![(
+                SystemChangeKind::Simulation,
+                "Mover.fixed_update".to_owned()
+            )]
         )
     );
     assert_eq!(
         edit("F64 { 2.0 }", "F64 { 3.0 }"),
         (
             ReloadTier::Logic,
-            vec![(GameChangeKind::Simulation, "speed".to_owned())]
+            vec![(SystemChangeKind::Simulation, "speed".to_owned())]
         )
     );
 }
@@ -120,14 +123,14 @@ fn frame_code_and_local_states_are_presentation_only() {
         edit("x * 0.5f32", "x * 0.25f32"),
         (
             ReloadTier::Presentation,
-            vec![(GameChangeKind::Presentation, "glow".to_owned())]
+            vec![(SystemChangeKind::Presentation, "glow".to_owned())]
         )
     );
     assert_eq!(
         edit("@local state shown = 0;", "@local state shown = 1;"),
         (
             ReloadTier::Presentation,
-            vec![(GameChangeKind::LocalState, "Mover.shown".to_owned())]
+            vec![(SystemChangeKind::LocalState, "Mover.shown".to_owned())]
         )
     );
 }
@@ -138,12 +141,12 @@ fn a_simulation_state_change_migrates_states() {
         edit("state best: I64 = 0;", "state best: I64 = 5;"),
         (
             ReloadTier::LogicMigration,
-            vec![(GameChangeKind::StateInitializer, "Mover.best".to_owned())]
+            vec![(SystemChangeKind::StateInitializer, "Mover.best".to_owned())]
         )
     );
     assert_eq!(
         edit("state best: I64 = 0;", "state best: F64 = 0.0;").1,
-        [(GameChangeKind::StateRetyped, "Mover.best".to_owned())]
+        [(SystemChangeKind::StateRetyped, "Mover.best".to_owned())]
     );
     assert_eq!(
         edit(
@@ -151,11 +154,11 @@ fn a_simulation_state_change_migrates_states() {
             "state best: I64 = 0;\n    state lives = 3;"
         )
         .1,
-        [(GameChangeKind::StateAdded, "Mover.lives".to_owned())]
+        [(SystemChangeKind::StateAdded, "Mover.lives".to_owned())]
     );
     assert_eq!(
         edit("state best: I64 = 0;", "").1,
-        [(GameChangeKind::StateRemoved, "Mover.best".to_owned())]
+        [(SystemChangeKind::StateRemoved, "Mover.best".to_owned())]
     );
 }
 
@@ -165,7 +168,7 @@ fn a_start_change_rebuilds_the_world_and_outranks_the_rest() {
     assert_eq!(tier, ReloadTier::WorldRebuild);
     assert_eq!(
         changes,
-        [(GameChangeKind::Start, "Setup.startup".to_owned())]
+        [(SystemChangeKind::Start, "Setup.startup".to_owned())]
     );
 
     let both = GAME
@@ -174,7 +177,10 @@ fn a_start_change_rebuilds_the_world_and_outranks_the_rest() {
     let reload = classify(&program(GAME), &program(&both));
     assert_eq!(reload.tier, ReloadTier::WorldRebuild);
     let kinds: Vec<_> = reload.changes.iter().map(|c| c.kind).collect();
-    assert_eq!(kinds, [GameChangeKind::Start, GameChangeKind::Simulation]);
+    assert_eq!(
+        kinds,
+        [SystemChangeKind::Start, SystemChangeKind::Simulation]
+    );
 }
 
 #[test]
@@ -185,7 +191,7 @@ fn hooks_and_systems_added_or_removed_take_their_phase() {
     );
     let reload = classify(&program(GAME), &program(&added));
     assert_eq!(reload.tier, ReloadTier::Logic);
-    assert_eq!(reload.changes[0].kind, GameChangeKind::Simulation);
+    assert_eq!(reload.changes[0].kind, SystemChangeKind::Simulation);
     assert_eq!(reload.changes[0].name, "Extra.fixed_update");
 
     let reload = classify(&program(&added), &program(GAME));
@@ -199,7 +205,7 @@ fn hooks_and_systems_added_or_removed_take_their_phase() {
     assert_eq!(tier, ReloadTier::Logic);
     assert_eq!(
         changes,
-        [(GameChangeKind::SystemOrder, "systems".to_owned())]
+        [(SystemChangeKind::SystemOrder, "systems".to_owned())]
     );
 
     let (tier, changes) = edit(
@@ -207,7 +213,10 @@ fn hooks_and_systems_added_or_removed_take_their_phase() {
         "@every(2)\nsystem Mover implements FixedUpdate + FrameUpdate {",
     );
     assert_eq!(tier, ReloadTier::Logic);
-    assert_eq!(changes, [(GameChangeKind::SystemRate, "Mover".to_owned())]);
+    assert_eq!(
+        changes,
+        [(SystemChangeKind::SystemRate, "Mover".to_owned())]
+    );
 }
 
 #[test]
@@ -220,11 +229,11 @@ fn the_input_map_and_the_tick_rate_are_logic_reloads() {
     );
     let reload = classify(&program(GAME), &program(&mapped));
     assert_eq!(reload.tier, ReloadTier::Logic);
-    assert_eq!(reload.changes[0].kind, GameChangeKind::InputMap);
+    assert_eq!(reload.changes[0].kind, SystemChangeKind::InputMap);
 
     let reload = classify(&program(GAME), &program_at(GAME, 30));
     assert_eq!(reload.tier, ReloadTier::Logic);
-    assert_eq!(reload.changes[0].kind, GameChangeKind::TickRate);
+    assert_eq!(reload.changes[0].kind, SystemChangeKind::TickRate);
 }
 
 #[test]
@@ -238,7 +247,7 @@ fn the_reload_note_names_the_deciding_change_first() {
     assert_eq!(note.severity, Severity::Note);
     assert_eq!(
         note.message,
-        "game reload: logic-only (simulation code changed: `Mover.fixed_update`)"
+        "system reload: logic-only (simulation code changed: `Mover.fixed_update`)"
     );
     let primary =
         &both[note.primary.start().to_u32() as usize..note.primary.end().to_u32() as usize];
@@ -320,7 +329,7 @@ fn a_swap_applies_each_tier_to_the_running_game() {
         &moved,
         &viso_game::natives(),
         &[],
-        Rebuild::KeepCharacters,
+        Rebuild::KeepPlaces,
     )
     .expect("swaps");
     assert_eq!(
@@ -393,7 +402,7 @@ fn a_prepared_swap_aborted_leaves_the_game_as_it_was() {
     game.step(1);
     assert_eq!(steps(&game), Value::Int(7));
     let prepared = game
-        .prepare_rebuild(vm_of(&moved), Rebuild::KeepCharacters)
+        .prepare_rebuild(vm_of(&moved), Rebuild::KeepPlaces)
         .expect("proves");
     assert_eq!(
         game.commit_swap(prepared, 0),

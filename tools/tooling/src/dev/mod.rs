@@ -116,7 +116,7 @@ pub const COALESCE_LIMIT: Duration = Duration::from_millis(50);
 
 /// What a World Rebuild keeps of a running game: the player stays where the
 /// developer left them while the level around them is built again.
-const KEEP: Rebuild = Rebuild::KeepCharacters;
+const KEEP: Rebuild = Rebuild::KeepPlaces;
 
 /// A batch of changes being coalesced.
 struct Batch {
@@ -3489,7 +3489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_game_the_session_cannot_classify_is_rebuilt_keeping_its_characters() {
+    fn a_game_the_session_cannot_classify_is_rebuilt_keeping_its_places() {
         let swaps = Domains::NONE.with(Domain::Ui).with(Domain::System);
         let unread = GAME.replace("200dp", "210dp");
         let f = &mut Fixture::app("game-unread", true, &unread, GAME, swaps);
@@ -3497,7 +3497,7 @@ mod tests {
         assert_eq!(
             systems(&sent[0]).expect("a system section").swaps[0].tier,
             viso_dev_protocol::wire::SessionTier::WorldRebuild {
-                keep: Rebuild::KeepCharacters
+                keep: Rebuild::KeepPlaces
             }
         );
     }

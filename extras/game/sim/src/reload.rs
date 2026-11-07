@@ -6,7 +6,7 @@ use std::rc::Rc;
 use viso_behavior::Vm;
 use viso_behavior::native::Natives;
 use viso_dsl::behavior::Program;
-use viso_dsl::hotreload::game::{GameReload, ReloadTier, classify};
+use viso_dsl::hotreload::systems::{ReloadTier, SystemsReload, classify};
 
 use crate::{GameError, PhysicsTier, Rebuild, Restored, Scheduler, SystemFault};
 
@@ -14,7 +14,7 @@ use crate::{GameError, PhysicsTier, Rebuild, Restored, Scheduler, SystemFault};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swapped {
     /// The tier and changes it swapped by.
-    pub reload: GameReload,
+    pub reload: SystemsReload,
     /// What a logic or presentation reload carried; `None` for a rebuild or
     /// an unchanged build.
     pub restored: Option<Restored>,

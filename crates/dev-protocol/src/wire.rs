@@ -678,8 +678,8 @@ pub struct SessionSwapped {
     pub carried: u32,
     /// The states that took their initializers.
     pub reset: u32,
-    /// The characters a World Rebuild carried by stable entity key.
-    pub characters: u32,
+    /// The entities a World Rebuild kept by stable key.
+    pub kept: u32,
 }
 
 impl PatchAck {
@@ -1933,7 +1933,7 @@ impl Message for RuntimeMessage {
                     write_tier(enc, swap.tier);
                     enc.write_varint(u64::from(swap.sessions));
                     enc.write_varint(swap.tick);
-                    for count in [swap.carried, swap.reset, swap.characters] {
+                    for count in [swap.carried, swap.reset, swap.kept] {
                         enc.write_varint(u64::from(count));
                     }
                 }
@@ -2118,7 +2118,7 @@ impl Message for RuntimeMessage {
                             tick: dec.read_varint()?,
                             carried: read_u32(dec)?,
                             reset: read_u32(dec)?,
-                            characters: read_u32(dec)?,
+                            kept: read_u32(dec)?,
                         })
                     })?,
                     resources: read_list(dec, MAX_FILES, "replaced assets", |dec| {
@@ -2438,7 +2438,7 @@ mod tests {
                     keep: Rebuild::Fresh,
                 },
                 SessionTier::WorldRebuild {
-                    keep: Rebuild::KeepCharacters,
+                    keep: Rebuild::KeepPlaces,
                 },
             ]
             .into_iter()
@@ -2657,13 +2657,13 @@ mod tests {
                 swapped: vec![SessionSwapped {
                     file: FileId(1),
                     tier: SessionTier::WorldRebuild {
-                        keep: Rebuild::KeepCharacters,
+                        keep: Rebuild::KeepPlaces,
                     },
                     sessions: 2,
                     tick: u64::MAX,
                     carried: 0,
                     reset: 1,
-                    characters: 3,
+                    kept: 3,
                 }],
                 resources: vec![ResourceCommit {
                     id: ResourceId::of("photos/day.png"),

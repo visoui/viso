@@ -8,7 +8,7 @@ use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::behavior::Program;
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
-use viso_dsl::hotreload::game::{ReloadTier, classify};
+use viso_dsl::hotreload::systems::{ReloadTier, classify};
 use viso_game::kit::Sfx;
 use viso_game::reload::{SwapError, swap};
 use viso_game::scenario::{self, Scenario};
@@ -256,7 +256,7 @@ fn a_tape_replays_the_same_across_an_input_map_reload() {
         &w,
         &viso_game::natives(),
         &[],
-        Rebuild::KeepCharacters,
+        Rebuild::KeepPlaces,
     )
     .expect("reloads");
     assert_eq!(swapped.reload.tier, ReloadTier::Logic);
@@ -414,7 +414,7 @@ fn a_faulting_or_broken_version_does_not_replace_the_last_good() {
         &faulting,
         &viso_game::natives(),
         &[],
-        Rebuild::KeepCharacters,
+        Rebuild::KeepPlaces,
     )
     .expect_err("its start faults");
     assert!(matches!(error, SwapError::Fault(_)), "{error}");
@@ -428,7 +428,7 @@ fn a_faulting_or_broken_version_does_not_replace_the_last_good() {
         &faulting,
         &viso_game::natives(),
         &[],
-        Rebuild::KeepCharacters,
+        Rebuild::KeepPlaces,
     )
     .expect_err("its tick faults");
     assert!(matches!(error, SwapError::Fault(_)), "{error}");
@@ -467,7 +467,7 @@ fn a_world_rebuild_migrates_entities_by_stable_key() {
         &candidate,
         &viso_game::natives(),
         &[],
-        Rebuild::KeepCharacters,
+        Rebuild::KeepPlaces,
     )
     .expect("rebuilds");
     assert_eq!(swapped.reload.tier, ReloadTier::WorldRebuild);

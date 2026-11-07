@@ -3061,7 +3061,7 @@ reload is rejected with E5102, and the old build keeps running.
 `steps += 2;` and a presentation helper from `x * 0.5f32` to `x * 0.25f32`
 reports:
 
-    game reload: logic-only (simulation code changed: `Mover.fixed_update`)
+    system reload: logic-only (simulation code changed: `Mover.fixed_update`)
 
 with the presentation change as a related span.
 "#,

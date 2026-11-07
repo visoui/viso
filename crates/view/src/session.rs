@@ -197,8 +197,8 @@ pub struct SessionSwap {
     pub carried: u32,
     /// The states that started over at their initializers.
     pub reset: u32,
-    /// The characters a world rebuild carried by stable entity key.
-    pub characters: u32,
+    /// The entities a world rebuild kept by stable key.
+    pub kept: u32,
 }
 
 /// A session shared by the root running it and the views reading it.

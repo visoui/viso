@@ -22,10 +22,10 @@
 
 pub mod compat;
 pub mod diff;
-pub mod game;
 pub mod migrate;
 pub mod patch;
 pub mod plan;
+pub mod systems;
 
 pub use compat::{Conversion, IntType, Retyping, retype};
 pub use diff::{InsertedNode, KeptNode, RemovedNode, ReplacedNode, StructuralPatch, diff};

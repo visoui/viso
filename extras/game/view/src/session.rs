@@ -914,14 +914,14 @@ impl GameSession {
         let swap = match game.commit_swap(prepared, revision) {
             Committed::Rebuilt { characters } => SessionSwap {
                 tick: game.clock().tick(),
-                characters,
+                kept: characters,
                 ..SessionSwap::default()
             },
             Committed::Reloaded(restored) => SessionSwap {
                 tick: game.clock().tick(),
                 carried: restored.states + restored.locals,
                 reset: restored.mismatched + restored.missing,
-                characters: 0,
+                kept: 0,
             },
         };
         self.took(module);

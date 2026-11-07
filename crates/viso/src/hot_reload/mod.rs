@@ -1619,7 +1619,7 @@ impl HotReloadSession {
                         tick: swap.tick,
                         carried: 0,
                         reset: 0,
-                        characters: 0,
+                        kept: 0,
                     });
                     swapped.last_mut().expect("pushed")
                 }
@@ -1627,7 +1627,7 @@ impl HotReloadSession {
             commit.sessions += 1;
             commit.carried += swap.carried;
             commit.reset += swap.reset;
-            commit.characters += swap.characters;
+            commit.kept += swap.kept;
         }
         RuntimeMessage::Ack(PatchAck {
             revision: staged.next_revision,
@@ -4790,7 +4790,7 @@ mod tests {
                 edits.file,
                 Some(&edits.last_good),
                 candidate,
-                Rebuild::KeepCharacters,
+                Rebuild::KeepPlaces,
             ) {
                 patch
                     .sections
@@ -5032,10 +5032,10 @@ mod tests {
             assert_eq!(
                 ack.swapped[0].tier,
                 SessionTier::WorldRebuild {
-                    keep: Rebuild::KeepCharacters
+                    keep: Rebuild::KeepPlaces
                 }
             );
-            assert_eq!((ack.swapped[0].tick, ack.swapped[0].characters), (0, 1));
+            assert_eq!((ack.swapped[0].tick, ack.swapped[0].kept), (0, 1));
             assert_eq!(state(&ws, "steps"), Value::Int(0), "the World starts over");
         }
 
