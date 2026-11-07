@@ -144,6 +144,9 @@ unsafe impl<R: Resource> SystemParam for Res<'_, R> {
 pub struct ResMut<'w, R> {
     slot: &'w mut ResourceSlot,
     stamp: Stamp,
+    /// Whether it gave its value out for a write: the first such gives the
+    /// slot a new generation.
+    written: bool,
     ty: PhantomData<R>,
 }
 
@@ -162,6 +165,10 @@ impl<R: Resource> core::ops::DerefMut for ResMut<'_, R> {
         let slot = &mut *self.slot;
         slot.stamp = self.stamp;
         *slot.hash.get_mut() = 0;
+        if !self.written {
+            self.written = true;
+            slot.generation = crate::storage::store::next_generation();
+        }
         if Arc::get_mut(&mut slot.value).is_none() {
             let copy: R = slot
                 .value
@@ -193,6 +200,7 @@ unsafe impl<R: Resource> SystemParam for ResMut<'_, R> {
         ResMut {
             slot: slot.as_mut().expect("inserted"),
             stamp: run.stamp,
+            written: false,
             ty: PhantomData,
         }
     }

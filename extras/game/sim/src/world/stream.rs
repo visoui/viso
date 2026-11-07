@@ -406,6 +406,8 @@ pub(crate) struct Streamer {
     workers: Option<Workers>,
     stalls: u64,
     stream_bytes: u64,
+    /// The world's registry its images were last checked against.
+    registry: usize,
 }
 
 impl Streamer {
@@ -570,6 +572,7 @@ impl GameWorld {
             workers,
             stalls: 0,
             stream_bytes: 0,
+            registry: 0,
         };
         // A revision restored from another peer or a snapshot names the
         // static cells it had resident: the world holds them all.
@@ -649,6 +652,16 @@ impl GameWorld {
         }
         let before = state.clone();
         st.collect();
+        {
+            // The world's layouts changed (a reset, a restore across
+            // builds): the images that no longer fit go.
+            let store = self.store.borrow();
+            let registry = Arc::as_ptr(&store.registry) as usize;
+            if registry != st.registry {
+                st.images.retain(|_, image| store.fits(image));
+                st.registry = registry;
+            }
+        }
 
         let due: Vec<StreamCell> = state
             .pending
@@ -730,6 +743,15 @@ impl GameWorld {
         let image = match found {
             Found::Kept(image) => image,
             Found::Decode(key, source) => st.take(key, &source, || self.store.borrow().shell()),
+        };
+        // An image decoded, or a dormant cell kept, under the layouts of
+        // another build (a reset or a restore across builds) is decoded
+        // again under these: the bytes migrate by field name.
+        let image = if self.store.borrow().fits(&image) {
+            image
+        } else {
+            let bytes = Source::Bytes(Arc::new(image.encode_rows()));
+            decode(&self.store.borrow().shell(), &bytes, None)
         };
         self.store.borrow_mut().splice(&image);
         st.stream_bytes += image.bytes() as u64;

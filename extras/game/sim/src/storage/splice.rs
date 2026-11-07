@@ -51,12 +51,41 @@ impl Store {
             .collect()
     }
 
-    /// Puts every row of `image`, a store of this build and pool, into this
-    /// one, each with a new id, in the image's table and row order; returns
-    /// the rows. An id field naming one of the image's entities names its
-    /// new id; any other names nobody.
+    /// Whether `image`'s rows splice into this store: each component they
+    /// hold has here the layout it has there, at the same id. A store
+    /// registers components only after those it had, so an image of an
+    /// earlier registry fits; one of another build may not.
+    pub fn fits(&self, image: &Store) -> bool {
+        if Arc::ptr_eq(&self.registry, &image.registry) {
+            return true;
+        }
+        let here = &self.registry.components.layouts;
+        let there = &image.registry.components.layouts;
+        image
+            .tables
+            .iter()
+            .filter(|t| t.len() > 0)
+            .flat_map(|t| t.meta.components.iter())
+            .all(|c| {
+                let c = c.0 as usize;
+                here.get(c).is_some_and(|l| there.get(c) == Some(l))
+            })
+    }
+
+    /// Puts every row of `image`, a store of this pool whose rows
+    /// [`fit`](Self::fits), into this one, each with a new id, in the
+    /// image's table and row order; returns the rows. An id field naming one
+    /// of the image's entities names its new id; any other names nobody.
+    ///
+    /// # Panics
+    ///
+    /// If the image does not fit: its records would be read by the wrong
+    /// layouts.
     pub fn splice(&mut self, image: &Store) -> u32 {
-        debug_assert!(Arc::ptr_eq(&self.registry, &image.registry));
+        assert!(
+            self.fits(image),
+            "an image spliced into a store of other component layouts"
+        );
         let stamp = self.stamp;
         let mut map = alloc::vec![NOBODY; image.directory.slot_count() as usize];
         let mut plan = Vec::new();

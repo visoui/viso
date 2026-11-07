@@ -180,17 +180,47 @@ pub struct Bundle {
     parts: Vec<(i64, Value)>,
 }
 
+/// Whether `a` and `b` are the same value bit for bit: floats by their
+/// bits, closures and handles never.
+fn same_bits(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Nil, Value::Nil) => true,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::List(a), Value::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same_bits(a, b))
+        }
+        (Value::Agg(a), Value::Agg(b)) => {
+            a.tag == b.tag
+                && a.fields.len() == b.fields.len()
+                && a.fields
+                    .iter()
+                    .zip(b.fields.iter())
+                    .all(|(a, b)| same_bits(a, b))
+        }
+        _ => false,
+    }
+}
+
 impl Bundle {
     /// Whether it spawns what `other` does, but for where: a place given
-    /// or not.
+    /// or not. Floats compare by their bits, as the rows hold them: `-0.0`
+    /// is not `0.0`.
     fn like(&self, other: &Bundle) -> bool {
+        let bits = |b: &Option<(BodyKind, [f32; 3])>| b.map(|(k, h)| (k, h.map(f32::to_bits)));
         self.at.is_some() == other.at.is_some()
-            && self.body == other.body
+            && bits(&self.body) == bits(&other.body)
             && self.tags == other.tags
             && self.model == other.model
             && self.asset == other.asset
             && self.key == other.key
-            && self.parts == other.parts
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .zip(&other.parts)
+                .all(|(a, b)| a.0 == b.0 && same_bits(&a.1, &b.1))
     }
 
     /// The full path of its native value type.

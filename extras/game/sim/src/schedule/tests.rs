@@ -208,6 +208,57 @@ fn changed_sees_the_values_written_since_the_last_run() {
     assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "1", "1"]);
 }
 
+#[test]
+fn a_tick_run_again_with_other_activities_and_a_revision_of_fewer_tables_are_seen() {
+    use crate::storage::{Activities, Activity, RegionGrid};
+    let mut s = Store::new();
+    let pos = s.register::<Pos>().unwrap();
+    s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+    for cell in 0..3 {
+        for i in 0..cell + 1 {
+            s.spawn((Pos {
+                at: Vec3::new(cell as f32 * 10.0 + 5.0, 0.0, i as f32),
+            },));
+        }
+    }
+    s.insert_resource(Seen::default());
+    let only = |s: &mut Store, cell: i32| {
+        let mut a = Activities::new(Activity::Dormant, 1 << 20);
+        a.set_all(
+            [(RegionGrid::region(cell, 0), Activity::Active)],
+            Activity::Dormant,
+        );
+        s.insert_resource(a);
+    };
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, count_live);
+    let run = |s: &mut Store, sched: &mut Schedule| {
+        s.set_stamp(Stamp::at(5, 1, 0));
+        sched.run::<FixedUpdate>(s, 5).unwrap();
+        s.resource::<Seen>().unwrap().0.last().unwrap().1
+    };
+    only(&mut s, 1);
+    let before = s.clone();
+    assert_eq!(run(&mut s, &mut sched), 2);
+    // The same tick again, after a rollback, writes other activities at
+    // the same stamp.
+    s.clone_from(&before);
+    only(&mut s, 2);
+    assert_eq!(run(&mut s, &mut sched), 3);
+
+    // A revision of fewer tables than the query has seen.
+    s.clone_from(&before);
+    let fewer = s.clone();
+    s.spawn((Pos {
+        at: Vec3::new(45.0, 0.0, 0.0),
+    },));
+    s.insert_resource(Activities::new(Activity::Active, 1));
+    assert_eq!(run(&mut s, &mut sched), 7);
+    s.clone_from(&fewer);
+    s.insert_resource(Activities::new(Activity::Active, 1));
+    assert_eq!(run(&mut s, &mut sched), 6);
+}
+
 /// Writes the next row each tick, its turns counted in `Seen`.
 fn hit_next(mut q: Query<&mut Hp>, mut turn: ResMut<Seen>) {
     let k = turn.0.len();

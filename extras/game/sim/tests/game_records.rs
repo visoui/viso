@@ -716,3 +716,44 @@ fn an_enum_field_with_a_payload_is_e2201() {
         "{errors:?}"
     );
 }
+
+/// Two spawns of one bundle but for a float's sign: the row template of the
+/// first does not serve the second, whose row holds its own bits.
+#[test]
+fn a_bundle_like_another_but_for_a_zeros_sign_spawns_its_own_bits() {
+    const SIGNED: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle}
+import viso::math::Vec3F32
+
+@derive(Component)
+record Lean { by: F32 }
+
+system Spawn implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)).with(Lean { by: 0.0f32 }))
+        cx.spawn(Bundle::player().at(Vec3F32::new(5.0f32, 1.0f32, 0.0f32)).with(Lean { by: -0.0f32 }))
+        cx.spawn(Bundle::player().at(Vec3F32::new(9.0f32, 1.0f32, 0.0f32)).with(Lean { by: 0.0f32 }))
+    }
+
+    action fixed_update(frame: FixedFrame) {}
+}
+"#;
+    let game = Scheduler::new(vm(module(SIGNED))).expect("start");
+    let world = game.world();
+    let store = world.store();
+    let lean = store.component_named("main::Lean").expect("registered");
+    let mut bits: Vec<(f32, u32)> = world
+        .entities()
+        .into_iter()
+        .filter_map(|id| {
+            let by = store.field::<f32>(id, lean, 0)?;
+            Some((world.position(id)?.x, by.to_bits()))
+        })
+        .collect();
+    bits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let bits: Vec<u32> = bits.into_iter().map(|(_, b)| b).collect();
+    assert_eq!(
+        bits,
+        [0.0f32.to_bits(), (-0.0f32).to_bits(), 0.0f32.to_bits()]
+    );
+}

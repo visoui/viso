@@ -322,6 +322,7 @@ impl<'a> Txn<'a> {
         let slot = slot.as_mut()?;
         slot.stamp = self.stamp;
         *slot.hash.get_mut() = 0;
+        slot.generation = super::store::next_generation();
         if Arc::get_mut(&mut slot.value).is_none() {
             let copy: R = slot.value.downcast_ref::<R>()?.clone();
             slot.value = Arc::new(copy);

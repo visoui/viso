@@ -1247,6 +1247,28 @@ fn a_region_taken_out_and_spliced_back_holds_the_same_rows_under_new_ids() {
 }
 
 #[test]
+fn an_image_splices_only_into_a_store_of_its_layouts() {
+    let mut s = Store::new();
+    s.register::<Pos>().unwrap();
+    s.spawn((at(1.0, 0.0),));
+    let image = s.take_rows(None);
+    // Registering more after the image keeps its layouts: it fits.
+    s.register::<Hp>().unwrap();
+    assert!(s.fits(&image));
+    assert_eq!(s.splice(&image), 1);
+    // A store whose first component is another reads it by the wrong
+    // layout: it does not fit, and a splice stops rather than write.
+    let mut other = Store::new();
+    other.register::<Hp>().unwrap();
+    other.register::<Pos>().unwrap();
+    assert!(!other.fits(&image));
+    let spliced = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        other.splice(&image);
+    }));
+    assert!(spliced.is_err());
+}
+
+#[test]
 fn a_splice_into_an_empty_table_shares_the_image_pages() {
     let (mut s, _) = gridded();
     s.register::<Hit>().unwrap();

@@ -63,6 +63,16 @@ pub(crate) struct ResourceSlot {
     pub(crate) stamp: Stamp,
     /// The hash of its saved bytes; 0 until computed after the last write.
     pub(crate) hash: AtomicU64,
+    /// Which write its value is: unique over every store of the process,
+    /// new at each write, kept by the revisions that share the value. Two
+    /// writes at one stamp (a tick run again after a rollback) differ.
+    pub(crate) generation: u64,
+}
+
+/// A resource generation no store has handed out.
+pub(crate) fn next_generation() -> u64 {
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// A copy of `value`, a resource `R` a revision shares, into a replaced
@@ -109,6 +119,7 @@ impl ResourceSlot {
             value,
             stamp,
             hash: AtomicU64::new(0),
+            generation: next_generation(),
         }
     }
 }
@@ -119,6 +130,7 @@ impl Clone for ResourceSlot {
             value: self.value.clone(),
             stamp: self.stamp,
             hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
+            generation: self.generation,
         }
     }
 }
@@ -1538,12 +1550,20 @@ impl Store {
         Some(self.resource_slot::<R>()?.stamp)
     }
 
+    /// Which write resource `R`'s value is: equal for two stores exactly
+    /// when they share that write's value, so a cache of what it says stays
+    /// valid while the generation does, across rollbacks and restores.
+    pub fn resource_generation<R: Resource>(&self) -> Option<u64> {
+        Some(self.resource_slot::<R>()?.generation)
+    }
+
     /// Resource `R` for a write, copied first if another revision shares it.
     pub fn resource_mut<R: Resource>(&mut self) -> Option<&mut R> {
         let id = self.registry.resource::<R>()?;
         let slot = self.resources.get_mut(id.0 as usize)?.get_mut().as_mut()?;
         slot.stamp = self.stamp;
         *slot.hash.get_mut() = 0;
+        slot.generation = next_generation();
         if Arc::get_mut(&mut slot.value).is_none() {
             let copy = copy_resource::<R>(&self.resource_spares, id.0 as usize, &slot.value)?;
             let shared = core::mem::replace(&mut slot.value, copy);

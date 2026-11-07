@@ -591,7 +591,7 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     /// The tables of `tables` whose region the run yields, when the store
     /// has activities; what the key says they were chosen for.
     live: Vec<u32>,
-    live_key: Option<(u64, usize, Stamp, bool)>,
+    live_key: Option<(u64, usize, u64, bool)>,
     filtered: bool,
     /// The pages `par_pages` hands out, fetched before the work starts.
     fetches: Fetches<D>,
@@ -654,8 +654,10 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             self.filtered = false;
             return;
         };
-        let stamp = store.resource_stamp::<Activities>().unwrap_or(Stamp(0));
-        let key = (self.epoch, self.tables.len(), stamp, reduced);
+        // The generation, not the stamp: a tick run again after a rollback
+        // may write other activities at the same stamp.
+        let generation = store.resource_generation::<Activities>().unwrap_or(0);
+        let key = (self.epoch, self.tables.len(), generation, reduced);
         self.filtered = true;
         if self.live_key == Some(key) {
             return;
@@ -682,8 +684,9 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     /// Takes in the tables created since it last looked.
     pub(crate) fn update(&mut self, store: &Store) {
-        if self.epoch != store.layout_epoch() {
-            // Tables were dropped or taken again: find them anew.
+        if self.epoch != store.layout_epoch() || self.seen > store.tables.len() {
+            // Tables were dropped or taken again, or a restored revision
+            // holds fewer: find them anew.
             self.tables.clear();
             self.seen = 0;
             self.epoch = store.layout_epoch();
