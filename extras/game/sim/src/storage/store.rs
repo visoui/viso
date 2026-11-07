@@ -401,6 +401,21 @@ impl Store {
 
     /// Whether `c` is a Rust component: its layout is its type's, and no
     /// record may change it.
+    /// What the indices component `c`'s enum fields store mean, as the
+    /// records bound to the store last said.
+    pub(crate) fn enum_names(&self, c: ComponentId) -> Option<&super::registry::EnumNames> {
+        self.registry.enum_names.get(&c.0)
+    }
+
+    /// Records what the indices component `c`'s enum fields store mean.
+    pub(crate) fn set_enum_names(&mut self, c: ComponentId, names: super::registry::EnumNames) {
+        if self.enum_names(c) != Some(&names) {
+            Arc::make_mut(&mut self.registry)
+                .enum_names
+                .insert(c.0, names);
+        }
+    }
+
     pub fn is_rust_component(&self, c: ComponentId) -> bool {
         self.registry.is_rust_component(c)
     }

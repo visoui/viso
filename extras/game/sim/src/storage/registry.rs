@@ -146,10 +146,18 @@ impl Kinds {
     }
 }
 
+/// A record's payload-free enum fields, by field name, each with its
+/// variants' names in order: what the index it stores means.
+pub(crate) type EnumNames = Arc<[(Box<str>, Box<[Box<str>]>)]>;
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Registry {
     pub(crate) components: Kinds,
     pub(crate) events: Kinds,
+    /// What the indices each component's enum fields store mean, by
+    /// component: the variants by name of each such field, as the records
+    /// bound to the store last said. A snapshot keeps the meaning of its rows.
+    pub(crate) enum_names: BTreeMap<u32, EnumNames>,
     /// The components whose rows carry stamps.
     pub(crate) tracked: Vec<bool>,
     pub(crate) resources: Vec<ResourceInfo>,

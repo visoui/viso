@@ -780,3 +780,75 @@ fn a_reload_changing_a_record_a_rust_component_shares_is_refused() {
     let read = game.world().store().resource::<Census>().unwrap().clone();
     assert!(read.living > 0, "{read:?}");
 }
+
+const FEELINGS: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
+
+enum Mood { calm; angry; sleepy }
+
+@derive(Component)
+record Feel { mood: Mood; level: I64 }
+
+system Feelings implements FixedUpdate {
+    state ticks = 0
+
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        ticks += 1
+        if ticks == 1 {
+            let a = world.spawn(Bundle::player())
+            world.set(a, Feel { mood: Mood::angry, level: 1 })
+            let b = world.spawn(Bundle::player())
+            world.set(b, Feel { mood: Mood::sleepy, level: 2 })
+            let c = world.spawn(Bundle::player())
+            world.set(c, Feel { mood: Mood::calm, level: 3 })
+        }
+    }
+}
+"#;
+
+/// Each `Feel`'s stored mood index and level, in query order.
+fn feelings(game: &Scheduler) -> Vec<(u32, i64)> {
+    let store = game.world().store();
+    let feel = store.component_named("main::Feel").expect("Feel");
+    holders(&store, "main::Feel")
+        .into_iter()
+        .map(|id| {
+            (
+                store.field::<u32>(id, feel, 0).unwrap(),
+                store.field::<i64>(id, feel, 1).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A reload inserting, reordering and removing variants of an enum a
+/// component stores keeps each value's variant by name: a removed one is
+/// the first; failing, the reload leaves the indices as they were.
+#[test]
+fn a_reload_reordering_an_enums_variants_keeps_each_stored_value_by_name() {
+    let mut game = Scheduler::new(vm(module(FEELINGS))).expect("start");
+    game.step(2);
+    // angry, sleepy, calm
+    assert_eq!(feelings(&game), [(1, 1), (2, 2), (0, 3)]);
+    let reordered = FEELINGS
+        .replace(
+            "enum Mood { calm; angry; sleepy }",
+            "enum Mood { excited; sleepy; angry }",
+        )
+        .replace("Mood::calm", "Mood::excited");
+    // A reload whose smoke tick faults is put back.
+    let faulting = reordered.replace(
+        "ticks += 1",
+        "ticks += 1\n        let z = 0\n        ticks = ticks / z",
+    );
+    assert!(game.reload(vm(module(&faulting))).is_err());
+    assert_eq!(feelings(&game), [(1, 1), (2, 2), (0, 3)]);
+    game.reload(vm(module(&reordered))).expect("reloads");
+    assert_eq!(feelings(&game), [(2, 1), (1, 2), (0, 3)], "calm is gone");
+    // Back, the stored values move again.
+    game.reload(vm(module(FEELINGS))).expect("reloads");
+    assert_eq!(feelings(&game), [(1, 1), (2, 2), (0, 3)]);
+    game.step(1);
+    assert!(game.take_faults().is_empty());
+}

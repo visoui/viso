@@ -27,6 +27,7 @@ use viso_behavior::native::{
 use viso_behavior::{Module, Value};
 
 use super::{EntityId, GameWorld, world};
+use crate::storage::registry::EnumNames;
 use crate::storage::{ComponentId, EventId, FieldKind, Layout, Stamp, Store};
 
 /// The derive making a record a component type.
@@ -81,6 +82,9 @@ fn kind_of(index: u8) -> Option<FieldKind> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecordLayout {
     pub(crate) layout: Layout,
+    /// Each payload-free enum field, by name, with its variants' names in
+    /// order: what the index it stores means.
+    pub(crate) variants: EnumNames,
 }
 
 impl RecordLayout {
@@ -97,8 +101,18 @@ impl RecordLayout {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let variants = derived
+            .fields
+            .iter()
+            .filter(|f| !f.variants.is_empty())
+            .map(|f| {
+                let names = f.variants.iter().map(|v| v.as_str().into()).collect();
+                (f.name.as_str().into(), names)
+            })
+            .collect();
         Ok(RecordLayout {
             layout: Layout::new(&derived.path, &fields),
+            variants,
         })
     }
 
@@ -299,6 +313,64 @@ impl Records {
         }
         Ok(records)
     }
+
+    /// Rewrites, by name, the index each component's enum field stores
+    /// where the store's rows meant another order of its variants, then
+    /// records `self`'s as what they mean: a variant the field no longer has
+    /// is its first. How many values it rewrote.
+    fn remap_variants(&self, store: &mut Store) -> usize {
+        let mut rewritten = 0;
+        for (c, record) in &self.components {
+            let was = store.enum_names(*c).cloned();
+            if let Some(was) = was.filter(|was| *was != record.variants) {
+                for (name, names) in record.variants.iter() {
+                    let Some((_, before)) = was.iter().find(|(n, _)| n == name) else {
+                        continue;
+                    };
+                    let Some(field) = record.layout.fields.iter().position(|f| f.name == *name)
+                    else {
+                        continue;
+                    };
+                    if before == names {
+                        continue;
+                    }
+                    let to: Vec<u32> = before
+                        .iter()
+                        .map(|v| names.iter().position(|n| n == v).unwrap_or(0) as u32)
+                        .collect();
+                    let kind = record.layout.fields[field].kind;
+                    let mut ids = Vec::new();
+                    for t in store.matching(&[*c], &[]) {
+                        let table = store.table(t);
+                        for p in 0..table.pages() {
+                            ids.extend_from_slice(table.entities(p));
+                        }
+                    }
+                    for id in ids {
+                        let index = match kind {
+                            FieldKind::U32 => store.field::<u32>(id, *c, field),
+                            FieldKind::Enum => store.field::<u16>(id, *c, field).map(u32::from),
+                            _ => None,
+                        };
+                        let Some(index) = index else {
+                            continue;
+                        };
+                        if let Some(&new) = to.get(index as usize)
+                            && new != index
+                        {
+                            match kind {
+                                FieldKind::U32 => store.set_field(id, *c, field, new),
+                                _ => store.set_field(id, *c, field, new as u16),
+                            };
+                            rewritten += 1;
+                        }
+                    }
+                }
+            }
+            store.set_enum_names(*c, record.variants.clone());
+        }
+        rewritten
+    }
 }
 
 impl GameWorld {
@@ -323,6 +395,7 @@ impl GameWorld {
     /// component holds with another layout.
     pub(crate) fn bind_records(&self, module: &Module) -> Result<(), String> {
         let records = Records::bind(module, &mut self.store.borrow_mut())?;
+        records.remap_variants(&mut self.store.borrow_mut());
         *self.records.borrow_mut() = records;
         self.kernels.borrow_mut().clear();
         self.templates.borrow_mut().clear();
