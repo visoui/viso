@@ -10,7 +10,7 @@ use crate::diag::{Diagnostic, Related};
 use crate::hir::component::MemberEnv;
 use crate::hir::infer::{InferCx, TypeEnv};
 use crate::resolve::SymbolId;
-use crate::syntax::{SyntaxKind, TextRange};
+use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
 
 use super::{ModuleEnv, Ty, name_of};
 
@@ -179,6 +179,73 @@ pub(super) fn hooks(
         }
     }
     hooks
+}
+
+/// The most ticks apart `@every(n)` may run a system.
+pub(super) const MAX_EVERY: u32 = 65_535;
+
+/// The ticks apart `decl`'s `@every(n)` runs its tick hooks, 1 without one.
+/// The argument is one integer literal in `1..=65535`, and a system has one
+/// `@every` at most (`E9115`).
+pub(super) fn every(decl: &SystemDecl, diagnostics: &mut Vec<Diagnostic>) -> u32 {
+    let mut every = 1;
+    for (k, (attr, args)) in decl.every().into_iter().enumerate() {
+        if k > 0 {
+            diagnostics.push(Diagnostic::error(
+                "E9115",
+                attr.text_range(),
+                "a system has one `@every` at most",
+            ));
+            continue;
+        }
+        let n = match args.as_slice() {
+            [arg] => every_argument(arg),
+            _ => None,
+        };
+        match n {
+            Some(n) if (1..=i128::from(MAX_EVERY)).contains(&n) => every = n as u32,
+            Some(n) => diagnostics.push(Diagnostic::error(
+                "E9115",
+                args[0].text_range(),
+                format!(
+                    "`@every({n})` is out of range: a system runs every 1 to {MAX_EVERY} ticks"
+                ),
+            )),
+            None => diagnostics.push(Diagnostic::error(
+                "E9115",
+                attr.text_range(),
+                "`@every` takes the ticks apart its system runs, as one integer: `@every(4)`",
+            )),
+        }
+    }
+    every
+}
+
+/// The integer an unlabeled literal argument gives, sign included.
+fn every_argument(arg: &SyntaxNode) -> Option<i128> {
+    let labeled = arg
+        .children_with_tokens()
+        .into_iter()
+        .any(|e| e.as_token().is_some_and(|t| t.kind() == SyntaxKind::Colon));
+    let values = arg.children();
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    if labeled {
+        return None;
+    }
+    let text = value.text().to_string();
+    let text = text.trim();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(body) if value.kind() == SyntaxKind::UnaryExpr => (true, body.trim()),
+        _ if value.kind() == SyntaxKind::LiteralExpr => (false, text),
+        _ => return None,
+    };
+    if !body.bytes().next().is_some_and(|b| b.is_ascii_digit()) || body.contains('.') {
+        return None;
+    }
+    let n = crate::hir::infer::parse_int_literal(body)?;
+    Some(if negative { -n } else { n })
 }
 
 /// The ordering `decl`'s `@after`/`@before` attributes declare; an argument

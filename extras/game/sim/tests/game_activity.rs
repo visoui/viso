@@ -55,7 +55,11 @@ fn game() -> Scheduler {
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("bytecode");
     let module: Module = module.with_tick_rate(60).expect("a tick rate");
-    let module = Rc::new(module.with_cell_size(CellSize::new(CELL)));
+    let module = Rc::new(
+        module
+            .with_cell_size(CellSize::new(CELL))
+            .with_reduced_every(4),
+    );
     let budget = Budget {
         native_calls: 1 << 20,
         ..Budget::default()
@@ -87,8 +91,9 @@ fn queries_follow_the_activity_the_player_sets() {
     let mut game = game();
     game.step(1);
     assert_eq!(field(&game, "main::Counts", 0), [20], "no activities: all");
-    game.world()
-        .set_activity(Some(ActivityConfig::for_cells(CELL)));
+    let config = ActivityConfig::for_module(game.vm().module()).expect("a cell size");
+    assert_eq!(config, ActivityConfig::for_cells(CELL));
+    game.world().set_activity(Some(config));
     {
         let store = game.world().store();
         let a = store.resource::<Activities>().expect("written");

@@ -806,6 +806,11 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
             .world
             .cell_size
             .and_then(|cell| viso_dsl::hir::CellSize::new(cell.value.get() as f32)),
+        reduced_every: project
+            .manifest
+            .world
+            .reduced_every
+            .map_or(TargetProfile::default().reduced_every, |n| n.value),
         release: false,
         capabilities: {
             let mut granted = CapabilitySet::new();

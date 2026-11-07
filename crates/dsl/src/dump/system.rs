@@ -33,6 +33,8 @@ struct State {
 struct System {
     name: String,
     order: usize,
+    /// The ticks apart its tick hooks run.
+    every: u32,
     hooks: Vec<Hook>,
     states: Vec<State>,
 }
@@ -97,6 +99,7 @@ pub(super) fn systems(cx: &FileCx<'_>, compiled: &Compiled) -> SystemFile {
         systems.push(System {
             name: layout.name.clone(),
             order,
+            every: system.every,
             hooks,
             states,
         });
@@ -152,7 +155,11 @@ impl Dump for SystemFile {
             );
         }
         for system in &self.systems {
-            let _ = writeln!(out, "system#{} {}", system.order, system.name);
+            let _ = write!(out, "system#{} {}", system.order, system.name);
+            if system.every > 1 {
+                let _ = write!(out, " every={}", system.every);
+            }
+            out.push('\n');
             for hook in &system.hooks {
                 let _ = writeln!(
                     out,
@@ -202,6 +209,8 @@ impl Dump for SystemFile {
             w.string(&system.name);
             w.name("order");
             w.uint(system.order as u64);
+            w.name("every");
+            w.uint(u64::from(system.every));
             w.name("hooks");
             w.begin_array();
             for hook in &system.hooks {

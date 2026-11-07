@@ -310,6 +310,60 @@ fn a_cyclic_order_is_reported() {
 }
 
 #[test]
+fn a_system_of_every_n_runs_its_tick_hooks_one_tick_in_n() {
+    let module = module(
+        "@every(4) system Slow implements FixedUpdate { state n = 0; action fixed_update(frame: FixedFrame) { n += 1; } }\n\
+         system Fast implements FixedUpdate { state n = 0; action fixed_update(frame: FixedFrame) { n += 1; } }\n\
+         @every(1) system Also implements FixedUpdate { state n = 0; action fixed_update(frame: FixedFrame) { n += 1; } }",
+    );
+    let every: Vec<u32> = module.systems().iter().map(|s| s.every).collect();
+    assert_eq!(every, [4, 1, 1]);
+    let mut game = scheduler(module);
+    let mut ran = Vec::new();
+    for _ in 0..40 {
+        let before = state(&game, "Slow", "n");
+        game.step(1);
+        ran.push(state(&game, "Slow", "n") != before);
+    }
+    assert_eq!(state(&game, "Slow", "n"), Value::Int(10));
+    assert_eq!(state(&game, "Fast", "n"), Value::Int(40));
+    assert_eq!(state(&game, "Also", "n"), Value::Int(40));
+    // Evenly: one tick in four, at the system's offset.
+    let first = ran.iter().position(|&r| r).unwrap();
+    assert!(first < 4);
+    for (t, &r) in ran.iter().enumerate() {
+        assert_eq!(r, t % 4 == first, "tick {t}");
+    }
+}
+
+#[test]
+fn an_every_argument_is_one_integer_in_range() {
+    let system = "system A implements FixedUpdate { action fixed_update(frame: FixedFrame) {} }";
+    for attr in [
+        "@every(0)",
+        "@every(65536)",
+        "@every(-2)",
+        "@every()",
+        "@every",
+        "@every(1.5)",
+        "@every(\"4\")",
+        "@every(n: 4)",
+        "@every(2, 3)",
+        "@every(2) @every(3)",
+    ] {
+        assert_eq!(codes(&format!("{attr} {system}")), ["E9115"], "{attr}");
+    }
+    assert_eq!(
+        codes(&format!("@every(65535) {system}")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        codes(&format!("@every(2) record R {{ x: I64; }}\n{system}")),
+        ["E9115"]
+    );
+}
+
+#[test]
 fn a_hook_must_be_an_action_of_its_signature() {
     assert_eq!(
         codes("system A implements FixedUpdate { state n = 0; }"),

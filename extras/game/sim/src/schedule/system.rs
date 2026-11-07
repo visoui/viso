@@ -222,6 +222,8 @@ pub struct SystemConfig {
     pub(crate) after: Vec<LabelId>,
     pub(crate) before: Vec<LabelId>,
     pub(crate) sets: Vec<LabelId>,
+    /// The ticks apart it runs, 1 for every tick.
+    pub(crate) every: u32,
 }
 
 /// What `add_systems` takes: a system, or one with constraints.
@@ -242,6 +244,16 @@ pub trait IntoConfig<M>: Sized {
         c
     }
 
+    /// Runs one tick in `n` (at least 1): on the ticks where the tick plus
+    /// an offset from its name is a multiple of `n`, so systems of one rate
+    /// spread over the ticks. A skipped tick runs nothing of it: its next
+    /// run's `changed()` reaches back to its last run.
+    fn every(self, n: u32) -> SystemConfig {
+        let mut c = self.into_config();
+        c.every = n.max(1);
+        c
+    }
+
     /// Joins set `set`: constraints naming it name this system too.
     fn in_set(self, set: impl SystemSet) -> SystemConfig {
         let mut c = self.into_config();
@@ -257,6 +269,7 @@ impl<M, S: IntoSystem<M>> IntoConfig<M> for S {
             after: Vec::new(),
             before: Vec::new(),
             sets: Vec::new(),
+            every: 1,
         }
     }
 }

@@ -78,6 +78,7 @@ impl Program {
                 System {
                     component: s.component,
                     hooks: s.hooks.iter().map(|&(hook, f)| (hook, f.0)).collect(),
+                    every: s.every,
                     id: stable(s.symbol),
                     snapshot: slots(&s.snapshot),
                     locals: slots(&s.locals),
@@ -96,6 +97,9 @@ impl Program {
         }
         module = module.with_net(self.net);
         module = module.with_cell_size(self.cell_size);
+        if let Some(n) = self.reduced_every {
+            module = module.with_reduced_every(n);
+        }
         if let Some(max) = self.max_contacts {
             module = module.with_max_contacts(max);
         }

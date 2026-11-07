@@ -226,6 +226,7 @@ pub(crate) fn lower_with(
     behavior.borrow_mut().net(profile.net);
     behavior.borrow_mut().max_contacts(profile.max_contacts);
     behavior.borrow_mut().cell_size(profile.cell_size);
+    behavior.borrow_mut().reduced_every(profile.reduced_every);
     behavior
         .borrow_mut()
         .capabilities(profile.capabilities.iter().map(str::to_owned).collect());
@@ -586,6 +587,15 @@ fn lower_module(
             },
             other => other,
         };
+        for (name, attr, _) in crate::ast::decl_attributes(decl.syntax()) {
+            if name == "every" && !matches!(decl, Item::System(_)) {
+                diagnostics.push(Diagnostic::error(
+                    "E9115",
+                    attr.text_range(),
+                    "`@every` marks a `system`",
+                ));
+            }
+        }
         if !matches!(decl, Item::Record(_)) {
             for (name, attr, _) in crate::ast::decl_attributes(decl.syntax()) {
                 if name == "shader_value" {
@@ -626,8 +636,9 @@ fn lower_module(
                     &mut percent,
                 );
                 let hooks = system::hooks(&s, env, diagnostics);
+                let every = system::every(&s, diagnostics);
                 let symbol = component.schema.symbol;
-                env.behavior.borrow_mut().system(symbol, &hooks);
+                env.behavior.borrow_mut().system(symbol, &hooks, every);
                 system_hooks.push((symbol, simulation::hook_domains(env, &hooks)));
                 systems.push(system::node(&s, symbol, env, diagnostics));
                 components.push(component);

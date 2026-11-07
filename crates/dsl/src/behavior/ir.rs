@@ -625,6 +625,8 @@ pub struct SystemLayout {
     /// Each hook, by its identity, and the action implementing it, in the
     /// order the traits declare them.
     pub hooks: Vec<(NativeId, FuncId)>,
+    /// The ticks apart its tick hooks run (`@every(n)`), 1 for every tick.
+    pub every: u32,
     /// Each Simulation state a game snapshot captures: its declaration, slot
     /// and type schema hash.
     pub snapshot: Vec<(SymbolId, u32, u64)>,
@@ -670,6 +672,9 @@ pub struct Program {
     pub max_contacts: Option<u32>,
     /// The world's cell size (`[world] cell_size`), in metres.
     pub cell_size: Option<viso_behavior::CellSize>,
+    /// The ticks apart the world's reduced regions are queried (`[world]
+    /// reduced_every`); `None` for the default.
+    pub reduced_every: Option<u32>,
     /// The native library whose session runs its systems; `None` without
     /// systems.
     pub session: Option<String>,

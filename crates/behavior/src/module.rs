@@ -318,6 +318,10 @@ pub struct System {
     /// a trait hook ([`NativeId::of`] `viso::game::FixedUpdate::fixed_update`)
     /// and the member action implementing it.
     pub hooks: Box<[(NativeId, u32)]>,
+    /// The ticks apart its tick hooks run (`@every(n)`): on the ticks where
+    /// `(tick + id.lo) % every == 0`, so systems of one rate spread over
+    /// the ticks; 1 runs them every tick.
+    pub every: u32,
     /// Its stable identity.
     pub id: StableId,
     /// Its Simulation states, by ascending stable identity; its `@local`
@@ -384,6 +388,14 @@ impl System {
     pub fn hook(&self, hook: NativeId) -> Option<u32> {
         self.hooks.iter().find(|h| h.0 == hook).map(|h| h.1)
     }
+
+    /// Whether its tick hooks run on tick `tick`.
+    pub fn runs_on(&self, tick: u64) -> bool {
+        self.every <= 1
+            || tick
+                .wrapping_add(self.id.lo & 0xffff_ffff)
+                .is_multiple_of(u64::from(self.every))
+    }
 }
 
 /// A verified set of chunks, component layouts, systems and native imports,
@@ -407,6 +419,8 @@ pub struct Module {
     /// The contacts a tick delivers to its `CollisionListener`s at most.
     pub(crate) max_contacts: u32,
     pub(crate) cell_size: Option<CellSize>,
+    /// The ticks apart its reduced regions are queried.
+    pub(crate) reduced_every: u32,
     pub(crate) migrators: Box<[Migrator]>,
     /// The closures compiled to column kernels, by chunk.
     pub(crate) kernels: Box<[Kernel]>,
@@ -430,6 +444,10 @@ pub const DEFAULT_TICK_RATE: u32 = 60;
 /// The contacts a tick delivers at most when the module sets no
 /// `[simulation] max_contacts`.
 pub const DEFAULT_MAX_CONTACTS: u32 = 1024;
+
+/// The ticks apart a reduced region is queried when the module sets no
+/// `[world] reduced_every`.
+pub const DEFAULT_REDUCED_EVERY: u32 = 4;
 
 /// The side of a world's cells, in metres (`[world] cell_size`): finite and
 /// above 0.
@@ -543,6 +561,7 @@ impl Module {
             net: NetModel::None,
             max_contacts: DEFAULT_MAX_CONTACTS,
             cell_size: None,
+            reduced_every: DEFAULT_REDUCED_EVERY,
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),
@@ -639,6 +658,12 @@ impl Module {
                 return Err(fail(
                     0,
                     format!("component `{}` is listed as two systems", layout.name),
+                ));
+            }
+            if system.every == 0 {
+                return Err(fail(
+                    0,
+                    format!("system `{}` runs every 0 ticks", layout.name),
                 ));
             }
             for (n, &(hook, chunk)) in system.hooks.iter().enumerate() {
@@ -818,8 +843,6 @@ impl Module {
         self
     }
 
-    /// The module delivering at most `max` contacts a tick to its
-    /// `CollisionListener`s (`[simulation] max_contacts`), at least 1.
     /// The module whose world groups rows by cells of the ground plane;
     /// `None` keeps one region.
     pub fn with_cell_size(mut self, cell: Option<CellSize>) -> Module {
@@ -827,6 +850,15 @@ impl Module {
         self
     }
 
+    /// The module whose reduced regions are queried one tick in `n`
+    /// (`[world] reduced_every`), at least 1.
+    pub fn with_reduced_every(mut self, n: u32) -> Module {
+        self.reduced_every = n.max(1);
+        self
+    }
+
+    /// The module delivering at most `max` contacts a tick to its
+    /// `CollisionListener`s (`[simulation] max_contacts`), at least 1.
     pub fn with_max_contacts(mut self, max: u32) -> Module {
         self.max_contacts = max.max(1);
         self
@@ -1078,12 +1110,20 @@ impl Module {
         self.collision_delivery
     }
 
-    /// The contacts a tick delivers at most (`[simulation] max_contacts`):
-    /// a tick's hook fuel is at most its hooks and these, each a call's.
+    /// The side of its world's cells (`[world] cell_size`); `None`, one
+    /// region.
     pub fn cell_size(&self) -> Option<CellSize> {
         self.cell_size
     }
 
+    /// The ticks apart its reduced regions are queried (`[world]
+    /// reduced_every`).
+    pub fn reduced_every(&self) -> u32 {
+        self.reduced_every
+    }
+
+    /// The contacts a tick delivers at most (`[simulation] max_contacts`):
+    /// a tick's hook fuel is at most its hooks and these, each a call's.
     pub fn max_contacts(&self) -> u32 {
         self.max_contacts
     }

@@ -130,13 +130,25 @@ struct Entry {
     seq: usize,
     /// Its place in registration order over every phase.
     index: usize,
-    /// What spreads its reduced ticks: from its name.
+    /// What spreads its reduced ticks and those it runs on: from its name.
     offset: u32,
+    /// The ticks apart it runs.
+    every: u32,
     /// What its last run in a parallel batch returned; `Err` if it
     /// panicked.
     outcome: Option<Result<Result<(), SystemError>, ()>>,
     /// Its last run's start, length and thread, while timed.
     timing: Option<Timing>,
+}
+
+impl Entry {
+    /// Whether it runs on tick `tick`.
+    fn due(&self, tick: u64) -> bool {
+        self.every <= 1
+            || tick
+                .wrapping_add(u64::from(self.offset))
+                .is_multiple_of(u64::from(self.every))
+    }
 }
 
 /// A run's start since profiling began, its length in nanoseconds, and the
@@ -217,6 +229,7 @@ impl Schedule {
             after,
             before,
             sets,
+            every,
         } = config.into_config();
         let phase = P::PHASE as usize;
         if self.phases.len() <= phase {
@@ -236,6 +249,7 @@ impl Schedule {
             seq,
             index,
             offset,
+            every,
             label,
             system,
             after,
@@ -292,6 +306,7 @@ impl Schedule {
                         seq: e.seq,
                         index: e.index,
                         offset: e.offset,
+                        every: e.every,
                         outcome: None,
                         timing: None,
                     })
@@ -579,6 +594,9 @@ impl Schedule {
                 None => {
                     for &k in batch {
                         let e = &mut p.entries[k];
+                        if !e.due(tick) {
+                            continue;
+                        }
                         let run = run(k, e, if batch.len() == 1 { pool } else { None });
                         let system = &mut e.system;
                         let start = epoch.map(|c| c.now());
@@ -597,13 +615,18 @@ impl Schedule {
                 Some(pool) => {
                     // The batch's entries, each lent to one job.
                     let mut next = batch.iter().copied().peekable();
-                    let mut mine = p.entries.iter_mut().enumerate().filter(|(i, _)| {
-                        let take = next.peek() == Some(i);
-                        if take {
-                            next.next();
-                        }
-                        take
-                    });
+                    let mut mine = p
+                        .entries
+                        .iter_mut()
+                        .enumerate()
+                        .filter(|(i, _)| {
+                            let take = next.peek() == Some(i);
+                            if take {
+                                next.next();
+                            }
+                            take
+                        })
+                        .filter(|(_, e)| e.due(tick));
                     loop {
                         let mut jobs: [Option<_>; MAX_JOBS] = core::array::from_fn(|_| None);
                         let mut n = 0;

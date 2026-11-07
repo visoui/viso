@@ -435,6 +435,19 @@ impl SystemDecl {
             .collect()
     }
 
+    /// Its `@every(..)` attributes, in source order: each attribute and its
+    /// arguments.
+    pub fn every(&self) -> Vec<(SyntaxNode, Vec<SyntaxNode>)> {
+        decl_attributes(&self.syntax)
+            .into_iter()
+            .filter(|(name, _, _)| name == "every")
+            .map(|(_, attr, _)| {
+                let args = attribute_arguments(&attr);
+                (attr, args)
+            })
+            .collect()
+    }
+
     /// The system as a component: the same node, whose members lower like a
     /// component's. Lowering rejects a system's `view`, `event` and `slot`
     /// members.
@@ -489,6 +502,16 @@ pub fn decl_attributes(decl: &SyntaxNode) -> Vec<(String, SyntaxNode, Vec<Option
                 .collect();
             Some((name, attr, args))
         })
+        .collect()
+}
+
+/// The `Argument` nodes of the attribute `attr`, in order.
+pub fn attribute_arguments(attr: &SyntaxNode) -> Vec<SyntaxNode> {
+    attr.children()
+        .into_iter()
+        .filter(|c| c.kind() == SyntaxKind::ArgumentList)
+        .flat_map(|list| list.children())
+        .filter(|c| c.kind() == SyntaxKind::Argument)
         .collect()
 }
 

@@ -208,6 +208,38 @@ fn changed_sees_the_values_written_since_the_last_run() {
     assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "1", "1"]);
 }
 
+/// Writes the next row each tick, its turns counted in `Seen`.
+fn hit_next(mut q: Query<&mut Hp>, mut turn: ResMut<Seen>) {
+    let k = turn.0.len();
+    turn.0.push((k as u64, 0, 0));
+    if let Some(mut hp) = q.iter_mut().nth(k) {
+        hp.hp -= 1;
+    }
+}
+
+#[test]
+fn a_system_of_every_n_runs_one_tick_in_n_and_sees_what_changed_since_its_last_run() {
+    let (mut s, _) = world();
+    s.insert_resource(Seen::default());
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, changed_hp.every(3));
+    sched.add_systems(FixedUpdate, hit_next.after(changed_hp));
+    for tick in 1..=12 {
+        sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+    }
+    // Four runs in twelve ticks: everything new to the first, then the
+    // three rows written since the last.
+    assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "3", "3", "3"]);
+    assert_eq!(s.resource::<Seen>().unwrap().0.len(), 12);
+    // `every(1)` and `every(0)` run each tick.
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, changed_hp.every(0));
+    for tick in 13..=15 {
+        sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+    }
+    assert_eq!(s.resource::<Log>().unwrap().0.len(), 7);
+}
+
 fn fails(mut q: Query<&mut Hp>) -> Result<(), SystemError> {
     for mut hp in q.iter_mut() {
         hp.hp = 0;

@@ -2287,6 +2287,12 @@ impl Scheduler {
     /// alone (`E9102` in a tick), undone like any fault, and the next hook
     /// runs. A tick's hooks add their fuel to the tick's.
     fn run_hook(&mut self, hook: Hook, arg: Value, phase: Phase) {
+        // A system of `@every(n)` runs its tick hooks one tick in `n`.
+        if phase == Phase::Tick
+            && !self.vm.module().systems()[hook.system].runs_on(self.clock.tick())
+        {
+            return;
+        }
         self.vm.set_budget(self.budget);
         let mark = (phase != Phase::Frame).then(|| {
             let order = match phase {

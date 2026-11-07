@@ -33,8 +33,20 @@ impl ActivityConfig {
             active: 1.5 * size,
             reduced: 3.0 * size,
             focus: Tag(0),
-            reduced_every: 4,
+            reduced_every: viso_behavior::DEFAULT_REDUCED_EVERY,
         }
+    }
+
+    /// For the world of `module`: [`for_cells`](Self::for_cells) of its
+    /// `[world] cell_size`, its reduced regions at its `[world]
+    /// reduced_every`; `None` without a cell size, as one region is always
+    /// active.
+    pub fn for_module(module: &viso_behavior::Module) -> Option<ActivityConfig> {
+        let size = module.cell_size()?.get();
+        Some(ActivityConfig {
+            reduced_every: module.reduced_every(),
+            ..ActivityConfig::for_cells(size)
+        })
     }
 }
 

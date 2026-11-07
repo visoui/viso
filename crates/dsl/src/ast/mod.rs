@@ -27,6 +27,6 @@ pub use nodes::{
     StartSlot, StartStmt, StartSuccess, StateDecl, StringPart, StyleDecl, StyleWhen, SystemDecl,
     SystemOrder, TaskDecl, ThemeDecl, ThemeItem, TraitDecl, TryExpr, TupleExpr, TwoWayBinding,
     TypeAliasDecl, TypePath, UnaryExpr, ViewBlock, ViewDecl, ViewFor, ViewFragment, ViewIf,
-    ViewItem, ViewMatch, ViewMatchArm, decl_attributes, string_part_body,
+    ViewItem, ViewMatch, ViewMatchArm, attribute_arguments, decl_attributes, string_part_body,
 };
 pub use shorthand::is_shorthand_site;

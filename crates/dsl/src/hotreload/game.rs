@@ -87,6 +87,9 @@ pub enum GameChangeKind {
     TickRate,
     /// The order the systems run in.
     SystemOrder,
+    /// The ticks apart a system runs (`@every(n)`), or the world's reduced
+    /// regions are queried (`[world] reduced_every`).
+    SystemRate,
 }
 
 impl GameChangeKind {
@@ -97,7 +100,8 @@ impl GameChangeKind {
             GameChangeKind::Simulation
             | GameChangeKind::InputMap
             | GameChangeKind::TickRate
-            | GameChangeKind::SystemOrder => ReloadTier::Logic,
+            | GameChangeKind::SystemOrder
+            | GameChangeKind::SystemRate => ReloadTier::Logic,
             GameChangeKind::StateAdded
             | GameChangeKind::StateRemoved
             | GameChangeKind::StateRetyped
@@ -119,6 +123,7 @@ impl GameChangeKind {
             GameChangeKind::InputMap => "input map changed",
             GameChangeKind::TickRate => "tick rate changed",
             GameChangeKind::SystemOrder => "system order changed",
+            GameChangeKind::SystemRate => "system rate changed",
         }
     }
 }
@@ -186,6 +191,9 @@ pub fn classify(last_good: &Program, candidate: &Program) -> GameReload {
     }
     if last_good.tick_rate != candidate.tick_rate {
         cx.change(GameChangeKind::TickRate, "tick_rate".to_owned(), None);
+    }
+    if last_good.reduced_every != candidate.reduced_every {
+        cx.change(GameChangeKind::SystemRate, "reduced_every".to_owned(), None);
     }
     let kept = |a: &Program, b: &Program| -> Vec<SymbolId> {
         a.systems
@@ -315,6 +323,11 @@ impl<'p> Compare<'p> {
         };
         let (old_layout, new_layout) = (component(&self.old, old), component(&self.new, new));
         let name = new_layout.or(old_layout).map_or("", |c| c.name.as_str());
+        if let (Some(old), Some(new)) = (old, new)
+            && old.every != new.every
+        {
+            self.change(GameChangeKind::SystemRate, name.to_owned(), None);
+        }
         let hooks = |s: Option<&'p SystemLayout>| s.map_or(&[][..], |s| &s.hooks[..]);
         let (old_hooks, new_hooks) = (hooks(old), hooks(new));
         for &(hook, func) in new_hooks {

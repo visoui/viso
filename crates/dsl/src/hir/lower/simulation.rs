@@ -58,6 +58,9 @@ pub struct TargetProfile {
     /// The world's cell size in metres (`[world] cell_size`); `None` keeps
     /// one region.
     pub cell_size: Option<viso_behavior::CellSize>,
+    /// The ticks apart the world's reduced regions are queried (`[world]
+    /// reduced_every`), at least 1.
+    pub reduced_every: u32,
     /// A release build, which removes debug draw.
     pub release: bool,
     /// The capabilities the package is granted (`[package] capabilities`).
@@ -96,6 +99,7 @@ impl Default for TargetProfile {
             net: viso_behavior::NetModel::None,
             max_contacts: viso_behavior::DEFAULT_MAX_CONTACTS,
             cell_size: None,
+            reduced_every: viso_behavior::DEFAULT_REDUCED_EVERY,
             release: false,
             capabilities: CapabilitySet::new(),
             a11y_strict: false,

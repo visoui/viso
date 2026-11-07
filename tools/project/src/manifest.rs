@@ -422,6 +422,9 @@ pub struct World {
     /// `cell_size`: the side, in metres, of the ground-plane cells the
     /// world groups its entities by; one region when absent.
     pub cell_size: Option<Spanned<CellSize>>,
+    /// `reduced_every`: a reduced region's rows are queried one tick in
+    /// this many, 1 to 65535; 4 when absent.
+    pub reduced_every: Option<Spanned<u32>>,
 }
 
 /// A world cell's side in metres: finite, above 0 and at most
@@ -1913,9 +1916,10 @@ impl<'a> Reader<'a> {
 
         let world = match self.table(root, "world") {
             Some(t) => {
-                self.deny_unknown(t, &["cell_size"], "world");
+                self.deny_unknown(t, &["cell_size", "reduced_every"], "world");
                 World {
                     cell_size: self.cell_size(t, "cell_size", "world"),
+                    reduced_every: self.reduced_every(t, "reduced_every", "world"),
                 }
             }
             None => World::default(),
@@ -2975,6 +2979,24 @@ impl<'a> Reader<'a> {
                     ConfigDiagnostic::error(
                         ConfigCode::InvalidValue,
                         format!("`{path}.{key}` is a tick rate from 1 to 1000 Hz"),
+                    )
+                    .at(self.path)
+                    .span(raw.span),
+                );
+                None
+            }
+        }
+    }
+
+    fn reduced_every(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<u32>> {
+        let raw = self.integer(t, key, path)?;
+        match u32::try_from(raw.value) {
+            Ok(n @ 1..=65_535) => Some(Spanned::new(n, raw.span)),
+            _ => {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!("`{path}.{key}` is a tick count from 1 to 65535"),
                     )
                     .at(self.path)
                     .span(raw.span),
@@ -4343,6 +4365,19 @@ profile = "embedded-cpu"
         }
         let diags = errors("[package]\nname = \"g\"\n[world]\nsize = 3\n");
         assert!(!diags.is_empty(), "unknown key");
+    }
+
+    #[test]
+    fn world_reduced_every_is_a_tick_count() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[world]\nreduced_every = 8\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(m.world.reduced_every.unwrap().value, 8);
+        for bad in ["0", "-1", "65536", "2.5", "\"often\""] {
+            let diags = errors(&format!(
+                "[package]\nname = \"g\"\n[world]\nreduced_every = {bad}\n"
+            ));
+            assert!(!diags.is_empty(), "{bad}");
+        }
     }
 
     #[test]

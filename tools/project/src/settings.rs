@@ -26,6 +26,8 @@ pub mod defaults {
     pub const TICK_RATE: u32 = 60;
     /// `simulation.max_contacts`.
     pub const MAX_CONTACTS: u32 = 1024;
+    /// `world.reduced_every`.
+    pub const REDUCED_EVERY: u32 = 4;
     /// `i18n.source`.
     pub const I18N_SOURCE: &str = "en";
     /// `target.android.min_sdk`.
@@ -159,6 +161,7 @@ pub const KEYS: &[&str] = &[
     "simulation.net",
     "simulation.max_contacts",
     "world.cell_size",
+    "world.reduced_every",
     "test.surface.width",
     "test.surface.height",
     "test.surface.scale",
@@ -464,6 +467,14 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
         "world.cell_size",
         m.world.cell_size.map(|c| c.map(|c| Value::Number(c.get()))),
         Value::Text("none".into()),
+    );
+    push_value(
+        &mut push,
+        "world.reduced_every",
+        m.world
+            .reduced_every
+            .map(|r| r.map(|r| Value::Integer(r.into()))),
+        Value::Integer(defaults::REDUCED_EVERY.into()),
     );
     let surface = &m.test.surface;
     push_value(

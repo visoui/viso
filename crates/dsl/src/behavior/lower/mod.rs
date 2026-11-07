@@ -380,8 +380,9 @@ impl ProgramBuilder {
     }
 
     /// Registers the component registered last as the system `symbol`,
-    /// each hook implemented by the member action `action`.
-    pub(crate) fn system(&mut self, symbol: SymbolId, hooks: &[(NativeId, SymbolId)]) {
+    /// each hook implemented by the member action `action`, its tick hooks
+    /// run `every` ticks apart.
+    pub(crate) fn system(&mut self, symbol: SymbolId, hooks: &[(NativeId, SymbolId)], every: u32) {
         let Some(component) = self.program.components.len().checked_sub(1) else {
             return;
         };
@@ -393,6 +394,7 @@ impl ProgramBuilder {
             symbol,
             component: component as u32,
             hooks,
+            every,
             snapshot: Vec::new(),
             locals: Vec::new(),
             states: Vec::new(),
@@ -520,12 +522,17 @@ impl ProgramBuilder {
         self.program.net = net;
     }
 
-    /// Sets the contacts a tick delivers at most.
     /// Sets the world's cell size.
     pub(crate) fn cell_size(&mut self, cell: Option<viso_behavior::CellSize>) {
         self.program.cell_size = cell;
     }
 
+    /// Sets the ticks apart the world's reduced regions are queried.
+    pub(crate) fn reduced_every(&mut self, n: u32) {
+        self.program.reduced_every = Some(n);
+    }
+
+    /// Sets the contacts a tick delivers at most.
     pub(crate) fn max_contacts(&mut self, max: u32) {
         self.program.max_contacts = Some(max);
     }

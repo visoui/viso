@@ -201,6 +201,13 @@ fn hooks_and_systems_added_or_removed_take_their_phase() {
         changes,
         [(GameChangeKind::SystemOrder, "systems".to_owned())]
     );
+
+    let (tier, changes) = edit(
+        "system Mover implements FixedUpdate + FrameUpdate {",
+        "@every(2)\nsystem Mover implements FixedUpdate + FrameUpdate {",
+    );
+    assert_eq!(tier, ReloadTier::Logic);
+    assert_eq!(changes, [(GameChangeKind::SystemRate, "Mover".to_owned())]);
 }
 
 #[test]

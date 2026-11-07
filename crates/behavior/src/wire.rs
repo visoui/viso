@@ -80,6 +80,7 @@ impl Module {
                 enc.write_u64(hook.0);
                 enc.write_varint(u64::from(*chunk));
             });
+            enc.write_varint(u64::from(s.every));
             write_stable_id(enc, s.id);
             for states in [&s.snapshot, &s.locals] {
                 write_list(enc, states, |enc, state| {
@@ -116,6 +117,7 @@ impl Module {
         });
         enc.write_varint(u64::from(self.max_contacts()));
         enc.write_u32(self.cell_size().map_or(0, |c| c.get().to_bits()));
+        enc.write_varint(u64::from(self.reduced_every()));
         write_list(&mut enc, self.migrators(), |enc, m| {
             enc.write_str(&m.from);
             m.param.encode(enc);
@@ -186,6 +188,7 @@ impl Module {
                     Ok((NativeId(dec.read_u64()?), read_u32_varint(dec)?))
                 })?
                 .into(),
+                every: read_u32_varint(dec)?,
                 id: read_stable_id(dec)?,
                 snapshot: read_list(dec, read_state)?.into(),
                 locals: read_list(dec, read_state)?.into(),
@@ -238,6 +241,11 @@ impl Module {
                 None => return Err(DecodeError::Malformed { offset }.into()),
             },
         };
+        let offset = dec.position();
+        let reduced_every = read_u32_varint(&mut dec)?;
+        if reduced_every == 0 {
+            return Err(DecodeError::Malformed { offset }.into());
+        }
         let migrators = read_list(&mut dec, |dec| {
             Ok(Migrator {
                 from: read_text(dec, keep)?,
@@ -290,6 +298,7 @@ impl Module {
                     .with_net(net)
                     .with_max_contacts(max_contacts)
                     .with_cell_size(cell_size)
+                    .with_reduced_every(reduced_every)
             })
             .and_then(|m| m.with_migrators(migrators))
             .and_then(|m| m.with_kernels(kernels))
@@ -1327,6 +1336,7 @@ mod tests {
                 schema: 0xfeed,
             }]),
             locals: Box::new([]),
+            every: 1,
             persist: Box::new([PersistSlot {
                 key: "best".into(),
                 slot: 0,
@@ -1476,6 +1486,12 @@ mod tests {
         let cell = crate::CellSize::new(64.0);
         let gridded = sample().with_cell_size(cell);
         assert_eq!(Module::decode(&gridded.encode()).unwrap().cell_size(), cell);
+        assert_eq!(decoded.reduced_every(), crate::DEFAULT_REDUCED_EVERY);
+        let reduced = sample().with_reduced_every(8);
+        assert_eq!(
+            Module::decode(&reduced.encode()).unwrap().reduced_every(),
+            8
+        );
         assert_eq!(crate::CellSize::new(0.0), None);
         assert_eq!(crate::CellSize::new(f32::INFINITY), None);
     }
@@ -1560,6 +1576,7 @@ mod tests {
             net: module.net(),
             max_contacts: module.max_contacts(),
             cell_size: module.cell_size(),
+            reduced_every: module.reduced_every(),
             migrators: Box::new([]),
             kernels: Box::new([]),
             derived: Box::new([]),
@@ -1586,6 +1603,7 @@ mod tests {
                     id: StableId::default(),
                     snapshot: Box::new([]),
                     locals: Box::new([]),
+                    every: 1,
                     persist: Box::new([]),
                 }],
                 module.natives().to_vec(),

@@ -4005,4 +4005,74 @@ starts as `"none"`, and the runtime reports E9111.
         commands: &[],
         reserved: false,
     },
+    CodeInfo {
+        code: "E9113",
+        severity: Severity::Error,
+        stage: Stage::Runtime,
+        title: "Rollback Needs Per-Tick Saves",
+        explanation: "A rollback session restores any tick of its prediction window, so every \
+            plugin of the game and its physics engine must save its state each tick. A plugin \
+            that saves only at confirmed ticks, or never, cannot be rolled back, and the \
+            session refuses to start.",
+        example: Example::Text(
+            r#"A game whose physics plugin saves only at confirmed ticks is started in a
+`RollbackSession`; `RollbackSession::new` returns `SessionError::Saves`,
+and the host reports E9113.
+"#,
+        ),
+        fix: "Use a plugin that saves its state each tick, or play the game with \
+            `[simulation] net = \"server\"`.",
+        fixed: None,
+        commands: &[],
+        reserved: false,
+    },
+    CodeInfo {
+        code: "E9114",
+        severity: Severity::Error,
+        stage: Stage::Runtime,
+        title: "Multiplayer Session Without A Net Model",
+        explanation: "How a game is played over a network is never inferred: a build declares it \
+            with `[simulation] net`. A multiplayer session refuses a build that declares no net \
+            model, or one other than its own.",
+        example: Example::Text(
+            r#"`Viso.toml` sets no `[simulation] net`, and the host starts the game in a
+`RollbackSession`; `RollbackSession::new` returns `SessionError::Net`,
+and the host reports E9114.
+"#,
+        ),
+        fix: "Set `[simulation] net = \"rollback\"` in `Viso.toml` for a rollback session.",
+        fixed: None,
+        commands: &[],
+        reserved: false,
+    },
+    CodeInfo {
+        code: "E9115",
+        severity: Severity::Error,
+        stage: Stage::Simulation,
+        title: "Invalid System Rate",
+        explanation: "`@every(n)` runs a system's tick hooks one tick in `n`, on the ticks where \
+            the tick plus an offset from the system's stable identity is a multiple of `n`, so \
+            systems of one rate spread over the ticks. It marks a `system`, at most once, and \
+            takes one integer literal from 1 to 65535.",
+        example: Example::Source(
+            r#"@every(0)
+system Spawner implements FixedUpdate {
+    state waves = 0;
+    action fixed_update(frame: FixedFrame) { waves += 1; }
+}
+"#,
+        ),
+        fix: "Give the ticks apart the system runs as one integer from 1 to 65535, or drop the \
+            attribute to run it every tick.",
+        fixed: Some(
+            r#"@every(4)
+system Spawner implements FixedUpdate {
+    state waves = 0;
+    action fixed_update(frame: FixedFrame) { waves += 1; }
+}
+"#,
+        ),
+        commands: &[],
+        reserved: false,
+    },
 ];
