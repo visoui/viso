@@ -244,3 +244,72 @@ fn a_vs_each_and_events_allocate_only_their_values() {
     println!("{per_tick} allocations a tick");
     assert!(per_tick <= 22, "{per_tick} allocations a tick");
 }
+
+const MOVER: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}
+
+@derive(Component)
+record Pos { x: F32; y: F32 }
+
+@derive(Component)
+record Vel { x: F32; y: F32 }
+
+export system Mover implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        for i in 0..ROWS {
+            let id = cx.world.create()
+            cx.world.set(id, Pos { x: i as F32, y: 0.0f32 })
+            cx.world.set(id, Vel { x: 1.0f32, y: 0.5f32 })
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        let dt = 0.25f32
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            let x = p.x + v.x * dt
+            frame.world.set(id, Pos { x: x, y: p.y + v.y * dt })
+        }
+    }
+}
+"#;
+
+/// What a warm tick of a `for` over a query setting its rows allocates,
+/// over `rows` rows.
+fn mover_allocations(rows: usize) -> u64 {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let source = MOVER.replace("ROWS", &rows.to_string());
+    let compiled = compile_file_for(&source, &origin, viso_game::natives(), Default::default());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    assert_eq!(module.kernels().len(), 1, "the loop is the query's update");
+    let budget = Budget {
+        native_calls: u32::MAX,
+        instructions: 1 << 32,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(module, budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = Scheduler::new(vm).expect("start");
+    game.step(30);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    ALLOCATIONS.with(|n| n.set(0));
+    MEASURING.with(|m| m.set(true));
+    game.step(10);
+    MEASURING.with(|m| m.set(false));
+    ALLOCATIONS.with(Cell::get) / 10
+}
+
+/// A row loop builds no row: a tick allocates the same over 8 rows as over
+/// 100k.
+#[test]
+fn a_row_loop_allocates_nothing_per_row() {
+    let (few, many) = (mover_allocations(8), mover_allocations(100_000));
+    println!("{few} allocations a tick over 8 rows, {many} over 100k");
+    assert!(many <= few, "{few} over 8 rows, {many} over 100k");
+}

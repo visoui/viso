@@ -670,6 +670,23 @@ pub struct NativeType {
     /// The method a `for` loop over a handle calls for the list it walks
     /// ([`NativeType::iterated_by`]), if any.
     pub iter: Option<&'static str>,
+    /// How a `for` loop that only writes each row's own records runs as a
+    /// column kernel ([`NativeType::looped_by`]), if it may.
+    pub row_loop: Option<RowLoop>,
+}
+
+/// A `for (id, row) in handle` loop whose body only computes and writes the
+/// row's own records, each with `set(id, record)`, runs as the handle's
+/// `update` method runs a kernel closure: each written record the value the
+/// closure returns for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowLoop {
+    /// The handle's method taking the result's type keys and a kernel
+    /// closure of the row.
+    pub update: &'static str,
+    /// The path of the native whose call `set(id, record)` writes a record
+    /// of the row.
+    pub set: &'static str,
 }
 
 impl NativeType {
@@ -686,6 +703,7 @@ impl NativeType {
             fields: &[],
             methods,
             iter: None,
+            row_loop: None,
         }
     }
 
@@ -704,6 +722,7 @@ impl NativeType {
             fields: &[],
             methods,
             iter: None,
+            row_loop: None,
         }
     }
 
@@ -725,6 +744,7 @@ impl NativeType {
             fields,
             methods,
             iter: None,
+            row_loop: None,
         }
     }
 
@@ -758,6 +778,7 @@ impl NativeType {
             fields: &[],
             methods: &[],
             iter: None,
+            row_loop: None,
         }
     }
 
@@ -792,6 +813,14 @@ impl NativeType {
     /// only the receiver, returns.
     pub const fn iterated_by(mut self, method: &'static str) -> NativeType {
         self.iter = Some(method);
+        self
+    }
+
+    /// Makes a `for (id, row) in handle` loop whose body only writes the
+    /// row's records with the native `set` run as its method `update` runs
+    /// a kernel closure ([`RowLoop`]).
+    pub const fn looped_by(mut self, update: &'static str, set: &'static str) -> NativeType {
+        self.row_loop = Some(RowLoop { update, set });
         self
     }
 

@@ -25,6 +25,9 @@ mod crowd;
 #[allow(dead_code)]
 mod herd;
 #[rustfmt::skip]
+#[path = "native/herd_for.rs"]
+mod herd_for;
+#[rustfmt::skip]
 #[path = "native/herd_query.rs"]
 mod herd_query;
 #[rustfmt::skip]
@@ -55,6 +58,10 @@ pub const HERD: &str = include_str!("native/herd.vs");
 
 /// The herd moved by `query.update`, its closure a column kernel.
 pub const HERD_QUERY: &str = include_str!("native/herd_query.vs");
+
+/// The herd moved by a `for` over the query that sets each row's `Pos`:
+/// lowered as the query's update.
+pub const HERD_FOR: &str = include_str!("native/herd_for.vs");
 
 /// Column kernels over every kind of lane: vectors, a capture, selects,
 /// integer arithmetic that overflows after a dozen ticks, casts and math.
@@ -104,6 +111,7 @@ fn the_checked_in_lowerings_are_current() {
         ("colony", COLONY),
         ("crowd", CROWD),
         ("herd", HERD),
+        ("herd_for", HERD_FOR),
         ("herd_query", HERD_QUERY),
         ("spin_query", SPIN_QUERY),
     ] {
@@ -151,6 +159,43 @@ fn a_query_update_runs_its_kernel_the_same_from_the_lowered_build() {
         );
     }
     assert!(bytecode.faults().is_empty() && native.faults().is_empty());
+}
+
+#[test]
+fn a_row_loop_runs_as_its_querys_update_from_both_builds() {
+    let start = |source: &str, native: Option<&'static viso_behavior::aot::NativeCode>| {
+        let module = compiled(source);
+        let budget = Budget {
+            native_calls: u32::MAX,
+            instructions: 1 << 32,
+            ..Budget::default()
+        };
+        let mut vm = Vm::new(module, budget);
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        if let Some(native) = native {
+            vm.install_native(native).expect("the lowered build");
+        }
+        Scheduler::with_seed(vm, 1).expect("a started game")
+    };
+    // The loop's body became the one kernel, as `update`'s closure does.
+    assert_eq!(compiled(HERD_FOR).kernels().len(), 1);
+    assert_eq!(herd_for::NATIVE.kernels.len(), 1);
+    let mut games = [
+        start(HERD_FOR, None),
+        start(HERD_FOR, Some(&herd_for::NATIVE)),
+        start(HERD_QUERY, None),
+    ];
+    for tick in 0..3 {
+        let hashes: Vec<_> = games
+            .iter_mut()
+            .map(|g| {
+                g.step(1);
+                g.snapshot().hash()
+            })
+            .collect();
+        assert!(hashes.iter().all(|h| *h == hashes[0]), "tick {tick}");
+    }
+    assert!(games.iter().all(|g| g.faults().is_empty()));
 }
 
 #[test]

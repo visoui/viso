@@ -63,7 +63,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    fn stmt(&mut self, stmt: &SyntaxNode) -> Lower<()> {
+    pub(super) fn stmt(&mut self, stmt: &SyntaxNode) -> Lower<()> {
         match stmt.kind() {
             SyntaxKind::ExprStmt => {
                 if let Some(value) = first_child_expr(stmt) {
@@ -177,6 +177,9 @@ impl Lowerer<'_, '_> {
         let mut ty = self.ty(&iterable)?;
         let mut walked = None;
         if let Some((entry, elem)) = self.cx.native_iteration(&ty) {
+            if self.row_loop(stmt, &iterable, &pattern, &ty)? {
+                return Ok(());
+            }
             // A handle a `for` walks through the list its method returns.
             let receiver = self.expr(&iterable)?;
             let import = self.b.native(entry);

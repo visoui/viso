@@ -109,6 +109,15 @@ pub fn write(libraries: &[&NativeLibrary]) -> Result<String, String> {
                 w.name("iter");
                 w.string(iter);
             }
+            if let Some(l) = ty.row_loop {
+                w.name("row_loop");
+                w.begin_object();
+                w.name("update");
+                w.string(l.update);
+                w.name("set");
+                w.string(l.set);
+                w.end_object();
+            }
             if !ty.payloads.is_empty() {
                 w.name("payloads");
                 w.begin_array();
@@ -875,6 +884,13 @@ fn native_type(json: &JsonValue) -> Result<NativeType, String> {
         iter: match json.get("iter") {
             None => None,
             Some(_) => Some(leak(string(json, "iter")?)),
+        },
+        row_loop: match json.get("row_loop") {
+            None => None,
+            Some(l) => Some(super::RowLoop {
+                update: leak(string(l, "update")?),
+                set: leak(string(l, "set")?),
+            }),
         },
     })
 }

@@ -10,6 +10,7 @@
 mod expr;
 mod length;
 mod pattern;
+mod rows;
 mod stmt;
 
 pub(crate) use expr::unit_literal;

@@ -1513,28 +1513,10 @@ impl Lowerer<'_, '_> {
         let [row] = &params[..] else {
             return Err(refuse("it takes one row"));
         };
-        let records = |ty: &Ty| -> Option<(Vec<SymbolId>, bool)> {
-            let (items, tuple) = match ty {
-                Ty::Tuple(items) => (items.clone(), true),
-                other => (vec![other.clone()], false),
-            };
-            let ids = items
-                .iter()
-                .map(|t| match t {
-                    Ty::Named(id, args)
-                        if args.is_empty() && self.env.record_fields(*id).is_some() =>
-                    {
-                        Some(*id)
-                    }
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some((ids, tuple))
-        };
-        let Some((rows, row_tuple)) = records(row) else {
+        let Some((rows, row_tuple)) = self.records(row) else {
             return Err(refuse("its row is not records"));
         };
-        let Some((results, result_tuple)) = records(ret) else {
+        let Some((results, result_tuple)) = self.records(ret) else {
             return Err(refuse("it returns no record or tuple of records"));
         };
         let mut outputs = Vec::with_capacity(results.len());
@@ -1551,17 +1533,7 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        let inputs = rows
-            .iter()
-            .map(|id| {
-                self.env
-                    .record_fields(*id)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|f| self.field_shape(&f.ty))
-                    .collect()
-            })
-            .collect();
+        let inputs = self.kernel_inputs(&rows);
         Ok(KernelRequest {
             func,
             at,
@@ -1570,6 +1542,39 @@ impl Lowerer<'_, '_> {
             outputs,
             result_tuple,
         })
+    }
+
+    /// The records `ty` is, one or a tuple of them, and whether it is a
+    /// tuple; `None` when it is not records.
+    pub(super) fn records(&self, ty: &Ty) -> Option<(Vec<SymbolId>, bool)> {
+        let (items, tuple) = match ty {
+            Ty::Tuple(items) => (&items[..], true),
+            other => (core::slice::from_ref(other), false),
+        };
+        let ids = items
+            .iter()
+            .map(|t| match t {
+                Ty::Named(id, args) if args.is_empty() && self.env.record_fields(*id).is_some() => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((ids, tuple))
+    }
+
+    /// The lanes each field of each of the records `rows` loads as.
+    pub(super) fn kernel_inputs(&self, rows: &[SymbolId]) -> Vec<Vec<FieldShape>> {
+        rows.iter()
+            .map(|id| {
+                self.env
+                    .record_fields(*id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| self.field_shape(&f.ty))
+                    .collect()
+            })
+            .collect()
     }
 
     /// The lanes a record field of type `ty` loads as.

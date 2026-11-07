@@ -85,6 +85,51 @@ export system Move implements Startup + FixedUpdate {
 }
 "#;
 
+/// The same moves as `for` loops over queries: each lowers as its query's
+/// update, the `Spin` one through `let`s.
+const BY_FOR: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let dt = 0.5f32
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            frame.world.set(id, Pos { x: p.x + v.x * dt, y: p.y + v.y * dt })
+        }
+        for (id, s) in frame.world.query::<Spin>() {
+            let rate = if s.on { s.rate * 2.0f32 } else { s.rate - 0.125f32 }
+            let at = s.at.add(Vec3F32::new(s.rate, 0.0f32, s.at.x * 0.0f32))
+            frame.world.set(id, Spin { at: at, rate: rate, on: !s.on, n: s.n + 1 })
+        }
+    }
+}
+"#;
+
+/// The same moves as loops a kernel cannot run (a call of a function, an
+/// id read past the `set`): they stay loops.
+const BY_LOOP: &str = r#"
+fn step(p: Pos, v: Vel, dt: F32) -> Pos {
+    Pos { x: p.x + v.x * dt, y: p.y + v.y * dt }
+}
+
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let dt = 0.5f32
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            frame.world.set(id, step(p, v, dt))
+        }
+        for (id, s) in frame.world.query::<Spin>() {
+            let rate = if s.on { s.rate * 2.0f32 } else { s.rate - 0.125f32 }
+            let at = s.at.add(Vec3F32::new(s.rate, 0.0f32, s.at.x * 0.0f32))
+            let me = id
+            frame.world.set(me, Spin { at: at, rate: rate, on: !s.on, n: s.n + 1 })
+        }
+    }
+}
+"#;
+
 fn origin() -> Origin {
     Origin {
         package: "app".to_owned(),
@@ -186,6 +231,28 @@ fn update_writes_what_the_same_writes_row_by_row_do() {
     pos.sort_by_key(|(id, _)| id.index());
     assert_eq!(f32::from_bits(pos[0].1[0] as u32), 2.5);
     assert_eq!(f32::from_bits(pos[1].1[0] as u32), 1.0);
+}
+
+#[test]
+fn a_loop_setting_its_rows_writes_what_update_does() {
+    // Both loops of `BY_FOR` became kernels; neither of `BY_LOOP`'s did.
+    assert_eq!(module(BY_FOR).kernels().len(), 2);
+    assert_eq!(module(BY_LOOP).kernels().len(), 0);
+    let mut games = [game(BY_QUERY), game(BY_FOR), game(BY_LOOP)];
+    for _ in 0..5 {
+        for g in &mut games {
+            g.step(1);
+            faults(g);
+        }
+        for name in ["main::Pos", "main::Spin"] {
+            let a = records(&games[0].world().store(), name);
+            for g in &games[1..] {
+                assert_eq!(a, records(&g.world().store(), name), "{name}");
+            }
+        }
+        let hash = games[0].world().store().hash();
+        assert!(games.iter().all(|g| g.world().store().hash() == hash));
+    }
 }
 
 #[test]

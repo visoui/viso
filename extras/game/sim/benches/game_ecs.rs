@@ -2,7 +2,9 @@
 //! systems each moving its own quarter in place, on one thread and on four;
 //! the same move written as a `.vs` system (`tests/native/herd.vs`:
 //! `each::<Vel>()`, `get::<Pos>`, `set`), run as bytecode and as its
-//! checked-in Rust lowering; and both together.
+//! checked-in Rust lowering; the move through `query.update` and as a
+//! `for` over the query (`herd_query.vs`, `herd_for.vs`), both column
+//! kernels; and the `.vs` herd and the Rust systems together.
 //!
 //! Run release (`cargo bench -p viso-game --bench game_ecs`).
 
@@ -160,6 +162,10 @@ fn bench_systems(c: &mut Criterion) {
 mod herd;
 
 #[rustfmt::skip]
+#[path = "../tests/native/herd_for.rs"]
+mod herd_for;
+
+#[rustfmt::skip]
 #[path = "../tests/native/herd_query.rs"]
 mod herd_query;
 
@@ -222,6 +228,23 @@ fn bench_vs(c: &mut Criterion) {
     assert_eq!(a.snapshot().hash(), b.snapshot().hash());
     for (mode, mut game) in [("bytecode", a), ("native", b)] {
         c.bench_function(&format!("ecs_move_100k/vs_update_{mode}"), |b| {
+            b.iter(|| game.step(1));
+        });
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
+    // The same move as a `for` over the query setting each row: lowered as
+    // the query's update.
+    let source = include_str!("../tests/native/herd_for.vs");
+    let (mut a, mut b) = (
+        herd_of(source, None),
+        herd_of(source, Some(&herd_for::NATIVE)),
+    );
+    a.step(2);
+    b.step(2);
+    assert!(a.faults().is_empty(), "{:?}", a.faults());
+    assert_eq!(a.snapshot().hash(), b.snapshot().hash());
+    for (mode, mut game) in [("bytecode", a), ("native", b)] {
+        c.bench_function(&format!("ecs_move_100k/vs_for_{mode}"), |b| {
             b.iter(|| game.step(1));
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());
