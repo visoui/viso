@@ -9,6 +9,7 @@
 //! not a fault when the game starts; what it cannot evaluate, or natives
 //! read from a schema and not linked, it leaves to the VM.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use viso_behavior::Value;
@@ -30,6 +31,11 @@ const DEPTH: u32 = 16;
 /// The module's constants, by symbol.
 pub(super) type Consts = HashMap<SymbolId, ConstDecl>;
 
+/// The values of the module's constants evaluated so far, `None` for those
+/// that do not evaluate: each constant is evaluated once a module however
+/// many constants name it.
+pub(super) type Evaluated = RefCell<HashMap<SymbolId, Option<Value>>>;
+
 /// A compile-time evaluator of the constant subset.
 pub(super) struct ConstEval<'c, 'e> {
     cx: &'c InferCx<'c>,
@@ -38,9 +44,13 @@ pub(super) struct ConstEval<'c, 'e> {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// What is not constant is an error; else evaluation just stops.
     strict: bool,
-    /// The constants a name may read, and the references resolving them.
-    consts: Option<(&'c Consts, &'c [ResolvedRef])>,
+    /// The constants a name may read, the references resolving them, and
+    /// their values evaluated so far.
+    consts: Option<(&'c Consts, &'c [ResolvedRef], &'c Evaluated)>,
     depth: u32,
+    /// Whether a constant was too deep to evaluate: what failed for that
+    /// alone is not kept.
+    too_deep: bool,
 }
 
 impl<'c, 'e> ConstEval<'c, 'e> {
@@ -58,6 +68,7 @@ impl<'c, 'e> ConstEval<'c, 'e> {
             strict: true,
             consts: None,
             depth: 0,
+            too_deep: false,
         }
     }
 
@@ -69,6 +80,7 @@ impl<'c, 'e> ConstEval<'c, 'e> {
         services: &'c mut Services,
         consts: &'c Consts,
         refs: &'c [ResolvedRef],
+        evaluated: &'c Evaluated,
     ) -> ConstEval<'c, 'e> {
         ConstEval {
             cx,
@@ -76,8 +88,9 @@ impl<'c, 'e> ConstEval<'c, 'e> {
             services,
             diagnostics: Vec::new(),
             strict: false,
-            consts: Some((consts, refs)),
+            consts: Some((consts, refs, evaluated)),
             depth: 0,
+            too_deep: false,
         }
     }
 
@@ -231,12 +244,16 @@ impl<'c, 'e> ConstEval<'c, 'e> {
     /// The value of constant `symbol`, evaluated over its own types; `None`
     /// when it cannot be, or reports its own error.
     fn constant(&mut self, at: &SyntaxNode, symbol: SymbolId) -> Option<Value> {
-        let Some((consts, refs)) = self.consts else {
+        let Some((consts, refs, evaluated)) = self.consts else {
             return self.fail(at, "this name is not evaluated at compile time");
         };
+        if let Some(value) = evaluated.borrow().get(&symbol) {
+            return value.clone();
+        }
         let decl = consts.get(&symbol)?;
         let value = decl.value()?;
         if self.depth >= DEPTH {
+            self.too_deep = true;
             return None;
         }
         let mut cx = InferCx::new(refs, self.env);
@@ -252,6 +269,7 @@ impl<'c, 'e> ConstEval<'c, 'e> {
                 .iter()
                 .any(|d| d.severity == Severity::Error)
         {
+            evaluated.borrow_mut().insert(symbol, None);
             return None;
         }
         let mut inner = ConstEval {
@@ -262,10 +280,17 @@ impl<'c, 'e> ConstEval<'c, 'e> {
             strict: false,
             consts: self.consts,
             depth: self.depth + 1,
+            too_deep: false,
         };
-        let evaluated = inner.expr(&value);
+        let value = inner.expr(&value);
         // A constant that fails reports it where it is declared.
-        inner.diagnostics.is_empty().then_some(evaluated).flatten()
+        let value = inner.diagnostics.is_empty().then_some(value).flatten();
+        if inner.too_deep {
+            self.too_deep = true;
+        } else {
+            evaluated.borrow_mut().insert(symbol, value.clone());
+        }
+        value
     }
 }
 
@@ -277,6 +302,7 @@ pub(super) fn check_native_const(
     refs: &[ResolvedRef],
     env: &ModuleEnv<'_>,
     consts: &Consts,
+    evaluated: &Evaluated,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let Some(value) = decl.value() else {
@@ -303,7 +329,7 @@ pub(super) fn check_native_const(
         return;
     }
     let mut services = Services::default();
-    let mut eval = ConstEval::lenient(&cx, env, &mut services, consts, refs);
+    let mut eval = ConstEval::lenient(&cx, env, &mut services, consts, refs, evaluated);
     eval.expr(&value);
     diagnostics.extend(eval.diagnostics);
 }

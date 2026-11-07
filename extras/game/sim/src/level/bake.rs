@@ -101,8 +101,9 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
     world.bind_records(module).map_err(failed)?;
     let layouts = world.store().layouts_hash();
 
+    let all = scene.items();
     let mut cells: BTreeMap<Option<(i32, i32)>, CellItems<'_>> = BTreeMap::new();
-    for item in scene.items() {
+    for item in all.iter() {
         let bundle = item.bundle();
         let cell = match bundle.placed() {
             None if matches!(item, SceneItem::Entity(_)) => None,

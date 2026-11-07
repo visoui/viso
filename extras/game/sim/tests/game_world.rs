@@ -1219,6 +1219,43 @@ fn a_scene_naming_one_key_twice_is_an_error_where_it_names_it_again() {
     assert!(at.ends_with("SceneKey::new(\"hero\"))"), "{at}");
 }
 
+/// Constants naming constants, each evaluated once: a chain of 24 scenes
+/// each including the one before compiles, deeper than one evaluation
+/// follows names; including a keyed scene twice is an error where it
+/// includes it again.
+#[test]
+fn chained_scene_constants_evaluate_once_each() {
+    let nested = |key: &str| {
+        let mut source = String::from(
+            "import viso::game::Bundle;\nimport viso::game::scene::{Scene, SceneKey};\n\
+             import viso::math::Vec3F32;\nimport viso::game::{Startup, GameStart};\n\
+             system Setup implements Startup { action startup(cx: GameStart) {} }\n",
+        );
+        source.push_str(&format!("const C0: Scene = Scene::new(){key};\n"));
+        for i in 1..=24 {
+            source.push_str(&format!(
+                "const C{i}: Scene = Scene::new().include(C{p}){again};\n",
+                p = i - 1,
+                again = if i == 1 {
+                    format!(".include(C{})", i - 1)
+                } else {
+                    String::new()
+                },
+            ));
+        }
+        source
+    };
+    let boxed = nested(
+        ".static_box(Vec3F32::new(0.0f32, 0.5f32, 0.0f32), Vec3F32::new(0.5f32, 0.5f32, 0.5f32))",
+    );
+    assert!(errors_at(&boxed).is_empty());
+    let keyed = nested(".entity(Bundle::player(), SceneKey::new(\"hero\"))");
+    let errors = errors_at(&keyed);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].0, "E2112");
+    assert_eq!(errors[0].2, "Scene::new().include(C0).include(C0)");
+}
+
 #[test]
 fn a_static_mesh_of_a_moving_prefab_is_an_error_in_the_scene_it_is_in() {
     let moving = TOWN.replace("static_mesh(Prefab::wall", "static_mesh(Prefab::car");

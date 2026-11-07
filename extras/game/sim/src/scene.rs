@@ -13,8 +13,11 @@
 //! finds it by it: the rebuilt world's entity of a key takes the place and
 //! motion of the running world's.
 
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::{Ref, RefCell};
+use core::ops::Deref;
 
 use viso_behavior::Value;
 use viso_behavior::native::{
@@ -85,9 +88,28 @@ impl SceneItem {
 
 /// A scene, behind a `viso::game::scene::Scene` handle: its items in order,
 /// the scenes it includes flattened in.
-#[derive(Debug, Clone, PartialEq, Default)]
+///
+/// A scene is a value: adding to one makes another. The scenes of one chain
+/// of additions share one list, each the length of it it holds, so a scene
+/// built one call at a time costs what its items do; adding to a scene that
+/// something already added to copies what it holds first.
+#[derive(Debug, Clone, Default)]
 pub struct Scene {
-    items: Rc<Vec<SceneItem>>,
+    log: Rc<RefCell<Log>>,
+    len: usize,
+}
+
+/// The items a chain of scenes holds, and the keys among them.
+#[derive(Debug, Default)]
+struct Log {
+    items: Vec<SceneItem>,
+    keys: BTreeSet<SceneKey>,
+}
+
+impl PartialEq for Scene {
+    fn eq(&self, other: &Scene) -> bool {
+        *self.items() == *other.items()
+    }
 }
 
 impl NativeObject for Scene {
@@ -98,39 +120,57 @@ impl FromIterator<SceneItem> for Scene {
     /// The scene of `items`, in order: what a tool generating a scene
     /// builds. Keys are not checked.
     fn from_iter<I: IntoIterator<Item = SceneItem>>(items: I) -> Scene {
+        let items: Vec<SceneItem> = items.into_iter().collect();
+        let keys = keys_of(&items).collect();
+        let len = items.len();
         Scene {
-            items: Rc::new(items.into_iter().collect()),
+            log: Rc::new(RefCell::new(Log { items, keys })),
+            len,
         }
     }
 }
 
 impl Scene {
     /// Its items, in spawn order.
-    pub fn items(&self) -> &[SceneItem] {
-        &self.items
+    pub fn items(&self) -> impl Deref<Target = [SceneItem]> + '_ {
+        Ref::map(self.log.borrow(), |log| &log.items[..self.len])
     }
 
     /// The keys its items carry, each once.
-    pub fn keys(&self) -> impl Iterator<Item = SceneKey> + '_ {
-        keys_of(&self.items)
+    pub fn keys(&self) -> Vec<SceneKey> {
+        let mut seen = BTreeSet::new();
+        keys_of(&self.items()).filter(|&k| seen.insert(k)).collect()
     }
 
     /// `self` with `items` after its own. A key already held is an error.
     fn with(&self, items: impl IntoIterator<Item = SceneItem>) -> Result<Obj<Scene>, NativeError> {
-        let mut all: Vec<SceneItem> = (*self.items).clone();
-        for item in items {
-            if let Some(key) = item.bundle().scene_key()
-                && keys_of(&all).any(|k| k == key)
-            {
-                return Err(NativeError::new(
-                    "the scene already holds an object of this key: each `SceneKey` names one",
-                ));
-            }
-            all.push(item);
+        let items: Vec<SceneItem> = items.into_iter().collect();
+        let held = |log: &Log| {
+            let mut fresh = BTreeSet::new();
+            keys_of(&items).all(|k| !log.keys.contains(&k) && fresh.insert(k))
+        };
+        let shared = self.log.borrow().items.len() == self.len;
+        let log = if shared {
+            // The last of its chain: the others hold less of the list.
+            self.log.clone()
+        } else {
+            let own = self.log.borrow();
+            let items = own.items[..self.len].to_vec();
+            let keys = keys_of(&items).collect();
+            Rc::new(RefCell::new(Log { items, keys }))
+        };
+        if !held(&log.borrow()) {
+            return Err(NativeError::new(
+                "the scene already holds an object of this key: each `SceneKey` names one",
+            ));
         }
-        Ok(Obj::new(Scene {
-            items: Rc::new(all),
-        }))
+        let len = {
+            let mut l = log.borrow_mut();
+            l.keys.extend(keys_of(&items));
+            l.items.extend(items);
+            l.items.len()
+        };
+        Ok(Obj::new(Scene { log, len }))
     }
 }
 
@@ -180,7 +220,8 @@ static SCENE_METHODS: [NativeFunction; 7] = [
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {
-        this.with(other.items.iter().cloned())
+        let items = other.items().to_vec();
+        this.with(items)
     })
     .constant(),
 ];
@@ -199,3 +240,60 @@ pub static SCENE: NativeLibrary = NativeLibrary {
     widgets: &[],
     session: None,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxes(scene: &Scene) -> Vec<f32> {
+        let items = scene.items();
+        items.iter().map(|i| i.bundle().placed().unwrap()[0]).collect()
+    }
+
+    fn at(x: f32) -> SceneItem {
+        SceneItem::Static(Bundle::new(BodyKind::Block, Vec3::ONE).at(Vec3::new(x, 0.0, 0.0)))
+    }
+
+    fn keyed(name: &str) -> SceneItem {
+        SceneItem::Entity(Bundle::player().key(SceneKey::new(name)))
+    }
+
+    /// A scene is a value: what is added to one is not in the others of
+    /// its chain, nor in another added to it before.
+    #[test]
+    fn adding_to_a_scene_leaves_the_others_as_they_were() {
+        let empty = Scene::default();
+        let one = empty.with([at(1.0)]).unwrap();
+        let two = one.with([at(2.0)]).unwrap();
+        // `one` was added to already: this copies it.
+        let other = one.with([at(3.0)]).unwrap();
+        let three = two.with([at(4.0)]).unwrap();
+        assert_eq!(boxes(&empty), [] as [f32; 0]);
+        assert_eq!(boxes(&one), [1.0]);
+        assert_eq!(boxes(&two), [1.0, 2.0]);
+        assert_eq!(boxes(&other), [1.0, 3.0]);
+        assert_eq!(boxes(&three), [1.0, 2.0, 4.0]);
+        assert!(Rc::ptr_eq(&one.log, &three.log), "one list down the chain");
+        assert!(!Rc::ptr_eq(&one.log, &other.log));
+        // Including itself.
+        let twice = two.with(two.items().to_vec()).unwrap();
+        assert_eq!(boxes(&twice), [1.0, 2.0, 1.0, 2.0]);
+        assert_eq!(boxes(&three), [1.0, 2.0, 4.0]);
+    }
+
+    /// A key is held once; a failed addition adds nothing, and a key added
+    /// in another branch is not held.
+    #[test]
+    fn a_key_is_held_once_down_a_chain() {
+        let a = Scene::default().with([keyed("a")]).unwrap();
+        assert!(a.with([keyed("a")]).is_err());
+        assert!(a.with([keyed("b"), keyed("b")]).is_err());
+        let b = a.with([keyed("b")]).unwrap();
+        assert_eq!(b.keys(), [SceneKey::new("a"), SceneKey::new("b")]);
+        let c = a.with([keyed("c")]).unwrap();
+        assert_eq!(c.keys(), [SceneKey::new("a"), SceneKey::new("c")]);
+        assert!(c.with([keyed("b")]).is_ok(), "`b` is another branch's");
+        assert!(b.with([keyed("c")]).is_ok());
+        assert_eq!(a.items().len(), 1);
+    }
+}

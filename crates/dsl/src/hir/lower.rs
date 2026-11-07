@@ -565,7 +565,9 @@ fn lower_module(
     const_cycles(cu.items(), refs, env, diagnostics);
     let books = env.styles.expect("a package module's env has its styles");
     let styles_cyclic = styles::cyclic(books);
-    // The module's constants, which a constant's value may name.
+    // The module's constants, which a constant's value may name, and their
+    // values as evaluated.
+    let evaluated = const_eval::Evaluated::default();
     let consts: const_eval::Consts = cu
         .items()
         .filter_map(|item| match item {
@@ -648,7 +650,7 @@ fn lower_module(
             Item::Const(c) => {
                 check_const(&c, refs, env, diagnostics, &mut percent);
                 input::lower_map(&c, refs, env, diagnostics);
-                const_eval::check_native_const(&c, refs, env, &consts, diagnostics);
+                const_eval::check_native_const(&c, refs, env, &consts, &evaluated, diagnostics);
             }
             Item::Enum(e) => {
                 input::check_derives(e.syntax(), e.derives(), env, diagnostics);

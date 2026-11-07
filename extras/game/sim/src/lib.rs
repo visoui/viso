@@ -330,14 +330,15 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
     viso_behavior::native!(action "spawn_scene" |_cx, this: Obj<GameStart>, scene: Obj<Scene>| -> i64 {
         let mut statics = Vec::new();
-        for item in scene.items() {
+        let items = scene.items();
+        for item in items.iter() {
             match item {
                 scene::SceneItem::Entity(bundle) => drop(this.world.spawn(bundle.clone())?),
                 scene::SceneItem::Static(bundle) => statics.push(bundle),
             }
         }
         this.world.place_statics(statics)?;
-        Ok(scene.items().len() as i64)
+        Ok(items.len() as i64)
     })
     .reproducible(viso_behavior::native::Determinism::CrossPlatform),
 ];
