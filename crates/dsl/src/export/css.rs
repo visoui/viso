@@ -768,14 +768,14 @@ mod tests {
             .map(|stop| stop.split(' ').next().unwrap().parse::<f32>().unwrap())
             .fold(0.0, f32::max);
         assert!(peak > 1.03, "it rings past its end: {css}");
-        let value = Value::Agg(std::rc::Rc::new(viso_behavior::Aggregate {
-            tag: SPRING,
-            fields: viso_behavior::Fields::from([
+        let value = Value::Agg(viso_behavior::Agg::new(
+            SPRING,
+            viso_behavior::Fields::from([
                 Value::Float(300.0),
                 Value::Float(10.0),
                 Value::Float(1.0),
             ]),
-        }));
+        ));
         assert_eq!(
             duration(&value, 0.2),
             spring_function(Spring::new(300.0, 10.0, 1.0)).1

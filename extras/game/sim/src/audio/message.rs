@@ -4,10 +4,9 @@
 //! thread decodes it into a value it reuses, so a warm decode allocates
 //! nothing.
 
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 
 /// The most tokens a message flattens into: a scalar is one, a variant with
 /// a payload or a record one plus its fields'.
@@ -103,7 +102,7 @@ fn fill(value: &mut Value, message: &AudioMessage, at: &mut usize) {
         _ => {
             let (tag, len) = ((word >> 32) as u32, word as u32 as usize);
             if let Value::Agg(agg) = value
-                && let Some(agg) = Rc::get_mut(agg)
+                && let Some(agg) = viso_behavior::Agg::get_mut(agg)
                 && agg.fields.len() == len
             {
                 agg.tag = tag;
@@ -116,7 +115,7 @@ fn fill(value: &mut Value, message: &AudioMessage, at: &mut usize) {
             for field in &mut fields {
                 fill(field, message, at);
             }
-            *value = Value::Agg(Rc::new(Aggregate { tag, fields }));
+            *value = Value::Agg(viso_behavior::Agg::new(tag, fields));
         }
     }
 }
@@ -126,10 +125,7 @@ mod tests {
     use super::*;
 
     fn agg(tag: u32, fields: Vec<Value>) -> Value {
-        Value::Agg(Rc::new(Aggregate {
-            tag,
-            fields: fields.into(),
-        }))
+        Value::Agg(viso_behavior::Agg::new(tag, fields.into()))
     }
 
     #[test]
@@ -147,7 +143,7 @@ mod tests {
         let Value::Agg(first) = slot.decode(&message).clone() else {
             panic!("an aggregate")
         };
-        let held = Rc::as_ptr(&first);
+        let held = viso_behavior::Agg::as_ptr(&first);
         drop(first);
         let other = agg(
             1,
@@ -161,12 +157,20 @@ mod tests {
         let Value::Agg(again) = decoded else {
             panic!("an aggregate")
         };
-        assert_eq!(Rc::as_ptr(again), held, "overwritten in place");
+        assert_eq!(
+            viso_behavior::Agg::as_ptr(again),
+            held,
+            "overwritten in place"
+        );
         let _ = slot.decode(&AudioMessage::encode(&Value::Int(0)).expect("plain"));
         let Value::Agg(kept) = slot.decode(&message) else {
             panic!("an aggregate")
         };
-        assert_eq!(Rc::as_ptr(kept), held, "kept across a unit variant");
+        assert_eq!(
+            viso_behavior::Agg::as_ptr(kept),
+            held,
+            "kept across a unit variant"
+        );
         assert_eq!(
             slot.decode(&AudioMessage::encode(&Value::Int(3)).expect("plain")),
             &Value::Int(3),

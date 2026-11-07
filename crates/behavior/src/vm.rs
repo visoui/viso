@@ -62,9 +62,9 @@ use crate::native::{
 use crate::op::NodeAction;
 #[cfg(feature = "interpreter")]
 use crate::op::{DisplayKind, Op, StrValue};
-use crate::value::Value;
 #[cfg(feature = "interpreter")]
-use crate::value::{Aggregate, Closure};
+use crate::value::Closure;
+use crate::value::Value;
 use native_code::{NativeCode, NativeCodeMismatch, NativeFn, Poll, ResumableFn, TaskFrame};
 
 /// What a native that panicked left: the panic's payload.
@@ -561,6 +561,9 @@ pub struct Vm {
     animations: Vec<u64>,
     detail: String,
     graph: Rc<ReadGraph>,
+    /// Another VM's read graph found equal to `graph`: an instance it made
+    /// caches here too.
+    equal_graph: Option<Rc<ReadGraph>>,
     /// Whether the running invocation's instance caches against `graph`.
     memo: bool,
     /// Whether a Presentation native defers instead of running.
@@ -597,6 +600,7 @@ impl Vm {
         Vm {
             linked: vec![None; module.natives().len()].into(),
             graph: Rc::new(ReadGraph::new(&module, |_| false)),
+            equal_graph: None,
             memo: false,
             module,
             budget,
@@ -770,6 +774,7 @@ impl Vm {
         });
         if graph != *self.graph {
             self.graph = Rc::new(graph);
+            self.equal_graph = None;
         }
         Ok(())
     }
@@ -1234,10 +1239,23 @@ impl Vm {
         self.detail.clear();
         self.marks.clear();
         self.marks.resize(instance.states.len().div_ceil(64), 0);
-        self.memo = instance
-            .graph
-            .as_ref()
-            .is_some_and(|graph| Rc::ptr_eq(graph, &self.graph));
+        self.memo = instance.graph.as_ref().is_some_and(|graph| {
+            // An instance another VM of the same module made reads by an
+            // equal graph: compared once, it caches here as well.
+            if Rc::ptr_eq(graph, &self.graph)
+                || self
+                    .equal_graph
+                    .as_ref()
+                    .is_some_and(|g| Rc::ptr_eq(g, graph))
+            {
+                return true;
+            }
+            let equal = **graph == *self.graph;
+            if equal {
+                self.equal_graph = Some(Rc::clone(graph));
+            }
+            equal
+        });
         self.deferred.len()
     }
 
@@ -1856,12 +1874,11 @@ impl Vm {
                 let at = ext as usize;
                 let n = code.ext[at + 1] as usize;
                 self.charge(24 + 16 * n as u64)?;
+                let stack = &self.stack[base..];
                 let fields = code.ext[at + 2..at + 2 + n]
                     .iter()
-                    .map(|&r| self.stack[base + r as usize].clone())
-                    .collect();
-                let tag = code.ext[at];
-                Value::Agg(Rc::new(Aggregate { tag, fields }))
+                    .map(|&r| stack[r as usize].clone());
+                Value::Agg(crate::Agg::of(code.ext[at], fields))
             }
             Op::List { ext, .. } => {
                 let at = ext as usize;
@@ -2152,7 +2169,7 @@ impl Vm {
         let mut slot = root;
         for &[kind, arg] in steps.as_chunks::<2>().0 {
             let shared = match &*slot {
-                Value::Agg(agg) => Rc::strong_count(agg) > 1,
+                Value::Agg(agg) => agg.is_shared(),
                 Value::List(items) => Rc::strong_count(items) > 1,
                 _ => return Err(FaultKind::Internal),
             };
@@ -2160,7 +2177,7 @@ impl Vm {
                 self.charge(slot.heap_bytes())?;
             }
             slot = match (kind, slot) {
-                (0, Value::Agg(agg)) => Rc::make_mut(agg)
+                (0, Value::Agg(agg)) => crate::Agg::make_mut(agg)
                     .fields
                     .get_mut(arg as usize)
                     .ok_or(FaultKind::Internal)?,

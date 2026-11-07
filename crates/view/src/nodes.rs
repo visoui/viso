@@ -397,7 +397,7 @@ fn offset(store: &NodeStore, node: NodeId, value: &Value) -> Option<Vec2> {
     let Value::Agg(agg) = value else {
         return None;
     };
-    let [x, y] = &*agg.fields else {
+    let [x, y] = &agg.fields else {
         return None;
     };
     Some(store.fold_offset(node, [length(x)?, length(y)?]))

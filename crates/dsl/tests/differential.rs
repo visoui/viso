@@ -26,7 +26,7 @@ use std::time::Duration;
 use viso_behavior::aot::{NativeCode, lower_module};
 use viso_behavior::native::{NativeError, Natives, Timers};
 use viso_behavior::{
-    Aggregate, Budget, ChunkKind, Fault, Fiber, Instance, Module, Outcome, TaskStep, Value, Vm,
+    Budget, ChunkKind, Fault, Fiber, Instance, Module, Outcome, TaskStep, Value, Vm,
 };
 use viso_dsl::frontend::{Origin, compile_file_in};
 
@@ -476,12 +476,7 @@ fn owned(module: &Module, component: u32) -> BTreeSet<u32> {
 /// A value of each shape a chunk may be handed: nothing, integers and floats
 /// at their edges, strings, lists, a record and a payloadless variant.
 fn pool() -> Vec<Value> {
-    let agg = |tag, fields: Vec<Value>| {
-        Value::Agg(Rc::new(Aggregate {
-            tag,
-            fields: fields.into(),
-        }))
-    };
+    let agg = |tag, fields: Vec<Value>| Value::Agg(viso_behavior::Agg::new(tag, fields.into()));
     vec![
         Value::Nil,
         int(0),

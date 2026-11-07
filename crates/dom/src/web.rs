@@ -468,7 +468,7 @@ fn from_js(js: &JsValue, inner: &Inner) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    Value::Agg(Rc::new(Aggregate { tag, fields }))
+    Value::Agg(viso_behavior::Agg::new(tag, fields))
 }
 
 /// The page's timers: the browser's.

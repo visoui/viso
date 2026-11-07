@@ -4,10 +4,8 @@
 //! and snapshot; their arithmetic is IEEE single precision with no fused
 //! operations, so it reproduces bit for bit on every target.
 
-use alloc::rc::Rc;
-
 use super::{NativeFunction, NativeValue, SchemaTy};
-use crate::value::{Aggregate, Value};
+use crate::value::Value;
 
 pub use viso_math::{Quat, Vec2, Vec3, Vec4};
 
@@ -38,13 +36,13 @@ fn components<const N: usize>(value: &Value) -> Option<[f32; N]> {
 }
 
 fn aggregate(components: &[f32]) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: components
+    Value::Agg(crate::Agg::new(
+        0,
+        components
             .iter()
             .map(|&c| Value::Float(f64::from(c)))
             .collect(),
-    }))
+    ))
 }
 
 impl NativeValue for Vec2 {

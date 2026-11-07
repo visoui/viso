@@ -23,7 +23,7 @@ use crate::kernel::KernelCode;
 use crate::module::{Module, TaskPolicy};
 pub use crate::op::StrOp;
 use crate::op::{ArithOp, DisplayKind, NodeAction, Num, StrValue};
-use crate::value::{Aggregate, Closure, Fields, Value};
+use crate::value::{Closure, Fields, Value};
 use crate::vm::{FaultKind, Start};
 
 /// A chunk compiled to Rust: the VM, the instance, the call depth, the
@@ -432,7 +432,7 @@ pub fn closure(vm: &mut Vm, func: u32, captures: Box<[Value]>) -> Step<Value> {
 pub fn make(vm: &mut Vm, tag: u32, fields: impl Into<Fields>) -> Step<Value> {
     let fields = fields.into();
     vm.charge(24 + 16 * fields.len() as u64)?;
-    Ok(Value::Agg(Rc::new(Aggregate { tag, fields })))
+    Ok(Value::Agg(crate::Agg::new(tag, fields)))
 }
 
 /// A list of `items`.
@@ -624,7 +624,7 @@ pub fn set_path(vm: &mut Vm, root: &mut Value, steps: &[PathStep<'_>], src: Valu
     let mut slot = root;
     for step in steps {
         let shared = match &*slot {
-            Value::Agg(agg) => Rc::strong_count(agg) > 1,
+            Value::Agg(agg) => agg.is_shared(),
             Value::List(items) => Rc::strong_count(items) > 1,
             _ => return Err(FaultKind::Internal),
         };
@@ -632,7 +632,7 @@ pub fn set_path(vm: &mut Vm, root: &mut Value, steps: &[PathStep<'_>], src: Valu
             vm.charge(slot.heap_bytes())?;
         }
         slot = match (step, slot) {
-            (PathStep::Field(i), Value::Agg(agg)) => Rc::make_mut(agg)
+            (PathStep::Field(i), Value::Agg(agg)) => crate::Agg::make_mut(agg)
                 .fields
                 .get_mut(*i as usize)
                 .ok_or(FaultKind::Internal)?,

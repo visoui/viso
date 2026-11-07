@@ -18,6 +18,7 @@
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use viso_behavior::native::{
@@ -135,13 +136,13 @@ impl RecordLayout {
 
     /// The record value of `bytes`.
     pub(crate) fn read(&self, bytes: &[u8]) -> Value {
-        let fields: viso_behavior::Fields = self
-            .layout
-            .fields
-            .iter()
-            .map(|f| read_field(f.kind, &bytes[f.offset as usize..]))
-            .collect();
-        Value::record(fields)
+        Value::Agg(viso_behavior::Agg::of(
+            0,
+            self.layout
+                .fields
+                .iter()
+                .map(|f| read_field(f.kind, &bytes[f.offset as usize..])),
+        ))
     }
 
     fn mismatch(&self) -> NativeError {
@@ -203,7 +204,7 @@ fn read_field(kind: FieldKind, at: &[u8]) -> Value {
         FieldKind::Entity => EntityId::new(u32_at(0), u32_at(1)).into_value(),
         FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Vec4 | FieldKind::Quat => {
             let n = kind.size() as usize / 4;
-            Value::record((0..n).map(f32_at).collect::<viso_behavior::Fields>())
+            Value::Agg(viso_behavior::Agg::of(0, (0..n).map(f32_at)))
         }
         FieldKind::Asset => {
             ModelRef(u64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))).into_value()
@@ -397,12 +398,23 @@ impl GameWorld {
         let records = Records::bind(module, &mut self.store.borrow_mut())?;
         records.remap_variants(&mut self.store.borrow_mut());
         *self.records.borrow_mut() = records;
+        *self.bound.borrow_mut() = Some(self.store.borrow().registry.clone());
         self.kernels.borrow_mut().clear();
         self.templates.borrow_mut().clear();
         self.cell_size
             .set(module.cell_size().map(viso_behavior::CellSize::get));
         self.rebind_commands();
         Ok(())
+    }
+
+    /// Whether the records bound last are bound to the store's registry as
+    /// it is: a store restored from a snapshot of this build shares it, and
+    /// binding them again would change nothing.
+    pub(crate) fn records_bound(&self) -> bool {
+        self.bound
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(r, &self.store.borrow().registry))
     }
 
     pub(super) fn component_of(
@@ -493,10 +505,14 @@ impl GameWorld {
     fn each_record(&self, key: usize) -> Result<Vec<(EntityId, Generic<0>)>, NativeError> {
         let (c, layout) = self.component_of(key)?;
         let store = self.store.borrow();
-        let mut bytes = vec_of(layout.layout.size);
-        let mut out = Vec::new();
-        let tables: Vec<_> = store.matching(&[c], &[]).collect();
-        for t in tables {
+        let mut bytes = self.scratch.take();
+        bytes.resize(layout.layout.size as usize, 0);
+        let rows = store
+            .matching(&[c], &[])
+            .map(|t| store.table(t).len())
+            .sum();
+        let mut out = Vec::with_capacity(rows);
+        for t in store.matching(&[c], &[]) {
             let table = store.table(t);
             for p in 0..table.pages() {
                 for (r, &id) in table.entities(p).iter().enumerate() {
@@ -508,6 +524,7 @@ impl GameWorld {
                 }
             }
         }
+        self.scratch.replace(bytes);
         Ok(out)
     }
 
@@ -545,18 +562,15 @@ impl GameWorld {
         let after = Stamp(from.0.saturating_sub(1));
         let store = self.store.borrow();
         let mut out = Vec::new();
-        let mut scratch = Vec::new();
+        let mut scratch = self.scratch.take();
         store.read_events(e, after, &mut scratch, |s, bytes| {
             if s < now {
                 out.push(Generic(layout.read(bytes)));
             }
         });
+        self.scratch.replace(scratch);
         Ok(out)
     }
-}
-
-fn vec_of(size: u32) -> Vec<u8> {
-    alloc::vec![0; size as usize]
 }
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];

@@ -634,7 +634,6 @@ pub static I18N: NativeLibrary = NativeLibrary {
 mod tests {
     use super::*;
     use crate::Value;
-    use alloc::rc::Rc;
     use alloc::string::ToString;
     use alloc::vec;
 
@@ -708,10 +707,7 @@ mod tests {
     }
 
     fn locale(tag: &str) -> Value {
-        Value::Agg(Rc::new(crate::Aggregate {
-            tag: 0,
-            fields: crate::Fields::from([Value::str(tag)]),
-        }))
+        Value::Agg(crate::Agg::new(0, crate::Fields::from([Value::str(tag)])))
     }
 
     #[test]
@@ -804,12 +800,7 @@ mod tests {
         );
         let catalog =
             Catalog::new(vec![info("c", 2)], vec![("en".into(), table)]).expect("well formed");
-        let agg = |fields: Vec<Value>| {
-            Value::Agg(Rc::new(crate::Aggregate {
-                tag: 0,
-                fields: fields.into(),
-            }))
-        };
+        let agg = |fields: Vec<Value>| Value::Agg(crate::Agg::new(0, fields.into()));
         let at = agg(vec![
             agg(vec![Value::Int(2026), Value::Int(10), Value::Int(26)]),
             agg(vec![Value::Int(16), Value::Int(5), Value::Int(0)]),

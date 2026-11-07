@@ -11,7 +11,6 @@
 //! same terrain on every target.
 
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -20,7 +19,7 @@ use crate::world::{BodyKind, Bundle};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeError, NativeValue, SchemaTy, Vec3};
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 
 /// The most cells a side of a terrain has.
 const MAX_CELLS: u32 = 256;
@@ -308,9 +307,9 @@ impl NativeValue for Terrain {
 
     fn into_value(self) -> Value {
         let f = |v: f32| Value::Float(f64::from(v));
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([
                 f(self.size),
                 f(self.height),
                 f(self.cell),
@@ -318,7 +317,7 @@ impl NativeValue for Terrain {
                 f(self.feature),
                 Value::Int(self.seed as i64),
             ]),
-        }))
+        ))
     }
 }
 

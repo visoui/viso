@@ -1477,8 +1477,10 @@ impl Scheduler {
         let loaded = self
             .world
             .restore(store, snapshot.rng, snapshot.physics.as_deref());
-        let _ = self.bind_records();
-        restored.degraded = snapshot.physics.is_none() || loaded.is_err();
+        // A snapshot of this build shares the registry the records are bound
+        // to: a rollback binds nothing again.
+        let bound = self.world.records_bound() || self.bind_records().is_ok();
+        restored.degraded = snapshot.physics.is_none() || loaded.is_err() || !bound;
         self.rewind_to(snapshot.tick);
         restored
     }

@@ -40,7 +40,7 @@ use viso_behavior::native::{
     SchemaTy, TypeKey, TypeParam, Vec3,
 };
 use viso_behavior::schema_enum;
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 use viso_ende::{Decoder, Encoder};
 use viso_math::Vec2;
 
@@ -433,9 +433,9 @@ impl NativeValue for Bundle {
                 Value::record(viso_behavior::Fields::from([Value::Int(key), value]))
             })
             .collect();
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([
                 Value::Int(kind),
                 f(ax),
                 f(ay),
@@ -450,7 +450,7 @@ impl NativeValue for Bundle {
                 Value::Int(self.key.cast_signed()),
                 Value::List(Rc::new(parts)),
             ]),
-        }))
+        ))
     }
 }
 
@@ -637,8 +637,8 @@ struct Propagation {
     id: Vec<EntityId>,
     global: Vec<Transform>,
     moved: Vec<bool>,
-    // Scratch of a full walk.
-    node: Vec<Option<(Transform, Option<EntityId>)>>,
+    // Scratch of a full walk. By slot: posed, with its parent if any.
+    node: Vec<Option<Option<EntityId>>>,
     state: Vec<u8>,
     path: Vec<usize>,
     order: Vec<usize>,
@@ -711,6 +711,9 @@ pub struct GameWorld {
     ids: Ids,
     /// The package's component and event records, bound to the store.
     records: RefCell<records::Records>,
+    /// The store's registry the records were bound to last: while the
+    /// store's is the same, binding them again changes nothing.
+    bound: RefCell<Option<Arc<crate::storage::registry::Registry>>>,
     /// A record's bytes, kept between calls.
     scratch: RefCell<Vec<u8>>,
     /// The column kernels `update` ran, bound to their records.
@@ -833,6 +836,7 @@ impl GameWorld {
             propagation: RefCell::default(),
             ids,
             records: RefCell::default(),
+            bound: RefCell::default(),
             scratch: RefCell::default(),
             kernels: RefCell::default(),
             kernel_scratch: RefCell::default(),
@@ -2073,11 +2077,10 @@ impl GameWorld {
         for t in store.matching(&both, &[]) {
             let table = store.table(t);
             for p in 0..table.pages() {
-                let local = table.column::<Transform>(p).unwrap_or_default();
                 let parent = table.column::<Parent>(p);
                 for (r, &e) in table.entities(p).iter().enumerate() {
                     let s = e.index() as usize;
-                    node[s] = Some((local[r], parent.map(|p| p[r].entity)));
+                    node[s] = Some(parent.map(|p| p[r].entity));
                     id[s] = e;
                     page_of[s] = k;
                     order.push(s);
@@ -2090,11 +2093,10 @@ impl GameWorld {
         state.resize(slots, 0);
         path.clear();
         topo.clear();
-        let live =
-            |node: &[Option<(Transform, Option<EntityId>)>], id: &[EntityId], p: EntityId| {
-                let i = p.index() as usize;
-                (i < slots && node[i].is_some() && id[i] == p).then_some(i)
-            };
+        let live = |node: &[Option<Option<EntityId>>], id: &[EntityId], p: EntityId| {
+            let i = p.index() as usize;
+            (i < slots && node[i].is_some() && id[i] == p).then_some(i)
+        };
         for &start in order.iter() {
             let mut s = start;
             // Walk up to a root or a done ancestor.
@@ -2104,11 +2106,11 @@ impl GameWorld {
                 }
                 state[s] = 1;
                 path.push(s);
-                let (_, parent) = node[s].expect("a node");
+                let parent = node[s].expect("a node");
                 match parent.and_then(|p| live(node, id, p)) {
                     Some(i) if state[i] == 1 => {
                         // A cycle: this entity is a root.
-                        node[s].as_mut().expect("a node").1 = None;
+                        node[s] = Some(None);
                         break;
                     }
                     Some(i) => s = i,
@@ -2116,7 +2118,7 @@ impl GameWorld {
                 }
             }
             while let Some(s) = path.pop() {
-                let (_, parent) = node[s].expect("a node");
+                let parent = node[s].expect("a node");
                 up[s] = match parent.and_then(|p| live(node, id, p)) {
                     Some(i) if state[i] == 2 => i as u32,
                     _ => u32::MAX,

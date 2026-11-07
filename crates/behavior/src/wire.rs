@@ -39,7 +39,7 @@ use crate::module::{
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
 use crate::retype::ValueSchema;
-use crate::value::{Aggregate, Text, Value};
+use crate::value::{Text, Value};
 
 /// Why a module blob failed to load.
 #[derive(Debug, Clone, PartialEq)]
@@ -780,7 +780,7 @@ fn read_nested_value<'a>(
         VALUE_AGG => {
             let tag = read_u32_varint(dec)?;
             let fields = read_list(dec, nested)?.into();
-            Value::Agg(Rc::new(Aggregate { tag, fields }))
+            Value::Agg(crate::Agg::new(tag, fields))
         }
         _ => return Err(malformed(dec)),
     })
@@ -1293,10 +1293,7 @@ mod tests {
                     Value::Float(1.5),
                     Value::str("x"),
                     Value::List(Rc::new(vec![Value::Nil, Value::Int(i64::MIN)])),
-                    Value::Agg(Rc::new(Aggregate {
-                        tag: 3,
-                        fields: crate::Fields::from([Value::Int(1)]),
-                    })),
+                    Value::Agg(crate::Agg::new(3, crate::Fields::from([Value::Int(1)]))),
                 ]),
                 ext: Box::new([]),
                 spans,
@@ -1621,16 +1618,16 @@ mod tests {
 
     #[test]
     fn a_value_round_trips_and_a_truncated_one_is_refused() {
-        let value = Value::Agg(Rc::new(Aggregate {
-            tag: 2,
-            fields: vec![
+        let value = Value::Agg(crate::Agg::new(
+            2,
+            vec![
                 Value::Int(-3),
                 Value::Float(0.5),
                 Value::Str(Rc::new("run".into())),
                 Value::List(Rc::new(vec![Value::Nil, Value::Int(9)])),
             ]
             .into(),
-        }));
+        ));
         let bytes = value.encode();
         assert_eq!(Value::decode(&bytes), Ok(value));
         assert!(Value::decode(&bytes[..bytes.len() - 1]).is_err());

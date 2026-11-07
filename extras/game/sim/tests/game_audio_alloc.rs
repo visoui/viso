@@ -141,10 +141,10 @@ fn module() -> Rc<Module> {
 }
 
 fn play(level: f64) -> Value {
-    Value::Agg(Rc::new(viso_behavior::Aggregate {
-        tag: 1,
-        fields: [Value::Float(level), Value::Int(64)].into(),
-    }))
+    Value::Agg(viso_behavior::Agg::new(
+        1,
+        [Value::Float(level), Value::Int(64)].into(),
+    ))
 }
 
 #[test]

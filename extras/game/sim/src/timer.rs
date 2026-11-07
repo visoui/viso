@@ -3,10 +3,9 @@
 //! run time they only compare ticks and never accumulate floating-point time;
 //! as values they snapshot, replay and migrate like any other state.
 
-use alloc::rc::Rc;
 
 use viso_behavior::native::{NativeFunction, NativeValue, SchemaTy, Ticks};
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 
 /// A cooldown: ready until fired, then not ready again for its period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,10 +105,10 @@ fn pair(value: &Value) -> Option<(i64, i64)> {
 }
 
 fn aggregate(first: i64, second: i64) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: viso_behavior::Fields::from([Value::Int(first), Value::Int(second)]),
-    }))
+    Value::Agg(viso_behavior::Agg::new(
+        0,
+        viso_behavior::Fields::from([Value::Int(first), Value::Int(second)]),
+    ))
 }
 
 impl NativeValue for Cooldown {

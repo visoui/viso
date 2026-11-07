@@ -23,13 +23,12 @@
 //!
 //! [`Stage`]: super::Stage
 
-use alloc::rc::Rc;
 
 use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeValue, SchemaTy, Vec3};
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 
 /// The camera's near plane, in metres.
 const NEAR: f32 = 0.1;
@@ -365,9 +364,9 @@ impl NativeValue for CameraRig {
         let f = |v: f32| Value::Float(f64::from(v));
         let [ex, ey, ez] = self.eye;
         let [lx, ly, lz] = self.look;
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([
                 Value::Int(self.kind as i64),
                 Value::Int(i64::from(self.target.index())),
                 Value::Int(i64::from(self.target.generation())),
@@ -386,6 +385,6 @@ impl NativeValue for CameraRig {
                 f(self.ortho),
                 Value::Int(i64::from(self.flat)),
             ]),
-        }))
+        ))
     }
 }

@@ -1,9 +1,7 @@
 //! The value of the prelude's `Theme` record a view reads when no theme is
 //! set.
 
-use alloc::rc::Rc;
-
-use crate::value::{Aggregate, Value};
+use crate::value::Value;
 
 /// The theme a store publishes before one is set: a light palette over the
 /// schema's default scales.
@@ -118,8 +116,5 @@ fn build(palette: [u32; 14]) -> Value {
 }
 
 fn record<const N: usize>(fields: [Value; N]) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: crate::Fields::from(fields),
-    }))
+    Value::Agg(crate::Agg::new(0, crate::Fields::from(fields)))
 }

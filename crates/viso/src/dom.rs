@@ -128,11 +128,8 @@ pub fn __link_island(
 ) {
     host.borrow_mut().set_event_sink(move |event| {
         if let Some(&(_, entry)) = events.iter().find(|(index, _)| *index == event.index) {
-            let record = viso_behavior::Aggregate {
-                tag: 0,
-                fields: event.args,
-            };
-            viso_dom::island::emit(entry, viso_behavior::Value::Agg(Rc::new(record)));
+            let record = viso_behavior::Agg::new(0, event.args);
+            viso_dom::island::emit(entry, viso_behavior::Value::Agg(record));
         }
     });
     let pushes = pushes(Rc::clone(host), root);

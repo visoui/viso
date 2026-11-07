@@ -11,9 +11,8 @@
 //! `semantics.role` names, else its widget's; the name its `semantics.label`
 //! gives, else the text it shows.
 
-use std::rc::Rc;
 
-use viso_behavior::{Aggregate, Fault, FaultKind, Value};
+use viso_behavior::{Fault, FaultKind, Value};
 
 use viso_ui::{
     Access, DispatchPhase, EventCx, FieldEvent, Haptic, Key, KeyEvent, Modifiers, NodeId,
@@ -604,10 +603,10 @@ fn read(host: &mut ViewHost, entry: Option<u32>, scope: &Scope, cx: &EventCx<'_>
 
 /// A widget change payload: a record of the one field `value`.
 pub(crate) fn field(value: Value) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: viso_behavior::Fields::from([value]),
-    }))
+    Value::Agg(viso_behavior::Agg::new(
+        0,
+        viso_behavior::Fields::from([value]),
+    ))
 }
 
 #[cfg(test)]

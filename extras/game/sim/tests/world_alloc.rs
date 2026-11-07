@@ -183,3 +183,64 @@ fn a_warm_publish_into_a_tick_shown_allocates_nothing() {
     );
     assert_eq!(ring[119 % 3].tick(), game.clock().tick());
 }
+
+const READER: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle}
+
+@derive(Component)
+record Health { hp: I64 }
+
+@derive(Event)
+record Hit { hp: I64 }
+
+export system Reader implements Startup + FixedUpdate {
+    state sum = 0
+
+    action startup(cx: GameStart) {
+        for i in 0..8 {
+            let id = cx.spawn(Bundle::player())
+            cx.world.set(id, Health { hp: i })
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        let mut s = 0
+        for (id, h) in frame.world.each::<Health>() {
+            s += h.hp
+        }
+        for hit in frame.world.events::<Hit>() {
+            s += hit.hp
+        }
+        frame.world.emit(Hit { hp: 1 })
+        sum = s
+    }
+}
+"#;
+
+/// What a `.vs` `each` over eight rows and an `events` read allocate a tick:
+/// the lists and their values, and no buffer of the world's.
+#[test]
+fn a_vs_each_and_events_allocate_only_their_values() {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(READER, &origin, viso_game::natives(), Default::default());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
+    let mut vm = Vm::new(module, Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = Scheduler::new(vm).expect("start");
+    game.step(30);
+    assert!(game.faults().is_empty(), "{:?}", game.faults());
+    ALLOCATIONS.with(|n| n.set(0));
+    MEASURING.with(|m| m.set(true));
+    game.step(10);
+    MEASURING.with(|m| m.set(false));
+    let per_tick = ALLOCATIONS.with(Cell::get) / 10;
+    println!("{per_tick} allocations a tick");
+    assert!(per_tick <= 22, "{per_tick} allocations a tick");
+}

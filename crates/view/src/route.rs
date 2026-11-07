@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 use viso_ui::{
     DragPhase, EventCx, Interaction, Key, KeyEvent, LookValue, Modifiers, NodeId, NodeStore,
     Notice, PinchPhase, PointerButtons, PointerId, PointerPhase, SwipeDirection, Vec2,
@@ -308,7 +308,7 @@ pub(crate) fn look_of(store: &NodeStore, node: NodeId, target: &Value) -> Option
     let float = |v: &Value| v.as_float().map(|v| v as f32);
     Some(match (agg.tag, agg.fields.first()?) {
         (0, Value::Agg(offset)) => {
-            let [x, y] = &*offset.fields else {
+            let [x, y] = &offset.fields else {
                 return None;
             };
             LookValue::Translate(store.fold_offset(node, [length(x)?, length(y)?]))
@@ -332,18 +332,18 @@ fn size(v: Vec2) -> Value {
 
 /// A record aggregate of `fields`.
 fn record<const N: usize>(fields: [Value; N]) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: viso_behavior::Fields::from(fields),
-    }))
+    Value::Agg(viso_behavior::Agg::new(
+        0,
+        viso_behavior::Fields::from(fields),
+    ))
 }
 
 /// A payload enum variant `tag` carrying `field`.
 fn variant(tag: u32, field: Value) -> Value {
-    Value::Agg(Rc::new(Aggregate {
+    Value::Agg(viso_behavior::Agg::new(
         tag,
-        fields: viso_behavior::Fields::from([field]),
-    }))
+        viso_behavior::Fields::from([field]),
+    ))
 }
 
 /// A `Point`.

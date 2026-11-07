@@ -29,7 +29,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use viso_behavior::{Aggregate, FaultKind, ResourceLoad, Value};
+use viso_behavior::{FaultKind, ResourceLoad, Value};
 use viso_ui::context::UpdateCx;
 use viso_ui::{NodeId, TaskFuture, TaskId};
 
@@ -390,8 +390,8 @@ impl ViewHost {
 
 /// The `ResourceState` variant `tag` carrying `value`.
 fn payload(tag: u32, value: Value) -> Value {
-    Value::Agg(Rc::new(Aggregate {
+    Value::Agg(viso_behavior::Agg::new(
         tag,
-        fields: viso_behavior::Fields::from([value]),
-    }))
+        viso_behavior::Fields::from([value]),
+    ))
 }

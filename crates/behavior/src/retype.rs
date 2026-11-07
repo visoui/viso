@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use crate::value::{Aggregate, Value};
+use crate::value::Value;
 
 pub use viso_schema::retype::*;
 
@@ -139,10 +139,7 @@ fn convert_fields(
 }
 
 fn aggregate(tag: u32, fields: Box<[Value]>) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag,
-        fields: fields.into(),
-    }))
+    Value::Agg(crate::Agg::new(tag, fields.into()))
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_behavior::{Aggregate, Value};
+use viso_behavior::Value;
 use viso_ui::adaptive::{
     AdaptiveEnv, AnchorId, ColorScheme, DisplayFeatureKind, EnvField, LayoutDirection,
     LocalConstraints, Orientation, PointerPrecision, SizeClass,
@@ -139,8 +139,8 @@ fn record<const N: usize>(fields: [Value; N]) -> Value {
 }
 
 fn aggregate<const N: usize>(tag: u32, fields: [Value; N]) -> Value {
-    Value::Agg(Rc::new(Aggregate {
+    Value::Agg(viso_behavior::Agg::new(
         tag,
-        fields: viso_behavior::Fields::from(fields),
-    }))
+        viso_behavior::Fields::from(fields),
+    ))
 }

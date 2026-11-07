@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use viso_behavior::native::Natives;
-use viso_behavior::{Aggregate, Budget, Fault, Instance, Module, Value, Vm};
+use viso_behavior::{Budget, Fault, Instance, Module, Value, Vm};
 use viso_schema::EnvField;
 
 use super::{Finding, Need};
@@ -100,11 +100,9 @@ impl<'a> Eval<'a> {
             instance.set_state(slot as usize, viso_behavior::theme::default_theme());
         }
         for &slot in &locales {
-            let locale = Aggregate {
-                tag: 0,
-                fields: viso_behavior::Fields::from([Value::str(lang)]),
-            };
-            instance.set_state(slot as usize, Value::Agg(Rc::new(locale)));
+            let locale =
+                viso_behavior::Agg::new(0, viso_behavior::Fields::from([Value::str(lang)]));
+            instance.set_state(slot as usize, Value::Agg(locale));
         }
         instance.clear_dirty();
         Ok(Eval {

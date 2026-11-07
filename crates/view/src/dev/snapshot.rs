@@ -752,10 +752,10 @@ mod tests {
             Value::Int(1),
             handle.clone()
         ]))));
-        assert!(!plain(&Value::Agg(Rc::new(viso_behavior::Aggregate {
-            tag: 0,
-            fields: [Value::Nil, handle].into(),
-        }))));
+        assert!(!plain(&Value::Agg(viso_behavior::Agg::new(
+            0,
+            [Value::Nil, handle].into()
+        ))));
         assert!(plain(&Value::List(Rc::new(vec![
             Value::Int(1),
             Value::Float(2.0),

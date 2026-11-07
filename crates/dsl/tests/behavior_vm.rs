@@ -8,7 +8,7 @@ use std::sync::Arc;
 use viso_behavior::native::{
     Clipboard, NativeLibrary, NativeObject, NativeType, Natives, Obj, STANDARD, ThreadDomain,
 };
-use viso_behavior::{Aggregate, Budget, Fault, FaultKind, Instance, Module, Value, Vm};
+use viso_behavior::{Budget, Fault, FaultKind, Instance, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file, compile_file_in};
 
 fn origin() -> Origin {
@@ -322,10 +322,10 @@ component C {
     assert_eq!(run("classify", Value::Int(0)), Value::str("zero"));
     assert_eq!(run("classify", Value::Int(2)), Value::str("few"));
     assert_eq!(run("classify", Value::Int(7)), Value::str("many 7"));
-    let square = Value::Agg(Rc::new(Aggregate {
-        tag: 1,
-        fields: viso_behavior::Fields::from([Value::Float(3.0)]),
-    }));
+    let square = Value::Agg(viso_behavior::Agg::new(
+        1,
+        viso_behavior::Fields::from([Value::Float(3.0)]),
+    ));
     assert_eq!(run("area", square), Value::Float(9.0));
     assert_eq!(run("area", Value::Int(2)), Value::Float(0.0));
 }
@@ -384,10 +384,10 @@ component C {
         "C",
     );
     let point = |x: f64, y: f64| {
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([Value::Float(x), Value::Float(y)]),
-        }))
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([Value::Float(x), Value::Float(y)]),
+        ))
     };
     assert_eq!(c.states(), &[point(2.0, 1.0), Value::Float(0.0)]);
     call(&mut vm, &mut c, "nudge", &[Value::Float(0.5)]).expect("nudge");
@@ -926,10 +926,10 @@ fn float_arithmetic_rounds_every_operation() {
 
 /// A `MixedLength` of its five terms: `dp`, `px`, `sp`, `em` and `%`.
 fn mixed(terms: [f64; 5]) -> Value {
-    Value::Agg(Rc::new(Aggregate {
-        tag: 0,
-        fields: terms.into_iter().map(Value::Float).collect(),
-    }))
+    Value::Agg(viso_behavior::Agg::new(
+        0,
+        terms.into_iter().map(Value::Float).collect(),
+    ))
 }
 
 #[test]
@@ -963,10 +963,10 @@ component Lengths {
     );
     assert_eq!(
         lengths.states()[1],
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([mixed([0.0, 0.0, 2.0, 0.0, 0.0])]),
-        })),
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([mixed([0.0, 0.0, 2.0, 0.0, 0.0])])
+        )),
         "a field default widens"
     );
     call(&mut vm, &mut lengths, "go", &[]).expect("go");
@@ -979,10 +979,10 @@ component Lengths {
     let edge = mixed([1.0, 0.0, 0.0, 0.0, 50.0]);
     assert_eq!(
         lengths.states()[2],
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([edge.clone(), edge.clone(), edge.clone(), edge]),
-        }))
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([edge.clone(), edge.clone(), edge.clone(), edge])
+        ))
     );
 }
 
@@ -1021,16 +1021,16 @@ component C {
     let source = source.replace("out ?? \"\"", "out");
     let (mut vm, mut c) = instance(&source, "C");
     let friend = |name: &str| {
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([Value::str(name)]),
-        }))
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([Value::str(name)]),
+        ))
     };
     let card = |best: Value| {
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: viso_behavior::Fields::from([best]),
-        }))
+        Value::Agg(viso_behavior::Agg::new(
+            0,
+            viso_behavior::Fields::from([best]),
+        ))
     };
     call(&mut vm, &mut c, "pick", &[card(friend("Ada"))]).expect("pick");
     assert_eq!(c.states()[1], Value::str("Ada"));
@@ -1118,4 +1118,11 @@ fn a_constant_of_const_natives_is_evaluated_once() {
         vm.cost().instructions < first,
         "the cached reads run no code"
     );
+    // Another VM of the same module, as a worker runs systems on: the
+    // instance's cache holds there too.
+    let mut other = Vm::new(Rc::clone(&module), Budget::default());
+    other.link(&Natives::standard(), &[]).expect("link");
+    call(&mut other, &mut k, "go", &[]).expect("go");
+    assert_eq!(other.cost().instructions, vm.cost().instructions);
+    assert!(k.is_cached(keys) && k.is_cached(six));
 }

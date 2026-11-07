@@ -12,7 +12,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 
 use super::SchemaTy;
-use crate::value::{Aggregate, Value};
+use crate::value::Value;
 
 /// A Rust type a native parameter or return value may have: its schema type
 /// and its conversions to and from the value representation.
@@ -127,10 +127,10 @@ impl NativeValue for ModelRef {
     }
 
     fn into_value(self) -> Value {
-        Value::Agg(Rc::new(crate::value::Aggregate {
-            tag: 0,
-            fields: alloc::vec![Value::Int(self.0.cast_signed())].into(),
-        }))
+        Value::Agg(crate::Agg::new(
+            0,
+            alloc::vec![Value::Int(self.0.cast_signed())].into(),
+        ))
     }
 }
 
@@ -288,17 +288,17 @@ impl<A: NativeValue, B: NativeValue> NativeValue for (A, B) {
         let Value::Agg(agg) = value else {
             return None;
         };
-        match &*agg.fields {
+        match &agg.fields {
             [a, b] => Some((A::from_value(a)?, B::from_value(b)?)),
             _ => None,
         }
     }
 
     fn into_value(self) -> Value {
-        Value::Agg(Rc::new(Aggregate {
-            tag: 0,
-            fields: crate::Fields::from([self.0.into_value(), self.1.into_value()]),
-        }))
+        Value::Agg(crate::Agg::new(
+            0,
+            crate::Fields::from([self.0.into_value(), self.1.into_value()]),
+        ))
     }
 }
 
@@ -368,7 +368,7 @@ impl<T: NativeValue, E: NativeValue> NativeValue for Result<T, E> {
         let Value::Agg(agg) = value else {
             return None;
         };
-        match (agg.tag, &*agg.fields) {
+        match (agg.tag, &agg.fields) {
             (0, [x]) => T::from_value(x).map(Ok),
             (1, [e]) => E::from_value(e).map(Err),
             _ => None,
@@ -380,10 +380,7 @@ impl<T: NativeValue, E: NativeValue> NativeValue for Result<T, E> {
             Ok(x) => (0, x.into_value()),
             Err(e) => (1, e.into_value()),
         };
-        Value::Agg(Rc::new(Aggregate {
-            tag,
-            fields: crate::Fields::from([payload]),
-        }))
+        Value::Agg(crate::Agg::new(tag, crate::Fields::from([payload])))
     }
 }
 
