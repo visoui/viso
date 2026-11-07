@@ -92,8 +92,11 @@ pub(crate) struct Bodies {
     /// Whether `pages` describes the store: false until the first sync and
     /// after a restore.
     synced: bool,
-    /// Whether the last sync found a block added, removed or changed.
+    /// Whether the last sync found a block added, removed or changed: the
+    /// slots in `changed_blocks`, every block when `blocks_reset`.
     pub(crate) statics_changed: bool,
+    pub(crate) changed_blocks: Vec<u32>,
+    pub(crate) blocks_reset: bool,
     /// The stamp of the activities the movers were chosen by.
     activity_stamp: Option<Stamp>,
     /// The pairs in contact after the last step, ascending.
@@ -104,6 +107,8 @@ pub(crate) struct Bodies {
     next_pages: Vec<PageSync>,
     removed: Vec<u32>,
     written: Vec<u32>,
+    by_key: Vec<((TableId, u32), u32)>,
+    matched: Vec<bool>,
 }
 
 /// A block's box: its centre and half extents.
@@ -187,6 +192,7 @@ impl Bodies {
         let s = b as usize;
         if self.kind[s] == BodyKind::Block {
             self.statics_changed = true;
+            self.changed_blocks.push(b);
         }
         self.alive[s] = false;
         self.control[s] = Control::None;
@@ -208,6 +214,8 @@ impl Bodies {
     /// kept. Reads the contacts it holds.
     pub(crate) fn load(&mut self, store: &Store, ids: Ids) {
         self.statics_changed = false;
+        self.changed_blocks.clear();
+        self.blocks_reset = !self.synced;
         if !self.synced {
             for b in 0..self.slots() as u32 {
                 if self.alive[b as usize] {
@@ -236,22 +244,41 @@ impl Bodies {
         self.removed.clear();
         let mut structural = !self.synced;
         let mut kinds = false;
+        // The pages as last synced, in the order they came, and by key once
+        // one comes out of turn: the tables come in query order, not by id,
+        // and a table spliced in comes among them.
+        self.by_key.clear();
         let mut k = 0;
+        self.matched.clear();
+        self.matched.resize(old.len(), false);
+        // The last page kept, by its place last sync: a page kept before it
+        // stands elsewhere in the order among the others.
+        let mut last = None;
         for &t in &tables {
             let table = store.table(t);
             for p in 0..table.pages() {
                 let key = (t, p as u32);
-                while k < old.len() && (old[k].table, old[k].page) < key {
-                    let o = old[k];
-                    self.removed
-                        .extend_from_slice(&self.order[o.from as usize..(o.from + o.len) as usize]);
-                    structural = true;
-                    k += 1;
-                }
-                let prev = (k < old.len() && (old[k].table, old[k].page) == key).then(|| {
-                    k += 1;
-                    (k - 1, old[k - 1])
+                let found = if k < old.len() && (old[k].table, old[k].page) == key {
+                    Some(k)
+                } else {
+                    if self.by_key.is_empty() && !old.is_empty() {
+                        let keys = old.iter().enumerate();
+                        self.by_key
+                            .extend(keys.map(|(i, o)| ((o.table, o.page), i as u32)));
+                        self.by_key.sort_unstable();
+                    }
+                    let i = self.by_key.binary_search_by(|e| e.0.cmp(&key)).ok();
+                    i.map(|i| self.by_key[i].1 as usize)
+                };
+                let prev = found.map(|ok| {
+                    k = ok + 1;
+                    self.matched[ok] = true;
+                    (ok, old[ok])
                 });
+                let reordered = prev.is_some_and(|(ok, _)| last.is_some_and(|l| ok < l));
+                if let Some((ok, _)) = prev {
+                    last = Some(ok);
+                }
                 let rows = table.rows_stamp(p);
                 let cols = stamps(&table, ids, p);
                 let len = table.page_len(p) as u32;
@@ -265,6 +292,18 @@ impl Bodies {
                             for r in 0..len {
                                 let b = self.next_order[(from + r) as usize];
                                 self.place[b as usize] = (pk, r);
+                            }
+                        }
+                        if o.from != from {
+                            structural = true;
+                        }
+                        if reordered {
+                            for r in 0..len {
+                                let b = self.next_order[(from + r) as usize];
+                                if self.kind[b as usize] == BodyKind::Block {
+                                    self.statics_changed = true;
+                                    self.changed_blocks.push(b);
+                                }
                             }
                         }
                         if o.cols != cols {
@@ -290,6 +329,14 @@ impl Bodies {
                             self.next_order.push(b);
                         }
                         self.load_page(&table, p, from, routes);
+                        // Read again, its blocks may stand elsewhere in
+                        // the order.
+                        for &b in &self.next_order[from as usize..] {
+                            if self.kind[b as usize] == BodyKind::Block {
+                                self.statics_changed = true;
+                                self.changed_blocks.push(b);
+                            }
+                        }
                     }
                 }
                 self.next_pages.push(PageSync {
@@ -302,7 +349,7 @@ impl Bodies {
                 });
             }
         }
-        for o in &old[k..] {
+        for (o, _) in old.iter().zip(&self.matched).filter(|(_, m)| !**m) {
             self.removed
                 .extend_from_slice(&self.order[o.from as usize..(o.from + o.len) as usize]);
             structural = true;
@@ -385,6 +432,7 @@ impl Bodies {
             let block = kind == BodyKind::Block || self.kind[s] == BodyKind::Block;
             if block && (kind != self.kind[s] || pos != self.pos[s] || half != self.half[s]) {
                 self.statics_changed = true;
+                self.changed_blocks.push(s as u32);
             }
             kinds |= kind != self.kind[s] || follower != self.follower[s];
             self.kind[s] = kind;

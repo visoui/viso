@@ -13,13 +13,14 @@
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use alloc::sync::Arc;
 
-use super::grid::{Bounds, Grid, bounds, cell_at};
+use super::grid::{Bounds, Grid, LiveGrid, bounds, cell_at};
 use super::level::StaticCell;
 use super::world::{BlockBox, Bodies, BodyKind, EntityId, GRAVITY, Removed, ResidentStatic};
 #[cfg(not(feature = "std"))]
@@ -53,6 +54,15 @@ pub trait Physics: fmt::Debug {
     /// Forgets what it derived from the bodies that do not move: a block
     /// was spawned, moved or removed, or the bodies were replaced.
     fn statics_changed(&mut self) {}
+
+    /// Forgets what it derived from the block bodies at `slots`: each was
+    /// spawned, moved, resized, removed or read again in another place in
+    /// the order since the last step. Defaults to
+    /// [`statics_changed`](Self::statics_changed).
+    fn blocks_changed(&mut self, slots: &[u32]) {
+        let _ = slots;
+        self.statics_changed();
+    }
 
     /// What it keeps between steps, for a snapshot to restore; `None` when it
     /// cannot be saved, which makes the snapshot degraded.
@@ -299,13 +309,13 @@ impl<'a> StepBodies<'a> {
 /// without fused operations, so it reproduces on every Tier-1 target.
 ///
 /// A uniform grid finds each body's neighbours: the blocks a character's
-/// sweep may meet, regridded only when a block body changes (each resident
-/// static cell has its own grid, made when the cell becomes resident and
-/// dropped when it leaves), and the sensors and
+/// sweep may meet, a block body leaving and entering it again as it
+/// changes (each resident static cell has its own grid, made when the cell
+/// becomes resident and dropped when it leaves), and the sensors and
 /// characters it may touch, regridded when one enters other cells. It walks
 /// the characters and sensors only; a character that came to rest among
-/// unchanged blocks rests again without a sweep, and movers that did not
-/// move keep their contacts. The outcome is bit for bit that of testing
+/// blocks none of which changed near it rests again without a sweep, and
+/// movers that did not move keep their contacts. The outcome is bit for bit that of testing
 /// every pair in allocation order. What it keeps between steps derives from
 /// the bodies, so it saves as nothing.
 #[derive(Debug, Default)]
@@ -324,6 +334,20 @@ impl Physics for Arcade {
 
     fn statics_changed(&mut self) {
         self.bp.fresh = false;
+        self.bp.pending.clear();
+    }
+
+    fn blocks_changed(&mut self, slots: &[u32]) {
+        let bp = &mut self.bp;
+        if !bp.fresh {
+            return;
+        }
+        bp.pending.extend_from_slice(slots);
+        // More than a rebuild costs: rebuild.
+        if bp.pending.len() > PENDING.max(bp.blocks.len()) {
+            bp.fresh = false;
+            bp.pending.clear();
+        }
     }
 
     fn save(&self) -> Option<Vec<u8>> {
@@ -434,7 +458,6 @@ impl Arcade {
                 extents,
                 coarse,
                 static_count,
-                block_bodies,
                 scratch,
                 ..
             } = &mut *bp;
@@ -446,7 +469,6 @@ impl Arcade {
                 extents,
                 coarse,
                 static_count: *static_count,
-                block_bodies: *block_bodies,
                 order,
             };
             let mut swept = true;
@@ -463,7 +485,7 @@ impl Arcade {
                     for &rank in found.iter() {
                         if all.overlaps(b, slot, rank, axis) {
                             let other = all.at(b, rank);
-                            if axis != 1 && all.step_up(b, lift, slot, other, axis) {
+                            if axis != 1 && all.step_up(b, lift, scratch, slot, other, axis) {
                                 // Lifted clear of every block: the axes
                                 // left test every block at the new height.
                                 swept = false;
@@ -491,7 +513,7 @@ impl Arcade {
                     for &rank in &near[from..] {
                         if all.overlaps(b, slot, rank, axis) {
                             let other = all.at(b, rank);
-                            if axis != 1 && all.step_up(b, lift, slot, other, axis) {
+                            if axis != 1 && all.step_up(b, lift, scratch, slot, other, axis) {
                                 swept = false;
                                 break 'scan;
                             }
@@ -597,12 +619,16 @@ impl Arcade {
 struct Broadphase {
     /// The cell size the grids are built at.
     cell: f32,
-    /// The blocks, valid while `fresh`.
-    blocks: Grid,
+    /// The block bodies, valid while `fresh` once the `pending` slots are
+    /// entered again.
+    blocks: LiveGrid,
     fresh: bool,
-    /// Bumped whenever the blocks are regridded: a rest recorded at
-    /// another looks again at the blocks around it.
+    pending: Vec<u32>,
+    /// Bumped whenever a block changes: a rest recorded at another looks
+    /// again at the blocks around it, unless none of the `changes` since
+    /// meets it.
     blocks_gen: u64,
+    changes: Changes,
     /// The sensors and characters, regridded when one enters other cells.
     movers: Grid,
     /// Each live slot's place in allocation order.
@@ -650,10 +676,81 @@ struct Broadphase {
     /// grids by their bounds at [`COARSE`] metres.
     extents: Vec<Bounds>,
     coarse: Grid,
-    /// How many block bodies the blocks grid holds.
-    block_bodies: usize,
     scratch: NearScratch,
 }
+
+/// The boxes the blocks changed in, by generation, merged by [`COARSE`]
+/// tile: every change of the generations after `known_from`.
+#[derive(Debug, Default)]
+struct Changes {
+    list: Vec<Change>,
+    known_from: u64,
+}
+
+/// The box some blocks changed in at a generation, those of a [`COARSE`]
+/// tile.
+#[derive(Debug, Clone, Copy)]
+struct Change {
+    generation: u64,
+    tile: [i32; 2],
+    bounds: Bounds,
+}
+
+impl Changes {
+    /// Keeps nothing before `generation`.
+    fn forget(&mut self, generation: u64) {
+        self.known_from = generation;
+        self.list.clear();
+    }
+
+    /// Notes that blocks changed in `bounds` at `generation`, the latest.
+    fn note(&mut self, generation: u64, bounds: Bounds) {
+        let centre = |k: usize| 0.5 * (bounds.0[k] + bounds.1[k]);
+        let tile = [centre(0), centre(2)].map(|v| (v * (1.0 / COARSE)).floor() as i32);
+        for c in self.list.iter_mut().rev() {
+            if c.generation != generation {
+                break;
+            }
+            if c.tile == tile {
+                c.bounds = (
+                    core::array::from_fn(|k| c.bounds.0[k].min(bounds.0[k])),
+                    core::array::from_fn(|k| c.bounds.1[k].max(bounds.1[k])),
+                );
+                return;
+            }
+        }
+        self.list.push(Change {
+            generation,
+            tile,
+            bounds,
+        });
+        if self.list.len() > CHANGES {
+            let oldest = self.list[0].generation;
+            let n = self.list.partition_point(|c| c.generation == oldest);
+            self.list.drain(..n);
+            self.known_from = oldest;
+        }
+    }
+
+    /// Whether no block changed in `region` after generation `since`, as
+    /// far as the changes kept tell.
+    fn none_since(&self, since: u64, (lo, hi): Bounds) -> bool {
+        since >= self.known_from
+            && !self
+                .list
+                .iter()
+                .rev()
+                .take_while(|c| c.generation > since)
+                .any(|c| (0..3).all(|k| lo[k] <= c.bounds.1[k] && c.bounds.0[k] <= hi[k]))
+    }
+}
+
+/// The most changes kept: past it the oldest generations are forgotten,
+/// and a rest recorded before them looks again.
+const CHANGES: usize = 256;
+
+/// The fewest changed block bodies that make the next step regrid them all.
+const PENDING: usize = 1024;
 
 /// The cell size of the grid over the static cells' grids.
 const COARSE: f32 = 32.0;
@@ -674,8 +771,10 @@ struct NearScratch {
 #[derive(Debug)]
 struct StaticGrid {
     data: Arc<StaticCell>,
-    /// Its boxes removed as last copied into the flat array.
+    /// Its boxes removed, and its boxes by index, those removed as
+    /// [`REMOVED`].
     removed: Removed,
+    flat: Vec<BlockBox>,
     grid: Grid,
     /// Its first box's rank.
     base: u32,
@@ -697,17 +796,27 @@ impl StaticGrid {
             );
         }
         grid.finish();
+        let flat = data.boxes.iter().map(|b| (b.at, b.half)).collect();
         StaticGrid {
             data,
             removed: Removed::default(),
+            flat,
             grid,
             base: 0,
             bounds: all,
         }
     }
 
-    fn meets(&self, (lo, hi): Bounds) -> bool {
-        (0..3).all(|k| lo[k] <= self.bounds.1[k] && self.bounds.0[k] <= hi[k])
+    /// Removes the boxes in `removed`, and puts back the others.
+    fn set_removed(&mut self, removed: &Removed) {
+        for (i, (to, b)) in self.flat.iter_mut().zip(&self.data.boxes).enumerate() {
+            *to = if removed.contains(i) {
+                REMOVED
+            } else {
+                (b.at, b.half)
+            };
+        }
+        self.removed = removed.clone();
     }
 
     /// The ranks of its boxes near `region`, which meets its bounds, every
@@ -727,14 +836,13 @@ impl StaticGrid {
 /// and box, then the block bodies in allocation order; `STATICS` whether
 /// there are static boxes.
 struct Blocks<'s, const STATICS: bool> {
-    grid: &'s Grid,
+    grid: &'s LiveGrid,
     rank: &'s [u32],
     statics: &'s [StaticGrid],
     flat: &'s [BlockBox],
     extents: &'s [Bounds],
     coarse: &'s Grid,
     static_count: u32,
-    block_bodies: usize,
     order: &'s [u32],
 }
 
@@ -771,6 +879,21 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
         }
         out.clear();
         let NearScratch { grids, ids } = scratch;
+        self.grids_meeting(region, grids);
+        for &g in grids.iter() {
+            self.statics[g as usize].query(region, ids, out);
+        }
+        out.sort_unstable();
+        out.dedup();
+        if self.grid.len() > 0 {
+            blocks_in(self.grid, self.rank, b, self.order, region, ids);
+            // The block bodies' ranks come sorted, after every static one.
+            out.extend(ids.iter().map(|&r| r + self.static_count));
+        }
+    }
+
+    /// The static grids whose bounds meet `region`, ascending, into `grids`.
+    fn grids_meeting(&self, region: Bounds, grids: &mut Vec<u32>) {
         grids.clear();
         let (lo, hi) = region;
         let meets = |e: &Bounds| (0..3).all(|k| lo[k] <= e.1[k] && e.0[k] <= hi[k]);
@@ -786,16 +909,6 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
             grids.dedup();
             grids.retain(|&g| meets(&self.extents[g as usize]));
         }
-        for &g in grids.iter() {
-            self.statics[g as usize].query(region, ids, out);
-        }
-        out.sort_unstable();
-        out.dedup();
-        if self.block_bodies > 0 {
-            blocks_in(self.grid, self.rank, b, self.order, region, ids);
-            // The block bodies' ranks come sorted, after every static one.
-            out.extend(ids.iter().map(|&r| r + self.static_count));
-        }
     }
 
     /// [`Bodies::step_up_box`], testing the blocks around the lifted
@@ -804,16 +917,22 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
         &self,
         b: &mut Bodies,
         lift: &mut Vec<u32>,
+        scratch: &mut NearScratch,
         slot: usize,
         other: BlockBox,
         axis: usize,
     ) -> bool {
+        let grids = &mut scratch.grids;
         b.step_up_box(slot, other, axis, |b| {
             let around = bounds(b.pos[slot], b.half[slot]);
-            for g in self.statics.iter().filter(|_| STATICS) {
-                if !g.meets(around) {
-                    continue;
-                }
+            if STATICS {
+                self.grids_meeting(around, grids);
+            }
+            for g in grids
+                .iter()
+                .filter(|_| STATICS)
+                .map(|&g| &self.statics[g as usize])
+            {
                 lift.clear();
                 let hit = |i: u32| b.overlap_box(slot, self.flat[(g.base + i) as usize], axis);
                 let blocked = if g.grid.query(around, lift) {
@@ -892,22 +1011,47 @@ impl Broadphase {
         };
         self.rest.resize(b.slots(), None);
         if self.fresh && self.cell == cell {
+            if self.pending.is_empty() {
+                return;
+            }
+            // The changed blocks leave and enter again where they are now;
+            // a rest among them looks again.
+            let mut pending = core::mem::take(&mut self.pending);
+            pending.sort_unstable();
+            pending.dedup();
+            self.blocks_gen += 1;
+            for &slot in &pending {
+                let s = slot as usize;
+                if let Some(was) = self.blocks.remove(slot) {
+                    self.changes.note(self.blocks_gen, was);
+                }
+                if s < b.slots() && b.alive[s] && b.kind[s] == BodyKind::Block {
+                    let now = bounds(b.pos[s], b.half[s]);
+                    self.blocks.insert(slot, now);
+                    self.changes.note(self.blocks_gen, now);
+                }
+            }
+            pending.clear();
+            self.pending = pending;
             return;
         }
         // Other blocks: a rest checks those around it again.
-        self.blocks_gen += 1;
+        self.forget_changes();
+        self.pending.clear();
         self.cell = cell;
-        self.blocks.clear(cell);
-        self.block_bodies = 0;
-        for &slot in order {
-            let s = slot as usize;
-            if b.kind[s] == BodyKind::Block {
-                self.blocks.insert(slot, bounds(b.pos[s], b.half[s]));
-                self.block_bodies += 1;
-            }
-        }
-        self.blocks.finish();
+        let blocks = order
+            .iter()
+            .filter(|&&slot| b.kind[slot as usize] == BodyKind::Block)
+            .map(|&slot| (slot, bounds(b.pos[slot as usize], b.half[slot as usize])));
+        self.blocks.rebuild(cell, blocks);
         self.fresh = true;
+    }
+
+    /// A new generation of the blocks that keeps no change before it: every
+    /// rest looks again at its blocks.
+    fn forget_changes(&mut self) {
+        self.blocks_gen += 1;
+        self.changes.forget(self.blocks_gen);
     }
 
     /// Grids the movers where they stand, unless the grid holds the same
@@ -964,9 +1108,11 @@ impl Broadphase {
         if r.blocks == self.blocks_gen {
             return true;
         }
-        self.blocks_near::<STATICS>(b, order, r.region);
-        if self.near_hash(b, order) != r.near {
-            return false;
+        if !self.changes.none_since(r.blocks, r.region) {
+            self.blocks_near::<STATICS>(b, order, r.region);
+            if self.near_hash(b, order) != r.near {
+                return false;
+            }
         }
         if let Some(rest) = &mut self.rest[slot] {
             rest.blocks = self.blocks_gen;
@@ -985,7 +1131,6 @@ impl Broadphase {
             extents: &self.extents,
             coarse: &self.coarse,
             static_count: self.static_count,
-            block_bodies: self.block_bodies,
             order,
         };
         all.near(b, region, &mut self.scratch, &mut self.found);
@@ -999,8 +1144,9 @@ impl Broadphase {
         let s = self.static_count;
         for &rank in &self.found {
             let (at, half) = if rank < s {
-                // A static box stays put while its cell is resident.
-                mix(u64::MAX - u64::from(rank));
+                // A static box is its box, wherever its rank: the cells
+                // before it come and go.
+                mix(u64::MAX);
                 self.flat[rank as usize]
             } else {
                 let slot = order[(rank - s) as usize] as usize;
@@ -1026,7 +1172,11 @@ impl Broadphase {
         let regrid = self.statics_cell != cell;
         self.statics_epoch = Some(epoch);
         self.statics_cell = cell;
-        self.blocks_gen += 1;
+        if regrid {
+            self.forget_changes();
+        } else {
+            self.blocks_gen += 1;
+        }
         // The same cells: only the boxes removed since are copied anew.
         let same_cells = !regrid
             && self.statics.len() == statics.len()
@@ -1038,44 +1188,57 @@ impl Broadphase {
         if same_cells {
             for (g, r) in self.statics.iter_mut().zip(statics) {
                 if !g.removed.same(&r.removed) {
-                    g.removed = r.removed.clone();
+                    self.changes.note(self.blocks_gen, g.bounds);
+                    g.set_removed(&r.removed);
                     let at = g.base as usize;
-                    fill_flat(
-                        &mut self.flat[at..at + g.data.boxes.len()],
-                        &g.data,
-                        &g.removed,
-                    );
+                    self.flat[at..at + g.flat.len()].copy_from_slice(&g.flat);
                 }
             }
             return;
         }
-        let mut old = core::mem::take(&mut self.statics);
+        // Cells kept keep their grids and boxes, in the new places; a cell
+        // that came or went, or whose removed boxes changed, is a change
+        // where it is.
+        // Two cells alike share their data.
+        let mut old: BTreeMap<usize, Vec<StaticGrid>> = BTreeMap::new();
+        for g in core::mem::take(&mut self.statics) {
+            old.entry(Arc::as_ptr(&g.data) as usize)
+                .or_default()
+                .push(g);
+        }
         let mut base = 0;
+        self.flat.clear();
         for r in statics {
             let kept = if regrid {
                 None
             } else {
-                old.iter().position(|g| Arc::ptr_eq(&g.data, &r.data))
+                old.get_mut(&(Arc::as_ptr(&r.data) as usize))
+                    .and_then(Vec::pop)
             };
             let mut g = match kept {
-                Some(i) => old.swap_remove(i),
-                None => StaticGrid::new(r.data.clone(), cell),
+                Some(mut g) => {
+                    if !g.removed.same(&r.removed) {
+                        self.changes.note(self.blocks_gen, g.bounds);
+                        g.set_removed(&r.removed);
+                    }
+                    g
+                }
+                None => {
+                    let mut g = StaticGrid::new(r.data.clone(), cell);
+                    g.set_removed(&r.removed);
+                    self.changes.note(self.blocks_gen, g.bounds);
+                    g
+                }
             };
-            g.removed = r.removed.clone();
             g.base = base;
             base += r.data.boxes.len() as u32;
+            self.flat.extend_from_slice(&g.flat);
             self.statics.push(g);
         }
-        self.static_count = base;
-        self.flat.resize(base as usize, REMOVED);
-        for g in &self.statics {
-            let at = g.base as usize;
-            fill_flat(
-                &mut self.flat[at..at + g.data.boxes.len()],
-                &g.data,
-                &g.removed,
-            );
+        for g in old.values().flatten() {
+            self.changes.note(self.blocks_gen, g.bounds);
         }
+        self.static_count = base;
         self.extents.clear();
         self.extents.extend(self.statics.iter().map(|g| g.bounds));
         self.coarse.clear(COARSE);
@@ -1093,21 +1256,10 @@ impl Broadphase {
 /// A removed static box: no box overlaps it.
 const REMOVED: BlockBox = ([0.0; 3], [f32::NEG_INFINITY; 3]);
 
-/// Copies `data`'s boxes into `flat`, those in `removed` as [`REMOVED`].
-fn fill_flat(flat: &mut [BlockBox], data: &StaticCell, removed: &Removed) {
-    for (i, (to, b)) in flat.iter_mut().zip(&data.boxes).enumerate() {
-        *to = if removed.contains(i) {
-            REMOVED
-        } else {
-            (b.at, b.half)
-        };
-    }
-}
-
 /// The ranks of the blocks of `blocks` near `region`, every block when the
 /// region is too large to query, ascending and once each, into `out`.
 fn blocks_in(
-    blocks: &Grid,
+    blocks: &LiveGrid,
     rank: &[u32],
     b: &Bodies,
     order: &[u32],

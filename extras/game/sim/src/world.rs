@@ -1801,8 +1801,10 @@ impl GameWorld {
         let b = &mut scratch.bodies;
         b.load(&store, self.ids);
         let mut physics = self.physics.borrow_mut();
-        if b.statics_changed {
+        if b.blocks_reset {
             physics.statics_changed();
+        } else if b.statics_changed {
+            physics.blocks_changed(&b.changed_blocks);
         }
         let order = core::mem::take(&mut b.order);
         let movers = core::mem::take(&mut b.active);

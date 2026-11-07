@@ -224,7 +224,8 @@ fn presentation_commands_land_on_the_stage_once() {
     game.step(3);
     assert!(game.stage().cues().is_empty());
     assert_eq!(game.stage().rumble_cue(), None);
-    assert!(game.replayed_commands() > 0);
+    // Those ticks issue only the debug line, which release builds strip.
+    assert_eq!(game.replayed_commands() > 0, cfg!(debug_assertions));
 
     let mut synth = Synth::new(48000.0);
     let mut out = vec![0.0f32; 4800 * 2];

@@ -1715,10 +1715,12 @@ impl Scheduler {
             };
             history.input_mut().observe(tick, bits, input.move_axes());
         }
+        let at = self.mark();
         self.world.begin_tick(tick);
         self.world.stream_tick(tick);
+        let at = self.spanned("stream", at);
         self.world.activity_step();
-        let at = self.mark();
+        let at = self.spanned("activity", at);
         self.contacts_dropped = 0;
         mem::swap(&mut self.collisions, &mut self.delivering);
         self.sequences.fill(0);

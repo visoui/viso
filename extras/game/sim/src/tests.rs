@@ -638,6 +638,148 @@ fn the_grid_step_equals_testing_every_pair() {
     grid_step_equals_testing_every_pair(false);
 }
 
+/// Characters at rest on pedestals while the blocks around them move, go,
+/// come, and static cells under them load, unload and lose boxes: each
+/// step as if every block were tested again.
+#[test]
+fn resting_characters_see_every_block_change_around_them() {
+    let pedestal = |x: f32, z: f32| crate::level::StaticBox {
+        at: [x, 0.5, z],
+        half: [0.5; 3],
+    };
+    for seed in 0..10 {
+        let mut rng = Lcg(seed);
+        let fast = GameWorld::new(0);
+        let slow = GameWorld::new(0);
+        let (mut began_fast, mut began_slow) = (Vec::new(), Vec::new());
+        let floor = Arc::new(crate::level::StaticCell {
+            boxes: alloc::vec![crate::level::StaticBox {
+                at: [0.0, -2.5, 0.0],
+                half: [40.0, 0.5, 40.0],
+            }],
+            batches: Vec::new(),
+        });
+        for world in [&fast, &slow] {
+            world.load_static(Some((0, 0)), floor.clone());
+        }
+        let spots: Vec<(f32, f32)> = (0..48)
+            .map(|i| ((i % 8) as f32 * 3.0 - 12.0, (i / 8) as f32 * 3.0 - 9.0))
+            .collect();
+        let mut blocks: Vec<EntityId> = Vec::new();
+        for tick in 0..300u64 {
+            let mut spawns = Vec::new();
+            let mut moves = Vec::new();
+            let mut removes = Vec::new();
+            if tick == 0 {
+                // Half the pedestals bodies, half in a static cell; a
+                // character on each.
+                for (i, &(x, z)) in spots.iter().enumerate() {
+                    if i % 2 == 0 {
+                        let block = Bundle::new(BodyKind::Block, Vec3::new(1.0, 1.0, 1.0));
+                        spawns.push(block.at(Vec3::new(x, 0.5, z)));
+                    }
+                    let hero = Bundle::new(BodyKind::Character, Vec3::new(0.8, 1.6, 0.8));
+                    spawns.push(hero.at(Vec3::new(x, 1.8, z)));
+                }
+            } else if tick > 20 {
+                for _ in 0..rng.pick(3) {
+                    let &(x, z) = &spots[rng.pick(spots.len() as u64) as usize];
+                    match rng.pick(5) {
+                        0 if !blocks.is_empty() => {
+                            removes.push(blocks.swap_remove(rng.pick(blocks.len() as u64) as usize))
+                        }
+                        1 | 2 if !blocks.is_empty() => {
+                            let id = blocks[rng.pick(blocks.len() as u64) as usize];
+                            let to = [
+                                x + rng.range(-0.6, 0.6),
+                                rng.range(0.3, 0.7),
+                                z + rng.range(-0.6, 0.6),
+                            ];
+                            moves.push((id, to));
+                        }
+                        _ => {
+                            let size = Vec3::new(rng.range(0.4, 1.2), 1.0, rng.range(0.4, 1.2));
+                            let at = Vec3::new(x + rng.range(-1.0, 1.0), 0.5, z);
+                            spawns.push(Bundle::new(BodyKind::Block, size).at(at));
+                        }
+                    }
+                }
+                // The static pedestals come and go a cell at a time, and
+                // lose a box now and then.
+                let cell = Some((1, 0));
+                match tick % 50 {
+                    10 => {
+                        let mut boxes: Vec<_> = spots
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i % 2 == 1 && rng.pick(4) != 0)
+                            .map(|(_, &(x, z))| pedestal(x, z))
+                            .collect();
+                        boxes.push(pedestal(rng.range(-12.0, 9.0), rng.range(-9.0, 6.0)));
+                        let data = Arc::new(crate::level::StaticCell {
+                            boxes,
+                            batches: Vec::new(),
+                        });
+                        for world in [&fast, &slow] {
+                            world.load_static(cell, data.clone());
+                        }
+                    }
+                    40 if fast.static_cells().iter().any(|c| c.0 == cell) => {
+                        for world in [&fast, &slow] {
+                            assert!(world.unload_static(cell));
+                        }
+                    }
+                    25 | 30 if fast.static_cells().iter().any(|c| c.0 == cell) => {
+                        let &(x, z) = &spots[2 * rng.pick(24) as usize + 1];
+                        let promoted = [&fast, &slow].map(|world| {
+                            world.begin_tick(tick);
+                            hook(world, 0, |w| {
+                                w.promote_static_at([x, 0.5, z]).expect("open")
+                            })
+                        });
+                        assert_eq!(promoted[0], promoted[1]);
+                        blocks.extend(promoted[0]);
+                    }
+                    _ => {}
+                }
+            }
+            for world in [&fast, &slow] {
+                world.begin_tick(tick);
+                let made = hook(world, 0, |world| {
+                    let made: Vec<_> = spawns
+                        .iter()
+                        .map(|desc| world.spawn(desc.clone()).expect("open"))
+                        .collect();
+                    for &(id, to) in &moves {
+                        world.teleport(id, to).expect("open");
+                    }
+                    for &id in &removes {
+                        world.remove(id).expect("open");
+                    }
+                    made
+                });
+                world.commit();
+                if core::ptr::eq(world, &fast) {
+                    let kinds = spawns.iter().map(|d| d.kind());
+                    let new = made.into_iter().zip(kinds);
+                    blocks.extend(
+                        new.filter(|(_, k)| *k == Some(BodyKind::Block))
+                            .map(|(id, _)| id),
+                    );
+                }
+            }
+            fast.step(1.0 / 60.0, &mut began_fast);
+            slow.with_bodies(|b, statics| reference_step(b, statics, 1.0 / 60.0, &mut began_slow));
+            assert_eq!(
+                fast.revision().hash(),
+                slow.revision().hash(),
+                "seed {seed}, tick {tick}"
+            );
+            assert_eq!(began_fast, began_slow, "seed {seed}, tick {tick}");
+        }
+    }
+}
+
 /// Static cells loaded, unloaded and replaced while characters walk among
 /// them and among block bodies step as if every static box were a block
 /// before every block body.
