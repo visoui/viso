@@ -1049,12 +1049,15 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
     })
 }
 
+/// What a native read from a schema answers until the host links the Rust
+/// one: a compiler evaluating a constant over schema-only natives tells by
+/// it that it cannot, rather than that the arguments are wrong.
+pub const UNLINKED: &str = "a native package's function runs only once its library is linked";
+
 /// A package native's implementation until the host links the Rust one; a
 /// linked module never calls it.
 fn unlinked(_: &mut NativeCx<'_>, _: &[Value]) -> Result<Value, NativeError> {
-    Err(NativeError::new(
-        "a native package's function runs only once its library is linked",
-    ))
+    Err(NativeError::new(UNLINKED))
 }
 
 /// Fails unless the schema at `path` is `libraries`, written as [`write`]

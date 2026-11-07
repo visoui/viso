@@ -12,6 +12,8 @@ mod length;
 mod pattern;
 mod stmt;
 
+pub(crate) use expr::unit_literal;
+
 use std::collections::{HashMap, HashSet};
 
 use viso_behavior::input::InputSchema;

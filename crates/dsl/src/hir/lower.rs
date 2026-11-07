@@ -56,6 +56,7 @@ use super::view::{
     check_percent_flow, check_view,
 };
 
+mod const_eval;
 mod derives;
 pub(crate) use derives::fallback as derive_fallback;
 mod effects;
@@ -563,6 +564,19 @@ fn lower_module(
     const_cycles(cu.items(), refs, env, diagnostics);
     let books = env.styles.expect("a package module's env has its styles");
     let styles_cyclic = styles::cyclic(books);
+    // The module's constants, which a constant's value may name.
+    let consts: const_eval::Consts = cu
+        .items()
+        .filter_map(|item| match item {
+            Item::Export(e) => match e.declaration()? {
+                Item::Const(c) => Some(c),
+                _ => None,
+            },
+            Item::Const(c) => Some(c),
+            _ => None,
+        })
+        .filter_map(|c| Some((*env.scope.declared.get(&c.syntax().text_range())?, c)))
+        .collect();
 
     for item in cu.items() {
         let decl = match item {
@@ -623,6 +637,7 @@ fn lower_module(
             Item::Const(c) => {
                 check_const(&c, refs, env, diagnostics, &mut percent);
                 input::lower_map(&c, refs, env, diagnostics);
+                const_eval::check_native_const(&c, refs, env, &consts, diagnostics);
             }
             Item::Enum(e) => {
                 input::check_derives(e.syntax(), e.derives(), env, diagnostics);

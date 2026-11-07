@@ -13,16 +13,16 @@ use viso_behavior::Value;
 use viso_behavior::input::{
     INPUT_ACTION_DERIVE, InputAction, InputMap, InputSchema, PadButton, TouchButton,
 };
-use viso_behavior::native::{NativeCx, NativeId, NativeObject, Services};
+use viso_behavior::native::{NativeId, NativeObject, Services};
 
-use crate::ast::{AstNode, CallExpr, ConstDecl, Expr, FieldExpr, PathExpr};
+use crate::ast::{AstNode, ConstDecl};
 use crate::diag::{Diagnostic, Related, Severity};
-use crate::hir::infer::body::emit_args;
-use crate::hir::infer::{InferCx, TypeEnv, VariantPayload, parse_float_literal, parse_int_literal};
+use crate::hir::infer::{InferCx, TypeEnv};
 use crate::resolve::suggest::{Candidate, attach, nearest};
-use crate::resolve::{Resolution, ResolvedRef, SymbolId};
+use crate::resolve::{ResolvedRef, SymbolId};
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
+use super::const_eval::ConstEval;
 use super::{Declarations, ModuleEnv, ModuleScope, Ty};
 
 /// The input devices the package's targets have, which every action needs a
@@ -51,7 +51,7 @@ pub(super) struct MapDecl {
 }
 
 /// The identity of `viso::input::InputMap`.
-fn input_map() -> NativeId {
+pub(super) fn input_map() -> NativeId {
     NativeId::of(InputMap::PATH)
 }
 
@@ -285,12 +285,7 @@ pub(super) fn lower_map(
         return;
     }
     let mut services = Services::default();
-    let mut eval = ConstEval {
-        cx: &cx,
-        env,
-        services: &mut services,
-        diagnostics: Vec::new(),
-    };
+    let mut eval = ConstEval::strict(&cx, env, &mut services);
     let evaluated = eval.expr(&value);
     let errors = eval.diagnostics;
     if !errors.is_empty() {
@@ -359,143 +354,6 @@ fn check_devices(
                 .notes
                 .push(format!("add `.{method}({button}::..., {name}::{action})`"));
             diagnostics.push(diagnostic);
-        }
-    }
-}
-
-/// A compile-time evaluator of the constant subset an `InputMap` is built
-/// from: literals, negated numbers, schema and unit enum variants, and calls
-/// to `@const` natives.
-struct ConstEval<'c, 'e> {
-    cx: &'c InferCx<'c>,
-    env: &'c ModuleEnv<'e>,
-    services: &'c mut Services,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl ConstEval<'_, '_> {
-    fn fail(&mut self, at: &SyntaxNode, message: impl Into<String>) -> Option<Value> {
-        let mut diagnostic = Diagnostic::error("E2501", at.text_range(), message);
-        diagnostic.notes.push(
-            "a constant is evaluated while compiling: literals, enum variants and `@const` \
-             natives"
-                .to_owned(),
-        );
-        self.diagnostics.push(diagnostic);
-        None
-    }
-
-    fn expr(&mut self, expr: &Expr) -> Option<Value> {
-        let node = expr.syntax();
-        match node.kind() {
-            SyntaxKind::ParenExpr => {
-                let inner = node.children().into_iter().find_map(Expr::cast)?;
-                self.expr(&inner)
-            }
-            SyntaxKind::LiteralExpr => self.literal(node),
-            SyntaxKind::UnaryExpr => {
-                let negated = node
-                    .children_with_tokens()
-                    .into_iter()
-                    .filter_map(|e| e.as_token().cloned())
-                    .any(|t| t.kind() == SyntaxKind::Minus);
-                let operand = node.children().into_iter().find_map(Expr::cast);
-                let Some(operand) = operand.filter(|_| negated) else {
-                    return self.fail(node, "this operator is not evaluated at compile time");
-                };
-                match self.expr(&operand)? {
-                    Value::Int(v) => Some(Value::Int(v.checked_neg()?)),
-                    Value::Float(v) => Some(Value::Float(-v)),
-                    _ => self.fail(node, "only a number is negated at compile time"),
-                }
-            }
-            SyntaxKind::PathExpr => self.path(node),
-            SyntaxKind::CallExpr => self.call(node),
-            _ => self.fail(node, "this expression is not evaluated at compile time"),
-        }
-    }
-
-    fn literal(&mut self, node: &SyntaxNode) -> Option<Value> {
-        let token = node
-            .children_with_tokens()
-            .into_iter()
-            .filter_map(|e| e.as_token().cloned())
-            .find(|t| !t.kind().is_trivia())?;
-        let float = Expr::cast(node.clone())
-            .and_then(|e| self.cx.type_of(&e).cloned())
-            .is_some_and(|ty| matches!(ty, Ty::F32 | Ty::F64 | Ty::InferFloat));
-        let text = token.text();
-        match token.kind() {
-            SyntaxKind::IntLiteral => {
-                let v = parse_int_literal(&text)?;
-                Some(if float {
-                    Value::Float(v as f64)
-                } else {
-                    Value::Int(i64::try_from(v).ok()?)
-                })
-            }
-            SyntaxKind::FloatLiteral => Some(Value::Float(parse_float_literal(&text)?)),
-            SyntaxKind::TrueKw => Some(Value::bool(true)),
-            SyntaxKind::FalseKw => Some(Value::bool(false)),
-            _ => self.fail(node, "this literal is not evaluated at compile time"),
-        }
-    }
-
-    fn path(&mut self, node: &SyntaxNode) -> Option<Value> {
-        let path = PathExpr::cast(node.clone())?;
-        let segments: Vec<_> = path.segments().collect();
-        let head = segments.first()?;
-        match self.cx.resolution_at(head.text_range()) {
-            Some(Resolution::Symbol(owner)) if segments.len() == 2 => {
-                let name = segments[1].text();
-                let variants = self.env.enum_variants(owner).unwrap_or_default();
-                match variants.iter().position(|v| v.name == name) {
-                    Some(i) if variants[i].payload == VariantPayload::Unit => {
-                        Some(Value::Int(i as i64))
-                    }
-                    _ => self.fail(node, "only a variant without a payload is a constant here"),
-                }
-            }
-            _ => self.fail(node, "this name is not evaluated at compile time"),
-        }
-    }
-
-    fn call(&mut self, node: &SyntaxNode) -> Option<Value> {
-        let call = CallExpr::cast(node.clone())?;
-        let Some(native) = self.cx.native_call(node.text_range()) else {
-            return self.fail(node, "only a `@const` native is called at compile time");
-        };
-        let entry = self.env.natives.function_by_id(native.id)?;
-        if !entry.function.constant {
-            let name = entry.path.rsplit("::").next().unwrap_or(&entry.path);
-            return self.fail(node, format!("`{name}` is not `@const`"));
-        }
-        let mut values = Vec::new();
-        if native.receiver {
-            let receiver = call
-                .callee()
-                .and_then(|c| FieldExpr::cast(c.syntax().clone()))
-                .and_then(|f| f.receiver())?;
-            values.push(self.expr(&receiver)?);
-        }
-        for (label, arg) in emit_args(node) {
-            if label.is_some() {
-                return self.fail(node, "a `@const` native takes no named arguments");
-            }
-            values.push(self.expr(&arg)?);
-        }
-        let mut cx = NativeCx::new(self.services);
-        match (entry.function.call)(&mut cx, &values) {
-            Ok(value) => Some(value),
-            Err(error) => {
-                let name = entry.path.rsplit("::").next().unwrap_or(&entry.path);
-                self.diagnostics.push(Diagnostic::error(
-                    "E2112",
-                    node.text_range(),
-                    format!("`{name}` rejects its arguments: {error}"),
-                ));
-                None
-            }
         }
     }
 }

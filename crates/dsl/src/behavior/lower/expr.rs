@@ -1833,7 +1833,7 @@ fn round(value: f64, ty: &Ty) -> f64 {
 
 /// A suffixed literal's value: an integer for an integer type suffix, else the
 /// number scaled to its dimension's base unit (seconds, degrees, hertz).
-fn unit_literal(text: &str) -> Option<Const> {
+pub(crate) fn unit_literal(text: &str) -> Option<Const> {
     let (body, ty) = split_unit_literal(text)?;
     let suffix = &text[body.len()..];
     if is_integer_ty(&ty) {

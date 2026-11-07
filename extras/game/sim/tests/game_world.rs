@@ -1182,34 +1182,45 @@ fn a_start_spawns_a_scene_its_keyed_entities_under_their_keys() {
     );
 }
 
+/// The errors compiling `source` reports, with the text each points at.
+fn errors_at(source: &str) -> Vec<(String, String, String)> {
+    compiled(source)
+        .errors()
+        .map(|d| {
+            let range = std::ops::Range::<usize>::from(d.primary);
+            (
+                d.code.to_string(),
+                d.message.clone(),
+                source[range].to_string(),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn a_scene_naming_one_key_twice_faults_the_start() {
+fn a_scene_naming_one_key_twice_is_an_error_where_it_names_it_again() {
     let twice = TOWN.replace(
         ".prefab(Prefab::villager,",
         ".entity(Bundle::player(), SceneKey::new(\"hero\"))\n    .prefab(Prefab::villager,",
     );
-    let Err(fault) = seeded(module(&town(&twice)), 7) else {
-        panic!("the start faults")
-    };
-    assert!(
-        fault
-            .fault
-            .to_string()
-            .contains("each `SceneKey` names one"),
-        "{fault:?}"
-    );
+    let errors = errors_at(&town(&twice));
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let (code, message, at) = &errors[0];
+    assert_eq!(code, "E2112");
+    assert!(message.contains("each `SceneKey` names one"), "{message}");
+    assert!(at.ends_with("SceneKey::new(\"hero\"))"), "{at}");
 }
 
 #[test]
-fn a_static_mesh_of_a_moving_prefab_faults_the_start() {
+fn a_static_mesh_of_a_moving_prefab_is_an_error_in_the_scene_it_is_in() {
     let moving = TOWN.replace("static_mesh(Prefab::wall", "static_mesh(Prefab::car");
-    let Err(fault) = seeded(module(&town(&moving)), 7) else {
-        panic!("the start faults")
-    };
-    assert!(
-        fault.fault.to_string().contains("places a static prefab"),
-        "{fault:?}"
-    );
+    let errors = errors_at(&town(&moving));
+    // `YARD` reports it; `TOWN`, which includes it, leaves it to `YARD`.
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let (code, message, at) = &errors[0];
+    assert_eq!(code, "E2112");
+    assert!(message.contains("places a static prefab"), "{message}");
+    assert!(at.contains("static_mesh(Prefab::car"), "{at}");
 }
 
 #[test]
