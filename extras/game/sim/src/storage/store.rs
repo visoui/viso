@@ -340,6 +340,12 @@ impl Store {
         store
     }
 
+    /// An empty store of this build and pool, which decodes images for it
+    /// on another thread.
+    pub(crate) fn shell(&self) -> Store {
+        Store::new_like(self)
+    }
+
     /// The stamp writes take.
     pub fn stamp(&self) -> Stamp {
         self.stamp
@@ -1670,14 +1676,23 @@ impl Store {
             } else {
                 let info = self.registry.resources[r];
                 scratch.clear();
-                let hash = match (info.save)(&*slot.value, scratch) {
-                    true => {
-                        let mut rh = Hasher::new(0);
+                let digest = (info.digest)(&*slot.value);
+                let hash = match digest {
+                    Some(d) => {
+                        let mut rh = Hasher::new(1);
                         rh.bytes(info.name.as_bytes());
-                        rh.bytes(scratch);
+                        rh.word(d);
                         rh.finish().max(UNSAVED + 1)
                     }
-                    false => UNSAVED,
+                    None => match (info.save)(&*slot.value, scratch) {
+                        true => {
+                            let mut rh = Hasher::new(0);
+                            rh.bytes(info.name.as_bytes());
+                            rh.bytes(scratch);
+                            rh.finish().max(UNSAVED + 1)
+                        }
+                        false => UNSAVED,
+                    },
                 };
                 slot.hash.store(hash, Ordering::Relaxed);
                 hash

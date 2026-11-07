@@ -1,0 +1,330 @@
+//! Streaming a baked level: cells resident around the focus as it walks,
+//! spliced at a tick the simulation decided and unloaded behind it, the
+//! same world whatever the decode threads do, rolled back across splices,
+//! in bounded memory.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use viso_behavior::{Budget, CellSize, Module, Vm};
+use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_game::kit::Model;
+use viso_game::scene::{Scene, SceneItem};
+use viso_game::{BodyKind, Bundle, Level, NoCache, Scheduler, StreamConfig, Streamed, Tag, level};
+use viso_math::Vec3;
+
+const CELL: f32 = 32.0;
+
+const WALKER: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag};
+import viso::math::Vec3F32;
+
+system Walk implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::player().at(Vec3F32::new(4.0f32, 0.9f32, 16.0f32)).tag(GameTag::player));
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        for id in frame.world.tagged(GameTag::player) {
+            let at = frame.world.position(id);
+            frame.world.teleport(id, Vec3F32::new(at.x + 2.0f32, 0.9f32, at.z));
+        }
+    }
+}
+"#;
+
+/// The walker going out 800 m and coming back, a static crate promoted
+/// at the start.
+const AND_BACK: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag};
+import viso::math::Vec3F32;
+
+system Walk implements Startup + FixedUpdate {
+    state t = 0;
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::player().at(Vec3F32::new(4.0f32, 0.9f32, 16.0f32)).tag(GameTag::player));
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        t = t + 1;
+        if t == 1 {
+            let _crate = frame.world.promote_static(Vec3F32::new(20.0f32, 1.0f32, 20.0f32));
+        }
+        for id in frame.world.tagged(GameTag::player) {
+            let at = frame.world.position(id);
+            if t < 400 {
+                frame.world.teleport(id, Vec3F32::new(at.x + 2.0f32, 0.9f32, at.z));
+            } else {
+                frame.world.teleport(id, Vec3F32::new(4.0f32, 0.9f32, 16.0f32));
+            }
+        }
+    }
+}
+"#;
+
+fn module() -> Rc<Module> {
+    module_of(WALKER)
+}
+
+fn module_of(source: &str) -> Rc<Module> {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_in(source, &origin, viso_game::natives());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = compiled.behavior.bytecode().expect("bytecode");
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    Rc::new(module.with_cell_size(CellSize::new(CELL)))
+}
+
+/// A strip of `long` × 3 cells: each a floor and two blocks, standing
+/// where they rest, and a crate in every fourth.
+fn strip(long: i32) -> Scene {
+    let mut items = Vec::new();
+    for cx in 0..long {
+        for cz in -1..2 {
+            let (x, z) = (cx as f32 * CELL, cz as f32 * CELL);
+            let floor = Bundle::new(BodyKind::Block, Vec3::new(CELL, 1.0, CELL)).at(Vec3::new(
+                x + CELL / 2.0,
+                -0.5,
+                z + CELL / 2.0,
+            ));
+            items.push(SceneItem::Static(floor));
+            for k in 0..2 {
+                let block = Bundle::new(BodyKind::Block, Vec3::new(1.0, 1.0, 1.0))
+                    .at(Vec3::new(x + 6.0 + 9.0 * k as f32, 0.5, z + 5.0))
+                    .model(Model::Cube);
+                items.push(SceneItem::Entity(block));
+            }
+            if cx % 4 == 0 {
+                let crate_ = Bundle::new(BodyKind::Block, Vec3::new(2.0, 2.0, 2.0)).at(Vec3::new(
+                    x + 20.0,
+                    1.0,
+                    z + 20.0,
+                ));
+                items.push(SceneItem::Static(crate_));
+            }
+        }
+    }
+    items.into_iter().collect()
+}
+
+fn baked(long: i32) -> Arc<Level> {
+    let module = module();
+    Arc::new(
+        level::bake(&module, &strip(long), &mut NoCache)
+            .expect("a bake")
+            .level,
+    )
+}
+
+fn game(level: &Arc<Level>, config: StreamConfig) -> Scheduler {
+    game_of(WALKER, level, config)
+}
+
+fn game_of(source: &str, level: &Arc<Level>, config: StreamConfig) -> Scheduler {
+    let mut vm = Vm::new(module_of(source), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let game = Scheduler::new(vm).expect("a game");
+    game.world()
+        .stream_level(level.clone(), config, Vec3::new(4.0, 0.0, 16.0))
+        .expect("the level streams");
+    game
+}
+
+fn config(threads: usize) -> StreamConfig {
+    StreamConfig {
+        decode_threads: threads,
+        ..StreamConfig::for_cells(CELL)
+    }
+}
+
+fn walker_x(game: &Scheduler) -> f32 {
+    let hero = game.world().tagged(Tag(0))[0];
+    game.world().position(hero).expect("the walker").x
+}
+
+/// The world hash every `every` ticks over `ticks`.
+fn walk(game: &mut Scheduler, ticks: u32, every: u32) -> Vec<u64> {
+    (0..ticks / every)
+        .map(|_| {
+            game.step(every);
+            game.world().store().hash()
+        })
+        .collect()
+}
+
+#[test]
+fn cells_splice_around_the_walker_after_the_lead_and_unload_behind_it() {
+    let level = baked(40);
+    let mut game = game(&level, config(2));
+    let world = game.world();
+    let stats = world.stream_stats().expect("streaming");
+    // Within two cells of the anchor: the first three columns of the strip.
+    assert_eq!((stats.resident, stats.pending), (9, 0));
+    assert_eq!(world.static_cells().len(), 9);
+    // Two blocks a cell, and the walker.
+    assert_eq!(world.entities().len(), 9 * 2 + 1);
+
+    // Each tick it walks 2 m: cells come within reach as it goes, each
+    // pending until `lead` ticks after the tick that saw it come. After `t`
+    // steps, ticks `0..t` ran.
+    let streamed = |game: &Scheduler| {
+        let store = game.world().store();
+        store.resource::<Streamed>().expect("streaming").clone()
+    };
+    let (mut seen, mut t) = (0, 0u64);
+    while t < 60 {
+        game.step(1);
+        t += 1;
+        for &(cell, due) in streamed(&game).pending() {
+            assert!(due >= t && due < t + 6, "{cell:?} due at {due}, next {t}");
+        }
+        let next = streamed(&game)
+            .pending()
+            .iter()
+            .find(|&&(_, d)| d == t)
+            .copied();
+        if let Some((cell, _)) = next {
+            game.step(1);
+            t += 1;
+            assert!(streamed(&game).resident().contains(&cell), "{cell:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+
+    // On the far side of the strip only the cells around it are resident.
+    game.step(1100);
+    let x = walker_x(&game);
+    assert!(x > 39.0 * CELL, "{x}");
+    let world = game.world();
+    let stats = world.stream_stats().unwrap();
+    assert!(stats.resident <= 4 * 3, "{stats:?}");
+    assert_eq!(world.static_cells().len(), stats.resident);
+    assert_eq!(world.entities().len(), stats.resident * 2 + 1);
+    // Unloaded as they were baked: none stays dormant.
+    assert_eq!((stats.dormant, stats.dormant_bytes), (0, 0));
+}
+
+#[test]
+fn the_world_is_the_same_on_every_number_of_decode_threads_and_with_a_slow_decode() {
+    let level = baked(24);
+    let one = walk(&mut game(&level, config(1)), 480, 20);
+    let eight = walk(&mut game(&level, config(8)), 480, 20);
+    let inline = walk(&mut game(&level, config(0)), 480, 20);
+    assert_eq!(one, eight);
+    assert_eq!(one, inline);
+
+    let slow = StreamConfig {
+        decode_delay: Some(Duration::from_millis(3)),
+        prefetch: CELL,
+        ..config(2)
+    };
+    let mut game = game(&level, slow);
+    assert_eq!(walk(&mut game, 480, 20), one, "it waits, never diverges");
+    let stats = game.world().stream_stats().unwrap();
+    assert!(stats.stalls > 0, "{stats:?}");
+}
+
+#[test]
+fn a_changed_cell_stays_dormant_and_comes_back_as_it_went() {
+    let level = baked(30);
+    let mut game = game_of(AND_BACK, &level, config(2));
+    let at_crate = |game: &Scheduler| {
+        let world = game.world();
+        let entities = world.entities();
+        entities
+            .iter()
+            .filter(|&&id| world.position(id) == Some(Vec3::new(20.0, 1.0, 20.0)))
+            .count()
+    };
+    game.step(2);
+    assert_eq!(at_crate(&game), 1, "the crate promoted to a block");
+    game.step(380);
+    let stats = game.world().stream_stats().unwrap();
+    assert_eq!(stats.dormant, 1, "the first cell changed: {stats:?}");
+    assert!(stats.dormant_bytes > 0);
+    assert_eq!(at_crate(&game), 0, "unloaded with its cell");
+
+    // Back at the start, the cell is as it went, not as baked.
+    game.step(60);
+    let stats = game.world().stream_stats().unwrap();
+    assert_eq!(stats.dormant, 0, "{stats:?}");
+    assert_eq!(at_crate(&game), 1);
+    let first = game
+        .world()
+        .static_cells()
+        .into_iter()
+        .find(|c| c.0 == Some((0, 0)))
+        .expect("the first cell");
+    let removed = game
+        .world()
+        .store()
+        .resource::<viso_game::StaticCells>()
+        .unwrap()
+        .cells()
+        .iter()
+        .find(|c| c.cell == first.0)
+        .unwrap()
+        .removed
+        .len();
+    assert_eq!(removed, 1, "the crate's box stays removed");
+    // A rollback session's snapshot carries the dormant cell as bytes.
+    let mut other = game_of(AND_BACK, &level, config(0));
+    other.step(382);
+    let snapshot = other.snapshot();
+    let mut restored = game_of(AND_BACK, &level, config(1));
+    restored.restore(&snapshot);
+    restored.step(60);
+    other.step(60);
+    assert_eq!(
+        restored.world().store().hash(),
+        other.world().store().hash()
+    );
+    assert_eq!(at_crate(&restored), 1);
+}
+
+#[test]
+fn a_rollback_across_splices_and_unloads_replays_the_same_world() {
+    let level = baked(24);
+    let mut game = game(&level, config(2));
+    game.step(100);
+    let snapshot = game.snapshot();
+    let ahead = walk(&mut game, 200, 10);
+    game.restore(&snapshot);
+    assert_eq!(walk(&mut game, 200, 10), ahead);
+
+    // A fresh game restored from the snapshot replays it too.
+    let mut other = self::game(&level, config(1));
+    other.restore(&snapshot);
+    assert_eq!(walk(&mut other, 200, 10), ahead);
+}
+
+#[test]
+fn memory_stays_flat_over_a_long_walk() {
+    let level = baked(64);
+    let mut game = game(&level, config(2));
+    game.step(300);
+    let early = (
+        game.world().store().tables(),
+        game.world().store().bytes(),
+        game.world().stream_stats().unwrap().images,
+    );
+    game.step(600);
+    let late = (
+        game.world().store().tables(),
+        game.world().store().bytes(),
+        game.world().stream_stats().unwrap().images,
+    );
+    assert!(walker_x(&game) > 50.0 * CELL);
+    assert!(late.0 <= early.0, "tables {early:?} -> {late:?}");
+    assert!(late.1 <= early.1 * 5 / 4, "bytes {early:?} -> {late:?}");
+    assert!(late.2 <= early.2 + 6, "images {early:?} -> {late:?}");
+}

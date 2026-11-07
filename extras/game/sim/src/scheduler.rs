@@ -1708,6 +1708,7 @@ impl Scheduler {
             history.input_mut().observe(tick, bits, input.move_axes());
         }
         self.world.begin_tick(tick);
+        self.world.stream_tick(tick);
         let at = self.mark();
         self.contacts_dropped = 0;
         mem::swap(&mut self.collisions, &mut self.delivering);

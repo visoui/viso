@@ -207,6 +207,7 @@ fn bake_cell(
     let image = PageImage {
         bytes: rows.encode_rows(),
         entities: rows.len() as u32,
+        hash: rows.hash(),
     };
 
     let statics = StaticCell::of(items.statics.iter().copied());

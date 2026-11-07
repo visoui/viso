@@ -293,6 +293,9 @@ pub struct PageImage {
     pub bytes: Vec<u8>,
     /// The entities it holds.
     pub entities: u32,
+    /// The content hash of the store it restores into, which an unloaded
+    /// cell's rows are compared with.
+    pub hash: u64,
 }
 
 /// A navigation tile's baked data.
@@ -371,6 +374,7 @@ impl LevelCell {
         enc.write_u64(self.input);
         self.bounds.write(enc);
         enc.write_varint(u64::from(self.image.entities));
+        enc.write_u64(self.image.hash);
         enc.write_bytes(&self.image.bytes);
         self.statics.write(enc);
         enc.write_varint(self.nav.len() as u64);
@@ -411,6 +415,7 @@ impl LevelCell {
         let input = dec.read_u64()?;
         let bounds = Bounds::read(dec)?;
         let entities = u32_of(dec)?;
+        let image_hash = dec.read_u64()?;
         let image = dec.read_bytes()?.to_vec();
         let statics = StaticCell::read(dec)?;
         let n = dec.read_count(usize::MAX)?;
@@ -445,6 +450,7 @@ impl LevelCell {
             image: PageImage {
                 bytes: image,
                 entities,
+                hash: image_hash,
             },
             statics,
             nav,

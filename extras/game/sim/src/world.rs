@@ -62,10 +62,12 @@ mod query;
 mod records;
 mod slots;
 mod statics;
+mod stream;
 
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
+pub use stream::{StreamCell, StreamConfig, StreamError, StreamStats, Streamed};
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
@@ -519,6 +521,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         static_cells: s.register_resource::<StaticCells>(),
         ..ids
     };
+    s.register_resource::<Streamed>();
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
@@ -641,6 +644,8 @@ pub struct GameWorld {
     cell_size: Cell<Option<f32>>,
     /// The entities after the last regroup.
     grouped: Cell<usize>,
+    /// The level streaming in, if one does.
+    stream: RefCell<Option<stream::Streamer>>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -760,6 +765,7 @@ impl GameWorld {
             statics: RefCell::default(),
             cell_size: Cell::new(None),
             grouped: Cell::new(0),
+            stream: RefCell::new(None),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),

@@ -94,6 +94,16 @@ impl NativeObject for Scene {
     const PATH: &'static str = "viso::game::scene::Scene";
 }
 
+impl FromIterator<SceneItem> for Scene {
+    /// The scene of `items`, in order: what a tool generating a scene
+    /// builds. Keys are not checked.
+    fn from_iter<I: IntoIterator<Item = SceneItem>>(items: I) -> Scene {
+        Scene {
+            items: Rc::new(items.into_iter().collect()),
+        }
+    }
+}
+
 impl Scene {
     /// Its items, in spawn order.
     pub fn items(&self) -> &[SceneItem] {

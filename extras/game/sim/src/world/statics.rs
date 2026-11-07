@@ -69,6 +69,33 @@ impl Removed {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Writes the removed boxes, each as its distance from the last.
+    pub(crate) fn write(&self, enc: &mut Encoder) {
+        enc.write_varint(self.len() as u64);
+        let mut last = 0;
+        for i in self.iter() {
+            enc.write_varint((i - last) as u64);
+            last = i;
+        }
+    }
+
+    /// What [`write`](Self::write) wrote; `None` if malformed.
+    pub(crate) fn read(dec: &mut Decoder<'_>) -> Option<Removed> {
+        let k = dec.read_count(1 << 28).ok()?;
+        let mut removed = Removed::default();
+        let mut at = 0usize;
+        for j in 0..k {
+            let step = usize::try_from(dec.read_varint().ok()?).ok()?;
+            // Ascending and once each.
+            if j > 0 && step == 0 {
+                return None;
+            }
+            at = at.checked_add(step).filter(|&a| a < 1 << 28)?;
+            removed.insert(at);
+        }
+        Some(removed)
+    }
+
     fn insert(&mut self, i: usize) {
         let words = Arc::make_mut(&mut self.0);
         if words.len() <= i / 64 {
@@ -116,7 +143,7 @@ impl StaticCells {
         &self.0
     }
 
-    fn at(&self, cell: StaticCellKey) -> Result<usize, usize> {
+    pub(super) fn at(&self, cell: StaticCellKey) -> Result<usize, usize> {
         self.0.binary_search_by_key(&cell, |c| c.cell)
     }
 }
@@ -141,13 +168,7 @@ impl Resource for StaticCells {
                 None => enc.write_bool(false),
             }
             enc.write_u64(c.hash);
-            // The removed boxes, each as its distance from the last.
-            enc.write_varint(c.removed.len() as u64);
-            let mut last = 0;
-            for i in c.removed.iter() {
-                enc.write_varint((i - last) as u64);
-                last = i;
-            }
+            c.removed.write(&mut enc);
         }
         *out = enc.into_bytes();
         true
@@ -167,18 +188,7 @@ impl Resource for StaticCells {
                 false => None,
             };
             let hash = dec.read_u64().ok()?;
-            let k = dec.read_count(1 << 28).ok()?;
-            let mut removed = Removed::default();
-            let mut at = 0usize;
-            for j in 0..k {
-                let step = usize::try_from(dec.read_varint().ok()?).ok()?;
-                // Ascending and once each.
-                if j > 0 && step == 0 {
-                    return None;
-                }
-                at = at.checked_add(step).filter(|&a| a < 1 << 28)?;
-                removed.insert(at);
-            }
+            let removed = Removed::read(&mut dec)?;
             cells.push(ResidentCell {
                 cell,
                 hash,
@@ -211,7 +221,8 @@ impl StaticLibrary {
     /// Brings `resident` up to `cells`, the resident set of the revision:
     /// whether it changed.
     pub(crate) fn resolve(&mut self, cells: &[ResidentCell]) -> bool {
-        if self.resolved == cells {
+        // Data missing last time may have come since.
+        if self.resolved == cells && self.missing.is_empty() {
             return false;
         }
         self.resolved.clear();
@@ -250,6 +261,12 @@ impl GameWorld {
             Ok(i) => cells.0[i] = resident,
             Err(i) => cells.0.insert(i, resident),
         });
+    }
+
+    /// Keeps `data` for every revision that names it resident, without
+    /// making it resident: what a revision restored from elsewhere finds.
+    pub(crate) fn hold_static(&self, data: Arc<StaticCell>) {
+        self.statics.borrow_mut().cells.insert(data.hash(), data);
     }
 
     /// Makes the static cell at `cell` no longer resident; false if none
@@ -315,7 +332,7 @@ impl GameWorld {
     }
 
     /// The boxes removed from the resident cell at `cell`.
-    fn removed_of(&self, cell: StaticCellKey) -> Removed {
+    pub(super) fn removed_of(&self, cell: StaticCellKey) -> Removed {
         let store = self.store.borrow();
         let cells = store.resource::<StaticCells>();
         cells
@@ -324,7 +341,7 @@ impl GameWorld {
     }
 
     /// Writes the resident set: in the running hook's transaction, if any.
-    fn write_static_cells(&self, f: impl FnOnce(&mut StaticCells)) {
+    pub(super) fn write_static_cells(&self, f: impl FnOnce(&mut StaticCells)) {
         {
             // An empty set saves nothing, so putting one in changes nothing a
             // revision holds.

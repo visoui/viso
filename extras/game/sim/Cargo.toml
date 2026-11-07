@@ -71,5 +71,9 @@ harness = false
 name = "game_spawn"
 harness = false
 
+[[bench]]
+name = "game_stream"
+harness = false
+
 [lints]
 workspace = true

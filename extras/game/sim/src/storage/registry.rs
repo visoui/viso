@@ -32,6 +32,14 @@ pub trait Resource: Clone + Send + Sync + 'static {
         let _ = bytes;
         None
     }
+
+    /// A hash of what [`save`](Self::save) writes, when it has one cheaper
+    /// than hashing those bytes (hashes it keeps of large parts): the same
+    /// for two values that save alike, and `None` (the default) to hash the
+    /// bytes. A resource that saves nothing returns `None`.
+    fn digest(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A resource value of any type.
@@ -43,6 +51,11 @@ pub(crate) struct ResourceInfo {
     pub(crate) name: &'static str,
     pub(crate) save: fn(&(dyn Any + Send + Sync), &mut Vec<u8>) -> bool,
     pub(crate) load: fn(&[u8]) -> Option<AnyResource>,
+    pub(crate) digest: fn(&(dyn Any + Send + Sync)) -> Option<u64>,
+}
+
+fn digest_of<R: Resource>(value: &(dyn Any + Send + Sync)) -> Option<u64> {
+    value.downcast_ref::<R>().and_then(R::digest)
 }
 
 fn save_as<R: Resource>(value: &(dyn Any + Send + Sync), out: &mut Vec<u8>) -> bool {
@@ -163,6 +176,7 @@ impl Registry {
                 name: R::NAME,
                 save: save_as::<R>,
                 load: load_as::<R>,
+                digest: digest_of::<R>,
             });
         }
         ResourceId(id)
