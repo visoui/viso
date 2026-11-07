@@ -277,6 +277,7 @@ impl GameWorld {
         let records = Records::bind(module, &mut self.store.borrow_mut())?;
         *self.records.borrow_mut() = records;
         self.kernels.borrow_mut().clear();
+        self.templates.borrow_mut().clear();
         self.rebind_commands();
         Ok(())
     }

@@ -50,8 +50,8 @@ use super::kit::steer::{self, Control, Routes, Steer};
 use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
 use super::scene::SceneKey;
 use crate::storage::{
-    Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, Stamp, Store, TableId, Txn,
-    UndoLog,
+    Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, RowTemplate, Stamp, Store,
+    TableId, Txn, UndoLog,
 };
 use alloc::sync::Arc;
 
@@ -174,6 +174,18 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    /// Whether it spawns what `other` does, but for where: a place given
+    /// or not.
+    fn like(&self, other: &Bundle) -> bool {
+        self.at.is_some() == other.at.is_some()
+            && self.body == other.body
+            && self.tags == other.tags
+            && self.model == other.model
+            && self.asset == other.asset
+            && self.key == other.key
+            && self.parts == other.parts
+    }
+
     /// The full path of its native value type.
     pub const PATH: &'static str = "viso::game::Bundle";
 
@@ -609,6 +621,9 @@ pub struct GameWorld {
     /// The engine's state as last saved into a snapshot being reused.
     physics_scratch: RefCell<Vec<u8>>,
     spawn_scratch: RefCell<SpawnScratch>,
+    /// The bundles spawned lately, most recent first, each with the
+    /// template its spawns copy.
+    templates: RefCell<Vec<SpawnTemplate>>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -684,6 +699,17 @@ impl SpawnScratch {
     }
 }
 
+/// How many bundles' templates a world keeps.
+const TEMPLATES: usize = 16;
+
+/// A bundle spawned lately: the template of its records, none for one whose
+/// records name entities, and whether its place patches the transform.
+struct SpawnTemplate {
+    bundle: Bundle,
+    template: Option<Arc<RowTemplate>>,
+    placed: bool,
+}
+
 impl GameWorld {
     /// An empty world drawing random numbers from `seed`, stepped by the
     /// built-in [`Arcade`] engine.
@@ -713,6 +739,7 @@ impl GameWorld {
             restores: Cell::new(0),
             physics_scratch: RefCell::default(),
             spawn_scratch: RefCell::default(),
+            templates: RefCell::default(),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -1212,6 +1239,7 @@ impl GameWorld {
         );
         *self.store.borrow_mut() = store;
         self.restores.set(self.restores.get() + 1);
+        self.templates.borrow_mut().clear();
         self.step.borrow_mut().bodies.invalidate();
         self.propagation.borrow_mut().valid = false;
         self.rng.set(rng);
@@ -1304,7 +1332,122 @@ impl GameWorld {
     /// it.
     pub(super) fn spawn(&self, bundle: Bundle) -> Result<EntityId, NativeError> {
         let writer = self.writer()?;
+        if bundle.key == 0 {
+            self.spawn_templated(writer, &bundle)
+        } else {
+            self.spawn_listed(writer, &bundle)
+        }
+    }
+
+    /// Spawns `bundle` as a copy of the template of the bundles like it,
+    /// its place the one record given: what spawning many of one prefab
+    /// costs.
+    fn spawn_templated(&self, writer: usize, bundle: &Bundle) -> Result<EntityId, NativeError> {
+        let hit = self
+            .templates
+            .borrow()
+            .iter()
+            .position(|t| t.bundle.like(bundle));
+        let (template, placed) = match hit {
+            Some(i) => {
+                let mut templates = self.templates.borrow_mut();
+                templates[..=i].rotate_right(1);
+                (templates[0].template.clone(), templates[0].placed)
+            }
+            None => {
+                let made = self.template_of(bundle)?;
+                let mut templates = self.templates.borrow_mut();
+                let entry = (made.template.clone(), made.placed);
+                templates.truncate(TEMPLATES - 1);
+                templates.insert(0, made);
+                entry
+            }
+        };
+        let Some(template) = template else {
+            return self.spawn_listed(writer, bundle);
+        };
         let mut scratch = self.spawn_scratch.take();
+        scratch.parts.clear();
+        scratch.bytes.clear();
+        if let (true, Some(at)) = (placed, bundle.at) {
+            let store = self.store.borrow();
+            scratch.part(
+                &store,
+                self.ids.transform,
+                &Transform::at(Vec3::from_array(at)),
+            );
+        }
+        let id = self.store.borrow_mut().reserve();
+        let spawned = self.with_commands(writer, |commands| {
+            let SpawnScratch { parts, bytes, .. } = &scratch;
+            let records = parts
+                .iter()
+                .map(|&(c, at, len)| (c, &bytes[at as usize..(at + len) as usize]));
+            commands
+                .spawn_template_reserved(id, &template, records)
+                .map_err(|e| NativeError::new(format!("{e}")))
+        });
+        self.spawn_scratch.replace(scratch);
+        if let Err(e) = spawned {
+            self.store.borrow_mut().unreserve(id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// The template of the bundles like `bundle`: its records with its
+    /// place at the origin.
+    fn template_of(&self, bundle: &Bundle) -> Result<SpawnTemplate, NativeError> {
+        let mut key = bundle.clone();
+        key.at = key.at.map(|_| [0.0; 3]);
+        let mut scratch = self.spawn_scratch.take();
+        let made = self.records_of(&key, &mut scratch).map(|placed| {
+            let SpawnScratch { parts, bytes, .. } = &scratch;
+            let records: Vec<_> = parts
+                .iter()
+                .map(|&(c, at, len)| (c, &bytes[at as usize..(at + len) as usize]))
+                .collect();
+            // Records naming an entity yet to be spawned spawn one by one.
+            let template = self.store.borrow().row_template(&records).ok();
+            (template.map(Arc::new), placed)
+        });
+        self.spawn_scratch.replace(scratch);
+        let (template, placed) = made?;
+        Ok(SpawnTemplate {
+            bundle: key,
+            template,
+            placed,
+        })
+    }
+
+    /// Spawns `bundle` from its records listed one by one.
+    fn spawn_listed(&self, writer: usize, bundle: &Bundle) -> Result<EntityId, NativeError> {
+        let mut scratch = self.spawn_scratch.take();
+        if let Err(e) = self.records_of(bundle, &mut scratch) {
+            self.spawn_scratch.replace(scratch);
+            return Err(e);
+        }
+        let id = self.store.borrow_mut().reserve();
+        let spawned = self.with_commands(writer, |commands| {
+            let SpawnScratch { parts, bytes, .. } = &scratch;
+            let records = parts
+                .iter()
+                .map(|&(c, at, len)| (c, &bytes[at as usize..(at + len) as usize]));
+            commands
+                .spawn_reserved_from(id, records)
+                .map_err(|e| NativeError::new(format!("{e}")))
+        });
+        self.spawn_scratch.replace(scratch);
+        if let Err(e) = spawned {
+            self.store.borrow_mut().unreserve(id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// Writes the records `bundle` spawns into `scratch`: whether its place
+    /// is its transform's, no package component replacing that.
+    fn records_of(&self, bundle: &Bundle, scratch: &mut SpawnScratch) -> Result<bool, NativeError> {
         scratch.parts.clear();
         scratch.bytes.clear();
         {
@@ -1359,33 +1502,17 @@ impl GameWorld {
                 scratch.part(&store, ids.keyed, &Keyed { key: bundle.key });
             }
         }
+        let mut replaced = false;
         let extra = bundle.parts.iter().try_for_each(|(key, value)| {
             let key = usize::try_from(*key).map_err(|_| NativeError::new("a bad record key"))?;
             let c = self.record_into(key, value, &mut scratch.one)?;
+            replaced |= c == self.ids.transform;
             scratch.parts.retain(|p| p.0 != c);
             scratch.push(c);
             Ok(())
         });
-        if let Err(e) = extra {
-            self.spawn_scratch.replace(scratch);
-            return Err(e);
-        }
-        let id = self.store.borrow_mut().reserve();
-        let spawned = self.with_commands(writer, |commands| {
-            let SpawnScratch { parts, bytes, .. } = &scratch;
-            let records = parts
-                .iter()
-                .map(|&(c, at, len)| (c, &bytes[at as usize..(at + len) as usize]));
-            commands
-                .spawn_reserved_from(id, records)
-                .map_err(|e| NativeError::new(format!("{e}")))
-        });
-        self.spawn_scratch.replace(scratch);
-        if let Err(e) = spawned {
-            self.store.borrow_mut().unreserve(id);
-            return Err(e);
-        }
-        Ok(id)
+        extra?;
+        Ok(bundle.at.is_some() && !replaced)
     }
 
     /// Reserves the next free slot for an entity with no component: what

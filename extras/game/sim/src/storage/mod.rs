@@ -30,6 +30,7 @@ pub(crate) mod region;
 pub(crate) mod registry;
 pub(crate) mod store;
 pub(crate) mod table;
+mod template;
 mod undo;
 
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use page::PageCounts;
 pub use region::{NO_REGION, RegionGrid};
 pub use registry::{MAX_RECORD, RegisterError, Resource};
 pub use store::{Mut, Store, TableStats, TableView};
+pub use template::RowTemplate;
 pub use undo::{Txn, UndoLog};
 
 /// When something was written: a pure function of where the write happens,

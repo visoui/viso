@@ -1112,3 +1112,75 @@ fn a_revision_shares_the_regions_neither_writes() {
     assert_eq!(s.tables.shared_regions(&held.tables), 1 + 1);
     assert_eq!(held.hash(), before);
 }
+
+fn pos_record(x: f32, z: f32) -> Vec<u8> {
+    [x, 0.0, z].iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+fn hp_record(hp: i64) -> Vec<u8> {
+    let mut bytes = vec![1u8, 0, 0, 0, 0, 0, 0, 0];
+    bytes.extend_from_slice(&hp.to_ne_bytes());
+    bytes
+}
+
+#[test]
+fn a_template_spawn_is_the_spawn_of_its_records() {
+    let (mut listed, p) = gridded();
+    let hp = listed.register::<Hp>().unwrap();
+    let frozen = listed.register::<Frozen>().unwrap();
+    let hit = listed.register::<Hit>().unwrap();
+    let mut copied = listed.clone();
+    // A pending id of no slot resolves to nobody, as a commit has it; one
+    // only a writer could resolve makes no template.
+    let size = copied.layout(hit).size as usize;
+    let hit_record = |who: EntityId| {
+        let mut bytes = vec![0u8; size];
+        bytes[..4].copy_from_slice(&who.index().to_ne_bytes());
+        bytes[4..8].copy_from_slice(&who.generation().to_ne_bytes());
+        bytes
+    };
+    let nobody = hit_record(EntityId::new(u32::MAX, u32::MAX));
+    let pending = hit_record(EntityId::new(3, u32::MAX));
+    assert!(copied.row_template(&[(hit, &pending)]).is_err());
+    let template = alloc::sync::Arc::new(
+        copied
+            .row_template(&[
+                (p, &pos_record(0.0, 0.0)),
+                (hp, &hp_record(9)),
+                (hit, &nobody),
+            ])
+            .unwrap(),
+    );
+    let places = [(1.0, 1.0), (25.0, -3.0), (2.0, 8.0), (-40.0, 0.5)];
+    let (mut a, mut b) = (listed.commands(0), copied.commands(0));
+    for &(x, z) in &places {
+        let (pos, hp_bytes) = (pos_record(x, z), hp_record(9));
+        let id = listed.reserve();
+        a.spawn_reserved_from(
+            id,
+            [(hp, &hp_bytes[..]), (p, &pos[..]), (hit, &nobody[..])].into_iter(),
+        )
+        .unwrap();
+        let id = copied.reserve();
+        b.spawn_template_reserved(id, &template, [(p, &pos[..])].into_iter())
+            .unwrap();
+        assert_eq!(b.pending_part::<Pos>(id).map(|q| q.at.z), Some(z));
+        assert_eq!(b.pending_part::<Hp>(id).map(|h| h.hp), Some(9));
+    }
+    // Neither a component outside the template nor a bad record patches it.
+    let id = copied.reserve();
+    assert!(
+        b.spawn_template_reserved(id, &template, [(frozen, &[][..])].into_iter())
+            .is_err()
+    );
+    assert!(
+        b.spawn_template_reserved(id, &template, [(p, &[0u8; 4][..])].into_iter())
+            .is_err()
+    );
+    copied.unreserve(id);
+    listed.commit([&mut a]);
+    copied.commit([&mut b]);
+    assert_eq!(copied.hash(), listed.hash());
+    assert_eq!(copied.encode(), listed.encode());
+    assert_eq!(copied.tables(), listed.tables(), "one table a cell");
+}

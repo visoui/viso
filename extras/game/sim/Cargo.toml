@@ -67,5 +67,9 @@ harness = false
 name = "game_threads"
 harness = false
 
+[[bench]]
+name = "game_spawn"
+harness = false
+
 [lints]
 workspace = true

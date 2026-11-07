@@ -20,6 +20,7 @@ use super::page::{PageRef, PageVec, Pool};
 use super::region::{NO_REGION, RegionGrid};
 use super::registry::{RegisterError, Registry, Resource};
 use super::table::{Table, TableMeta};
+use super::template::RowTemplate;
 use super::{Bundle, BundleSink, ComponentId, EventId, ResourceId, Stamp, TableId};
 use crate::EntityId;
 
@@ -632,6 +633,72 @@ impl Store {
         id
     }
 
+    /// Spawns a copy of `template` into the reservation `reserved` (a new
+    /// id if `None`), the records in `scratch` in place of its own: its
+    /// table the one it spawned into last when that still holds its
+    /// components in the region.
+    fn spawn_template(&mut self, template: &RowTemplate, reserved: Option<EntityId>) -> EntityId {
+        let region = match self.grid {
+            None => NO_REGION,
+            Some(grid) => {
+                let part = |c: ComponentId| {
+                    self.scratch
+                        .iter()
+                        .find(|&&(p, _)| p == c)
+                        .map(|&(_, at)| at)
+                        .or_else(|| template.part(c))
+                };
+                match grid.source(|c| part(c).is_some()).and_then(part) {
+                    // SAFETY: a record of the grid's component, its position
+                    // a `Vec3` at `offset`.
+                    Some(at) => unsafe { grid_region(&grid, at) },
+                    None => NO_REGION,
+                }
+            }
+        };
+        let t = match template.table_in(region) {
+            Some(t)
+                if self.tables.get(t as usize).is_some_and(|table| {
+                    table.meta.region == region && *table.meta.components == *template.set
+                }) =>
+            {
+                t
+            }
+            _ => {
+                self.set.clear();
+                self.set.extend_from_slice(&template.set);
+                let t = self.table_for_set(region);
+                template.remember(region, t);
+                t
+            }
+        };
+        let stamp = self.stamp;
+        let table = &mut self.tables[t as usize];
+        let id = match reserved {
+            Some(id) => {
+                self.directory.place_reserved(id, t, table.len());
+                id
+            }
+            None => self.directory.alloc(&self.pool, t, table.len()),
+        };
+        let row = table.push(&self.pool, id, stamp);
+        for column in 0..table.meta.columns.len() {
+            let (c, size) = table.meta.columns[column];
+            let src = match self.scratch.iter().find(|&&(p, _)| p == c) {
+                Some(&(_, at)) => at,
+                None => template
+                    .part(c)
+                    .expect("the template holds its table's components"),
+            };
+            let dst = table.row_ptr_mut(column, row, stamp);
+            // SAFETY: `src` is a record of `c` (the template's or the
+            // spawn's) and `dst` the new row's.
+            unsafe { core::ptr::copy_nonoverlapping(src, dst, size as usize) };
+        }
+        self.scratch.clear();
+        id
+    }
+
     /// Despawns `id`; false if it is not alive.
     pub fn despawn(&mut self, id: EntityId) -> bool {
         let Some(at) = self.at(id) else {
@@ -920,10 +987,32 @@ impl Store {
             w.spawned.clear();
             for i in 0..w.ops.len() {
                 let ok = match w.ops[i] {
-                    Op::Spawn { from, to, reserved } => {
+                    Op::Spawn {
+                        from,
+                        to,
+                        reserved,
+                        template,
+                    } => {
                         for k in from..to {
                             let (c, at) = w.parts[k as usize];
                             w.resolve_fields(c, at);
+                        }
+                        if template != super::command::NONE {
+                            let base = w.bytes.as_ptr().cast::<u8>();
+                            let parts = &w.parts[from as usize..to as usize];
+                            self.scratch.clear();
+                            // SAFETY: each part's record lies in the buffer.
+                            self.scratch.extend(
+                                parts
+                                    .iter()
+                                    .map(|&(c, a)| (c, unsafe { base.add(a as usize) })),
+                            );
+                            let reserved = (reserved != NOBODY).then_some(reserved);
+                            let id = self.spawn_template(&w.templates[template as usize], reserved);
+                            if reserved.is_none() {
+                                w.spawned.push(id);
+                            }
+                            continue;
                         }
                         self.scratch.clear();
                         let base = w.bytes.as_ptr().cast::<u8>();

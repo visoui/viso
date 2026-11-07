@@ -10,6 +10,7 @@ use core::mem::MaybeUninit;
 
 use super::layout::{Component, Layout, valid_record};
 use super::registry::Registry;
+use super::template::RowTemplate;
 use super::{Bundle, BundleSink, ComponentId};
 use crate::EntityId;
 
@@ -35,11 +36,14 @@ pub(crate) const NOBODY: EntityId = EntityId::new(u32::MAX, 0);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Op {
     /// The spawn's parts are `parts[from..to]`; its id the reservation
-    /// `reserved`, or a new one if that is [`NOBODY`].
+    /// `reserved`, or a new one if that is [`NOBODY`]. A spawn of
+    /// `templates[template]` copies the template's records, its parts in
+    /// place of theirs; [`NONE`] for none.
     Spawn {
         from: u32,
         to: u32,
         reserved: EntityId,
+        template: u32,
     },
     Despawn(EntityId),
     /// The record starts at byte `at`.
@@ -77,6 +81,8 @@ pub struct Commands {
     pub(crate) spawns: u32,
     /// What the last commit made of each spawn.
     pub(crate) spawned: Vec<EntityId>,
+    /// The templates its spawns copy.
+    pub(crate) templates: Vec<Arc<RowTemplate>>,
     /// The Rust components its commands name that the registry lacked, the
     /// `k`th as `ComponentId(UNREGISTERED + k)`: the commit registers them.
     pub(crate) unregistered: Vec<(TypeId, Layout)>,
@@ -86,8 +92,8 @@ pub struct Commands {
     earlier: Vec<u32>,
 }
 
-/// No command.
-const NONE: u32 = u32::MAX;
+/// No command, and no template.
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// An open-addressing table from an entity to the last command naming it,
 /// at most half full. A slot is filled only if it carries the table's
@@ -176,6 +182,7 @@ impl Commands {
             bytes: Vec::new(),
             spawns: 0,
             spawned: Vec::new(),
+            templates: Vec::new(),
             unregistered: Vec::new(),
             named: OpIndex::default(),
             earlier: Vec::new(),
@@ -351,7 +358,54 @@ impl Commands {
             self.parts.push((c, at));
         }
         let to = self.parts.len() as u32;
-        self.push(Op::Spawn { from, to, reserved });
+        self.push(Op::Spawn {
+            from,
+            to,
+            reserved,
+            template: NONE,
+        });
+        Ok(())
+    }
+
+    /// Spawns into the reservation `reserved` a copy of `template`, the
+    /// records `patch` gives in place of its own.
+    ///
+    /// # Errors
+    ///
+    /// A patch record that is not one of its component, or of a component
+    /// the template lacks.
+    pub fn spawn_template_reserved<'b>(
+        &mut self,
+        reserved: EntityId,
+        template: &Arc<RowTemplate>,
+        patch: impl Iterator<Item = (ComponentId, &'b [u8])> + Clone,
+    ) -> Result<(), InvalidRecord> {
+        for (c, bytes) in patch.clone() {
+            if template.set.binary_search(&c).is_err()
+                || !valid_record(self.registry.layout(c), bytes)
+            {
+                return Err(InvalidRecord(c));
+            }
+        }
+        let index = match self.templates.last() {
+            Some(last) if Arc::ptr_eq(last, template) => self.templates.len() - 1,
+            _ => {
+                self.templates.push(template.clone());
+                self.templates.len() - 1
+            }
+        };
+        let from = self.parts.len() as u32;
+        for (c, bytes) in patch {
+            let at = self.record(bytes.as_ptr(), bytes.len());
+            self.parts.push((c, at));
+        }
+        let to = self.parts.len() as u32;
+        self.push(Op::Spawn {
+            from,
+            to,
+            reserved,
+            template: index as u32,
+        });
         Ok(())
     }
 
@@ -366,10 +420,20 @@ impl Commands {
             }
             let found = match self.ops[op as usize] {
                 Op::Insert { component, at, .. } if component == c => Some(at),
-                Op::Spawn { from, to, .. } => self.parts[from as usize..to as usize]
-                    .iter()
-                    .find(|p| p.0 == c)
-                    .map(|p| p.1),
+                Op::Spawn {
+                    from, to, template, ..
+                } => {
+                    let part = self.parts[from as usize..to as usize]
+                        .iter()
+                        .find(|p| p.0 == c)
+                        .map(|p| p.1);
+                    if part.is_none() && template != NONE {
+                        let src = self.templates[template as usize].part(c)?;
+                        // SAFETY: the template's record of `T`, unaligned.
+                        return Some(unsafe { src.cast::<T>().read_unaligned() });
+                    }
+                    part
+                }
                 _ => None,
             };
             if let Some(at) = found {
@@ -440,7 +504,9 @@ impl Commands {
         let (mut parts, mut end, mut spawns) = (0, 0, 0);
         for op in &self.ops {
             match *op {
-                Op::Spawn { from, to, reserved } => {
+                Op::Spawn {
+                    from, to, reserved, ..
+                } => {
                     parts = to;
                     spawns += u32::from(reserved == NOBODY);
                     for &(c, at) in &self.parts[from as usize..to as usize] {
@@ -463,6 +529,7 @@ impl Commands {
             from,
             to,
             reserved: NOBODY,
+            template: NONE,
         });
         id
     }
@@ -510,6 +577,7 @@ impl Commands {
         self.parts.clear();
         self.bytes.clear();
         self.spawns = 0;
+        self.templates.clear();
         self.unregistered.clear();
     }
 
