@@ -1332,3 +1332,73 @@ fn dropped_regions_lend_their_tables_to_new_ones_and_the_count_stays_bounded() {
     let (back, _) = s.restore(&s.encode()).unwrap();
     assert_eq!(back.hash(), s.hash());
 }
+
+/// Reduced regions spread over the ticks, neighbours on either axis apart,
+/// each yielding one tick in `reduced_every`; and the tick a query last
+/// yielded one is told only while the activities know it.
+#[test]
+fn reduced_regions_spread_over_their_ticks() {
+    use super::region::KEPT;
+    let mut a = Activities::new(Activity::Dormant, 4);
+    let cells: Vec<(i32, i32)> = (0..8).flat_map(|x| (0..8).map(move |z| (x, z))).collect();
+    a.set_all(
+        10,
+        cells
+            .iter()
+            .map(|&(x, z)| (RegionGrid::region(x, z), Activity::Reduced)),
+        Activity::Dormant,
+    );
+    let first = |x: i32, z: i32| {
+        (0..4)
+            .find(|&t| a.yields(RegionGrid::region(x, z), t, 1, 7))
+            .unwrap()
+    };
+    let mut by = [0; 4];
+    for &(x, z) in &cells {
+        let r = RegionGrid::region(x, z);
+        let ticks = (0..40).filter(|&t| a.yields(r, t, 1, 7)).count();
+        assert_eq!(ticks, 10);
+        by[first(x, z) as usize] += 1;
+    }
+    assert!(by.iter().all(|&n| n >= 8), "{by:?}");
+    let apart = |d: (i32, i32)| {
+        cells
+            .iter()
+            .filter(|&&(x, z)| x + d.0 < 8 && z + d.1 < 8)
+            .filter(|&&(x, z)| first(x, z) != first(x + d.0, z + d.1))
+            .count()
+    };
+    assert!(apart((1, 0)) > 30 && apart((0, 1)) > 30);
+
+    let r = RegionGrid::region(3, 3);
+    let due = (20..24).find(|&t| a.yields(r, t, 1, 7)).unwrap();
+    // On its tick, it looks back four; before it took the activity, at
+    // tick 10, nothing is told; nor past what it keeps.
+    assert_eq!(a.yielded_before(r, due + 4, 1, 7, 0), Some(due));
+    assert_eq!(a.yielded_before(r, due + 1, 1, 7, 0), Some(due));
+    assert_eq!(a.yielded_before(r, 12, 1, 7, 0), None);
+    assert_eq!(a.yielded_before(r, due + 4, 1, 7, due + 1), None);
+    // A run four in 8192 ticks looks back past what they keep.
+    let turn = (1..)
+        .map(|k: u64| k * 2048 - 7)
+        .find(|&t| a.yields(r, t, 2048, 7))
+        .unwrap();
+    assert_eq!(a.yielded_before(r, turn + 2049, 2048, 7, 0), Some(turn));
+    const { assert!(3 * 2048 > KEPT) };
+    assert_eq!(a.yielded_before(r, turn + 3 * 2048 + 1, 2048, 7, 0), None);
+    // A system of every other tick yields it on one of its runs in four,
+    // whatever the region's place.
+    for &(x, z) in &cells {
+        let r = RegionGrid::region(x, z);
+        let runs: Vec<u64> = (0..80).filter(|&t| (t + 7) % 2 == 0).collect();
+        let on: Vec<u64> = runs
+            .iter()
+            .copied()
+            .filter(|&t| a.yields(r, t, 2, 7))
+            .collect();
+        assert_eq!(on.len(), 10, "{x} {z}");
+        let last = *on.last().unwrap();
+        assert_eq!(a.yielded_before(r, last + 1, 2, 7, 0), Some(last));
+        assert_eq!(a.yielded_before(r, last + 8, 2, 7, 0), Some(last));
+    }
+}

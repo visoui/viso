@@ -65,41 +65,59 @@ impl GameQuery {
         q
     }
 
-    fn components(&self) -> Vec<ComponentId> {
-        let mut all: Vec<ComponentId> = self.reads.iter().map(|(c, _)| *c).collect();
-        all.extend(&self.with);
-        if self.tag.is_some() {
-            all.push(self.world.ids.tags);
-        }
-        all
+    /// The components a matched table holds every one of.
+    fn components(&self) -> impl Iterator<Item = ComponentId> + Clone + '_ {
+        let tags = self.tag.map(|_| self.world.ids.tags);
+        self.reads
+            .iter()
+            .map(|(c, _)| *c)
+            .chain(self.with.iter().copied())
+            .chain(tags)
     }
 
-    /// The tables it matches, in query order.
-    fn tables(&self, store: &Store) -> Vec<TableId> {
-        let all = self.components();
-        let tables = store.matching(&all, &self.without);
+    /// The tables it matches, in query order, from the world's cache.
+    fn matched(&self, store: &Store) -> Rc<[TableId]> {
+        self.world
+            .query_tables
+            .borrow_mut()
+            .get(store, self.components(), &self.without)
+    }
+
+    /// Calls `f` with each table the running hook's query yields, in query
+    /// order, and where its rows are new from for `changed`: `None` when
+    /// all of them are, as on the hook's first run, or for a region it last
+    /// yielded longer ago than the activities tell.
+    fn each_table(&self, store: &Store, mut f: impl FnMut(TableId, Option<Stamp>)) {
+        let tables = self.matched(store);
+        let now = self.world.now();
+        let (every, offset) = self.world.hook_rate.get();
+        let tick = now.tick();
+        let stamp = |t: u64| Stamp::at(t, now.phase(), now.order());
         let activity = (!self.all_regions)
             .then(|| store.resource::<Activities>())
             .flatten();
-        match activity {
-            Some(a) => {
-                let reduced = self.world.reduced_tick.get();
-                tables
-                    .filter(|&t| a.yields(store.table(t).region(), reduced))
-                    .collect()
+        let Some(a) = activity else {
+            let since = due_before(tick, every, offset).map(stamp);
+            for &t in tables.iter() {
+                f(t, since);
             }
-            None => tables.collect(),
+            return;
+        };
+        for &t in tables.iter() {
+            let region = store.table(t).region();
+            if !a.yields(region, tick, every, offset) {
+                continue;
+            }
+            let since = match self.changed {
+                true => a.yielded_before(region, tick, every, offset, 0).map(stamp),
+                false => None,
+            };
+            f(t, since);
         }
     }
 
-    /// What a row's `changed` compares its stamps against: the stamp of the
-    /// running hook's run on the tick before, `None` on the first tick.
-    fn since(&self) -> Option<Stamp> {
-        let now = self.world.now();
-        (now.tick() > 0).then(|| Stamp::at(now.tick() - 1, now.phase(), now.order()))
-    }
-
-    /// Whether row `r` of page `p` of `t` is kept by the row filters.
+    /// Whether row `r` of page `p` of `t` is kept by the row filters,
+    /// `since` where `t`'s rows are new from.
     fn keeps(&self, store: &Store, t: TableId, p: usize, r: usize, since: Option<Stamp>) -> bool {
         let table = store.table(t);
         if let Some(bits) = self.tag {
@@ -133,12 +151,11 @@ impl GameQuery {
             self.track();
         }
         let store = self.world.store.borrow();
-        let since = self.since();
         let mut n = 0;
-        for t in self.tables(&store) {
+        self.each_table(&store, |t, since| {
             let table = store.table(t);
             for p in 0..table.pages() {
-                if self.tag.is_none() && !self.changed {
+                if self.tag.is_none() && (!self.changed || since.is_none()) {
                     n += table.page_len(p) as i64;
                     continue;
                 }
@@ -146,7 +163,7 @@ impl GameQuery {
                     .filter(|&r| self.keeps(&store, t, p, r, since))
                     .count() as i64;
             }
-        }
+        });
         n
     }
 
@@ -157,10 +174,9 @@ impl GameQuery {
             self.track();
         }
         let store = self.world.store.borrow();
-        let since = self.since();
         let mut out = Vec::new();
         let mut bytes = Vec::new();
-        for t in self.tables(&store) {
+        self.each_table(&store, |t, since| {
             let table = store.table(t);
             for p in 0..table.pages() {
                 for (r, &id) in table.entities(p).iter().enumerate() {
@@ -186,7 +202,7 @@ impl GameQuery {
                     out.push((id, TypeArg(value)));
                 }
             }
-        }
+        });
         out
     }
 
@@ -229,13 +245,15 @@ impl GameQuery {
             .iter()
             .map(|(_, l)| l.layout.size as usize)
             .collect();
-        let tables: Vec<u32> = self
-            .tables(&world.store.borrow())
-            .into_iter()
-            .map(|t| t.0)
-            .collect();
-        let since = self.since();
-        let filtered = self.tag.is_some() || (self.changed && since.is_some());
+        // The tables and, by table, where its rows are new from.
+        let mut tables = core::mem::take(&mut *world.update_tables.borrow_mut());
+        tables.clear();
+        let mut sinces = core::mem::take(&mut *world.update_sinces.borrow_mut());
+        sinces.clear();
+        self.each_table(&world.store.borrow(), |t, since| {
+            tables.push(t.0);
+            sinces.push(since);
+        });
         let tags = world.ids.tags;
         let cost = kernel.cost();
         // The kernel compiled to Rust when the build installed its code.
@@ -248,7 +266,7 @@ impl GameQuery {
         // loads and stores within them; the fresh pages are distinct from
         // the old, and every row a filter drops gets its old record back.
         let done = unsafe {
-            txn.update_columns(&tables, &reads, &writes, |table, p, ins, outs| {
+            txn.update_columns(&tables, &reads, &writes, |i, table, p, ins, outs| {
                 let rows = table.page_len(p);
                 cx.spend(rows as u64 * cost)?;
                 let inputs: [Rows<*const u8>; 8] = core::array::from_fn(|i| Rows {
@@ -267,7 +285,8 @@ impl GameQuery {
                     fault = Some((table.entities(p)[e.row], e));
                     return Err(NativeError::new("fault"));
                 }
-                if filtered {
+                let since = sinces[i];
+                if self.tag.is_some() || (self.changed && since.is_some()) {
                     for r in 0..rows {
                         if keeps_raw(table, p, r, tags, self.tag, &reads, since, self.changed) {
                             continue;
@@ -285,6 +304,8 @@ impl GameQuery {
                 Ok(())
             })
         };
+        *world.update_tables.borrow_mut() = tables;
+        *world.update_sinces.borrow_mut() = sinces;
         match (done, fault) {
             (Ok(()), _) => Ok(()),
             (Err(_), Some((id, e))) => Err(NativeError::new(format!(
@@ -295,6 +316,52 @@ impl GameQuery {
             ))),
             (Err(e), None) => Err(e),
         }
+    }
+}
+
+/// The last tick before `tick` a hook running one tick in `every`, spread
+/// by `offset`, ran on.
+fn due_before(tick: u64, every: u32, offset: u32) -> Option<u64> {
+    let every = u64::from(every.max(1));
+    let t = tick.checked_sub(1)?;
+    t.checked_sub((t + u64::from(offset)) % every)
+}
+
+/// By components and exclusions, the tables `.vs` queries matched, for the
+/// store's tables as they were: found again when a table is added, or the
+/// tables are dropped or taken again.
+#[derive(Default)]
+pub(crate) struct Matched {
+    key: (u64, usize),
+    sets: Vec<MatchedSet>,
+}
+
+/// The components a query's tables hold, those they do not, and its tables.
+type MatchedSet = (Vec<ComponentId>, Vec<ComponentId>, Rc<[TableId]>);
+
+impl Matched {
+    fn get(
+        &mut self,
+        store: &Store,
+        all: impl Iterator<Item = ComponentId> + Clone,
+        none: &[ComponentId],
+    ) -> Rc<[TableId]> {
+        let key = (store.layout_epoch(), store.tables());
+        if self.key != key {
+            self.key = key;
+            self.sets.clear();
+        }
+        let found = self
+            .sets
+            .iter()
+            .find(|(a, n, _)| a.iter().copied().eq(all.clone()) && n[..] == *none);
+        if let Some((.., tables)) = found {
+            return tables.clone();
+        }
+        let all: Vec<ComponentId> = all.collect();
+        let tables: Rc<[TableId]> = store.matching(&all, none).collect();
+        self.sets.push((all, none.to_vec(), tables.clone()));
+        tables
     }
 }
 

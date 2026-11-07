@@ -1,6 +1,6 @@
 //! Active regions: the default writer sets each region's activity from its
-//! distance to the player, `.vs` queries yield the active regions' rows (the
-//! reduced ones on reduced ticks, every row with `.all_regions()`), and the
+//! distance to the player, `.vs` queries yield the active regions' rows (each
+//! reduced one on its own ticks, every row with `.all_regions()`), and the
 //! physics step leaves a dormant region's bodies standing.
 
 use std::rc::Rc;
@@ -111,8 +111,10 @@ fn queries_follow_the_activity_the_player_sets() {
         lives.push(field(&game, "main::Counts", 0)[0]);
         assert_eq!(field(&game, "main::Counts", 1), [20], "all regions");
     }
-    assert!(lives.iter().all(|&n| n == 2 || n == 4), "{lives:?}");
-    assert_eq!(lives.iter().filter(|&&n| n == 4).count(), 10, "one in four");
+    // The two reduced regions one tick in four each, on ticks of their own.
+    assert!(lives.iter().all(|&n| (2..=4).contains(&n)), "{lives:?}");
+    assert_eq!(lives.iter().map(|n| n - 2).sum::<i64>(), 20, "{lives:?}");
+    assert!(lives.iter().filter(|&&n| n > 2).count() > 10, "{lives:?}");
     // The active cells' tickers counted every tick, the reduced ones one in
     // four, the dormant ones not at all.
     let n = field(&game, "main::Ticker", 0);

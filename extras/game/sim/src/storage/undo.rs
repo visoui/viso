@@ -507,7 +507,7 @@ impl<'a> Txn<'a> {
         tables: &[u32],
         reads: &[ComponentId],
         writes: &[usize],
-        mut page: impl FnMut(&Table, usize, &[*const u8], &[*mut u8]) -> Result<(), E>,
+        mut page: impl FnMut(usize, &Table, usize, &[*const u8], &[*mut u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         const MAX: usize = 8;
         assert!(reads.len() <= MAX && writes.len() <= MAX);
@@ -516,7 +516,7 @@ impl<'a> Txn<'a> {
         let pool = &store.pool;
         let fresh = &mut self.log.fresh;
         fresh.clear();
-        for &t in tables {
+        for (i, &t) in tables.iter().enumerate() {
             let table = &store.tables[t as usize];
             let mut columns = [0usize; MAX];
             for (i, &c) in reads.iter().enumerate() {
@@ -551,7 +551,7 @@ impl<'a> Txn<'a> {
                         stamps: None,
                     });
                 }
-                if let Err(e) = page(table, p, &ins[..reads.len()], &outs[..writes.len()]) {
+                if let Err(e) = page(i, table, p, &ins[..reads.len()], &outs[..writes.len()]) {
                     fresh.clear();
                     return Err(e);
                 }

@@ -16,7 +16,7 @@ use crate::EntityId;
 use crate::pool::Pool;
 use crate::storage::layout::{Layout, same_fields};
 use crate::storage::table::{Table, TableMeta};
-use crate::storage::{Activities, Component, ComponentId, Stamp, Store, TableId};
+use crate::storage::{Activities, Activity, Component, ComponentId, Stamp, Store, TableId};
 
 mod sealed {
     pub trait Sealed {}
@@ -466,6 +466,10 @@ pub trait QueryFilter: Sealed {
     /// Whether `row` decides by row.
     const BY_ROW: bool = false;
 
+    /// Whether `page` and `row` read `since`: the query then looks from
+    /// where its run last yielded each region.
+    const SINCE: bool = false;
+
     /// Whether the query yields the rows of every region, active or not.
     const ALL_REGIONS: bool = false;
 }
@@ -525,6 +529,7 @@ impl<T: Component> QueryFilter for Without<T> {
 impl<T: Component> QueryFilter for Changed<T> {
     type State = ComponentId;
     const BY_ROW: bool = true;
+    const SINCE: bool = true;
 
     fn init(store: &mut Store, access: &mut Access) -> ComponentId {
         let c = component::<T>(store);
@@ -553,6 +558,7 @@ macro_rules! filters {
         impl<$($name: QueryFilter),*> QueryFilter for ($($name,)*) {
             type State = ($($name::State,)*);
             const BY_ROW: bool = false $(|| $name::BY_ROW)*;
+            const SINCE: bool = false $(|| $name::SINCE)*;
             const ALL_REGIONS: bool = false $(|| $name::ALL_REGIONS)*;
 
             fn init(store: &mut Store, access: &mut Access) -> Self::State {
@@ -588,10 +594,18 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     seen: usize,
     /// The store's layout epoch when it looked.
     epoch: u64,
-    /// The tables of `tables` whose region the run yields, when the store
-    /// has activities; what the key says they were chosen for.
+    /// When the store has activities: the tables of `tables` of regions
+    /// not dormant, each with its region and activity, for the activities
+    /// the key says; whether any is reduced.
+    regions: Vec<(u32, u32, Activity)>,
+    regions_key: Option<(u64, usize, u64)>,
+    any_reduced: bool,
+    /// The tables a run yields, and when it filters by change each one's
+    /// `since`: from the run that last yielded its region.
     live: Vec<u32>,
-    live_key: Option<(u64, usize, u64, bool)>,
+    live_since: Vec<Stamp>,
+    /// What `live` was chosen for when no region is reduced.
+    live_key: Option<(u64, usize, u64)>,
     filtered: bool,
     /// The pages `par_pages` hands out, fetched before the work starts.
     fetches: Fetches<D>,
@@ -599,7 +613,7 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
 
 /// Fetched pages kept between runs for their buffer: each entry is a table,
 /// a page and its fetch, valid only during the call that wrote it.
-struct Fetches<D: QueryData>(Vec<(u32, u32, D::Fetch<'static>)>);
+struct Fetches<D: QueryData>(Vec<(u32, u32, Stamp, D::Fetch<'static>)>);
 
 // SAFETY: the fetches are pointers into pages the query's access grants;
 // they are written and read only inside one `par_pages` call, whose jobs
@@ -626,7 +640,11 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             tables: Vec::new(),
             seen: 0,
             epoch: store.layout_epoch(),
+            regions: Vec::new(),
+            regions_key: None,
+            any_reduced: false,
             live: Vec::new(),
+            live_since: Vec::new(),
             live_key: None,
             filtered: false,
             fetches: Fetches(Vec::new()),
@@ -643,10 +661,10 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         }
     }
 
-    /// Chooses the tables a run yields: those of the regions the store's
-    /// activities let it, on a reduced tick (`reduced`) the reduced ones
-    /// too. Chosen again only when the tables or the activities changed.
-    pub(crate) fn select(&mut self, store: &Store, reduced: bool) {
+    /// Chooses the tables `run` yields: those of the regions the store's
+    /// activities let it, each reduced region on its own ticks; and, for a
+    /// filter by change, where each table's rows are new from.
+    pub(crate) fn select(&mut self, store: &Store, run: &Run) {
         let activity = (!F::ALL_REGIONS)
             .then(|| store.resource::<Activities>())
             .flatten();
@@ -654,22 +672,67 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             self.filtered = false;
             return;
         };
+        self.filtered = true;
         // The generation, not the stamp: a tick run again after a rollback
         // may write other activities at the same stamp.
         let generation = store.resource_generation::<Activities>().unwrap_or(0);
-        let key = (self.epoch, self.tables.len(), generation, reduced);
-        self.filtered = true;
-        if self.live_key == Some(key) {
-            return;
+        let key = (self.epoch, self.tables.len(), generation);
+        if self.regions_key != Some(key) {
+            self.regions.clear();
+            for &t in &self.tables {
+                let region = store.tables[t as usize].meta.region;
+                let a = activity.of(region);
+                if a != Activity::Dormant {
+                    self.regions.push((t, region, a));
+                }
+            }
+            self.any_reduced = self.regions.iter().any(|e| e.2 == Activity::Reduced);
+            self.regions_key = Some(key);
+            self.live_key = None;
         }
-        self.live.clear();
-        self.live.extend(
-            self.tables
-                .iter()
-                .copied()
-                .filter(|&t| activity.yields(store.tables[t as usize].meta.region, reduced)),
-        );
-        self.live_key = Some(key);
+        let (tick, offset) = (run.tick, run.offset);
+        if self.any_reduced {
+            self.live.clear();
+            let yielded = self.regions.iter().filter(|&&(_, region, a)| {
+                a == Activity::Active || activity.yields(region, tick, run.every, offset)
+            });
+            self.live.extend(yielded.map(|e| e.0));
+        } else if self.live_key != Some(key) {
+            self.live.clear();
+            self.live.extend(self.regions.iter().map(|e| e.0));
+            self.live_key = Some(key);
+        }
+        if F::SINCE {
+            self.live_since.clear();
+            let Some(first) = run.first else {
+                self.live_since.resize(self.live.len(), Run::NEVER);
+                return;
+            };
+            for &t in &self.live {
+                let region = store.tables[t as usize].meta.region;
+                let since = activity
+                    .yielded_before(region, tick, run.every, offset, first)
+                    .map_or(Run::NEVER, |at| run.stamp_at(at));
+                self.live_since.push(since);
+            }
+        }
+    }
+
+    /// Where the rows of the `i`th table of the run are new from: `since`
+    /// unless the run filters by region.
+    #[inline]
+    fn since_at(&self, i: usize, since: Stamp) -> Stamp {
+        if F::SINCE && self.filtered {
+            self.live_since[i]
+        } else {
+            since
+        }
+    }
+
+    /// Table `t` for reading, unopened.
+    #[inline]
+    fn read<'w>(&self, store: &'w Store, t: u32) -> &'w Table {
+        &store.tables[t as usize]
     }
 
     /// The tables a run iterates, in query order.
@@ -694,16 +757,20 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         if self.seen == store.tables.len() {
             return;
         }
+        let before = self.tables.len();
         for (t, table) in store.tables.iter().enumerate().skip(self.seen) {
             if D::matches(&self.data, &table.meta) && F::matches(&self.filter, &table.meta) {
-                // In query order: by component set, then region.
-                let key = (&*table.meta.components, table.meta.region);
-                let at = self.tables.partition_point(|&u| {
-                    let m = &store.tables[u as usize].meta;
-                    (&*m.components, m.region) < key
-                });
-                self.tables.insert(at, t as u32);
+                self.tables.push(t as u32);
             }
+        }
+        if self.tables.len() > before {
+            // In query order: by component set, then region. Mostly in
+            // order already.
+            let key = |t: &u32| {
+                let m = &store.tables[*t as usize].meta;
+                (&*m.components, m.region)
+            };
+            self.tables.sort_by(|a, b| key(a).cmp(&key(b)));
         }
         self.seen = store.tables.len();
     }
@@ -747,6 +814,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
             state: &*self.state,
             stamp: self.stamp,
             since: self.since,
+            base: self.since,
             t: 0,
             p: 0,
             r: 0,
@@ -780,18 +848,24 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// SIMD and of parallel work.
     pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
         let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
-        state.runs().iter().flat_map(move |&t| {
-            let table = state.table(store, t);
-            (0..table.pages())
-                .filter(move |&p| F::page(&state.filter, table, p, since))
-                .map(move |p| Page {
-                    table,
-                    state,
-                    // SAFETY: the query's access is granted, and this
-                    // borrow of the query is the page's alone.
-                    fetch: unsafe { D::fetch(&state.data, table, p, stamp) },
-                    p,
-                    since,
+        state.runs().iter().enumerate().flat_map(move |(i, &t)| {
+            let since = state.since_at(i, since);
+            // Filtered before it is opened: a page no row of passes is
+            // not copied for a write.
+            let read = state.read(store, t);
+            (0..read.pages())
+                .filter(move |&p| F::page(&state.filter, read, p, since))
+                .map(move |p| {
+                    let table = state.table(store, t);
+                    Page {
+                        table,
+                        state,
+                        // SAFETY: the query's access is granted, and this
+                        // borrow of the query is the page's alone.
+                        fetch: unsafe { D::fetch(&state.data, table, p, stamp) },
+                        p,
+                        since,
+                    }
                 })
         })
     }
@@ -799,13 +873,15 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// Fetches every kept page, in query order, into the state's buffer:
     /// the one step that may copy a shared page or page table, done before
     /// any worker starts.
-    fn fetch_all(&mut self) -> Vec<(u32, u32, D::Fetch<'static>)> {
+    fn fetch_all(&mut self) -> Vec<(u32, u32, Stamp, D::Fetch<'static>)> {
         let mut fetches = core::mem::take(&mut self.state.fetches.0);
         fetches.clear();
-        for &t in self.state.runs() {
-            let table = self.state.table(self.store, t);
-            for p in 0..table.pages() {
-                if F::page(&self.state.filter, table, p, self.since) {
+        for (i, &t) in self.state.runs().iter().enumerate() {
+            let since = self.state.since_at(i, self.since);
+            let read = self.state.read(self.store, t);
+            for p in 0..read.pages() {
+                if F::page(&self.state.filter, read, p, since) {
+                    let table = self.state.table(self.store, t);
                     // SAFETY: the access is granted; each page once.
                     let fetch = unsafe { D::fetch(&self.state.data, table, p, self.stamp) };
                     // SAFETY: the same type but for its lifetime, which the
@@ -813,7 +889,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
                     // next use.
                     let fetch =
                         unsafe { core::mem::transmute_copy::<_, D::Fetch<'static>>(&fetch) };
-                    fetches.push((t, p as u32, fetch));
+                    fetches.push((t, p as u32, since, fetch));
                 }
             }
         }
@@ -825,8 +901,8 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// disjoint, so the result is the same on any thread count.
     pub fn par_pages(&mut self, f: impl Fn(Page<'_, D, F>) + Sync) {
         let fetches = self.fetch_all();
-        let (store, state, since) = (self.store, &*self.state, self.since);
-        let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
+        let (store, state) = (self.store, &*self.state);
+        let page = |&(t, p, since, fetch): &(u32, u32, Stamp, D::Fetch<'static>)| Page {
             table: state.table(store, t),
             state,
             // SAFETY: back to the lifetime it was fetched for.
@@ -872,8 +948,8 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
         let fetches = self.fetch_all();
         let n = fetches.len();
         let mut values: Vec<Option<T>> = (0..n).map(|_| None).collect();
-        let (store, state, since) = (self.store, &*self.state, self.since);
-        let page = |&(t, p, fetch): &(u32, u32, D::Fetch<'static>)| Page {
+        let (store, state) = (self.store, &*self.state);
+        let page = |&(t, p, since, fetch): &(u32, u32, Stamp, D::Fetch<'static>)| Page {
             table: state.table(store, t),
             state,
             // SAFETY: back to the lifetime it was fetched for.
@@ -932,12 +1008,13 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     pub fn count(&self) -> usize {
         if F::BY_ROW {
             let mut n = 0;
-            for &t in self.state.runs() {
+            for (i, &t) in self.state.runs().iter().enumerate() {
+                let since = self.state.since_at(i, self.since);
                 let table = &self.store.tables[t as usize];
                 for p in 0..table.pages() {
-                    if F::page(&self.state.filter, table, p, self.since) {
+                    if F::page(&self.state.filter, table, p, since) {
                         n += (0..table.page_len(p))
-                            .filter(|&r| F::row(&self.state.filter, table, p, r, self.since))
+                            .filter(|&r| F::row(&self.state.filter, table, p, r, since))
                             .count();
                     }
                 }
@@ -953,16 +1030,22 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
 
     fn locate(&self, id: EntityId) -> Option<(&'w Table, usize, usize)> {
         let (t, row) = self.store.directory.get(id)?;
-        let table = self.state.table(self.store, t);
-        if !(D::matches(&self.state.data, &table.meta)
-            && F::matches(&self.state.filter, &table.meta))
+        let read = self.state.read(self.store, t);
+        if !(D::matches(&self.state.data, &read.meta) && F::matches(&self.state.filter, &read.meta))
         {
             return None;
         }
-        let (p, r) = table.split(row);
-        (F::page(&self.state.filter, table, p, self.since)
-            && F::row(&self.state.filter, table, p, r, self.since))
-        .then_some((table, p, r))
+        // A region the run does not yield holds nothing for it.
+        let since = if self.state.filtered {
+            let i = self.state.runs().iter().position(|&u| u == t)?;
+            self.state.since_at(i, self.since)
+        } else {
+            self.since
+        };
+        let (p, r) = read.split(row);
+        (F::page(&self.state.filter, read, p, since)
+            && F::row(&self.state.filter, read, p, r, since))
+        .then(|| (self.state.table(self.store, t), p, r))
     }
 
     /// `id`'s item, if the query holds it.
@@ -1122,7 +1205,9 @@ pub struct QueryIter<'a, D: QueryData, F: QueryFilter> {
     store: &'a Store,
     state: &'a QueryState<D, F>,
     stamp: Stamp,
+    /// The current table's `since`, and the run's.
     since: Stamp,
+    base: Stamp,
     /// The next table (index into the state's) and page.
     t: usize,
     p: usize,
@@ -1145,17 +1230,23 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
             let Some(&t) = self.state.runs().get(self.t) else {
                 return false;
             };
-            let table = self.state.table(self.store, t);
-            if self.p >= table.pages() {
+            let read = self.state.read(self.store, t);
+            if self.p >= read.pages() {
                 self.t += 1;
                 self.p = 0;
                 continue;
             }
             let p = self.p;
             self.p += 1;
-            if !F::page(&self.state.filter, table, p, self.since) {
+            if F::SINCE && p == 0 {
+                self.since = self.state.since_at(self.t, self.base);
+            }
+            // Filtered before it is opened: a page no row of passes is not
+            // copied for a write.
+            if !F::page(&self.state.filter, read, p, self.since) {
                 continue;
             }
+            let table = self.state.table(self.store, t);
             self.len = table.page_len(p);
             self.r = 0;
             self.table = Some(table);

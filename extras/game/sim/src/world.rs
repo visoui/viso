@@ -684,8 +684,17 @@ pub struct GameWorld {
     confirmed: Cell<Option<u64>>,
     /// The oldest tick the dev history can go back to; `None` without one.
     history_from: Cell<Option<u64>>,
-    /// Whether the running hook's queries yield the reduced regions' rows.
-    pub(crate) reduced_tick: Cell<bool>,
+    /// How often the running hook runs and where among the ticks: one tick
+    /// in `every`, spread by `offset`; what its queries' `changed` looks back
+    /// to and which ticks they yield a reduced region on.
+    pub(crate) hook_rate: Cell<(u32, u32)>,
+    /// The tables each `.vs` query's components and exclusions match, kept
+    /// while the store's tables stay.
+    pub(crate) query_tables: RefCell<query::Matched>,
+    /// `update`'s tables and where each one's rows are new from, kept for
+    /// their buffers.
+    update_tables: RefCell<Vec<u32>>,
+    update_sinces: RefCell<Vec<Option<crate::storage::Stamp>>>,
     /// How the default writer sets the regions' activity, if it does.
     activity: Cell<Option<ActivityConfig>>,
     step: RefCell<StepScratch>,
@@ -810,7 +819,10 @@ impl GameWorld {
             stream: RefCell::new(None),
             confirmed: Cell::new(None),
             history_from: Cell::new(None),
-            reduced_tick: Cell::new(false),
+            hook_rate: Cell::new((1, 0)),
+            query_tables: RefCell::default(),
+            update_tables: RefCell::default(),
+            update_sinces: RefCell::default(),
             activity: Cell::new(None),
             step: RefCell::default(),
             breaks: RefCell::default(),

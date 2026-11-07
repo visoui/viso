@@ -136,7 +136,7 @@ pub enum Activity {
     /// Every tick.
     #[default]
     Active = 0,
-    /// On each system's reduced ticks: one in `reduced_every`.
+    /// One tick in `reduced_every`, each region on its own ticks.
     Reduced = 1,
     /// Resident, not simulated.
     Dormant = 2,
@@ -145,14 +145,26 @@ pub enum Activity {
 /// Each region's [`Activity`], a resource: the regions it lists at theirs,
 /// the rest at `rest`; region 0 is always active. Without it every region
 /// is active.
+///
+/// It keeps the tick each region took its activity, so a query knows when
+/// it last yielded a region's rows: what `Changed` looks from. A region
+/// that leaves the list for the rest stays listed, at the rest's activity,
+/// for [`KEPT`] ticks; past them a query that last saw a region longer ago
+/// counts all of it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activities {
-    /// By region, ascending.
-    regions: alloc::vec::Vec<(u32, Activity)>,
+    /// By region, ascending: its activity and the tick it took it.
+    regions: alloc::vec::Vec<(u32, Activity, u64)>,
     rest: Activity,
+    /// The tick the rest took its activity.
+    rest_since: u64,
     /// A reduced region's rows are queried on one tick in this many.
     reduced_every: u32,
 }
+
+/// How many ticks a region that left the list stays listed at the rest's
+/// activity.
+pub const KEPT: u64 = 4096;
 
 impl Activities {
     /// Every region at `rest` but region 0; reduced regions queried one tick
@@ -161,38 +173,80 @@ impl Activities {
         Activities {
             regions: alloc::vec::Vec::new(),
             rest,
+            rest_since: 0,
             reduced_every: reduced_every.max(1),
         }
     }
 
     /// Region `region`'s activity.
     pub fn of(&self, region: u32) -> Activity {
+        self.entry(region).0
+    }
+
+    /// Region `region`'s activity and the tick it took it.
+    fn entry(&self, region: u32) -> (Activity, u64) {
         if region == NO_REGION {
-            return Activity::Active;
+            return (Activity::Active, 0);
         }
-        match self.regions.binary_search_by_key(&region, |&(r, _)| r) {
-            Ok(i) => self.regions[i].1,
-            Err(_) => self.rest,
+        match self.regions.binary_search_by_key(&region, |&(r, ..)| r) {
+            Ok(i) => (self.regions[i].1, self.regions[i].2),
+            Err(_) => (self.rest, self.rest_since),
         }
     }
 
-    /// Sets the regions `regions` (by region, ascending, each once) gives,
-    /// the rest at `rest`.
-    pub fn set_all(&mut self, regions: impl IntoIterator<Item = (u32, Activity)>, rest: Activity) {
-        self.regions.clear();
-        self.regions.extend(
-            regions
-                .into_iter()
-                .filter(|&(r, a)| r != NO_REGION && a != rest),
-        );
-        self.regions.sort_unstable_by_key(|&(r, _)| r);
-        self.regions.dedup_by_key(|&mut (r, _)| r);
-        self.rest = rest;
+    /// Sets the regions `regions` gives at `tick` (each once; a region
+    /// named twice takes the first), the rest at `rest`. A region whose
+    /// activity stays keeps the tick it took it.
+    pub fn set_all(
+        &mut self,
+        tick: u64,
+        regions: impl IntoIterator<Item = (u32, Activity)>,
+        rest: Activity,
+    ) {
+        let old = core::mem::take(&mut self.regions);
+        let (old_rest, old_rest_since) = (self.rest, self.rest_since);
+        let was = |r: u32| match old.binary_search_by_key(&r, |&(o, ..)| o) {
+            Ok(i) => (old[i].1, old[i].2),
+            Err(_) => (old_rest, old_rest_since),
+        };
+        if rest != old_rest {
+            self.rest = rest;
+            self.rest_since = tick;
+        }
+        let mut next: alloc::vec::Vec<(u32, Activity, u64)> = regions
+            .into_iter()
+            .filter(|&(r, _)| r != NO_REGION)
+            .map(|(r, a)| (r, a, 0))
+            .collect();
+        next.sort_by_key(|&(r, ..)| r);
+        next.dedup_by_key(|&mut (r, ..)| r);
+        for e in &mut next {
+            let (a, since) = was(e.0);
+            e.2 = if a == e.1 { since } else { tick };
+        }
+        // The regions that left the list for the rest, while kept.
+        for &(r, a, since) in &old {
+            if next.binary_search_by_key(&r, |&(n, ..)| n).is_ok() {
+                continue;
+            }
+            let since = if a == rest { since } else { tick };
+            next.push((r, rest, since));
+        }
+        next.sort_by_key(|&(r, ..)| r);
+        let rest_since = self.rest_since;
+        next.retain(|&(_, a, since)| {
+            a != rest || (since > rest_since && tick.saturating_sub(since) <= KEPT)
+        });
+        self.regions = next;
     }
 
-    /// The regions it lists, by region.
-    pub fn listed(&self) -> &[(u32, Activity)] {
-        &self.regions
+    /// The regions it lists at an activity other than the rest's, by
+    /// region.
+    pub fn listed(&self) -> impl Iterator<Item = (u32, Activity)> + '_ {
+        self.regions
+            .iter()
+            .filter(|e| e.1 != self.rest)
+            .map(|&(r, a, _)| (r, a))
     }
 
     pub fn rest(&self) -> Activity {
@@ -203,20 +257,57 @@ impl Activities {
         self.reduced_every
     }
 
-    /// Whether a system whose offset is `offset` runs over reduced regions at
-    /// `tick`: on one tick in `reduced_every`, the systems spread.
-    pub fn reduced_tick(&self, tick: u64, offset: u32) -> bool {
-        (tick + u64::from(offset)).is_multiple_of(u64::from(self.reduced_every))
+    /// Where among its ticks a reduced region falls: from its id, both of
+    /// its cell's axes mixed in, so neighbours fall apart.
+    fn spread(&self, region: u32) -> u64 {
+        (u64::from(region).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32)
+            % u64::from(self.reduced_every)
     }
 
-    /// Whether a query of a system yields `region`'s rows: active, or
-    /// reduced on a reduced tick.
-    pub fn yields(&self, region: u32, reduced_tick: bool) -> bool {
+    /// Whether a query of a system that runs one tick in `every`, spread
+    /// by `offset`, yields `region`'s rows on its run at `tick`: active, or
+    /// reduced on one of its runs in `reduced_every`, the regions spread
+    /// over them.
+    #[inline]
+    pub fn yields(&self, region: u32, tick: u64, every: u32, offset: u32) -> bool {
         match self.of(region) {
             Activity::Active => true,
-            Activity::Reduced => reduced_tick,
+            Activity::Reduced => {
+                let run = (tick + u64::from(offset)) / u64::from(every.max(1));
+                (run + self.spread(region)).is_multiple_of(u64::from(self.reduced_every))
+            }
             Activity::Dormant => false,
         }
+    }
+
+    /// The tick before `tick` that a system running one tick in `every`,
+    /// spread by `offset`, since tick `first`, last yielded `region`'s rows
+    /// at, if the activities tell it: `None` when the region took its
+    /// activity since, or longer ago than they keep, and so may hold
+    /// changes the system did not see.
+    pub fn yielded_before(
+        &self,
+        region: u32,
+        tick: u64,
+        every: u32,
+        offset: u32,
+        first: u64,
+    ) -> Option<u64> {
+        let (activity, since) = self.entry(region);
+        let (every, offset) = (u64::from(every.max(1)), u64::from(offset));
+        // Its runs are the ticks `t` of `(t + offset) / every` whole: the
+        // last before `tick`, then back to the region's turn.
+        let mut run = (tick.checked_sub(1)? + offset) / every;
+        match activity {
+            Activity::Active => {}
+            Activity::Reduced => {
+                run =
+                    run.checked_sub((run + self.spread(region)) % u64::from(self.reduced_every))?
+            }
+            Activity::Dormant => return None,
+        }
+        let t = (run * every).checked_sub(offset)?;
+        (t >= since.max(first) && tick - t <= KEPT).then_some(t)
     }
 }
 
@@ -226,12 +317,14 @@ impl super::Resource for Activities {
     fn save(&self, out: &mut alloc::vec::Vec<u8>) -> bool {
         let mut enc = viso_ende::Encoder::appending(core::mem::take(out));
         enc.write_u8(self.rest as u8);
+        enc.write_varint(self.rest_since);
         enc.write_varint(u64::from(self.reduced_every));
         enc.write_varint(self.regions.len() as u64);
         let mut last = 0;
-        for &(r, a) in &self.regions {
+        for &(r, a, since) in &self.regions {
             enc.write_varint(u64::from(r - last));
             enc.write_u8(a as u8);
+            enc.write_varint(since);
             last = r;
         }
         *out = enc.into_bytes();
@@ -247,6 +340,7 @@ impl super::Resource for Activities {
         };
         let mut dec = viso_ende::Decoder::new(bytes);
         let rest = level(dec.read_u8().ok()?)?;
+        let rest_since = dec.read_varint().ok()?;
         let reduced_every = u32::try_from(dec.read_varint().ok()?).ok()?.max(1);
         let n = dec.read_count(1 << 24).ok()?;
         let mut regions = alloc::vec::Vec::with_capacity(n);
@@ -257,12 +351,14 @@ impl super::Resource for Activities {
                 return None;
             }
             at = at.checked_add(step)?;
-            regions.push((at, level(dec.read_u8().ok()?)?));
+            let a = level(dec.read_u8().ok()?)?;
+            regions.push((at, a, dec.read_varint().ok()?));
         }
         dec.finish().ok()?;
         Some(Activities {
             regions,
             rest,
+            rest_since,
             reduced_every,
         })
     }

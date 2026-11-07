@@ -208,6 +208,30 @@ fn changed_sees_the_values_written_since_the_last_run() {
     assert_eq!(s.resource::<Log>().unwrap().0, vec!["50", "1", "1"]);
 }
 
+/// A tick run again after a rollback: `Changed` looks from the run before
+/// it, as it did the first time, not from the run the rollback undid.
+#[test]
+fn changed_after_a_rollback_sees_what_it_saw_the_first_time() {
+    let (mut s, _) = world();
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, changed_hp);
+    sched.add_systems(FixedUpdate, hit_one.after(changed_hp));
+    let mut run = |s: &mut Store, ticks: core::ops::RangeInclusive<u64>| {
+        for tick in ticks {
+            s.set_stamp(Stamp::at(tick, 0, 0));
+            sched.run::<FixedUpdate>(s, tick).unwrap();
+        }
+    };
+    run(&mut s, 1..=2);
+    let at_two = s.clone();
+    run(&mut s, 3..=5);
+    let first = s.resource::<Log>().unwrap().0.clone();
+    s.clone_from(&at_two);
+    run(&mut s, 3..=5);
+    assert_eq!(s.resource::<Log>().unwrap().0, first);
+    assert_eq!(first, ["50", "1", "1", "1", "1"]);
+}
+
 #[test]
 fn a_tick_run_again_with_other_activities_and_a_revision_of_fewer_tables_are_seen() {
     use crate::storage::{Activities, Activity, RegionGrid};
@@ -225,6 +249,7 @@ fn a_tick_run_again_with_other_activities_and_a_revision_of_fewer_tables_are_see
     let only = |s: &mut Store, cell: i32| {
         let mut a = Activities::new(Activity::Dormant, 1 << 20);
         a.set_all(
+            0,
             [(RegionGrid::region(cell, 0), Activity::Active)],
             Activity::Dormant,
         );
@@ -702,6 +727,108 @@ fn count_live(q: Query<&Pos>, all: Query<&Pos, AllRegions>, mut seen: ResMut<See
     seen.0.push((tick, q.iter().count(), all.iter().count()));
 }
 
+fn walk_changed(mut q: Query<&mut Pos, Changed<Pos>>) {
+    for _ in q.iter_mut() {}
+}
+
+/// A writing query filtered by change opens no table whose rows did not
+/// change: a revision held across the run still shares every region.
+#[test]
+fn a_writing_changed_query_opens_no_table_without_changes() {
+    use crate::storage::RegionGrid;
+    let mut s = Store::new();
+    let pos = s.register::<Pos>().unwrap();
+    s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+    for i in 0..40 {
+        s.spawn((Pos {
+            at: Vec3::new((i % 4) as f32 * 10.0 + 5.0, 0.0, 0.0),
+        },));
+    }
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, walk_changed);
+    for tick in 1..3 {
+        s.set_stamp(Stamp::at(tick, 1, 0));
+        sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+    }
+    let held = s.clone();
+    let all = s.tables.shared_regions(&held.tables);
+    s.set_stamp(Stamp::at(3, 1, 0));
+    sched.run::<FixedUpdate>(&mut s, 3).unwrap();
+    assert_eq!(s.tables.shared_regions(&held.tables), all);
+}
+
+#[derive(Default, Clone)]
+struct Nudge(bool);
+
+impl Resource for Nudge {
+    const NAME: &'static str = "sched::Nudge";
+}
+
+fn nudge_far(mut q: Query<&mut Pos, AllRegions>, nudge: Res<Nudge>) {
+    if nudge.0 {
+        for mut p in q.iter_mut() {
+            if p.at.x >= 10.0 {
+                p.at.y += 1.0;
+            }
+        }
+    }
+}
+
+fn changed_far(q: Query<&Pos, Changed<Pos>>, mut log: ResMut<Log>) {
+    let far = q.iter().filter(|p| p.at.x >= 10.0).count();
+    log.0.push(alloc::format!("{far}"));
+}
+
+/// A reduced region's rows written on a tick its query skips are seen on
+/// the next tick it yields them, wherever the write falls.
+#[test]
+fn changed_sees_a_reduced_regions_writes_from_the_ticks_it_skipped() {
+    use crate::storage::{Activities, Activity, RegionGrid};
+    for write in 4..10 {
+        let mut s = Store::new();
+        let pos = s.register::<Pos>().unwrap();
+        s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+        for cell in 0..2 {
+            for i in 0..10 {
+                s.spawn((Pos {
+                    at: Vec3::new(cell as f32 * 10.0 + 5.0, 0.0, i as f32 * 0.5),
+                },));
+            }
+        }
+        let mut a = Activities::new(Activity::Dormant, 3);
+        a.set_all(
+            0,
+            [
+                (RegionGrid::region(0, 0), Activity::Active),
+                (RegionGrid::region(1, 0), Activity::Reduced),
+            ],
+            Activity::Dormant,
+        );
+        s.insert_resource(a);
+        s.insert_resource(Log::default());
+        s.insert_resource(Nudge(false));
+        let mut sched = Schedule::new();
+        sched.add_systems(FixedUpdate, nudge_far);
+        sched.add_systems(FixedUpdate, changed_far.after(nudge_far));
+        for tick in 1..16 {
+            s.resource_mut::<Nudge>().unwrap().0 = tick == write;
+            if tick == 4 {
+                // Past its first yield, which counts every row.
+                s.resource_mut::<Log>().unwrap().0.clear();
+            }
+            s.set_stamp(Stamp::at(tick, 1, 0));
+            sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+        }
+        let log = &s.resource::<Log>().unwrap().0;
+        let seen: Vec<&str> = log
+            .iter()
+            .map(|n| n.as_str())
+            .filter(|&n| n != "0")
+            .collect();
+        assert_eq!(seen, ["10"], "written at {write}: {log:?}");
+    }
+}
+
 #[test]
 fn queries_yield_the_active_regions_and_the_reduced_ones_on_reduced_ticks() {
     use crate::storage::{Activities, Activity, RegionGrid};
@@ -733,6 +860,7 @@ fn queries_yield_the_active_regions_and_the_reduced_ones_on_reduced_ticks() {
 
     let mut a = Activities::new(Activity::Dormant, 3);
     a.set_all(
+        1,
         [
             (RegionGrid::region(0, 0), Activity::Active),
             (RegionGrid::region(1, 0), Activity::Reduced),

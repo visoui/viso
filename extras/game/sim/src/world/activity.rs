@@ -103,9 +103,14 @@ impl GameWorld {
                 }
             }
         }
-        let mut next = Activities::new(Activity::Dormant, config.reduced_every);
-        next.set_all(levels, Activity::Dormant);
         let mut store = self.store.borrow_mut();
+        // From the activities before, so each region keeps the tick it took
+        // its activity.
+        let mut next = match store.resource::<Activities>() {
+            Some(a) if a.reduced_every() == config.reduced_every.max(1) => a.clone(),
+            _ => Activities::new(Activity::Dormant, config.reduced_every),
+        };
+        next.set_all(self.tick.get(), levels, Activity::Dormant);
         if store.resource::<Activities>() != Some(&next) {
             store.insert_resource(next);
         }

@@ -11,7 +11,7 @@ use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
 use crate::pool::{Pool, worker_index};
 use crate::profile::{Epoch, SpanKind, TICK_THREAD};
-use crate::storage::{Activities, Stamp, Store};
+use crate::storage::{Stamp, Store};
 
 /// The most jobs a batch posts at once.
 const MAX_JOBS: usize = 64;
@@ -124,8 +124,9 @@ struct Entry {
     before: Vec<LabelId>,
     sets: Vec<LabelId>,
     access: Option<Access>,
-    /// The stamp of its last run.
-    last: Stamp,
+    /// The tick of its first run, since it was set up: before it,
+    /// everything is new to it.
+    first: Option<u64>,
     /// Its place in registration order in its phase.
     seq: usize,
     /// Its place in registration order over every phase.
@@ -148,6 +149,12 @@ impl Entry {
             || tick
                 .wrapping_add(u64::from(self.offset))
                 .is_multiple_of(u64::from(self.every))
+    }
+
+    /// Notes a run at `tick`: a tick run again after a rollback may come
+    /// before the first.
+    fn ran(&mut self, tick: u64) {
+        self.first = Some(self.first.map_or(tick, |f| f.min(tick)));
     }
 }
 
@@ -256,7 +263,7 @@ impl Schedule {
             before,
             sets,
             access: None,
-            last: Run::NEVER,
+            first: None,
             outcome: None,
             timing: None,
         });
@@ -280,7 +287,7 @@ impl Schedule {
             p.planned = false;
             for e in &mut p.entries {
                 e.access = None;
-                e.last = Run::NEVER;
+                e.first = None;
             }
         }
     }
@@ -302,7 +309,7 @@ impl Schedule {
                         before: e.before.clone(),
                         sets: e.sets.clone(),
                         access: None,
-                        last: Run::NEVER,
+                        first: None,
                         seq: e.seq,
                         index: e.index,
                         offset: e.offset,
@@ -581,14 +588,24 @@ impl Schedule {
             let batch_start = epoch
                 .filter(|_| batch.len() > 1 && pool.is_some())
                 .map(|c| c.now());
-            let activity = shared.resource::<Activities>();
-            let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
-                tick,
-                stamp: Stamp::at(tick, phase_label, offset.saturating_add(k as u16))
-                    .max(shared.stamp()),
-                since: e.last,
-                pool: pool.map_or(core::ptr::null(), |p| p as *const Pool),
-                reduced: activity.is_some_and(|a| a.reduced_tick(tick, e.offset)),
+            // What a run looks from is a function of the tick, so a tick
+            // run again after a rollback looks from where it did the first
+            // time.
+            let run = |k: usize, e: &Entry, pool: Option<&Pool>| {
+                let order = offset.saturating_add(k as u16);
+                let mut run = Run {
+                    tick,
+                    stamp: Stamp::at(tick, phase_label, order).max(shared.stamp()),
+                    since: Run::NEVER,
+                    pool: pool.map_or(core::ptr::null(), |p| p as *const Pool),
+                    phase: phase_label,
+                    order,
+                    every: e.every.max(1),
+                    offset: e.offset,
+                    first: e.first,
+                };
+                run.since = run.due_before(tick).map_or(Run::NEVER, |t| run.stamp_at(t));
+                run
             };
             match pool.filter(|_| batch.len() > 1) {
                 None => {
@@ -609,7 +626,7 @@ impl Schedule {
                             .map_err(|_| ());
                         e.timing = timed(epoch, start, TICK_THREAD);
                         e.outcome = Some(outcome);
-                        e.last = run.stamp;
+                        e.ran(tick);
                     }
                 }
                 Some(pool) => {
@@ -645,7 +662,7 @@ impl Schedule {
                                     .map_err(|_| ());
                                 e.timing = timed(epoch, start, worker_index());
                                 e.outcome = Some(outcome);
-                                e.last = run.stamp;
+                                e.ran(tick);
                             });
                             n += 1;
                         }

@@ -2315,14 +2315,12 @@ impl Scheduler {
             self.world.open(hook.system, order)
         });
         if mark.is_some() {
-            let id = self.vm.module().systems()[hook.system].id;
-            let tick = self.clock.tick();
-            let reduced = self
-                .world
-                .store()
-                .resource::<crate::storage::Activities>()
-                .is_some_and(|a| a.reduced_tick(tick, id.lo as u32));
-            self.world.reduced_tick.set(reduced);
+            let system = &self.vm.module().systems()[hook.system];
+            let every = match phase {
+                Phase::Tick => system.every.max(1),
+                _ => 1,
+            };
+            self.world.hook_rate.set((every, system.id.lo as u32));
         }
         let at = self.mark().filter(|_| phase != Phase::Frame);
         let result = self

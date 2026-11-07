@@ -186,6 +186,7 @@ fn activity(c: &mut Criterion) {
             Some((active, reduced)) => {
                 let mut a = Activities::new(Activity::Dormant, 4);
                 a.set_all(
+                    0,
                     active
                         .into_iter()
                         .map(|r| (r, Activity::Active))

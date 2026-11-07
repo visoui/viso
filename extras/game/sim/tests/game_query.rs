@@ -255,6 +255,47 @@ fn filters_count_and_iterate_the_rows_they_keep() {
     assert_eq!(seen[0].1, [500 * 1_000_000 + 83166]);
 }
 
+const EVERY_OTHER: &str = r#"
+@every(2)
+export system Count implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        let changed = world.query::<Pos>().changed().count()
+        if world.query::<Seen>().count() == 0 {
+            let id = world.create()
+            world.set(id, Seen { n: changed })
+        } else {
+            world.query::<Seen>().update(|s| Seen { n: changed })
+        }
+    }
+}
+
+export system Bump implements Startup + FixedUpdate {
+    state t = 0
+
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let at = t as F32
+        frame.world.query::<Pos>().update(|p| Pos { x: p.x, y: if p.x == at { p.y + 1.0f32 } else { p.y } })
+        t += 1
+    }
+}
+"#;
+
+/// A system of `@every(2)` sees the rows changed on both ticks since it
+/// last ran, the one it skipped too.
+#[test]
+fn changed_of_a_system_every_other_tick_looks_back_to_its_last_run() {
+    let mut game = game(EVERY_OTHER);
+    game.step(8);
+    faults(&mut game);
+    let store = game.world().store();
+    let seen = records(&store, "main::Seen");
+    // `Bump` runs after it and moves one row a tick.
+    assert_eq!(seen[0].1, [2]);
+}
+
 fn errors(system: &str) -> Vec<String> {
     compile(system)
         .errors()

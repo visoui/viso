@@ -24,8 +24,15 @@ pub struct Run {
     /// The pool, when the system runs alone in its batch: what
     /// `par_pages` spreads over. Null otherwise.
     pub(crate) pool: *const Workers,
-    /// Whether its queries yield the rows of reduced regions this run.
-    pub reduced: bool,
+    /// The phase and place its stamps take, at any tick.
+    pub phase: u8,
+    pub order: u16,
+    /// It runs one tick in `every`, spread by `offset`, which spreads the
+    /// regions its queries yield on reduced ticks too.
+    pub every: u32,
+    pub offset: u32,
+    /// The tick of its first run, `None` before it.
+    pub first: Option<u64>,
 }
 
 // SAFETY: the pool is `Sync` and outlives every run that names it.
@@ -36,6 +43,36 @@ unsafe impl Sync for Run {}
 impl Run {
     /// The `since` of a system's first run: everything is new to it.
     pub const NEVER: Stamp = Stamp(u64::MAX);
+
+    /// A run at `tick` and stamp `stamp` of a system that runs every tick,
+    /// its first; for a test or a tool.
+    pub fn at(tick: u64, stamp: Stamp) -> Run {
+        Run {
+            tick,
+            stamp,
+            since: Run::NEVER,
+            pool: core::ptr::null(),
+            phase: 0,
+            order: 0,
+            every: 1,
+            offset: 0,
+            first: None,
+        }
+    }
+
+    /// The stamp its run at `tick` takes, before any later write moves it.
+    pub fn stamp_at(&self, tick: u64) -> Stamp {
+        Stamp::at(tick, self.phase, self.order)
+    }
+
+    /// The last tick before `tick` it ran on, since its first.
+    pub fn due_before(&self, tick: u64) -> Option<u64> {
+        let first = self.first?;
+        let every = u64::from(self.every.max(1));
+        let t = tick.checked_sub(1)?;
+        let t = t.checked_sub((t + u64::from(self.offset)) % every)?;
+        (t >= first).then_some(t)
+    }
 }
 
 /// A system's argument.
@@ -82,7 +119,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
         run: &Run,
     ) -> Query<'w, 's, D, F> {
         state.update(store);
-        state.select(store, run.reduced);
+        state.select(store, run);
         // SAFETY: the caller's.
         unsafe { Query::new(store, state, run.stamp, run.since, run.pool) }
     }
@@ -299,24 +336,29 @@ impl<'w, E: Component> Events<'w, E> {
 
 // SAFETY: reads `E`'s queue, which `init` declares.
 unsafe impl<E: Component> SystemParam for Events<'_, E> {
-    /// The event type and the stamp it read up to.
-    type State = (EventId, Stamp);
+    /// The event type.
+    type State = EventId;
     type Item<'w, 's> = Events<'w, E>;
 
-    fn init(store: &mut Store, access: &mut Access) -> (EventId, Stamp) {
+    fn init(store: &mut Store, access: &mut Access) -> EventId {
         let e = event::<E>(store);
         access.read_events(e);
-        (e, Stamp(0))
+        e
     }
 
     unsafe fn fetch<'w, 's>(
-        state: &'s mut (EventId, Stamp),
+        state: &'s mut EventId,
         store: &'w Store,
         run: &Run,
     ) -> Events<'w, E> {
-        let after = core::mem::replace(&mut state.1, run.stamp);
+        // From its run before, as its queries look: a function of the tick,
+        // so a tick run again reads what it read.
+        let after = match run.since {
+            Run::NEVER => Stamp(0),
+            since => since,
+        };
         Events {
-            queue: store.events[state.0.0 as usize].get(),
+            queue: store.events[state.0 as usize].get(),
             after,
             ty: PhantomData,
         }
