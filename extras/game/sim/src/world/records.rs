@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use viso_behavior::native::{
-    Generic, NativeError, NativeFunction, NativeValue, Obj, QUAT_PATH, SchemaTy, TypeKey,
+    Generic, ModelRef, NativeError, NativeFunction, NativeValue, Obj, QUAT_PATH, SchemaTy, TypeKey,
     TypeParam, VEC2_PATH, VEC3_PATH, VEC4_PATH,
 };
 use viso_behavior::{Module, Value};
@@ -51,6 +51,7 @@ pub(crate) const FIELD_TYPES: &[SchemaTy] = &[
     SchemaTy::U32,
     SchemaTy::U64,
     SchemaTy::UnitEnum,
+    SchemaTy::ModelAsset,
 ];
 
 /// The field kind of the field type at `index` of [`FIELD_TYPES`].
@@ -70,6 +71,8 @@ fn kind_of(index: u8) -> Option<FieldKind> {
         11 => FieldKind::U64,
         // A payload-free enum: its variant's index.
         12 => FieldKind::U32,
+        // An asset handle: its resource id.
+        13 => FieldKind::Asset,
         _ => return None,
     })
 }
@@ -160,6 +163,7 @@ fn write_field(kind: FieldKind, v: &Value, out: &mut [u8]) -> Option<()> {
             out[4..].copy_from_slice(&id.generation().to_ne_bytes());
         }
         FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Vec4 | FieldKind::Quat => floats(v, out)?,
+        FieldKind::Asset => out.copy_from_slice(&ModelRef::from_value(v)?.0.to_ne_bytes()),
         _ => return None,
     }
     Some(())
@@ -186,6 +190,9 @@ fn read_field(kind: FieldKind, at: &[u8]) -> Value {
         FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Vec4 | FieldKind::Quat => {
             let n = kind.size() as usize / 4;
             Value::record((0..n).map(f32_at).collect::<viso_behavior::Fields>())
+        }
+        FieldKind::Asset => {
+            ModelRef(u64::from_ne_bytes(at[..8].try_into().expect("8 bytes"))).into_value()
         }
         _ => Value::Nil,
     }

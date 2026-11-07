@@ -79,12 +79,16 @@ fn origin() -> Origin {
 }
 
 fn compile(source: &str) -> Compiled {
-    compile_file_for(
-        source,
-        &origin(),
-        viso_game::natives(),
-        TargetProfile::default(),
-    )
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("models/crate.glb".to_owned(), AssetFormat::Gltf)],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    compile_file_for(source, &origin(), viso_game::natives(), profile)
 }
 
 fn module(source: &str) -> Rc<Module> {
@@ -629,6 +633,75 @@ fn a_payload_free_enum_field_holds_its_variant() {
     let store = game.world().store();
     assert_eq!(store.field::<u32>(id, c, 0), Some(2), "angry, and stays");
     assert_eq!(store.field::<i32>(id, c, 1), Some(3));
+}
+
+const PROPS: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, Bundle}
+import viso::game::kit::Model
+
+@derive(Component)
+record Look { model: Model; mesh: ModelAsset; scale: F32 }
+
+system Props implements FixedUpdate {
+    state ticks = 0
+
+    action fixed_update(frame: FixedFrame) {
+        let world = frame.world
+        ticks += 1
+        if ticks == 1 {
+            let a = world.spawn(Bundle::player())
+            world.set(a, Look { model: Model::tree, mesh: asset("models/crate.glb"), scale: 1.0f32 })
+        } else {
+            for (id, l) in world.each::<Look>() {
+                let next = match l.model {
+                    Model::tree => Model::rock
+                    _ => Model::barrel
+                }
+                world.set(id, Look { model: next, mesh: l.mesh, scale: l.scale * 2.0f32 })
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_library_enum_field_and_an_asset_field_hold_their_values() {
+    let mut game = Scheduler::new(vm(module(PROPS))).expect("start");
+    game.step(1);
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+    let store = game.world().store();
+    let c = store.component_named("main::Look").expect("registered");
+    let kinds: Vec<FieldKind> = store.layout(c).fields.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FieldKind::U32, FieldKind::Asset, FieldKind::F32]);
+    let id = holders(&store, "main::Look")[0];
+    let tree = viso_game::kit::Model::Tree as u32;
+    assert_eq!(store.field::<u32>(id, c, 0), Some(tree));
+    let crate_glb = viso_dsl::assets::ResourceId::of("models/crate.glb");
+    assert_eq!(
+        store
+            .field::<viso_game::storage::AssetId>(id, c, 1)
+            .map(|a| a.0),
+        Some(crate_glb.0)
+    );
+    drop(store);
+    game.step(2);
+    let faults = game.take_faults();
+    assert!(faults.is_empty(), "{faults:#?}");
+    let store = game.world().store();
+    let barrel = viso_game::kit::Model::Barrel as u32;
+    assert_eq!(
+        store.field::<u32>(id, c, 0),
+        Some(barrel),
+        "a rock, then a barrel"
+    );
+    assert_eq!(
+        store
+            .field::<viso_game::storage::AssetId>(id, c, 1)
+            .map(|a| a.0),
+        Some(crate_glb.0)
+    );
+    assert_eq!(store.field::<f32>(id, c, 2), Some(4.0));
 }
 
 #[test]

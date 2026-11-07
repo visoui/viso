@@ -37,8 +37,8 @@ impl FieldKind {
         match self {
             FieldKind::Bool => 1,
             FieldKind::Enum => 2,
-            FieldKind::I32 | FieldKind::U32 | FieldKind::F32 | FieldKind::Asset => 4,
-            FieldKind::I64 | FieldKind::U64 | FieldKind::F64 => 8,
+            FieldKind::I32 | FieldKind::U32 | FieldKind::F32 => 4,
+            FieldKind::I64 | FieldKind::U64 | FieldKind::F64 | FieldKind::Asset => 8,
             FieldKind::Entity | FieldKind::Vec2 => 8,
             FieldKind::Vec3 => 12,
             FieldKind::Vec4 | FieldKind::Quat => 16,
@@ -60,7 +60,7 @@ impl FieldKind {
         match self {
             FieldKind::Bool => 1,
             FieldKind::Enum => 2,
-            FieldKind::I64 | FieldKind::U64 | FieldKind::F64 => 8,
+            FieldKind::I64 | FieldKind::U64 | FieldKind::F64 | FieldKind::Asset => 8,
             _ => 4,
         }
     }
@@ -238,10 +238,11 @@ field_type! {
     Quat => Quat, u16 => Enum, AssetId => Asset,
 }
 
-/// A handle to an asset: geometry, a mesh, a sound.
+/// A handle to an asset: geometry, a mesh, a sound. Its resource id, the
+/// hash of the path `asset("…")` names, as a `ModelAsset` holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(transparent)]
-pub struct AssetId(pub u32);
+pub struct AssetId(pub u64);
 
 /// A field of a Rust component, as [`component!`](crate::component) lists it.
 #[derive(Debug, Clone, Copy)]
@@ -345,7 +346,7 @@ pub(crate) unsafe fn canonical(layout: &Layout, row: *const u8, out: &mut Vec<u8
                 let w = match f.kind {
                     FieldKind::Bool => 1,
                     FieldKind::Enum => 2,
-                    FieldKind::I64 | FieldKind::U64 => 8,
+                    FieldKind::I64 | FieldKind::U64 | FieldKind::Asset => 8,
                     _ => 4,
                 };
                 for i in 0..n / w {

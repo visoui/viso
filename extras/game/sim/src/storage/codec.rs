@@ -138,7 +138,7 @@ enum Value {
     Bool(bool),
     Entity(EntityId),
     Lanes([f32; 4], usize),
-    Asset(u32),
+    Asset(u64),
     Enum(u16),
 }
 
@@ -164,7 +164,7 @@ fn read_value(kind: FieldKind, b: &[u8]) -> Value {
         FieldKind::Vec2 => lanes(2),
         FieldKind::Vec3 => lanes(3),
         FieldKind::Vec4 | FieldKind::Quat => lanes(4),
-        FieldKind::Asset => Value::Asset(u32_at(0)),
+        FieldKind::Asset => Value::Asset(u64_at()),
         FieldKind::Enum => Value::Enum(u16::from_le_bytes([b[0], b[1]])),
     }
 }
@@ -223,7 +223,7 @@ unsafe fn write_value(kind: FieldKind, v: Value, dst: *mut u8) {
                 Value::Entity(id) => id,
                 _ => NOBODY,
             }),
-            FieldKind::Asset => dst.cast::<u32>().write(match v {
+            FieldKind::Asset => dst.cast::<u64>().write(match v {
                 Value::Asset(a) => a,
                 _ => 0,
             }),

@@ -1,7 +1,8 @@
 //! `viso::game::scene`: scenes, the content of a level written as `.vs`
 //! constants. A [`Scene`] lists what to spawn, in order: entities (each a
 //! [`Bundle`], under an optional stable [`SceneKey`]), Kit prefabs at a
-//! place, static boxes and static prefabs, and other scenes it includes.
+//! place, static boxes, static prefabs and static glTF models
+//! (`static_model`), and other scenes it includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -16,8 +17,8 @@ use alloc::vec::Vec;
 
 use viso_behavior::Value;
 use viso_behavior::native::{
-    NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, NativeValue, Obj,
-    SchemaTy,
+    ModelRef, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, NativeValue,
+    Obj, SchemaTy,
 };
 use viso_math::Vec3;
 
@@ -144,7 +145,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
     .constant(),
 ];
 
-static SCENE_METHODS: [NativeFunction; 6] = [
+static SCENE_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -161,6 +162,10 @@ static SCENE_METHODS: [NativeFunction; 6] = [
     .constant(),
     viso_behavior::native!(fn "static_box" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3| -> Obj<Scene> {
         this.with([SceneItem::Static(Bundle::new(BodyKind::Block, size).at(at))])
+    })
+    .constant(),
+    viso_behavior::native!(fn "static_model" |_cx, this: Obj<Scene>, model: ModelRef, at: Vec3, size: Vec3| -> Obj<Scene> {
+        this.with([SceneItem::Static(Bundle::new(BodyKind::Block, size).at(at).asset(model))])
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

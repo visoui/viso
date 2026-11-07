@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use viso_behavior::{Budget, CellSize, Module, Vm};
-use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hir::TargetProfile;
 use viso_game::level::{self, StaticMesh};
 use viso_game::{Baked, Keyed, Level, NoCache, Scene, SceneKey, Scheduler, Transform};
 
@@ -39,13 +40,22 @@ system Setup implements Startup {
 "#;
 
 fn module_of(source: &str, cell: Option<f32>) -> Rc<Module> {
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
         language: None,
         ..Default::default()
     };
-    let compiled = compile_file_in(source, &origin, viso_game::natives());
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("models/rock.glb".to_owned(), AssetFormat::Gltf)],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(source, &origin, viso_game::natives(), profile);
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("verified bytecode");
@@ -72,7 +82,7 @@ fn baked(source: &str, cache: &mut BTreeMap<u64, Vec<u8>>) -> Baked {
     level::bake(&module, &scene(&module, "TOWN"), cache).expect("a bake")
 }
 
-fn cell<'l>(level: &'l Level, at: (i32, i32)) -> &'l viso_game::LevelCell {
+fn cell(level: &Level, at: (i32, i32)) -> &viso_game::LevelCell {
     level
         .cells
         .iter()
@@ -198,4 +208,49 @@ fn a_world_without_cells_bakes_into_one() {
     assert_eq!(level.cells.len(), 1);
     assert_eq!(level.cells[0].image.entities, 3);
     assert_eq!(level.cells[0].statics.boxes.len(), 4);
+}
+
+#[test]
+fn a_static_model_bakes_into_a_batch_of_its_asset() {
+    let source = r#"
+import viso::game::{Startup, GameStart};
+import viso::game::scene::Scene;
+import viso::math::Vec3F32;
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {
+        cx.spawn_scene(CLIFF);
+    }
+}
+
+const CLIFF: Scene = Scene::new()
+    .static_model(asset("models/rock.glb"), Vec3F32::new(2.0f32, 1.0f32, 2.0f32), Vec3F32::new(4.0f32, 2.0f32, 4.0f32))
+    .static_model(asset("models/rock.glb"), Vec3F32::new(6.0f32, 1.0f32, 2.0f32), Vec3F32::new(2.0f32, 2.0f32, 2.0f32))
+    .static_box(Vec3F32::new(0.0f32, -0.5f32, 0.0f32), Vec3F32::new(10.0f32, 1.0f32, 10.0f32));
+"#;
+    let module = module_of(source, Some(16.0));
+    let level = level::bake(&module, &scene(&module, "CLIFF"), &mut NoCache)
+        .expect("a bake")
+        .level;
+    let rock = viso_dsl::assets::ResourceId::of("models/rock.glb").0;
+    let batches: Vec<_> = level.cells[0]
+        .statics
+        .batches
+        .iter()
+        .map(|b| (b.mesh, b.boxes.clone()))
+        .collect();
+    assert_eq!(
+        batches,
+        [
+            (StaticMesh::Kit(viso_game::kit::Model::Cube), vec![2]),
+            (
+                StaticMesh::Asset(viso_behavior::native::ModelRef(rock)),
+                vec![0, 1]
+            ),
+        ]
+    );
+    assert_eq!(
+        level.cells[0].statics.boxes[0],
+        viso_game::level::Bounds::around([2.0, 1.0, 2.0], [2.0, 1.0, 2.0])
+    );
 }
