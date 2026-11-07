@@ -12,8 +12,8 @@ use viso_game::schedule::{FixedUpdate, Query, Res, ResMut, With, Without};
 use viso_game::storage::Commands;
 use viso_game::storage::Resource;
 use viso_game::{
-    Arcade, Character, GameError, Physics, Plugin, PluginBuild, Rebuild, Saves, Scheduler,
-    StepBodies,
+    Arcade, Character, EntityId, GameError, Physics, PhysicsStep, PhysicsSync, PhysicsWrite,
+    Plugin, PluginBuild, Rebuild, Saves, Scheduler,
 };
 
 viso_game::component! {
@@ -210,12 +210,24 @@ impl Physics for Renamed {
         self.0.determinism()
     }
 
-    fn step(&mut self, bodies: &mut StepBodies<'_>, dt: f32, contacts: &mut Vec<(u32, u32)>) {
-        self.0.step(bodies, dt, contacts);
+    fn sync(&mut self, world: &PhysicsSync<'_>) {
+        self.0.sync(world);
     }
 
-    fn statics_changed(&mut self) {
-        self.0.statics_changed();
+    fn step(&mut self, step: &mut PhysicsStep<'_>) {
+        self.0.step(step);
+    }
+
+    fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {
+        self.0.write_back(world);
+    }
+
+    fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>) {
+        self.0.contacts(began);
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
     }
 
     fn fork(&self) -> Box<dyn Physics> {

@@ -84,7 +84,7 @@ pub(crate) struct Bodies {
     /// what it derives from the order and the kinds (each body's rank, the
     /// movers' grid) until then.
     pub(crate) order_epoch: u64,
-    /// The bodies an engine moved through [`StepBodies`](crate::StepBodies)
+    /// The bodies an engine moved through `touch_slot`
     /// besides the movers, once each.
     touched: Vec<u32>,
     is_touched: Vec<bool>,
@@ -149,6 +149,7 @@ impl Bodies {
     }
 
     /// Marks `slot` as moved by the engine, to be written back.
+    #[cfg(test)]
     pub(crate) fn touch_slot(&mut self, slot: usize) {
         if !self.is_touched[slot] {
             self.is_touched[slot] = true;

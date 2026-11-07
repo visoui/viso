@@ -46,8 +46,8 @@ use viso_math::Vec2;
 
 pub use super::entity::EntityId;
 use super::kit::Model;
-use super::kit::steer::{self, Control, Routes, Steer};
-use super::physics::{Arcade, Physics, PhysicsError, StepBodies};
+use super::kit::steer::{Control, Routes, Steer};
+use super::physics::{Arcade, Physics, PhysicsError, PhysicsStep, PhysicsSync, PhysicsWrite};
 use super::scene::SceneKey;
 use crate::storage::{
     Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, RowTemplate, Stamp, Store,
@@ -600,13 +600,6 @@ pub(crate) struct HookMark {
     breaks: usize,
 }
 
-/// What the physics step keeps between steps to reuse its buffers.
-#[derive(Debug, Default)]
-struct StepScratch {
-    bodies: Bodies,
-    contacts: ContactScratch,
-}
-
 /// A page holding `Tags` as `tagged` last read it.
 #[derive(Debug, Clone, Copy)]
 struct TagPage {
@@ -709,7 +702,6 @@ pub struct GameWorld {
     update_sinces: RefCell<Vec<Option<crate::storage::Stamp>>>,
     /// How the default writer sets the regions' activity, if it does.
     activity: Cell<Option<ActivityConfig>>,
-    step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
     breaks: RefCell<Vec<EntityId>>,
@@ -844,7 +836,6 @@ impl GameWorld {
             update_tables: RefCell::default(),
             update_sinces: RefCell::default(),
             activity: Cell::new(None),
-            step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
             tag_pages: RefCell::default(),
@@ -868,7 +859,7 @@ impl GameWorld {
     /// Steps the world with `engine` from now on.
     pub(super) fn set_physics(&self, engine: Box<dyn Physics>) {
         *self.physics.borrow_mut() = engine;
-        self.step.borrow_mut().bodies.invalidate();
+        self.physics.borrow_mut().reset();
     }
 
     /// Adds `inits` to what every fresh store gets, and applies them to
@@ -1382,7 +1373,7 @@ impl GameWorld {
         }
         self.rng.set(rng);
         self.tick.set(tick);
-        self.step.borrow_mut().bodies.invalidate();
+        self.physics.borrow_mut().reset();
         self.propagation.borrow_mut().valid = false;
         rebind
     }
@@ -1412,7 +1403,7 @@ impl GameWorld {
             if physics.is_none() || loaded.is_err() {
                 *engine = engine.fork();
             }
-            engine.statics_changed();
+            engine.reset();
             loaded
         };
         store.columns_into(
@@ -1422,7 +1413,6 @@ impl GameWorld {
         *self.store.borrow_mut() = store;
         self.restores.set(self.restores.get() + 1);
         self.templates.borrow_mut().clear();
-        self.step.borrow_mut().bodies.invalidate();
         self.propagation.borrow_mut().valid = false;
         self.rng.set(rng);
         self.truncate_breaks(0);
@@ -1893,52 +1883,32 @@ impl GameWorld {
 
     /// Steps the bodies `dt` seconds with the world's physics and appends
     /// the contacts that began to `began`, earlier in query order first in
-    /// each pair and pairs in query order. Behaviors steer the characters
-    /// first; then the physics moves the bodies and reports what overlaps;
-    /// then each mover faces its motion. Only what changed is written back.
+    /// each pair and pairs in query order: the engine reads the requests
+    /// stamped since its last step, steps, and writes back what it moved.
     pub(super) fn step(&self, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
         self.resolve_statics();
         let statics = self.statics.borrow();
         let mut store = self.store.borrow_mut();
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
-        let scratch = &mut *self.step.borrow_mut();
-        let b = &mut scratch.bodies;
-        b.load(&store, self.ids);
         let mut physics = self.physics.borrow_mut();
-        if b.blocks_reset {
-            physics.statics_changed();
-        } else if b.statics_changed {
-            physics.blocks_changed(&b.changed_blocks);
-        }
-        let order = core::mem::take(&mut b.order);
-        let movers = core::mem::take(&mut b.active);
-        let tagged = core::mem::take(&mut b.tagged);
-        if !order.is_empty() {
-            steer::steer(b, &movers, &tagged, dt, &self.rng);
-            scratch.contacts.pairs.clear();
-            let epoch = b.order_epoch;
-            physics.step(
-                &mut StepBodies {
-                    b,
-                    order: &order,
-                    movers: &movers,
-                    epoch,
-                    statics: &statics.resident,
-                    statics_epoch: statics.epoch,
-                },
-                dt,
-                &mut scratch.contacts.pairs,
-            );
-            steer::settle(b, &movers);
-            scratch.contacts.began(b, &order, epoch, began);
-        } else {
-            b.contacts.clear();
-        }
-        b.order = order;
-        b.active = movers;
-        b.tagged = tagged;
-        b.store_back(&mut store, self.ids);
+        physics.sync(&PhysicsSync {
+            store: &store,
+            ids: self.ids,
+            statics: &statics.resident,
+            statics_epoch: statics.epoch,
+        });
+        physics.step(&mut PhysicsStep {
+            dt,
+            rng: &self.rng,
+            statics: &statics.resident,
+            statics_epoch: statics.epoch,
+        });
+        physics.write_back(&mut PhysicsWrite {
+            store: &mut store,
+            ids: self.ids,
+        });
+        physics.contacts(began);
     }
 
     /// Loads the bodies, runs `f` on them in place of the step and writes
@@ -2252,9 +2222,9 @@ fn character_keys(store: &Store, ids: Ids) -> Vec<(u64, u32, EntityId)> {
 
 /// Scratch for finding the contacts of a step that began.
 #[derive(Debug, Default)]
-struct ContactScratch {
+pub(crate) struct ContactScratch {
     /// The overlapping pairs by place in query order.
-    pairs: Vec<(u32, u32)>,
+    pub(crate) pairs: Vec<(u32, u32)>,
     /// Each contact's identity and place in `pairs`.
     sorted: Vec<((EntityId, EntityId), u32)>,
     /// Whether each of `pairs` began.
@@ -2269,7 +2239,7 @@ struct ContactScratch {
 impl ContactScratch {
     /// Orders `pairs`, appends the ones the last step's contacts lack to
     /// `began` and makes them `b`'s contacts.
-    fn began(
+    pub(crate) fn began(
         &mut self,
         b: &mut Bodies,
         order: &[u32],

@@ -22,22 +22,28 @@ use alloc::sync::Arc;
 
 use super::grid::{Bounds, Grid, LiveGrid, bounds, cell_at};
 use super::level::StaticCell;
-use super::world::{BlockBox, Bodies, BodyKind, EntityId, GRAVITY, Removed, ResidentStatic};
+use core::cell::Cell;
+
+use super::kit::steer;
+use super::storage::Store;
+use super::world::{
+    BlockBox, Bodies, BodyKind, ContactScratch, EntityId, GRAVITY, Ids, Removed, ResidentStatic,
+};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::Determinism;
 
-/// A physics engine, stepping a world's bodies.
+/// A physics server: it keeps the bodies in its own layout and steps them.
 ///
-/// Every body is a box: a [`BodyKind::Character`] moves, a
-/// [`BodyKind::Block`] stands still and stops characters, and a
-/// [`BodyKind::Sensor`] stands still and stops nothing. The boxes of the
-/// resident static cells ([`StepBodies::statics`]) are blocks too, first in
-/// the order blocks stop a character, by cell and then box. Each step, a
-/// character's horizontal velocity is the `walk` its systems committed this
-/// tick and its `jump` adds to its vertical velocity
-/// ([`StepBodies::take_push`]); the engine moves it, sets whether a block
-/// holds it up, and reports the pairs that overlap.
+/// The body components (`Transform`, `Body`, `Collider`, `Velocity`,
+/// `Character`, `Steer`, …) are requests: a server reads them at
+/// [`sync`](Self::sync), on the pages stamped since its last sync, with the
+/// static cells added or removed. [`step`](Self::step) steps its own data;
+/// [`write_back`](Self::write_back) writes the bodies it moved back to their
+/// components, awake and moved ones only; [`contacts`](Self::contacts)
+/// reports the pairs whose contact began, a character with a sensor or
+/// another character, earlier in query order first in each pair and pairs in
+/// query order. A world calls the four in this order once a tick.
 pub trait Physics: fmt::Debug {
     /// The engine's name, for diagnostics.
     fn name(&self) -> &str;
@@ -46,23 +52,22 @@ pub trait Physics: fmt::Debug {
     /// or not at all.
     fn determinism(&self) -> Determinism;
 
-    /// Steps `bodies` `dt` seconds and appends each pair of bodies that
-    /// overlaps afterwards, a character with a sensor or another character,
-    /// by their places in [`StepBodies::order`], once each.
-    fn step(&mut self, bodies: &mut StepBodies<'_>, dt: f32, contacts: &mut Vec<(u32, u32)>);
+    /// Reads the requests: the body components on the pages stamped since
+    /// its last sync, all of them after [`reset`](Self::reset).
+    fn sync(&mut self, world: &PhysicsSync<'_>);
 
-    /// Forgets what it derived from the bodies that do not move: a block
-    /// was spawned, moved or removed, or the bodies were replaced.
-    fn statics_changed(&mut self) {}
+    /// Steps its bodies [`dt`](PhysicsStep::dt) seconds.
+    fn step(&mut self, step: &mut PhysicsStep<'_>);
 
-    /// Forgets what it derived from the block bodies at `slots`: each was
-    /// spawned, moved, resized, removed or read again in another place in
-    /// the order since the last step. Defaults to
-    /// [`statics_changed`](Self::statics_changed).
-    fn blocks_changed(&mut self, slots: &[u32]) {
-        let _ = slots;
-        self.statics_changed();
-    }
+    /// Writes the bodies the last step moved back to their components.
+    fn write_back(&mut self, world: &mut PhysicsWrite<'_>);
+
+    /// Appends the pairs whose contact began in the last step.
+    fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>);
+
+    /// Forgets what it read and derived from the world: the bodies were
+    /// replaced (a restore, another engine), so the next sync reads them all.
+    fn reset(&mut self);
 
     /// What it keeps between steps, for a snapshot to restore; `None` when it
     /// cannot be saved, which makes the snapshot degraded.
@@ -86,8 +91,7 @@ pub trait Physics: fmt::Debug {
     ///
     /// # Errors
     ///
-    /// State it cannot read, which leaves it as after
-    /// [`statics_changed`](Self::statics_changed).
+    /// State it cannot read, which leaves it as after [`reset`](Self::reset).
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
         let _ = state;
         Err(PhysicsError::new("this engine keeps no state to restore"))
@@ -96,6 +100,75 @@ pub trait Physics: fmt::Debug {
     /// A new engine of the same kind and settings, keeping nothing: the one
     /// a rebuilt game steps with.
     fn fork(&self) -> Box<dyn Physics>;
+}
+
+/// The world as a server reads it at its sync.
+pub struct PhysicsSync<'a> {
+    pub(super) store: &'a Store,
+    pub(super) ids: Ids,
+    pub(super) statics: &'a [ResidentStatic],
+    pub(super) statics_epoch: u64,
+}
+
+impl<'a> PhysicsSync<'a> {
+    /// The store: the body components, each page with its stamps.
+    pub fn store(&self) -> &'a Store {
+        self.store
+    }
+
+    /// The resident static cells, by cell: their boxes stop bodies, but for
+    /// those removed.
+    pub fn statics(&self) -> &'a [ResidentStatic] {
+        self.statics
+    }
+
+    /// Changes whenever [`statics`](Self::statics) does.
+    pub fn statics_epoch(&self) -> u64 {
+        self.statics_epoch
+    }
+}
+
+/// A step as a server takes it.
+pub struct PhysicsStep<'a> {
+    pub(super) dt: f32,
+    pub(super) rng: &'a Cell<u64>,
+    pub(super) statics: &'a [ResidentStatic],
+    pub(super) statics_epoch: u64,
+}
+
+impl<'a> PhysicsStep<'a> {
+    /// Its length in seconds.
+    pub fn dt(&self) -> f32 {
+        self.dt
+    }
+
+    /// The next draw of the world's random stream, which a snapshot keeps.
+    pub fn random(&mut self) -> u64 {
+        super::world::draw(self.rng)
+    }
+
+    /// The resident static cells, as at the sync.
+    pub fn statics(&self) -> &'a [ResidentStatic] {
+        self.statics
+    }
+
+    /// Changes whenever [`statics`](Self::statics) does.
+    pub fn statics_epoch(&self) -> u64 {
+        self.statics_epoch
+    }
+}
+
+/// Where a server writes its moved bodies back.
+pub struct PhysicsWrite<'a> {
+    pub(super) store: &'a mut Store,
+    pub(super) ids: Ids,
+}
+
+impl PhysicsWrite<'_> {
+    /// The store, its writes stamped at the physics step.
+    pub fn store(&mut self) -> &mut Store {
+        self.store
+    }
 }
 
 /// A physics engine's state that would not load.
@@ -168,139 +241,6 @@ impl fmt::Display for PhysicsTier {
 
 impl core::error::Error for PhysicsTier {}
 
-/// The bodies of a world as an engine steps them, by slot.
-pub struct StepBodies<'a> {
-    pub(super) b: &'a mut Bodies,
-    pub(super) order: &'a [u32],
-    pub(super) movers: &'a [u32],
-    pub(super) epoch: u64,
-    pub(super) statics: &'a [ResidentStatic],
-    pub(super) statics_epoch: u64,
-}
-
-impl<'a> StepBodies<'a> {
-    /// The live slots, in query order; the slice outlives a borrow of
-    /// the bodies, so an engine can walk it while it moves them.
-    #[inline]
-    pub fn order(&self) -> &'a [u32] {
-        self.order
-    }
-
-    /// The bodies that are not blocks, characters and sensors, followers
-    /// among them, in query order: what an engine walks each step, leaving
-    /// the blocks to its broadphase.
-    #[inline]
-    pub fn movers(&self) -> &'a [u32] {
-        self.movers
-    }
-
-    /// Changes whenever [`order`](Self::order) or a body's kind does: what an
-    /// engine derives from them holds while this does.
-    #[inline]
-    pub fn order_epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    /// The resident static cells, by cell: their boxes are blocks, before
-    /// every block body in the order blocks stop a character, but for those
-    /// removed, which stop nothing.
-    #[inline]
-    pub fn statics(&self) -> &'a [ResidentStatic] {
-        self.statics
-    }
-
-    /// Changes whenever [`statics`](Self::statics) does.
-    #[inline]
-    pub fn statics_epoch(&self) -> u64 {
-        self.statics_epoch
-    }
-
-    /// How many slots there are, live or free: one per body, kept while it
-    /// lives.
-    #[inline]
-    pub fn slots(&self) -> usize {
-        self.b.slots()
-    }
-
-    /// The entity at `slot`.
-    #[inline]
-    pub fn id(&self, slot: usize) -> EntityId {
-        self.b.id(slot)
-    }
-
-    /// The body at `slot`.
-    #[inline]
-    pub fn kind(&self, slot: usize) -> BodyKind {
-        self.b.kind[slot]
-    }
-
-    /// Its tags, one bit per tag variant.
-    #[inline]
-    pub fn tags(&self, slot: usize) -> u64 {
-        self.b.tags[slot]
-    }
-
-    /// Its half extents.
-    #[inline]
-    pub fn half_extents(&self, slot: usize) -> [f32; 3] {
-        self.b.half[slot]
-    }
-
-    /// Whether it is a child, which follows its parent: an engine does not
-    /// move it, and a move it makes is not kept.
-    #[inline]
-    pub fn is_follower(&self, slot: usize) -> bool {
-        self.b.follower[slot]
-    }
-
-    /// Its centre.
-    #[inline]
-    pub fn position(&self, slot: usize) -> [f32; 3] {
-        self.b.pos[slot]
-    }
-
-    /// Moves its centre to `to`.
-    #[inline]
-    pub fn set_position(&mut self, slot: usize, to: [f32; 3]) {
-        self.b.touch_slot(slot);
-        self.b.pos[slot] = to;
-    }
-
-    /// Its velocity.
-    #[inline]
-    pub fn velocity(&self, slot: usize) -> [f32; 3] {
-        self.b.vel[slot]
-    }
-
-    /// Sets its velocity.
-    #[inline]
-    pub fn set_velocity(&mut self, slot: usize, to: [f32; 3]) {
-        self.b.touch_slot(slot);
-        self.b.vel[slot] = to;
-    }
-
-    /// The `walk` (x, z) and `jump` (y) its systems committed for this step,
-    /// leaving none for the next.
-    #[inline]
-    pub fn take_push(&mut self, slot: usize) -> [f32; 3] {
-        self.b.touch_slot(slot);
-        core::mem::take(&mut self.b.push[slot])
-    }
-
-    /// Whether a block held it up at the last step.
-    #[inline]
-    pub fn on_floor(&self, slot: usize) -> bool {
-        self.b.floor[slot]
-    }
-
-    /// Sets whether a block holds it up.
-    #[inline]
-    pub fn set_on_floor(&mut self, slot: usize, on: bool) {
-        self.b.touch_slot(slot);
-        self.b.floor[slot] = on;
-    }
-}
-
 /// The built-in engine: characters fall at [`GRAVITY`] and blocks stop them
 /// axis by axis, vertical first, each against the blocks in allocation order;
 /// a block below sets `on_floor`. A character on the floor walking into a
@@ -321,6 +261,11 @@ impl<'a> StepBodies<'a> {
 #[derive(Debug, Default)]
 pub struct Arcade {
     bp: Broadphase,
+    /// Its mirror of the body components, synced page by page.
+    bodies: Bodies,
+    pairs: ContactScratch,
+    /// The contacts the last step began, until reported.
+    began: Vec<(EntityId, EntityId)>,
 }
 
 impl Physics for Arcade {
@@ -332,22 +277,64 @@ impl Physics for Arcade {
         Determinism::CrossPlatform
     }
 
-    fn statics_changed(&mut self) {
-        self.bp.fresh = false;
-        self.bp.pending.clear();
+    fn sync(&mut self, world: &PhysicsSync<'_>) {
+        let b = &mut self.bodies;
+        b.load(world.store, world.ids);
+        let bp = &mut self.bp;
+        if b.blocks_reset {
+            bp.forget_blocks();
+        } else if b.statics_changed {
+            bp.blocks_changed(&b.changed_blocks);
+        }
     }
 
-    fn blocks_changed(&mut self, slots: &[u32]) {
-        let bp = &mut self.bp;
-        if !bp.fresh {
-            return;
+    /// Behaviors steer the characters first; then a character meets only
+    /// the blocks the grid finds near its sweep along an axis, in allocation
+    /// order (should a block push it out of that sweep, every later block is
+    /// tested, so the outcome is that of testing every block in allocation
+    /// order); then each mover faces its motion.
+    fn step(&mut self, step: &mut PhysicsStep<'_>) {
+        let b = &mut self.bodies;
+        let order = core::mem::take(&mut b.order);
+        let movers = core::mem::take(&mut b.active);
+        let tagged = core::mem::take(&mut b.tagged);
+        if order.is_empty() {
+            b.contacts.clear();
+        } else {
+            let dt = step.dt;
+            steer::steer(b, &movers, &tagged, dt, step.rng);
+            self.pairs.pairs.clear();
+            let epoch = b.order_epoch;
+            let bp = &mut self.bp;
+            bp.prepare(b, &order, &movers, epoch);
+            bp.prepare_statics(step.statics, step.statics_epoch);
+            // A world without static cells steps as one never given any.
+            let contacts = &mut self.pairs.pairs;
+            if bp.static_count == 0 {
+                Arcade::sweep::<false>(bp, b, &order, &movers, dt, contacts);
+            } else {
+                Arcade::sweep::<true>(bp, b, &order, &movers, dt, contacts);
+            }
+            steer::settle(b, &movers);
+            self.pairs.began(b, &order, epoch, &mut self.began);
         }
-        bp.pending.extend_from_slice(slots);
-        // More than a rebuild costs: rebuild.
-        if bp.pending.len() > PENDING.max(bp.blocks.len()) {
-            bp.fresh = false;
-            bp.pending.clear();
-        }
+        b.order = order;
+        b.active = movers;
+        b.tagged = tagged;
+    }
+
+    fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {
+        self.bodies.store_back(world.store, world.ids);
+    }
+
+    fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>) {
+        began.append(&mut self.began);
+    }
+
+    fn reset(&mut self) {
+        self.bodies.invalidate();
+        self.bp.forget_blocks();
+        self.began.clear();
     }
 
     fn save(&self) -> Option<Vec<u8>> {
@@ -371,22 +358,6 @@ impl Physics for Arcade {
     fn fork(&self) -> Box<dyn Physics> {
         Box::new(Arcade::default())
     }
-
-    /// A character meets only the blocks the grid finds near its sweep along
-    /// an axis, in allocation order; should a block push it out of that
-    /// sweep, every later block is tested, so the outcome is that of testing
-    /// every block in allocation order.
-    fn step(&mut self, bodies: &mut StepBodies<'_>, dt: f32, contacts: &mut Vec<(u32, u32)>) {
-        let bp = &mut self.bp;
-        bp.prepare(bodies.b, bodies.order, bodies.movers, bodies.epoch);
-        bp.prepare_statics(bodies.statics, bodies.statics_epoch);
-        // A world without static cells steps as one never given any.
-        if bp.static_count == 0 {
-            self.sweep::<false>(bodies, dt, contacts);
-        } else {
-            self.sweep::<true>(bodies, dt, contacts);
-        }
-    }
 }
 
 impl Arcade {
@@ -394,13 +365,13 @@ impl Arcade {
     /// static box is resident.
     #[inline(never)]
     fn sweep<const STATICS: bool>(
-        &mut self,
-        bodies: &mut StepBodies<'_>,
+        bp: &mut Broadphase,
+        b: &mut Bodies,
+        order: &[u32],
+        movers: &[u32],
         dt: f32,
         contacts: &mut Vec<(u32, u32)>,
     ) {
-        let (b, order, movers) = (&mut *bodies.b, bodies.order, bodies.movers);
-        let bp = &mut self.bp;
         // Static boxes take the first ranks, the block bodies the rest.
         let total = bp.static_count as usize + order.len();
         for &slot in movers {
@@ -984,6 +955,26 @@ fn bits(v: [f32; 3]) -> [u32; 3] {
 }
 
 impl Broadphase {
+    /// Forgets what it derived from the bodies that do not move: a block
+    /// was spawned, moved or removed, or the bodies were replaced.
+    fn forget_blocks(&mut self) {
+        self.fresh = false;
+        self.pending.clear();
+    }
+
+    /// Notes the block bodies at `slots` changed since the last step: each
+    /// was spawned, moved, resized, removed or read again in another place.
+    fn blocks_changed(&mut self, slots: &[u32]) {
+        if !self.fresh {
+            return;
+        }
+        self.pending.extend_from_slice(slots);
+        // More than a rebuild costs: rebuild.
+        if self.pending.len() > PENDING.max(self.blocks.len()) {
+            self.forget_blocks();
+        }
+    }
+
     /// Ranks the live slots and, when the blocks moved or the cell size
     /// changed, regrids the blocks. The cell is the smallest power of two
     /// as wide as the widest character, so a character covers at most two

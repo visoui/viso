@@ -135,7 +135,9 @@ pub use history::{DEFAULT_HISTORY_BYTES, DEFAULT_HISTORY_SECONDS, ReplayError, R
 pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use level::{BakeCache, BakeError, Baked, Level, LevelCell, NoCache, StaticBox, StaticCell};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
-pub use physics::{Arcade, Physics, PhysicsError, PhysicsTier, StepBodies};
+pub use physics::{
+    Arcade, Physics, PhysicsError, PhysicsStep, PhysicsSync, PhysicsTier, PhysicsWrite,
+};
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
 pub use scene::{Scene, SceneKey};

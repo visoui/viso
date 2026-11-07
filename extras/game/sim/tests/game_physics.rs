@@ -11,8 +11,8 @@ use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{CollisionDelivery, Determinism, TargetProfile};
 use viso_game::kit::{Sfx, Sound};
 use viso_game::{
-    Arcade, BodyKind, GameError, GameSnapshot, InputTape, Physics, PhysicsError, Scheduler,
-    StepBodies,
+    Arcade, Character, EntityId, GameError, GameSnapshot, InputTape, Physics, PhysicsError,
+    PhysicsStep, PhysicsSync, PhysicsWrite, Scheduler, Transform,
 };
 
 fn origin() -> Origin {
@@ -217,6 +217,8 @@ struct Drift {
     steps: u32,
     saves: bool,
     tier: Determinism,
+    /// The characters its last sync read.
+    moving: Vec<EntityId>,
 }
 
 impl Drift {
@@ -225,6 +227,7 @@ impl Drift {
             steps: 0,
             saves,
             tier,
+            moving: Vec::new(),
         })
     }
 }
@@ -238,15 +241,30 @@ impl Physics for Drift {
         self.tier
     }
 
-    fn step(&mut self, bodies: &mut StepBodies<'_>, _dt: f32, _contacts: &mut Vec<(u32, u32)>) {
+    fn sync(&mut self, world: &PhysicsSync<'_>) {
+        self.moving.clear();
+        world
+            .store()
+            .each::<Character>(|id, _| self.moving.push(id));
+    }
+
+    fn step(&mut self, _step: &mut PhysicsStep<'_>) {
         self.steps += 1;
-        for &slot in bodies.order() {
-            let slot = slot as usize;
-            if bodies.kind(slot) == BodyKind::Character {
-                let [x, y, z] = bodies.position(slot);
-                bodies.set_position(slot, [x + self.steps as f32, y, z]);
+    }
+
+    fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {
+        let store = world.store();
+        for &id in &self.moving {
+            if let Some(mut t) = store.get_mut::<Transform>(id) {
+                t.at.x += self.steps as f32;
             }
         }
+    }
+
+    fn contacts(&mut self, _began: &mut Vec<(EntityId, EntityId)>) {}
+
+    fn reset(&mut self) {
+        self.moving.clear();
     }
 
     fn save(&self) -> Option<Vec<u8>> {
