@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::world;
@@ -471,9 +472,19 @@ fn a_character_walks_up_a_terrace_but_not_a_wall() {
 }
 
 /// The physics step without a broadphase: every character against every
-/// block in query order, every pair tested for contact.
-fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
+/// block (the static boxes, then the block bodies in query order), every
+/// pair tested for contact.
+fn reference_step(
+    b: &mut world::Bodies,
+    statics: &[Arc<crate::level::StaticCell>],
+    dt: f32,
+    began: &mut Vec<(EntityId, EntityId)>,
+) {
     let order = b.order.clone();
+    let boxes: Vec<_> = statics
+        .iter()
+        .flat_map(|c| c.boxes.iter().map(|x| (x.at, x.half)))
+        .collect();
     for &slot in &order {
         let slot = slot as usize;
         if b.kind[slot] != BodyKind::Character {
@@ -490,19 +501,25 @@ fn reference_step(b: &mut world::Bodies, dt: f32, began: &mut Vec<(EntityId, Ent
                 continue;
             }
             b.pos[slot][axis] += speed * dt;
-            for &other in &order {
-                let other = other as usize;
-                if b.kind[other] == BodyKind::Block && b.overlap(slot, other, axis) {
-                    let blocked = |b: &world::Bodies| {
-                        order.iter().any(|&o| {
-                            let o = o as usize;
-                            b.kind[o] == BodyKind::Block && b.overlap(slot, o, axis)
-                        })
-                    };
-                    if axis != 1 && b.step_up(slot, other, axis, blocked) {
+            let blocks: Vec<world::BlockBox> = boxes
+                .iter()
+                .copied()
+                .chain(
+                    order
+                        .iter()
+                        .map(|&o| o as usize)
+                        .filter(|&o| b.kind[o] == BodyKind::Block)
+                        .map(|o| (b.pos[o], b.half[o])),
+                )
+                .collect();
+            for &other in &blocks {
+                if b.overlap_box(slot, other, axis) {
+                    let blocked =
+                        |b: &world::Bodies| blocks.iter().any(|&o| b.overlap_box(slot, o, axis));
+                    if axis != 1 && b.step_up_box(slot, other, axis, blocked) {
                         continue;
                     }
-                    b.resolve(slot, other, axis, speed);
+                    b.resolve_box(slot, other, axis, speed);
                 }
             }
         }
@@ -595,8 +612,37 @@ fn random_desc(rng: &mut Lcg) -> Bundle {
     Bundle::new(kind, size).at(at)
 }
 
+/// A static cell of `n` random boxes, a floor among them now and then.
+fn random_statics(rng: &mut Lcg, n: usize) -> Arc<crate::level::StaticCell> {
+    let boxes = (0..n)
+        .map(|_| {
+            let desc = random_desc(rng);
+            crate::level::StaticBox {
+                at: desc.placed().unwrap_or_default(),
+                half: desc.half_extents().unwrap_or([0.5; 3]),
+            }
+        })
+        .collect();
+    Arc::new(crate::level::StaticCell {
+        boxes,
+        batches: Vec::new(),
+    })
+}
+
 #[test]
 fn the_grid_step_equals_testing_every_pair() {
+    grid_step_equals_testing_every_pair(false);
+}
+
+/// Static cells loaded, unloaded and replaced while characters walk among
+/// them and among block bodies step as if every static box were a block
+/// before every block body.
+#[test]
+fn the_grid_step_with_static_cells_equals_testing_every_pair() {
+    grid_step_equals_testing_every_pair(true);
+}
+
+fn grid_step_equals_testing_every_pair(statics: bool) {
     for seed in 0..12 {
         let mut rng = Lcg(seed);
         let fast = GameWorld::new(0);
@@ -604,6 +650,25 @@ fn the_grid_step_equals_testing_every_pair() {
         let mut began_fast = Vec::new();
         let mut began_slow = Vec::new();
         for tick in 0..240 {
+            if statics {
+                let change = match tick {
+                    0 => Some((Some((0, 0)), Some(random_statics(&mut rng, 30)))),
+                    1 => Some((Some((-1, 0)), Some(random_statics(&mut rng, 20)))),
+                    2 => Some((None, Some(random_statics(&mut rng, 10)))),
+                    120 => Some((Some((-1, 0)), None)),
+                    160 => Some((Some((0, 0)), Some(random_statics(&mut rng, 25)))),
+                    200 => Some((Some((3, 1)), Some(random_statics(&mut rng, 5)))),
+                    _ => None,
+                };
+                if let Some((cell, data)) = change {
+                    for world in [&fast, &slow] {
+                        match &data {
+                            Some(data) => world.load_static(cell, data.clone()),
+                            None => assert!(world.unload_static(cell)),
+                        }
+                    }
+                }
+            }
             // The same commands to both worlds: spawns early, then walks,
             // jumps, teleports into the level and removals.
             let ids = fast.entities();
@@ -667,7 +732,7 @@ fn the_grid_step_equals_testing_every_pair() {
                 world.commit();
             }
             fast.step(1.0 / 60.0, &mut began_fast);
-            slow.with_bodies(|b| reference_step(b, 1.0 / 60.0, &mut began_slow));
+            slow.with_bodies(|b, statics| reference_step(b, statics, 1.0 / 60.0, &mut began_slow));
             assert_eq!(
                 fast.revision().hash(),
                 slow.revision().hash(),

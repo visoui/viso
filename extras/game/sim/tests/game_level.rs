@@ -251,6 +251,9 @@ const CLIFF: Scene = Scene::new()
     );
     assert_eq!(
         level.cells[0].statics.boxes[0],
-        viso_game::level::Bounds::around([2.0, 1.0, 2.0], [2.0, 1.0, 2.0])
+        viso_game::StaticBox {
+            at: [2.0, 1.0, 2.0],
+            half: [2.0, 1.0, 2.0]
+        }
     );
 }

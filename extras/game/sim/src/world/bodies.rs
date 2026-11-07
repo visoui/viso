@@ -102,6 +102,9 @@ pub(crate) struct Bodies {
     written: Vec<u32>,
 }
 
+/// A block's box: its centre and half extents.
+pub(crate) type BlockBox = ([f32; 3], [f32; 3]);
+
 /// The stamps of the body columns of page `p`.
 fn stamps(table: &TableView<'_>, ids: Ids, p: usize) -> [Stamp; COLUMNS] {
     let cols = [
@@ -493,22 +496,42 @@ impl Bodies {
 
     /// Whether the slots overlap by more than nothing on `axis` and more than
     /// [`SKIN`] on the others.
+    #[inline]
     pub(crate) fn overlap(&self, a: usize, b: usize, axis: usize) -> bool {
+        self.overlap_at(a, &self.pos[b], &self.half[b], axis)
+    }
+
+    /// [`overlap`](Self::overlap) with the block box `(at, half)`.
+    #[inline]
+    pub(crate) fn overlap_box(&self, a: usize, (at, half): BlockBox, axis: usize) -> bool {
+        self.overlap_at(a, &at, &half, axis)
+    }
+
+    /// [`overlap`](Self::overlap) with the block box of centre `at` and
+    /// half extents `half`, read only as far as the test needs.
+    #[inline]
+    pub(crate) fn overlap_at(&self, a: usize, at: &[f32; 3], half: &[f32; 3], axis: usize) -> bool {
         (0..3).all(|i| {
-            let reach = self.half[a][i] + self.half[b][i];
+            let reach = self.half[a][i] + half[i];
             let reach = if i == axis { reach } else { reach - SKIN };
-            (self.pos[a][i] - self.pos[b][i]).abs() < reach
+            (self.pos[a][i] - at[i]).abs() < reach
         })
     }
 
-    /// Stops `slot`, moving at `speed` along `axis`, at the face of block
-    /// `other`; a block below sets `on_floor`.
-    pub(crate) fn resolve(&mut self, slot: usize, other: usize, axis: usize, speed: f32) {
-        let reach = self.half[slot][axis] + self.half[other][axis];
+    /// Stops `slot`, moving at `speed` along `axis`, at the face of the
+    /// block box `(at, half)`; a block below sets `on_floor`.
+    pub(crate) fn resolve_box(
+        &mut self,
+        slot: usize,
+        (at, half): BlockBox,
+        axis: usize,
+        speed: f32,
+    ) {
+        let reach = self.half[slot][axis] + half[axis];
         if speed > 0.0 {
-            self.pos[slot][axis] = self.pos[other][axis] - reach;
+            self.pos[slot][axis] = at[axis] - reach;
         } else {
-            self.pos[slot][axis] = self.pos[other][axis] + reach;
+            self.pos[slot][axis] = at[axis] + reach;
             if axis == 1 {
                 self.floor[slot] = true;
             }
@@ -517,31 +540,31 @@ impl Bodies {
     }
 
     /// Lifts `slot`, standing on the floor and moving along the horizontal
-    /// `axis` into block `other`, onto the block's top when the ledge is no
-    /// higher than [`STEP_UP`] (or half the character's height) and
+    /// `axis` into the block box `(at, half)`, onto its top when the ledge
+    /// is no higher than [`STEP_UP`] (or half the character's height) and
     /// `blocked`, asked with it lifted, finds no block overlapping it there;
     /// whether it did.
-    pub(crate) fn step_up(
+    pub(crate) fn step_up_box(
         &mut self,
         slot: usize,
-        other: usize,
+        (at, other): BlockBox,
         axis: usize,
         blocked: impl FnOnce(&Self) -> bool,
     ) -> bool {
         // Over the ledge by no more than the skin, it would not stand on it.
-        let reach = self.half[slot][axis] + self.half[other][axis];
-        let depth = reach - (self.pos[slot][axis] - self.pos[other][axis]).abs();
+        let reach = self.half[slot][axis] + other[axis];
+        let depth = reach - (self.pos[slot][axis] - at[axis]).abs();
         if !self.floor[slot] || depth <= SKIN {
             return false;
         }
         let half = self.half[slot][1];
         let feet = self.pos[slot][1] - half;
-        let rise = self.pos[other][1] + self.half[other][1] - feet;
+        let rise = at[1] + other[1] - feet;
         if !(rise > 0.0 && rise <= STEP_UP.min(half)) {
             return false;
         }
         let from = self.pos[slot][1];
-        self.pos[slot][1] = self.pos[other][1] + (half + self.half[other][1]);
+        self.pos[slot][1] = at[1] + (half + other[1]);
         if blocked(self) {
             self.pos[slot][1] = from;
             return false;

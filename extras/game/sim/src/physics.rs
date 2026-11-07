@@ -17,8 +17,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use alloc::sync::Arc;
+
 use super::grid::{Bounds, Grid, bounds, cell_at};
-use super::world::{Bodies, BodyKind, EntityId, GRAVITY};
+use super::level::StaticCell;
+use super::world::{BlockBox, Bodies, BodyKind, EntityId, GRAVITY};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::Determinism;
@@ -27,7 +30,9 @@ use viso_behavior::native::Determinism;
 ///
 /// Every body is a box: a [`BodyKind::Character`] moves, a
 /// [`BodyKind::Block`] stands still and stops characters, and a
-/// [`BodyKind::Sensor`] stands still and stops nothing. Each step, a
+/// [`BodyKind::Sensor`] stands still and stops nothing. The boxes of the
+/// resident static cells ([`StepBodies::statics`]) are blocks too, first in
+/// the order blocks stop a character, by cell and then box. Each step, a
 /// character's horizontal velocity is the `walk` its systems committed this
 /// tick and its `jump` adds to its vertical velocity
 /// ([`StepBodies::take_push`]); the engine moves it, sets whether a block
@@ -159,6 +164,8 @@ pub struct StepBodies<'a> {
     pub(super) order: &'a [u32],
     pub(super) movers: &'a [u32],
     pub(super) epoch: u64,
+    pub(super) statics: &'a [Arc<StaticCell>],
+    pub(super) statics_epoch: u64,
 }
 
 impl<'a> StepBodies<'a> {
@@ -182,6 +189,19 @@ impl<'a> StepBodies<'a> {
     #[inline]
     pub fn order_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// The resident static cells, by cell: their boxes are blocks, before
+    /// every block body in the order blocks stop a character.
+    #[inline]
+    pub fn statics(&self) -> &'a [Arc<StaticCell>] {
+        self.statics
+    }
+
+    /// Changes whenever [`statics`](Self::statics) does.
+    #[inline]
+    pub fn statics_epoch(&self) -> u64 {
+        self.statics_epoch
     }
 
     /// How many slots there are, live or free: one per body, kept while it
@@ -278,7 +298,9 @@ impl<'a> StepBodies<'a> {
 /// without fused operations, so it reproduces on every Tier-1 target.
 ///
 /// A uniform grid finds each body's neighbours: the blocks a character's
-/// sweep may meet, regridded only when a block changes, and the sensors and
+/// sweep may meet, regridded only when a block body changes (each resident
+/// static cell has its own grid, made when the cell becomes resident and
+/// dropped when it leaves), and the sensors and
 /// characters it may touch, regridded when one enters other cells. It walks
 /// the characters and sensors only; a character that came to rest among
 /// unchanged blocks rests again without a sweep, and movers that did not
@@ -330,9 +352,32 @@ impl Physics for Arcade {
     /// sweep, every later block is tested, so the outcome is that of testing
     /// every block in allocation order.
     fn step(&mut self, bodies: &mut StepBodies<'_>, dt: f32, contacts: &mut Vec<(u32, u32)>) {
+        let bp = &mut self.bp;
+        bp.prepare(bodies.b, bodies.order, bodies.movers, bodies.epoch);
+        bp.prepare_statics(bodies.statics, bodies.statics_epoch);
+        // A world without static cells steps as one never given any.
+        if bp.static_count == 0 {
+            self.sweep::<false>(bodies, dt, contacts);
+        } else {
+            self.sweep::<true>(bodies, dt, contacts);
+        }
+    }
+}
+
+impl Arcade {
+    /// The step after the broadphase is prepared, `STATICS` whether any
+    /// static box is resident.
+    #[inline(never)]
+    fn sweep<const STATICS: bool>(
+        &mut self,
+        bodies: &mut StepBodies<'_>,
+        dt: f32,
+        contacts: &mut Vec<(u32, u32)>,
+    ) {
         let (b, order, movers) = (&mut *bodies.b, bodies.order, bodies.movers);
         let bp = &mut self.bp;
-        bp.prepare(b, order, movers, bodies.epoch);
+        // Static boxes take the first ranks, the block bodies the rest.
+        let total = bp.static_count as usize + order.len();
         for &slot in movers {
             let slot = slot as usize;
             if b.kind[slot] != BodyKind::Character || b.follower[slot] {
@@ -351,7 +396,7 @@ impl Physics for Arcade {
                 && bits(r.vel) == bits(vel_in)
                 && bits(r.half) == bits(b.half[slot])
                 && r.dt.to_bits() == dt.to_bits()
-                && bp.same_blocks(b, order, slot, &r)
+                && bp.same_blocks::<STATICS>(b, order, slot, &r)
             {
                 b.floor[slot] = r.floor;
                 continue;
@@ -376,15 +421,33 @@ impl Physics for Arcade {
                 core::array::from_fn(|i| start.0[i].min(end.0[i])),
                 core::array::from_fn(|i| start.1[i].max(end.1[i])),
             );
-            bp.blocks_near(b, order, region);
+            bp.blocks_near::<STATICS>(b, order, region);
             let Broadphase {
                 blocks,
                 rank: ranks,
                 found,
                 near,
                 lift,
+                statics,
+                flat,
+                extents,
+                coarse,
+                static_count,
+                block_bodies,
+                scratch,
                 ..
             } = &mut *bp;
+            let all = Blocks::<STATICS> {
+                grid: blocks,
+                rank: ranks,
+                statics,
+                flat,
+                extents,
+                coarse,
+                static_count: *static_count,
+                block_bodies: *block_bodies,
+                order,
+            };
             let mut swept = true;
             for axis in [1, 0, 2] {
                 let speed = vel[axis];
@@ -395,18 +458,18 @@ impl Physics for Arcade {
                 let (low, high) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
                 let mut rest = 0;
                 if swept {
-                    rest = order.len();
+                    rest = total;
                     for &rank in found.iter() {
-                        let other = order[rank as usize] as usize;
-                        if b.overlap(slot, other, axis) {
-                            if axis != 1 && step_up(b, blocks, lift, order, slot, other, axis) {
+                        if all.overlaps(b, slot, rank, axis) {
+                            let other = all.at(b, rank);
+                            if axis != 1 && all.step_up(b, lift, slot, other, axis) {
                                 // Lifted clear of every block: the axes
                                 // left test every block at the new height.
                                 swept = false;
-                                rest = order.len();
+                                rest = total;
                                 break;
                             }
-                            b.resolve(slot, other, axis, speed);
+                            b.resolve_box(slot, other, axis, speed);
                             if !(low..=high).contains(&b.pos[slot][axis]) {
                                 swept = false;
                                 rest = rank as usize + 1;
@@ -420,18 +483,18 @@ impl Physics for Arcade {
                 // the next block it meets is the lowest-ranked one of those
                 // around it now.
                 let mut cursor = rest;
-                'scan: while cursor < order.len() {
+                'scan: while cursor < total {
                     let around = bounds(b.pos[slot], b.half[slot]);
-                    blocks_in(blocks, ranks, b, order, around, near);
+                    all.near(b, around, scratch, near);
                     let from = near.partition_point(|&r| (r as usize) < cursor);
                     for &rank in &near[from..] {
-                        let other = order[rank as usize] as usize;
-                        if b.overlap(slot, other, axis) {
-                            if axis != 1 && step_up(b, blocks, lift, order, slot, other, axis) {
+                        if all.overlaps(b, slot, rank, axis) {
+                            let other = all.at(b, rank);
+                            if axis != 1 && all.step_up(b, lift, slot, other, axis) {
                                 swept = false;
                                 break 'scan;
                             }
-                            b.resolve(slot, other, axis, speed);
+                            b.resolve_box(slot, other, axis, speed);
                             cursor = rank as usize + 1;
                             continue 'scan;
                         }
@@ -455,7 +518,7 @@ impl Physics for Arcade {
                     dt,
                     floor: b.floor[slot],
                     blocks: bp.blocks_gen,
-                    near: near_hash(b, order, &bp.found),
+                    near: bp.near_hash(b, order),
                 });
             }
         }
@@ -572,6 +635,207 @@ struct Broadphase {
     /// By slot: the step a character last came to rest in, while the
     /// blocks are those it rested among.
     rest: Vec<Option<Rest>>,
+    /// The resident static cells' grids, by cell, at the epoch
+    /// `statics_epoch` and the cell size `statics_cell`.
+    statics: Vec<StaticGrid>,
+    statics_epoch: Option<u64>,
+    statics_cell: f32,
+    /// How many static boxes there are: the block bodies' ranks start there.
+    static_count: u32,
+    /// Every static box by rank: a cell's arrival or departure copies them,
+    /// sparing the step a search per block it meets.
+    flat: Vec<BlockBox>,
+    /// Each static grid's bounds, by cell, and past [`LINEAR`] grids the
+    /// grids by their bounds at [`COARSE`] metres.
+    extents: Vec<Bounds>,
+    coarse: Grid,
+    /// How many block bodies the blocks grid holds.
+    block_bodies: usize,
+    scratch: NearScratch,
+}
+
+/// The cell size of the grid over the static cells' grids.
+const COARSE: f32 = 32.0;
+
+/// The most resident static cells a query tests one by one rather than
+/// through the coarse grid.
+const LINEAR: usize = 64;
+
+/// Scratch for a query of every block: the static grids it meets, and one
+/// grid's boxes.
+#[derive(Debug, Default)]
+struct NearScratch {
+    grids: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+/// A resident static cell's boxes, gridded.
+#[derive(Debug)]
+struct StaticGrid {
+    data: Arc<StaticCell>,
+    grid: Grid,
+    /// Its first box's rank.
+    base: u32,
+    /// The box holding its boxes' padded boxes.
+    bounds: Bounds,
+}
+
+impl StaticGrid {
+    fn new(data: Arc<StaticCell>, cell: f32) -> StaticGrid {
+        let mut grid = Grid::default();
+        grid.clear(cell);
+        let mut all: Bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for (i, b) in data.boxes.iter().enumerate() {
+            let (lo, hi) = bounds(b.at, b.half);
+            grid.insert(i as u32, (lo, hi));
+            all = (
+                core::array::from_fn(|k| all.0[k].min(lo[k])),
+                core::array::from_fn(|k| all.1[k].max(hi[k])),
+            );
+        }
+        grid.finish();
+        StaticGrid {
+            data,
+            grid,
+            base: 0,
+            bounds: all,
+        }
+    }
+
+    fn meets(&self, (lo, hi): Bounds) -> bool {
+        (0..3).all(|k| lo[k] <= self.bounds.1[k] && self.bounds.0[k] <= hi[k])
+    }
+
+    /// The ranks of its boxes near `region`, which meets its bounds, every
+    /// box when the region is too large to query, appended to `out`
+    /// unsorted.
+    fn query(&self, region: Bounds, scratch: &mut Vec<u32>, out: &mut Vec<u32>) {
+        scratch.clear();
+        if self.grid.query(region, scratch) {
+            out.extend(scratch.iter().map(|&i| self.base + i));
+        } else {
+            out.extend((0..self.data.boxes.len() as u32).map(|i| self.base + i));
+        }
+    }
+}
+
+/// Every block a character meets: the static boxes, ranked first by cell
+/// and box, then the block bodies in allocation order; `STATICS` whether
+/// there are static boxes.
+struct Blocks<'s, const STATICS: bool> {
+    grid: &'s Grid,
+    rank: &'s [u32],
+    statics: &'s [StaticGrid],
+    flat: &'s [BlockBox],
+    extents: &'s [Bounds],
+    coarse: &'s Grid,
+    static_count: u32,
+    block_bodies: usize,
+    order: &'s [u32],
+}
+
+impl<const STATICS: bool> Blocks<'_, STATICS> {
+    /// The box of the block at `rank`.
+    #[inline]
+    fn at(&self, b: &Bodies, rank: u32) -> BlockBox {
+        let s = self.static_count;
+        if !STATICS || rank >= s {
+            let slot = self.order[(rank - s) as usize] as usize;
+            return (b.pos[slot], b.half[slot]);
+        }
+        self.flat[rank as usize]
+    }
+
+    /// Whether `slot`, moving along `axis`, overlaps the block at `rank`.
+    #[inline]
+    fn overlaps(&self, b: &Bodies, slot: usize, rank: u32, axis: usize) -> bool {
+        let s = self.static_count;
+        if !STATICS || rank >= s {
+            b.overlap(slot, self.order[(rank - s) as usize] as usize, axis)
+        } else {
+            let (at, half) = &self.flat[rank as usize];
+            b.overlap_at(slot, at, half, axis)
+        }
+    }
+
+    /// The ranks of the blocks near `region`, every block when the region is
+    /// too large to query, ascending and once each, into `out`.
+    fn near(&self, b: &Bodies, region: Bounds, scratch: &mut NearScratch, out: &mut Vec<u32>) {
+        if !STATICS {
+            blocks_in(self.grid, self.rank, b, self.order, region, out);
+            return;
+        }
+        out.clear();
+        let NearScratch { grids, ids } = scratch;
+        grids.clear();
+        let (lo, hi) = region;
+        let meets = |e: &Bounds| (0..3).all(|k| lo[k] <= e.1[k] && e.0[k] <= hi[k]);
+        if self.statics.len() <= LINEAR {
+            let hits = self.extents.iter().enumerate().filter(|(_, e)| meets(e));
+            grids.extend(hits.map(|(i, _)| i as u32));
+        } else {
+            if !self.coarse.query(region, grids) {
+                grids.clear();
+                grids.extend(0..self.statics.len() as u32);
+            }
+            grids.sort_unstable();
+            grids.dedup();
+            grids.retain(|&g| meets(&self.extents[g as usize]));
+        }
+        for &g in grids.iter() {
+            self.statics[g as usize].query(region, ids, out);
+        }
+        out.sort_unstable();
+        out.dedup();
+        if self.block_bodies > 0 {
+            blocks_in(self.grid, self.rank, b, self.order, region, ids);
+            // The block bodies' ranks come sorted, after every static one.
+            out.extend(ids.iter().map(|&r| r + self.static_count));
+        }
+    }
+
+    /// [`Bodies::step_up_box`], testing the blocks around the lifted
+    /// character, every block when there are too many cells.
+    fn step_up(
+        &self,
+        b: &mut Bodies,
+        lift: &mut Vec<u32>,
+        slot: usize,
+        other: BlockBox,
+        axis: usize,
+    ) -> bool {
+        b.step_up_box(slot, other, axis, |b| {
+            let around = bounds(b.pos[slot], b.half[slot]);
+            for g in self.statics.iter().filter(|_| STATICS) {
+                if !g.meets(around) {
+                    continue;
+                }
+                lift.clear();
+                let hit = |i: u32| {
+                    let x = g.data.boxes[i as usize];
+                    b.overlap_box(slot, (x.at, x.half), axis)
+                };
+                let blocked = if g.grid.query(around, lift) {
+                    lift.iter().any(|&i| hit(i))
+                } else {
+                    (0..g.data.boxes.len() as u32).any(hit)
+                };
+                if blocked {
+                    return true;
+                }
+            }
+            lift.clear();
+            let candidates: &[u32] = if self.grid.query(around, lift) {
+                lift
+            } else {
+                self.order
+            };
+            candidates.iter().any(|&o| {
+                let o = o as usize;
+                b.kind[o] == BodyKind::Block && b.overlap(slot, o, axis)
+            })
+        })
+    }
 }
 
 /// A character's step that left it as it found it: from `pos` at `vel`,
@@ -589,22 +853,6 @@ struct Rest {
     half: [f32; 3],
     dt: f32,
     floor: bool,
-}
-
-/// A hash of the blocks at ranks `found`, in their order: which they are,
-/// where and how large, what a rest among them depends on.
-fn near_hash(b: &Bodies, order: &[u32], found: &[u32]) -> u64 {
-    let mut h = FNV_OFFSET;
-    let mut mix = |v: u64| h = (h ^ v).wrapping_mul(FNV_PRIME);
-    for &rank in found {
-        let s = order[rank as usize] as usize;
-        let id = b.ids[s];
-        mix(u64::from(id.index()) | (u64::from(id.generation()) << 32));
-        for v in bits(b.pos[s]).into_iter().chain(bits(b.half[s])) {
-            mix(u64::from(v));
-        }
-    }
-    h
 }
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -649,10 +897,12 @@ impl Broadphase {
         self.blocks_gen += 1;
         self.cell = cell;
         self.blocks.clear(cell);
+        self.block_bodies = 0;
         for &slot in order {
             let s = slot as usize;
             if b.kind[s] == BodyKind::Block {
                 self.blocks.insert(slot, bounds(b.pos[s], b.half[s]));
+                self.block_bodies += 1;
             }
         }
         self.blocks.finish();
@@ -703,12 +953,18 @@ impl Broadphase {
 
     /// Whether the blocks around a rest are those it was recorded among: at
     /// once if none was regridded since, else by looking again.
-    fn same_blocks(&mut self, b: &Bodies, order: &[u32], slot: usize, r: &Rest) -> bool {
+    fn same_blocks<const STATICS: bool>(
+        &mut self,
+        b: &Bodies,
+        order: &[u32],
+        slot: usize,
+        r: &Rest,
+    ) -> bool {
         if r.blocks == self.blocks_gen {
             return true;
         }
-        self.blocks_near(b, order, r.region);
-        if near_hash(b, order, &self.found) != r.near {
+        self.blocks_near::<STATICS>(b, order, r.region);
+        if self.near_hash(b, order) != r.near {
             return false;
         }
         if let Some(rest) = &mut self.rest[slot] {
@@ -719,8 +975,90 @@ impl Broadphase {
 
     /// The ranks of the blocks near `region`, every block when the region is
     /// too large to query, ascending and once each, into `found`.
-    fn blocks_near(&mut self, b: &Bodies, order: &[u32], region: Bounds) {
-        blocks_in(&self.blocks, &self.rank, b, order, region, &mut self.found);
+    fn blocks_near<const STATICS: bool>(&mut self, b: &Bodies, order: &[u32], region: Bounds) {
+        let all = Blocks::<STATICS> {
+            grid: &self.blocks,
+            rank: &self.rank,
+            statics: &self.statics,
+            flat: &self.flat,
+            extents: &self.extents,
+            coarse: &self.coarse,
+            static_count: self.static_count,
+            block_bodies: self.block_bodies,
+            order,
+        };
+        all.near(b, region, &mut self.scratch, &mut self.found);
+    }
+
+    /// A hash of the blocks at the ranks in `found`, in their order: which
+    /// they are, where and how large, what a rest among them depends on.
+    fn near_hash(&self, b: &Bodies, order: &[u32]) -> u64 {
+        let mut h = FNV_OFFSET;
+        let mut mix = |v: u64| h = (h ^ v).wrapping_mul(FNV_PRIME);
+        let s = self.static_count;
+        for &rank in &self.found {
+            let (at, half) = if rank < s {
+                // A static box stays put while its cell is resident.
+                mix(u64::MAX - u64::from(rank));
+                self.flat[rank as usize]
+            } else {
+                let slot = order[(rank - s) as usize] as usize;
+                let id = b.ids[slot];
+                mix(u64::from(id.index()) | (u64::from(id.generation()) << 32));
+                (b.pos[slot], b.half[slot])
+            };
+            for v in bits(at).into_iter().chain(bits(half)) {
+                mix(u64::from(v));
+            }
+        }
+        h
+    }
+
+    /// Grids the resident static cells at the step's cell size: a cell kept
+    /// resident keeps its grid, one that arrives is gridded, one that left
+    /// is dropped. A change makes every rest look again at its blocks.
+    fn prepare_statics(&mut self, statics: &[Arc<StaticCell>], epoch: u64) {
+        if self.statics_epoch == Some(epoch) && self.statics_cell == self.cell {
+            return;
+        }
+        let cell = self.cell;
+        let regrid = self.statics_cell != cell;
+        let mut old = core::mem::take(&mut self.statics);
+        let mut base = 0;
+        for data in statics {
+            let kept = if regrid {
+                None
+            } else {
+                old.iter().position(|g| Arc::ptr_eq(&g.data, data))
+            };
+            let mut g = match kept {
+                Some(i) => old.swap_remove(i),
+                None => StaticGrid::new(data.clone(), cell),
+            };
+            g.base = base;
+            base += data.boxes.len() as u32;
+            self.statics.push(g);
+        }
+        self.static_count = base;
+        self.flat.clear();
+        for g in &self.statics {
+            self.flat
+                .extend(g.data.boxes.iter().map(|x| (x.at, x.half)));
+        }
+        self.extents.clear();
+        self.extents.extend(self.statics.iter().map(|g| g.bounds));
+        self.coarse.clear(COARSE);
+        if self.statics.len() > LINEAR {
+            for (i, g) in self.statics.iter().enumerate() {
+                if !g.data.boxes.is_empty() {
+                    self.coarse.insert(i as u32, g.bounds);
+                }
+            }
+        }
+        self.coarse.finish();
+        self.statics_epoch = Some(epoch);
+        self.statics_cell = cell;
+        self.blocks_gen += 1;
     }
 }
 
@@ -748,29 +1086,4 @@ fn blocks_in(
     }
     out.sort_unstable();
     out.dedup();
-}
-
-/// [`Bodies::step_up`], testing the blocks of `blocks` around the lifted
-/// character, every block of `order` when there are too many cells.
-fn step_up(
-    b: &mut Bodies,
-    blocks: &Grid,
-    lift: &mut Vec<u32>,
-    order: &[u32],
-    slot: usize,
-    other: usize,
-    axis: usize,
-) -> bool {
-    b.step_up(slot, other, axis, |b| {
-        lift.clear();
-        let candidates: &[u32] = if blocks.query(bounds(b.pos[slot], b.half[slot]), lift) {
-            lift
-        } else {
-            order
-        };
-        candidates.iter().any(|&o| {
-            let o = o as usize;
-            b.kind[o] == BodyKind::Block && b.overlap(slot, o, axis)
-        })
-    })
 }

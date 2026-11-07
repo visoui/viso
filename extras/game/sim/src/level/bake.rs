@@ -6,14 +6,11 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use viso_behavior::native::{ModelRef, NativeValue, Obj};
+use viso_behavior::native::{NativeValue, Obj};
 use viso_behavior::{ChunkKind, Instance, Module, Vm};
 use viso_ende::Encoder;
 
-use super::{
-    BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, StaticBatch, StaticCell,
-    StaticMesh,
-};
+use super::{BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, StaticCell};
 use crate::scene::{Scene, SceneItem};
 use crate::storage::{Hasher, RegionGrid};
 use crate::world::{Bundle, GameWorld};
@@ -217,31 +214,16 @@ fn bake_cell(
         entities: items.entities.len() as u32,
     };
 
-    let mut statics = StaticCell::default();
-    let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = BTreeMap::new();
-    for (i, bundle) in items.statics.iter().enumerate() {
-        let at = bundle.placed().unwrap_or_default();
-        let half = bundle.half_extents().unwrap_or([0.5; 3]);
-        let b = Bounds::around(at, half);
-        statics.boxes.push(b);
-        bounds = bounds.union(b);
-        let mesh = match bundle.asset_id() {
-            0 => StaticMesh::Kit(bundle.drawn_as()),
-            asset => StaticMesh::Asset(ModelRef(asset)),
-        };
-        by_mesh.entry(mesh).or_default().push(i as u32);
-    }
-    let hlod = by_mesh
-        .values()
-        .map(|boxes| {
-            boxes.iter().fold(Bounds::EMPTY, |acc, &b| {
-                acc.union(statics.boxes[b as usize])
+    let statics = StaticCell::of(items.statics.iter().copied());
+    bounds = bounds.union(statics.bounds());
+    let hlod = statics
+        .batches
+        .iter()
+        .map(|batch| {
+            batch.boxes.iter().fold(Bounds::EMPTY, |acc, &b| {
+                acc.union(statics.boxes[b as usize].bounds())
             })
         })
-        .collect();
-    statics.batches = by_mesh
-        .into_iter()
-        .map(|(mesh, boxes)| StaticBatch { mesh, boxes })
         .collect();
     Ok(LevelCell {
         cell,

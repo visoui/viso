@@ -61,10 +61,12 @@ mod handle;
 mod query;
 mod records;
 mod slots;
+mod statics;
 
 pub use slots::{RenderSlot, RenderSlots};
+pub use statics::{StaticCellKey, StaticCells};
 
-pub(crate) use bodies::Bodies;
+pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
     Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
     NOBODY, Parent, Tags, Transform, Velocity,
@@ -508,6 +510,9 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         ..ids
     };
     s.register_resource::<Contacts>();
+    // Registered, so a revision decoded into a world yet to load a static
+    // cell keeps its resident set; it saves nothing until one is loaded.
+    s.register_resource::<StaticCells>();
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
@@ -624,6 +629,8 @@ pub struct GameWorld {
     /// The bundles spawned lately, most recent first, each with the
     /// template its spawns copy.
     templates: RefCell<Vec<SpawnTemplate>>,
+    /// The static cells' data, and the resident ones as the step reads them.
+    statics: RefCell<statics::StaticLibrary>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -740,6 +747,7 @@ impl GameWorld {
             physics_scratch: RefCell::default(),
             spawn_scratch: RefCell::default(),
             templates: RefCell::default(),
+            statics: RefCell::default(),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
@@ -1715,6 +1723,8 @@ impl GameWorld {
     /// first; then the physics moves the bodies and reports what overlaps;
     /// then each mover faces its motion. Only what changed is written back.
     pub(super) fn step(&self, dt: f32, began: &mut Vec<(EntityId, EntityId)>) {
+        self.resolve_statics();
+        let statics = self.statics.borrow();
         let mut store = self.store.borrow_mut();
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
@@ -1738,6 +1748,8 @@ impl GameWorld {
                     order: &order,
                     movers: &movers,
                     epoch,
+                    statics: &statics.resident,
+                    statics_epoch: statics.epoch,
                 },
                 dt,
                 &mut scratch.contacts.pairs,
@@ -1756,13 +1768,19 @@ impl GameWorld {
     /// Loads the bodies, runs `f` on them in place of the step and writes
     /// back what it changed, as a test steps a reference engine.
     #[cfg(test)]
-    pub(super) fn with_bodies(&self, f: impl FnOnce(&mut Bodies)) {
+    pub(super) fn with_bodies(
+        &self,
+        f: impl FnOnce(&mut Bodies, &[Arc<crate::level::StaticCell>]),
+    ) {
         let mut store = self.store.borrow_mut();
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
         let mut b = Bodies::default();
         b.load(&store, self.ids);
-        f(&mut b);
+        drop(store);
+        self.resolve_statics();
+        f(&mut b, &self.statics.borrow().resident);
+        let mut store = self.store.borrow_mut();
         for slot in 0..b.slots() {
             b.touch_slot(slot);
         }

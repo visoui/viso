@@ -7,19 +7,24 @@
 //! - `herd`: 100k entities whose `Pos` a `.vs` system moves every tick (the
 //!   lowered build), a world written everywhere.
 //!
-//! `statics/cells64` is `statics` grouped by 64-metre cells. `herd`'s `Pos`
+//! `statics/cells64` is `statics` grouped by 64-metre cells, and
+//! `statics/static64` the same blocks as static cells of 64 metres, outside
+//! the store: what its tick, hash and snapshot cost no longer grows with the
+//! blocks. `herd`'s `Pos`
 //! is no world position, so its rows stay in one region whatever the cell
 //! (and its lowered build is for the module without one).
 //!
 //! These are the numbers the paged world is measured against.
 //! Run release: `cargo bench -p viso-game --bench game_baseline`.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use viso_behavior::{Budget, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
-use viso_game::Scheduler;
+use viso_game::{Scheduler, StaticBox, StaticCell};
 
 #[rustfmt::skip]
 #[path = "../tests/native/herd.rs"]
@@ -49,7 +54,51 @@ export system Level implements Startup + FixedUpdate {
 }
 "#;
 
+/// `statics` without its blocks: the characters alone.
+const CHARACTERS: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag};
+import viso::math::Vec3F32;
+
+export system Level implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        for i in 0..1000 {
+            let at = Vec3F32::new(((i * 37) % 317) as F32 + 0.25f32, 1.4f32, ((i * 101) % 315) as F32);
+            cx.spawn(Bundle::player().at(at).tag(GameTag::enemy));
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        let speed = if frame.tick() % 120 < 60 { 1.5 } else { -1.5 };
+        for id in frame.world.tagged(GameTag::enemy) { frame.world.walk(id, speed, speed * 0.5); }
+    }
+}
+"#;
+
+/// `statics`' 100k blocks as static cells of `cell` metres.
+fn static_cells(cell: f32) -> Vec<((i32, i32), Arc<StaticCell>)> {
+    let mut cells: BTreeMap<(i32, i32), StaticCell> = BTreeMap::new();
+    for i in 0..100_000 {
+        let at = [(i % 317) as f32, 0.0, (i / 317) as f32];
+        let key = ((at[0] / cell).floor() as i32, (at[2] / cell).floor() as i32);
+        cells
+            .entry(key)
+            .or_default()
+            .boxes
+            .push(StaticBox { at, half: [0.5; 3] });
+    }
+    cells.into_iter().map(|(k, c)| (k, Arc::new(c))).collect()
+}
+
 fn game(source: &str, native: bool, cell: Option<f32>) -> Scheduler {
+    game_on(source, native, cell, &[])
+}
+
+fn game_on(
+    source: &str,
+    native: bool,
+    cell: Option<f32>,
+    statics: &[((i32, i32), Arc<StaticCell>)],
+) -> Scheduler {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -81,6 +130,9 @@ fn game(source: &str, native: bool, cell: Option<f32>) -> Scheduler {
         vm.install_native(&herd::NATIVE).expect("the lowered build");
     }
     let mut game = Scheduler::new(vm).expect("start");
+    for (key, data) in statics {
+        game.world().load_static(Some(*key), data.clone());
+    }
     game.step(30);
     assert!(game.faults().is_empty(), "{:?}", game.faults());
     game
@@ -152,6 +204,12 @@ fn scene(c: &mut Criterion, name: &str, mut game: Scheduler) {
 fn bench(c: &mut Criterion) {
     scene(c, "statics", game(STATICS, false, None));
     scene(c, "statics/cells64", game(STATICS, false, Some(64.0)));
+    let cells = static_cells(64.0);
+    scene(
+        c,
+        "statics/static64",
+        game_on(CHARACTERS, false, Some(64.0), &cells),
+    );
     let herd = include_str!("../tests/native/herd.vs");
     scene(c, "herd", game(herd, true, None));
 }

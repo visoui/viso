@@ -28,6 +28,7 @@ use crate::EntityId;
 use crate::kit::Model;
 use crate::scene::SceneKey;
 use crate::storage::Hasher;
+use crate::world::Bundle;
 
 mod bake;
 
@@ -40,7 +41,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 1;
+pub(crate) const BAKE_VERSION: u64 = 2;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,13 +135,140 @@ pub struct StaticBatch {
     pub boxes: Vec<u32>,
 }
 
-/// A cell's static geometry: no entity, component or page.
+/// A static item's box: its centre and half extents, its placement and its
+/// collider, as a block body's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticBox {
+    pub at: [f32; 3],
+    pub half: [f32; 3],
+}
+
+impl StaticBox {
+    /// Its corners.
+    pub fn bounds(&self) -> Bounds {
+        Bounds::around(self.at, self.half)
+    }
+}
+
+/// A cell's static geometry: no entity, component or page. A world holds
+/// the resident ones behind an `Arc`, by cell and [`hash`](Self::hash).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StaticCell {
-    /// Each static item's box, in scene order: its placement and collider.
-    pub boxes: Vec<Bounds>,
+    /// Each static item's box, in scene order.
+    pub boxes: Vec<StaticBox>,
     /// The boxes by mesh, ordered by mesh.
     pub batches: Vec<StaticBatch>,
+}
+
+impl StaticCell {
+    /// The static cell of `items`, in order: each a box of its place and
+    /// half extents, batched by the mesh it draws.
+    pub fn of<'a>(items: impl IntoIterator<Item = &'a Bundle>) -> StaticCell {
+        let mut cell = StaticCell::default();
+        let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = BTreeMap::new();
+        for (i, bundle) in items.into_iter().enumerate() {
+            cell.boxes.push(StaticBox {
+                at: bundle.placed().unwrap_or_default(),
+                half: bundle.half_extents().unwrap_or([0.5; 3]),
+            });
+            let mesh = match bundle.asset_id() {
+                0 => StaticMesh::Kit(bundle.drawn_as()),
+                asset => StaticMesh::Asset(ModelRef(asset)),
+            };
+            by_mesh.entry(mesh).or_default().push(i as u32);
+        }
+        cell.batches = by_mesh
+            .into_iter()
+            .map(|(mesh, boxes)| StaticBatch { mesh, boxes })
+            .collect();
+        cell
+    }
+
+    /// The box holding every box.
+    pub fn bounds(&self) -> Bounds {
+        self.boxes
+            .iter()
+            .fold(Bounds::EMPTY, |acc, b| acc.union(b.bounds()))
+    }
+
+    /// The hash of its content: what a world's resident set names it by.
+    pub fn hash(&self) -> u64 {
+        let mut enc = Encoder::new();
+        self.write(&mut enc);
+        let mut h = Hasher::new(0x7374_6174_6963_7331);
+        h.bytes(enc.as_bytes());
+        h.finish()
+    }
+
+    fn write(&self, enc: &mut Encoder) {
+        enc.write_varint(self.boxes.len() as u64);
+        for b in &self.boxes {
+            b.at.iter().chain(&b.half).for_each(|&v| enc.write_f32(v));
+        }
+        enc.write_varint(self.batches.len() as u64);
+        for batch in &self.batches {
+            match batch.mesh {
+                StaticMesh::Kit(model) => {
+                    enc.write_u8(0);
+                    enc.write_varint(model as u64);
+                }
+                StaticMesh::Asset(asset) => {
+                    enc.write_u8(1);
+                    enc.write_u64(asset.0);
+                }
+            }
+            enc.write_varint(batch.boxes.len() as u64);
+            batch
+                .boxes
+                .iter()
+                .for_each(|&b| enc.write_varint(u64::from(b)));
+        }
+    }
+
+    fn read(dec: &mut Decoder<'_>) -> Result<StaticCell, DecodeError> {
+        let n = dec.read_count(usize::MAX)?;
+        let mut boxes = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let mut v = [0.0f32; 6];
+            for x in &mut v {
+                *x = dec.read_f32()?;
+            }
+            boxes.push(StaticBox {
+                at: [v[0], v[1], v[2]],
+                half: [v[3], v[4], v[5]],
+            });
+        }
+        let n = dec.read_count(usize::MAX)?;
+        let mut batches = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            let at = dec.position();
+            let mesh = match dec.read_u8()? {
+                0 => {
+                    let index = i64::try_from(dec.read_varint()?).unwrap_or(-1);
+                    StaticMesh::Kit(
+                        Model::from_index(index).ok_or(DecodeError::Malformed { offset: at })?,
+                    )
+                }
+                1 => StaticMesh::Asset(ModelRef(dec.read_u64()?)),
+                _ => return Err(DecodeError::Malformed { offset: at }),
+            };
+            let k = dec.read_count(boxes.len())?;
+            let mut indices = Vec::with_capacity(k);
+            for _ in 0..k {
+                let at = dec.position();
+                let b = u32::try_from(dec.read_varint()?)
+                    .ok()
+                    .filter(|&b| (b as usize) < boxes.len())
+                    .ok_or(DecodeError::Malformed { offset: at })?;
+                indices.push(b);
+            }
+            batches.push(StaticBatch {
+                mesh,
+                boxes: indices,
+            });
+        }
+        Ok(StaticCell { boxes, batches })
+    }
 }
 
 /// A cell's entities as runtime pages.
@@ -230,28 +358,7 @@ impl LevelCell {
         self.bounds.write(enc);
         enc.write_varint(u64::from(self.image.entities));
         enc.write_bytes(&self.image.bytes);
-        enc.write_varint(self.statics.boxes.len() as u64);
-        for b in &self.statics.boxes {
-            b.write(enc);
-        }
-        enc.write_varint(self.statics.batches.len() as u64);
-        for batch in &self.statics.batches {
-            match batch.mesh {
-                StaticMesh::Kit(model) => {
-                    enc.write_u8(0);
-                    enc.write_varint(model as u64);
-                }
-                StaticMesh::Asset(asset) => {
-                    enc.write_u8(1);
-                    enc.write_u64(asset.0);
-                }
-            }
-            enc.write_varint(batch.boxes.len() as u64);
-            batch
-                .boxes
-                .iter()
-                .for_each(|&b| enc.write_varint(u64::from(b)));
-        }
+        self.statics.write(enc);
         enc.write_varint(self.nav.len() as u64);
         for tile in &self.nav {
             enc.write_bytes(&tile.bytes);
@@ -291,39 +398,7 @@ impl LevelCell {
         let bounds = Bounds::read(dec)?;
         let entities = u32_of(dec)?;
         let image = dec.read_bytes()?.to_vec();
-        let n = dec.read_count(usize::MAX)?;
-        let boxes = (0..n)
-            .map(|_| Bounds::read(dec))
-            .collect::<Result<Vec<_>, _>>()?;
-        let n = dec.read_count(usize::MAX)?;
-        let mut batches = Vec::with_capacity(n.min(1024));
-        for _ in 0..n {
-            let at = dec.position();
-            let mesh = match dec.read_u8()? {
-                0 => {
-                    let index = i64::try_from(dec.read_varint()?).unwrap_or(-1);
-                    StaticMesh::Kit(
-                        Model::from_index(index).ok_or(DecodeError::Malformed { offset: at })?,
-                    )
-                }
-                1 => StaticMesh::Asset(ModelRef(dec.read_u64()?)),
-                _ => return Err(DecodeError::Malformed { offset: at }),
-            };
-            let k = dec.read_count(boxes.len())?;
-            let mut indices = Vec::with_capacity(k);
-            for _ in 0..k {
-                let at = dec.position();
-                let b = u32_of(dec)?;
-                if b as usize >= boxes.len() {
-                    return Err(DecodeError::Malformed { offset: at });
-                }
-                indices.push(b);
-            }
-            batches.push(StaticBatch {
-                mesh,
-                boxes: indices,
-            });
-        }
+        let statics = StaticCell::read(dec)?;
         let n = dec.read_count(usize::MAX)?;
         let nav = (0..n)
             .map(|_| {
@@ -357,7 +432,7 @@ impl LevelCell {
                 bytes: image,
                 entities,
             },
-            statics: StaticCell { boxes, batches },
+            statics,
             nav,
             hlod,
             keys,
