@@ -47,8 +47,13 @@ pub const LATE_ALPHA: f32 = 0.999;
 /// so the queue, the frame's lag and the input's latency stay bounded.
 pub const MAX_IN_FLIGHT: u64 = 2;
 
+/// The published ticks the simulation keeps to publish into.
+const SPARE_PUBLISHED: usize = MAX_IN_FLIGHT as usize + 1;
+
 enum ToSim {
     Tick(TickInput),
+    /// A tick shown, for the next publish to reuse.
+    Recycle(Box<Published>),
     Run(Box<dyn FnOnce(&mut Scheduler) + Send>),
     Reload(MakeVm),
     Stop,
@@ -262,6 +267,9 @@ impl SimThread {
                         self.shown = published.tick();
                         self.counters = published.counters();
                     }
+                    // Back for the next publish, which lets go of its
+                    // revisions there.
+                    let _ = self.to_sim.send(ToSim::Recycle(published));
                 }
                 Some(FromSim::Reloaded(result)) => {
                     let Some(make) = self.reloads.pop_front() else {
@@ -347,7 +355,13 @@ impl SimThread {
     /// last call; the ones it is running come later.
     pub fn take_profile(&mut self) -> TickProfile {
         self.receive(false);
-        core::mem::take(&mut self.profile)
+        // The names stay, for the ticks to come.
+        TickProfile {
+            names: self.profile.names.clone(),
+            first_name: 0,
+            ticks: core::mem::take(&mut self.profile.ticks),
+            dropped: core::mem::take(&mut self.profile.dropped),
+        }
     }
 
     /// The clock: pause, slow motion and catch-up are the main thread's.
@@ -448,6 +462,8 @@ fn simulate(
     };
     let _ = outbox.send(FromSim::Started(Ok(())));
     let _ = outbox.send(FromSim::Tick(Box::new(game.publish())));
+    // Ticks shown, to publish into: at most the ticks in flight and one.
+    let mut spare: Vec<Box<Published>> = Vec::with_capacity(SPARE_PUBLISHED);
     while let Ok(message) = inbox.recv() {
         if stop.load(Ordering::Acquire) {
             return;
@@ -457,13 +473,17 @@ fn simulate(
                 game.step_with(&[input]);
                 // Ahead of the tick, so a frame that shows it has its profile.
                 if game.profiling() {
-                    let _ = outbox.send(FromSim::Profiled(game.take_profile()));
+                    let _ = outbox.send(FromSim::Profiled(game.take_profile_new()));
                 }
-                if outbox
-                    .send(FromSim::Tick(Box::new(game.publish())))
-                    .is_err()
-                {
+                let mut published = spare.pop().unwrap_or_else(|| Box::new(Published::empty()));
+                game.publish_into(&mut published);
+                if outbox.send(FromSim::Tick(published)).is_err() {
                     return;
+                }
+            }
+            ToSim::Recycle(published) => {
+                if spare.len() < SPARE_PUBLISHED {
+                    spare.push(published);
                 }
             }
             ToSim::Run(f) => f(&mut game),

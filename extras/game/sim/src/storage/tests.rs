@@ -1065,6 +1065,28 @@ fn queries_visit_sets_then_regions_and_an_emptied_table_hashes_as_none() {
 }
 
 #[test]
+fn query_order_and_the_hash_are_the_same_whichever_set_was_made_first() {
+    let a = {
+        let (mut s, _) = gridded();
+        let one = s.spawn(at(5.0, 0.0));
+        let two = s.spawn((at(5.0, 0.0), Hp { alive: true, hp: 1 }));
+        (s, one, two)
+    };
+    // The same rows, the set with `Hp` made first.
+    let b = {
+        let (mut s, _) = gridded();
+        let one = s.spawn((at(5.0, 0.0), Hp { alive: true, hp: 1 }));
+        let two = s.spawn((at(5.0, 0.0), Hp { alive: true, hp: 1 }));
+        assert!(s.remove::<Hp>(one));
+        (s, one, two)
+    };
+    assert_eq!((a.1, a.2), (b.1, b.2));
+    let ids = |s: &Store| order(s).iter().map(|&(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(ids(&a.0), ids(&b.0));
+    assert_eq!(a.0.hash(), b.0.hash());
+}
+
+#[test]
 fn a_revision_shares_the_regions_neither_writes() {
     let (mut s, _) = gridded();
     let ids: Vec<_> = (0..40)

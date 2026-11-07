@@ -77,15 +77,28 @@ pub struct TickSample {
 /// The ticks profiled, and the names their spans use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TickProfile {
+    /// The names its spans use, from id `first_name` on.
     pub names: Vec<String>,
+    /// The id of `names[0]`: 0 for a whole profile; a profile handed on
+    /// tick by tick carries only the names added since the one before.
+    pub first_name: u32,
     pub ticks: Vec<TickSample>,
     /// Ticks recorded past [`MAX_TICKS`] and dropped, the oldest first.
     pub dropped: u64,
 }
 
 impl TickProfile {
-    /// Adds `other`'s ticks after these, their names mapped into these.
-    pub fn append(&mut self, other: TickProfile) {
+    /// Adds `other`'s ticks after these, their names mapped into these. A
+    /// profile carrying the names after these (the next of a tick-by-tick
+    /// series) is taken as it is.
+    pub fn append(&mut self, mut other: TickProfile) {
+        if other.first_name != 0 && other.first_name as usize == self.names.len() {
+            self.names.append(&mut other.names);
+            self.ticks.append(&mut other.ticks);
+            self.dropped += other.dropped;
+            return;
+        }
+        debug_assert_eq!(other.first_name, 0, "a profile of another series");
         let map: Vec<u32> = other
             .names
             .iter()
@@ -176,6 +189,10 @@ pub(crate) struct Profiler {
     pub(crate) epoch: Epoch,
     names: Vec<String>,
     index: BTreeMap<String, u32>,
+    /// The batches' names, by phase and batch.
+    batches: BTreeMap<(u8, u32), u32>,
+    /// The names a [`take_new`](Self::take_new) handed on.
+    sent: usize,
     ticks: VecDeque<TickSample>,
     dropped: u64,
     /// The tick being recorded.
@@ -188,6 +205,8 @@ impl Profiler {
             epoch: Epoch::new(),
             names: Vec::new(),
             index: BTreeMap::new(),
+            batches: BTreeMap::new(),
+            sent: 0,
             ticks: VecDeque::new(),
             dropped: 0,
             current: TickSample::default(),
@@ -202,6 +221,16 @@ impl Profiler {
         let id = self.names.len() as u32;
         self.names.push(name.into());
         self.index.insert(name.into(), id);
+        id
+    }
+
+    /// The id of batch `at` of phase `phase`, named `batch {phase}.{at}`.
+    pub(crate) fn batch(&mut self, phase: u8, at: u32) -> u32 {
+        if let Some(&id) = self.batches.get(&(phase, at)) {
+            return id;
+        }
+        let id = self.intern(&alloc::format!("batch {phase}.{at}"));
+        self.batches.insert((phase, at), id);
         id
     }
 
@@ -259,8 +288,25 @@ impl Profiler {
 
     /// The ticks recorded since the last call, and every name.
     pub(crate) fn take(&mut self) -> TickProfile {
+        self.sent = self.names.len();
         TickProfile {
             names: self.names.clone(),
+            first_name: 0,
+            ticks: core::mem::take(&mut self.ticks).into(),
+            dropped: core::mem::take(&mut self.dropped),
+        }
+    }
+
+    /// The ticks recorded since the last call, and only the names added
+    /// since: what a profile handed on tick by tick carries, to
+    /// [`append`](TickProfile::append) to the ones before. No name is copied
+    /// twice.
+    pub(crate) fn take_new(&mut self) -> TickProfile {
+        let first = self.sent;
+        self.sent = self.names.len();
+        TickProfile {
+            names: self.names[first..].to_vec(),
+            first_name: first as u32,
             ticks: core::mem::take(&mut self.ticks).into(),
             dropped: core::mem::take(&mut self.dropped),
         }
@@ -294,6 +340,27 @@ mod tests {
         assert_eq!(profile.ticks.len(), MAX_TICKS);
         assert_eq!((profile.ticks[0].tick, profile.dropped), (3, 3));
         assert!(profiler.take().ticks.is_empty());
+    }
+
+    #[test]
+    fn a_profile_handed_on_tick_by_tick_copies_each_name_once() {
+        let mut p = Profiler::new();
+        let mut shown = TickProfile::default();
+        for tick in 0..3 {
+            p.begin(tick);
+            let x = p.intern("x");
+            let b = p.batch(0, 1);
+            assert_eq!(p.batch(0, 1), b, "a batch's name is made once");
+            p.span_at(x, SpanKind::System, 0, 1, TICK_THREAD);
+            p.span_at(b, SpanKind::Batch, 0, 1, TICK_THREAD);
+            p.end();
+            let next = p.take_new();
+            let copied = if tick == 0 { 2 } else { 0 };
+            assert_eq!(next.names.len(), copied, "tick {tick}");
+            shown.append(next);
+        }
+        assert_eq!(shown.names, ["x", "batch 0.1"]);
+        assert_eq!(shown.per_name(SpanKind::System), [("x", vec![1, 1, 1])]);
     }
 
     #[test]

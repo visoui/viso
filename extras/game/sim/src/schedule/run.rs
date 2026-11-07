@@ -21,6 +21,14 @@ pub trait PhaseLabel: 'static {
     const PHASE: u8;
 }
 
+/// What a timing is named by: a system's name, or a batch's place.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SpanName<'a> {
+    System(&'a str),
+    /// Batch `at` of phase `phase`.
+    Batch(u8, u32),
+}
+
 macro_rules! phases {
     ($($(#[$doc:meta])* $name:ident = $n:literal;)*) => {
         $(
@@ -471,23 +479,30 @@ impl Schedule {
     }
 
     /// Hands each timing of phase `phase`'s last run to `f` — name, kind,
-    /// start, nanoseconds, thread: the batches run side by side, then the
-    /// systems in `system_order` — and forgets them.
+    /// start, nanoseconds, thread: the batches run side by side (named by
+    /// their place, [`SpanName::Batch`]), then the systems in
+    /// `system_order` — and forgets them.
     pub(crate) fn take_timings(
         &mut self,
         phase: u8,
-        mut f: impl FnMut(&str, SpanKind, u64, u64, u32),
+        mut f: impl FnMut(SpanName<'_>, SpanKind, u64, u64, u32),
     ) {
         let Some(p) = self.phases.get_mut(phase as usize) else {
             return;
         };
         for (at, start, nanos) in p.batch_timings.drain(..) {
-            let name = alloc::format!("batch {phase}.{at}");
-            f(&name, SpanKind::Batch, start, nanos, TICK_THREAD);
+            let name = SpanName::Batch(phase, at as u32);
+            f(name, SpanKind::Batch, start, nanos, TICK_THREAD);
         }
         for e in &mut p.entries {
             if let Some((start, nanos, thread)) = e.timing.take() {
-                f(e.system.name(), SpanKind::Rust, start, nanos, thread);
+                f(
+                    SpanName::System(e.system.name()),
+                    SpanKind::Rust,
+                    start,
+                    nanos,
+                    thread,
+                );
             }
         }
     }

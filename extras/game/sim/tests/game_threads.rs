@@ -350,9 +350,13 @@ fn a_stop_overtakes_what_is_queued() {
     let bytes = module_bytes(GAME);
     let mut game = threaded(&bytes);
     let (go, wait) = mpsc::channel::<()>();
+    let (started, running) = mpsc::channel::<()>();
     game.run(move |_| {
+        started.send(()).unwrap();
         let _ = wait.recv();
     });
+    // A stop before the sim thread takes the first message would skip it too.
+    running.recv().unwrap();
     let ran = Arc::new(AtomicUsize::new(0));
     for _ in 0..50 {
         let ran = Arc::clone(&ran);

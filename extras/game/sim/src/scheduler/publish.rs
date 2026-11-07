@@ -38,7 +38,7 @@ pub struct Published {
     /// The revision, the one the tick started from, the tick's breaks.
     world: (Store, Store, Vec<EntityId>),
     /// Each system's Simulation states, encoded, by system.
-    states: Arc<[Arc<[u8]>]>,
+    states: Vec<Arc<[u8]>>,
     /// The tick's Presentation commands, encoded, in delivery order.
     commands: Vec<u8>,
     faults: Vec<SystemFault>,
@@ -62,6 +62,20 @@ impl core::fmt::Debug for Published {
 }
 
 impl Published {
+    /// One to [`publish_into`](Scheduler::publish_into), holding nothing.
+    pub fn empty() -> Published {
+        Published {
+            build: 0,
+            tick: 0,
+            rng: 0,
+            world: Default::default(),
+            states: Vec::new(),
+            commands: Vec::new(),
+            faults: Vec::new(),
+            counters: GameCounters::default(),
+        }
+    }
+
     /// The build that ran it.
     pub fn build(&self) -> u64 {
         self.build
@@ -139,11 +153,23 @@ impl Scheduler {
     /// scheduler started [`Publishing`], the tick's Presentation commands.
     /// The faults raised since the last publish move into it.
     pub fn publish(&mut self) -> Published {
+        let mut out = Published::empty();
+        self.publish_into(&mut out);
+        out
+    }
+
+    /// [`publish`](Self::publish) into `out`, a tick published before that
+    /// the presentation side is done with: its revisions, buffers and
+    /// vectors are reused, so a warm publish allocates only the states of
+    /// the systems that changed, and the revisions `out` held are let go of
+    /// here, on the simulation's thread.
+    pub fn publish_into(&mut self, out: &mut Published) {
         let module = self.vm.module().clone();
         let systems = module.systems();
         let outbox = self.outbox.get_or_insert_with(Box::default);
         outbox.last.resize_with(systems.len(), || None);
-        let mut states = Vec::with_capacity(systems.len());
+        let states = &mut out.states;
+        states.clear();
         for ((system, instance), last) in systems
             .iter()
             .zip(&mut self.instances)
@@ -165,19 +191,16 @@ impl Scheduler {
             instance.clear_dirty();
             states.push(last.clone().unwrap_or_default());
         }
-        let mut world = Default::default();
-        self.world.published(&mut world);
+        self.world.published(&mut out.world);
+        // The two command buffers trade places, each keeping its capacity.
         let commands = core::mem::take(&mut outbox.commands).into_bytes();
-        Published {
-            build: self.build,
-            tick: self.clock.tick(),
-            rng: self.world.rng(),
-            world,
-            states: states.into(),
-            commands,
-            faults: core::mem::take(&mut self.faults),
-            counters: self.counters(),
-        }
+        outbox.commands = Encoder::from_vec(core::mem::replace(&mut out.commands, commands));
+        out.build = self.build;
+        out.tick = self.clock.tick();
+        out.rng = self.world.rng();
+        out.faults.clear();
+        out.faults.append(&mut self.faults);
+        out.counters = self.counters();
     }
 
     /// A presentation side for `vm`'s module: the systems' instances over a

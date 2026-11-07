@@ -39,6 +39,7 @@ use super::{
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
     RenderFrame, STARTUP, TickInput, WorldPhysics,
 };
+use crate::schedule::SpanName;
 use viso_behavior::aot::build_hash;
 use viso_behavior::input::Action;
 use viso_behavior::input::{InputSchema, Key, PadButton, PadStick, TouchButton};
@@ -1802,6 +1803,14 @@ impl Scheduler {
             .map_or_else(TickProfile::default, |p| p.take())
     }
 
+    /// [`take_profile`](Self::take_profile) carrying only the names added
+    /// since the last take, for a profile handed on tick by tick.
+    pub(crate) fn take_profile_new(&mut self) -> TickProfile {
+        self.profiler
+            .as_mut()
+            .map_or_else(TickProfile::default, |p| p.take_new())
+    }
+
     /// `game.system_us`: each system's time in the last tick profiled and
     /// not taken, `.vs` and Rust, in microseconds, in the order they ran.
     pub fn system_us(&self) -> Vec<(String, f64)> {
@@ -1973,7 +1982,10 @@ impl Scheduler {
         if let Some(profiler) = &mut self.profiler {
             self.systems
                 .take_timings(phase, |name, kind, start, nanos, thread| {
-                    let id = profiler.intern(name);
+                    let id = match name {
+                        SpanName::System(name) => profiler.intern(name),
+                        SpanName::Batch(phase, at) => profiler.batch(phase, at),
+                    };
                     profiler.span_at(id, kind, start, nanos, thread);
                 });
         }

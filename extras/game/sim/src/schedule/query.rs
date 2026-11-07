@@ -618,25 +618,24 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         if self.seen == store.tables.len() {
             return;
         }
-        let had = self.tables.len();
         for (t, table) in store.tables.iter().enumerate().skip(self.seen) {
             if D::matches(&self.data, &table.meta) && F::matches(&self.filter, &table.meta) {
-                self.tables.push(t as u32);
+                // In query order: by component set, then region.
+                let key = (&*table.meta.components, table.meta.region);
+                let at = self.tables.partition_point(|&u| {
+                    let m = &store.tables[u as usize].meta;
+                    (&*m.components, m.region) < key
+                });
+                self.tables.insert(at, t as u32);
             }
         }
         self.seen = store.tables.len();
-        if self.tables.len() > had {
-            self.tables.sort_unstable_by_key(|&t| {
-                let meta = &store.tables[t as usize].meta;
-                (meta.set, meta.region)
-            });
-        }
     }
 }
 
 /// The entities holding `D`'s components and kept by `F`, in query order:
-/// by component set (in the order their first tables were made), then by
-/// region, then row order.
+/// by component set (by their sorted component ids), then by region, then
+/// row order.
 pub struct Query<'w, 's, D: QueryData, F: QueryFilter = ()> {
     store: &'w Store,
     state: &'s mut QueryState<D, F>,

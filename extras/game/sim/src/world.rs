@@ -18,8 +18,8 @@
 //!
 //! An `EntityId` is a slot and a generation: a removed entity's slot is
 //! reused with the next generation, so a stale id never names a new entity.
-//! Queries list entities in query order: by component set (the sets in the
-//! order their first tables were made), then region, then row.
+//! Queries list entities in query order: by component set (the sets by
+//! their sorted component ids), then region, then row.
 //!
 //! The physics step loads the bodies (entities holding a `Transform`, a
 //! `Body` and a `Collider`) into the engine's scratch, steps them with the

@@ -485,7 +485,8 @@ fn a_headless_simulation_outputs_its_entity_snapshot() {
     assert_eq!(run.entities.len(), 2);
     assert_eq!(
         run.entities.iter().map(|e| e.kind).collect::<Vec<_>>(),
-        ["block", "character"]
+        ["character", "block"],
+        "in query order: by component set"
     );
     let again = scenario::run(&program, &scenario, 60, |_, _| {}).expect("runs");
     assert_eq!(run.snapshot_hash, again.snapshot_hash);
@@ -693,7 +694,7 @@ export system Kitted implements QuickGame {
 /// `tape()` reach: every Tier-1 target must reproduce them bit for bit. A
 /// snapshot hash is a content hash, without the build: a change to the
 /// module's encoding moves them not, only one to what the games compute.
-const CROSS_PLATFORM_HASHES: [u64; 2] = [0x8f5d_9c22_3fde_c081, 0x8c9c_c3f3_3754_6605];
+const CROSS_PLATFORM_HASHES: [u64; 2] = [0x46c9_30e8_a2a4_5ea7, 0x9414_7272_f202_726d];
 
 #[test]
 fn cross_platform_runs_reach_the_pinned_snapshot_hashes() {

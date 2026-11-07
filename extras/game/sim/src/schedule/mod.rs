@@ -24,6 +24,7 @@ pub use query::{
     Changed, Mut, Page, Query, QueryData, QueryFilter, QueryIter, QueryState, ReadOnly, With,
     Without,
 };
+pub(crate) use run::SpanName;
 pub use run::{
     Collision, Fault, FixedUpdate, PhaseLabel, Physics, PostPhysics, PrePhysics, Schedule,
     ScheduleError, Startup,

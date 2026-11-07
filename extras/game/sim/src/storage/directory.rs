@@ -329,7 +329,9 @@ impl Directory {
     }
 
     /// Hashes the slots in use and the free chain's head into `h`, each
-    /// chunk's hash cached in it.
+    /// chunk's hash cached in it: each slot's generation, and a free slot's
+    /// link. Where a live entity's row is, the tables' entity pages tell, so
+    /// table ids — which depend on when tables were made — are no part of it.
     pub(crate) fn hash(&self, h: &mut Hasher) {
         h.word(u64::from(self.len));
         h.word(u64::from(self.free));
@@ -339,8 +341,11 @@ impl Directory {
                 let mut c = Hasher::new(used as u64);
                 for k in 0..used {
                     let s = self.slot((i * CHUNK + k) as u32);
-                    c.word(u64::from(s.generation) | (u64::from(s.table) << 32));
-                    c.word(u64::from(s.row));
+                    let free = s.table == FREE;
+                    c.word(u64::from(s.generation) | (u64::from(free) << 32));
+                    if free {
+                        c.word(u64::from(s.row));
+                    }
                 }
                 chunk.cache_hash(c.finish())
             });

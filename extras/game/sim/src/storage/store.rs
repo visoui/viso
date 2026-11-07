@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use super::cell::WriteCell;
 use super::command::{Commands, InvalidRecord, NOBODY, Op};
@@ -57,10 +58,48 @@ impl TableStats {
 }
 
 pub(crate) struct ResourceSlot {
-    pub(crate) value: Arc<dyn Any + Send + Sync>,
+    pub(crate) value: SharedResource,
     pub(crate) stamp: Stamp,
     /// The hash of its saved bytes; 0 until computed after the last write.
     pub(crate) hash: AtomicU64,
+}
+
+/// A copy of `value`, a resource `R` a revision shares, into a replaced
+/// value of resource `r` no revision holds any longer, or a new one.
+fn copy_resource<R: Resource>(
+    spares: &Mutex<Vec<Vec<SharedResource>>>,
+    r: usize,
+    value: &SharedResource,
+) -> Option<SharedResource> {
+    let from = value.downcast_ref::<R>()?;
+    let spare = spares.lock().ok().and_then(|mut spares| {
+        let list = spares.get_mut(r)?;
+        // Only the list holds it: no revision does.
+        let at = list.iter().position(|v| Arc::strong_count(v) == 1)?;
+        Some(list.swap_remove(at))
+    });
+    if let Some(mut spare) = spare
+        && let Some(to) = Arc::get_mut(&mut spare).and_then(|v| v.downcast_mut::<R>())
+    {
+        to.clone_from(from);
+        return Some(spare);
+    }
+    Some(Arc::new(from.clone()))
+}
+
+/// Keeps `shared`, the value of resource `r` a write replaced, for a later
+/// copy once the revisions holding it are gone.
+fn keep_resource(spares: &Mutex<Vec<Vec<SharedResource>>>, r: usize, shared: SharedResource) {
+    let Ok(mut spares) = spares.lock() else {
+        return;
+    };
+    if spares.len() <= r {
+        spares.resize_with(r + 1, Vec::new);
+    }
+    let list = &mut spares[r];
+    if list.len() < RESOURCE_SPARES {
+        list.push(shared);
+    }
 }
 
 impl ResourceSlot {
@@ -91,13 +130,25 @@ const UNSAVED: u64 = 1;
 /// one table moves to when it gains or loses a component.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Index {
-    /// Each component set's place, by when its first table was made.
+    /// Each component set's slot in `by_set`, by when its first table was
+    /// made.
     sets: BTreeMap<Box<[ComponentId]>, u32>,
-    /// By set's place, each region's table.
+    /// By set's slot, each region's table.
     pub(crate) by_set: Vec<RegionTables>,
-    /// By region, each set's table, by the set's place.
-    pub(crate) by_region: BTreeMap<u32, BTreeMap<u32, u32>>,
+    /// The slots in query order: by component set, the sets compared by
+    /// their sorted component ids, so the order is the same however the
+    /// world came to hold them.
+    order: Vec<u32>,
+    /// By region, each set's table, in query order.
+    pub(crate) by_region: BTreeMap<u32, Vec<u32>>,
     edges: BTreeMap<(u32, ComponentId, bool), u32>,
+}
+
+impl Index {
+    /// Each component set's tables, by region, in query order.
+    pub(crate) fn sets(&self) -> impl Iterator<Item = &RegionTables> + Clone {
+        self.order.iter().map(|&s| &self.by_set[s as usize])
+    }
 }
 
 /// One component set's tables, by region: contiguous, as queries walk them.
@@ -140,7 +191,18 @@ pub struct Store {
     pub(super) set: Vec<ComponentId>,
     /// The moves a regroup found.
     moves: Vec<(EntityId, u32)>,
+    /// By resource, the values a write after a revision replaced, which the
+    /// next such write reuses once no revision holds them: shared by the
+    /// revisions, so a warm ring of them copies resources without
+    /// allocating.
+    resource_spares: Arc<Mutex<Vec<Vec<SharedResource>>>>,
 }
+
+/// A resource's value, shared by the revisions holding it.
+pub(crate) type SharedResource = Arc<dyn Any + Send + Sync>;
+
+/// The replaced values kept for each resource.
+const RESOURCE_SPARES: usize = 8;
 
 // SAFETY: `scratch` holds pointers only while a spawn applies, under
 // `&mut self`; everything else is `Send + Sync`.
@@ -163,6 +225,7 @@ impl Clone for Store {
             scratch: Vec::new(),
             set: Vec::new(),
             moves: Vec::new(),
+            resource_spares: self.resource_spares.clone(),
         };
         store.clone_from(self);
         store
@@ -180,6 +243,9 @@ impl Clone for Store {
         self.events.clone_from(&other.events);
         self.stamp = other.stamp;
         self.grid = other.grid;
+        if !Arc::ptr_eq(&self.resource_spares, &other.resource_spares) {
+            self.resource_spares = other.resource_spares.clone();
+        }
     }
 }
 
@@ -241,6 +307,7 @@ impl Store {
             scratch: Vec::new(),
             set: Vec::new(),
             moves: Vec::new(),
+            resource_spares: Arc::default(),
         };
         store.table_for_set(NO_REGION);
         store
@@ -678,15 +745,22 @@ impl Store {
         let index = Arc::make_mut(&mut self.index);
         let place = place.unwrap_or_else(|| {
             let s = index.by_set.len() as u32;
-            index.sets.insert(self.set.as_slice().into(), s);
+            let key: Box<[ComponentId]> = self.set.as_slice().into();
+            let rank = index.sets.range(..key.clone()).count();
+            index.sets.insert(key, s);
             index.by_set.push(RegionTables::default());
+            index.order.insert(rank, s);
             s
         });
         index.by_set[place as usize].insert(region, t);
-        index.by_region.entry(region).or_default().insert(place, t);
+        let set = self.set.as_slice();
+        let tables = &self.tables;
+        let in_region = index.by_region.entry(region).or_default();
+        let at = in_region.partition_point(|&u| &*tables[u as usize].meta.components < set);
+        in_region.insert(at, t);
         let registry = &self.registry;
-        let set: Box<[ComponentId]> = self.set.as_slice().into();
-        let meta = TableMeta::new(set, place, region, |c| registry.layout(c).size);
+        let set: Box<[ComponentId]> = set.into();
+        let meta = TableMeta::new(set, region, |c| registry.layout(c).size);
         let table = Table::new(Arc::new(meta), |c| registry.is_tracked(c));
         let pushed = self.tables.push(region, table);
         debug_assert_eq!(pushed, t);
@@ -1064,16 +1138,15 @@ impl Store {
     }
 
     /// The tables holding every component of `all` and none of `none`, in
-    /// query order: by component set, the sets in the order their first
-    /// tables were made, then by region.
+    /// query order: by component set (by their sorted component ids), then
+    /// by region.
     pub fn matching<'a>(
         &'a self,
         all: &'a [ComponentId],
         none: &'a [ComponentId],
     ) -> impl Iterator<Item = TableId> + 'a {
         self.index
-            .by_set
-            .iter()
+            .sets()
             .filter(move |regions| {
                 let Some(&t) = regions.values().next() else {
                     return false;
@@ -1177,8 +1250,7 @@ impl Store {
         let c = self.component::<T>();
         let tables = self
             .index
-            .by_set
-            .iter()
+            .sets()
             .flat_map(|regions| regions.values())
             .map(|&t| &self.tables[t as usize])
             .filter(move |t| c.is_some_and(|c| t.meta.column(c).is_some()));
@@ -1200,7 +1272,7 @@ impl Store {
         let Some(c) = self.component::<T>() else {
             return;
         };
-        for regions in &self.index.by_set {
+        for regions in self.index.sets() {
             let Some(&first) = regions.values().next() else {
                 continue;
             };
@@ -1233,7 +1305,7 @@ impl Store {
         };
         let stamp = self.stamp;
         let index = Arc::clone(&self.index);
-        for &t in index.by_set.iter().flat_map(|regions| regions.values()) {
+        for &t in index.sets().flat_map(|regions| regions.values()) {
             let table = &mut self.tables[t as usize];
             let Some(column) = table.meta.column(c) else {
                 continue;
@@ -1364,8 +1436,9 @@ impl Store {
         slot.stamp = self.stamp;
         *slot.hash.get_mut() = 0;
         if Arc::get_mut(&mut slot.value).is_none() {
-            let copy: R = slot.value.downcast_ref::<R>()?.clone();
-            slot.value = Arc::new(copy);
+            let copy = copy_resource::<R>(&self.resource_spares, id.0 as usize, &slot.value)?;
+            let shared = core::mem::replace(&mut slot.value, copy);
+            keep_resource(&self.resource_spares, id.0 as usize, shared);
         }
         Arc::get_mut(&mut slot.value)?.downcast_mut()
     }
@@ -1478,7 +1551,7 @@ impl Store {
         // emptied is no part of the content.
         let mut regions = Lanes::new(0x52_4547_494f_4e53);
         self.tables.each_region_hash(
-            |region| self.region_hash(region, self.index.by_region[&region].values(), scratch),
+            |region| self.region_hash(region, self.index.by_region[&region].iter(), scratch),
             |hash| regions.push(hash),
         );
         h.word(regions.finish());
@@ -1566,7 +1639,7 @@ impl Store {
                 h.word(page.stamp().0);
             }
         };
-        let tables = self.index.by_region.values().flat_map(|t| t.values());
+        let tables = self.index.by_region.values().flat_map(|t| t.iter());
         for table in tables.map(|&t| &self.tables[t as usize]) {
             if table.len() == 0 {
                 continue;

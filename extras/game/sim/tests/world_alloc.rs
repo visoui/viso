@@ -1,7 +1,8 @@
 //! A warm world tick allocates nothing: the `.vs` start spawns blocks and
 //! characters, a Rust system walks the characters every tick, and the
 //! tick's physics sync, step, write-back, propagation and the frame's
-//! extraction all keep their buffers.
+//! extraction all keep their buffers; so does publishing each tick into a
+//! ring of published ticks, as a simulation thread does.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -149,4 +150,36 @@ fn a_warm_world_tick_and_frame_extraction_allocate_nothing() {
     let mut tip = 0.0;
     store.each::<GlobalTransform>(|_, g| tip = g.at.x.max(tip));
     assert_eq!(tip, 16.0, "the chain's poses propagated");
+}
+
+#[test]
+fn a_warm_publish_into_a_tick_shown_allocates_nothing() {
+    let mut game = game();
+    // The ticks in flight and the one shown, as a simulation thread keeps
+    // them.
+    let mut ring: Vec<_> = (0..3).map(|_| viso_game::Published::empty()).collect();
+    for i in 0..240 {
+        game.step(1);
+        game.publish_into(&mut ring[i % 3]);
+    }
+    let (mut stepping, mut publishing) = (0, 0);
+    for i in 0..120 {
+        let at = ALLOCATIONS.with(Cell::get);
+        MEASURING.with(|m| m.set(true));
+        game.step(1);
+        let mid = ALLOCATIONS.with(Cell::get);
+        game.publish_into(&mut ring[i % 3]);
+        MEASURING.with(|m| m.set(false));
+        stepping += mid - at;
+        publishing += ALLOCATIONS.with(Cell::get) - mid;
+    }
+    assert_eq!(
+        publishing, 0,
+        "{publishing} allocations over 120 warm publishes"
+    );
+    assert_eq!(
+        stepping, 0,
+        "{stepping} allocations over 120 warm ticks, revisions held"
+    );
+    assert_eq!(ring[119 % 3].tick(), game.clock().tick());
 }

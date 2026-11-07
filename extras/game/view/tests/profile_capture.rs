@@ -79,12 +79,20 @@ fn a_session_hands_an_open_capture_its_ticks_and_stops_when_it_closes() {
 
         let origin = Instant::now();
         viso_view::open_tick_capture(origin);
-        run(&mut store, 10);
-        session.borrow_mut().catch_up();
+        // Each frame waits for its tick: frames faster than the simulation
+        // send no more than the ticks in flight.
+        for _ in 0..10 {
+            run(&mut store, 1);
+            session.borrow_mut().catch_up();
+        }
         run(&mut store, 1);
         let ticks = viso_view::take_captured_ticks();
         check(&ticks, thread, 0);
-        assert!(ticks.samples.len() >= 9, "{}", ticks.samples.len());
+        assert!(
+            ticks.samples.len() >= 9,
+            "{executor:?}: {}",
+            ticks.samples.len()
+        );
         let first = ticks.samples[0].tick;
         assert!(
             ticks.samples.windows(2).all(|w| w[1].tick == w[0].tick + 1),
