@@ -14,6 +14,7 @@
 //! dropped, which may merge tables: those rows follow the target table's in
 //! snapshot order. The conversion is the same on every target.
 
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -466,6 +467,18 @@ impl Store {
                 enc.write_raw(&bytes);
             }
         }
+
+        // What the enum fields' indices mean, when anything says: by
+        // component, then by event, each field's variants by name.
+        if !reg.enum_names.is_empty() || !reg.event_enum_names.is_empty() {
+            for names in [&reg.enum_names, &reg.event_enum_names] {
+                enc.write_varint(names.len() as u64);
+                for (&id, fields) in names {
+                    enc.write_varint(u64::from(id));
+                    write_enum_names(&mut enc, fields);
+                }
+            }
+        }
         enc.into_bytes()
     }
 
@@ -634,7 +647,7 @@ fn restore_into(
             let k = dec.read_count(1 << 10)?;
             let mut set = Vec::with_capacity(k);
             for _ in 0..k {
-                set.push(dec.read_count(components.len().saturating_sub(1))?);
+                set.push(read_index(&mut dec, components.len())?);
             }
             let at = dec.position();
             let packed = dec.read_varint()?;
@@ -845,9 +858,82 @@ fn restore_into(
                 }
             }
         }
+        // What the enum indices meant, told by this build's meaning.
+        if !dec.is_empty() {
+            let n = dec.read_count(components.len())?;
+            for _ in 0..n {
+                let i = read_index(&mut dec, components.len())?;
+                let names = read_enum_names(&mut dec)?;
+                if let Map::Same(to) | Map::Convert(to) = components[i].2 {
+                    let c = ComponentId(to);
+                    match out.enum_names(c).cloned() {
+                        Some(here) => {
+                            let layout = out.registry.layout(c).clone();
+                            if let Some(remap) = super::enums::Remap::new(&layout, &names, &here) {
+                                out.remap_rows(c, &remap);
+                            }
+                        }
+                        None => out.set_enum_names(c, names),
+                    }
+                }
+            }
+            let n = dec.read_count(events.len())?;
+            for _ in 0..n {
+                let i = read_index(&mut dec, events.len())?;
+                let names = read_enum_names(&mut dec)?;
+                if let Map::Same(to) | Map::Convert(to) = events[i].1 {
+                    let e = EventId(to);
+                    match out.event_enum_names(e).cloned() {
+                        Some(here) => {
+                            let layout = out.registry.event_layout(e).clone();
+                            if let Some(remap) = super::enums::Remap::new(&layout, &names, &here) {
+                                out.remap_events(e, &remap);
+                            }
+                        }
+                        None => out.set_event_enum_names(e, names),
+                    }
+                }
+            }
+        }
         dec.finish()?;
         Ok((out, report))
     }
+}
+
+/// An index into a list of `len`.
+fn read_index(dec: &mut Decoder<'_>, len: usize) -> Result<usize, DecodeError> {
+    let at = dec.position();
+    match usize::try_from(dec.read_varint()?) {
+        Ok(i) if i < len => Ok(i),
+        _ => Err(DecodeError::Malformed { offset: at }),
+    }
+}
+
+/// Each enum field's name and its variants' names, in order.
+fn write_enum_names(enc: &mut Encoder, fields: &super::registry::EnumNames) {
+    enc.write_varint(fields.len() as u64);
+    for (name, variants) in fields.iter() {
+        enc.write_str(name);
+        enc.write_varint(variants.len() as u64);
+        for v in variants.iter() {
+            enc.write_str(v);
+        }
+    }
+}
+
+fn read_enum_names(dec: &mut Decoder<'_>) -> Result<super::registry::EnumNames, DecodeError> {
+    let n = dec.read_count(1 << 12)?;
+    let mut fields = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name: Box<str> = dec.read_str()?.into();
+        let k = dec.read_count(1 << 16)?;
+        let mut variants = Vec::with_capacity(k);
+        for _ in 0..k {
+            variants.push(Box::<str>::from(dec.read_str()?));
+        }
+        fields.push((name, variants.into_boxed_slice()));
+    }
+    Ok(fields.into())
 }
 
 /// Whether the record of `l` at `at` has every `Bool` as 0 or 1.

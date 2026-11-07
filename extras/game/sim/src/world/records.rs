@@ -315,62 +315,22 @@ impl Records {
         Ok(records)
     }
 
-    /// Rewrites, by name, the index each component's enum field stores
-    /// where the store's rows meant another order of its variants, then
-    /// records `self`'s as what they mean: a variant the field no longer has
-    /// is its first. How many values it rewrote.
+    /// Rewrites, by name, the index each component's and event's enum
+    /// field stores where the store's rows and events meant another order of
+    /// its variants, then records `self`'s as what they mean: a variant the
+    /// field no longer has is its first. How many values it rewrote.
     fn remap_variants(&self, store: &mut Store) -> usize {
-        let mut rewritten = 0;
-        for (c, record) in &self.components {
-            let was = store.enum_names(*c).cloned();
-            if let Some(was) = was.filter(|was| *was != record.variants) {
-                for (name, names) in record.variants.iter() {
-                    let Some((_, before)) = was.iter().find(|(n, _)| n == name) else {
-                        continue;
-                    };
-                    let Some(field) = record.layout.fields.iter().position(|f| f.name == *name)
-                    else {
-                        continue;
-                    };
-                    if before == names {
-                        continue;
-                    }
-                    let to: Vec<u32> = before
-                        .iter()
-                        .map(|v| names.iter().position(|n| n == v).unwrap_or(0) as u32)
-                        .collect();
-                    let kind = record.layout.fields[field].kind;
-                    let mut ids = Vec::new();
-                    for t in store.matching(&[*c], &[]) {
-                        let table = store.table(t);
-                        for p in 0..table.pages() {
-                            ids.extend_from_slice(table.entities(p));
-                        }
-                    }
-                    for id in ids {
-                        let index = match kind {
-                            FieldKind::U32 => store.field::<u32>(id, *c, field),
-                            FieldKind::Enum => store.field::<u16>(id, *c, field).map(u32::from),
-                            _ => None,
-                        };
-                        let Some(index) = index else {
-                            continue;
-                        };
-                        if let Some(&new) = to.get(index as usize)
-                            && new != index
-                        {
-                            match kind {
-                                FieldKind::U32 => store.set_field(id, *c, field, new),
-                                _ => store.set_field(id, *c, field, new as u16),
-                            };
-                            rewritten += 1;
-                        }
-                    }
-                }
-            }
-            store.set_enum_names(*c, record.variants.clone());
-        }
-        rewritten
+        let components: Vec<_> = self
+            .components
+            .iter()
+            .map(|(c, r)| (*c, r.variants.clone()))
+            .collect();
+        let events: Vec<_> = self
+            .events
+            .iter()
+            .map(|(e, r)| (*e, r.variants.clone()))
+            .collect();
+        store.remap_enums(&components, &events)
     }
 }
 

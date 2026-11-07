@@ -86,6 +86,18 @@ impl Store {
             self.fits(image),
             "an image spliced into a store of other component layouts"
         );
+        // An image whose enum indices mean another order of their variants
+        // (taken before a reload reordered them) comes in told by this
+        // store's.
+        let remaps = self.remaps_from(image);
+        if !remaps.is_empty() {
+            let mut told = image.clone();
+            for (c, remap) in &remaps {
+                told.remap_rows(*c, remap);
+            }
+            told.registry = self.registry.clone();
+            return self.splice(&told);
+        }
         let stamp = self.stamp;
         let mut map = alloc::vec![NOBODY; image.directory.slot_count() as usize];
         let mut plan = Vec::new();

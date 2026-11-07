@@ -407,6 +407,20 @@ impl Store {
         self.registry.enum_names.get(&c.0)
     }
 
+    /// What the indices event `e`'s enum fields store mean.
+    pub(crate) fn event_enum_names(&self, e: EventId) -> Option<&super::registry::EnumNames> {
+        self.registry.event_enum_names.get(&e.0)
+    }
+
+    /// Records what the indices event `e`'s enum fields store mean.
+    pub(crate) fn set_event_enum_names(&mut self, e: EventId, names: super::registry::EnumNames) {
+        if self.event_enum_names(e) != Some(&names) {
+            Arc::make_mut(&mut self.registry)
+                .event_enum_names
+                .insert(e.0, names);
+        }
+    }
+
     /// Records what the indices component `c`'s enum fields store mean.
     pub(crate) fn set_enum_names(&mut self, c: ComponentId, names: super::registry::EnumNames) {
         if self.enum_names(c) != Some(&names) {
@@ -480,11 +494,17 @@ impl Store {
         for (c, n) in bound.enum_names.range(known..) {
             names.insert(*c, n.clone());
         }
-        if names == bound.enum_names {
+        let mut event_names = self.registry.event_enum_names.clone();
+        let known_events = self.registry.events.layouts.len() as u32;
+        for (e, n) in bound.event_enum_names.range(known_events..) {
+            event_names.insert(*e, n.clone());
+        }
+        if names == bound.enum_names && event_names == bound.event_enum_names {
             self.registry = bound.clone();
         } else {
             let mut registry = (**bound).clone();
             registry.enum_names = names;
+            registry.event_enum_names = event_names;
             self.registry = Arc::new(registry);
         }
         if let Some(last) = self.registry.events.layouts.len().checked_sub(1) {

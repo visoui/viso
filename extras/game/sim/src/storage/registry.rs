@@ -168,6 +168,8 @@ pub(crate) struct Registry {
     /// component: the variants by name of each such field, as the records
     /// bound to the store last said. A snapshot keeps the meaning of its rows.
     pub(crate) enum_names: BTreeMap<u32, EnumNames>,
+    /// The same for each event's enum fields, by event.
+    pub(crate) event_enum_names: BTreeMap<u32, EnumNames>,
     /// The components whose rows carry stamps.
     pub(crate) tracked: Vec<bool>,
     pub(crate) resources: Vec<ResourceInfo>,

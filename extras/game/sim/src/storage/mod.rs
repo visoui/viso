@@ -21,6 +21,7 @@ pub(crate) mod cell;
 mod codec;
 pub(crate) mod command;
 pub(crate) mod directory;
+mod enums;
 pub(crate) mod event;
 mod hash;
 pub(crate) mod layout;

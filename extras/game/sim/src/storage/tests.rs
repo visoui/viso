@@ -1450,3 +1450,70 @@ fn both_splice_paths_keep_the_images_row_stamps() {
     assert_eq!(&both[..300], held);
     assert_eq!(&both[300..], held, "appended");
 }
+
+#[test]
+fn enum_indices_keep_their_meaning_through_a_splice_a_byte_snapshot_and_the_events() {
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+    let names = |vs: &[&str]| -> super::registry::EnumNames {
+        Arc::from([(
+            Box::<str>::from("mood"),
+            vs.iter()
+                .map(|&v| Box::<str>::from(v))
+                .collect::<Box<[_]>>(),
+        )])
+    };
+    let layout = Layout::new("test::Feel", &[("mood", FieldKind::Enum)]);
+    let then = names(&["calm", "angry", "sleepy"]);
+    let now = names(&["sleepy", "excited", "angry"]);
+    let mut s = Store::new();
+    let c = s.register_layout(layout.clone()).unwrap();
+    let e = s.register_event_layout(layout.clone()).unwrap();
+    s.set_enum_names(c, then.clone());
+    s.set_event_enum_names(e, then.clone());
+    // calm, angry, sleepy as they meant then.
+    let ids: Vec<EntityId> = (0..3u16)
+        .map(|i| s.spawn_records(&[(c, &i.to_le_bytes())]).unwrap())
+        .collect();
+    let dst = s.events[e.0 as usize].get_mut().push(&s.pool, Stamp(1));
+    // SAFETY: room for a record of the event: angry.
+    unsafe { dst.cast::<u16>().write(1) };
+    let bytes = s.encode();
+    let image = s.take_rows(None);
+    let event = |s: &Store| {
+        let mut out = Vec::new();
+        s.read_events(e, Stamp(0), &mut Vec::new(), |_, b| {
+            out.push(u16::from_le_bytes([b[0], b[1]]))
+        });
+        out
+    };
+    let moods = |s: &Store, ids: &[EntityId]| -> Vec<Option<u16>> {
+        ids.iter().map(|&id| s.field::<u16>(id, c, 0)).collect()
+    };
+
+    // A reload says the variants now: calm is gone, the rest moved.
+    s.remap_enums(&[(c, now.clone())], &[(e, now.clone())]);
+    assert_eq!(event(&s), [2], "angry");
+    // The image, taken before, splices in told by what they mean now.
+    s.splice(&image);
+    let back: Vec<EntityId> = {
+        let t = s.matching(&[c], &[]).next().unwrap();
+        s.table(t).entities(0).to_vec()
+    };
+    assert_eq!(moods(&s, &back), [Some(0), Some(2), Some(0)]);
+
+    // The bytes say what their indices meant: read into a build of the
+    // order now, they are told by it.
+    let mut later = Store::new();
+    let c2 = later.register_layout(layout.clone()).unwrap();
+    let e2 = later.register_event_layout(layout).unwrap();
+    later.set_enum_names(c2, now.clone());
+    later.set_event_enum_names(e2, now);
+    let (r, _) = later.restore(&bytes).unwrap();
+    assert_eq!(moods(&r, &ids), [Some(0), Some(2), Some(0)]);
+    assert_eq!(event(&r), [2]);
+    // Read as they were, they keep what they said.
+    let adopted = Store::adopt(&Store::new(), &bytes).unwrap();
+    assert_eq!(adopted.enum_names(c), Some(&then));
+    assert_eq!(moods(&adopted, &ids), [Some(0), Some(1), Some(2)]);
+}

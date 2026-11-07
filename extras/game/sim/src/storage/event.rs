@@ -96,6 +96,40 @@ impl EventQueue {
             })
     }
 
+    /// Rewrites each kept event's record `moves` says to by `apply`, each
+    /// page's stamp kept; only the pages holding one are copied. How many
+    /// it rewrote.
+    pub(crate) fn rewrite(
+        &mut self,
+        moves: impl Fn(*const u8) -> bool,
+        apply: impl Fn(*mut u8),
+    ) -> usize {
+        let (records, size) = (self.records(), self.size as usize);
+        let mut rewritten = 0;
+        for page in &mut self.pages {
+            let n = page.len() as usize;
+            // SAFETY: the records follow the stamps; the first `n` written.
+            let base = unsafe { page.ptr().add(records) };
+            let moving: Vec<usize> = (0..n)
+                // SAFETY: record `i` of the page was written.
+                .filter(|&i| moves(unsafe { base.add(i * size) }))
+                .collect();
+            if moving.is_empty() {
+                continue;
+            }
+            let stamp = page.stamp();
+            let mut page = page.write(stamp);
+            // SAFETY: as above, and the page is ours to write.
+            let base = unsafe { page.ptr_mut().add(records) };
+            for &i in &moving {
+                // SAFETY: as above.
+                apply(unsafe { base.add(i * size) });
+            }
+            rewritten += moving.len();
+        }
+        rewritten
+    }
+
     /// Drops the pages every event of which is stamped before `before`.
     pub(crate) fn drop_before(&mut self, before: Stamp) {
         while self
