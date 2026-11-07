@@ -99,7 +99,7 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
     let cell_size = module.cell_size().map(viso_behavior::CellSize::get);
     let world = GameWorld::new(0);
     world.bind_records(module).map_err(failed)?;
-    let layouts = world.store().layouts_hash();
+    let layouts = world.layouts_hash();
 
     let all = scene.items();
     let mut cells: BTreeMap<Option<(i32, i32)>, CellItems<'_>> = BTreeMap::new();
@@ -166,6 +166,8 @@ fn input_hash(
         }
     }
     let mut h = Hasher::new(BAKE_VERSION);
+    // The engine's release: a cell baked by another bakes again.
+    h.bytes(env!("CARGO_PKG_VERSION").as_bytes());
     h.bytes(enc.as_bytes());
     h.finish()
 }

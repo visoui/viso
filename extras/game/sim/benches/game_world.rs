@@ -54,6 +54,10 @@ export system Level implements Startup + FixedUpdate {{
 }
 
 fn game(source: &str) -> Scheduler {
+    game_in(source, None)
+}
+
+fn game_in(source: &str, cell: Option<f32>) -> Scheduler {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -64,7 +68,11 @@ fn game(source: &str) -> Scheduler {
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("verified bytecode");
-    let module = Rc::new(module.with_tick_rate(60).expect("a tick rate"));
+    let mut module = module.with_tick_rate(60).expect("a tick rate");
+    if let Some(cell) = cell {
+        module = module.with_cell_size(viso_behavior::CellSize::new(cell));
+    }
+    let module = Rc::new(module);
     let budget = Budget {
         instructions: 1 << 40,
         memory: 1 << 32,
@@ -104,5 +112,65 @@ fn step(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, step);
+/// `cells` × `cells` cells of 32 m, each a floor and `each` characters
+/// standing on it, the player in the corner cell; with `alone`, only the
+/// cells around the player hold characters.
+fn regions_source(cells: i64, each: i64, alone: bool) -> String {
+    let near = if alone { 2 } else { cells };
+    format!(
+        r#"
+import viso::game::{{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag}};
+import viso::math::Vec3F32;
+
+export system Level implements Startup + FixedUpdate {{
+    action startup(cx: GameStart) {{
+        cx.spawn(Bundle::player().at(Vec3F32::new(16.0f32, 0.9f32, 16.0f32)).tag(GameTag::player));
+        for cx_ in 0..{cells} {{
+            for cz in 0..{cells} {{
+                let (x, z) = ((cx_ * 32) as F32, (cz * 32) as F32);
+                cx.spawn(Bundle::block(Vec3F32::new(32.0f32, 1.0f32, 32.0f32)).at(Vec3F32::new(x + 16.0f32, -0.5f32, z + 16.0f32)));
+                if cx_ < {near} && cz < {near} {{
+                    for i in 0..{each} {{
+                        let at = Vec3F32::new(x + 1.0f32 + ((i % 10) * 3) as F32, 0.9f32, z + 1.0f32 + ((i / 10) * 3) as F32);
+                        cx.spawn(Bundle::character(Vec3F32::new(0.8f32, 1.8f32, 0.8f32)).at(at).tag(GameTag::enemy));
+                    }}
+                }}
+            }}
+        }}
+    }}
+
+    action fixed_update(frame: FixedFrame) {{}}
+}}
+"#
+    )
+}
+
+/// One tick of 400 cells of 100 resting characters each: every region
+/// active; the four around the player active and the rest dormant; and
+/// only those four cells holding characters, what the dormant ones should
+/// cost next to.
+fn dormant(c: &mut Criterion) {
+    let mut group = c.benchmark_group("game_world");
+    group.sample_size(10);
+    for (name, alone, activity) in [
+        ("regions/all_active", false, false),
+        ("regions/4_active", false, true),
+        ("regions/4_alone", true, true),
+    ] {
+        let mut game = game_in(&regions_source(20, 100, alone), Some(32.0));
+        if activity {
+            let config = viso_game::ActivityConfig {
+                active: 24.0,
+                reduced: 24.0,
+                ..viso_game::ActivityConfig::for_cells(32.0)
+            };
+            game.world().set_activity(Some(config));
+            game.step(2);
+        }
+        group.bench_function(name, |b| b.iter(|| game.step(1)));
+    }
+    group.finish();
+}
+
+criterion_group!(benches, step, dormant);
 criterion_main!(benches);

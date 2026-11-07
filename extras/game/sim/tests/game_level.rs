@@ -214,7 +214,7 @@ fn a_world_without_cells_bakes_into_one() {
 fn a_static_model_bakes_into_a_batch_of_its_asset() {
     let source = r#"
 import viso::game::{Startup, GameStart};
-import viso::game::scene::Scene;
+import viso::game::scene::{Scene, SceneKey};
 import viso::math::Vec3F32;
 
 system Setup implements Startup {
@@ -256,4 +256,55 @@ const CLIFF: Scene = Scene::new()
             half: [2.0, 1.0, 2.0]
         }
     );
+}
+
+const MOODS: &str = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::game::scene::{Scene, SceneKey};
+import viso::math::Vec3F32;
+
+enum Mood { calm; angry }
+
+@derive(Component)
+record Temper { mood: Mood }
+
+const TOWN: Scene = Scene::new()
+    .static_box(Vec3F32::new(0.0f32, -0.5f32, 0.0f32), Vec3F32::new(30.0f32, 1.0f32, 30.0f32))
+    .entity(Bundle::character(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(4.0f32, 1.0f32, 4.0f32)).with(Temper { mood: Mood::angry }), SceneKey::new("grump"));
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {}
+}
+"#;
+
+/// What an enum field's stored index means is part of the layouts: with
+/// its variants reordered every cell bakes again, and a world of the new
+/// order does not stream a level of the old.
+#[test]
+fn reordered_enum_variants_change_the_layouts_a_level_is_baked_in() {
+    let mut cache = BTreeMap::new();
+    let first = baked(MOODS, &mut cache);
+    let swapped = MOODS.replace("enum Mood { calm; angry }", "enum Mood { angry; calm }");
+    let again = baked(&swapped, &mut cache);
+    assert_ne!(again.level.layouts, first.level.layouts);
+    assert_eq!(again.reused, 0, "every cell bakes again");
+
+    let module = module_of(&swapped, Some(16.0));
+    let game = Scheduler::new(vm(&module)).expect("a game");
+    let config = viso_game::StreamConfig::for_cells(16.0);
+    let streamed = game.world().stream_level(
+        std::sync::Arc::new(first.level),
+        config.clone(),
+        viso_math::Vec3::ZERO,
+    );
+    assert!(
+        matches!(streamed, Err(viso_game::StreamError::Layouts)),
+        "{streamed:?}"
+    );
+    let same = game.world().stream_level(
+        std::sync::Arc::new(again.level),
+        config,
+        viso_math::Vec3::ZERO,
+    );
+    assert!(same.is_ok(), "{same:?}");
 }

@@ -1402,3 +1402,51 @@ fn reduced_regions_spread_over_their_ticks() {
         assert_eq!(a.yielded_before(r, last + 8, 2, 7, 0), Some(last));
     }
 }
+
+/// The change stamps of `c` of every row of `region`, in row order.
+fn row_stamps_of(s: &Store, c: ComponentId, region: u32) -> Vec<Stamp> {
+    let mut out = Vec::new();
+    for t in s.matching(&[c], &[]).collect::<Vec<_>>() {
+        let table = &s.tables[t.0 as usize];
+        if table.meta.region != region {
+            continue;
+        }
+        let column = table.meta.column(c).unwrap();
+        for p in 0..table.pages() {
+            out.extend_from_slice(table.row_stamps(column, p).unwrap());
+        }
+    }
+    out
+}
+
+/// A splice keeps each row's change stamps as the image holds them, into
+/// an empty table (sharing its pages) or after rows already there (copying
+/// them) alike.
+#[test]
+fn both_splice_paths_keep_the_images_row_stamps() {
+    let (mut s, c) = gridded();
+    s.track(c);
+    let region = RegionGrid::region(0, 0);
+    s.set_stamp(Stamp(5));
+    let ids: Vec<EntityId> = (0..300)
+        .map(|i| s.spawn(at(1.0 + (i % 8) as f32, 0.0)))
+        .collect();
+    s.set_stamp(Stamp(9));
+    for &id in ids.iter().step_by(7) {
+        s.get_mut::<Pos>(id).unwrap().at.z = 0.5;
+    }
+    let held = row_stamps_of(&s, c, region);
+    assert!(held.contains(&Stamp(5)) && held.contains(&Stamp(9)));
+    let image = s.take_rows(Some(region));
+
+    s.set_stamp(Stamp(20));
+    s.splice(&image);
+    assert_eq!(row_stamps_of(&s, c, region), held, "adopted");
+
+    // Again, after the rows it just took.
+    s.splice(&image);
+    let both = row_stamps_of(&s, c, region);
+    assert_eq!(both.len(), 600);
+    assert_eq!(&both[..300], held);
+    assert_eq!(&both[300..], held, "appended");
+}

@@ -30,6 +30,9 @@ struct Node {
     tables: Vec<Table>,
     /// The region's hash, [`UNHASHED`] or [`NO_ROWS`].
     hash: AtomicU64,
+    /// A mark taken each time it is made the store's own for a write,
+    /// unique across every store: unchanged, so are its tables.
+    written: AtomicU64,
 }
 
 impl Clone for Node {
@@ -37,8 +40,15 @@ impl Clone for Node {
         Node {
             tables: self.tables.clone(),
             hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
+            written: AtomicU64::new(self.written.load(Ordering::Relaxed)),
         }
     }
+}
+
+/// A new write mark.
+fn next_written() -> u64 {
+    static WRITTEN: AtomicU64 = AtomicU64::new(1);
+    WRITTEN.fetch_add(1, Ordering::Relaxed)
 }
 
 // A slot hands its node across threads as an `Arc<Node>` would.
@@ -206,6 +216,7 @@ fn copy_of(spare: &Mutex<Vec<Arc<Node>>>, node: &Node) -> Arc<Node> {
         None => Arc::new(Node {
             tables: node.tables.clone(),
             hash: AtomicU64::new(UNHASHED),
+            written: AtomicU64::new(next_written()),
         }),
     }
 }
@@ -256,6 +267,16 @@ impl Tables {
         self.place.len()
     }
 
+    /// The write mark of table `t`'s node: the same while no write reached
+    /// its region, a new one for a node open for writes.
+    pub(crate) fn written(&self, t: usize) -> u64 {
+        let slot = &self.nodes[self.place[t].0 as usize];
+        match slot.open.load(Ordering::Acquire) {
+            true => next_written(),
+            false => slot.get().written.load(Ordering::Relaxed),
+        }
+    }
+
     pub(crate) fn get(&self, t: usize) -> Option<&Table> {
         let &(n, s) = self.place.get(t)?;
         Some(&self.nodes[n as usize].get().tables[s as usize])
@@ -290,6 +311,7 @@ impl Tables {
                 self.nodes.push(Slot::new(Arc::new(Node {
                     tables: Vec::new(),
                     hash: AtomicU64::new(UNHASHED),
+                    written: AtomicU64::new(next_written()),
                 })));
                 self.nodes.len() as u32 - 1
             }
@@ -366,6 +388,7 @@ impl Tables {
         }
         let node = slot.get_mut().expect("the store's own");
         *node.hash.get_mut() = UNHASHED;
+        *node.written.get_mut() = next_written();
         node
     }
 
@@ -396,6 +419,7 @@ impl Tables {
             opened.retired.push(slot.swap(copy));
         }
         slot.get().hash.store(UNHASHED, Ordering::Relaxed);
+        slot.get().written.store(next_written(), Ordering::Relaxed);
         opened.nodes.push(n);
         slot.open.store(true, Ordering::Release);
     }

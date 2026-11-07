@@ -131,6 +131,7 @@ impl Module {
             write_list(enc, &d.fields, |enc, f| {
                 enc.write_str(&f.name);
                 enc.write_u8(f.ty);
+                write_list(enc, &f.variants, |enc, v| enc.write_str(v));
             });
         });
         write_list(&mut enc, self.capabilities(), |enc, c| enc.write_str(c));
@@ -263,6 +264,7 @@ impl Module {
                     Ok(DerivedField {
                         name: read_text(dec, keep)?,
                         ty: dec.read_u8()?,
+                        variants: read_list(dec, |dec| read_text(dec, keep))?.into(),
                     })
                 })?
                 .into(),

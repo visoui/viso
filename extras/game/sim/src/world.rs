@@ -605,6 +605,8 @@ struct TagPage {
     rows: Stamp,
     tags: Stamp,
     union: u64,
+    /// The write mark of the table's region when read.
+    mark: u64,
 }
 
 /// A page of the posed entities as propagation last read it.
@@ -969,7 +971,33 @@ impl GameWorld {
         let mut k = 0;
         for t in store.matching(&[self.ids.tags], &[]) {
             let table = store.table(t);
-            for p in 0..table.pages() {
+            let (pages, mark) = (table.pages(), store.table_written(t));
+            // Nothing wrote its region since: its pages' unions stand, and
+            // only those holding a tag of `bits` are read.
+            let same = pages > 0
+                && cache
+                    .get(k)
+                    .is_some_and(|c| (c.table, c.page, c.mark) == (t, 0, mark))
+                && cache
+                    .get(k + pages - 1)
+                    .is_some_and(|c| (c.table, c.page) == (t, pages as u32 - 1));
+            if same {
+                for p in 0..pages {
+                    debug_assert_eq!(cache[k].rows, table.rows_stamp(p), "a marked page changed");
+                    k += 1;
+                    if cache[k - 1].union & bits == 0 {
+                        continue;
+                    }
+                    let tags = table.column::<Tags>(p).unwrap_or_default();
+                    for (&id, t) in table.entities(p).iter().zip(tags) {
+                        if t.bits & bits != 0 {
+                            f(id);
+                        }
+                    }
+                }
+                continue;
+            }
+            for p in 0..pages {
                 let (rows, stamp) = (
                     table.rows_stamp(p),
                     table.stamp(self.ids.tags, p).unwrap_or(Stamp(0)),
@@ -978,13 +1006,16 @@ impl GameWorld {
                 let fresh = cache.get(k).is_some_and(|c| {
                     (c.table, c.page, c.rows, c.tags) == (t, p as u32, rows, stamp)
                 });
-                if !fresh {
+                if fresh {
+                    cache[k].mark = mark;
+                } else {
                     let page = TagPage {
                         table: t,
                         page: p as u32,
                         rows,
                         tags: stamp,
                         union: tags.iter().fold(0, |u, t| u | t.bits),
+                        mark,
                     };
                     match cache.get_mut(k) {
                         Some(c) => *c = page,

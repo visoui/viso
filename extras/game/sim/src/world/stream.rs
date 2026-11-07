@@ -740,7 +740,7 @@ impl GameWorld {
             (Some(l), Some(w)) if l == w => l,
             (level, world) => return Err(StreamError::CellSize { level, world }),
         };
-        if level.layouts != self.store.borrow().layouts_hash() {
+        if level.layouts != self.layouts_hash() {
             return Err(StreamError::Layouts);
         }
         let config = StreamConfig {

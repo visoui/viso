@@ -1247,6 +1247,12 @@ impl Store {
 
     // Tables and pages.
 
+    /// A mark of table `t`'s region that stays while nothing writes it:
+    /// whoever mirrors the table may keep what it read.
+    pub(crate) fn table_written(&self, t: TableId) -> u64 {
+        self.tables.written(t.0 as usize)
+    }
+
     /// Table `t` for a query's writes through `&Store`: its region's node
     /// becomes the store's own the first time in a phase.
     pub(crate) fn table_for_write(&self, t: TableId) -> &Table {

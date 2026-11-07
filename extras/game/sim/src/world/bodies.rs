@@ -109,6 +109,9 @@ pub(crate) struct Bodies {
     written: Vec<u32>,
     by_key: Vec<((TableId, u32), u32)>,
     matched: Vec<bool>,
+    /// By table, the write mark of its region when last synced: a table
+    /// whose mark stays is as it was, its pages not looked at.
+    marks: Vec<u64>,
 }
 
 /// A block's box: its centre and half extents.
@@ -254,9 +257,70 @@ impl Bodies {
         // The last page kept, by its place last sync: a page kept before it
         // stands elsewhere in the order among the others.
         let mut last = None;
+        if !self.synced {
+            self.marks.clear();
+        }
+        self.marks.resize(store.tables().max(self.marks.len()), 0);
+        // While every page so far stands where it stood, the order up to
+        // `kept` is the old one, left in place.
+        let mut lazy = self.synced;
+        let mut kept = 0u32;
         for &t in &tables {
             let table = store.table(t);
-            for p in 0..table.pages() {
+            let written = store.table_written(t);
+            let pages = table.pages();
+            // Nothing wrote its region since the last sync, and its pages
+            // come next as they did: they stand as they were.
+            let same = self.marks[t.0 as usize] == written
+                && old.get(k).is_some_and(|o| (o.table, o.page) == (t, 0))
+                && old.get(k + pages.max(1) - 1).is_some_and(|o| o.table == t)
+                && old.get(k + pages).is_none_or(|o| o.table != t)
+                && last.is_none_or(|l| k > l);
+            if same && pages > 0 {
+                for (ok, &o) in old.iter().enumerate().skip(k).take(pages) {
+                    debug_assert!(
+                        o.rows == table.rows_stamp(o.page as usize)
+                            && o.cols == stamps(&table, ids, o.page as usize),
+                        "a table's region marked unwritten changed"
+                    );
+                    let pk = self.next_pages.len() as u32;
+                    if lazy && ok as u32 == pk && o.from == kept {
+                        kept += o.len;
+                        self.matched[ok] = true;
+                        self.next_pages.push(o);
+                        continue;
+                    }
+                    if lazy {
+                        self.next_order
+                            .extend_from_slice(&self.order[..kept as usize]);
+                        lazy = false;
+                    }
+                    let from = self.next_order.len() as u32;
+                    let range = o.from as usize..(o.from + o.len) as usize;
+                    self.next_order.extend_from_slice(&self.order[range]);
+                    if ok as u32 != pk {
+                        for r in 0..o.len {
+                            let b = self.next_order[(from + r) as usize];
+                            self.place[b as usize] = (pk, r);
+                        }
+                    }
+                    if o.from != from {
+                        structural = true;
+                    }
+                    self.matched[ok] = true;
+                    self.next_pages.push(PageSync { from, ..o });
+                }
+                k += pages;
+                last = Some(k - 1);
+                continue;
+            }
+            self.marks[t.0 as usize] = written;
+            if lazy && pages > 0 {
+                self.next_order
+                    .extend_from_slice(&self.order[..kept as usize]);
+                lazy = false;
+            }
+            for p in 0..pages {
                 let key = (t, p as u32);
                 let found = if k < old.len() && (old[k].table, old[k].page) == key {
                     Some(k)
@@ -362,7 +426,15 @@ impl Bodies {
         }
         self.removed = removed;
         self.tables = tables;
-        core::mem::swap(&mut self.order, &mut self.next_order);
+        if lazy && kept as usize == self.order.len() {
+            // Every page where it stood: the order is the old one.
+        } else {
+            if lazy {
+                self.next_order
+                    .extend_from_slice(&self.order[..kept as usize]);
+            }
+            core::mem::swap(&mut self.order, &mut self.next_order);
+        }
         self.pages = core::mem::replace(&mut self.next_pages, old);
         // A dormant region's bodies stand: they stop others, and nothing
         // moves them.

@@ -130,12 +130,31 @@ pub(super) fn table(
                         name: f.name.as_str().into(),
                         ty: field_class(d.fields.unwrap_or(&[]), &allowed, &f.ty, &decls.types)
                             .map_or(u8::MAX, |i| i as u8),
+                        variants: unit_variants(&f.ty, &decls.types),
                     })
                     .collect(),
             });
         }
     }
     out
+}
+
+/// The variants' names of `ty` when it is an enum whose variants carry
+/// nothing, in order; empty otherwise.
+fn unit_variants(ty: &Ty, types: &crate::hir::infer::TypeSchemas) -> Box<[viso_behavior::Text]> {
+    let Ty::Named(symbol, args) = ty else {
+        return Box::new([]);
+    };
+    match types.enums.get(symbol) {
+        Some(v)
+            if args.is_empty()
+                && v.iter()
+                    .all(|v| matches!(v.payload, crate::hir::infer::VariantPayload::Unit)) =>
+        {
+            v.iter().map(|v| v.name.as_str().into()).collect()
+        }
+        _ => Box::new([]),
+    }
 }
 
 /// The index among a record derive's field types (`schema`, as types

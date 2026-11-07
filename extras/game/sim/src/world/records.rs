@@ -206,6 +206,9 @@ pub(crate) struct Records {
     pub(crate) events: Vec<(EventId, Rc<RecordLayout>)>,
     /// The module's column kernels.
     pub(crate) kernels: Vec<viso_behavior::kernel::Kernel>,
+    /// The hash of what the component records' enum fields' indices mean:
+    /// each such field's variants by name, in order.
+    pub(crate) variants: u64,
 }
 
 impl Records {
@@ -244,8 +247,21 @@ impl Records {
                 .retype(&changed_c, &changed_e)
                 .map_err(|e| format!("the records did not convert: {e}"))?;
         }
+        let mut variants = crate::storage::Hasher::new(0x7661_7269_616e_7473);
+        for d in module.derived_of(COMPONENT_DERIVE) {
+            for f in d.fields.iter().filter(|f| !f.variants.is_empty()) {
+                variants.bytes(d.path.as_bytes());
+                variants.bytes(f.name.as_bytes());
+                variants.word(f.variants.len() as u64);
+                for v in &f.variants {
+                    variants.bytes(v.as_bytes());
+                    variants.word(0);
+                }
+            }
+        }
         let mut records = Records {
             kernels: module.kernels().to_vec(),
+            variants: variants.finish(),
             ..Records::default()
         };
         for r in components {
@@ -265,6 +281,17 @@ impl Records {
 }
 
 impl GameWorld {
+    /// The hash of the layouts a page image of this world is written in:
+    /// the store's component and event layouts, field by field with their
+    /// widths and places, and what the bound records' enum fields' indices
+    /// mean.
+    pub fn layouts_hash(&self) -> u64 {
+        let mut h = crate::storage::Hasher::new(0x6c61_796f_7574_7332);
+        h.word(self.store.borrow().layouts_hash());
+        h.word(self.records.borrow().variants);
+        h.finish()
+    }
+
     /// Binds `module`'s component and event records to the store,
     /// registering the ones it lacks and retyping the ones whose fields
     /// changed.

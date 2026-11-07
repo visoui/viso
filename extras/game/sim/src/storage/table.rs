@@ -791,8 +791,9 @@ impl Table {
 
     /// Appends the rows of `from`, a table of the same components, as
     /// `ids` (one a row, in order) at `stamp`, each id field of the columns
-    /// `fields` names as `map` gives it: copied row by row, every row new
-    /// at `stamp`.
+    /// `fields` names as `map` gives it: copied row by row, each row's
+    /// change stamps as `from` holds them, as [`adopt`](Self::adopt) shares
+    /// them; a column `from` does not track takes `stamp`.
     pub(crate) fn append(
         &mut self,
         pool: &Pool,
@@ -813,6 +814,27 @@ impl Table {
                 unsafe {
                     core::ptr::copy_nonoverlapping(src, dst, size as usize);
                     remap_ids(dst, &fields[c], map);
+                }
+            }
+            if !(self.col(c).tracked && from.col(c).tracked) {
+                continue;
+            }
+            let mut row = first;
+            for p in 0..from.pages() {
+                let stamps = from.row_stamps(c, p).expect("a tracked column");
+                let mut k = 0;
+                while k < stamps.len() {
+                    // The run of rows into one page here.
+                    let (q, r) = self.split(row);
+                    let n = (self.rows_per_page() as usize - r).min(stamps.len() - k);
+                    let mut page = self.col_mut(c).stamps_mut(q, stamp).expect("tracked");
+                    // SAFETY: room for a page's rows' stamps, `r + n` of them.
+                    unsafe {
+                        let dst = page.ptr_mut().cast::<Stamp>().add(r);
+                        core::ptr::copy_nonoverlapping(stamps[k..].as_ptr(), dst, n);
+                    }
+                    k += n;
+                    row += n as u32;
                 }
             }
         }

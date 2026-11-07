@@ -381,6 +381,9 @@ pub struct DerivedField {
     /// Its type, as an index into the derive's
     /// [`fields`](crate::native::NativeDerive::fields).
     pub ty: u8,
+    /// For a payload-free enum, its variants' names in order, what the
+    /// stored index means; empty for any other type.
+    pub variants: Box<[Text]>,
 }
 
 impl System {

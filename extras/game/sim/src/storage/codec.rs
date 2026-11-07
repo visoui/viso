@@ -326,12 +326,23 @@ impl Store {
     pub fn layouts_hash(&self) -> u64 {
         let mut enc = Encoder::new();
         let reg = &self.registry;
+        // Each field with its width and place, so a change to how a kind
+        // is stored changes it too.
+        let write = |enc: &mut Encoder, l: &Layout| {
+            write_layout(enc, l);
+            enc.write_varint(u64::from(l.size));
+            enc.write_varint(u64::from(l.align));
+            for f in &l.fields {
+                enc.write_varint(u64::from(f.kind.size()));
+                enc.write_varint(u64::from(f.offset));
+            }
+        };
         for l in &reg.components.layouts {
-            write_layout(&mut enc, l);
+            write(&mut enc, l);
         }
         enc.write_varint(reg.events.layouts.len() as u64);
         for l in &reg.events.layouts {
-            write_layout(&mut enc, l);
+            write(&mut enc, l);
         }
         let mut h = super::hash::Hasher::new(0x006c_6179_6f75_7473);
         h.bytes(enc.as_bytes());
