@@ -376,6 +376,9 @@ pub struct Instance {
     states: Vec<Value>,
     inputs: Vec<Value>,
     revision: u64,
+    /// Raised by every change to a state or input value: a committed write,
+    /// or one from outside a transaction.
+    changes: u64,
     dirty: Vec<u64>,
     graph: Option<Rc<ReadGraph>>,
     memo: Vec<Memo>,
@@ -410,6 +413,7 @@ impl Instance {
     pub fn set_input(&mut self, slot: usize, value: Value) {
         if self.inputs[slot] != value {
             self.inputs[slot] = value;
+            self.changes += 1;
             self.forget(|graph| graph.input_readers(slot));
         }
     }
@@ -422,6 +426,7 @@ impl Instance {
     /// If `slot` is out of range.
     pub fn touch_input(&mut self, slot: usize) {
         assert!(slot < self.inputs.len(), "input {slot} is out of range");
+        self.changes += 1;
         self.forget(|graph| graph.input_readers(slot));
     }
 
@@ -435,6 +440,7 @@ impl Instance {
     pub fn set_state(&mut self, slot: usize, value: Value) {
         if self.states[slot] != value {
             self.states[slot] = value;
+            self.changes += 1;
             self.forget_state(slot);
         }
     }
@@ -464,6 +470,12 @@ impl Instance {
     /// The number of committed transactions that wrote state.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// How many times a state or input value changed, inside a transaction
+    /// or from outside one: the same, what a call reads of the instance is.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// The state slots written since the last [`Instance::clear_dirty`], in slot
@@ -844,6 +856,7 @@ impl Vm {
             states: vec![Value::Nil; layout.states.len()],
             inputs: vec![Value::Nil; layout.inputs.len()],
             revision: 0,
+            changes: 0,
             dirty: vec![0; layout.states.len().div_ceil(64)],
             memo: vec![Memo::Empty; self.graph.entries()],
             graph: Some(Rc::clone(&self.graph)),
@@ -1233,6 +1246,7 @@ impl Vm {
     fn commit(&mut self, instance: &mut Instance, value: Value) -> Outcome {
         if !self.undo.is_empty() {
             instance.revision += 1;
+            instance.changes += 1;
             for (slot, _) in self.undo.drain(..) {
                 instance.dirty[slot as usize / 64] |= 1 << (slot % 64);
             }

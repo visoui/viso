@@ -3,7 +3,7 @@
 //!
 //! A tool that compiles `.vs` without building the package's Rust reads it
 //! ([`read`]) to resolve and check calls; the package's own tests write it
-//! from the Rust libraries ([`write`]) and fail when it differs ([`check`]),
+//! from the Rust libraries ([`write()`]) and fail when it differs ([`check`]),
 //! so it never drifts from them.
 
 use std::borrow::ToOwned;
@@ -1060,7 +1060,7 @@ fn unlinked(_: &mut NativeCx<'_>, _: &[Value]) -> Result<Value, NativeError> {
     Err(NativeError::new(UNLINKED))
 }
 
-/// Fails unless the schema at `path` is `libraries`, written as [`write`]
+/// Fails unless the schema at `path` is `libraries`, written as [`write()`]
 /// writes them, and they register beside the standard libraries; with
 /// `VISO_WRITE_NATIVES` set it writes the schema instead. A relative `path`
 /// is the package's: beside its manifest (`CARGO_MANIFEST_DIR`).
@@ -1078,7 +1078,7 @@ fn unlinked(_: &mut NativeCx<'_>, _: &[Value]) -> Result<Value, NativeError> {
 ///
 /// When the schema is missing or differs, when `libraries` conflict with
 /// the standard ones (`E6101`), or when they declare a widget a package
-/// cannot carry ([`write`]).
+/// cannot carry ([`write()`]).
 #[track_caller]
 pub fn check(libraries: &[&'static NativeLibrary], path: impl AsRef<Path>) {
     let path = match std::env::var_os("CARGO_MANIFEST_DIR") {

@@ -259,6 +259,11 @@ pub struct Scheduler {
     /// The tick profiler, while on.
     profiler: Option<Box<Profiler>>,
     instances: Vec<Instance>,
+    /// Raised each time `instances` is replaced, a tick runs or the World
+    /// is restored or rewound: with each instance's
+    /// [`changes`](Instance::changes), what a query reads stays while both do.
+    epoch: u64,
+    query_calls: u64,
     hooks: Hooks,
     cx: Contexts,
     input: InputLatch,
@@ -424,6 +429,8 @@ impl Scheduler {
             outbox: publishing.then(Box::default),
             shown: None,
             instances,
+            epoch: 0,
+            query_calls: 0,
         })
     }
 
@@ -445,6 +452,7 @@ impl Scheduler {
     pub fn rebuild_world(&mut self, keep: Rebuild) -> Result<u32, SystemFault> {
         let instances = instantiate(&mut self.vm, 0)?;
         let instances = mem::replace(&mut self.instances, instances);
+        self.epoch += 1;
         self.forget_published_states();
         if self.persist.is_some() {
             let module = self.vm.module().clone();
@@ -473,6 +481,7 @@ impl Scheduler {
             }
             Err(fault) => {
                 self.instances = instances;
+                self.epoch += 1;
                 self.forget_published_states();
                 let _ = self.world.restore(store, rng, physics.as_deref());
                 let _ = self.bind_records();
@@ -764,7 +773,10 @@ impl Scheduler {
             ),
             budget: mem::replace(&mut self.budget, vm.budget()),
             sequences: mem::replace(&mut self.sequences, vec![0; module.systems().len()].into()),
-            instances: mem::replace(&mut self.instances, instances),
+            instances: {
+                self.epoch += 1;
+                mem::replace(&mut self.instances, instances)
+            },
             vm: mem::replace(&mut self.vm, vm),
             cx,
             input,
@@ -793,6 +805,7 @@ impl Scheduler {
         self.forget_published_states();
         self.vm = old.vm;
         self.instances = old.instances;
+        self.epoch += 1;
         self.sequences = old.sequences;
         self.budget = old.budget;
         self.build = old.build;
@@ -1167,10 +1180,27 @@ impl Scheduler {
     ///
     /// If `system` is out of range.
     pub fn query(&mut self, system: usize, chunk: u32) -> Result<Value, Fault> {
+        self.query_calls += 1;
         self.vm.set_budget(self.budget);
         let result = self.vm.call(&mut self.instances[system], chunk, &[]);
         self.vm.deferred_mut().clear();
         result.map(|outcome| outcome.value)
+    }
+
+    /// What a [`query`](Self::query) of system `system` reads: the same
+    /// while no tick ran, the World was not restored, and its instance is
+    /// the same one, unchanged.
+    ///
+    /// # Panics
+    ///
+    /// If `system` is out of range.
+    pub fn query_key(&self, system: usize) -> (u64, u64) {
+        (self.epoch, self.instances[system].changes())
+    }
+
+    /// How many [`query`](Self::query) calls ran: for a host's counters.
+    pub fn query_calls(&self) -> u64 {
+        self.query_calls
     }
 
     /// The faults recorded since the last [`take_faults`](Self::take_faults).
@@ -1327,6 +1357,7 @@ impl Scheduler {
     /// delivered are not delivered again; a replayed tape resumes at `tick`
     /// and a recording forgets the ticks from it on.
     pub fn rewind_to(&mut self, tick: u64) {
+        self.epoch += 1;
         self.clock.rewind(tick);
         self.seek_tapes(tick);
     }
@@ -1442,6 +1473,7 @@ impl Scheduler {
                 .unwrap_or_else(|_| snapshot.world.clone()),
             None => self.world.adopt(&snapshot.world),
         };
+        self.epoch += 1;
         let loaded = self
             .world
             .restore(store, snapshot.rng, snapshot.physics.as_deref());
@@ -1661,6 +1693,7 @@ impl Scheduler {
     }
 
     fn run_tick_inner(&mut self, inputs: Option<&[TickInput]>) {
+        self.epoch += 1;
         let tick = self.clock.tick();
         if self.playback.is_some() {
             self.apply_tape_patch(tick);

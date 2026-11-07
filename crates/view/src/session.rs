@@ -38,6 +38,10 @@ pub trait ViewSession: Any {
     /// Raises `cell` from now on each time the value `read` returns changes.
     fn observe(&mut self, read: &SessionRead, cell: StateId);
 
+    /// Stops raising `cell`: the view read it was for is gone. A read no
+    /// cell observes any more stops running.
+    fn forget(&mut self, cell: StateId);
+
     /// What `read` last returned; `None` before the session first ran it,
     /// or for a read it does not answer.
     fn value(&self, read: &SessionRead) -> Option<&Value>;

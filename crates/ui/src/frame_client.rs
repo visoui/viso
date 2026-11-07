@@ -32,6 +32,13 @@ pub trait FrameClient: Any {
     /// client takes it.
     fn key(&mut self, key: Key, pressed: bool) -> bool;
 
+    /// Whether it takes `key`, as [`key`](Self::key) would answer: what an
+    /// auto-repeat of the key asks, which is no new press. Default: no.
+    fn takes_key(&self, key: Key) -> bool {
+        let _ = key;
+        false
+    }
+
     /// Releases every key and button it holds: the window lost focus, or a
     /// UI node took keyboard focus.
     fn release_input(&mut self);
@@ -228,6 +235,15 @@ impl NodeStore {
             None => true,
             Some(node) => matches!(self.content_payload(node), Some(Content::Scene { .. })),
         }
+    }
+
+    /// Whether a client takes `key`: an auto-repeat of it goes to none, and
+    /// the UI's shortcuts and scrolling do not see it either.
+    pub fn frame_clients_take(&self, key: Key) -> bool {
+        self.frame_clients()
+            .clients
+            .iter()
+            .any(|(_, client)| client.try_borrow().is_ok_and(|c| c.takes_key(key)))
     }
 
     /// Hands key `key` to the clients, the first taking it winning; whether

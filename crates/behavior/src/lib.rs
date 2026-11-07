@@ -11,7 +11,8 @@
 //! writes and emitted events are pending until it returns, then commit together
 //! as one revision; a [`Fault`] discards them and leaves the instance as it was.
 //!
-//! The [`game`] module drives a module's `system`s on a fixed-step clock.
+//! A module's `system`s carry their hooks and rates ([`System`]); a host
+//! drives them on its clock, as the official game runtime does.
 //!
 //! A module crosses the build as bytes ([`Module::encode`]). A build running
 //! it as Rust ([`aot::lower_module`]) carries it [`compiled`](Module::compiled):
@@ -34,8 +35,6 @@
 //!   `viso::time::now` when the host keeps no clock; without it starting a
 //!   stopwatch fails and `now` needs the host's;
 //! - [`persist::DirStore`], the directory persistence backend;
-//! - [`game::AudioHost`] and its [`game::AudioLink`], with
-//!   [`game::Scheduler::attach_audio`]; without them `send_audio` is false;
 //! - turning a native's panic into a [`FaultKind::NativeFailure`] fault;
 //! - one shared [`native::Natives::standard`] registry and one cached
 //!   [`theme::default_theme`] per thread, which a build without it makes anew

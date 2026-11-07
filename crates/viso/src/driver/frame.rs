@@ -489,18 +489,19 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // bar took it.
                 } else if ws.store.keys_reach_clients()
                     && (ws.store.focused().is_none()
-                        || k.repeat
-                        || ws.store.frame_clients_key(k.key, k.pressed))
+                        || (k.repeat && ws.store.frame_clients_take(k.key))
+                        || (!k.repeat && ws.store.frame_clients_key(k.key, k.pressed)))
                 {
                     // No UI node takes keys, or a focused game viewport
                     // does: a running game takes them. An auto-repeat is not
-                    // a new press for it; a key the game has no use for
-                    // reaches the viewport's ancestry. With nothing focused,
-                    // a key no game takes reaches the shortcuts, then scrolls
-                    // the window's viewport.
+                    // a new press for it, and goes where the key's press
+                    // went; a key the game has no use for reaches the
+                    // viewport's ancestry. With nothing focused, a key no
+                    // game takes reaches the shortcuts, then scrolls the
+                    // window's viewport.
                     if ws.store.focused().is_none() {
                         let took = if k.repeat {
-                            ws.store.has_frame_clients()
+                            ws.store.frame_clients_take(k.key)
                         } else {
                             ws.store.frame_clients_key(k.key, k.pressed)
                         };

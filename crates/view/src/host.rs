@@ -915,7 +915,12 @@ impl ViewHost {
 
     /// Frees the cell of each session read a reload dropped.
     pub fn prune_session(&mut self, states: &mut StateStore) {
+        let session = self.session();
+        let mut running = session.as_ref().and_then(|s| s.try_borrow_mut().ok());
         for link in self.replaced_reads.drain(..) {
+            if let Some(running) = &mut running {
+                running.forget(link.cell);
+            }
             states.free(link.cell);
         }
     }
@@ -924,9 +929,14 @@ impl ViewHost {
     /// does.
     pub fn release_session(&mut self, states: &mut StateStore) {
         self.prune_session(states);
+        let session = self.session();
+        let mut running = session.as_ref().and_then(|s| s.try_borrow_mut().ok());
         for link in self.reads.drain(..) {
             if let Some(Some(Link::Session(_))) = self.mirror.get(link.slot as usize) {
                 self.mirror[link.slot as usize] = None;
+            }
+            if let Some(running) = &mut running {
+                running.forget(link.cell);
             }
             states.free(link.cell);
         }

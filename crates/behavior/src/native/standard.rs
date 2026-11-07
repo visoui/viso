@@ -1,8 +1,9 @@
 //! The standard native libraries every registry holds: `viso::text`,
 //! `viso::math`, `viso::time`, `viso::clipboard`, `viso::appearance`,
 //! `viso::i18n`, the event methods of
-//! `viso::event`, the navigator of `viso::nav`, the scheduler traits of
-//! `viso::game` and `viso::game::quick`, and the widgets of `viso::widgets`.
+//! `viso::event`, the navigator of `viso::nav`, and the widgets of
+//! `viso::widgets`. The scheduler traits (`viso::game` and its `quick`
+//! module) are the game runtime's, registered by it.
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;

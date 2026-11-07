@@ -258,6 +258,9 @@ struct Observed {
     /// Whether its last run faulted, so a query faulting every frame is
     /// reported once.
     faulted: bool,
+    /// What its last run read: the shown tick and the system's instance as
+    /// the scheduler keys it; the same, the query runs not again.
+    read: Option<(u64, u64, u64)>,
     /// The revision cell of each view read of it.
     cells: Vec<StateId>,
 }
@@ -363,6 +366,14 @@ impl GameSession {
         }
     }
 
+    /// [`scheduler`](Self::scheduler).
+    fn shown(&self) -> &Scheduler {
+        match &self.game {
+            Game::Inline(game) => game,
+            Game::Thread(threaded) => threaded.sim.presenter(),
+        }
+    }
+
     /// [`scheduler`](Self::scheduler), to give it input or take its stage.
     fn shown_mut(&mut self) -> &mut Scheduler {
         match &mut self.game {
@@ -375,6 +386,7 @@ impl GameSession {
     /// two frames: what the dev tools reach into; `None` on a simulation
     /// thread ([`with`](Self::with)).
     pub fn inline_mut(&mut self) -> Option<&mut Scheduler> {
+        self.forget_reads();
         match &mut self.game {
             Game::Inline(game) => Some(game),
             Game::Thread(_) => None,
@@ -388,9 +400,27 @@ impl GameSession {
         &mut self,
         f: impl FnOnce(&mut Scheduler) -> R + Send + 'static,
     ) -> R {
+        self.forget_reads();
         match &mut self.game {
             Game::Inline(game) => f(game),
             Game::Thread(threaded) => threaded.sim.with(f),
+        }
+    }
+
+    /// The tick the views show: the running game's on an inline game, the
+    /// one last shown on a simulation thread, which runs ahead of it.
+    pub fn shown_tick(&self) -> u64 {
+        match &self.game {
+            Game::Inline(game) => game.clock().tick(),
+            Game::Thread(threaded) => threaded.sim.shown_tick(),
+        }
+    }
+
+    /// Makes every observed query run again on the next frame: a tool may
+    /// have changed what it reads.
+    fn forget_reads(&mut self) {
+        for observed in &mut self.observed {
+            observed.read = None;
         }
     }
 
@@ -505,6 +535,7 @@ impl GameSession {
                     revision: 0,
                     moved: false,
                     faulted: false,
+                    read: None,
                     cells: Vec::new(),
                 });
                 let at = self.observed.len() - 1;
@@ -546,11 +577,21 @@ impl GameSession {
     /// fault keeps the last value.
     fn run_query(&mut self, at: usize) {
         let observed = &self.observed[at];
-        let (paused, tick) = (self.clock().paused(), self.clock().tick());
+        let (paused, tick) = (self.clock().paused(), self.shown_tick());
         let value = match (observed.standard, observed.target) {
             (Some(Standard::Paused), _) => Ok(Value::bool(paused)),
             (Some(Standard::Tick), _) => Ok(Value::Int(tick as i64)),
-            (None, Some((system, chunk))) => self.shown_mut().query(system, chunk),
+            (None, Some((system, chunk))) => {
+                // Nothing it reads moved since: neither did its value.
+                let (epoch, changes) = self.shown().query_key(system);
+                let read = Some((tick, epoch, changes));
+                if observed.read == read {
+                    return;
+                }
+                let value = self.shown_mut().query(system, chunk);
+                self.observed[at].read = read;
+                value
+            }
             (None, None) => return,
         };
         let observed = &mut self.observed[at];
@@ -608,6 +649,7 @@ impl GameSession {
                 ));
             }
             observed.target = target;
+            observed.read = None;
         }
     }
 
@@ -1020,6 +1062,10 @@ impl FrameClient for GameClient {
         shown.binds_key(key)
     }
 
+    fn takes_key(&self, key: Key) -> bool {
+        game_key(key).is_some_and(|key| self.0.borrow().shown().binds_key(key))
+    }
+
     fn release_input(&mut self) {
         self.0.borrow_mut().shown_mut().release_input();
         self.2.release();
@@ -1181,6 +1227,13 @@ fn running_host(store: &NodeStore, owner: NodeId) -> Option<SharedSession> {
 impl ViewSession for GameSession {
     fn observe(&mut self, read: &SessionRead, cell: StateId) {
         GameSession::observe(self, read, cell);
+    }
+
+    fn forget(&mut self, cell: StateId) {
+        for observed in &mut self.observed {
+            observed.cells.retain(|&c| c != cell);
+        }
+        self.observed.retain(|o| !o.cells.is_empty());
     }
 
     fn value(&self, read: &SessionRead) -> Option<&Value> {

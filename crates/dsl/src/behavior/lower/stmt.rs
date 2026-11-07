@@ -730,7 +730,9 @@ impl Lowerer<'_, '_> {
                     Some(Resolution::Native(_)) => self.bail("a native cannot be assigned"),
                     Some(Resolution::Env) => self.bail("`env` is read-only"),
                     Some(Resolution::Theme) => self.bail("`theme` is read-only"),
-                    Some(Resolution::Session) => self.bail("`game` is read-only"),
+                    Some(Resolution::Session) => {
+                        self.bail(format!("`{}` is read-only", head.text()))
+                    }
                     None => self.bail("an assignment to an unresolved name"),
                 }
             }

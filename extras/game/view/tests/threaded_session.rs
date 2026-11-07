@@ -103,6 +103,53 @@ fn a_mounted_game_on_its_thread_reaches_what_an_inline_one_does() {
     let _ = viso_view::take_session_faults();
 }
 
+#[test]
+fn a_threaded_views_tick_is_the_tick_it_shows() {
+    set_session_executor(Some(SessionExecutor::Thread));
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/ticks.vs")(&mut cx).id()
+    };
+    let session = game_session(&store, root).expect("a game");
+    let label = |store: &NodeStore| {
+        let node = store.arena().children(root).next().expect("the label");
+        store.text_request(node).map(|r| r.text.to_string())
+    };
+    for _ in 0..8 {
+        store.run_frame_clients(TICK);
+        viso::ui::settle_states(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut viso::ui::ComputedStore::new(),
+            &mut projectors,
+            &mut viso::ui::EffectStore::new(),
+            &mut lists,
+            &mut Vec::new(),
+        )
+        .expect("settles");
+        // A tick of points a tick: the tick read and the score read are of
+        // the same shown tick, behind the clock the frame sent.
+        let shown = session.borrow().shown_tick();
+        assert!(shown <= session.borrow().clock().tick());
+        assert_eq!(label(&store), Some(format!("{shown} {shown}")));
+    }
+    let _ = viso_view::take_session_faults();
+}
+
 fn persisting() -> Rc<Module> {
     let source = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame};

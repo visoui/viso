@@ -9,9 +9,9 @@
 #[cfg(not(any(feature = "hot-reload", feature = "headless")))]
 use viso_view::profile::Span;
 
-#[cfg(any(feature = "hot-reload", feature = "headless"))]
 #[cfg(feature = "hot-reload")]
 pub(crate) use live::Batch;
+#[cfg(any(feature = "hot-reload", feature = "headless"))]
 pub(crate) use live::{Profiler, time};
 
 /// Times nothing: the build has no tool to capture for.

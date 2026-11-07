@@ -54,7 +54,11 @@ fn a_mounted_game_runs_on_the_frame_loop_until_its_root_goes() {
     let world = session.borrow().scheduler().world().entities().len();
     assert_eq!(world, 1, "the start spawned the player");
 
-    // Space is the jump; it reaches the game while nothing is focused.
+    // Space is the jump; it reaches the game while nothing is focused. An
+    // auto-repeat of a key goes to the game only when it binds the key: P
+    // repeats reach the shortcuts and scrolling.
+    assert!(store.frame_clients_take(Key::Space));
+    assert!(!store.frame_clients_take(Key::P));
     assert!(store.frame_clients_key(Key::Space, true));
     store.run_frame_clients(TICK);
     store.frame_clients_key(Key::Space, false);
@@ -128,6 +132,110 @@ fn a_view_macro_hud_reads_its_game() {
         .expect("settles");
     }
     assert_eq!(label(&store).as_deref(), Some("Score: 3"));
+}
+
+/// `fixture` mounted on `store`, settled after each of `frames` frames.
+struct Mounted {
+    store: NodeStore,
+    states: StateStore,
+    bindings: BindingTable,
+    lists: VirtualLists,
+    projectors: SemanticProjector,
+    root: viso::ui::NodeId,
+}
+
+impl Mounted {
+    fn ticks() -> Mounted {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut lists = VirtualLists::new();
+        let mut text_edits = TextEdits::new();
+        let mut projectors = SemanticProjector::new();
+        let root = {
+            let mut cx = BuildCx::with_reactive(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            viso::view!("fixtures/ticks.vs")(&mut cx).id()
+        };
+        Mounted {
+            store,
+            states,
+            bindings,
+            lists,
+            projectors,
+            root,
+        }
+    }
+
+    fn frame(&mut self, dt: f64) {
+        self.store.run_frame_clients(dt);
+        viso::ui::settle_states(
+            &mut self.store,
+            &mut self.states,
+            &mut self.bindings,
+            &mut viso::ui::ComputedStore::new(),
+            &mut self.projectors,
+            &mut EffectStore::new(),
+            &mut self.lists,
+            &mut Vec::new(),
+        )
+        .expect("settles");
+    }
+
+    fn label(&self) -> Option<String> {
+        let node = self.store.arena().children(self.root).next()?;
+        self.store.text_request(node).map(|r| r.text.to_string())
+    }
+}
+
+#[test]
+fn a_query_runs_again_only_when_what_it_reads_moved() {
+    inline();
+    let mut m = Mounted::ticks();
+    let session = game_session(&m.store, m.root).expect("a game");
+    let calls = || session.borrow().scheduler().query_calls();
+    m.frame(TICK);
+    assert_eq!(m.label().as_deref(), Some("1 1"));
+    let ran = calls();
+    // Frames that run no tick: the query's value stands.
+    for _ in 0..4 {
+        m.frame(0.0);
+    }
+    assert_eq!(calls(), ran, "no tick ran, nor did the query");
+    m.frame(TICK);
+    assert_eq!(m.label().as_deref(), Some("2 2"));
+    assert_eq!(calls(), ran + 1, "one tick, one run");
+    // A tool reaching into the game between ticks may move what it reads:
+    // it runs again.
+    let _ = session.borrow_mut().inline_mut();
+    m.frame(0.0);
+    assert_eq!(calls(), ran + 2);
+}
+
+#[test]
+fn a_read_the_view_no_longer_makes_is_run_no_more() {
+    use viso_view::ViewSession;
+    inline();
+    let mut m = Mounted::ticks();
+    let session = game_session(&m.store, m.root).expect("a game");
+    let read = viso_schema::view::SessionRead::Value("paused".into());
+    let cell = m.states.alloc(viso_schema::state::StateValue::Int(0));
+    session.borrow_mut().observe(&read, cell);
+    assert!(session.borrow().query_value(&read).is_some());
+    ViewSession::forget(&mut *session.borrow_mut(), cell);
+    assert_eq!(
+        session.borrow().query_value(&read),
+        None,
+        "its one cell gone, the read goes"
+    );
+    m.frame(TICK);
+    assert_eq!(m.label().as_deref(), Some("1 1"), "the view's reads stay");
 }
 
 mod facade_loop {

@@ -676,7 +676,7 @@ impl Lowerer<'_, '_> {
                     Some(Resolution::Env) => self.env_value()?,
                     Some(Resolution::Theme) => self.env_field(EnvField::Theme)?,
                     Some(Resolution::Session) => {
-                        return self.bail("`game` is read only through its calls");
+                        return self.bail(format!("`{name}` is read only through its calls"));
                     }
                     None => return self.bail(format!("the shorthand `{name}` names nothing")),
                 },
@@ -756,7 +756,7 @@ impl Lowerer<'_, '_> {
         }
         if let Some(query) = self.cx.session_read_at(node.text_range()) {
             let Some(slot) = self.b.session_slot(query) else {
-                return self.bail("`game` is read only in a component's view");
+                return self.bail("a session is read only in a component's view");
             };
             let dst = self.reg();
             self.emit(Inst::LoadState { dst, slot });

@@ -694,7 +694,8 @@ pub(crate) fn canonical_f64(v: f64) -> f64 {
     if v.is_nan() { f64::NAN } else { v }
 }
 
-/// The bits of `v`, with every NaN the one quiet NaN (see [`canonical_f64`]).
+/// The bits of `v`, with every NaN the one quiet NaN: x86 and Arm produce
+/// NaNs of different signs and payloads.
 pub fn canonical_f32_bits(v: f32) -> u32 {
     if v.is_nan() {
         f32::NAN.to_bits()
