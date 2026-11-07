@@ -493,20 +493,24 @@ impl<'a> Txn<'a> {
     /// Writes some columns of the tables `tables` anew, page by page: for
     /// each page `keep` keeps, `page` gets the table, the page's index and rows, the
     /// pages of each of `reads` as they are, and for each of `writes` (an
-    /// index into `reads`) a fresh copy to write. A fresh page whose records
-    /// all stayed the same is dropped; the others are swapped in once every
-    /// page is done, their changed rows stamped if tracked, the old pages
-    /// logged. If `page` returns `Err`, nothing is written.
+    /// index into `reads`) a fresh page to write: a copy of the old, or, when
+    /// `whole` says `page` writes every byte of its rows, not copied. A fresh
+    /// page whose records all stayed the same is dropped; the others are
+    /// swapped in once every page is done, their changed rows stamped if
+    /// tracked, the old pages moved into the log. If `page` returns `Err`,
+    /// nothing is written.
     ///
     /// # Safety
     ///
     /// `page` leaves valid records of their components in the fresh pages,
-    /// within the page's rows.
+    /// within the page's rows, writing every byte of them in those `whole`
+    /// marks.
     pub(crate) unsafe fn update_columns<E>(
         &mut self,
         tables: &[u32],
         reads: &[ComponentId],
         writes: &[usize],
+        whole: &[bool],
         mut keep: impl FnMut(&Table, usize) -> bool,
         mut page: impl FnMut(usize, &Table, usize, &[*const u8], &[*mut u8]) -> Result<(), E>,
     ) -> Result<(), E> {
@@ -543,9 +547,11 @@ impl<'a> Txn<'a> {
                     let size = table.meta.columns[column].1 as usize;
                     let mut records = PageRef::new(pool, old.bytes(), stamp);
                     let dst = records.write(stamp).ptr_mut();
-                    // SAFETY: the page's first `rows` records are written,
-                    // and the fresh page has room for as many.
-                    unsafe { core::ptr::copy_nonoverlapping(old.ptr(), dst, rows * size) };
+                    if !whole.get(o).copied().unwrap_or(false) {
+                        // SAFETY: the page's first `rows` records are
+                        // written, and the fresh page has room for as many.
+                        unsafe { core::ptr::copy_nonoverlapping(old.ptr(), dst, rows * size) };
+                    }
                     outs[o] = dst;
                     fresh.push(Fresh {
                         table: t,

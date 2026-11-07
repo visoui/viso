@@ -268,6 +268,12 @@ impl GameQuery {
             writes.push(at);
         }
         let kernel = world.bound_kernel(closure.func, &self.reads, &writes)?;
+        // A result record the kernel writes every byte of needs no copy of
+        // the old page under it.
+        let mut whole = [false; 8];
+        for (o, &w) in writes.iter().enumerate().take(8) {
+            whole[o] = kernel.writes_whole(o as u8, self.reads[w].1.layout.size);
+        }
         if self.changed {
             self.track();
         }
@@ -302,12 +308,15 @@ impl GameQuery {
         let mut fault: Option<(EntityId, KernelFault)> = None;
         // SAFETY: each page's records are the bound layouts', the kernel's
         // loads and stores within them; the fresh pages are distinct from
-        // the old, and every row a filter drops gets its old record back.
+        // the old, and every row a filter drops gets its old record back; a
+        // result `whole` marks gets every byte of each row from the kernel's
+        // stores, made every row, or from that old record.
         let done = unsafe {
             txn.update_columns(
                 &tables,
                 &reads,
                 &writes,
+                &whole[..writes.len()],
                 |table, p| {
                     // A page out of the box is not run, nor copied.
                     within.is_none_or(|(min, max)| {

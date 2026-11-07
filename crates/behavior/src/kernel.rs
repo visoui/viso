@@ -64,6 +64,15 @@ pub enum Scalar {
 }
 
 impl Scalar {
+    /// The bytes it is stored in.
+    pub const fn size(self) -> u32 {
+        match self {
+            Scalar::Bool => 1,
+            Scalar::I32 | Scalar::U32 | Scalar::F32 => 4,
+            Scalar::I64 | Scalar::U64 | Scalar::F64 => 8,
+        }
+    }
+
     /// Whether a lane of `ty` loads from and stores into this.
     pub fn holds(self, ty: LaneTy) -> bool {
         match self {
@@ -673,6 +682,30 @@ impl BoundKernel {
         self.cost
     }
 
+    /// Whether every row run writes each of the first `size` bytes of its
+    /// record of result `output`: its stores, each made every row, cover them.
+    pub fn writes_whole(&self, output: u8, size: u32) -> bool {
+        let Some(mut left) = 1u128.checked_shl(size).map(|b| b.wrapping_sub(1)) else {
+            return false;
+        };
+        for step in self.steps.iter() {
+            if let Step::Store {
+                output: o,
+                offset,
+                scalar,
+                ..
+            } = *step
+                && o == output
+            {
+                let bytes = 1u128
+                    .checked_shl(scalar.size())
+                    .map_or(u128::MAX, |b| b - 1);
+                left &= !bytes.checked_shl(offset).unwrap_or(0);
+            }
+        }
+        left == 0
+    }
+
     pub fn inputs(&self) -> usize {
         usize::from(self.inputs)
     }
@@ -1233,6 +1266,17 @@ mod tests {
             _ => None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_kernel_writes_a_record_whole_only_when_its_stores_cover_every_byte() {
+        let b = bound(&kernel());
+        // `x` at 0..4 and `flag` at 8: `y` and the padding are not stored.
+        assert!(b.writes_whole(0, 4));
+        assert!(!b.writes_whole(0, 9));
+        assert!(!b.writes_whole(0, size_of::<Rec>() as u32));
+        assert!(!b.writes_whole(1, 4));
+        assert!(!b.writes_whole(0, 200));
     }
 
     #[test]
