@@ -71,6 +71,9 @@ fn a_store_suspend_makes_a_running_games_persisted_states_durable() {
     for _ in 0..5 {
         first.store.run_frame_clients(1.0 / 60.0);
     }
+    // A packaged session runs on the simulation thread: what it ran is
+    // shown once it caught up.
+    session.borrow_mut().catch_up();
     let best = session
         .borrow()
         .state("Progress", "best")

@@ -1099,10 +1099,21 @@ mod tests {
     #[test]
     fn a_shader_compiler_diagnostic_publishes_with_its_related_span() {
         // The brush profile is checked by the shader compiler; its diagnostic
-        // reaches the editor as the frontend's do.
-        let Some(codes::Example::Source(src)) = codes::lookup("E8107").map(|c| c.example) else {
-            panic!("E8107 has a source example");
-        };
+        // reaches the editor as the frontend's do, pointing at the view that
+        // paints with the brush: a uniform the renderer does not write.
+        let src = "shader Glow {
+    uniform glow: F32
+    fragment() -> Vec4F32 {
+        return Vec4F32(glow, 0.0, 0.0, 1.0)
+    }
+}
+
+export component Card {
+    view {
+        ShaderView { shader: Glow {}; width: 120dp; height: 80dp }
+    }
+}
+";
         let mut s = Server::new();
         let uri = "file:///glow.vs";
         let (out, _) = s.handle(&open(uri, src));
@@ -1116,8 +1127,8 @@ mod tests {
                 start.get("line").and_then(Json::as_u32),
                 start.get("character").and_then(Json::as_u32)
             ),
-            (Some(0), Some(7)),
-            "a missing member points at the shader's name"
+            (Some(1), Some(12)),
+            "it points at the uniform"
         );
         let related = d.get("relatedInformation").and_then(Json::as_arr).unwrap();
         assert_eq!(
