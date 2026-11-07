@@ -1247,6 +1247,7 @@ impl Scheduler {
     /// Stops keeping a history and frees it.
     pub fn drop_history(&mut self) {
         self.history = None;
+        self.world.keep_history_from(None);
     }
 
     /// Caps the memory the history's snapshots hold beyond the live world
@@ -1376,6 +1377,7 @@ impl Scheduler {
             blob: None,
             physics: self.world.save_physics(),
             systems: systems.into(),
+            statics: self.world.resident_static_data(),
         }
     }
 
@@ -1411,6 +1413,8 @@ impl Scheduler {
         into.world.clone_from(&self.world.store());
         into.blob = None;
         self.world.save_physics_into(&mut into.physics);
+        into.statics.clear();
+        into.statics.extend(self.world.resident_static_data());
     }
 
     /// Restores `snapshot`: the clock goes to its tick, a replayed tape and a
@@ -1424,6 +1428,9 @@ impl Scheduler {
     /// starts the physics engine afresh over the restored bodies and says so
     /// in [`Restored::degraded`].
     pub fn restore(&mut self, snapshot: &GameSnapshot) -> Restored {
+        for data in &snapshot.statics {
+            self.world.hold_static(data.clone());
+        }
         let mut restored = self.restore_states(snapshot);
         let store = match &snapshot.blob {
             // A decoded snapshot restores into this build by name.
@@ -1669,6 +1676,7 @@ impl Scheduler {
             };
             if let Some(history) = &mut self.history {
                 history.push(snapshot);
+                self.world.keep_history_from(history.oldest());
             }
         }
         let frame = object::<FixedFrame>(&self.cx.fixed_frame);

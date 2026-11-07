@@ -328,3 +328,68 @@ fn memory_stays_flat_over_a_long_walk() {
     assert!(late.1 <= early.1 * 5 / 4, "bytes {early:?} -> {late:?}");
     assert!(late.2 <= early.2 + 6, "images {early:?} -> {late:?}");
 }
+
+#[test]
+fn dormant_cells_past_the_budget_are_encoded_off_the_tick_and_the_world_is_the_same() {
+    let level = baked(30);
+    let over = |threads| StreamConfig {
+        dormant_bytes: 0,
+        ..config(threads)
+    };
+    let mut kept = game_of(AND_BACK, &level, config(2));
+    let mut workers = game_of(AND_BACK, &level, over(2));
+    let mut inline = game_of(AND_BACK, &level, over(0));
+    for game in [&mut kept, &mut workers, &mut inline] {
+        game.step(382);
+    }
+    let held = |game: &Scheduler| game.world().stream_stats().unwrap().dormant_bytes;
+    assert_eq!(kept.world().stream_stats().unwrap().dormant, 1);
+    // Inline, encoded at once; on the workers, a few ticks on.
+    assert!(
+        held(&inline) < held(&kept),
+        "{} {}",
+        held(&inline),
+        held(&kept)
+    );
+    for _ in 0..50 {
+        if held(&workers) < held(&kept) {
+            break;
+        }
+        workers.step(1);
+        kept.step(1);
+        inline.step(1);
+    }
+    assert_eq!(held(&workers), held(&inline));
+    let hash = |game: &Scheduler| game.world().store().hash();
+    assert_eq!(hash(&workers), hash(&kept));
+    assert_eq!(hash(&inline), hash(&kept));
+    // Back at the start, each comes back as it went.
+    for game in [&mut kept, &mut workers, &mut inline] {
+        game.step(60);
+    }
+    assert_eq!(hash(&workers), hash(&kept));
+    assert_eq!(hash(&inline), hash(&kept));
+}
+
+#[test]
+fn a_spliced_image_is_kept_until_the_session_confirms_past_its_splice() {
+    let level = baked(40);
+    let mut free = game(&level, config(0));
+    let mut held = game(&level, config(0));
+    held.world().confirm_tick(0);
+    free.step(600);
+    held.step(600);
+    let images = |game: &Scheduler| game.world().stream_stats().unwrap().images;
+    // Unconfirmed, every image spliced since tick 0 stays.
+    assert!(
+        images(&held) > images(&free) + 10,
+        "{} {}",
+        images(&held),
+        images(&free)
+    );
+    held.world().confirm_tick(600);
+    held.step(1);
+    free.step(1);
+    assert_eq!(images(&held), images(&free));
+    assert_eq!(held.world().store().hash(), free.world().store().hash());
+}

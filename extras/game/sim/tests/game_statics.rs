@@ -71,6 +71,8 @@ fn a_character_stands_on_a_static_cell_and_falls_once_it_is_unloaded() {
     assert!(game.world().unload_static(Some((0, 0))));
     assert!(!game.world().unload_static(Some((0, 0))), "none left there");
     game.step(30);
+    // The snapshot holds the floor's data: the world keeps it.
+    assert_eq!(game.world().held_static_cells(), 1);
     assert!(height(&game) < 0.0, "it fell: {}", height(&game));
 
     // The revision holds which cells were resident: restoring it puts the
@@ -310,4 +312,35 @@ system Breaker implements FixedUpdate {
     let mut drawn = Vec::new();
     game.world().extract_statics(&mut drawn);
     assert_eq!(drawn.len(), 1);
+}
+
+#[test]
+fn the_world_lets_go_of_static_data_nothing_names_or_holds() {
+    let mut game = new_game();
+    game.world().load_static(Some((0, 0)), floor(1));
+    let kept = floor(2);
+    game.world().load_static(Some((1, 0)), kept.clone());
+    game.step(2);
+    assert_eq!(game.world().held_static_cells(), 2);
+    let snapshot = game.snapshot();
+    game.world().unload_static(Some((0, 0)));
+    game.world().unload_static(Some((1, 0)));
+    game.step(2);
+    assert_eq!(
+        game.world().held_static_cells(),
+        2,
+        "the snapshot holds both"
+    );
+    drop(snapshot);
+    // The next change of the resident set lets go of the first; the host
+    // holds the second.
+    game.world().load_static(Some((2, 0)), floor(3));
+    game.step(2);
+    assert_eq!(game.world().held_static_cells(), 2);
+    assert!(
+        game.world()
+            .static_cells()
+            .iter()
+            .all(|c| c.0 == Some((2, 0)))
+    );
 }

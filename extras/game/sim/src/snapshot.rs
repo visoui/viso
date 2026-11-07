@@ -45,6 +45,10 @@ pub struct GameSnapshot {
     /// save it, which makes the snapshot degraded.
     pub(super) physics: Option<Rc<[u8]>>,
     pub(super) systems: Box<[SystemState]>,
+    /// The data of the static cells resident in the revision, which the
+    /// world keeps while the snapshot holds it; empty when decoded, whose
+    /// cells the host or a streaming level provides.
+    pub(super) statics: Vec<alloc::sync::Arc<crate::level::StaticCell>>,
 }
 
 impl core::fmt::Debug for GameSnapshot {
@@ -209,6 +213,7 @@ impl GameSnapshot {
             blob: Some(blob),
             physics,
             systems: systems.into(),
+            statics: Vec::new(),
         })
     }
 

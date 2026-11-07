@@ -679,6 +679,11 @@ pub struct GameWorld {
     grouped: Cell<usize>,
     /// The level streaming in, if one does.
     stream: RefCell<Option<stream::Streamer>>,
+    /// The last tick a rollback session confirmed; `None` without one, when
+    /// no tick runs again.
+    confirmed: Cell<Option<u64>>,
+    /// The oldest tick the dev history can go back to; `None` without one.
+    history_from: Cell<Option<u64>>,
     /// Whether the running hook's queries yield the reduced regions' rows.
     pub(crate) reduced_tick: Cell<bool>,
     /// How the default writer sets the regions' activity, if it does.
@@ -803,6 +808,8 @@ impl GameWorld {
             cell_size: Cell::new(None),
             grouped: Cell::new(0),
             stream: RefCell::new(None),
+            confirmed: Cell::new(None),
+            history_from: Cell::new(None),
             reduced_tick: Cell::new(false),
             activity: Cell::new(None),
             step: RefCell::default(),

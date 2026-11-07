@@ -687,6 +687,7 @@ impl RollbackSession {
             }
             self.used.pop_front();
             self.confirmed += 1;
+            self.game.world().confirm_tick(self.confirmed);
             if self
                 .confirmed
                 .is_multiple_of(u64::from(self.config.hash_interval))

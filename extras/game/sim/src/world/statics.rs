@@ -215,19 +215,51 @@ pub(crate) struct StaticLibrary {
     pub(crate) missing: Vec<u64>,
     /// Bumped whenever `resident` changes.
     pub(crate) epoch: u64,
+    /// The data that may have become unheld: cells that left the resident
+    /// set or came without being resident. A resolve checks a few.
+    candidates: alloc::collections::VecDeque<u64>,
 }
+
+/// The candidates a resolve checks at most: what bounds its cost whatever
+/// the library holds.
+const CHECKED: usize = 8;
 
 impl StaticLibrary {
     /// Brings `resident` up to `cells`, the resident set of the revision:
-    /// whether it changed.
+    /// whether it changed. The data nothing else holds and the revision
+    /// does not name goes: a snapshot holds what it names, a streaming
+    /// level its own, a host what it loaded.
     pub(crate) fn resolve(&mut self, cells: &[ResidentCell]) -> bool {
         // Data missing last time may have come since.
         if self.resolved == cells && self.missing.is_empty() {
             return false;
         }
+        self.resident.clear();
+        for c in &self.resolved {
+            if !cells.iter().any(|n| n.hash == c.hash) {
+                self.candidates.push_back(c.hash);
+            }
+        }
+        for _ in 0..CHECKED.min(self.candidates.len()) {
+            let Some(hash) = self.candidates.pop_front() else {
+                break;
+            };
+            let Some(data) = self.cells.get(&hash) else {
+                continue;
+            };
+            if cells.iter().any(|c| c.hash == hash) {
+                continue;
+            }
+            match Arc::strong_count(data) {
+                1 => {
+                    self.cells.remove(&hash);
+                }
+                // Held elsewhere: checked again later.
+                _ => self.candidates.push_back(hash),
+            }
+        }
         self.resolved.clear();
         self.resolved.extend_from_slice(cells);
-        self.resident.clear();
         self.missing.clear();
         for c in cells {
             match self.cells.get(&c.hash) {
@@ -246,8 +278,8 @@ impl StaticLibrary {
 impl GameWorld {
     /// Makes `data` the static cell resident at `cell`, in place of the one
     /// there: from the next step, its boxes stop characters as blocks do.
-    /// Its hash goes into the revision; the data stays with the world for
-    /// every revision naming it. Between ticks, as a host loads content, or
+    /// Its hash goes into the revision; the data stays with the world while
+    /// a revision names it resident or a snapshot of one holds it. Between ticks, as a host loads content, or
     /// in a Simulation hook, which a fault undoes.
     pub fn load_static(&self, cell: StaticCellKey, data: Arc<StaticCell>) {
         let hash = data.hash();
@@ -263,10 +295,36 @@ impl GameWorld {
         });
     }
 
-    /// Keeps `data` for every revision that names it resident, without
-    /// making it resident: what a revision restored from elsewhere finds.
+    /// A rollback session confirmed every tick up to `tick`: no rollback
+    /// runs them again, so the images streaming kept to splice them again
+    /// go.
+    pub fn confirm_tick(&self, tick: u64) {
+        self.confirmed.set(Some(tick));
+    }
+
+    /// The dev history can go back to `tick`, or none (`None`).
+    pub(crate) fn keep_history_from(&self, tick: Option<u64>) {
+        self.history_from.set(tick);
+    }
+
+    /// The last tick at `tick` no rollback or history restore runs again.
+    pub(crate) fn settled(&self, tick: u64) -> u64 {
+        let confirmed = self.confirmed.get().unwrap_or(tick);
+        match self.history_from.get() {
+            Some(from) => confirmed.min(from),
+            None => confirmed,
+        }
+    }
+
+    /// Keeps `data` while the revision names it or something else holds it,
+    /// without making it resident: what a revision restored from elsewhere
+    /// finds.
     pub(crate) fn hold_static(&self, data: Arc<StaticCell>) {
-        self.statics.borrow_mut().cells.insert(data.hash(), data);
+        let mut library = self.statics.borrow_mut();
+        let hash = data.hash();
+        if library.cells.insert(hash, data).is_none() {
+            library.candidates.push_back(hash);
+        }
     }
 
     /// Makes the static cell at `cell` no longer resident; false if none
@@ -403,6 +461,22 @@ impl GameWorld {
             }
         }
         Ok(n)
+    }
+
+    /// The static cells' data the world holds: resident, or held elsewhere
+    /// too (by a snapshot, a streaming level or the host).
+    pub fn held_static_cells(&self) -> usize {
+        self.statics.borrow().cells.len()
+    }
+
+    /// The data of the resident static cells the world holds.
+    pub(crate) fn resident_static_data(&self) -> Vec<Arc<StaticCell>> {
+        self.statics
+            .borrow()
+            .resident
+            .iter()
+            .map(|r| r.data.clone())
+            .collect()
     }
 
     /// The resident static cells, by cell, each with its content hash and

@@ -24,7 +24,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use std::sync::{Condvar, Mutex, mpsc};
+use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -107,17 +107,33 @@ impl core::fmt::Display for StreamError {
 
 impl core::error::Error for StreamError {}
 
-/// A dormant cell's rows: an image of shared pages, or its encoding.
+/// A dormant cell's rows: an image of shared pages and the bytes they
+/// take, or its encoding.
 #[derive(Clone)]
 enum Rows {
-    Image(Arc<Store>),
+    Image(Arc<Store>, usize),
     Bytes(Arc<Vec<u8>>),
+}
+
+impl Rows {
+    fn image(image: Store) -> Rows {
+        let bytes = image.bytes();
+        Rows::Image(Arc::new(image), bytes)
+    }
+
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            Rows::Image(_, bytes) => *bytes,
+            Rows::Bytes(b) => b.len(),
+        }
+    }
 }
 
 impl core::fmt::Debug for Rows {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Rows::Image(image) => write!(f, "Image({} rows)", image.len()),
+            Rows::Image(image, _) => write!(f, "Image({} rows)", image.len()),
             Rows::Bytes(b) => write!(f, "Bytes({})", b.len()),
         }
     }
@@ -194,7 +210,7 @@ impl Streamed {
                     enc.write_u64(*hash);
                     if bytes {
                         match rows {
-                            Rows::Image(image) => enc.write_bytes(&image.encode_rows()),
+                            Rows::Image(image, _) => enc.write_bytes(&image.encode_rows()),
                             Rows::Bytes(b) => enc.write_bytes(b),
                         }
                     }
@@ -335,41 +351,79 @@ fn decode(shell: &Store, source: &Source, delay: Option<Duration>) -> Image {
     Arc::new(store)
 }
 
-struct Job {
-    key: u64,
-    source: Source,
-    shell: Store,
-    delay: Option<Duration>,
+/// What a worker does: decodes a cell's image, or encodes a dormant one.
+enum Job {
+    Decode {
+        key: u64,
+        source: Source,
+        shell: Box<Store>,
+        delay: Option<Duration>,
+    },
+    Encode {
+        key: u64,
+        image: Image,
+    },
 }
 
-type Done = Arc<(Mutex<Vec<(u64, Image)>>, Condvar)>;
+/// What a worker did.
+enum Finished {
+    Decoded(u64, Image),
+    Encoded(u64, Arc<Vec<u8>>),
+}
+
+type Done = Arc<(Mutex<Vec<Finished>>, Condvar)>;
+
+impl Job {
+    fn key(&self) -> u64 {
+        match self {
+            Job::Decode { key, .. } | Job::Encode { key, .. } => *key,
+        }
+    }
+}
+
+/// The jobs waiting for a worker, each with its rank: the least goes
+/// first, and the streamer ranks them again, or takes them back, each step.
+#[derive(Default)]
+struct Queue {
+    jobs: Vec<(u32, Job)>,
+    closed: bool,
+}
+
+type Jobs = Arc<(Mutex<Queue>, Condvar)>;
+
+/// The rank of an encoding: after every decode.
+const ENCODE_RANK: u32 = u32::MAX;
 
 /// The decode threads.
 struct Workers {
-    jobs: Option<mpsc::Sender<Job>>,
+    jobs: Jobs,
     done: Done,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl Workers {
     fn new(n: usize) -> Workers {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
+        let jobs: Jobs = Arc::default();
         let done: Done = Arc::default();
         let threads = (0..n)
             .map(|_| {
-                let (rx, done) = (rx.clone(), done.clone());
+                let (jobs, done) = (jobs.clone(), done.clone());
                 std::thread::spawn(move || {
-                    loop {
-                        let job = match rx.lock() {
-                            Ok(rx) => rx.recv(),
-                            Err(_) => return,
+                    while let Some(job) = next_job(&jobs) {
+                        let finished = match job {
+                            Job::Decode {
+                                key,
+                                source,
+                                shell,
+                                delay,
+                            } => Finished::Decoded(key, decode(&shell, &source, delay)),
+                            Job::Encode { key, image } => {
+                                Finished::Encoded(key, Arc::new(image.encode_rows()))
+                            }
                         };
-                        let Ok(job) = job else { return };
-                        let image = decode(&job.shell, &job.source, job.delay);
                         let (lock, ready) = &*done;
                         if let Ok(mut done) = lock.lock() {
-                            done.push((job.key, image));
+                            done.push(finished);
                         }
                         ready.notify_all();
                     }
@@ -377,16 +431,82 @@ impl Workers {
             })
             .collect();
         Workers {
-            jobs: Some(tx),
+            jobs,
             done,
             threads,
         }
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.jobs.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queues `job` at `rank`, or ranks it anew if it waits already.
+    fn submit(&self, rank: u32, job: Job) {
+        let mut q = self.queue();
+        let key = job.key();
+        match q.jobs.iter_mut().find(|(_, j)| j.key() == key) {
+            Some(waiting) => waiting.0 = rank,
+            None => q.jobs.push((rank, job)),
+        }
+        drop(q);
+        self.jobs.1.notify_one();
+    }
+
+    /// Ranks the waiting decodes by `rank`, taking back those it gives none;
+    /// returns their keys.
+    fn rerank(&self, rank: impl Fn(u64) -> Option<u32>) -> Vec<u64> {
+        let mut q = self.queue();
+        let mut dropped = Vec::new();
+        q.jobs.retain_mut(|(r, job)| {
+            if matches!(job, Job::Encode { .. }) {
+                return true;
+            }
+            match rank(job.key()) {
+                Some(n) => {
+                    *r = n;
+                    true
+                }
+                None => {
+                    dropped.push(job.key());
+                    false
+                }
+            }
+        });
+        dropped
+    }
+
+    /// Takes job `key` back if no worker started it.
+    fn unqueue(&self, key: u64) -> Option<Job> {
+        let mut q = self.queue();
+        let at = q.jobs.iter().position(|(_, j)| j.key() == key)?;
+        Some(q.jobs.swap_remove(at).1)
+    }
+}
+
+/// The least-ranked waiting job, waiting for one; `None` once closed.
+fn next_job(jobs: &Jobs) -> Option<Job> {
+    let (lock, ready) = &**jobs;
+    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(at) = (0..q.jobs.len()).min_by_key(|&i| q.jobs[i].0) {
+            return Some(q.jobs.swap_remove(at).1);
+        }
+        if q.closed {
+            return None;
+        }
+        q = ready.wait(q).unwrap_or_else(|e| e.into_inner());
     }
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        self.jobs = None;
+        {
+            let mut q = self.queue();
+            q.closed = true;
+            q.jobs.clear();
+        }
+        self.jobs.1.notify_all();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -406,6 +526,13 @@ pub(crate) struct Streamer {
     workers: Option<Workers>,
     stalls: u64,
     stream_bytes: u64,
+    /// The dormant images the workers are encoding, by content hash.
+    encoding: BTreeSet<u64>,
+    /// Their encodings, until a step puts them in place.
+    encoded: BTreeMap<u64, Arc<Vec<u8>>>,
+    /// The images spliced at a tick a rollback may still run again, each
+    /// with that tick: kept until the session confirms past it.
+    spliced: Vec<(u64, u64)>,
     /// The world's registry its images were last checked against.
     registry: usize,
 }
@@ -417,7 +544,7 @@ impl Streamer {
         let i = *self.cells.get(&cell)?;
         if let Some((hash, rows)) = state.dormant_of(cell).and_then(|d| d.rows.as_ref()) {
             return Some(match rows {
-                Rows::Image(store) => Found::Kept(store.clone()),
+                Rows::Image(store, _) => Found::Kept(store.clone()),
                 Rows::Bytes(b) => Found::Decode(*hash, Source::Bytes(b.clone())),
             });
         }
@@ -428,34 +555,97 @@ impl Streamer {
         ))
     }
 
-    /// Takes in the images the workers finished.
+    /// Takes in what the workers finished.
     fn collect(&mut self) {
         let Some(w) = &self.workers else { return };
-        let Ok(mut done) = w.done.0.lock() else {
-            return;
+        let done = match w.done.0.lock() {
+            Ok(mut done) => core::mem::take(&mut *done),
+            Err(_) => return,
         };
-        for (key, image) in done.drain(..) {
-            self.inflight.remove(&key);
-            self.images.insert(key, image);
+        for finished in done {
+            self.absorb(finished);
         }
     }
 
-    /// Starts decoding `source` as `key`, unless it is decoded or under way.
-    fn prefetch(&mut self, key: u64, source: Source, shell: impl FnOnce() -> Store) {
+    fn absorb(&mut self, finished: Finished) {
+        match finished {
+            Finished::Decoded(key, image) => {
+                self.inflight.remove(&key);
+                self.images.insert(key, image);
+            }
+            Finished::Encoded(key, bytes) => {
+                self.encoding.remove(&key);
+                self.encoded.insert(key, bytes);
+            }
+        }
+    }
+
+    /// Hands dormant image `image`, of content hash `key`, to the workers
+    /// to encode; true when they have it, or did it already.
+    fn encode(&mut self, key: u64, image: &Image) -> bool {
+        if self.encoding.contains(&key) || self.encoded.contains_key(&key) {
+            return true;
+        }
+        let Some(workers) = &self.workers else {
+            return false;
+        };
+        let job = Job::Encode {
+            key,
+            image: image.clone(),
+        };
+        workers.submit(ENCODE_RANK, job);
+        self.encoding.insert(key);
+        true
+    }
+
+    /// Puts the encodings the workers finished in place of their dormant
+    /// images: the same content, so no part of the hash changes. Whether
+    /// it put any.
+    fn place_encoded(&mut self, state: &mut Streamed) -> bool {
+        if self.encoded.is_empty() {
+            return false;
+        }
+        let mut placed = false;
+        for (_, d) in &mut state.dormant {
+            if let Some((hash, rows @ Rows::Image(..))) = &mut d.rows
+                && let Some(bytes) = self.encoded.get(hash)
+            {
+                *rows = Rows::Bytes(bytes.clone());
+                placed = true;
+            }
+        }
+        // What the state no longer holds as an image is not needed.
+        self.encoded.clear();
+        placed
+    }
+
+    /// Starts decoding `source` as `key` at `rank`, unless it is decoded or
+    /// under way.
+    fn prefetch(&mut self, key: u64, rank: u32, source: Source, shell: impl FnOnce() -> Store) {
         if self.images.contains_key(&key) || self.inflight.contains(&key) {
             return;
         }
-        let Some(jobs) = self.workers.as_ref().and_then(|w| w.jobs.as_ref()) else {
+        let Some(workers) = &self.workers else {
             return;
         };
-        let job = Job {
+        let job = Job::Decode {
             key,
             source,
-            shell: shell(),
+            shell: Box::new(shell()),
             delay: self.config.decode_delay,
         };
-        if jobs.send(job).is_ok() {
-            self.inflight.insert(key);
+        workers.submit(rank, job);
+        self.inflight.insert(key);
+    }
+
+    /// Ranks the waiting decodes anew, those `ranks` holds no more taken
+    /// back: a far cell's decode never delays a near one's.
+    fn rerank(&mut self, ranks: &BTreeMap<u64, u32>) {
+        let Some(workers) = self.workers.as_ref().filter(|_| !self.inflight.is_empty()) else {
+            return;
+        };
+        for key in workers.rerank(|k| ranks.get(&k).copied()) {
+            self.inflight.remove(&key);
         }
     }
 
@@ -466,15 +656,21 @@ impl Streamer {
             return image.clone();
         }
         self.stalls += 1;
+        // Not started: decoded here rather than waited for.
+        if let Some(w) = &self.workers
+            && w.unqueue(key).is_some()
+        {
+            self.inflight.remove(&key);
+        }
         if self.inflight.contains(&key)
             && let Some(w) = &self.workers
         {
-            let (lock, ready) = &*w.done;
+            let shared = w.done.clone();
+            let (lock, ready) = &*shared;
             let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                for (k, image) in done.drain(..) {
-                    self.inflight.remove(&k);
-                    self.images.insert(k, image);
+                for finished in core::mem::take(&mut *done) {
+                    self.absorb(finished);
                 }
                 if let Some(image) = self.images.get(&key) {
                     return image.clone();
@@ -572,6 +768,9 @@ impl GameWorld {
             workers,
             stalls: 0,
             stream_bytes: 0,
+            encoding: BTreeSet::new(),
+            encoded: BTreeMap::new(),
+            spliced: Vec::new(),
             registry: 0,
         };
         // A revision restored from another peer or a snapshot names the
@@ -612,10 +811,7 @@ impl GameWorld {
             .dormant
             .iter()
             .filter_map(|(_, d)| d.rows.as_ref())
-            .map(|(_, rows)| match rows {
-                Rows::Image(image) => image.bytes(),
-                Rows::Bytes(b) => b.len(),
-            })
+            .map(|(_, rows)| rows.bytes())
             .sum();
         Some(StreamStats {
             resident: state.resident.len(),
@@ -650,8 +846,8 @@ impl GameWorld {
             let at = Stamp::commit(tick, 0).max(store.stamp());
             store.set_stamp(at);
         }
-        let before = state.clone();
         st.collect();
+        let mut changed = st.place_encoded(&mut state);
         {
             // The world's layouts changed (a reset, a restore across
             // builds): the images that no longer fit go.
@@ -669,6 +865,7 @@ impl GameWorld {
             .filter(|&&(_, d)| d <= tick)
             .map(|&(c, _)| c)
             .collect();
+        changed |= !due.is_empty();
         for cell in due {
             self.splice_cell(st, &mut state, cell);
         }
@@ -689,16 +886,20 @@ impl GameWorld {
             .copied()
             .filter(|&c| st.nearest(c, &foci) > keep)
             .collect();
+        changed |= !leaving.is_empty();
         for cell in leaving {
             self.unload_cell(st, &mut state, cell);
         }
+        let pending = state.pending.len();
         state.pending.retain(|&(c, _)| st.nearest(c, &foci) <= keep);
+        changed |= state.pending.len() != pending;
         for cell in st.near(&foci, radius) {
             let known = state.resident.binary_search(&cell).is_ok()
                 || state.pending.iter().any(|&(c, _)| c == cell);
             if known {
                 continue;
             }
+            changed = true;
             if now {
                 self.splice_cell(st, &mut state, cell);
             } else {
@@ -711,11 +912,34 @@ impl GameWorld {
 
         // What the decoders do next, and what the streamer keeps: no part
         // of the revision.
+        // The pending cells first, by when they splice; then the cells
+        // ahead, nearest first.
         let ahead = st.near(&foci, st.config.prefetch);
-        for &cell in ahead.iter().chain(state.pending.iter().map(|(c, _)| c)) {
-            if let Some(Found::Decode(key, source)) = st.source(&state, cell) {
-                st.prefetch(key, source, || self.store.borrow().shell());
+        let mut ranks: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut wanted_now = Vec::new();
+        for &(cell, due) in &state.pending {
+            if let Some(Found::Decode(key, source)) = st.source(&state, cell)
+                && !st.images.contains_key(&key)
+            {
+                let rank = due.saturating_sub(tick).min(1 << 16) as u32;
+                ranks.insert(key, rank);
+                wanted_now.push((key, rank, source));
             }
+        }
+        for &cell in &ahead {
+            if let Some(Found::Decode(key, source)) = st.source(&state, cell)
+                && !st.images.contains_key(&key)
+                && !ranks.contains_key(&key)
+            {
+                let metres = st.nearest(cell, &foci).max(0.0);
+                let rank = (1 << 17) + (metres * 10.0).min(1e9) as u32;
+                ranks.insert(key, rank);
+                wanted_now.push((key, rank, source));
+            }
+        }
+        st.rerank(&ranks);
+        for (key, rank, source) in wanted_now {
+            st.prefetch(key, rank, source, || self.store.borrow().shell());
         }
         let wanted: BTreeSet<u64> = st
             .near(&foci, st.config.prefetch + st.config.margin)
@@ -726,10 +950,15 @@ impl GameWorld {
                 Found::Kept(_) => None,
             })
             .collect();
-        st.images.retain(|key, _| wanted.contains(key));
-        let encoded = encode_dormant(st, &mut state, &foci);
+        // A spliced image stays until no rollback can splice it again.
+        let confirmed = self.settled(tick);
+        st.spliced.retain(|&(t, _)| t > confirmed);
+        let spliced: BTreeSet<u64> = st.spliced.iter().map(|&(_, k)| k).collect();
+        st.images
+            .retain(|key, _| wanted.contains(key) || spliced.contains(key));
+        changed |= encode_dormant(st, &mut state, &foci);
 
-        if encoded || state != before {
+        if changed {
             self.store.borrow_mut().insert_resource(state);
         }
     }
@@ -742,7 +971,11 @@ impl GameWorld {
         };
         let image = match found {
             Found::Kept(image) => image,
-            Found::Decode(key, source) => st.take(key, &source, || self.store.borrow().shell()),
+            Found::Decode(key, source) => {
+                let image = st.take(key, &source, || self.store.borrow().shell());
+                st.spliced.push((self.tick.get(), key));
+                image
+            }
         };
         // An image decoded, or a dormant cell kept, under the layouts of
         // another build (a reset or a restore across builds) is decoded
@@ -787,8 +1020,7 @@ impl GameWorld {
         self.unload_static(key);
         let i = st.cells[&cell];
         let hash = image.hash();
-        let rows =
-            (hash != st.level.cells[i].image.hash).then(|| (hash, Rows::Image(Arc::new(image))));
+        let rows = (hash != st.level.cells[i].image.hash).then(|| (hash, Rows::image(image)));
         state.resident.retain(|&c| c != cell);
         state.dormant.retain(|&(c, _)| c != cell);
         if rows.is_some() || !removed.is_empty() {
@@ -799,32 +1031,85 @@ impl GameWorld {
 }
 
 /// Encodes the dormant images past the budget, the farthest first: the
-/// same content, held smaller. Whether it encoded any.
-fn encode_dormant(st: &Streamer, state: &mut Streamed, foci: &[[f32; 2]]) -> bool {
-    let held = |d: &Dormant| match &d.rows {
-        Some((_, Rows::Image(image))) => image.bytes(),
-        _ => 0,
-    };
+/// same content, held smaller. The budget counts what they hold, as pages
+/// and encoded. With decode threads the encoding is theirs, and comes back
+/// at a later tick ([`Streamer::collect`]); without, it is done here.
+/// Whether it changed any.
+fn encode_dormant(st: &mut Streamer, state: &mut Streamed, foci: &[[f32; 2]]) -> bool {
+    let held = |d: &Dormant| d.rows.as_ref().map_or(0, |(_, r)| r.bytes());
     let mut total: usize = state.dormant.iter().map(|(_, d)| held(d)).sum();
     if total <= st.config.dormant_bytes {
         return false;
     }
-    let mut order: Vec<usize> = (0..state.dormant.len()).collect();
+    let mut order: Vec<usize> = (0..state.dormant.len())
+        .filter(|&i| matches!(state.dormant[i].1.rows, Some((_, Rows::Image(..)))))
+        .collect();
     let far = |i: usize| st.nearest(state.dormant[i].0, foci);
     order.sort_by(|&a, &b| far(b).total_cmp(&far(a)));
+    let mut changed = false;
     for i in order {
         if total <= st.config.dormant_bytes {
             break;
         }
-        let d = &mut state.dormant[i].1;
-        let bytes = held(d);
-        if let Some((_, rows)) = &mut d.rows
-            && let Rows::Image(image) = rows
-        {
-            let encoded = image.encode_rows();
-            *rows = Rows::Bytes(Arc::new(encoded));
+        let Some((hash, Rows::Image(image, bytes))) = &state.dormant[i].1.rows else {
+            continue;
+        };
+        let (hash, bytes) = (*hash, *bytes);
+        if st.encode(hash, image) {
+            // Under way: counted as encoded, a fraction of its pages.
             total -= bytes;
+            continue;
+        }
+        let encoded = image.encode_rows();
+        total -= bytes;
+        total += encoded.len();
+        state.dormant[i].1.rows = Some((hash, Rows::Bytes(Arc::new(encoded))));
+        changed = true;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_job(key: u64) -> Job {
+        Job::Decode {
+            key,
+            source: Source::Bytes(Arc::new(Vec::new())),
+            shell: Box::new(Store::new()),
+            delay: None,
         }
     }
-    true
+
+    #[test]
+    fn workers_take_the_least_ranked_job_first_and_drop_the_unwanted() {
+        // No threads: the queue alone.
+        let workers = Workers::new(0);
+        workers.submit(5, decode_job(1));
+        workers.submit(1, decode_job(2));
+        workers.submit(3, decode_job(3));
+        workers.submit(
+            ENCODE_RANK,
+            Job::Encode {
+                key: 9,
+                image: Arc::new(Store::new()),
+            },
+        );
+        // Ranked anew: 1 nearest, 2 no longer wanted.
+        let dropped = workers.rerank(|k| match k {
+            1 => Some(0),
+            3 => Some(4),
+            _ => None,
+        });
+        assert_eq!(dropped, [2]);
+        assert!(workers.unqueue(3).is_some());
+        let order: Vec<u64> = core::iter::from_fn(|| {
+            let mut q = workers.queue();
+            let at = (0..q.jobs.len()).min_by_key(|&i| q.jobs[i].0)?;
+            Some(q.jobs.swap_remove(at).1.key())
+        })
+        .collect();
+        assert_eq!(order, [1, 9]);
+    }
 }
