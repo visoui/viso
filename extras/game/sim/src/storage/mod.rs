@@ -42,7 +42,7 @@ pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub(crate) use hash::Hasher;
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};
 pub use page::PageCounts;
-pub use region::{NO_REGION, RegionGrid};
+pub use region::{Activities, Activity, NO_REGION, RegionGrid};
 pub use registry::{MAX_RECORD, RegisterError, Resource};
 pub use store::{Mut, Store, TableStats, TableView};
 pub use template::RowTemplate;

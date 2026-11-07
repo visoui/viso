@@ -1709,6 +1709,7 @@ impl Scheduler {
         }
         self.world.begin_tick(tick);
         self.world.stream_tick(tick);
+        self.world.activity_step();
         let at = self.mark();
         self.contacts_dropped = 0;
         mem::swap(&mut self.collisions, &mut self.delivering);
@@ -2297,6 +2298,16 @@ impl Scheduler {
             };
             self.world.open(hook.system, order)
         });
+        if mark.is_some() {
+            let id = self.vm.module().systems()[hook.system].id;
+            let tick = self.clock.tick();
+            let reduced = self
+                .world
+                .store()
+                .resource::<crate::storage::Activities>()
+                .is_some_and(|a| a.reduced_tick(tick, id.lo as u32));
+            self.world.reduced_tick.set(reduced);
+        }
         let at = self.mark().filter(|_| phase != Phase::Frame);
         let result = self
             .vm

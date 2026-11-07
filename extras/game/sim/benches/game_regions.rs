@@ -1,7 +1,8 @@
 //! A store of 1M entities in two component sets, spread over a square of
 //! regions: what a revision, the hash, holding a revision while writing one
 //! row and hashing (directly, and from a Rust system's query), and
-//! iterating every row cost as the region count grows.
+//! iterating every row cost as the region count grows; and a system moving
+//! every row of 1M in 400 regions, every region active against 9 of them.
 //!
 //! Run release: `cargo bench -p viso-game --bench game_regions`.
 
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use viso_game::schedule::{FixedUpdate, Query, Res, Schedule};
-use viso_game::storage::{RegionGrid, Resource, Stamp, Store};
+use viso_game::storage::{Activities, Activity, RegionGrid, Resource, Stamp, Store};
 use viso_math::Vec3;
 
 viso_game::component! {
@@ -36,6 +37,10 @@ fn nudge(mut q: Query<&mut Pos>, target: Res<Target>) {
     if let Some(mut p) = q.get_mut(target.0) {
         p.at.y += 1.0;
     }
+}
+
+fn drift(mut q: Query<&mut Pos>) {
+    q.for_each(|p| p.at.y += 0.001);
 }
 
 /// The system allocator, counting the bytes live.
@@ -147,9 +152,63 @@ fn bench(c: &mut Criterion) {
     }
 }
 
+/// A system writing every row it yields, over 1M rows in 400 regions: all
+/// active, 9 active, and 9 active with 16 reduced around them (one tick in 4).
+fn activity(c: &mut Criterion) {
+    let (mut s, _) = world(20);
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, drift);
+    let around = |r: i32| {
+        (10 - r..=10 + r)
+            .flat_map(move |x| (10 - r..=10 + r).map(move |z| (x, z)))
+            .map(|(x, z)| RegionGrid::region(x, z))
+    };
+    let mut g = c.benchmark_group("activity/400");
+    let mut tick = 1;
+    for (name, activity) in [
+        ("all_active", None),
+        (
+            "9_active",
+            Some((around(1).collect::<Vec<_>>(), Vec::new())),
+        ),
+        (
+            "9_active_16_reduced",
+            Some((
+                around(1).collect(),
+                around(2).filter(|r| !around(1).any(|a| a == *r)).collect(),
+            )),
+        ),
+    ] {
+        match activity {
+            None => {
+                s.remove_resource::<Activities>();
+            }
+            Some((active, reduced)) => {
+                let mut a = Activities::new(Activity::Dormant, 4);
+                a.set_all(
+                    active
+                        .into_iter()
+                        .map(|r| (r, Activity::Active))
+                        .chain(reduced.into_iter().map(|r| (r, Activity::Reduced))),
+                    Activity::Dormant,
+                );
+                s.insert_resource(a);
+            }
+        }
+        g.bench_function(name, |b| {
+            b.iter(|| {
+                tick += 1;
+                s.set_stamp(Stamp::at(tick, 1, 0));
+                sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+            })
+        });
+    }
+    g.finish();
+}
+
 criterion_group! {
     name = regions;
     config = Criterion::default().sample_size(20);
-    targets = bench
+    targets = bench, activity
 }
 criterion_main!(regions);

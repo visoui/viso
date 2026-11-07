@@ -1885,6 +1885,11 @@ impl<'a> TableView<'a> {
         self.table.meta.has(c)
     }
 
+    /// The region its rows are in.
+    pub fn region(&self) -> u32 {
+        self.table.meta.region
+    }
+
     /// The rows a page holds when full: `R`.
     pub fn rows_per_page(&self) -> usize {
         self.table.rows_per_page() as usize

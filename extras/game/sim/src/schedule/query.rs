@@ -16,7 +16,7 @@ use crate::EntityId;
 use crate::pool::Pool;
 use crate::storage::layout::{Layout, same_fields};
 use crate::storage::table::{Table, TableMeta};
-use crate::storage::{Component, ComponentId, Stamp, Store, TableId};
+use crate::storage::{Activities, Component, ComponentId, Stamp, Store, TableId};
 
 mod sealed {
     pub trait Sealed {}
@@ -28,6 +28,7 @@ impl<T: Component> Sealed for &mut T {}
 impl Sealed for EntityId {}
 impl Sealed for () {}
 impl<T> Sealed for With<T> {}
+impl Sealed for AllRegions {}
 impl<T> Sealed for Without<T> {}
 impl<T> Sealed for Changed<T> {}
 
@@ -464,6 +465,9 @@ pub trait QueryFilter: Sealed {
 
     /// Whether `row` decides by row.
     const BY_ROW: bool = false;
+
+    /// Whether the query yields the rows of every region, active or not.
+    const ALL_REGIONS: bool = false;
 }
 
 impl QueryFilter for () {
@@ -476,6 +480,20 @@ impl QueryFilter for () {
 
 /// Entities holding a `T`.
 pub struct With<T>(PhantomData<T>);
+
+/// Every region's rows, active or not: a query yields only those of the
+/// active regions (and of the reduced ones on the system's reduced ticks)
+/// without it.
+pub struct AllRegions;
+
+impl QueryFilter for AllRegions {
+    type State = ();
+    const ALL_REGIONS: bool = true;
+    fn init(_: &mut Store, _: &mut Access) {}
+    fn matches(_: &(), _: &TableMeta) -> bool {
+        true
+    }
+}
 
 /// Entities without a `T`.
 pub struct Without<T>(PhantomData<T>);
@@ -535,6 +553,7 @@ macro_rules! filters {
         impl<$($name: QueryFilter),*> QueryFilter for ($($name,)*) {
             type State = ($($name::State,)*);
             const BY_ROW: bool = false $(|| $name::BY_ROW)*;
+            const ALL_REGIONS: bool = false $(|| $name::ALL_REGIONS)*;
 
             fn init(store: &mut Store, access: &mut Access) -> Self::State {
                 ($($name::init(store, access),)*)
@@ -569,6 +588,11 @@ pub struct QueryState<D: QueryData, F: QueryFilter> {
     seen: usize,
     /// The store's layout epoch when it looked.
     epoch: u64,
+    /// The tables of `tables` whose region the run yields, when the store
+    /// has activities; what the key says they were chosen for.
+    live: Vec<u32>,
+    live_key: Option<(u64, usize, Stamp, bool)>,
+    filtered: bool,
     /// The pages `par_pages` hands out, fetched before the work starts.
     fetches: Fetches<D>,
 }
@@ -602,6 +626,9 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             tables: Vec::new(),
             seen: 0,
             epoch: store.layout_epoch(),
+            live: Vec::new(),
+            live_key: None,
+            filtered: false,
             fetches: Fetches(Vec::new()),
         }
     }
@@ -613,6 +640,43 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
             store.table_for_write(TableId(t))
         } else {
             &store.tables[t as usize]
+        }
+    }
+
+    /// Chooses the tables a run yields: those of the regions the store's
+    /// activities let it, on a reduced tick (`reduced`) the reduced ones
+    /// too. Chosen again only when the tables or the activities changed.
+    pub(crate) fn select(&mut self, store: &Store, reduced: bool) {
+        let activity = (!F::ALL_REGIONS)
+            .then(|| store.resource::<Activities>())
+            .flatten();
+        let Some(activity) = activity else {
+            self.filtered = false;
+            return;
+        };
+        let stamp = store.resource_stamp::<Activities>().unwrap_or(Stamp(0));
+        let key = (self.epoch, self.tables.len(), stamp, reduced);
+        self.filtered = true;
+        if self.live_key == Some(key) {
+            return;
+        }
+        self.live.clear();
+        self.live.extend(
+            self.tables
+                .iter()
+                .copied()
+                .filter(|&t| activity.yields(store.tables[t as usize].meta.region, reduced)),
+        );
+        self.live_key = Some(key);
+    }
+
+    /// The tables a run iterates, in query order.
+    #[inline]
+    fn runs(&self) -> &[u32] {
+        if self.filtered {
+            &self.live
+        } else {
+            &self.tables
         }
     }
 
@@ -713,7 +777,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     /// SIMD and of parallel work.
     pub fn pages_mut(&mut self) -> impl Iterator<Item = Page<'_, D, F>> {
         let (store, state, stamp, since) = (self.store, &*self.state, self.stamp, self.since);
-        state.tables.iter().flat_map(move |&t| {
+        state.runs().iter().flat_map(move |&t| {
             let table = state.table(store, t);
             (0..table.pages())
                 .filter(move |&p| F::page(&state.filter, table, p, since))
@@ -735,7 +799,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     fn fetch_all(&mut self) -> Vec<(u32, u32, D::Fetch<'static>)> {
         let mut fetches = core::mem::take(&mut self.state.fetches.0);
         fetches.clear();
-        for &t in &self.state.tables {
+        for &t in self.state.runs() {
             let table = self.state.table(self.store, t);
             for p in 0..table.pages() {
                 if F::page(&self.state.filter, table, p, self.since) {
@@ -865,7 +929,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
     pub fn count(&self) -> usize {
         if F::BY_ROW {
             let mut n = 0;
-            for &t in &self.state.tables {
+            for &t in self.state.runs() {
                 let table = &self.store.tables[t as usize];
                 for p in 0..table.pages() {
                     if F::page(&self.state.filter, table, p, self.since) {
@@ -878,7 +942,7 @@ impl<'w, 's, D: QueryData, F: QueryFilter> Query<'w, 's, D, F> {
             return n;
         }
         self.state
-            .tables
+            .runs()
             .iter()
             .map(|&t| self.store.tables[t as usize].len() as usize)
             .sum()
@@ -1075,7 +1139,7 @@ impl<'a, D: QueryData, F: QueryFilter> QueryIter<'a, D, F> {
     #[inline]
     fn advance(&mut self) -> bool {
         loop {
-            let Some(&t) = self.state.tables.get(self.t) else {
+            let Some(&t) = self.state.runs().get(self.t) else {
                 return false;
             };
             let table = self.state.table(self.store, t);

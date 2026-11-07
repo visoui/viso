@@ -21,8 +21,8 @@ pub use access::{Access, Conflict};
 pub use param::{EventWriter, Events, ParamItem, Res, ResMut, Run, SystemParam};
 pub use plan::{Cycle, Plan, Wait, order, plan};
 pub use query::{
-    Changed, Mut, Page, Query, QueryData, QueryFilter, QueryIter, QueryState, ReadOnly, With,
-    Without,
+    AllRegions, Changed, Mut, Page, Query, QueryData, QueryFilter, QueryIter, QueryState, ReadOnly,
+    With, Without,
 };
 pub(crate) use run::SpanName;
 pub use run::{

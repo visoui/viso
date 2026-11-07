@@ -128,3 +128,142 @@ impl RegionGrid {
             && (within(z, cz) || (pz == cz && cz.abs() == REACH))
     }
 }
+
+/// How a region is simulated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(u8)]
+pub enum Activity {
+    /// Every tick.
+    #[default]
+    Active = 0,
+    /// On each system's reduced ticks: one in `reduced_every`.
+    Reduced = 1,
+    /// Resident, not simulated.
+    Dormant = 2,
+}
+
+/// Each region's [`Activity`], a resource: the regions it lists at theirs,
+/// the rest at `rest`; region 0 is always active. Without it every region
+/// is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activities {
+    /// By region, ascending.
+    regions: alloc::vec::Vec<(u32, Activity)>,
+    rest: Activity,
+    /// A reduced region's rows are queried on one tick in this many.
+    reduced_every: u32,
+}
+
+impl Activities {
+    /// Every region at `rest` but region 0; reduced regions queried one tick
+    /// in `reduced_every` (at least 1).
+    pub fn new(rest: Activity, reduced_every: u32) -> Activities {
+        Activities {
+            regions: alloc::vec::Vec::new(),
+            rest,
+            reduced_every: reduced_every.max(1),
+        }
+    }
+
+    /// Region `region`'s activity.
+    pub fn of(&self, region: u32) -> Activity {
+        if region == NO_REGION {
+            return Activity::Active;
+        }
+        match self.regions.binary_search_by_key(&region, |&(r, _)| r) {
+            Ok(i) => self.regions[i].1,
+            Err(_) => self.rest,
+        }
+    }
+
+    /// Sets the regions `regions` (by region, ascending, each once) gives,
+    /// the rest at `rest`.
+    pub fn set_all(&mut self, regions: impl IntoIterator<Item = (u32, Activity)>, rest: Activity) {
+        self.regions.clear();
+        self.regions.extend(
+            regions
+                .into_iter()
+                .filter(|&(r, a)| r != NO_REGION && a != rest),
+        );
+        self.regions.sort_unstable_by_key(|&(r, _)| r);
+        self.regions.dedup_by_key(|&mut (r, _)| r);
+        self.rest = rest;
+    }
+
+    /// The regions it lists, by region.
+    pub fn listed(&self) -> &[(u32, Activity)] {
+        &self.regions
+    }
+
+    pub fn rest(&self) -> Activity {
+        self.rest
+    }
+
+    pub fn reduced_every(&self) -> u32 {
+        self.reduced_every
+    }
+
+    /// Whether a system whose offset is `offset` runs over reduced regions at
+    /// `tick`: on one tick in `reduced_every`, the systems spread.
+    pub fn reduced_tick(&self, tick: u64, offset: u32) -> bool {
+        (tick + u64::from(offset)).is_multiple_of(u64::from(self.reduced_every))
+    }
+
+    /// Whether a query of a system yields `region`'s rows: active, or
+    /// reduced on a reduced tick.
+    pub fn yields(&self, region: u32, reduced_tick: bool) -> bool {
+        match self.of(region) {
+            Activity::Active => true,
+            Activity::Reduced => reduced_tick,
+            Activity::Dormant => false,
+        }
+    }
+}
+
+impl super::Resource for Activities {
+    const NAME: &'static str = "viso::game::Activities";
+
+    fn save(&self, out: &mut alloc::vec::Vec<u8>) -> bool {
+        let mut enc = viso_ende::Encoder::appending(core::mem::take(out));
+        enc.write_u8(self.rest as u8);
+        enc.write_varint(u64::from(self.reduced_every));
+        enc.write_varint(self.regions.len() as u64);
+        let mut last = 0;
+        for &(r, a) in &self.regions {
+            enc.write_varint(u64::from(r - last));
+            enc.write_u8(a as u8);
+            last = r;
+        }
+        *out = enc.into_bytes();
+        true
+    }
+
+    fn load(bytes: &[u8]) -> Option<Activities> {
+        let level = |b: u8| match b {
+            0 => Some(Activity::Active),
+            1 => Some(Activity::Reduced),
+            2 => Some(Activity::Dormant),
+            _ => None,
+        };
+        let mut dec = viso_ende::Decoder::new(bytes);
+        let rest = level(dec.read_u8().ok()?)?;
+        let reduced_every = u32::try_from(dec.read_varint().ok()?).ok()?.max(1);
+        let n = dec.read_count(1 << 24).ok()?;
+        let mut regions = alloc::vec::Vec::with_capacity(n);
+        let mut at = 0u32;
+        for i in 0..n {
+            let step = u32::try_from(dec.read_varint().ok()?).ok()?;
+            if i > 0 && step == 0 {
+                return None;
+            }
+            at = at.checked_add(step)?;
+            regions.push((at, level(dec.read_u8().ok()?)?));
+        }
+        dec.finish().ok()?;
+        Some(Activities {
+            regions,
+            rest,
+            reduced_every,
+        })
+    }
+}

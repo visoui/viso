@@ -606,3 +606,69 @@ fn a_system_writing_one_row_beside_a_held_revision_copies_its_region_alone() {
     let (back, _) = s.restore(&s.encode()).unwrap();
     assert_eq!(back.hash(), s.hash(), "the copied region's hash is fresh");
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Seen(Vec<(u64, usize, usize)>);
+
+impl Resource for Seen {
+    const NAME: &'static str = "sched::Seen";
+}
+
+fn count_live(q: Query<&Pos>, all: Query<&Pos, AllRegions>, mut seen: ResMut<Seen>) {
+    let tick = seen.0.len() as u64;
+    seen.0.push((tick, q.iter().count(), all.iter().count()));
+}
+
+#[test]
+fn queries_yield_the_active_regions_and_the_reduced_ones_on_reduced_ticks() {
+    use crate::storage::{Activities, Activity, RegionGrid};
+    let mut s = Store::new();
+    let pos = s.register::<Pos>().unwrap();
+    s.set_grid(Some(RegionGrid::new(10.0, pos, 0)));
+    // Ten rows in each of three cells along x, and two without a position.
+    for cell in 0..3 {
+        for i in 0..10 {
+            s.spawn((Pos {
+                at: Vec3::new(cell as f32 * 10.0 + 5.0, 0.0, i as f32 * 0.5),
+            },));
+        }
+    }
+    s.spawn((Hp { hp: 1 },));
+    s.insert_resource(Seen::default());
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, count_live);
+    let run = |s: &mut Store, sched: &mut Schedule, tick: u64| {
+        s.set_stamp(Stamp::at(tick, 1, 0));
+        sched.run::<FixedUpdate>(s, tick).unwrap();
+        s.resource::<Seen>().unwrap().0.last().copied().unwrap()
+    };
+    assert_eq!(
+        run(&mut s, &mut sched, 1).1,
+        30,
+        "no activities: every region"
+    );
+
+    let mut a = Activities::new(Activity::Dormant, 3);
+    a.set_all(
+        [
+            (RegionGrid::region(0, 0), Activity::Active),
+            (RegionGrid::region(1, 0), Activity::Reduced),
+        ],
+        Activity::Dormant,
+    );
+    s.insert_resource(a.clone());
+    let counts: Vec<(usize, usize)> = (2..8)
+        .map(|t| {
+            let (_, live, all) = run(&mut s, &mut sched, t);
+            (live, all)
+        })
+        .collect();
+    // The reduced cell one tick in three, the dormant one never; the
+    // opted-out query every row.
+    assert!(counts.iter().all(|&(_, all)| all == 30));
+    let reduced: Vec<bool> = counts.iter().map(|&(live, _)| live == 20).collect();
+    assert_eq!(reduced.iter().filter(|&&r| r).count(), 2, "{counts:?}");
+    assert!(counts.iter().all(|&(live, _)| live == 10 || live == 20));
+    // Spread: its reduced ticks are the activities' for its offset.
+    assert_eq!(reduced.windows(4).filter(|w| w[0] && w[3]).count(), 1);
+}

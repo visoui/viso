@@ -24,6 +24,8 @@ pub struct Run {
     /// The pool, when the system runs alone in its batch: what
     /// `par_pages` spreads over. Null otherwise.
     pub(crate) pool: *const Workers,
+    /// Whether its queries yield the rows of reduced regions this run.
+    pub reduced: bool,
 }
 
 // SAFETY: the pool is `Sync` and outlives every run that names it.
@@ -80,6 +82,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
         run: &Run,
     ) -> Query<'w, 's, D, F> {
         state.update(store);
+        state.select(store, run.reduced);
         // SAFETY: the caller's.
         unsafe { Query::new(store, state, run.stamp, run.since, run.pool) }
     }

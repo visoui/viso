@@ -55,6 +55,7 @@ use crate::storage::{
 };
 use alloc::sync::Arc;
 
+mod activity;
 mod bodies;
 mod components;
 mod handle;
@@ -64,6 +65,7 @@ mod slots;
 mod statics;
 mod stream;
 
+pub use activity::ActivityConfig;
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
@@ -522,6 +524,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         ..ids
     };
     s.register_resource::<Streamed>();
+    s.register_resource::<crate::storage::Activities>();
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
@@ -646,6 +649,10 @@ pub struct GameWorld {
     grouped: Cell<usize>,
     /// The level streaming in, if one does.
     stream: RefCell<Option<stream::Streamer>>,
+    /// Whether the running hook's queries yield the reduced regions' rows.
+    pub(crate) reduced_tick: Cell<bool>,
+    /// How the default writer sets the regions' activity, if it does.
+    activity: Cell<Option<ActivityConfig>>,
     step: RefCell<StepScratch>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
@@ -766,6 +773,8 @@ impl GameWorld {
             cell_size: Cell::new(None),
             grouped: Cell::new(0),
             stream: RefCell::new(None),
+            reduced_tick: Cell::new(false),
+            activity: Cell::new(None),
             step: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),

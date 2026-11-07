@@ -30,7 +30,7 @@ use viso_behavior::{FaultKind, Value};
 use super::Tags;
 use super::records::{COMPONENT_DERIVE, RecordLayout};
 use super::{EntityId, GameWorld, Tag, world};
-use crate::storage::{ComponentId, FieldKind, Stamp, Store, TableId};
+use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
 
 /// A query of `.vs` component records: the records each row holds, in the
 /// query's order, and the filters.
@@ -42,6 +42,8 @@ pub struct GameQuery {
     /// The tag bits a kept row carries all of.
     tag: Option<u64>,
     changed: bool,
+    /// Whether it yields the rows of every region, active or not.
+    all_regions: bool,
 }
 
 impl NativeObject for GameQuery {
@@ -57,6 +59,7 @@ impl GameQuery {
             without: self.without.clone(),
             tag: self.tag,
             changed: self.changed,
+            all_regions: self.all_regions,
         };
         f(&mut q);
         q
@@ -74,7 +77,19 @@ impl GameQuery {
     /// The tables it matches, in query order.
     fn tables(&self, store: &Store) -> Vec<TableId> {
         let all = self.components();
-        store.matching(&all, &self.without).collect()
+        let tables = store.matching(&all, &self.without);
+        let activity = (!self.all_regions)
+            .then(|| store.resource::<Activities>())
+            .flatten();
+        match activity {
+            Some(a) => {
+                let reduced = self.world.reduced_tick.get();
+                tables
+                    .filter(|&t| a.yields(store.table(t).region(), reduced))
+                    .collect()
+            }
+            None => tables.collect(),
+        }
     }
 
     /// What a row's `changed` compares its stamps against: the stamp of the
@@ -420,6 +435,7 @@ pub(super) const QUERY: NativeFunction = world(
                 without: Vec::new(),
                 tag: None,
                 changed: false,
+                all_regions: false,
             }),
             PhantomData,
         ))
@@ -428,7 +444,7 @@ pub(super) const QUERY: NativeFunction = world(
 );
 
 /// A query's methods.
-pub(crate) static QUERY_METHODS: [NativeFunction; 7] = [
+pub(crate) static QUERY_METHODS: [NativeFunction; 8] = [
     world(
         viso_behavior::native!(fn "with" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
@@ -454,6 +470,11 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 7] = [
     world(
         viso_behavior::native!(fn "changed" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(Obj::new(this.filtered(|q| q.changed = true)), PhantomData))
+        }),
+    ),
+    world(
+        viso_behavior::native!(fn "all_regions" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
+            Ok(Applied(Obj::new(this.filtered(|q| q.all_regions = true)), PhantomData))
         }),
     ),
     world(viso_behavior::native!(fn "count" |_cx, this: Obj<GameQuery>| -> i64 { Ok(this.count()) })),

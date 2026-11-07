@@ -11,7 +11,7 @@ use super::plan::{Plan, Wait, order, plan};
 use super::system::{IntoConfig, LabelId, System, SystemConfig, SystemError};
 use crate::pool::{Pool, worker_index};
 use crate::profile::{Epoch, SpanKind, TICK_THREAD};
-use crate::storage::{Stamp, Store};
+use crate::storage::{Activities, Stamp, Store};
 
 /// The most jobs a batch posts at once.
 const MAX_JOBS: usize = 64;
@@ -130,6 +130,8 @@ struct Entry {
     seq: usize,
     /// Its place in registration order over every phase.
     index: usize,
+    /// What spreads its reduced ticks: from its name.
+    offset: u32,
     /// What its last run in a parallel batch returned; `Err` if it
     /// panicked.
     outcome: Option<Result<Result<(), SystemError>, ()>>,
@@ -224,10 +226,17 @@ impl Schedule {
         let seq = p.entries.len();
         let index = self.added;
         self.added += 1;
+        let label = system.label();
+        let offset = {
+            let mut h = crate::storage::Hasher::new(0x6f66_6673_6574);
+            h.bytes(label.name().as_bytes());
+            h.finish() as u32
+        };
         p.entries.push(Entry {
             seq,
             index,
-            label: system.label(),
+            offset,
+            label,
             system,
             after,
             before,
@@ -282,6 +291,7 @@ impl Schedule {
                         last: Run::NEVER,
                         seq: e.seq,
                         index: e.index,
+                        offset: e.offset,
                         outcome: None,
                         timing: None,
                     })
@@ -556,12 +566,14 @@ impl Schedule {
             let batch_start = epoch
                 .filter(|_| batch.len() > 1 && pool.is_some())
                 .map(|c| c.now());
+            let activity = shared.resource::<Activities>();
             let run = |k: usize, e: &Entry, pool: Option<&Pool>| Run {
                 tick,
                 stamp: Stamp::at(tick, phase_label, offset.saturating_add(k as u16))
                     .max(shared.stamp()),
                 since: e.last,
                 pool: pool.map_or(core::ptr::null(), |p| p as *const Pool),
+                reduced: activity.is_some_and(|a| a.reduced_tick(tick, e.offset)),
             };
             match pool.filter(|_| batch.len() > 1) {
                 None => {

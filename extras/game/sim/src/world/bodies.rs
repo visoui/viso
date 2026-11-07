@@ -17,7 +17,9 @@ use super::components::{
 };
 use super::{BodyKind, EntityId, FORWARD, Ids, SKIN, STEP_UP};
 use crate::kit::steer::{Control, Routes, Steer};
-use crate::storage::{Component, ComponentId, Stamp, Store, TableId, TableView};
+use crate::storage::{
+    Activities, Activity, Component, ComponentId, Stamp, Store, TableId, TableView,
+};
 
 /// The columns a page's sync compares the stamps of, in this order.
 const COLUMNS: usize = 10;
@@ -92,6 +94,8 @@ pub(crate) struct Bodies {
     synced: bool,
     /// Whether the last sync found a block added, removed or changed.
     pub(crate) statics_changed: bool,
+    /// The stamp of the activities the movers were chosen by.
+    activity_stamp: Option<Stamp>,
     /// The pairs in contact after the last step, ascending.
     pub(crate) contacts: Vec<(EntityId, EntityId)>,
     // Scratch.
@@ -313,14 +317,24 @@ impl Bodies {
         self.tables = tables;
         core::mem::swap(&mut self.order, &mut self.next_order);
         self.pages = core::mem::replace(&mut self.next_pages, old);
-        if structural || kinds {
+        // A dormant region's bodies stand: they stop others, and nothing
+        // moves them.
+        let activity = store.resource::<Activities>();
+        let regions = store.resource_stamp::<Activities>();
+        let regions_changed = regions != self.activity_stamp;
+        self.activity_stamp = regions;
+        if structural || kinds || regions_changed {
             self.order_epoch = self.order_epoch.wrapping_add(1);
             self.movers.clear();
             self.active.clear();
             self.tagged.clear();
             for &b in &self.order {
                 let s = b as usize;
-                if self.kind[s] != BodyKind::Block {
+                let dormant = activity.is_some_and(|a| {
+                    let table = self.pages[self.place[s].0 as usize].table;
+                    a.of(store.table(table).region()) == Activity::Dormant
+                });
+                if self.kind[s] != BodyKind::Block && !dormant {
                     self.active.push(b);
                     if !self.follower[s] {
                         self.movers.push(b);
