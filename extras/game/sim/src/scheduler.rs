@@ -254,6 +254,7 @@ pub struct Scheduler {
     fuel_warnings: Vec<(u64, u64)>,
     /// What the viewport last noted it drew anew.
     rows_uploaded: core::cell::Cell<u64>,
+    scene_bytes: core::cell::Cell<(u64, u64)>,
     /// The contacts the last tick dropped over `[simulation] max_contacts`.
     contacts_dropped: u64,
     region_moves: u64,
@@ -400,6 +401,7 @@ impl Scheduler {
             fuel_warning: None,
             fuel_warnings: Vec::new(),
             rows_uploaded: core::cell::Cell::new(0),
+            scene_bytes: core::cell::Cell::new((0, 0)),
             contacts_dropped: 0,
             region_moves: 0,
             hooks_beside: 0,
@@ -1127,6 +1129,12 @@ impl Scheduler {
         self.rows_uploaded.set(rows);
     }
 
+    /// Notes the bytes of static cell groups a viewport's last frame made
+    /// and holds (`game.upload_bytes`, `game.gpu_bytes`).
+    pub fn note_scene_bytes(&self, uploaded: u64, held: u64) {
+        self.scene_bytes.set((uploaded, held));
+    }
+
     /// The game's counters as of the last tick: what dev tools and benches
     /// read.
     pub fn counters(&self) -> GameCounters {
@@ -1140,6 +1148,8 @@ impl Scheduler {
             late_frames: 0,
             pages: self.tick_pages,
             rows_uploaded: self.rows_uploaded.get(),
+            upload_bytes: self.scene_bytes.get().0,
+            gpu_bytes: self.scene_bytes.get().1,
             contacts_dropped: self.contacts_dropped,
             region_moves: self.region_moves,
             hooks_beside: self.hooks_beside,
@@ -2473,6 +2483,11 @@ pub struct GameCounters {
     /// the viewport noted them ([`Scheduler::note_rows_uploaded`]); 0
     /// without one.
     pub rows_uploaded: u64,
+    /// `game.upload_bytes` and `game.gpu_bytes`: the bytes of static cell
+    /// groups the last frame made and holds, as the viewport noted them
+    /// ([`Scheduler::note_scene_bytes`]).
+    pub upload_bytes: u64,
+    pub gpu_bytes: u64,
     /// `game.contacts_dropped`: the contacts the last tick did not deliver,
     /// over `[simulation] max_contacts`.
     pub contacts_dropped: u64,

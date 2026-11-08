@@ -27,6 +27,7 @@
 //! [`Primitive::Scene`]: crate::Primitive::Scene
 
 mod environment;
+mod group;
 mod lane;
 pub mod model;
 mod occlusion;
@@ -38,6 +39,8 @@ mod sky;
 use std::sync::Arc;
 
 pub use environment::Environment;
+use group::GroupRef;
+pub use group::SceneGroup;
 pub(crate) use lane::SceneLane;
 pub use lane::SceneStats;
 pub use model::AlphaMode;
@@ -295,6 +298,8 @@ pub struct SceneFrame {
     skinned: Vec<SkinnedDraw>,
     /// The skinned draws' palettes: three rows of each joint's affine.
     joints: Vec<[f32; 4]>,
+    /// The retained groups it draws.
+    groups: Vec<GroupRef>,
 }
 
 /// One instance of a skinned mesh, posed by its own palette.
@@ -326,7 +331,7 @@ impl Default for MaterialId {
 /// A frame's batches, in the order they were first pushed; the storage of
 /// the ones a clear let go of is kept for the next fill.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Batches {
+pub(crate) struct Batches {
     /// Each mesh's live batches, by [`MeshId::index`]: indices into
     /// `batches`.
     by_mesh: Vec<Vec<u32>>,
@@ -336,7 +341,7 @@ struct Batches {
 }
 
 impl Batches {
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         for b in &mut self.batches[..self.live] {
             self.by_mesh[b.mesh.index()].clear();
             b.instances.clear();
@@ -344,7 +349,7 @@ impl Batches {
         self.live = 0;
     }
 
-    fn push(&mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance) {
+    pub(crate) fn push(&mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance) {
         if self.by_mesh.len() <= mesh.index() {
             self.by_mesh.resize_with(mesh.index() + 1, Vec::new);
         }
@@ -370,7 +375,12 @@ impl Batches {
         self.batches[b].instances.push(instance);
     }
 
-    fn extend(&mut self, mesh: MeshId, material: MaterialId, instances: &[SceneInstance]) {
+    pub(crate) fn extend(
+        &mut self,
+        mesh: MeshId,
+        material: MaterialId,
+        instances: &[SceneInstance],
+    ) {
         let Some((first, rest)) = instances.split_first() else {
             return;
         };
@@ -383,7 +393,7 @@ impl Batches {
         self.batches[b as usize].instances.extend_from_slice(rest);
     }
 
-    fn iter(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {
         self.batches[..self.live]
             .iter()
             .map(|b| (b.material, b.mesh, b.instances.as_slice()))
@@ -451,6 +461,20 @@ impl SceneFrame {
         self.sprites.clear();
         self.skinned.clear();
         self.joints.clear();
+        self.groups.clear();
+    }
+
+    /// Draw retained `group` in this frame: uploaded by the first fill that
+    /// draws it, then drawn from its own buffer by every fill of a frame
+    /// holding the same `Arc`, culled whole by its world box. A group
+    /// changed is a new `Arc`.
+    pub fn push_group(&mut self, group: &Arc<SceneGroup>) {
+        self.groups.push(GroupRef(group.clone()));
+    }
+
+    /// The groups it draws, in the order they were pushed.
+    pub fn groups(&self) -> impl Iterator<Item = &Arc<SceneGroup>> {
+        self.groups.iter().map(|g| &g.0)
     }
 
     /// Add `instance` of `mesh` in [`MaterialId::LIT`], lit by the scene's

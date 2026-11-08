@@ -21,8 +21,8 @@ use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, Lighting, LinearStraight, MaterialId, Projection, SceneFrame, SceneInstance,
-    SceneSprite, Shape, Vec3, affine, vec3,
+    Camera, Lighting, LinearStraight, MaterialId, Projection, SceneFrame, SceneGroup,
+    SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
 use viso_ui::scenes::{SceneModels, SceneSlot};
@@ -498,6 +498,12 @@ pub struct WorldScene {
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
     cells: Vec<CellDraw>,
+    /// The bytes of cell groups a fill may make, and the bytes the groups
+    /// held may take; past them a cell draws its proxy.
+    budget: CellBudget,
+    /// A cell waits for its group: the next fill draws again.
+    waiting: bool,
+    group_bytes: (usize, usize),
     /// The bodies the last fill changed.
     uploaded: usize,
     /// Each glTF model the last fill drew, by resource: the model resident
@@ -506,15 +512,42 @@ pub struct WorldScene {
     models: Vec<Drawn>,
 }
 
+/// The bytes of static cell groups a viewport makes a fill and holds in
+/// all (`game.upload_bytes`, `game.gpu_bytes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellBudget {
+    pub upload_bytes: usize,
+    pub gpu_bytes: usize,
+}
+
+impl Default for CellBudget {
+    /// 4 MiB a fill, 256 MiB held.
+    fn default() -> CellBudget {
+        CellBudget {
+            upload_bytes: 4 << 20,
+            gpu_bytes: 256 << 20,
+        }
+    }
+}
+
 /// A resident static cell as drawn: its Kit boxes' instances by shape, in
 /// the order its boxes give them, and its glTF boxes as bodies, which come
 /// after (a cell's batches are ordered Kit first). Made when the cell
-/// arrives or its removed boxes change, so a frame copies them.
+/// arrives or its removed boxes change. The Kit boxes draw as one retained
+/// group, uploaded once; until it is made, and while the budget holds the
+/// cell out, its proxy (a box a shape) draws in its place.
 #[derive(Debug)]
 struct CellDraw {
     cell: ResidentCell,
     shapes: Vec<(Shape, Vec<SceneInstance>)>,
     assets: Vec<Extracted>,
+    /// The group of its shapes, made in the material it was made for.
+    group: Option<(Arc<SceneGroup>, MaterialId)>,
+    /// A box around each shape's instances.
+    proxy: Vec<SceneInstance>,
+    /// The bytes its group takes, and its centre, to rank it by distance.
+    bytes: usize,
+    centre: Vec3,
 }
 
 impl CellDraw {
@@ -523,6 +556,10 @@ impl CellDraw {
             cell: cell.clone(),
             shapes: Vec::new(),
             assets: Vec::new(),
+            group: None,
+            proxy: Vec::new(),
+            bytes: 0,
+            centre: Vec3::ZERO,
         };
         for batch in &data.batches {
             let (model, asset) = match batch.mesh {
@@ -557,7 +594,55 @@ impl CellDraw {
                 });
             }
         }
+        let grey = LinearStraight::new(0.55, 0.55, 0.55, 1.0);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for (_, all) in &draw.shapes {
+            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for i in all {
+                // A shape spans its unit box placed by the instance.
+                for k in 0..3 {
+                    let r = &i.rows[k];
+                    let reach = r[0].abs() + r[1].abs() + r[2].abs();
+                    a[k] = a[k].min(r[3] - reach);
+                    b[k] = b[k].max(r[3] + reach);
+                }
+            }
+            let centre: [f32; 3] = core::array::from_fn(|k| (a[k] + b[k]) * 0.5);
+            let half: [f32; 3] = core::array::from_fn(|k| (b[k] - a[k]) * 0.5);
+            draw.proxy.push(affine(
+                &[
+                    [half[0], 0.0, 0.0],
+                    [0.0, half[1], 0.0],
+                    [0.0, 0.0, half[2]],
+                ],
+                centre,
+                grey,
+            ));
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(b[k]);
+            }
+            draw.bytes += all.len() * SceneInstance::SIZE;
+        }
+        if !draw.shapes.is_empty() {
+            draw.centre = vec3(
+                (lo[0] + hi[0]) * 0.5,
+                (lo[1] + hi[1]) * 0.5,
+                (lo[2] + hi[2]) * 0.5,
+            );
+        }
         draw
+    }
+
+    /// Its group, in `material`.
+    fn make_group(&mut self, material: MaterialId) -> Arc<SceneGroup> {
+        let mut group = SceneGroup::new();
+        for (shape, all) in &self.shapes {
+            group.push_all(*shape, material, all);
+        }
+        let group = Arc::new(group);
+        self.group = Some((group.clone(), material));
+        group
     }
 }
 
@@ -639,6 +724,7 @@ impl WorldScene {
             && same_sprites
             && same_shapes
             && same_statics
+            && !self.waiting
             && self.camera == Some(view)
         {
             return false;
@@ -676,10 +762,50 @@ impl WorldScene {
         for body in bodies {
             draw(frame, body);
         }
-        for cell in &self.cells {
-            for (shape, all) in &cell.shapes {
-                frame.push_all(*shape, material(view.flat), all);
+        // The cells nearest the camera hold groups within the budget; a
+        // cell past it, or whose group waits for the next fill's upload,
+        // draws its proxy.
+        let eye = camera.eye;
+        let mut order: Vec<usize> = (0..self.cells.len()).collect();
+        order.sort_by(|&a, &b| {
+            let d = |c: &CellDraw| (c.centre - eye).length();
+            d(&self.cells[a]).total_cmp(&d(&self.cells[b]))
+        });
+        let (mut made, mut held) = (0usize, 0usize);
+        self.waiting = false;
+        let want = material(view.flat);
+        for &c in &order {
+            let cell = &mut self.cells[c];
+            if cell.shapes.is_empty() {
+                continue;
             }
+            if held + cell.bytes > self.budget.gpu_bytes {
+                cell.group = None;
+                frame.push_all(Shape::Cube, want, &cell.proxy);
+                continue;
+            }
+            let group = match &cell.group {
+                Some((g, m)) if *m == want => Some(g.clone()),
+                _ if made + cell.bytes <= self.budget.upload_bytes || made == 0 => {
+                    made += cell.bytes;
+                    Some(cell.make_group(want))
+                }
+                _ => None,
+            };
+            match group {
+                Some(g) => {
+                    held += cell.bytes;
+                    frame.push_group(&g);
+                }
+                None => {
+                    self.waiting = true;
+                    frame.push_all(Shape::Cube, want, &cell.proxy);
+                }
+            }
+        }
+        self.group_bytes = (made, held);
+        scheduler.note_scene_bytes(made as u64, held as u64);
+        for cell in &self.cells {
             for body in &cell.assets {
                 draw(frame, body);
             }
@@ -699,6 +825,17 @@ impl WorldScene {
     /// The bodies the last fill drew anew.
     pub fn rows_uploaded(&self) -> usize {
         self.uploaded
+    }
+
+    /// The bytes of static cell groups the last fill made, and those its
+    /// frame holds.
+    pub fn group_bytes(&self) -> (usize, usize) {
+        self.group_bytes
+    }
+
+    /// Bounds the static cell groups it makes a fill and holds.
+    pub fn set_budget(&mut self, budget: CellBudget) {
+        self.budget = budget;
     }
 
     /// Forgets what it drew, so the next fill draws.
@@ -1013,7 +1150,36 @@ system Idle implements FixedUpdate {
                 }],
             })
         };
-        let drawn = |frame: &SceneFrame| frame.batches().map(|(_, _, i)| i.len()).sum::<usize>();
+        // Every instance drawn, the frame's and its groups', by material and
+        // mesh, in no order.
+        let all = |frame: &SceneFrame| {
+            let mut all: Vec<(MaterialId, viso_ui::scene3d::MeshId, Vec<[u32; 16]>)> = Vec::new();
+            let batches = frame
+                .batches()
+                .chain(frame.groups().flat_map(|g| g.batches()));
+            for (m, mesh, instances) in batches {
+                let bits = instances.iter().map(|i| {
+                    let r = i.rows.as_flattened();
+                    core::array::from_fn(|k| {
+                        if k < 12 {
+                            r[k].to_bits()
+                        } else {
+                            i.color[k - 12].to_bits()
+                        }
+                    })
+                });
+                match all.iter_mut().find(|(a, b, _)| (*a, *b) == (m, mesh)) {
+                    Some((_, _, v)) => v.extend(bits),
+                    None => all.push((m, mesh, bits.collect())),
+                }
+            }
+            for (_, _, v) in &mut all {
+                v.sort_unstable();
+            }
+            all.sort_by_key(|(m, mesh, _)| (*m, *mesh));
+            all
+        };
+        let drawn = |frame: &SceneFrame| all(frame).iter().map(|(_, _, i)| i.len()).sum::<usize>();
         // What pushing each static box as a body draws, batch by batch.
         let as_bodies = |game: &Scheduler| {
             let mut statics = Vec::new();
@@ -1024,7 +1190,7 @@ system Idle implements FixedUpdate {
             }
             frame
         };
-        let same = |a: &SceneFrame, b: &SceneFrame| a.batches().eq(b.batches());
+        let same = |a: &SceneFrame, b: &SceneFrame| all(a) == all(b);
 
         let mut scene = WorldScene::default();
         let mut frame = SceneFrame::new();
@@ -1062,5 +1228,40 @@ system Idle implements FixedUpdate {
         game.world().load_static(Some((3, 0)), mixed(96.0));
         assert!(scene.fill(&game, None, &mut frame));
         assert!(same(&frame, &as_bodies(&game)));
+
+        // Each cell draws as a group of its own; within an upload budget
+        // of nothing, a fill makes one group, the others drawing their
+        // proxies, and the fills go on until every cell holds its group.
+        assert_eq!(frame.groups().count(), 3);
+        let mut scene = WorldScene::default();
+        scene.set_budget(CellBudget {
+            upload_bytes: 0,
+            gpu_bytes: usize::MAX,
+        });
+        let mut frame = SceneFrame::new();
+        let mut fills = 0;
+        while scene.fill(&game, None, &mut frame) {
+            fills += 1;
+            assert_eq!(frame.groups().count(), fills.min(3));
+            assert!(fills <= 3);
+        }
+        assert_eq!(fills, 3);
+        assert!(same(&frame, &as_bodies(&game)));
+        assert!(
+            game.counters().upload_bytes > 0,
+            "the last fill made the last group"
+        );
+        let held = game.counters().gpu_bytes;
+        let shapes: usize = frame.groups().map(|g| g.batches().count()).sum();
+        assert_eq!(held as usize, drawn(&frame) * SceneInstance::SIZE);
+        // Holding nothing, every cell draws its proxy: a box a shape.
+        scene.set_budget(CellBudget {
+            upload_bytes: usize::MAX,
+            gpu_bytes: 0,
+        });
+        scene.invalidate();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.groups().count(), 0);
+        assert_eq!(drawn(&frame), shapes);
     }
 }

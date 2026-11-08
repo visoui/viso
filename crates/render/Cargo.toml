@@ -68,5 +68,9 @@ harness = false
 name = "cpu_raster"
 harness = false
 
+[[bench]]
+name = "scene_groups"
+harness = false
+
 [lints]
 workspace = true

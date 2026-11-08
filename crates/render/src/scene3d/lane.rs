@@ -2,6 +2,7 @@
 //! device, each slot's frame, targets, environment and instance buffer, and
 //! the passes that render them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, InlineUniforms};
@@ -18,10 +19,11 @@ use viso_gpu::{
 };
 use viso_shader::scene_program_code;
 
+use super::fit_view;
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::shadow::{self, Cascade};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
-use super::{MeshId, SceneFrame, SceneInstance, SceneVertex, Shape, fit_view};
+use super::{MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape};
 use crate::primitive::{ImageDraw, Rect, SceneDraw, SceneSlot};
 
 /// The pixel step a scene's targets grow and shrink by.
@@ -117,6 +119,11 @@ pub struct SceneStats {
     /// Ambient occlusion rendered, one per filled scene with it: each its
     /// depth, occlusion and two blur passes.
     pub occlusion_passes: u32,
+    /// Retained groups drawn, and those culled whole.
+    pub groups: u32,
+    pub groups_culled: u32,
+    /// Instance bytes written to the device: fills' and groups'.
+    pub uploaded: u64,
 }
 
 /// A mesh on the device.
@@ -263,6 +270,62 @@ struct Draw {
     count: u32,
     pipeline: usize,
     skin: Option<u32>,
+    /// A retained group's buffer the instances are in; the slot's without.
+    buffer: Option<BufferId>,
+}
+
+/// A retained group on the device: its instances' buffer, its runs of one
+/// mesh in one material placed alike, and its world box.
+#[derive(Debug)]
+struct GpuGroup {
+    buffer: Option<BufferId>,
+    runs: Vec<GroupRun>,
+    centre: [f32; 3],
+    half: [f32; 3],
+}
+
+/// Instances `first..first + count` of a group's buffer: of `mesh` in
+/// `material`, every one turning its triangles alike, within a world box.
+#[derive(Debug, Clone, Copy)]
+struct GroupRun {
+    material: MaterialId,
+    mesh: MeshId,
+    winding: Winding,
+    first: u32,
+    count: u32,
+    centre: [f32; 3],
+    half: [f32; 3],
+}
+
+/// A retained group the lane holds: the frames' `Arc`, its device side,
+/// and the slots whose latest fill drew it.
+#[derive(Debug)]
+struct Held {
+    group: Arc<SceneGroup>,
+    gpu: GpuGroup,
+    slots: Vec<u32>,
+}
+
+/// A run of a group that casts, for a fill's cascades.
+#[derive(Debug, Clone, Copy)]
+struct GroupCaster {
+    buffer: BufferId,
+    material: MaterialId,
+    mesh: MeshId,
+    first: u32,
+    count: u32,
+    centre: [f32; 3],
+    half: [f32; 3],
+}
+
+/// The box around two boxes, each its centre and half extents.
+fn union(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    let lo: [f32; 3] = core::array::from_fn(|k| (a.0[k] - a.1[k]).min(b.0[k] - b.1[k]));
+    let hi: [f32; 3] = core::array::from_fn(|k| (a.0[k] + a.1[k]).max(b.0[k] + b.1[k]));
+    (
+        core::array::from_fn(|k| (lo[k] + hi[k]) * 0.5),
+        core::array::from_fn(|k| (hi[k] - lo[k]) * 0.5),
+    )
 }
 
 /// A slot's shadow atlas, its cascades' tiles side by side, and the depth
@@ -286,6 +349,8 @@ struct ShadowDraw {
     first: u32,
     count: u32,
     skin: Option<u32>,
+    /// A retained group's buffer the instances are in; the slot's without.
+    buffer: Option<BufferId>,
 }
 
 /// A slot's ambient occlusion targets, half its targets' size: the view's
@@ -419,6 +484,13 @@ pub(crate) struct SceneLane {
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
     palette_bytes: Vec<u8>,
+    /// The retained groups the slots' frames hold, and each one's place
+    /// there by its key.
+    retained: Vec<Held>,
+    retained_at: HashMap<u64, u32>,
+    /// A fill's casting group runs, and the places of the groups it holds.
+    group_casters: Vec<GroupCaster>,
+    held: Vec<u32>,
     pub(crate) stats: SceneStats,
 }
 
@@ -443,6 +515,10 @@ impl SceneLane {
         slot: SceneSlot,
     ) -> Option<TextureId> {
         let state = self.slots.get_mut(slot.0 as usize)?.take()?;
+        for h in &mut self.retained {
+            h.slots.retain(|&s| s != slot.0);
+        }
+        self.evict_groups(backend);
         if let Some((buffer, _)) = state.instances {
             backend.destroy_buffer(buffer);
         }
@@ -492,6 +568,122 @@ impl SceneLane {
         let targets = state.targets?;
         backend.destroy_texture(targets.depth);
         Some(targets.color)
+    }
+
+    /// Upload `group`'s instances into a buffer of their own, by mesh,
+    /// material and winding.
+    fn upload_group<B: GpuBackend>(&mut self, backend: &mut B, group: &SceneGroup) -> GpuGroup {
+        let mut runs = Vec::new();
+        let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
+        let mut boxed: Option<([f32; 3], [f32; 3])> = None;
+        let mut first = 0u32;
+        for (material, mesh_id, batch) in group.batches.iter() {
+            let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
+                continue;
+            };
+            for winding in [Winding::Kept, Winding::Mirrored] {
+                let mut run: Option<GroupRun> = None;
+                for instance in batch.iter().filter(|i| Winding::of(i) == winding) {
+                    let at = bytes.len();
+                    bytes.resize(at + SceneInstance::SIZE, 0);
+                    instance.write_to(&mut bytes[at..]);
+                    let placed = mesh.bounds.placed(instance);
+                    let r = run.get_or_insert(GroupRun {
+                        material,
+                        mesh: mesh_id,
+                        winding,
+                        first,
+                        count: 0,
+                        centre: placed.0,
+                        half: placed.1,
+                    });
+                    (r.centre, r.half) = union((r.centre, r.half), placed);
+                    r.count += 1;
+                    first += 1;
+                }
+                if let Some(r) = run {
+                    boxed = Some(match boxed {
+                        Some(b) => union(b, (r.centre, r.half)),
+                        None => (r.centre, r.half),
+                    });
+                    runs.push(r);
+                }
+            }
+        }
+        let buffer = (!bytes.is_empty()).then(|| {
+            let buffer = backend.create_buffer(&BufferDesc {
+                size: bytes.len(),
+                usage: BufferUsage::INSTANCE | BufferUsage::CPU_WRITE,
+                label: "scene-group",
+            });
+            backend.write_buffer(buffer, 0, &bytes);
+            self.stats.uploaded += bytes.len() as u64;
+            buffer
+        });
+        let (centre, half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
+        GpuGroup {
+            buffer,
+            runs,
+            centre,
+            half,
+        }
+    }
+
+    /// Holds the groups `frame` names for slot `i`, uploading the new ones,
+    /// and lets go of the slot's hold on the others; their places in
+    /// `retained`, in the frame's order, go to `held`.
+    fn hold_groups<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        i: u32,
+        frame: &SceneFrame,
+        held: &mut Vec<u32>,
+    ) {
+        for h in &mut self.retained {
+            h.slots.retain(|&s| s != i);
+        }
+        held.clear();
+        for group in frame.groups() {
+            let key = group.key;
+            let at = match self.retained_at.get(&key) {
+                Some(&at) => at,
+                None => {
+                    let gpu = self.upload_group(backend, group);
+                    self.retained.push(Held {
+                        group: group.clone(),
+                        gpu,
+                        slots: Vec::new(),
+                    });
+                    let at = self.retained.len() as u32 - 1;
+                    self.retained_at.insert(key, at);
+                    at
+                }
+            };
+            let h = &mut self.retained[at as usize];
+            if !h.slots.contains(&i) {
+                h.slots.push(i);
+            }
+            held.push(at);
+        }
+    }
+
+    /// Frees the groups no slot's latest fill drew.
+    fn evict_groups<B: GpuBackend>(&mut self, backend: &mut B) {
+        let mut k = 0;
+        while k < self.retained.len() {
+            if !self.retained[k].slots.is_empty() {
+                k += 1;
+                continue;
+            }
+            let gone = self.retained.swap_remove(k);
+            self.retained_at.remove(&gone.group.key);
+            if let Some(buffer) = gone.gpu.buffer {
+                backend.destroy_buffer(buffer);
+            }
+            if let Some(moved) = self.retained.get(k) {
+                self.retained_at.insert(moved.group.key, k as u32);
+            }
+        }
     }
 
     /// Upload a mesh of `vertices` and triangle `indices`.
@@ -1147,6 +1339,7 @@ impl SceneLane {
                 Some(d)
                     if skin.is_none()
                         && d.skin.is_none()
+                        && d.buffer.is_none()
                         && d.pipeline == pipeline
                         && d.material == material
                         && d.mesh == mesh_id
@@ -1161,6 +1354,7 @@ impl SceneLane {
                     count: 1,
                     pipeline,
                     skin,
+                    buffer: None,
                 }),
             }
             total += 1;
@@ -1221,9 +1415,85 @@ impl SceneLane {
             );
             skins += 1;
         }
+        // The retained groups: each culled whole by its box, then a draw a
+        // run from the group's own buffer; its runs cast into the cascades
+        // they reach, seen or not.
+        let mut group_casters = core::mem::take(&mut self.group_casters);
+        group_casters.clear();
+        let mut held = core::mem::take(&mut self.held);
+        self.hold_groups(backend, i as u32, &slot.frame, &mut held);
+        for &at in &held {
+            let group = &self.retained[at as usize].gpu;
+            let Some(buffer) = group.buffer else {
+                continue;
+            };
+            let visible = frustum.sees(group.centre, group.half);
+            if visible {
+                self.stats.groups += 1;
+            } else {
+                self.stats.groups_culled += 1;
+            }
+            for k in 0..group.runs.len() {
+                let run = self.retained[at as usize].gpu.runs[k];
+                let Some(Some(mesh)) = self.meshes.get(run.mesh.index()).copied() else {
+                    continue;
+                };
+                let (material, gpu) = self.material(run.material);
+                if gpu.alpha == Alpha::Blend {
+                    continue;
+                }
+                if casting {
+                    let cast_as = if gpu.alpha == Alpha::Mask {
+                        material
+                    } else {
+                        MaterialId::LIT
+                    };
+                    group_casters.push(GroupCaster {
+                        buffer,
+                        material: cast_as,
+                        mesh: run.mesh,
+                        first: run.first,
+                        count: run.count,
+                        centre: run.centre,
+                        half: run.half,
+                    });
+                    for k in 0..3 {
+                        caster_box.0[k] = caster_box.0[k].min(run.centre[k] - run.half[k]);
+                        caster_box.1[k] = caster_box.1[k].max(run.centre[k] + run.half[k]);
+                    }
+                }
+                if !visible || !frustum.sees(run.centre, run.half) {
+                    continue;
+                }
+                if gpu.lit {
+                    let c = super::vec3(run.centre[0], run.centre[1], run.centre[2]);
+                    let depth = (c - eye).dot(forward);
+                    let reach = super::vec3(run.half[0], run.half[1], run.half[2]).length();
+                    receivers = (
+                        receivers.0.min(depth - reach),
+                        receivers.1.max(depth + reach),
+                    );
+                }
+                draws.push(Draw {
+                    material,
+                    mesh: run.mesh,
+                    first: run.first,
+                    count: run.count,
+                    pipeline: gpu.pipeline(&mesh, run.winding),
+                    skin: None,
+                    buffer: Some(buffer),
+                });
+            }
+        }
+        self.held = held;
+        self.evict_groups(backend);
         let opaque = draws.len();
-        // A sky draws over an instance buffer too, when nothing else does.
-        if slot.frame.sky.is_some() && scratch.is_empty() && blended.is_empty() {
+        // A sky and the screen passes draw over an instance buffer too, when
+        // nothing else fills it.
+        if (slot.frame.sky.is_some() || !draws.is_empty() || !group_casters.is_empty())
+            && scratch.is_empty()
+            && blended.is_empty()
+        {
             push(&mut scratch, &SceneInstance::default());
             total += 1;
         }
@@ -1266,6 +1536,7 @@ impl SceneLane {
                     Some(d)
                         if b.skin.is_none()
                             && d.skin.is_none()
+                            && d.buffer.is_none()
                             && d.pipeline == pipeline
                             && d.material == b.material
                             && d.mesh == b.mesh
@@ -1280,6 +1551,7 @@ impl SceneLane {
                         count: 1,
                         pipeline,
                         skin: b.skin,
+                        buffer: None,
                     }),
                 }
                 total += 1;
@@ -1293,7 +1565,7 @@ impl SceneLane {
         let near = receivers.0.max(camera.near);
         let far = receivers.1.min(shadows.distance);
         let mut fitted_shadow: Option<([Cascade; SHADOW_CASCADES], u32)> = None;
-        if !casters.is_empty() && far > near {
+        if (!casters.is_empty() || !group_casters.is_empty()) && far > near {
             let tile = shadows.tile(used, max_size);
             let d = lighting.direction;
             let light = if d.length() > 1e-6 {
@@ -1320,6 +1592,7 @@ impl SceneLane {
                         Some(d)
                             if c.skin.is_none()
                                 && d.skin.is_none()
+                                && d.buffer.is_none()
                                 && d.cascade == cascade
                                 && d.material == c.material
                                 && d.mesh == c.mesh
@@ -1334,9 +1607,23 @@ impl SceneLane {
                             first: total,
                             count: 1,
                             skin: c.skin,
+                            buffer: None,
                         }),
                     }
                     total += 1;
+                }
+                for c in &group_casters {
+                    if fit.reaches(c.centre, c.half) {
+                        shadow_draws.push(ShadowDraw {
+                            cascade,
+                            material: c.material,
+                            mesh: c.mesh,
+                            first: c.first,
+                            count: c.count,
+                            skin: None,
+                            buffer: Some(c.buffer),
+                        });
+                    }
                 }
             }
             if !shadow_draws.is_empty() {
@@ -1361,6 +1648,7 @@ impl SceneLane {
                 }
             };
             backend.write_buffer(buffer, 0, &scratch);
+            self.stats.uploaded += scratch.len() as u64;
         }
         // The shadow atlas: made for the tile the fit needs, let go of when
         // nothing casts.
@@ -1762,6 +2050,7 @@ impl SceneLane {
         self.scratch = scratch;
         self.blended = blended;
         self.casters = casters;
+        self.group_casters = group_casters;
     }
 
     /// Append the passes of every slot filled since it last rendered: its
@@ -1821,7 +2110,7 @@ impl SceneLane {
                         pipeline,
                         bind_group: Some(groups[draw.cascade]),
                         geometry,
-                        instance_buffer: instances,
+                        instance_buffer: draw.buffer.unwrap_or(instances),
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
                         scissor: Some((draw.cascade as u32 * tile, 0, tile, tile)),
@@ -1889,7 +2178,7 @@ impl SceneLane {
                         pipeline,
                         bind_group: Some(group),
                         geometry,
-                        instance_buffer: instances,
+                        instance_buffer: draw.buffer.unwrap_or(instances),
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
                         scissor,
@@ -1967,7 +2256,7 @@ impl SceneLane {
                     pipeline,
                     bind_group: Some(group),
                     geometry,
-                    instance_buffer: instances,
+                    instance_buffer: draw.buffer.unwrap_or(instances),
                     instance_offset,
                     uniforms: InlineUniforms::EMPTY,
                     scissor: Some((0, 0, slot.used[0], slot.used[1])),

@@ -28,7 +28,7 @@ use viso_view::{SessionHost, WidgetImpl};
 pub use audio::{
     AudioError, AudioFault, AudioFormat, AudioLink, AudioOutput, AudioStatus, GameAudio,
 };
-pub use scene::{WorldScene, camera_of, game_viewport};
+pub use scene::{CellBudget, WorldScene, camera_of, game_viewport};
 pub use session::{
     GameAudioDevice, GameAudioStart, GameReloadError, GameSession, HOST, StartedAudio,
     describe_fault, game_session, install_game_audio, mount_game,

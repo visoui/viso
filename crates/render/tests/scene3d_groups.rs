@@ -1,0 +1,269 @@
+//! Retained instance groups in the 3D scene lane: a group draws what its
+//! instances pushed with the frame draw, uploads them once rather than on
+//! every fill, is culled whole when out of view, casts its shadow, and is
+//! let go of once no frame holds it.
+
+use std::sync::Arc;
+
+use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{
+    Camera, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape, instance,
+};
+use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
+
+const W: u32 = 96;
+const H: u32 = 96;
+const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const SLOT: SceneSlot = SceneSlot(0);
+
+struct Kit {
+    gpu: CpuRaster,
+    surface: SurfaceId,
+    r: Renderer,
+}
+
+impl Kit {
+    fn new() -> Kit {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        Kit { gpu, surface, r }
+    }
+
+    fn present(&mut self, revision: u64) -> Vec<u8> {
+        let stream = vec![
+            Primitive::Quad(Quad {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+                radius: 0.0,
+                border: Border::NONE,
+            }),
+            Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision,
+                mask: None,
+            }),
+        ];
+        self.r.upload(&mut self.gpu, &stream);
+        self.r
+            .submit(&mut self.gpu, self.surface, CLEAR, [W as f32, H as f32]);
+        self.gpu.read_pixels_bgra8(self.surface)
+    }
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i + 2], px[i + 1], px[i]]
+}
+
+/// A cube on a ground slab and a sphere beside it.
+fn content() -> Vec<(Shape, SceneInstance)> {
+    let white = LinearStraight::new(0.8, 0.8, 0.8, 1.0);
+    let red = LinearStraight::new(0.9, 0.1, 0.1, 1.0);
+    vec![
+        (
+            Shape::Cube,
+            instance(Vec3::ZERO, Quat::IDENTITY, vec3(0.6, 0.6, 0.6), white),
+        ),
+        (
+            Shape::Cube,
+            instance(
+                vec3(0.0, -0.8, 0.0),
+                Quat::IDENTITY,
+                vec3(4.0, 0.2, 4.0),
+                white,
+            ),
+        ),
+        (
+            Shape::Sphere,
+            instance(
+                vec3(1.5, 0.0, 1.0),
+                Quat::IDENTITY,
+                vec3(0.4, 0.4, 0.4),
+                red,
+            ),
+        ),
+    ]
+}
+
+fn frame(shadows: Shadows) -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 4.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 1.0, 1.0);
+    frame.lighting.direction = vec3(-1.0, 1.2, 0.0);
+    frame.lighting.shadows = shadows;
+    frame
+}
+
+fn pushed(k: &mut Kit, shadows: Shadows) {
+    let mut f = frame(shadows);
+    for (shape, i) in content() {
+        f.push(shape, i);
+    }
+    k.r.swap_scene(SLOT, &mut f);
+}
+
+fn group() -> Arc<SceneGroup> {
+    let mut group = SceneGroup::new();
+    for (shape, i) in content() {
+        group.push(shape, i);
+    }
+    Arc::new(group)
+}
+
+fn grouped(k: &mut Kit, shadows: Shadows) -> Arc<SceneGroup> {
+    let group = group();
+    let mut f = frame(shadows);
+    f.push_group(&group);
+    k.r.swap_scene(SLOT, &mut f);
+    group
+}
+
+#[test]
+fn a_group_draws_what_its_instances_pushed_draw() {
+    let mut a = Kit::new();
+    pushed(&mut a, Shadows::NONE);
+    let expected = a.present(1);
+    let mut b = Kit::new();
+    grouped(&mut b, Shadows::NONE);
+    let px = b.present(1);
+    assert_eq!(px, expected, "pixel for pixel");
+    let stats = b.r.take_scene_stats();
+    assert_eq!((stats.groups, stats.groups_culled), (1, 0));
+    // One draw per mesh in one material.
+    assert_eq!(stats.draws, 2, "{stats:?}");
+}
+
+#[test]
+fn a_group_uploads_once_where_pushed_instances_upload_every_fill() {
+    let mut a = Kit::new();
+    let mut b = Kit::new();
+    let id = grouped(&mut b, Shadows::NONE);
+    b.present(1);
+    pushed(&mut a, Shadows::NONE);
+    a.present(1);
+    a.r.take_scene_stats();
+    b.r.take_scene_stats();
+    // Ten more frames, each with the camera a little further round.
+    for t in 2..12u64 {
+        let mut f = frame(Shadows::NONE);
+        f.camera.eye = vec3(t as f32 * 0.1, 4.0, 6.0);
+        for (shape, i) in content() {
+            f.push(shape, i);
+        }
+        a.r.swap_scene(SLOT, &mut f);
+        a.present(t);
+        let mut f = frame(Shadows::NONE);
+        f.camera.eye = vec3(t as f32 * 0.1, 4.0, 6.0);
+        f.push_group(&id);
+        b.r.swap_scene(SLOT, &mut f);
+        b.present(t);
+    }
+    let (pushed, grouped) = (a.r.take_scene_stats(), b.r.take_scene_stats());
+    assert_eq!((pushed.passes, grouped.passes), (10, 10));
+    let per_fill = 3 * SceneInstance::SIZE as u64;
+    assert_eq!(pushed.uploaded, 10 * per_fill);
+    // A fill of only a group writes one placeholder instance for the
+    // screen passes, never the group's.
+    assert_eq!(grouped.uploaded, 10 * SceneInstance::SIZE as u64);
+}
+
+#[test]
+fn a_group_out_of_view_is_culled_whole() {
+    let mut k = Kit::new();
+    let mut group = SceneGroup::new();
+    let red = LinearStraight::new(1.0, 0.0, 0.0, 1.0);
+    for x in 0..20 {
+        group.push(
+            Shape::Cube,
+            instance(
+                vec3(x as f32, 0.0, 80.0),
+                Quat::IDENTITY,
+                Vec3::splat(0.5),
+                red,
+            ),
+        );
+    }
+    let id = Arc::new(group);
+    let mut f = frame(Shadows::NONE);
+    f.push_group(&id);
+    k.r.swap_scene(SLOT, &mut f);
+    k.present(1);
+    let stats = k.r.take_scene_stats();
+    assert_eq!((stats.groups, stats.groups_culled, stats.draws), (0, 1, 0));
+}
+
+#[test]
+fn a_group_casts_its_shadow() {
+    let mut lit = Kit::new();
+    grouped(&mut lit, Shadows::NONE);
+    let lit_px = lit.present(1);
+    let mut shadowed = Kit::new();
+    grouped(&mut shadowed, Shadows::default());
+    let shadowed_px = shadowed.present(1);
+    let stats = shadowed.r.take_scene_stats();
+    assert_eq!(stats.shadow_passes, 1);
+    assert!(stats.shadow_draws >= 1, "{stats:?}");
+    // Somewhere on the ground the shadow falls: darker than lit.
+    let darker = lit_px
+        .chunks(4)
+        .zip(shadowed_px.chunks(4))
+        .filter(|(l, s)| u16::from(s[2]) + 20 < u16::from(l[2]))
+        .count();
+    assert!(darker > 50, "{darker} pixels shadowed");
+}
+
+#[test]
+fn a_group_no_frame_holds_is_let_go_of() {
+    let mut k = Kit::new();
+    let held = grouped(&mut k, Shadows::NONE);
+    k.present(1);
+    assert_eq!(
+        Arc::strong_count(&held),
+        3,
+        "the test, the frame and the lane"
+    );
+    // A frame without it: the lane lets it go at the fill.
+    let mut f = frame(Shadows::NONE);
+    k.r.swap_scene(SLOT, &mut f);
+    let px = k.present(2);
+    assert_eq!(
+        Arc::strong_count(&held),
+        2,
+        "the test and the frame swapped back"
+    );
+    drop(f);
+    assert_eq!(Arc::strong_count(&held), 1);
+    let background = at(&px, 48, 48);
+    assert!(background[2] > 200 && background[0] < 40, "{background:?}");
+    // Held again, it uploads again.
+    k.r.take_scene_stats();
+    let mut f = frame(Shadows::NONE);
+    f.push_group(&held);
+    k.r.swap_scene(SLOT, &mut f);
+    k.present(3);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(stats.groups, 1);
+    assert_eq!(stats.uploaded, 4 * SceneInstance::SIZE as u64, "{stats:?}");
+    // Its slot released, the lane and the slot's frame let go of it.
+    k.r.release_scene(&mut k.gpu, SLOT);
+    assert_eq!(Arc::strong_count(&held), 1);
+}
