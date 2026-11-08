@@ -18,5 +18,9 @@ viso-math = { workspace = true, features = ["std"] }
 viso-dsl = { workspace = true }
 viso-game = { workspace = true, features = ["dsl"] }
 
+[[bench]]
+name = "rigid_world"
+harness = false
+
 [lints]
 workspace = true

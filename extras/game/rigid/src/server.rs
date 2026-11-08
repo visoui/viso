@@ -157,6 +157,10 @@ pub struct Rigid {
     ids: Option<Ids>,
     /// The bodies in query order, and each entity index's place in it.
     order: Vec<EntityId>,
+    /// The characters, in query order; `remade` when a body was made since
+    /// it was listed.
+    characters: Vec<EntityId>,
+    remade: bool,
     rank: Vec<u32>,
     /// The characters touching each other after the last step, ascending.
     touching: Vec<(EntityId, EntityId)>,
@@ -201,6 +205,8 @@ impl Rigid {
             loaded: false,
             ids: None,
             order: Vec::new(),
+            characters: Vec::new(),
+            remade: false,
             rank: Vec::new(),
             touching: Vec::new(),
             began: Vec::new(),
@@ -218,6 +224,7 @@ impl Rigid {
     fn loaded(&mut self) {
         self.began.clear();
         self.order.clear();
+        self.characters.clear();
         self.rank.clear();
         self.cells_epoch = None;
         self.since = None;
@@ -259,6 +266,7 @@ impl Rigid {
         self.cells.clear();
         self.cells_epoch = None;
         self.order.clear();
+        self.characters.clear();
         self.rank.clear();
         self.touching.clear();
         self.began.clear();
@@ -360,6 +368,7 @@ impl Rigid {
             def.angular_velocity = v3(angular);
         }
         def.user_data = data(id);
+        self.remade = true;
         let body = create_body(&mut self.world, &def);
         let mut shape = default_shape_def();
         shape.density = collider.density;
@@ -588,8 +597,8 @@ impl Rigid {
     /// wall no higher than its `step_height`, it steps up onto it.
     fn walk(&mut self, dt: f32) {
         self.now.clear();
-        for i in 0..self.order.len() {
-            let id = self.order[i];
+        for i in 0..self.characters.len() {
+            let id = self.characters[i];
             let Some(e) = self.entry(id) else {
                 continue;
             };
@@ -800,6 +809,9 @@ impl Rigid {
             }
         }
         if !structural {
+            if core::mem::take(&mut self.remade) {
+                self.list_characters();
+            }
             return;
         }
         // Rows came or went: drop the bodies whose entities left, and put
@@ -839,6 +851,17 @@ impl Rigid {
         for (i, id) in self.order.iter().enumerate() {
             if let Some(r) = self.rank.get_mut(id.index() as usize) {
                 *r = i as u32;
+            }
+        }
+        self.remade = false;
+        self.list_characters();
+    }
+
+    fn list_characters(&mut self) {
+        self.characters.clear();
+        for &id in &self.order {
+            if self.kind_of(id) == Some(BodyKind::Character) {
+                self.characters.push(id);
             }
         }
     }
@@ -987,8 +1010,8 @@ impl Physics for Rigid {
                 linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
             ]);
         }
-        for i in 0..self.order.len() {
-            let id = self.order[i];
+        for i in 0..self.characters.len() {
+            let id = self.characters[i];
             let Some(e) = self
                 .entries
                 .get_mut(id.index() as usize)
