@@ -50,6 +50,8 @@ pub(crate) struct Bodies {
     pub(crate) half: Vec<[f32; 3]>,
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) vel: Vec<[f32; 3]>,
+    /// Each body's collider friction.
+    pub(crate) friction: Vec<f32>,
     /// The `walk` (x, z) and `jump` (y) the step consumes.
     pub(crate) push: Vec<[f32; 3]>,
     pub(crate) floor: Vec<bool>,
@@ -169,6 +171,7 @@ impl Bodies {
                 self.half.push([0.0; 3]);
                 self.pos.push([0.0; 3]);
                 self.vel.push([0.0; 3]);
+                self.friction.push(0.0);
                 self.push.push([0.0; 3]);
                 self.floor.push(false);
                 self.facing.push(FORWARD);
@@ -514,6 +517,7 @@ impl Bodies {
             self.half[s] = half;
             self.tags[s] = tags.map_or(0, |t| t[r].bits);
             self.vel[s] = velocity.map_or([0.0; 3], |v| v[r].linear.to_array());
+            self.friction[s] = collider[r].friction;
             let (push, floor) = character.map_or(([0.0; 3], false), |c| {
                 let c = &c[r];
                 ([c.walk.x, c.jump, c.walk.z], c.on_floor)

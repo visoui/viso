@@ -63,6 +63,7 @@ mod fork;
 mod handle;
 mod query;
 mod records;
+mod shape;
 mod slots;
 mod statics;
 mod stream;
@@ -84,6 +85,7 @@ pub use handle::WorldPhysics;
 pub(crate) use query::QUERY_METHODS;
 pub(crate) use records::FIELD_TYPES;
 pub use records::{COMPONENT_DERIVE, EVENT_DERIVE};
+pub use shape::{Shape, ShapeKind};
 
 /// Gravity, in metres per second squared.
 pub const GRAVITY: f32 = 9.81;
@@ -157,13 +159,24 @@ pub enum BodyKind {
     Block,
     /// A volume that stops nothing and reports characters entering it.
     Sensor,
+    /// A rigid body that falls, is pushed and, under a rigid engine, turns
+    /// and stacks.
+    Dynamic,
+    /// A body moved by its velocity alone, which nothing pushes.
+    Kinematic,
 }
 
 impl BodyKind {
     pub(crate) fn from_index(index: i64) -> Option<BodyKind> {
-        [BodyKind::Character, BodyKind::Block, BodyKind::Sensor]
-            .get(usize::try_from(index).ok()?)
-            .copied()
+        [
+            BodyKind::Character,
+            BodyKind::Block,
+            BodyKind::Sensor,
+            BodyKind::Dynamic,
+            BodyKind::Kinematic,
+        ]
+        .get(usize::try_from(index).ok()?)
+        .copied()
     }
 }
 
@@ -172,6 +185,8 @@ impl BodyKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bundle {
     body: Option<(BodyKind, [f32; 3])>,
+    /// The body's collider but for its bounding half extents.
+    surface: Surface,
     at: Option<[f32; 3]>,
     tags: u64,
     model: Model,
@@ -206,6 +221,34 @@ fn same_bits(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// What a collider is but for its bounding box: its shape and material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Surface {
+    pub(crate) shape: ShapeKind,
+    pub(crate) density: f32,
+    pub(crate) friction: f32,
+    pub(crate) bounce: f32,
+}
+
+impl Surface {
+    /// A box of density 1, friction 0.5 and no bounce.
+    pub(crate) const BOX: Surface = Surface {
+        shape: ShapeKind::Cuboid,
+        density: 1.0,
+        friction: 0.5,
+        bounce: 0.0,
+    };
+
+    fn bits(&self) -> [u32; 4] {
+        [
+            self.shape as u32,
+            self.density.to_bits(),
+            self.friction.to_bits(),
+            self.bounce.to_bits(),
+        ]
+    }
+}
+
 impl Bundle {
     /// Whether it spawns what `other` does, but for where: a place given
     /// or not. Floats compare by their bits, as the rows hold them: `-0.0`
@@ -214,6 +257,7 @@ impl Bundle {
         let bits = |b: &Option<(BodyKind, [f32; 3])>| b.map(|(k, h)| (k, h.map(f32::to_bits)));
         self.at.is_some() == other.at.is_some()
             && bits(&self.body) == bits(&other.body)
+            && self.surface.bits() == other.surface.bits()
             && self.tags == other.tags
             && self.model == other.model
             && self.asset == other.asset
@@ -235,6 +279,7 @@ impl Bundle {
         let half = |v: f32| v.abs() * 0.5;
         Bundle {
             body: Some((kind, [half(size.x), half(size.y), half(size.z)])),
+            surface: Surface::BOX,
             at: None,
             tags: 0,
             model: Model::Auto,
@@ -248,6 +293,7 @@ impl Bundle {
     pub fn empty() -> Bundle {
         Bundle {
             body: None,
+            surface: Surface::BOX,
             at: None,
             tags: 0,
             model: Model::Auto,
@@ -260,6 +306,36 @@ impl Bundle {
     /// The player-sized character: 0.8 × 1.8 × 0.8.
     pub fn player() -> Bundle {
         Bundle::new(BodyKind::Character, Vec3::new(0.8, 1.8, 0.8))
+    }
+
+    /// A body of `kind` and `shape`.
+    pub fn shaped(kind: BodyKind, shape: Shape) -> Bundle {
+        Bundle {
+            body: Some((kind, shape.half)),
+            surface: Surface {
+                shape: shape.kind,
+                ..Surface::BOX
+            },
+            ..Bundle::empty()
+        }
+    }
+
+    /// With its collider's density, in kilograms per cubic metre.
+    pub fn density(mut self, density: f32) -> Bundle {
+        self.surface.density = density.max(0.0);
+        self
+    }
+
+    /// With its collider's friction.
+    pub fn friction(mut self, friction: f32) -> Bundle {
+        self.surface.friction = friction.max(0.0);
+        self
+    }
+
+    /// With its collider's bounce, 0 for none and 1 for all.
+    pub fn bounce(mut self, bounce: f32) -> Bundle {
+        self.surface.bounce = bounce.clamp(0.0, 1.0);
+        self
     }
 
     /// Placed with its centre at `at`.
@@ -364,6 +440,11 @@ impl Bundle {
             enc.write_varint(key.cast_unsigned());
             viso_behavior::codec::write_value(enc, value);
         }
+        // A box's default surface writes nothing: the bundles of before
+        // write as they did.
+        if self.surface != Surface::BOX {
+            self.surface.bits().iter().for_each(|&v| enc.write_u32(v));
+        }
     }
 }
 
@@ -388,6 +469,10 @@ impl NativeValue for Bundle {
             asset,
             key,
             parts,
+            shape,
+            density,
+            friction,
+            bounce,
         ] = &agg.fields[..]
         else {
             return None;
@@ -419,6 +504,12 @@ impl NativeValue for Bundle {
             asset: asset.as_int()?.cast_unsigned(),
             key: key.as_int()?.cast_unsigned(),
             parts,
+            surface: Surface {
+                shape: ShapeKind::from_index(shape.as_int()?)?,
+                density: f(density)?,
+                friction: f(friction)?,
+                bounce: f(bounce)?,
+            },
         })
     }
 
@@ -452,6 +543,10 @@ impl NativeValue for Bundle {
                 Value::Int(self.asset.cast_signed()),
                 Value::Int(self.key.cast_signed()),
                 Value::List(Rc::new(parts)),
+                Value::Int(self.surface.shape as i64),
+                f(self.surface.density),
+                f(self.surface.friction),
+                f(self.surface.bounce),
             ]),
         ))
     }
@@ -1646,11 +1741,22 @@ impl GameWorld {
                     &Transform::at(at.unwrap_or(Vec3::ZERO)),
                 );
                 scratch.part(&store, ids.body, &Body { kind: kind as u16 });
-                scratch.part(
-                    &store,
-                    ids.collider,
-                    &Collider::cuboid(Vec3::from_array(half)),
-                );
+                let surface = bundle.surface;
+                let collider = Collider {
+                    half: Vec3::from_array(half),
+                    shape: surface.shape as u16,
+                    density: surface.density,
+                    friction: surface.friction,
+                    bounce: surface.bounce,
+                };
+                scratch.part(&store, ids.collider, &collider);
+                if matches!(kind, BodyKind::Dynamic | BodyKind::Kinematic) {
+                    let velocity = Velocity {
+                        linear: Vec3::ZERO,
+                        angular: Vec3::ZERO,
+                    };
+                    scratch.part(&store, ids.velocity, &velocity);
+                }
                 if kind == BodyKind::Character {
                     let velocity = Velocity {
                         linear: Vec3::ZERO,
@@ -2426,7 +2532,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 12] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 17] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2442,6 +2548,26 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 12] = [
     .constant(),
     viso_behavior::native!(fn "sensor" |_cx, size: Vec3| -> Bundle {
         Ok(Bundle::new(BodyKind::Sensor, size))
+    })
+    .constant(),
+    viso_behavior::native!(fn "rigid" |_cx, shape: Shape| -> Bundle {
+        Ok(Bundle::shaped(BodyKind::Dynamic, shape))
+    })
+    .constant(),
+    viso_behavior::native!(fn "kinematic" |_cx, shape: Shape| -> Bundle {
+        Ok(Bundle::shaped(BodyKind::Kinematic, shape))
+    })
+    .constant(),
+    viso_behavior::native!(fn "density" |_cx, this: Bundle, density: f32| -> Bundle {
+        Ok(this.density(density))
+    })
+    .constant(),
+    viso_behavior::native!(fn "friction" |_cx, this: Bundle, friction: f32| -> Bundle {
+        Ok(this.friction(friction))
+    })
+    .constant(),
+    viso_behavior::native!(fn "bounce" |_cx, this: Bundle, bounce: f32| -> Bundle {
+        Ok(this.bounce(bounce))
     })
     .constant(),
     viso_behavior::native!(fn "of" |_cx, key: TypeKey<0>, value: Generic<0>| -> Bundle {

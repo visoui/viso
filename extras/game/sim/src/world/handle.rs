@@ -12,7 +12,8 @@ use viso_behavior::native::{
 
 use alloc::vec::Vec;
 
-use super::components::{Character, Transform, Velocity};
+use super::BodyKind;
+use super::components::{Body, Character, Collider, Transform, Velocity};
 use super::{EntityId, GameWorld, dead};
 use crate::physics::{PhysicsHit, PhysicsQuery, QueryShape};
 
@@ -53,6 +54,18 @@ impl GameWorld {
     /// takes none.
     fn impulse(&self, id: EntityId, v: Vec3) -> Result<(), NativeError> {
         self.writer()?;
+        // A rigid body takes the impulse over its mass; a kinematic one,
+        // which has none, as a change of velocity.
+        let v = {
+            let store = self.store.borrow();
+            let kind = store
+                .get::<Body>(id)
+                .and_then(|b| BodyKind::from_index(i64::from(b.kind)));
+            match (kind, store.get::<Collider>(id)) {
+                (Some(BodyKind::Dynamic), Some(c)) if c.mass() > 0.0 => v / c.mass(),
+                _ => v,
+            }
+        };
         if !self.write(id, self.ids.velocity, |c: &mut Velocity| c.linear += v) {
             self.skip();
         }
@@ -202,6 +215,7 @@ pub static PHYSICS: NativeLibrary = NativeLibrary {
     types: &[
         NativeType::new("Physics", &PHYSICS_METHODS).borrowed(),
         <PhysicsHit as NativeData>::TYPE,
+        <super::Shape as NativeData>::TYPE,
     ],
     traits: &[],
     derives: &[],

@@ -290,6 +290,8 @@ pub fn run(
                 BodyKind::Character => "character",
                 BodyKind::Block => "block",
                 BodyKind::Sensor => "sensor",
+                BodyKind::Dynamic => "dynamic",
+                BodyKind::Kinematic => "kinematic",
             },
             tags: e.tags,
             model: Model::VARIANTS[e.model.resolve(e.kind) as usize],

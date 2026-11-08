@@ -536,9 +536,9 @@ fn reference_step(
         }
         for (j, &o) in order.iter().enumerate() {
             let pairs = match b.kind[o as usize] {
-                BodyKind::Sensor => true,
+                BodyKind::Sensor | BodyKind::Dynamic => true,
                 BodyKind::Character => j > i,
-                BodyKind::Block => false,
+                BodyKind::Block | BodyKind::Kinematic => false,
             };
             if pairs && b.touch(a as usize, o as usize) {
                 now.push((i.min(j), i.max(j)));

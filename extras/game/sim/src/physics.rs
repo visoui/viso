@@ -400,9 +400,23 @@ impl Arcade {
         let total = bp.static_count as usize + order.len();
         for &slot in movers {
             let slot = slot as usize;
-            if b.kind[slot] != BodyKind::Character || b.follower[slot] {
+            let kind = b.kind[slot];
+            if b.follower[slot] {
                 continue;
             }
+            match kind {
+                BodyKind::Character | BodyKind::Dynamic => {}
+                // Moved by its velocity alone, through everything.
+                BodyKind::Kinematic => {
+                    let vel = b.vel[slot];
+                    for (p, v) in b.pos[slot].iter_mut().zip(vel) {
+                        *p += v * dt;
+                    }
+                    continue;
+                }
+                BodyKind::Block | BodyKind::Sensor => continue,
+            }
+            let walks = kind == BodyKind::Character;
             let push = core::mem::take(&mut b.push[slot]);
             // A character that came to rest last step, given nothing and
             // left where it was among the same blocks, rests again: the step
@@ -423,8 +437,12 @@ impl Arcade {
             }
             bp.rest[slot] = None;
             let vel = &mut b.vel[slot];
-            vel[0] = push[0];
-            vel[2] = push[2];
+            // A character's horizontal speed is its walk; a rigid body keeps
+            // its own.
+            if walks {
+                vel[0] = push[0];
+                vel[2] = push[2];
+            }
             vel[1] += push[1] - GRAVITY * dt;
             b.floor[slot] = false;
             let vel = b.vel[slot];
@@ -480,7 +498,10 @@ impl Arcade {
                     for &rank in found.iter() {
                         if all.overlaps(b, slot, rank, axis) {
                             let other = all.at(b, rank);
-                            if axis != 1 && all.step_up(b, lift, scratch, slot, other, axis) {
+                            if walks
+                                && axis != 1
+                                && all.step_up(b, lift, scratch, slot, other, axis)
+                            {
                                 // Lifted clear of every block: the axes
                                 // left test every block at the new height.
                                 swept = false;
@@ -508,7 +529,10 @@ impl Arcade {
                     for &rank in &near[from..] {
                         if all.overlaps(b, slot, rank, axis) {
                             let other = all.at(b, rank);
-                            if axis != 1 && all.step_up(b, lift, scratch, slot, other, axis) {
+                            if walks
+                                && axis != 1
+                                && all.step_up(b, lift, scratch, slot, other, axis)
+                            {
                                 swept = false;
                                 break 'scan;
                             }
@@ -518,6 +542,16 @@ impl Arcade {
                         }
                     }
                     break;
+                }
+            }
+            // A rigid body on the floor slides to a stop.
+            if !walks && b.floor[slot] {
+                let [x, _, z] = b.vel[slot];
+                let speed = (x * x + z * z).sqrt();
+                if speed > 0.0 {
+                    let keep = (speed - b.friction[slot] * GRAVITY * dt).max(0.0) / speed;
+                    b.vel[slot][0] = x * keep;
+                    b.vel[slot][2] = z * keep;
                 }
             }
             // Only a sweep no block pushed out of its range read no blocks
@@ -561,8 +595,14 @@ impl Arcade {
         let kinds = |a: usize, o: usize| {
             matches!(
                 (b.kind[a], b.kind[o]),
-                (BodyKind::Character, BodyKind::Character | BodyKind::Sensor)
-                    | (BodyKind::Sensor, BodyKind::Character)
+                (
+                    BodyKind::Character,
+                    BodyKind::Character | BodyKind::Sensor | BodyKind::Dynamic
+                ) | (
+                    BodyKind::Sensor,
+                    BodyKind::Character | BodyKind::Dynamic | BodyKind::Kinematic
+                ) | (BodyKind::Dynamic, BodyKind::Character | BodyKind::Sensor)
+                    | (BodyKind::Kinematic, BodyKind::Sensor)
             )
         };
         let rank = |slot: usize| bp.rank[slot];

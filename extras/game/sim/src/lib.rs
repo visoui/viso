@@ -156,8 +156,9 @@ pub use world::{
     ActivityConfig, Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character,
     Collider, EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY, GameTag,
     GameWorld, GlobalTransform, Joint, Keyed, LevelReload, NOBODY, Parent, Removed, RenderSlot,
-    RenderSlots, ResidentCell, ResidentStatic, STEP_UP, StaticCellKey, StaticCells, StreamCell,
-    StreamConfig, StreamError, StreamStats, Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
+    RenderSlots, ResidentCell, ResidentStatic, STEP_UP, Shape, ShapeKind, StaticCellKey,
+    StaticCells, StreamCell, StreamConfig, StreamError, StreamStats, Streamed, Tag, Tags,
+    Transform, Velocity, WorldPhysics,
 };
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
