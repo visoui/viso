@@ -218,7 +218,8 @@ pub(crate) struct StaticLibrary {
     /// Bumped whenever `resident` changes.
     pub(crate) epoch: u64,
     /// The data that may have become unheld: cells that left the resident
-    /// set or came without being resident. A resolve checks a few.
+    /// set or came without being resident, each once. A resolve checks a
+    /// few.
     candidates: alloc::collections::VecDeque<u64>,
 }
 
@@ -238,7 +239,7 @@ impl StaticLibrary {
         }
         self.resident.clear();
         for c in &self.resolved {
-            if !cells.iter().any(|n| n.hash == c.hash) {
+            if !cells.iter().any(|n| n.hash == c.hash) && !self.candidates.contains(&c.hash) {
                 self.candidates.push_back(c.hash);
             }
         }
@@ -335,7 +336,11 @@ impl GameWorld {
             return;
         }
         library.cells.insert(hash, data);
-        library.candidates.push_back(hash);
+        // Each held cell queued once: the queue is never longer than the
+        // library.
+        if !library.candidates.contains(&hash) {
+            library.candidates.push_back(hash);
+        }
     }
 
     /// Makes the static cell at `cell` no longer resident; false if none

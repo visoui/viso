@@ -1125,4 +1125,10 @@ fn a_constant_of_const_natives_is_evaluated_once() {
     call(&mut other, &mut k, "go", &[]).expect("go");
     assert_eq!(other.cost().instructions, vm.cost().instructions);
     assert!(k.is_cached(keys) && k.is_cached(six));
+    // A module of the same reads but other code reads none of its cache.
+    let seven = self::module(&CONSTS.replace("2 * 3", "3 + 4"));
+    let mut elsewhere = Vm::new(seven, Budget::default());
+    elsewhere.link(&Natives::standard(), &[]).expect("link");
+    call(&mut elsewhere, &mut k, "go", &[]).expect("go");
+    assert_eq!(k.states()[0], Value::Int(7));
 }

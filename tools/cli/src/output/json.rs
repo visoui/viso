@@ -551,6 +551,8 @@ fn dev(w: &mut JsonWriter, file: &str, ids: &DevIds<'_>, event: &ReloadEvent) {
                 ("carried", game.carried),
                 ("reset", game.reset),
                 ("kept", game.kept),
+                // Its name before `kept`, for consumers that read it.
+                ("characters", game.kept),
             ] {
                 w.name(name);
                 w.uint(u64::from(count));

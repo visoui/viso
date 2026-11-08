@@ -1375,6 +1375,15 @@ impl Store {
         self.tables.len()
     }
 
+    /// The regions some table of which holds rows, ascending.
+    pub fn regions_with_rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.index
+            .by_region
+            .iter()
+            .filter(|(_, ts)| ts.iter().any(|&t| self.tables[t as usize].len() > 0))
+            .map(|(&r, _)| r)
+    }
+
     /// Its tables and how markers split them (`game.tables`): a table is
     /// sparse when it holds rows but fills less than a page, and markers
     /// split rows when tables differing only in markers are many and mostly

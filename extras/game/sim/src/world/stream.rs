@@ -194,7 +194,8 @@ pub struct Streamed {
     anchor: [f32; 3],
     resident: Vec<StreamCell>,
     pending: Vec<(StreamCell, u64)>,
-    dormant: Vec<(StreamCell, Dormant)>,
+    /// Shared until a change: a tick that changes none copies none.
+    dormant: Arc<Vec<(StreamCell, Dormant)>>,
 }
 
 impl Streamed {
@@ -211,6 +212,13 @@ impl Streamed {
     /// The dormant cells, by cell.
     pub fn dormant(&self) -> impl Iterator<Item = StreamCell> + '_ {
         self.dormant.iter().map(|&(c, _)| c)
+    }
+
+    /// Drops dormant cell `cell`'s changes, if it has any.
+    fn forget_dormant(&mut self, cell: StreamCell) {
+        if let Ok(at) = self.dormant.binary_search_by_key(&cell, |&(c, _)| c) {
+            Arc::make_mut(&mut self.dormant).remove(at);
+        }
     }
 
     fn dormant_of(&self, cell: StreamCell) -> Option<&Dormant> {
@@ -233,7 +241,7 @@ impl Streamed {
             enc.write_varint(due);
         }
         enc.write_varint(self.dormant.len() as u64);
-        for (c, d) in &self.dormant {
+        for (c, d) in self.dormant.iter() {
             cell(enc, *c);
             match &d.rows {
                 Some((hash, rows)) => {
@@ -321,7 +329,7 @@ impl Resource for Streamed {
             anchor,
             resident,
             pending,
-            dormant,
+            dormant: Arc::new(dormant),
         })
     }
 }
@@ -425,6 +433,12 @@ impl Job {
             Job::Decode { key, .. } | Job::Encode { key, .. } => *key,
         }
     }
+
+    /// Which job it is: its kind and key. A decode and an encode of the
+    /// same content are two jobs.
+    fn id(&self) -> (bool, u64) {
+        (matches!(self, Job::Encode { .. }), self.key())
+    }
 }
 
 /// The jobs waiting for a worker, each with its rank: the least goes
@@ -490,8 +504,8 @@ impl Workers {
     /// Queues `job` at `rank`, or ranks it anew if it waits already.
     fn submit(&self, rank: u32, job: Job) {
         let mut q = self.queue();
-        let key = job.key();
-        match q.jobs.iter_mut().find(|(_, j)| j.key() == key) {
+        let id = job.id();
+        match q.jobs.iter_mut().find(|(_, j)| j.id() == id) {
             Some(waiting) => waiting.0 = rank,
             None => q.jobs.push((rank, job)),
         }
@@ -522,10 +536,10 @@ impl Workers {
         dropped
     }
 
-    /// Takes job `key` back if no worker started it.
+    /// Takes decode `key` back if no worker started it.
     fn unqueue(&self, key: u64) -> Option<Job> {
         let mut q = self.queue();
-        let at = q.jobs.iter().position(|(_, j)| j.key() == key)?;
+        let at = q.jobs.iter().position(|(_, j)| j.id() == (false, key))?;
         Some(q.jobs.swap_remove(at).1)
     }
 }
@@ -660,7 +674,7 @@ impl Streamer {
             return false;
         }
         let mut placed = false;
-        for (_, d) in &mut state.dormant {
+        for (_, d) in Arc::make_mut(&mut state.dormant) {
             if let Some((hash, rows @ Rows::Image(..))) = &mut d.rows
                 && let Some(bytes) = self.encoded.get(hash)
             {
@@ -933,7 +947,7 @@ impl GameWorld {
                 continue;
             }
             self.unload_cell_with(state, cell, old, &old_cells);
-            state.dormant.retain(|&(c, _)| c != cell);
+            state.forget_dormant(cell);
             if new_cells.contains_key(&cell) {
                 self.splice_cell(st, state, cell);
                 report.respliced.push(cell);
@@ -942,7 +956,7 @@ impl GameWorld {
             }
         }
         let before = state.dormant.len();
-        state.dormant.retain(|&(c, _)| {
+        Arc::make_mut(&mut state.dormant).retain(|&(c, _)| {
             let drop = changed(c);
             if drop {
                 report.dropped.push(c);
@@ -964,21 +978,17 @@ impl GameWorld {
     pub(crate) fn cell_counts(&self) -> crate::CellCounts {
         let store = self.store.borrow();
         let activities = store.resource::<crate::storage::Activities>();
-        let mut regions = BTreeSet::new();
-        for t in store.matching(&[], &[]) {
-            let table = store.table(t);
-            if !table.is_empty() && table.region() != 0 {
-                regions.insert(table.region());
+        let (mut regions, mut active) = (0, 0);
+        for r in store.regions_with_rows().filter(|&r| r != 0) {
+            regions += 1;
+            if activities.is_none_or(|a| a.of(r) == crate::storage::Activity::Active) {
+                active += 1;
             }
         }
-        let active = regions
-            .iter()
-            .filter(|&&r| activities.is_none_or(|a| a.of(r) == crate::storage::Activity::Active))
-            .count();
         drop(store);
         let stats = self.stream_stats();
         crate::CellCounts {
-            resident: stats.map_or(regions.len(), |s| s.resident),
+            resident: stats.map_or(regions, |s| s.resident),
             active,
             dormant: stats.map_or(0, |s| s.dormant),
             stream_stalls: stats.map_or(0, |s| s.stalls),
@@ -1092,7 +1102,8 @@ impl GameWorld {
         let near = st.near(&foci, radius);
         // Within `resident_cells`, the nearest cells held, resident or
         // pending, ties by cell: the farther ones go, and no farther one
-        // comes.
+        // comes. A resident cell counts `margin` nearer, so two cells about
+        // as far do not trade places tick by tick.
         let held: Option<BTreeSet<StreamCell>> = st.config.resident_cells.map(|n| {
             let mut all: Vec<(f32, StreamCell)> = state
                 .resident
@@ -1102,7 +1113,11 @@ impl GameWorld {
                 .chain(near.iter().copied())
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .map(|c| (st.nearest(c, &foci), c))
+                .map(|c| {
+                    let held = state.resident.binary_search(&c).is_ok();
+                    let margin = if held { st.config.margin } else { 0.0 };
+                    (st.nearest(c, &foci) - margin, c)
+                })
                 .collect();
             all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             all.into_iter().take(n as usize).map(|(_, c)| c).collect()
@@ -1233,7 +1248,7 @@ impl GameWorld {
                 });
             }
         }
-        state.dormant.retain(|&(c, _)| c != cell);
+        state.forget_dormant(cell);
         if let Err(at) = state.resident.binary_search(&cell) {
             state.resident.insert(at, cell);
         }
@@ -1263,10 +1278,10 @@ impl GameWorld {
         let baked = cells.get(&cell).map(|&i| level.cells[i].image.hash);
         let rows = (Some(hash) != baked).then(|| (hash, Rows::image(image)));
         state.resident.retain(|&c| c != cell);
-        state.dormant.retain(|&(c, _)| c != cell);
+        state.forget_dormant(cell);
         if rows.is_some() || !removed.is_empty() {
             let at = state.dormant.partition_point(|&(c, _)| c < cell);
-            state.dormant.insert(at, (cell, Dormant { rows, removed }));
+            Arc::make_mut(&mut state.dormant).insert(at, (cell, Dormant { rows, removed }));
         }
     }
 }
@@ -1304,7 +1319,7 @@ fn encode_dormant(st: &mut Streamer, state: &mut Streamed, foci: &[[f32; 2]]) ->
         let encoded = image.encode_rows();
         total -= bytes;
         total += encoded.len();
-        state.dormant[i].1.rows = Some((hash, Rows::Bytes(Arc::new(encoded))));
+        Arc::make_mut(&mut state.dormant)[i].1.rows = Some((hash, Rows::Bytes(Arc::new(encoded))));
         changed = true;
     }
     changed
@@ -1352,5 +1367,22 @@ mod tests {
         })
         .collect();
         assert_eq!(order, [1, 9]);
+    }
+
+    #[test]
+    fn a_decode_and_an_encode_of_one_content_are_two_jobs() {
+        let workers = Workers::new(0);
+        workers.submit(
+            ENCODE_RANK,
+            Job::Encode {
+                key: 7,
+                image: Arc::new(Store::new()),
+            },
+        );
+        workers.submit(2, decode_job(7));
+        assert_eq!(workers.queue().jobs.len(), 2);
+        assert!(matches!(workers.unqueue(7), Some(Job::Decode { .. })));
+        assert!(workers.unqueue(7).is_none(), "the encode stays queued");
+        assert_eq!(workers.queue().jobs.len(), 1);
     }
 }

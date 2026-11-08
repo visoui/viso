@@ -363,27 +363,107 @@ pub(crate) fn game_names(root: &Path, dirs: &[&str]) -> Result<Vec<String>, Stri
         if !src.is_dir() {
             continue;
         }
-        for file in sources(&src)? {
+        let mut files = sources(&src)?;
+        let build = root.join(dir).join("build.rs");
+        if build.is_file() {
+            files.push(build);
+        }
+        // The files of test-only modules (`#[cfg(test)] mod tests;`) are
+        // test code: read every file first for them.
+        let mut parsed = Vec::with_capacity(files.len());
+        let mut test_only: Vec<PathBuf> = Vec::new();
+        for file in files {
             let text = std::fs::read_to_string(&file)
                 .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-            let parsed = syn::parse_file(&text)
+            let ast = syn::parse_file(&text)
                 .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
-            let shown = file
-                .strip_prefix(root)
-                .unwrap_or(&file)
-                .display()
-                .to_string();
+            test_only.extend(test_modules(&file, &ast));
+            parsed.push((file, ast));
+        }
+        for (file, ast) in parsed {
+            if test_only
+                .iter()
+                .any(|t| file.starts_with(t) || file == t.with_extension("rs"))
+            {
+                continue;
+            }
+            let shown = shown(root, &file);
             let mut names = GameNames {
                 strings: !GAME_STRINGS_ALLOWED.iter().any(|(f, _)| *f == shown),
                 found: Vec::new(),
             };
-            names.visit_file(&parsed);
+            names.visit_file(&ast);
             for (line, what) in names.found {
                 found.push(format!("{shown}:{line}: {what} (the game is an extension)"));
             }
         }
+        // `.vs` sources a crate embeds: an import of the game's library.
+        for file in vs_sources(&src)? {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            for (i, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if GAME_STRINGS.iter().any(|g| code.contains(g)) {
+                    found.push(format!(
+                        "{}:{}: `{}` (the game is an extension)",
+                        shown(root, &file),
+                        i + 1,
+                        code.trim()
+                    ));
+                }
+            }
+        }
     }
     Ok(found)
+}
+
+fn shown(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .display()
+        .to_string()
+}
+
+/// The paths of the out-of-line test-only modules `ast`, the file `file`,
+/// declares: `a/b` for `#[cfg(test)] mod b;` in `a.rs` or `a/mod.rs`, a
+/// file `a/b.rs` or a directory `a/b/`.
+fn test_modules(file: &Path, ast: &syn::File) -> Vec<PathBuf> {
+    let dir = match file.file_stem().and_then(|s| s.to_str()) {
+        Some("lib" | "main" | "mod" | "build") => file.parent().map(Path::to_owned),
+        _ => Some(file.with_extension("")),
+    };
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    ast.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(m) if m.content.is_none() && is_test(&m.attrs) => {
+                Some(dir.join(m.ident.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `.vs` files under `dir`.
+fn vs_sources(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        let entries =
+            std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "vs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// The game's names a file's production code holds, with their lines.
@@ -466,7 +546,8 @@ fn item_attrs(item: &syn::Item) -> Option<&[syn::Attribute]> {
     })
 }
 
-/// Whether `attrs` mark test code: `#[cfg(test)]` or `#[test]`.
+/// Whether `attrs` mark test code: `#[test]`, or a `#[cfg(..)]` only a
+/// test build meets (`test`, `all(test, ..)`).
 pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if attr.path().is_ident("test") {
@@ -475,8 +556,21 @@ pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
         attr.path().is_ident("cfg")
             && attr
                 .parse_args::<syn::Meta>()
-                .is_ok_and(|meta| meta.path().is_ident("test"))
+                .is_ok_and(|meta| needs_test(&meta))
     })
+}
+
+/// Whether the cfg predicate `meta` holds only when `test` does.
+fn needs_test(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(p) => p.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .is_ok_and(|parts| parts.iter().any(needs_test)),
+        _ => false,
+    }
 }
 
 impl<'ast> Visit<'ast> for Paths {
@@ -646,5 +740,27 @@ mod tests {
         names.visit_file(&parsed);
         let lines: Vec<usize> = names.found.iter().map(|(line, _)| *line).collect();
         assert_eq!(lines, [2, 3, 4, 5], "{:?}", names.found);
+    }
+
+    #[test]
+    fn test_only_code_is_cfg_test_or_all_of_it_and_its_out_of_line_modules() {
+        let attrs = |src: &str| syn::parse_str::<syn::ItemFn>(src).unwrap().attrs;
+        assert!(is_test(&attrs("#[cfg(test)] fn f() {}")));
+        assert!(is_test(&attrs(
+            "#[cfg(all(test, feature = \"x\"))] fn f() {}"
+        )));
+        assert!(!is_test(&attrs(
+            "#[cfg(any(test, feature = \"x\"))] fn f() {}"
+        )));
+        assert!(!is_test(&attrs("#[cfg(feature = \"x\")] fn f() {}")));
+        let ast = syn::parse_file("#[cfg(test)] mod tests;\nmod real;\n").unwrap();
+        assert_eq!(
+            test_modules(Path::new("src/lib.rs"), &ast),
+            [PathBuf::from("src/tests")]
+        );
+        assert_eq!(
+            test_modules(Path::new("src/store.rs"), &ast),
+            [PathBuf::from("src/store/tests")]
+        );
     }
 }

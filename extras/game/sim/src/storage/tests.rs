@@ -1378,14 +1378,24 @@ fn reduced_regions_spread_over_their_ticks() {
     assert_eq!(a.yielded_before(r, due + 1, 1, 7, 0), Some(due));
     assert_eq!(a.yielded_before(r, 12, 1, 7, 0), None);
     assert_eq!(a.yielded_before(r, due + 4, 1, 7, due + 1), None);
-    // A run four in 8192 ticks looks back past what they keep.
+    // A run four in 8192 ticks looks back past what they keep: a listed
+    // region's tick is its own however long ago.
     let turn = (1..)
         .map(|k: u64| k * 2048 - 7)
         .find(|&t| a.yields(r, t, 2048, 7))
         .unwrap();
     assert_eq!(a.yielded_before(r, turn + 2049, 2048, 7, 0), Some(turn));
     const { assert!(3 * 2048 > KEPT) };
-    assert_eq!(a.yielded_before(r, turn + 3 * 2048 + 1, 2048, 7, 0), None);
+    assert_eq!(
+        a.yielded_before(r, turn + 3 * 2048 + 1, 2048, 7, 0),
+        Some(turn)
+    );
+    // One at the rest's activity may have left the list: told only while
+    // they keep it.
+    let rest = Activities::new(Activity::Active, 1);
+    let r = RegionGrid::region(30, 30);
+    assert_eq!(rest.yielded_before(r, 10_000, 8192, 0, 0), Some(8192));
+    assert_eq!(rest.yielded_before(r, 2 * 8192 - 1, 8192, 0, 0), None);
     // A system of every other tick yields it on one of its runs in four,
     // whatever the region's place.
     for &(x, z) in &cells {

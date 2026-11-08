@@ -37,9 +37,10 @@ use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
 /// query's order, and the filters.
 pub struct GameQuery {
     world: Obj<GameWorld>,
-    reads: Vec<(ComponentId, Rc<RecordLayout>)>,
-    with: Vec<ComponentId>,
-    without: Vec<ComponentId>,
+    /// Shared by the queries filtered from it: a filter copies none.
+    reads: Rc<[(ComponentId, Rc<RecordLayout>)]>,
+    with: Rc<[ComponentId]>,
+    without: Rc<[ComponentId]>,
     /// The tag bits a kept row carries all of.
     tag: Option<u64>,
     changed: bool,
@@ -171,7 +172,7 @@ impl GameQuery {
     /// Makes the components `changed` compares tracked.
     fn track(&self) {
         let mut store = self.world.store.borrow_mut();
-        for (c, _) in &self.reads {
+        for (c, _) in self.reads.iter() {
             store.track(*c);
         }
     }
@@ -648,9 +649,9 @@ pub(super) const QUERY: NativeFunction = world(
         Ok(Applied(
             Obj::new(GameQuery {
                 world: this.clone(),
-                reads,
-                with: Vec::new(),
-                without: Vec::new(),
+                reads: reads.into(),
+                with: Rc::from([]),
+                without: Rc::from([]),
                 tag: None,
                 changed: false,
                 all_regions: false,
@@ -667,14 +668,14 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 9] = [
     world(
         viso_behavior::native!(fn "with" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
-            Ok(Applied(Obj::new(this.filtered(|q| q.with.push(c))), PhantomData))
+            Ok(Applied(Obj::new(this.filtered(|q| q.with = q.with.iter().copied().chain([c]).collect())), PhantomData))
         })
         .generic(COMPONENT),
     ),
     world(
         viso_behavior::native!(fn "without" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
-            Ok(Applied(Obj::new(this.filtered(|q| q.without.push(c))), PhantomData))
+            Ok(Applied(Obj::new(this.filtered(|q| q.without = q.without.iter().copied().chain([c]).collect())), PhantomData))
         })
         .generic(COMPONENT),
     ),

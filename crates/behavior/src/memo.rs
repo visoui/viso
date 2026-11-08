@@ -19,6 +19,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -100,8 +101,10 @@ const UNCACHED: u32 = u32::MAX;
 
 /// The read graph of a module: which chunks are cached computeds, and which of
 /// them each state and input slot invalidates.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ReadGraph {
+    /// The module it is of: what a cached value was computed by.
+    module: Option<Rc<Module>>,
     /// Each chunk's cache entry, or [`UNCACHED`].
     entry: Box<[u32]>,
     /// The number of cache entries.
@@ -112,11 +115,31 @@ pub(crate) struct ReadGraph {
     by_input: Box<[Box<[u32]>]>,
 }
 
+/// Two graphs are equal when their caches mean the same: the same entries
+/// and slots over the same code (one module, or two of equal chunks and
+/// natives), so a value one cached is the value the other computes.
+impl PartialEq for ReadGraph {
+    fn eq(&self, other: &ReadGraph) -> bool {
+        let same_code = match (&self.module, &other.module) {
+            (Some(a), Some(b)) => {
+                Rc::ptr_eq(a, b) || (a.chunks() == b.chunks() && a.natives() == b.natives())
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        self.entry == other.entry
+            && self.entries == other.entries
+            && self.by_state == other.by_state
+            && self.by_input == other.by_input
+            && same_code
+    }
+}
+
 impl ReadGraph {
     /// The read graph of `module`, whose native import `i` is `@const` when
     /// `constant(i)`. Cold: it walks every computed's and constant's calls
     /// once.
-    pub(crate) fn new(module: &Module, constant: impl Fn(u32) -> bool) -> ReadGraph {
+    pub(crate) fn new(module: &Rc<Module>, constant: impl Fn(u32) -> bool) -> ReadGraph {
         let mut entry = vec![UNCACHED; module.chunks().len()];
         let mut by_state: Vec<Vec<u32>> = Vec::new();
         let mut by_input: Vec<Vec<u32>> = Vec::new();
@@ -156,6 +179,7 @@ impl ReadGraph {
         }
         let boxed = |index: Vec<Vec<u32>>| index.into_iter().map(Vec::into_boxed_slice).collect();
         ReadGraph {
+            module: Some(module.clone()),
             entry: entry.into(),
             entries,
             by_state: boxed(by_state),

@@ -294,6 +294,14 @@ impl Activities {
         first: u64,
     ) -> Option<u64> {
         let (activity, since) = self.entry(region);
+        // A listed region's tick is its own; one at the rest's may have left
+        // the list (`KEPT` ticks after it took the rest's activity), its tick
+        // then the rest's: a yield that long ago may predate it.
+        let listed = region == NO_REGION
+            || self
+                .regions
+                .binary_search_by_key(&region, |&(r, ..)| r)
+                .is_ok();
         let (every, offset) = (u64::from(every.max(1)), u64::from(offset));
         // Its runs are the ticks `t` of `(t + offset) / every` whole: the
         // last before `tick`, then back to the region's turn.
@@ -307,7 +315,7 @@ impl Activities {
             Activity::Dormant => return None,
         }
         let t = (run * every).checked_sub(offset)?;
-        (t >= since.max(first) && tick - t <= KEPT).then_some(t)
+        (t >= since.max(first) && (listed || tick - t <= KEPT)).then_some(t)
     }
 }
 
