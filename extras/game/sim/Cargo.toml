@@ -16,14 +16,16 @@ viso-schema = { workspace = true }
 viso-ende = { workspace = true }
 libm = { workspace = true }
 viso-dsl = { workspace = true, optional = true }
+viso-lexer = { workspace = true, optional = true }
 
 [features]
 default = ["std"]
 # The audio host and its cross-thread link.
 std = ["viso-behavior/std"]
 # What a tool runs games with: the headless scenario runner and the swap of
-# a reloaded build, on the compiler's Behavior IR.
-dsl = ["std", "dep:viso-dsl"]
+# a reloaded build, on the compiler's Behavior IR, and the editor's writes
+# into a scene's source.
+dsl = ["std", "dep:viso-dsl", "dep:viso-lexer"]
 
 # What a package compiling `.vs` against the game sees of it without
 # building Rust.

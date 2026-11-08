@@ -78,6 +78,7 @@ extern crate alloc;
 mod audio;
 mod clock;
 mod control;
+pub mod editor;
 mod entity;
 mod grid;
 mod history;
@@ -96,6 +97,8 @@ pub mod reload;
 #[cfg(feature = "dsl")]
 pub mod scenario;
 pub mod scene;
+#[cfg(feature = "dsl")]
+pub mod scene_edit;
 pub mod schedule;
 mod scheduler;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]

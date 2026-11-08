@@ -1,0 +1,209 @@
+//! The in-game editor in a viewport. While the game is paused, a press on
+//! the viewport picks the body under it; a press on the selection's gizmo
+//! drags it, moving, turning or scaling the body (Alt turns, Ctrl scales,
+//! Shift drags unsnapped), the World placed as it goes. Each finished drag
+//! of a keyed entity is kept as an edit for the dev tools to write into its
+//! scene's source. The selection's box and gizmo draw over the scene.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use viso_game::editor::{Drag, GizmoMode, Snap, gizmo_lines, handle_at, pick, ray_through};
+use viso_game::kit::CameraView;
+use viso_game::{EntityId, Extracted, GameWorld, Keyed, Transform};
+use viso_ui::scene3d::{LinearStraight, SceneFrame, Shape, Vec3, affine};
+
+/// What a pointer did over the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Down,
+    Move,
+    Up,
+}
+
+/// A pointer sample over the viewport: where, in clip space (`x` right,
+/// `y` up), on a viewport `aspect` wide to tall, and what its modifiers
+/// ask of a drag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditorPointer {
+    pub press: Press,
+    pub ndc: [f32; 2],
+    pub aspect: f32,
+    pub mode: GizmoMode,
+    pub snap: bool,
+}
+
+/// Whether a game's viewports took samples no frame has applied: a paused
+/// game wants a frame for them.
+pub(crate) type Wake = Rc<Cell<bool>>;
+
+/// The samples the viewport's surface took since the last frame, for the
+/// frame to apply, and the wake of the game that shows it, once a frame
+/// filled it.
+#[derive(Debug, Default)]
+pub(crate) struct Samples {
+    pub(crate) taken: Vec<EditorPointer>,
+    pub(crate) wake: Option<Wake>,
+}
+
+impl Samples {
+    pub(crate) fn push(&mut self, p: EditorPointer) {
+        self.taken.push(p);
+        if let Some(w) = &self.wake {
+            w.set(true);
+        }
+    }
+}
+
+pub(crate) type Inbox = Rc<RefCell<Samples>>;
+
+/// A finished drag of an entity: where it was put, and its scene key when
+/// a scene placed it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedEdit {
+    pub entity: EntityId,
+    pub key: Option<u64>,
+    pub transform: Transform,
+}
+
+/// The selection's box color, linear RGB.
+const SELECTED: [f32; 3] = [1.0, 0.75, 0.1];
+
+/// A viewport's editor: its selection, the gizmo, the drag under way and
+/// the edits not yet taken.
+#[derive(Debug, Default)]
+pub struct Editor {
+    selected: Option<EntityId>,
+    drag: Option<(EntityId, Drag)>,
+    edits: Vec<PlacedEdit>,
+}
+
+impl Editor {
+    /// The selected entity.
+    pub fn selected(&self) -> Option<EntityId> {
+        self.selected
+    }
+
+    pub fn select(&mut self, id: Option<EntityId>) {
+        self.selected = id;
+        self.drag = None;
+    }
+
+    /// Takes the finished drags, in order.
+    pub fn take_edits(&mut self) -> Vec<PlacedEdit> {
+        core::mem::take(&mut self.edits)
+    }
+
+    /// The gizmo's size about `pivot` seen from `eye`: a steady share of
+    /// the view.
+    fn size(view: &CameraView, pivot: Vec3) -> f32 {
+        if view.ortho > 0.0 {
+            view.ortho * 0.15
+        } else {
+            ((pivot - view.eye).length() * 0.15).max(0.05)
+        }
+    }
+
+    /// Applies `p` to the World `world` seen through `view`, `bodies` as
+    /// drawn; whether what the editor draws changed.
+    pub fn pointer(
+        &mut self,
+        p: &EditorPointer,
+        world: &GameWorld,
+        view: &CameraView,
+        bodies: &[Extracted],
+    ) -> bool {
+        let Some(ray) = ray_through(view, p.aspect, p.ndc) else {
+            return false;
+        };
+        let held = |id: EntityId| world.store().get::<Transform>(id).copied();
+        match p.press {
+            Press::Down => {
+                if let Some(id) = self.selected
+                    && let Some(t) = held(id)
+                    && let Some(axis) = handle_at(p.mode, t.at, Self::size(view, t.at), &ray)
+                    && let Some(drag) = Drag::begin(p.mode, axis, t, &ray)
+                {
+                    self.drag = Some((id, drag));
+                    return false;
+                }
+                let picked = pick(&ray, bodies).map(|(id, _)| id);
+                let changed = picked != self.selected;
+                self.select(picked);
+                changed
+            }
+            Press::Move | Press::Up => {
+                let Some((id, drag)) = self.drag else {
+                    return false;
+                };
+                let snap = if p.snap { Snap::GRID } else { Snap::NONE };
+                let t = drag.to(&ray, snap);
+                if world.place(id, t).is_err() {
+                    self.drag = None;
+                    return true;
+                }
+                if p.press == Press::Up {
+                    self.drag = None;
+                    let key = world.store().get::<Keyed>(id).map(|k| k.key);
+                    self.edits.push(PlacedEdit {
+                        entity: id,
+                        key,
+                        transform: t,
+                    });
+                }
+                true
+            }
+        }
+    }
+
+    /// Draws the selection's box and gizmo into `frame`, seen through
+    /// `view`, `bodies` as drawn.
+    pub fn draw(&self, frame: &mut SceneFrame, view: &CameraView, bodies: &[Extracted]) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(body) = bodies.iter().find(|b| b.id == id) else {
+            return;
+        };
+        let eye = view.eye;
+        let (c, h) = (body.position, body.half_extents);
+        let corner = |i: u32| {
+            let s = |bit: u32| if i & bit != 0 { 1.0 } else { -1.0 };
+            c + Vec3::new(h.x * s(1), h.y * s(2), h.z * s(4))
+        };
+        for i in 0..8u32 {
+            for bit in [1, 2, 4] {
+                if i & bit == 0 {
+                    line(frame, eye, corner(i), corner(i | bit), SELECTED);
+                }
+            }
+        }
+        let mode = self.drag.map_or(GizmoMode::Move, |(_, d)| d.mode);
+        for (from, to, color) in gizmo_lines(mode, c, Self::size(view, c)) {
+            line(frame, eye, from, to, color);
+        }
+    }
+}
+
+/// A line from `from` to `to` in `color`, a thin unlit box as thick as a
+/// pixel or so is seen from `eye`.
+fn line(frame: &mut SceneFrame, eye: Vec3, from: Vec3, to: Vec3, color: [f32; 3]) {
+    let along = (to - from) * 0.5;
+    let centre = from + along;
+    let t = (eye.distance(centre) * 0.0025).max(1e-3);
+    if along.length() < 1e-6 {
+        return;
+    }
+    let unit = along.normalize();
+    let other = if unit.y.abs() < 0.9 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let side = unit.cross(other).normalize();
+    let across = side.cross(unit);
+    let (a, b, c) = (along, side * t, across * t);
+    let linear = [[a.x, b.x, c.x], [a.y, b.y, c.y], [a.z, b.z, c.z]];
+    let color = LinearStraight::new(color[0], color[1], color[2], 1.0);
+    frame.push_unlit(Shape::Cube, affine(&linear, centre.to_array(), color));
+}

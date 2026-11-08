@@ -1029,7 +1029,8 @@ pub struct GameWorld {
     physics: RefCell<Box<dyn Physics>>,
     /// What the plugins add to every fresh store.
     inits: RefCell<Vec<crate::plugin::WorldInit>>,
-    /// How many times a revision was restored into it.
+    /// How many times a revision was restored into it or an editor wrote
+    /// it between ticks: the render slots read every page again.
     restores: Cell<u64>,
     /// The engine's state as last saved into a snapshot being reused.
     physics_scratch: RefCell<Vec<u8>>,
@@ -1490,7 +1491,18 @@ impl GameWorld {
         self.broken.borrow().get(slot).copied().flatten() == Some(id)
     }
 
-    fn break_at(&self, id: EntityId) {
+    /// Has the render slots read every page again at their next sync, after
+    /// a write between ticks whose stamp says nothing new.
+    pub(crate) fn resync(&self) {
+        self.restores.set(self.restores.get() + 1);
+    }
+
+    /// Whether a Simulation hook is running.
+    pub(crate) fn in_hook(&self) -> bool {
+        self.writer.get().is_some()
+    }
+
+    pub(crate) fn break_at(&self, id: EntityId) {
         let slot = id.index() as usize;
         let mut broken = self.broken.borrow_mut();
         if broken.len() <= slot {

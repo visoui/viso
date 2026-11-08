@@ -1,7 +1,8 @@
 //! `GameViewport`, the package's Rust widget: its box shows the World of the
 //! game its view's root runs, through the stage's camera or the rig its
 //! `camera` names. A press on it takes the keyboard focus, so the keys no UI
-//! node takes reach the game.
+//! node takes reach the game; while the game is paused, presses and drags
+//! on it go to its editor.
 
 use viso_behavior::native::NativeValue;
 use viso_game::kit::CameraRig;
@@ -10,6 +11,9 @@ use viso_ui::{
     Sizing, StructureCx,
 };
 use viso_view::{RustWidget, Value, WidgetEvents};
+
+use crate::editor::{EditorPointer, Inbox, Press};
+use viso_game::editor::GizmoMode;
 
 /// Its `camera`, the place of its one own property.
 const CAMERA: usize = 0;
@@ -22,8 +26,11 @@ pub(crate) struct Viewport {
 
 impl RustWidget for Viewport {
     fn build(&mut self, cx: &mut BuildCx<'_>, node: NodeId, _events: &WidgetEvents) {
+        let inbox = Inbox::default();
+        let attached = inbox.clone();
         cx.structure(|cx| {
             crate::scene::game_viewport(cx.store, node, None);
+            crate::scene::attach_inbox(cx.store, node, attached);
             cx.store.set_semantics(node, Semantics::role(Role::Image));
         });
         // The press lands on a bare surface over the scene, whose handler is
@@ -36,11 +43,43 @@ impl RustWidget for Viewport {
             style: BoxStyle::default(),
         });
         cx.on_pointer(surface, move |ev| {
-            if ev.phase() == DispatchPhase::Target
-                && ev.pointer().is_some_and(|p| p.phase == PointerPhase::Down)
-            {
-                ev.request_focus(node);
+            if ev.phase() != DispatchPhase::Target {
+                return;
             }
+            let (Some(p), Some(rect)) = (ev.pointer().copied(), ev.rect()) else {
+                return;
+            };
+            let press = match p.phase {
+                PointerPhase::Down => {
+                    ev.request_focus(node);
+                    ev.capture_pointer(surface.id());
+                    Press::Down
+                }
+                PointerPhase::Move if !p.buttons.is_empty() => Press::Move,
+                PointerPhase::Up => {
+                    ev.release_pointer();
+                    Press::Up
+                }
+                _ => return,
+            };
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                return;
+            }
+            let at = ev.local(p.x, p.y);
+            let m = p.modifiers;
+            inbox.borrow_mut().push(EditorPointer {
+                press,
+                ndc: [at.x / rect.w * 2.0 - 1.0, 1.0 - at.y / rect.h * 2.0],
+                aspect: rect.w / rect.h,
+                mode: if m.alt {
+                    GizmoMode::Turn
+                } else if m.control {
+                    GizmoMode::Scale
+                } else {
+                    GizmoMode::Move
+                },
+                snap: !m.shift,
+            });
         });
         self.node = Some(node);
     }

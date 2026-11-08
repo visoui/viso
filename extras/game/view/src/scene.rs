@@ -992,6 +992,11 @@ struct Viewport {
     rig: Option<CameraRig>,
     camera: RigCamera,
     scene: WorldScene,
+    /// The editor, its pointer samples, and whether the last frame drew it.
+    editor: crate::editor::Editor,
+    inbox: Option<crate::editor::Inbox>,
+    editing: bool,
+    bodies: Vec<Extracted>,
 }
 
 /// Makes `node` a game viewport: it shows the World of the game its view
@@ -1028,6 +1033,44 @@ pub(crate) fn set_viewport_rig(store: &mut NodeStore, slot: SceneSlot, rig: Opti
     scenes.reset(slot);
 }
 
+/// Hands the viewport showing `node` the pointer samples its surface takes
+/// for the editor.
+pub(crate) fn attach_inbox(
+    store: &mut NodeStore,
+    node: viso_ui::NodeId,
+    inbox: crate::editor::Inbox,
+) {
+    let Some(slot) = store.set_scene(node) else {
+        return;
+    };
+    let scenes = store.scenes_mut();
+    let Some(state) = scenes.state_mut(slot) else {
+        return;
+    };
+    if let Some(viewport) = state
+        .get_or_insert_with(|| Box::new(Viewport::default()))
+        .downcast_mut::<Viewport>()
+    {
+        viewport.inbox = Some(inbox);
+    }
+}
+
+/// Takes the editor's finished drags in the viewport showing `node`.
+pub fn take_viewport_edits(
+    store: &mut NodeStore,
+    node: viso_ui::NodeId,
+) -> Vec<crate::editor::PlacedEdit> {
+    let Some(slot) = store.set_scene(node) else {
+        return Vec::new();
+    };
+    store
+        .scenes_mut()
+        .state_mut(slot)
+        .and_then(|s| s.as_mut())
+        .and_then(|s| s.downcast_mut::<Viewport>())
+        .map_or_else(Vec::new, |v| v.editor.take_edits())
+}
+
 /// Fills a viewport's scene from the World `scheduler` runs, `dt` seconds
 /// after the last frame; whether the frame changed.
 /// A scene that is not a viewport's is left to whoever fills it.
@@ -1035,6 +1078,7 @@ pub(crate) fn fill_viewport(
     mut target: SceneTarget<'_>,
     scheduler: &Scheduler,
     dt: f32,
+    wake: &crate::editor::Wake,
     asset: &dyn Fn(ResourceId) -> Option<Asset>,
 ) -> bool {
     let Some(viewport) = target
@@ -1052,13 +1096,47 @@ pub(crate) fn fill_viewport(
         viewport.camera.advance(dt, scheduler.world(), alpha);
         viewport.camera.view()
     });
+    // The editor works on a paused World: its samples applied, the
+    // scene drawn again when it changed, its overlay over the scene.
+    let paused = scheduler.clock().paused();
+    let samples: Vec<_> = viewport
+        .inbox
+        .as_ref()
+        .map(|i| {
+            let mut i = i.borrow_mut();
+            if i.wake.is_none() {
+                i.wake = Some(wake.clone());
+            }
+            core::mem::take(&mut i.taken)
+        })
+        .unwrap_or_default();
+    let shown = view.unwrap_or_else(|| scheduler.stage().view());
+    let mut redraw = paused != viewport.editing;
+    if paused && !samples.is_empty() {
+        let world = scheduler.world();
+        world.extract(scheduler.frame_alpha(), &mut viewport.bodies);
+        for p in &samples {
+            redraw |= viewport.editor.pointer(p, world, &shown, &viewport.bodies);
+        }
+    }
+    viewport.editing = paused;
+    if redraw {
+        viewport.scene.invalidate();
+    }
     let models = Models {
         models: &mut target.models,
         asset,
     };
-    viewport
+    let filled = viewport
         .scene
-        .fill_with(scheduler, view, target.frame, Some(models))
+        .fill_with(scheduler, view, target.frame, Some(models));
+    if filled && paused && viewport.editor.selected().is_some() {
+        scheduler
+            .world()
+            .extract(scheduler.frame_alpha(), &mut viewport.bodies);
+        viewport.editor.draw(target.frame, &shown, &viewport.bodies);
+    }
+    filled
 }
 
 #[cfg(test)]

@@ -964,8 +964,9 @@ impl GameSession {
 
 /// The frame client a mount registers: the shared session, so the dev
 /// runtime reaches it typed through its owner, the last frame's wall delta
-/// its viewports' rigs ease by, and the gamepads it reads.
-struct GameClient(Rc<RefCell<GameSession>>, f32, GamePads);
+/// its viewports' rigs ease by, the gamepads it reads, and whether its
+/// viewports' editors took pointer samples a frame has not applied.
+struct GameClient(Rc<RefCell<GameSession>>, f32, GamePads, crate::editor::Wake);
 
 /// The gamepads a game reads, merged into its one local player: a button is
 /// held while any pad holds it, and each stick reads the pad pushing it
@@ -1039,8 +1040,10 @@ impl FrameClient for GameClient {
     fn fill_scenes(&mut self, owner: NodeId, scenes: &mut SceneFill<'_>) {
         let session = self.0.borrow();
         let dt = self.1;
+        let wake = &self.3;
+        wake.set(false);
         scenes.under(owner, |target| {
-            crate::scene::fill_viewport(target, session.scheduler(), dt, &|id| {
+            crate::scene::fill_viewport(target, session.scheduler(), dt, wake, &|id| {
                 session.model_asset(id)
             })
         });
@@ -1085,7 +1088,7 @@ impl FrameClient for GameClient {
     }
 
     fn wants_frame(&self) -> bool {
-        !self.0.borrow().clock().paused()
+        !self.0.borrow().clock().paused() || self.3.get()
     }
 
     fn suspend(&mut self) {
@@ -1432,7 +1435,12 @@ pub fn mount_game(
     let session = Rc::new(RefCell::new(session));
     store.add_frame_client(
         owner,
-        Rc::new(RefCell::new(GameClient(session, 0.0, GamePads::default()))),
+        Rc::new(RefCell::new(GameClient(
+            session,
+            0.0,
+            GamePads::default(),
+            crate::editor::Wake::default(),
+        ))),
     );
     Ok(())
 }

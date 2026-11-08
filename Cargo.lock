@@ -3345,6 +3345,7 @@ dependencies = [
  "viso-dsl",
  "viso-ende",
  "viso-game",
+ "viso-lexer",
  "viso-math",
  "viso-schema",
 ]
