@@ -6,17 +6,17 @@ use std::sync::Arc;
 use viso_behavior::native::Determinism;
 use viso_box3d::body::{
     body_get_angular_velocity, body_get_linear_velocity, body_get_transform, body_get_user_data,
-    body_set_angular_velocity, body_set_linear_velocity, body_set_target_transform,
-    body_set_transform, create_body, destroy_body,
+    body_get_world_point_velocity, body_set_angular_velocity, body_set_linear_velocity,
+    body_set_target_transform, body_set_transform, create_body, destroy_body,
 };
 use viso_box3d::hull::{make_box_hull, make_offset_box_hull};
 use viso_box3d::id::{BodyId, ShapeId};
 use viso_box3d::math_functions::{self as b3, WorldTransform};
 use viso_box3d::mover::{clip_vector, solve_planes};
 use viso_box3d::physics_world::{
-    World, create_world, world_cast_mover, world_cast_ray, world_cast_shape, world_collide_mover,
-    world_get_body_events, world_get_contact_events, world_get_sensor_events, world_overlap_shape,
-    world_step,
+    World, body_is_valid, create_world, world_cast_mover, world_cast_ray, world_cast_shape,
+    world_collide_mover, world_get_body_events, world_get_contact_events, world_get_sensor_events,
+    world_overlap_shape, world_step,
 };
 use viso_box3d::shape::{
     create_capsule_shape, create_hull_shape, create_sphere_shape, shape_get_body, shape_is_sensor,
@@ -28,7 +28,7 @@ use viso_box3d::types::{
 use viso_game::level::StaticCell;
 use viso_game::storage::{ComponentId, Stamp, Store};
 use viso_game::{
-    Body, BodyKind, Character, Collider, EntityId, GRAVITY, Parent, Physics, PhysicsHit,
+    Body, BodyKind, Character, Collider, EntityId, GRAVITY, NOBODY, Parent, Physics, PhysicsHit,
     PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, QueryShape, ResidentStatic, ShapeKind,
     Transform, Velocity,
 };
@@ -42,6 +42,19 @@ const SUBSTEPS: i32 = 4;
 /// The mover's solver rounds a step, and the motion under which it stops.
 const MOVER_ROUNDS: usize = 5;
 const MOVER_TOLERANCE: f32 = 0.01;
+
+/// How far below its feet a standing character looks for its floor besides
+/// the slope it walks, in metres.
+const MOVER_SNAP: f32 = 0.05;
+
+/// What a slide of the mover found: where it ended, the floor it stands on
+/// (the body and the point), and whether it met a wall.
+#[derive(Debug, Clone, Copy)]
+struct Slide {
+    at: [f32; 3],
+    floor: Option<(BodyId, [f32; 3])>,
+    wall: bool,
+}
 
 /// What the server knows of one entity's body.
 #[derive(Debug, Clone)]
@@ -65,7 +78,10 @@ struct Entry {
     walk: [f32; 3],
     jump: f32,
     floor_cos: f32,
+    step: f32,
     on_floor: bool,
+    /// The body it stands on and where, after the last step.
+    ground: Option<(BodyId, [f32; 3])>,
 }
 
 /// A resident static cell's body.
@@ -289,6 +305,7 @@ impl Rigid {
                 e.walk = c.walk.to_array();
                 e.jump = c.jump;
                 e.floor_cos = c.max_slope.cos();
+                e.step = c.step_height;
             }
             return;
         }
@@ -336,9 +353,15 @@ impl Rigid {
                 create_hull_shape(&mut self.world, body, &shape, &make_box_hull(hx, hy, hz));
             }
         }
-        let (walk, jump, floor_cos, on_floor) = character
-            .map_or(([0.0; 3], 0.0, 0.0, false), |c| {
-                (c.walk.to_array(), c.jump, c.max_slope.cos(), c.on_floor)
+        let (walk, jump, floor_cos, step, on_floor) =
+            character.map_or(([0.0; 3], 0.0, 0.0, 0.0, false), |c| {
+                (
+                    c.walk.to_array(),
+                    c.jump,
+                    c.max_slope.cos(),
+                    c.step_height,
+                    c.on_floor,
+                )
             });
         self.entries[index] = Some(Entry {
             id,
@@ -353,7 +376,9 @@ impl Rigid {
             walk,
             jump,
             floor_cos,
+            step,
             on_floor,
+            ground: None,
         });
     }
 
@@ -400,8 +425,135 @@ impl Rigid {
         }
     }
 
+    /// Moves the mover of `body` from `from` toward `target`, sliding along
+    /// what it meets: each round collects the planes it touches, solves them
+    /// and casts the solved move. A floor, no steeper than `floor_cos`
+    /// allows, holds straight up, so a slope it may stand on does not slide
+    /// it down. With `touch`, the characters it meets go into `now`.
+    #[allow(clippy::too_many_arguments)]
+    fn slide(
+        &mut self,
+        id: EntityId,
+        body: BodyId,
+        mover: &Capsule,
+        floor_cos: f32,
+        from: [f32; 3],
+        target: [f32; 3],
+        touch: bool,
+    ) -> Slide {
+        let mut out = Slide {
+            at: from,
+            floor: None,
+            wall: false,
+        };
+        let filter = default_query_filter();
+        for _ in 0..MOVER_ROUNDS {
+            self.planes.clear();
+            let (world, planes, now) = (&self.world, &mut self.planes, &mut self.now);
+            let entries = &self.entries;
+            let character = |t: EntityId| {
+                entries
+                    .get(t.index() as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|e| e.id == t && e.kind == BodyKind::Character)
+            };
+            let at = out.at;
+            let (mut floor, mut wall) = (None, false);
+            let mut steepest = f32::NEG_INFINITY;
+            world_collide_mover(world, v3(at), mover, filter, &mut |shape, results| {
+                let other = shape_get_body(world, shape);
+                if other == body || shape_is_sensor(world, shape) {
+                    return true;
+                }
+                for r in results {
+                    let mut plane = r.plane;
+                    let up = plane.normal.y;
+                    if up >= floor_cos {
+                        if up > steepest {
+                            steepest = up;
+                            floor = Some((other, arr(r.point)));
+                        }
+                        plane = b3::Plane {
+                            normal: v3([0.0, 1.0, 0.0]),
+                            offset: plane.offset / up,
+                        };
+                    } else if up.abs() < floor_cos {
+                        wall = true;
+                    }
+                    planes.push(CollisionPlane {
+                        plane,
+                        push_limit: f32::MAX,
+                        push: 0.0,
+                        clip_velocity: true,
+                    });
+                }
+                let them = entity(body_get_user_data(world, other)).filter(|&t| character(t));
+                if touch
+                    && let Some(them) = them
+                    && !results.is_empty()
+                {
+                    now.push((id.min(them), id.max(them)));
+                }
+                true
+            });
+            out.floor = floor.or(out.floor);
+            out.wall |= wall;
+            let delta: [f32; 3] = core::array::from_fn(|k| target[k] - at[k]);
+            let solved = solve_planes(v3(delta), &mut self.planes);
+            let moved = self.cast_mover(body, mover, at, arr(solved.delta));
+            for (at, d) in out.at.iter_mut().zip(moved) {
+                *at += d;
+            }
+            if moved.iter().map(|d| d * d).sum::<f32>() < MOVER_TOLERANCE * MOVER_TOLERANCE {
+                break;
+            }
+        }
+        out
+    }
+
+    /// How far the mover of `body` at `from` gets along `delta` before it
+    /// meets a shape other than its own, a sensor's or a character's.
+    fn cast_mover(
+        &self,
+        body: BodyId,
+        mover: &Capsule,
+        from: [f32; 3],
+        delta: [f32; 3],
+    ) -> [f32; 3] {
+        let entries = &self.entries;
+        let mut keep = |shape: ShapeId| {
+            let other = shape_get_body(&self.world, shape);
+            if other == body || shape_is_sensor(&self.world, shape) {
+                return false;
+            }
+            // Characters push each other softly, through the planes.
+            let them = entity(body_get_user_data(&self.world, other));
+            !them.is_some_and(|t| {
+                entries
+                    .get(t.index() as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|e| e.id == t && e.kind == BodyKind::Character)
+            })
+        };
+        let fraction = world_cast_mover(
+            &self.world,
+            v3(from),
+            mover,
+            v3(delta),
+            default_query_filter(),
+            Some(&mut keep),
+        );
+        delta.map(|d| d * fraction)
+    }
+
     /// Walks each character `dt` seconds with the mover, setting its body's
     /// target there; the characters touching each other into `now`.
+    ///
+    /// A character standing on a floor, not jumping, holds to it: it does
+    /// not fall, and it is drawn down onto a floor as far below as a slope
+    /// it may walk would take it, so it walks down slopes and stairs rather
+    /// than off them. It is carried by what it stands on. Walking into a
+    /// wall no higher than its `step_height`, it steps up onto it.
     fn walk(&mut self, dt: f32) {
         self.now.clear();
         for i in 0..self.order.len() {
@@ -412,90 +564,81 @@ impl Rigid {
             if e.kind != BodyKind::Character {
                 continue;
             }
-            let (body, half, floor_cos) = (e.body, self.half_of(e), e.floor_cos);
+            let (body, half, floor_cos, step) = (e.body, self.half_of(e), e.floor_cos, e.step);
+            let standing = e.on_floor && e.jump == 0.0;
+            let e_ground = e.ground;
             let mut speed = e.speed;
             speed[0] = e.walk[0];
             speed[2] = e.walk[2];
-            speed[1] += e.jump - GRAVITY * dt;
+            if standing {
+                speed[1] = 0.0;
+            } else {
+                speed[1] += e.jump - GRAVITY * dt;
+            }
+            // What it stands on moves it along.
+            let carry = match e.ground {
+                Some((ground, point)) if e.on_floor && body_is_valid(&self.world, ground) => {
+                    let v = body_get_world_point_velocity(&self.world, ground, v3(point));
+                    arr(v).map(|v| v * dt)
+                }
+                _ => [0.0; 3],
+            };
             let start = e.pos;
             let mover = capsule_of(half);
-            let target: [f32; 3] = core::array::from_fn(|k| start[k] + speed[k] * dt);
-            let mut at = start;
-            let mut on_floor = false;
-            let filter = default_query_filter();
-            for _ in 0..MOVER_ROUNDS {
-                self.planes.clear();
-                let (world, planes, now) = (&self.world, &mut self.planes, &mut self.now);
-                let entries = &self.entries;
-                let character = |t: EntityId| {
-                    entries
-                        .get(t.index() as usize)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|e| e.id == t && e.kind == BodyKind::Character)
-                };
-                world_collide_mover(world, v3(at), &mover, filter, &mut |shape, results| {
-                    let other = shape_get_body(world, shape);
-                    if other == body || shape_is_sensor(world, shape) {
-                        return true;
-                    }
-                    let them = entity(body_get_user_data(world, other)).filter(|&t| character(t));
-                    for r in results {
-                        if r.plane.normal.y >= floor_cos {
-                            on_floor = true;
-                        }
-                        planes.push(CollisionPlane {
-                            plane: r.plane,
-                            push_limit: f32::MAX,
-                            push: 0.0,
-                            clip_velocity: true,
-                        });
-                    }
-                    if let Some(them) = them
-                        && !results.is_empty()
-                    {
-                        now.push((id.min(them), id.max(them)));
-                    }
-                    true
-                });
-                let delta: [f32; 3] = core::array::from_fn(|k| target[k] - at[k]);
-                let solved = solve_planes(v3(delta), &mut self.planes);
-                let mut skip = |shape: ShapeId| {
-                    let other = shape_get_body(&self.world, shape);
-                    if other == body || shape_is_sensor(&self.world, shape) {
-                        return false;
-                    }
-                    // Characters push each other softly, through the planes.
-                    let them = entity(body_get_user_data(&self.world, other));
-                    !them.is_some_and(character)
-                };
-                let fraction = world_cast_mover(
-                    &self.world,
-                    v3(at),
-                    &mover,
-                    solved.delta,
-                    filter,
-                    Some(&mut skip),
-                );
-                let moved = arr(solved.delta).map(|d| d * fraction);
-                for k in 0..3 {
-                    at[k] += moved[k];
+            let across: [f32; 3] = core::array::from_fn(|k| {
+                if k == 1 {
+                    0.0
+                } else {
+                    speed[k] * dt + carry[k]
                 }
-                if moved.iter().map(|d| d * d).sum::<f32>() < MOVER_TOLERANCE * MOVER_TOLERANCE {
-                    break;
+            });
+            let reach = (across[0] * across[0] + across[2] * across[2]).sqrt();
+            let snap = if standing {
+                let tan = (1.0 - floor_cos * floor_cos).max(0.0).sqrt() / floor_cos.max(1e-3);
+                MOVER_SNAP + reach * tan
+            } else {
+                0.0
+            };
+            let target: [f32; 3] = core::array::from_fn(|k| match k {
+                1 => start[1] + speed[1] * dt + carry[1] - snap,
+                _ => start[k] + across[k],
+            });
+            let mut moved = self.slide(id, body, &mover, floor_cos, start, target, true);
+            let went = |at: [f32; 3]| {
+                let (x, z) = (at[0] - start[0], at[2] - start[2]);
+                (x * x + z * z).sqrt()
+            };
+            // Blocked on the floor: up the step, across, and down onto it.
+            if standing && moved.wall && step > 0.0 && went(moved.at) + 1e-3 < reach {
+                let up = self.cast_mover(body, &mover, start, [0.0, step, 0.0]);
+                let raised: [f32; 3] = core::array::from_fn(|k| start[k] + up[k]);
+                let ahead: [f32; 3] = core::array::from_fn(|k| raised[k] + across[k]);
+                let over = self.slide(id, body, &mover, floor_cos, raised, ahead, false);
+                let down = self.cast_mover(body, &mover, over.at, [0.0, -(up[1] + snap), 0.0]);
+                let landed: [f32; 3] = core::array::from_fn(|k| over.at[k] + down[k]);
+                let pressed = [landed[0], landed[1] - MOVER_SNAP, landed[2]];
+                let settled = self.slide(id, body, &mover, floor_cos, landed, pressed, false);
+                // Higher and farther: on the step, or on its edge, which
+                // the next steps climb over; it still stands.
+                let rose = settled.at[1] > start[1] + 1e-4;
+                if rose && went(settled.at) > went(moved.at) + 1e-4 {
+                    let floor = settled.floor.or(moved.floor).or(e_ground);
+                    moved = Slide { floor, ..settled };
                 }
             }
             let speed = arr(clip_vector(v3(speed), &self.planes));
             let target = WorldTransform {
-                p: v3(at),
+                p: v3(moved.at),
                 q: b3::Quat::IDENTITY,
             };
             body_set_target_transform(&mut self.world, body, target, dt, true);
             let e = self.entries[id.index() as usize]
                 .as_mut()
                 .expect("an entry");
-            e.pos = at;
+            e.pos = moved.at;
             e.speed = speed;
-            e.on_floor = on_floor;
+            e.on_floor = moved.floor.is_some();
+            e.ground = moved.floor;
             e.walk = [0.0; 3];
             e.jump = 0.0;
         }
@@ -824,6 +967,11 @@ impl Physics for Rigid {
                 continue;
             }
             let (at, speed, on_floor) = (e.pos, e.speed, e.on_floor);
+            let ground = e
+                .ground
+                .filter(|&(b, _)| body_is_valid(&self.world, b))
+                .and_then(|(b, _)| entity(body_get_user_data(&self.world, b)))
+                .unwrap_or(NOBODY);
             let moved = store
                 .get::<Transform>(id)
                 .is_some_and(|t| t.at.to_array() != at);
@@ -836,13 +984,17 @@ impl Physics for Rigid {
             if sped && let Some(mut v) = store.get_mut::<Velocity>(id) {
                 v.linear = Vec3::from_array(speed);
             }
-            let stale = store
-                .get::<Character>(id)
-                .is_some_and(|c| c.walk != Vec3::ZERO || c.jump != 0.0 || c.on_floor != on_floor);
+            let stale = store.get::<Character>(id).is_some_and(|c| {
+                c.walk != Vec3::ZERO
+                    || c.jump != 0.0
+                    || c.on_floor != on_floor
+                    || c.ground != ground
+            });
             if stale && let Some(mut c) = store.get_mut::<Character>(id) {
                 c.walk = Vec3::ZERO;
                 c.jump = 0.0;
                 c.on_floor = on_floor;
+                c.ground = ground;
             }
             let turn = store
                 .get::<Transform>(id)

@@ -42,7 +42,7 @@ use viso_behavior::native::{
 };
 use viso_behavior::schema_enum;
 use viso_ende::{Decoder, Encoder};
-use viso_math::Vec2;
+use viso_math::{Quat, Vec2};
 
 pub use super::entity::EntityId;
 use super::kit::Model;
@@ -188,6 +188,8 @@ pub struct Bundle {
     body: Option<(BodyKind, [f32; 3])>,
     /// The body's collider but for its bounding half extents.
     surface: Surface,
+    /// Its rotation, as a quaternion's `x`, `y`, `z` and `w`.
+    turn: [f32; 4],
     at: Option<[f32; 3]>,
     tags: u64,
     model: Model,
@@ -221,6 +223,9 @@ fn same_bits(a: &Value, b: &Value) -> bool {
         _ => false,
     }
 }
+
+/// No rotation, as a bundle's turn holds it.
+const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// What a collider is but for its bounding box: its shape and material.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,6 +264,7 @@ impl Bundle {
         self.at.is_some() == other.at.is_some()
             && bits(&self.body) == bits(&other.body)
             && self.surface.bits() == other.surface.bits()
+            && self.turn.map(f32::to_bits) == other.turn.map(f32::to_bits)
             && self.tags == other.tags
             && self.model == other.model
             && self.asset == other.asset
@@ -281,6 +287,7 @@ impl Bundle {
         Bundle {
             body: Some((kind, [half(size.x), half(size.y), half(size.z)])),
             surface: Surface::BOX,
+            turn: IDENTITY,
             at: None,
             tags: 0,
             model: Model::Auto,
@@ -295,6 +302,7 @@ impl Bundle {
         Bundle {
             body: None,
             surface: Surface::BOX,
+            turn: IDENTITY,
             at: None,
             tags: 0,
             model: Model::Auto,
@@ -337,6 +345,24 @@ impl Bundle {
     pub fn bounce(mut self, bounce: f32) -> Bundle {
         self.surface.bounce = bounce.clamp(0.0, 1.0);
         self
+    }
+
+    /// Turned `degrees` about `axis`, after the turns it had.
+    pub fn turn(mut self, axis: Vec3, degrees: f32) -> Bundle {
+        let length = axis.length();
+        if length > 0.0 && length.is_finite() && degrees.is_finite() {
+            let by = Quat::from_axis_angle(axis * (1.0 / length), degrees.to_radians());
+            let [x, y, z, w] = self.turn;
+            let r = by.mul(Quat { x, y, z, w });
+            self.turn = [r.x, r.y, r.z, r.w];
+        }
+        self
+    }
+
+    /// Its rotation.
+    pub fn rotation(&self) -> Quat {
+        let [x, y, z, w] = self.turn;
+        Quat { x, y, z, w }
     }
 
     /// Placed with its centre at `at`.
@@ -441,10 +467,18 @@ impl Bundle {
             enc.write_varint(key.cast_unsigned());
             viso_behavior::codec::write_value(enc, value);
         }
-        // A box's default surface writes nothing: the bundles of before
-        // write as they did.
-        if self.surface != Surface::BOX {
+        // An unturned box of the default surface writes nothing more: the
+        // bundles of before write as they did.
+        let surface = self.surface != Surface::BOX;
+        let turned = self.turn.map(f32::to_bits) != IDENTITY.map(f32::to_bits);
+        if surface || turned {
+            enc.write_u8(u8::from(surface) | u8::from(turned) << 1);
+        }
+        if surface {
             self.surface.bits().iter().for_each(|&v| enc.write_u32(v));
+        }
+        if turned {
+            self.turn.iter().for_each(|&v| enc.write_f32(v));
         }
     }
 }
@@ -474,6 +508,10 @@ impl NativeValue for Bundle {
             density,
             friction,
             bounce,
+            tx,
+            ty,
+            tz,
+            tw,
         ] = &agg.fields[..]
         else {
             return None;
@@ -511,6 +549,7 @@ impl NativeValue for Bundle {
                 friction: f(friction)?,
                 bounce: f(bounce)?,
             },
+            turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
         })
     }
 
@@ -548,6 +587,10 @@ impl NativeValue for Bundle {
                 f(self.surface.density),
                 f(self.surface.friction),
                 f(self.surface.bounce),
+                f(self.turn[0]),
+                f(self.turn[1]),
+                f(self.turn[2]),
+                f(self.turn[3]),
             ]),
         ))
     }
@@ -1652,11 +1695,11 @@ impl GameWorld {
         scratch.bytes.clear();
         if let (true, Some(at)) = (placed, bundle.at) {
             let store = self.store.borrow();
-            scratch.part(
-                &store,
-                self.ids.transform,
-                &Transform::at(Vec3::from_array(at)),
-            );
+            let transform = Transform {
+                rot: bundle.rotation(),
+                ..Transform::at(Vec3::from_array(at))
+            };
+            scratch.part(&store, self.ids.transform, &transform);
         }
         let id = self.store.borrow_mut().reserve();
         let spawned = self.with_commands(writer, |commands| {
@@ -1736,11 +1779,11 @@ impl GameWorld {
             let ids = self.ids;
             let at = bundle.at.map(Vec3::from_array);
             if let Some((kind, half)) = bundle.body {
-                scratch.part(
-                    &store,
-                    ids.transform,
-                    &Transform::at(at.unwrap_or(Vec3::ZERO)),
-                );
+                let transform = Transform {
+                    rot: bundle.rotation(),
+                    ..Transform::at(at.unwrap_or(Vec3::ZERO))
+                };
+                scratch.part(&store, ids.transform, &transform);
                 scratch.part(&store, ids.body, &Body { kind: kind as u16 });
                 let surface = bundle.surface;
                 let collider = Collider {
@@ -2533,7 +2576,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 17] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 18] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2580,6 +2623,10 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 17] = [
         Ok(this.with(key.0 as i64, value.0))
     })
     .generic(COMPONENT)
+    .constant(),
+    viso_behavior::native!(fn "turn" |_cx, this: Bundle, axis: Vec3, degrees: f32| -> Bundle {
+        Ok(this.turn(axis, degrees))
+    })
     .constant(),
     viso_behavior::native!(fn "at" |_cx, this: Bundle, at: Vec3| -> Bundle { Ok(this.at(at)) })
         .constant(),
