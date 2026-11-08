@@ -642,14 +642,14 @@ impl PlatformApp for WinApp {
             .map_or((CW_USEDEFAULT, CW_USEDEFAULT), |(x, y)| {
                 (x.round() as i32, y.round() as i32)
             });
-        // SAFETY: the class is registered; `title` outlives the call; `param`
-        // is a leaked `Rc<WindowState>` the procedure takes ownership of.
         // A window over a material has no redirection surface: the GPU
         // presents through DirectComposition, its alpha over the material.
         let ex_style = match config.material {
             WindowMaterial::None => WINDOW_EX_STYLE(0),
             _ => WS_EX_NOREDIRECTIONBITMAP,
         };
+        // SAFETY: the class is registered; `title` outlives the call; `param`
+        // is a leaked `Rc<WindowState>` the procedure takes ownership of.
         let created = unsafe {
             CreateWindowExW(
                 ex_style,
