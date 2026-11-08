@@ -33,7 +33,7 @@ fn scalars() -> Vec<u8> {
 
 #[rustfmt::skip]
 const SCALARS: &[u8] = &[
-    b'V', b'E', 0x02, 0x00,
+    b'V', b'E', 0x03, 0x00,
     0x01,
     0xab,
     0xfe,

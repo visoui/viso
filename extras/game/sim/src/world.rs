@@ -2318,8 +2318,19 @@ fn dead(id: EntityId) -> NativeError {
 }
 
 /// A world native: it reads or writes the world, so it is not
-/// `deterministic`, yet it reproduces on every target.
+/// `deterministic`, yet it reproduces on every target. Unless it says what
+/// it reaches, a system calling it runs alone.
 const fn world(f: NativeFunction) -> NativeFunction {
+    let f = f.reproducible(Determinism::CrossPlatform);
+    match f.access {
+        viso_behavior::native::NativeAccess::None => f.reaches_all(),
+        _ => f,
+    }
+}
+
+/// A world native that reaches nothing the systems share: a read of what
+/// only a commit changes, or of what its handle already names.
+const fn world_view(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
@@ -2332,7 +2343,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 25] = [
     records::RECORD_METHODS[4],
     records::RECORD_METHODS[5],
     records::RECORD_METHODS[6],
-    world(
+    world_view(
         viso_behavior::native!(fn "is_alive" |_cx, this: Obj<GameWorld>, id: EntityId| -> bool {
             Ok(this.is_alive(id))
         }),
@@ -2371,7 +2382,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 25] = [
             Ok(this.within(min, max))
         }),
     ),
-    world(
+    world_view(
         viso_behavior::native!(fn "entities" |_cx, this: Obj<GameWorld>| -> Vec<EntityId> {
             Ok(this.entities())
         }),

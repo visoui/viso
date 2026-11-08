@@ -299,11 +299,13 @@ static FIXED_FRAME_METHODS: [NativeFunction; 9] = [
     })
     .deterministic()
     .realtime_safe()
-    .property(),
+    .property()
+    .reaches_all(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<FixedFrame>| -> Obj<Kit> { Ok(this.kit.clone()) })
         .deterministic()
         .realtime_safe()
-        .property(),
+        .property()
+        .reaches_all(),
 ];
 
 static GAME_START_METHODS: [NativeFunction; 6] = [
@@ -329,7 +331,8 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
     viso_behavior::native!(action "spawn" |_cx, this: Obj<GameStart>, bundle: Bundle| -> EntityId {
         this.world.spawn(bundle)
     })
-    .reproducible(viso_behavior::native::Determinism::CrossPlatform),
+    .reproducible(viso_behavior::native::Determinism::CrossPlatform)
+    .reaches_all(),
     viso_behavior::native!(action "spawn_scene" |_cx, this: Obj<GameStart>, scene: Obj<Scene>| -> i64 {
         let mut statics = Vec::new();
         let items = scene.items();
@@ -342,7 +345,8 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
         this.world.place_statics(statics)?;
         Ok(items.len() as i64)
     })
-    .reproducible(viso_behavior::native::Determinism::CrossPlatform),
+    .reproducible(viso_behavior::native::Determinism::CrossPlatform)
+    .reaches_all(),
 ];
 
 static RENDER_FRAME_METHODS: [NativeFunction; 7] = [

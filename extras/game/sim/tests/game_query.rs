@@ -556,3 +556,32 @@ export system Peek implements FixedUpdate {
         "{errors:?}"
     );
 }
+
+#[test]
+fn each_hook_says_what_it_reaches() {
+    let query = module(BY_QUERY);
+    let system = &query.systems()[0];
+    let named = |types: &[(viso_behavior::Text, u32)]| -> Vec<String> {
+        types.iter().map(|(d, k)| format!("{d}:{k}")).collect()
+    };
+    let hook = |name: &str| {
+        let i = system
+            .hooks
+            .iter()
+            .position(|(_, chunk)| query.chunks()[*chunk as usize].name.ends_with(name))
+            .expect("the hook");
+        &system.access[i]
+    };
+    // The startup creates entities: anything.
+    assert!(hook("startup").all);
+    // The tick reads `Vel` and writes `Pos` and `Spin` (keys 0, 1, 2).
+    let tick = hook("fixed_update");
+    assert!(!tick.all);
+    assert_eq!(named(&tick.reads), ["Component:1"]);
+    assert_eq!(named(&tick.writes), ["Component:0", "Component:2"]);
+    // A loop's reads and sets, through a function it calls.
+    let looped = module(BY_LOOP);
+    let tick = &looped.systems()[0].access[1];
+    assert_eq!(named(&tick.reads), ["Component:1"]);
+    assert_eq!(named(&tick.writes), ["Component:0", "Component:2"]);
+}

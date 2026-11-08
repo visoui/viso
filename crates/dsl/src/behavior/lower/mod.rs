@@ -884,6 +884,9 @@ impl ProgramBuilder {
                 signature: entry.function.signature(),
                 params: entry.function.params.len() as u16,
             });
+            self.program
+                .native_access
+                .push(super::ir::ImportAccess::of(entry.function));
             (imports.len() - 1) as u32
         })
     }

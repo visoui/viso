@@ -437,6 +437,8 @@ pub struct NativeFunction {
     /// Whether only the compiler calls it: source names it nowhere, and
     /// lookups by source path or method name do not find it.
     pub internal: bool,
+    /// What a call reaches of the world the systems of a game share.
+    pub access: NativeAccess,
     /// The Rust implementation.
     pub call: Thunk,
 }
@@ -470,6 +472,7 @@ impl NativeFunction {
             debug_draw: false,
             realtime_bound: false,
             internal: false,
+            access: NativeAccess::None,
             call,
         }
     }
@@ -552,6 +555,33 @@ impl NativeFunction {
     /// realtime loop may be bounded by it.
     pub const fn realtime_bound(mut self) -> NativeFunction {
         self.realtime_bound = true;
+        self
+    }
+
+    /// Makes a call read the records of the types its type parameter `param`
+    /// names.
+    pub const fn reads(mut self, param: u8) -> NativeFunction {
+        self.access = NativeAccess::Reads(param);
+        self
+    }
+
+    /// Makes a call write the records of the types its type parameter
+    /// `param` names, reading them too.
+    pub const fn writes(mut self, param: u8) -> NativeFunction {
+        self.access = NativeAccess::Writes(param);
+        self
+    }
+
+    /// Makes a call reach anything the systems share: a system calling it
+    /// runs alone.
+    pub const fn reaches_all(mut self) -> NativeFunction {
+        self.access = NativeAccess::All;
+        self
+    }
+
+    /// Makes it reach nothing the systems share.
+    pub const fn reaches_none(mut self) -> NativeFunction {
+        self.access = NativeAccess::None;
         self
     }
 
@@ -686,6 +716,50 @@ pub struct NativeType {
     /// The internal method opening a cursor over the rows a `for` loop walks
     /// ([`NativeType::cursored_by`]), if any.
     pub cursor: Option<&'static str>,
+}
+
+/// What a native call reaches of the world the systems of a game share, from
+/// which the compiler tells each system's access set: systems whose sets
+/// are disjoint may run side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeAccess {
+    /// Nothing the systems share: a pure function, a value's or the caller's
+    /// own state, a frame's fixed inputs, or a command delivered in system
+    /// order.
+    #[default]
+    None,
+    /// The records of the types its type parameter at this index names, by
+    /// their keys, read.
+    Reads(u8),
+    /// Those records written, and read.
+    Writes(u8),
+    /// Anything: a system calling it runs alone.
+    All,
+}
+
+impl NativeAccess {
+    /// Its schema spelling: `none`, `reads:0`, `writes:0` or `all`.
+    pub fn spelling(self) -> String {
+        match self {
+            NativeAccess::None => "none".into(),
+            NativeAccess::Reads(p) => format!("reads:{p}"),
+            NativeAccess::Writes(p) => format!("writes:{p}"),
+            NativeAccess::All => "all".into(),
+        }
+    }
+
+    /// The access [`spelling`](Self::spelling) spells.
+    pub fn parse(text: &str) -> Option<NativeAccess> {
+        Some(match text {
+            "none" => NativeAccess::None,
+            "all" => NativeAccess::All,
+            _ => match text.split_once(':')? {
+                ("reads", p) => NativeAccess::Reads(p.parse().ok()?),
+                ("writes", p) => NativeAccess::Writes(p.parse().ok()?),
+                _ => return None,
+            },
+        })
+    }
 }
 
 /// A `for (id, row) in handle` loop whose body only computes and writes the

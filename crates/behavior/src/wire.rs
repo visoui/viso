@@ -33,8 +33,8 @@ use viso_schema::AssetBytes;
 
 use crate::module::{
     Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
-    ComponentEffect, DerivedField, DerivedType, Migrator, Module, NativeImport, NetModel,
-    PersistSlot, SnapshotSlot, Span, System, VerifyError,
+    ComponentEffect, DerivedField, DerivedType, HookAccess, Migrator, Module, NativeImport,
+    NetModel, PersistSlot, SnapshotSlot, Span, System, VerifyError,
 };
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
@@ -100,6 +100,15 @@ impl Module {
                 });
             }
             write_list(enc, &s.persist, write_persist);
+            write_list(enc, &s.access, |enc, access| {
+                for types in [&access.reads, &access.writes] {
+                    write_list(enc, types, |enc, (derive, key)| {
+                        enc.write_str(derive);
+                        enc.write_varint(u64::from(*key));
+                    });
+                }
+                enc.write_bool(access.all);
+            });
         });
         write_list(&mut enc, self.natives(), |enc, n| {
             enc.write_str(&n.path);
@@ -205,6 +214,14 @@ impl Module {
                 snapshot: read_list(dec, read_state)?.into(),
                 locals: read_list(dec, read_state)?.into(),
                 persist: read_list(dec, |dec| read_persist(dec, keep))?.into(),
+                access: read_list(dec, |dec| {
+                    Ok(HookAccess {
+                        reads: read_list(dec, |dec| read_access(dec, keep))?.into(),
+                        writes: read_list(dec, |dec| read_access(dec, keep))?.into(),
+                        all: dec.read_bool()?,
+                    })
+                })?
+                .into(),
             })
         })?;
         let natives = read_list(&mut dec, |dec| {
@@ -613,6 +630,10 @@ fn write_persist(enc: &mut Encoder, state: &PersistSlot) {
     enc.write_varint(u64::from(state.slot));
     state.schema.encode(enc);
     enc.write_str(&state.spelling);
+}
+
+fn read_access<'a>(dec: &mut Decoder<'a>, keep: impl Keep<'a>) -> Result<(Text, u32), DecodeError> {
+    Ok((read_text(dec, keep)?, read_u32_varint(dec)?))
 }
 
 fn read_persist<'a>(
@@ -1434,6 +1455,11 @@ mod tests {
                 },
                 spelling: "Bool".into(),
             }]),
+            access: Box::new([HookAccess {
+                reads: Box::new([("Component".into(), 1)]),
+                writes: Box::new([("Component".into(), 0), ("Event".into(), 2)]),
+                all: false,
+            }]),
         }];
         let natives = vec![NativeImport {
             path: "viso::text::upper".into(),
@@ -1739,6 +1765,7 @@ mod tests {
                     locals: Box::new([]),
                     every: 1,
                     persist: Box::new([]),
+                    access: Box::new([HookAccess::all()]),
                 }],
                 module.natives().to_vec(),
             )

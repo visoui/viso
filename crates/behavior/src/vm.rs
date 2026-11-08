@@ -445,6 +445,23 @@ impl Instance {
         }
     }
 
+    /// Sets state `slot` as a committed write does, for a host that ran the
+    /// write in another instance of the component: marks the slot written
+    /// and raises the revision, when the value differs.
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is out of range.
+    pub fn take_state(&mut self, slot: usize, value: Value) {
+        if self.states[slot] != value {
+            self.states[slot] = value;
+            self.changes += 1;
+            self.revision += 1;
+            self.dirty[slot / 64] |= 1 << (slot % 64);
+            self.forget_state(slot);
+        }
+    }
+
     /// Empties the cache entries of the computeds reading state `slot`.
     #[inline]
     fn forget_state(&mut self, slot: usize) {
@@ -672,6 +689,28 @@ impl Vm {
         self.resumable = resumable.into();
         self.kernels = code.kernels;
         Ok((code.chunks.len() + code.resumable.len()) as u32)
+    }
+
+    /// Another interpreter of this one's module, decoded anew from its
+    /// encoding: linked, granted, budgeted and compiled as this one, with no
+    /// services and no value of this one's. Nothing it holds is shared with
+    /// this one but the natives' static code and the module's copy of it, so
+    /// another thread may own it.
+    ///
+    /// # Errors
+    ///
+    /// A [`LoadError`](crate::LoadError) when the module does not decode
+    /// from its own encoding, a bug.
+    pub fn sibling(&self) -> Result<Vm, crate::LoadError> {
+        let module = Rc::new(Module::decode(&self.module.encode())?);
+        let mut vm = Vm::new(module, self.budget);
+        vm.linked = self.linked.clone();
+        vm.granted = self.granted.clone();
+        vm.native = self.native.clone();
+        vm.resumable = self.resumable.clone();
+        vm.kernels = self.kernels;
+        vm.deferring = self.deferring;
+        Ok(vm)
     }
 
     /// Whether chunk `chunk` runs as installed compiled code.

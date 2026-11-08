@@ -332,6 +332,34 @@ pub struct System {
     pub locals: Box<[SnapshotSlot]>,
     /// Its `@persist` states, in declaration order.
     pub persist: Box<[PersistSlot]>,
+    /// What each hook reaches of the world the systems share, in `hooks`
+    /// order.
+    pub access: Box<[HookAccess]>,
+}
+
+/// What a hook reaches of the world the systems of a game share, through
+/// every function it calls or closes over, from the natives they call
+/// ([`NativeAccess`](crate::native::NativeAccess)): the records of the types
+/// it reads and writes, each by its derive and its key among the package's
+/// types deriving it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HookAccess {
+    /// The types it reads and does not write, ascending.
+    pub reads: Box<[(Text, u32)]>,
+    /// The types it writes, ascending.
+    pub writes: Box<[(Text, u32)]>,
+    /// Whether it reaches anything: a hook that does runs alone.
+    pub all: bool,
+}
+
+impl HookAccess {
+    /// Reaches anything.
+    pub fn all() -> HookAccess {
+        HookAccess {
+            all: true,
+            ..HookAccess::default()
+        }
+    }
 }
 
 /// A `@persist` state of a system: stored under its key, the value a run

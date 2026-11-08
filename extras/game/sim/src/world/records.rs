@@ -544,43 +544,43 @@ pub(super) const RECORD_METHODS: [NativeFunction; 7] = [
         viso_behavior::native!(action "set" |_cx, this: Obj<GameWorld>, key: TypeKey<0>, id: EntityId, value: Generic<0>| -> () {
             this.set_record(key.0, id, &value.0)
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).writes(0),
     ),
     world(
         viso_behavior::native!(action "unset" |_cx, this: Obj<GameWorld>, key: TypeKey<0>, id: EntityId| -> () {
             this.unset_record(key.0, id)
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).writes(0),
     ),
     world(
         viso_behavior::native!(fn "get" |_cx, this: Obj<GameWorld>, key: TypeKey<0>, id: EntityId| -> Option<Generic<0>> {
             let value = this.get_record(key.0, id)?;
             Ok((!value.is_nil()).then_some(Generic(value)))
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).reads(0),
     ),
     world(
         viso_behavior::native!(fn "has" |_cx, this: Obj<GameWorld>, key: TypeKey<0>, id: EntityId| -> bool {
             this.has_record(key.0, id)
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).reads(0),
     ),
     world(
         viso_behavior::native!(fn "each" |_cx, this: Obj<GameWorld>, key: TypeKey<0>| -> Vec<(EntityId, Generic<0>)> {
             this.each_record(key.0)
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).reads(0),
     ),
     world(
         viso_behavior::native!(action "emit" |_cx, this: Obj<GameWorld>, key: TypeKey<0>, value: Generic<0>| -> () {
             this.emit_record(key.0, &value.0)
         })
-        .generic(EVENT),
+        .generic(EVENT).writes(0),
     ),
     world(
         viso_behavior::native!(fn "events" |_cx, this: Obj<GameWorld>, key: TypeKey<0>| -> Vec<Generic<0>> {
             this.events_of_record(key.0)
         })
-        .generic(EVENT),
+        .generic(EVENT).reads(0),
     ),
 ];

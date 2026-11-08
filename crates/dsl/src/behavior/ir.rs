@@ -638,6 +638,51 @@ pub struct SystemLayout {
     pub persist: Vec<PersistSlot>,
 }
 
+/// What a call of a native import reaches of the world the systems share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImportAccess {
+    /// Nothing.
+    #[default]
+    None,
+    /// The records of the types the type keys in argument `arg` name, of
+    /// the derive `derive`: one key, or a set of them packed.
+    Keys {
+        arg: u16,
+        derive: &'static str,
+        set: bool,
+        write: bool,
+    },
+    /// Anything.
+    All,
+}
+
+impl ImportAccess {
+    /// The access of a call of `function`.
+    pub fn of(function: &viso_behavior::native::NativeFunction) -> ImportAccess {
+        use viso_behavior::native::{NativeAccess, SchemaTy};
+        let (param, write) = match function.access {
+            NativeAccess::None => return ImportAccess::None,
+            NativeAccess::All => return ImportAccess::All,
+            NativeAccess::Reads(p) => (p, false),
+            NativeAccess::Writes(p) => (p, true),
+        };
+        let arg = function
+            .params
+            .iter()
+            .position(|p| p.ty == SchemaTy::TypeKey(param));
+        match (arg, function.generics.get(param as usize)) {
+            (Some(arg), Some(generic)) => ImportAccess::Keys {
+                arg: arg as u16,
+                derive: generic.bound,
+                set: generic.tuple,
+                write,
+            },
+            // A key the call does not pass: anything.
+            _ => ImportAccess::All,
+        }
+    }
+}
+
 /// A package's lowered behavior.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
@@ -650,6 +695,9 @@ pub struct Program {
     pub systems: Vec<SystemLayout>,
     /// Every native function a body calls, by import index.
     pub natives: Vec<NativeImport>,
+    /// What a call of each import reaches of the world the systems share,
+    /// by import index.
+    pub native_access: Vec<ImportAccess>,
     /// The function computing each defaulted record field, by record and field
     /// index, ascending.
     pub field_defaults: Vec<((SymbolId, u32), FuncId)>,

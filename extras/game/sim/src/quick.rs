@@ -70,7 +70,8 @@ static QUICK_START_METHODS: [NativeFunction; 5] = [
     viso_behavior::native!(action "spawn" |_cx, this: Obj<QuickStart>, bundle: Bundle| -> EntityId {
         this.start.world.spawn(bundle)
     })
-    .reproducible(Determinism::CrossPlatform),
+    .reproducible(Determinism::CrossPlatform)
+    .reaches_all(),
 ];
 
 static QUICK_FRAME_METHODS: [NativeFunction; 9] = [

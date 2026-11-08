@@ -173,7 +173,7 @@ fn amount(what: &str, v: f64) -> Result<f32, NativeError> {
 /// A Simulation method: it reads or writes the world and reproduces on every
 /// target.
 const fn simulation(f: NativeFunction) -> NativeFunction {
-    f.reproducible(Determinism::CrossPlatform)
+    f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
 static KIT_METHODS: [NativeFunction; 18] = [

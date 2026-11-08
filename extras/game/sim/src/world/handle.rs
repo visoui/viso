@@ -69,7 +69,7 @@ impl GameWorld {
 /// A physics native: it reads or writes the world, so it is not
 /// `deterministic`, yet it reproduces on every target.
 const fn physics(f: NativeFunction) -> NativeFunction {
-    f.reproducible(Determinism::CrossPlatform)
+    f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
 pub(crate) static PHYSICS_METHODS: [NativeFunction; 10] = [

@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use viso_behavior::{
-    Arith, ArithOp, Body, Chunk, ChunkKind, Code, Component, ComponentEffect, DisplayKind, Module,
-    Num, Op, SnapshotSlot, Span, StableId, System, Text, Value, VerifyError,
+    Arith, ArithOp, Body, Chunk, ChunkKind, Code, Component, ComponentEffect, DisplayKind,
+    HookAccess, Module, Num, Op, SnapshotSlot, Span, StableId, System, Text, Value, VerifyError,
 };
 
 use super::ir::{self, BinaryOp, Const, FunctionKind, Inst, PathStep, Program, Reg, UnaryOp};
@@ -83,6 +83,7 @@ impl Program {
                     snapshot: slots(&s.snapshot),
                     locals: slots(&s.locals),
                     persist: s.persist.clone().into(),
+                    access: s.hooks.iter().map(|(_, f)| self.hook_access(*f)).collect(),
                 }
             })
             .collect();
@@ -127,6 +128,82 @@ impl Program {
 }
 
 /// A declaration's durable identity on the runtime side.
+impl Program {
+    /// What the hook `hook` reaches, through every function it calls or
+    /// closes over, of the world the systems share.
+    fn hook_access(&self, hook: ir::FuncId) -> HookAccess {
+        let mut seen = vec![false; self.functions.len()];
+        let mut stack = vec![hook.0];
+        let mut reads = std::collections::BTreeSet::new();
+        let mut writes = std::collections::BTreeSet::new();
+        while let Some(f) = stack.pop() {
+            let Some(done) = seen.get_mut(f as usize) else {
+                return HookAccess::all();
+            };
+            if std::mem::replace(done, true) {
+                continue;
+            }
+            let Ok(body) = &self.functions[f as usize].body else {
+                return HookAccess::all();
+            };
+            let mut consts: HashMap<Reg, Option<i128>> = HashMap::new();
+            for inst in &body.insts {
+                if let Inst::Const {
+                    dst,
+                    value: Const::Int(v),
+                } = inst
+                {
+                    let known = consts.entry(*dst).or_insert(Some(*v));
+                    if *known != Some(*v) {
+                        *known = None;
+                    }
+                }
+            }
+            for inst in &body.insts {
+                match inst {
+                    Inst::Call { func, .. } | Inst::Closure { func, .. } => stack.push(func.0),
+                    Inst::Start { task, .. } => stack.push(task.0),
+                    Inst::Native { import, args, .. } => {
+                        match self.native_access.get(*import as usize) {
+                            Some(ir::ImportAccess::None) => {}
+                            Some(&ir::ImportAccess::Keys {
+                                arg,
+                                derive,
+                                set,
+                                write,
+                            }) => {
+                                let key = args
+                                    .get(usize::from(arg))
+                                    .and_then(|r| consts.get(r).copied().flatten());
+                                let Some(key) = key.and_then(|k| u64::try_from(k).ok()) else {
+                                    return HookAccess::all();
+                                };
+                                let keys: Vec<u32> = match set {
+                                    true => viso_behavior::native::TypeKeys::<0>(key)
+                                        .keys()
+                                        .map(|k| k as u32)
+                                        .collect(),
+                                    false => vec![key as u32],
+                                };
+                                let into = if write { &mut writes } else { &mut reads };
+                                into.extend(keys.into_iter().map(|k| (derive, k)));
+                            }
+                            Some(ir::ImportAccess::All) | None => return HookAccess::all(),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let text = |(d, k): &(&str, u32)| (Text::from(*d), *k);
+        HookAccess {
+            reads: reads.difference(&writes).map(text).collect(),
+            writes: writes.iter().map(text).collect(),
+            all: false,
+        }
+    }
+}
+
 fn stable(symbol: SymbolId) -> StableId {
     StableId {
         hi: symbol.hi,

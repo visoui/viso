@@ -15,7 +15,7 @@ use viso_behavior::{Agg, Value};
 
 use super::query::GameQuery;
 use super::records::read_field;
-use super::{EntityId, world};
+use super::{EntityId, world_view};
 use crate::storage::{FieldKind, Stamp, Store, TableId};
 
 /// The lane of a code naming a part whole.
@@ -246,7 +246,7 @@ impl Drop for GameCursor {
 }
 
 /// `query.cursor(codes)`, which only a lowered `for` loop calls.
-pub(super) const CURSOR: NativeFunction = world(
+pub(super) const CURSOR: NativeFunction = world_view(
     viso_behavior::native!(fn "cursor" |_cx, this: Obj<GameQuery>, codes: Vec<i64>| -> Applied<GameCursor, TypeArg<0>> {
         Ok(Applied(Obj::new(GameCursor::open(&this, &codes)?), PhantomData))
     })
@@ -254,7 +254,7 @@ pub(super) const CURSOR: NativeFunction = world(
 );
 
 /// A cursor's methods, which only a lowered `for` loop calls.
-pub(crate) static CURSOR_METHODS: [NativeFunction; 1] = [world(
+pub(crate) static CURSOR_METHODS: [NativeFunction; 1] = [world_view(
     viso_behavior::native!(fn "next" |_cx, this: Obj<GameCursor>| -> TypeArg<0> {
         this.next().map(TypeArg)
     })

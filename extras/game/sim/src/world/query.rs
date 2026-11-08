@@ -28,7 +28,7 @@ use viso_behavior::native::{
 use viso_behavior::{FaultKind, Value};
 
 use super::records::{COMPONENT_DERIVE, RecordLayout};
-use super::{EntityId, GameWorld, Tag, world};
+use super::{EntityId, GameWorld, Tag, world, world_view};
 use super::{Tags, components};
 use crate::storage::undo::UpdatePage;
 use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
@@ -667,7 +667,7 @@ pub(super) const QUERY: NativeFunction = world(
             PhantomData,
         ))
     })
-    .generic(SET),
+    .generic(SET).reads(0),
 );
 
 /// A query's methods.
@@ -677,16 +677,16 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 10] = [
             let (c, _) = this.world.component_of(key.0)?;
             Ok(Applied(Obj::new(this.filtered(|q| q.with = q.with.iter().copied().chain([c]).collect())), PhantomData))
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).reads(0),
     ),
     world(
         viso_behavior::native!(fn "without" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
             Ok(Applied(Obj::new(this.filtered(|q| q.without = q.without.iter().copied().chain([c]).collect())), PhantomData))
         })
-        .generic(COMPONENT),
+        .generic(COMPONENT).reads(0),
     ),
-    world(
+    world_view(
         viso_behavior::native!(fn "tagged" |_cx, this: Obj<GameQuery>, tag: Tag| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(
                 Obj::new(this.filtered(|q| q.tag = Some(q.tag.unwrap_or(0) | tag.bit()))),
@@ -694,23 +694,23 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 10] = [
             ))
         }),
     ),
-    world(
+    world_view(
         viso_behavior::native!(fn "changed" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(Obj::new(this.filtered(|q| q.changed = true)), PhantomData))
         }),
     ),
-    world(
+    world_view(
         viso_behavior::native!(fn "within" |_cx, this: Obj<GameQuery>, min: Vec3, max: Vec3| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(Obj::new(this.filtered(|q| q.within = Some((min, max)))), PhantomData))
         }),
     ),
-    world(
+    world_view(
         viso_behavior::native!(fn "all_regions" |_cx, this: Obj<GameQuery>| -> Applied<GameQuery, TypeArg<0>> {
             Ok(Applied(Obj::new(this.filtered(|q| q.all_regions = true)), PhantomData))
         }),
     ),
-    world(viso_behavior::native!(fn "count" |_cx, this: Obj<GameQuery>| -> i64 { Ok(this.count()) })),
-    world(
+    world_view(viso_behavior::native!(fn "count" |_cx, this: Obj<GameQuery>| -> i64 { Ok(this.count()) })),
+    world_view(
         viso_behavior::native!(fn "rows" |_cx, this: Obj<GameQuery>| -> Vec<(EntityId, TypeArg<0>)> {
             Ok(this.rows())
         }),
@@ -719,7 +719,7 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 10] = [
         viso_behavior::native!(action "update" |cx, this: Obj<GameQuery>, key: TypeKeys<0>, f: KernelFn<TypeArg<0>, Generic<0>>| -> () {
             this.update(cx, key, &f.0)
         })
-        .generic(RESULT),
+        .generic(RESULT).writes(0),
     ),
     super::cursor::CURSOR,
 ];
