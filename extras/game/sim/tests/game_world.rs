@@ -984,7 +984,7 @@ export system Roam implements Startup + FixedUpdate {
     }
 
     action fixed_update(frame: FixedFrame) {
-        let s = if (frame.tick() / 50) % 2 == 0 { 4.0 } else { -4.0 };
+        let s = if (frame.tick() / 50) % 2 == 0 { 4.0f32 } else { -4.0f32 };
         for id in frame.world.tagged(GameTag::enemy) {
             frame.physics.walk(id, s, s * 0.5);
         }

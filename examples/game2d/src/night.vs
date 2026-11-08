@@ -326,6 +326,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     // A new run: the hollow cleared, Pip back at the start.
     action begin(frame: FixedFrame) {
         let w = frame.world
+        let phys = frame.physics
         for m in mints {
             frame.kit.stop_emit(m.id)
             w.despawn(m.id)
@@ -361,7 +362,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         match pip {
             Option::Some(id) => {
                 frame.kit.stop_emit(id)
-                w.teleport(id, at(-2.0, 0.9))
+                phys.teleport(id, at(-2.0, 0.9))
             }
             Option::None => {}
         }
@@ -380,6 +381,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             Option::None => { return }
         }
         let w = frame.world
+        let phys = frame.physics
         let input = frame.input
         let mut run = input.move_axes().x as F64
         if input.held(Act::Left) { run -= 1.0 }
@@ -387,9 +389,9 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         run = clamp(run, -1.0, 1.0)
         if knock > 0 {
             knock -= 1
-            w.walk(id, knock_dir * 6.0, 0.0f32)
+            phys.walk(id, (knock_dir * 6.0) as F32, 0.0f32)
         } else {
-            w.walk(id, run * RUN, 0.0f32)
+            phys.walk(id, (run * RUN) as F32, 0.0f32)
         }
 
         let p = w.position(id)
@@ -411,7 +413,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             buffer -= 1
         }
         if buffer > 0 && coyote > 0 {
-            w.jump(id, JUMP - vy)
+            phys.jump(id, (JUMP - vy) as F32)
             buffer = 0
             coyote = 0
             frame.kit.burst(Particle::dust, behind(p.x as F64, (p.y as F64) - 0.9, 0.5), 6)
@@ -419,7 +421,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         }
         // Letting go early cuts the jump short.
         if input.released(Act::Jump) && vy > 2.5 {
-            w.jump(id, -vy * 0.5)
+            phys.jump(id, (-vy * 0.5) as F32)
         }
     }
 
@@ -507,6 +509,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     // and then; the wisps drift across, bobbing, and fade after a while.
     action roam(frame: FixedFrame) {
         let w = frame.world
+        let phys = frame.physics
         let tick = frame.tick()
         let mut kept: List<Foe> = []
         for f in foes {
@@ -533,12 +536,12 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                 // Held up against gravity and bobbing about its height.
                 let vy = w.velocity(f.id).y as F64
                 let want = 2.2 * sin((age as F64) * 0.06) + (f.home - (p.y as F64)) * 0.8
-                w.jump(f.id, want - vy + GRAVITY * DT)
-                w.walk(f.id, dir * (pace(night) * 0.8 + 1.0), 0.0f32)
+                phys.jump(f.id, (want - vy + GRAVITY * DT) as F32)
+                phys.walk(f.id, (dir * (pace(night) * 0.8 + 1.0)) as F32, 0.0f32)
             } else {
-                w.walk(f.id, dir * pace(night), 0.0f32)
+                phys.walk(f.id, (dir * pace(night)) as F32, 0.0f32)
                 if night >= 2 && w.on_floor(f.id) && w.random() < 0.006 {
-                    w.jump(f.id, 6.5)
+                    phys.jump(f.id, 6.5)
                 }
             }
             kept.push(Foe { id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
@@ -574,6 +577,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     // Pip meets a foe: from above it pops, otherwise it hurts.
     action meet(event: CollisionEvent, id: EntityId, foe: EntityId) {
         let w = event.world
+        let phys = event.physics
         let me = w.position(id)
         let it = w.position(foe)
         let vy = w.velocity(id).y as F64
@@ -581,7 +585,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             event.kit.stop_emit(foe)
             w.despawn(foe)
             foes.retain(|f| f.id != foe)
-            w.jump(id, BOUNCE - vy)
+            phys.jump(id, (BOUNCE - vy) as F32)
             chain += 1
             chain_left = CHAIN
             popped += 1
@@ -608,7 +612,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         shine = SHINE
         knock = 14
         knock_dir = sign((me.x as F64) - (it.x as F64))
-        w.jump(id, 5.5 - vy)
+        phys.jump(id, (5.5 - vy) as F32)
         event.kit.emit(id, Particle::spark)
     }
 
