@@ -6,7 +6,6 @@ use std::rc::Rc;
 use viso_gpu::GpuBackend;
 use viso_platform::{LogicalInsets, LogicalRect, RawWindowHandle, WindowId};
 use viso_runtime::{FramePhase, Instant, RuntimeCx};
-use viso_ui::context::UpdateCx;
 use viso_ui::{
     BuildCx, DirtyCause, DirtyClass, ImeEvent, KeyEvent, KeyRouter, LinkPointer, Modifiers,
     PointerButtons, PointerEvent, PointerPhase, PointerRouter, ScrollEvent, ScrollRouter,
@@ -929,8 +928,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             }
         }
         let now = cx.frame_now();
-        // A sleep that came due wakes its task, which frames its window.
+        // A sleep that came due wakes its task.
         self.sleeps.ring(now);
+        // Poll the woken tasks now, not at the next frame: a step that only
+        // awaits the next one costs no frame. Only what they hand back to
+        // write frames their window.
+        for ws in &mut self.windows {
+            ws.store.poll_tasks(viso_ui::task::FRAME_ROUNDS);
+        }
         // Window places that came to rest are stored now, frame or not.
         if self.places.deadline().is_some_and(|at| at <= now) {
             self.places.store_due(now);
@@ -952,7 +957,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 .any(|at| at <= now);
             let asset_due =
                 (decoded && !ws.store.assets().is_empty()) || (played && !ws.players.is_empty());
-            if ws.store.tasks_woken() || timer_due || asset_due {
+            if ws.store.commits_pending() || ws.store.tasks_woken() || timer_due || asset_due {
                 cx.request_redraw(ws.window);
             }
         }
@@ -1400,22 +1405,22 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         );
                         ws.tell_focus();
                     }
-                    // Poll the tasks spawned or woken since the last frame and
-                    // run each finished one's continuation; what it writes joins
-                    // this frame's transaction. No woken task (the steady case)
-                    // takes no lock and polls nothing.
                     // Off-loop jobs a build without worker threads runs here,
                     // within what is left of the frame's inline share.
                     self.pace.run(|slice| slice.map(viso_ui::work::run_inline));
-                    if ws.store.tasks_woken() {
-                        ws.store.poll_tasks(&mut ws.continuations);
-                        for then in ws.continuations.drain(..).flatten() {
-                            then(&mut UpdateCx::__new(
-                                &mut ws.states,
-                                &ws.bindings,
-                                &mut ws.store,
-                            ));
-                        }
+                    // Run what the tasks handed back since the last frame —
+                    // polled at their wakes — and what the tasks spawned or
+                    // woken this frame hand back at once; it all joins this
+                    // frame's transaction. No woken task and no commit (the
+                    // steady case) takes no lock and polls nothing.
+                    if ws.store.tasks_woken() || ws.store.commits_pending() {
+                        viso_ui::task::commit_tasks(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.commits,
+                            viso_ui::task::FRAME_ROUNDS,
+                        );
                     }
                     ws.store.set_dirty_cause(DirtyCause::Other);
                 }

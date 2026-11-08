@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use viso::render::Rect;
-use viso::ui::context::UpdateCx;
 use viso::ui::{
     BindingTable, BuildCx, ComputedStore, EffectStore, NodeStore, PointerButtons, PointerEvent,
     PointerPhase, PointerRouter, SemanticProjector, StateStore, StateValue, TextEdits,
@@ -68,13 +67,7 @@ fn a_component_task_hands_its_value_back_at_a_frame_boundary() {
     let mut changed = Vec::new();
     let mut frame =
         |store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable| {
-            let mut continuations = Vec::new();
-            if store.tasks_woken() {
-                store.poll_tasks(&mut continuations);
-            }
-            for then in continuations.into_iter().flatten() {
-                then(&mut UpdateCx::__new(states, bindings, store));
-            }
+            viso::ui::task::commit_tasks(store, states, bindings, &mut Vec::new(), 1);
             settle_states(
                 store,
                 states,
@@ -170,11 +163,7 @@ fn a_component_resource_loads_on_its_root() {
     .expect("settles");
     run_effects(&mut store, &mut states, &mut effects);
     assert_eq!(store.task_count(), 1, "the mount started the loader");
-    let mut continuations = Vec::new();
-    store.poll_tasks(&mut continuations);
-    for then in continuations.into_iter().flatten() {
-        then(&mut UpdateCx::__new(&mut states, &bindings, &mut store));
-    }
+    viso::ui::task::commit_tasks(&mut store, &mut states, &bindings, &mut Vec::new(), 1);
     assert_eq!(store.task_count(), 0, "the load settled");
     let _ = root;
 }

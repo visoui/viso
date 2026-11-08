@@ -8,6 +8,11 @@
 //! - **a reply from another thread wakes the loop** — the reply is completed on
 //!   a foreign thread and the script supplies no beat after the click: the
 //!   frame that runs the continuation is the one `on_wakeup` requested.
+//! - **steps that only await cost no frame** — a task that yields to itself
+//!   between steps is polled at each wake, outside any frame; however many
+//!   steps it takes, it costs the frames a one-step task does.
+//! - **an `AsyncCx` reports across awaits** — the writes a running task makes
+//!   land at the frame boundary, the last one standing.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -26,6 +31,8 @@ const STEP: Duration = Duration::from_millis(16);
 thread_local! {
     /// The cell the app's continuation writes, published by `build`.
     static PICKED: Cell<Option<StateId>> = const { Cell::new(None) };
+    /// The self-wakes [`YieldApp`]'s task takes before it writes.
+    static STEPS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// A surface-filling root; a press runs `on_press` with the state cell.
@@ -100,6 +107,69 @@ impl Application for ThreadApp {
     }
 }
 
+/// A future pending once, waking itself, then ready.
+struct YieldOnce(bool);
+
+impl std::future::Future for YieldOnce {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// Yields to itself [`STEPS`] times, reporting each step through its
+/// `AsyncCx`.
+struct YieldApp;
+
+impl Application for YieldApp {
+    fn new(_cx: &mut AppCx) -> Self {
+        YieldApp
+    }
+
+    fn window_config(&self) -> WindowConfig {
+        unframed()
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        build_root(cx, |ev, picked| {
+            let steps = STEPS.with(Cell::get);
+            ev.spawn_with(move |acx| async move {
+                for step in 0..steps {
+                    acx.set(picked, StateValue::Int(step as i32));
+                    YieldOnce(false).await;
+                }
+                acx.update(move |cx| {
+                    cx.set(picked, StateValue::Int(100 + steps as i32));
+                });
+            });
+        });
+    }
+}
+
+/// The fewest frames after the script in which [`YieldApp`]'s task of
+/// `steps` steps lands its last write.
+fn frames_to_finish(steps: u32) -> u32 {
+    STEPS.with(|s| s.set(steps));
+    (0..32)
+        .find(|&frames| {
+            let app = viso::__test_support::drive_scripted_frames::<YieldApp>(
+                vec![redraw(), press()],
+                STEP,
+                frames,
+            );
+            app.states().get(picked()) == Some(StateValue::Int(100 + steps as i32))
+        })
+        .expect("the task finishes")
+}
+
 fn redraw() -> RawEvent {
     RawEvent::RedrawRequested {
         window: WindowId(1),
@@ -144,4 +214,18 @@ fn a_reply_completed_on_another_thread_wakes_the_loop() {
     // reached `on_wakeup` and the redraw it requested ran a frame.
     let app = drive_scripted::<ThreadApp>(vec![redraw(), press()], STEP);
     assert_eq!(app.states().get(picked()), Some(StateValue::Int(7)));
+}
+
+#[test]
+fn steps_that_only_await_cost_no_frame() {
+    let one = frames_to_finish(1);
+    assert_eq!(frames_to_finish(6), one);
+}
+
+#[test]
+fn an_async_cx_reports_across_awaits() {
+    STEPS.with(|s| s.set(3));
+    let app = drive_scripted::<YieldApp>(vec![redraw(), press()], STEP);
+    assert_eq!(app.states().get(picked()), Some(StateValue::Int(103)));
+    assert_eq!(app.store().task_count(), 0);
 }

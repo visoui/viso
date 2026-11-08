@@ -234,6 +234,12 @@ impl<O, T: TaskOwner> TaskSet<O, T> {
     /// Poll every due task once, in id order, and push the output of each
     /// that finished onto `out`. Finished tasks leave the set.
     pub fn poll(&mut self, out: &mut Vec<O>) {
+        self.poll_with(|_, output| out.push(output));
+    }
+
+    /// Poll every due task once, in id order, handing `done` the owner and
+    /// output of each that finished. Finished tasks leave the set.
+    pub fn poll_with(&mut self, mut done: impl FnMut(T, O)) {
         self.scratch.clear();
         self.scratch.append(&mut self.spawned);
         if self.queue.signalled.swap(false, Ordering::AcqRel) {
@@ -257,8 +263,9 @@ impl<O, T: TaskOwner> TaskSet<O, T> {
             }
             let mut cx = Context::from_waker(&task.waker);
             if let Poll::Ready(output) = task.future.as_mut().poll(&mut cx) {
+                let owner = task.tag;
                 self.remove(slot);
-                out.push(output);
+                done(owner, output);
             }
         }
     }

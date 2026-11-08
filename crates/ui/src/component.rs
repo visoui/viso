@@ -42,7 +42,7 @@ use crate::shader::ShaderSlots;
 use crate::sparse::{SlotBits, Sparse};
 use crate::state::{StateId, StateKey, StateStore, StateValue};
 use crate::style::{BoxStyle, InteractionStyle};
-use crate::task::{Continuation, TaskFuture, TaskId, TaskOps};
+use crate::task::{AsyncCx, Commit, Commits, Continuation, Spawn, TaskFuture, TaskId, TaskOps};
 use crate::text_style::WidthUse;
 use crate::theme::{ColorSlot, Palette, is_token};
 use crate::timer::TimerRequest;
@@ -985,6 +985,9 @@ pub struct NodeStore {
     /// handler spawned it. Empty in the common tree, and then no free or frame
     /// touches it.
     tasks: TaskSet<Option<Continuation>, NodeId>,
+    /// Cold: what the tasks handed back, waiting for the next frame boundary.
+    /// Shared with every [`AsyncCx`] the store handed out.
+    commits: Rc<Commits>,
     /// Cold: the session's service registry, type-erased because this tier
     /// cannot name it, lent to each dispatch's [`EventCx`].
     services: Option<Rc<dyn Any>>,
@@ -1287,6 +1290,7 @@ impl NodeStore {
         self.focus_scope = None;
         self.draggable_regions.clear();
         self.tasks.clear();
+        self.commits.clear();
         self.structure_hooks.clear();
         self.notices.clear();
         self.lengths.clear();
@@ -4732,10 +4736,10 @@ impl NodeStore {
     /// Apply the task spawns and cancellations `node`'s handler recorded. A
     /// spawn for a node freed since is dropped unpolled.
     pub fn apply_task_ops(&mut self, node: NodeId, ops: TaskOps) {
-        for (id, owner, future) in ops.spawns {
+        for (id, owner, spawn) in ops.spawns {
             let owner = owner.unwrap_or(node);
             if self.arena.is_live(owner) {
-                self.tasks.spawn(id, owner, future);
+                self.spawn_recorded(id, owner, spawn);
             }
         }
         for id in ops.cancels {
@@ -4746,14 +4750,22 @@ impl NodeStore {
     /// Apply task spawns that each name their owner, as effect bodies record
     /// them; one whose owner is freed is dropped unpolled.
     pub(crate) fn apply_owned_task_ops(&mut self, ops: TaskOps) {
-        for (id, owner, future) in ops.spawns {
+        for (id, owner, spawn) in ops.spawns {
             if let Some(owner) = owner.filter(|&owner| self.arena.is_live(owner)) {
-                self.tasks.spawn(id, owner, future);
+                self.spawn_recorded(id, owner, spawn);
             }
         }
         for id in ops.cancels {
             self.tasks.cancel(id);
         }
+    }
+
+    fn spawn_recorded(&mut self, id: TaskId, owner: NodeId, spawn: Spawn) {
+        let future = match spawn {
+            Spawn::Future(future) => future,
+            Spawn::WithCx(make) => make(AsyncCx::new(Rc::clone(&self.commits), owner)),
+        };
+        self.tasks.spawn(id, owner, future);
     }
 
     /// Run `future` as a task owned by `owner`, first polled at the next
@@ -4780,10 +4792,34 @@ impl NodeStore {
         self.tasks.is_woken()
     }
 
-    /// Poll the due tasks and push each finished one's continuation onto
-    /// `out` (`None` for a task that writes nothing back).
-    pub fn poll_tasks(&mut self, out: &mut Vec<Option<Continuation>>) {
-        self.tasks.poll(out);
+    /// Poll the due tasks, up to `rounds` times while polling wakes more of
+    /// them, and queue each finished one's continuation as a commit. No state
+    /// is touched: this may run between frames.
+    pub fn poll_tasks(&mut self, rounds: u32) {
+        let commits = &self.commits;
+        for _ in 0..rounds {
+            if !self.tasks.is_woken() {
+                break;
+            }
+            self.tasks.poll_with(|owner, then| {
+                if let Some(then) = then {
+                    commits.push_run(owner, then);
+                }
+            });
+        }
+    }
+
+    /// Whether a task handed back a write the next frame boundary runs.
+    #[inline]
+    pub fn commits_pending(&self) -> bool {
+        !self.commits.is_empty()
+    }
+
+    /// Move the queued commits onto `out`, in the order they were made,
+    /// dropping those whose owner was freed since.
+    pub fn take_commits(&mut self, out: &mut Vec<Commit>) {
+        let arena = &self.arena;
+        self.commits.take(out, |owner| arena.is_live(owner));
     }
 
     /// The number of live tasks.

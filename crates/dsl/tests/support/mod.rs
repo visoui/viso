@@ -23,7 +23,6 @@ use viso_dsl::hir::{CapabilitySet, TargetProfile};
 use viso_dsl::hotreload::CandidatePlan;
 use viso_dsl::view_behavior::view_behavior;
 use viso_ui::adaptive::Environment;
-use viso_ui::context::UpdateCx;
 use viso_ui::virtual_list::VirtualLists;
 use viso_ui::{
     BindingTable, ComputedStore, EffectStore, LengthEnv, NodeId, NodeStore, PointerButtons,
@@ -304,17 +303,13 @@ impl Rt {
     /// The due tasks' continuations and the settle, effects included, without
     /// the layout.
     pub fn settle(&mut self) {
-        let mut continuations = Vec::new();
-        if self.store.tasks_woken() {
-            self.store.poll_tasks(&mut continuations);
-        }
-        for then in continuations.into_iter().flatten() {
-            then(&mut UpdateCx::__new(
-                &mut self.states,
-                &self.bindings,
-                &mut self.store,
-            ));
-        }
+        viso_ui::task::commit_tasks(
+            &mut self.store,
+            &mut self.states,
+            &self.bindings,
+            &mut Vec::new(),
+            1,
+        );
         // The flush, then the effects it queued — which run after a frame
         // presents and write into the next frame's transaction — until a
         // frame leaves nothing pending.

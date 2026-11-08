@@ -1030,6 +1030,29 @@ impl<'a> EventCx<'a> {
         self.tasks.spawn(None, task::then(future, then))
     }
 
+    /// Run the future `make` builds from an [`AsyncCx`](crate::AsyncCx) like
+    /// [`spawn`](Self::spawn): the context writes state at frame boundaries
+    /// while the task runs, as often as it reports, each write landing while
+    /// the dispatching node lives.
+    ///
+    /// ```ignore
+    /// cx.spawn_with(move |acx| async move {
+    ///     let page = fetch().await;
+    ///     acx.set(title, StateValue::Text(page.title.into()));
+    ///     let body = viso::ui::work::run(move || render(page)).await;
+    ///     acx.update(move |cx| { cx.set(ready, StateValue::Bool(body.is_ok())); });
+    /// });
+    /// ```
+    pub fn spawn_with<F>(&mut self, make: impl FnOnce(crate::AsyncCx) -> F + 'static) -> TaskId
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        self.tasks.spawn_with(
+            None,
+            Box::new(move |acx: crate::AsyncCx| task::detached(make(acx))),
+        )
+    }
+
     /// Run `future` as a task owned by `owner` instead of the dispatching
     /// node: freeing `owner` drops it.
     #[doc(hidden)]

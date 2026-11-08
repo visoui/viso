@@ -9,7 +9,6 @@ use std::rc::Rc;
 use viso::__private::viso_behavior::Value;
 use viso::__private::viso_dom::{self, island};
 use viso::render::Rect;
-use viso::ui::context::UpdateCx;
 use viso::ui::{
     BindingTable, BuildCx, EffectStore, NodeStore, PointerButtons, PointerEvent, PointerPhase,
     PointerRouter, SemanticProjector, StateStore, TextEdits, VirtualLists, run_structure_hooks,
@@ -62,17 +61,13 @@ impl Island {
 
     /// Lands what the frame's tasks hand back and what changed.
     fn frame(&mut self) {
-        let mut continuations = Vec::new();
-        if self.store.tasks_woken() {
-            self.store.poll_tasks(&mut continuations);
-        }
-        for then in continuations.into_iter().flatten() {
-            then(&mut UpdateCx::__new(
-                &mut self.states,
-                &self.bindings,
-                &mut self.store,
-            ));
-        }
+        viso::ui::task::commit_tasks(
+            &mut self.store,
+            &mut self.states,
+            &self.bindings,
+            &mut Vec::new(),
+            1,
+        );
         self.settle();
     }
 

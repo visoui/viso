@@ -5696,9 +5696,8 @@ mod task_tests {
         );
         assert_eq!(store.task_count(), 1);
         assert!(store.tasks_woken(), "a fresh task is due its first poll");
-        let mut out = Vec::new();
-        store.poll_tasks(&mut out);
-        assert!(out.is_empty());
+        store.poll_tasks(1);
+        assert!(!store.commits_pending());
         assert!(!store.tasks_woken());
         assert_eq!(store.task_count(), 1);
     }
@@ -5729,14 +5728,111 @@ mod task_tests {
             !states.has_pending(),
             "nothing is written before the task runs"
         );
-        let mut out = Vec::new();
-        store.poll_tasks(&mut out);
+        store.poll_tasks(1);
         assert_eq!(store.task_count(), 0);
-        for then in out.drain(..).flatten() {
-            then(&mut UpdateCx::__new(&mut states, &bindings, &mut store));
+        assert!(!states.has_pending(), "polling writes nothing");
+        let mut out = Vec::new();
+        store.take_commits(&mut out);
+        for commit in out.drain(..) {
+            commit.run(&mut UpdateCx::__new(&mut states, &bindings, &mut store));
         }
         assert_eq!(states.get(count), Some(StateValue::Int(7)));
         assert!(states.has_pending());
+    }
+
+    /// A future pending once, waking itself, then ready: a step that awaits
+    /// the next one.
+    struct YieldOnce(bool);
+
+    impl std::future::Future for YieldOnce {
+        type Output = ();
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<()> {
+            if self.0 {
+                return std::task::Poll::Ready(());
+            }
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+
+    #[test]
+    fn an_async_cx_writes_across_awaits_in_order_at_the_commit() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let count = states.alloc(StateValue::Int(0));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let root = task_root(&mut store, move |cx| {
+            if cx.pointer().is_some_and(|p| p.phase == PointerPhase::Down) {
+                let log = log.clone();
+                cx.spawn_with(move |acx| async move {
+                    acx.set(count, StateValue::Int(1));
+                    YieldOnce(false).await;
+                    acx.set(count, StateValue::Int(2));
+                    acx.update(move |cx| log.borrow_mut().push(cx.get(count)));
+                });
+            }
+        });
+        let mut chain = Vec::new();
+        route_pointer(
+            &mut store,
+            &mut states,
+            &bindings,
+            root,
+            down(5.0, 5.0),
+            &mut chain,
+        );
+        // Both steps run in the polls, the self-wake polled again at once;
+        // nothing is written until the commit.
+        store.poll_tasks(4);
+        assert_eq!(store.task_count(), 0);
+        assert!(store.commits_pending());
+        assert!(!states.has_pending());
+        let mut out = Vec::new();
+        crate::task::commit_tasks(&mut store, &mut states, &bindings, &mut out, 1);
+        assert_eq!(states.get(count), Some(StateValue::Int(2)));
+        assert_eq!(*seen.borrow(), [Some(StateValue::Int(2))]);
+        assert!(!store.commits_pending());
+    }
+
+    #[test]
+    fn a_commit_whose_owner_was_freed_is_dropped() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let count = states.alloc(StateValue::Int(0));
+        let root = task_root(&mut store, move |cx| {
+            if cx.pointer().is_some_and(|p| p.phase == PointerPhase::Down) {
+                cx.spawn_then(async { 7 }, move |cx, v: i32| {
+                    cx.set(count, StateValue::Int(v));
+                });
+            }
+        });
+        let mut chain = Vec::new();
+        route_pointer(
+            &mut store,
+            &mut states,
+            &bindings,
+            root,
+            down(5.0, 5.0),
+            &mut chain,
+        );
+        store.poll_tasks(1);
+        assert!(
+            store.commits_pending(),
+            "the finished task queued its write"
+        );
+        let mut effects = crate::reactive::EffectStore::new();
+        store.free_subtree(root, &mut effects, &mut Vec::new());
+        let mut out = Vec::new();
+        store.take_commits(&mut out);
+        assert!(out.is_empty(), "its owner went before the frame ran it");
+        assert_eq!(states.get(count), Some(StateValue::Int(0)));
     }
 
     #[test]

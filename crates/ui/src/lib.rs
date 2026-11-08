@@ -244,7 +244,7 @@ pub use spinner::{Spinner, SpinnerLook};
 pub use state::{StateId, StateStore, StateValue};
 pub use structure::{StructureCx, StructureHookId, run_structure_hooks};
 pub use style::{BoxStyle, InteractionStyle};
-pub use task::{Continuation, TaskFuture, TaskId, TaskOps};
+pub use task::{AsyncCx, Commit, Continuation, TaskFuture, TaskId, TaskOps};
 pub use text_edit::{
     Buffer, CARET_WIDTH, EditGeometry, EditIntent, EditLayout, FieldLook, FieldSeed, MarkState,
     Motion, Reach, SelectionEnd, TextEdits, TouchEdit, TouchState,

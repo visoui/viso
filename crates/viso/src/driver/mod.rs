@@ -9,9 +9,9 @@ use viso_platform::{LogicalInsets, LogicalRect, SurroundingText, TextEntry, Wind
 use viso_render::{Primitive, Rect, Renderer};
 use viso_runtime::{Instant, RuntimeCx};
 use viso_ui::{
-    BindingTable, ComputedStore, Continuation, EffectStore, FrameRecompute, KeyRouter, NodeId,
-    NodeStore, SemanticProjector, StateId, StateStore, TextEdits, TextRequest, TimerRegistry,
-    TimerRequest, VirtualLists, WindowOpenRequest,
+    BindingTable, Commit, ComputedStore, EffectStore, FrameRecompute, KeyRouter, NodeId, NodeStore,
+    SemanticProjector, StateId, StateStore, TextEdits, TextRequest, TimerRegistry, TimerRequest,
+    VirtualLists, WindowOpenRequest,
 };
 
 use crate::text_content::{ParagraphSlot, TextShaper};
@@ -466,9 +466,9 @@ pub(crate) struct WindowState {
     /// Reusable buffer for this window's queued window-close ids, mirroring
     /// [`scratch_opens`](Self::scratch_opens).
     pub(crate) scratch_closes: Vec<u32>,
-    /// Reusable buffer the flush polls this window's woken tasks into: one
-    /// entry per task that finished, its continuation if it writes back.
-    pub(crate) continuations: Vec<Option<Continuation>>,
+    /// Reusable buffer the frame boundary moves this window's task commits
+    /// into before running them.
+    pub(crate) commits: Vec<Commit>,
     /// The pastes asked of the platform and not yet answered, by token, and
     /// where each goes.
     pub(crate) pastes: Vec<(u32, PasteTo)>,

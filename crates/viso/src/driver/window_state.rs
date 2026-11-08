@@ -153,7 +153,7 @@ impl WindowState {
             reflow_scratch: Vec::new(),
             scratch_opens: Vec::new(),
             scratch_closes: Vec::new(),
-            continuations: Vec::new(),
+            commits: Vec::new(),
             pastes: Vec::new(),
             next_paste: 0,
             scratch_pastes: Vec::new(),
