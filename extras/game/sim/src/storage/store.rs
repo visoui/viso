@@ -274,6 +274,22 @@ impl Clone for Store {
 }
 
 impl Store {
+    /// Takes into `into` a revision of only the tables, every row as it is
+    /// now, which the store's writes after leave as they were: each region
+    /// is shared until the store next writes it. It holds no directory,
+    /// resource or event: read only tables from it.
+    pub(crate) fn rows_into(&self, into: &mut Store) {
+        into.registry.clone_from(&self.registry);
+        into.tables.clone_from(&self.tables);
+        into.stamp = self.stamp;
+    }
+
+    /// Lets go of the regions [`rows_into`](Self::rows_into) shared, keeping
+    /// the buffers for the next: read nothing from it until then.
+    pub(crate) fn release_rows(&mut self) {
+        self.tables.release();
+    }
+
     /// Takes into `into` a revision of only the columns `keep` names, with
     /// the directory and every table's rows: what reads those components
     /// as they were, by entity or by page, while a write of any other

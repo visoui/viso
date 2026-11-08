@@ -169,6 +169,10 @@ mod herd_for;
 #[path = "../tests/native/herd_query.rs"]
 mod herd_query;
 
+#[rustfmt::skip]
+#[path = "../tests/native/herd_wrap.rs"]
+mod herd_wrap;
+
 fn herd(native: bool) -> Scheduler {
     herd_of(
         include_str!("../tests/native/herd.vs"),
@@ -256,6 +260,22 @@ fn bench_vs(c: &mut Criterion) {
     assert_eq!(a.snapshot().hash(), b.snapshot().hash());
     for (mode, mut game) in [("bytecode", a), ("native", b)] {
         c.bench_function(&format!("ecs_move_100k/vs_for_{mode}"), |b| {
+            b.iter(|| game.step(1));
+        });
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
+    // A `for` whose body branches and calls: no kernel runs it.
+    let source = include_str!("../tests/native/herd_wrap.vs");
+    let (mut a, mut b) = (
+        herd_of(source, None),
+        herd_of(source, Some(&herd_wrap::NATIVE)),
+    );
+    a.step(2);
+    b.step(2);
+    assert!(a.faults().is_empty(), "{:?}", a.faults());
+    assert_eq!(a.snapshot().hash(), b.snapshot().hash());
+    for (mode, mut game) in [("bytecode", a), ("native", b)] {
+        c.bench_function(&format!("ecs_move_100k/vs_for_branchy_{mode}"), |b| {
             b.iter(|| game.step(1));
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());

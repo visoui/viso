@@ -500,8 +500,15 @@ impl Natives {
         self.libraries.iter().copied().find(|l| l.path == path)
     }
 
-    /// The function or method at `path`.
+    /// The function or method at `path` source may call: not an
+    /// [internal](super::NativeFunction::internal) one.
     pub fn function(&self, path: &str) -> Option<&NativeEntry> {
+        self.internal_function(path)
+            .filter(|f| !f.function.internal)
+    }
+
+    /// The function or method at `path`, internal or not.
+    pub fn internal_function(&self, path: &str) -> Option<&NativeEntry> {
         self.function_by_id(NativeId::of(path))
             .filter(|f| &*f.path == path)
     }

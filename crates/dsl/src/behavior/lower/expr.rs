@@ -541,6 +541,9 @@ impl Lowerer<'_, '_> {
             self.emit(Inst::Native { dst, import, args });
             return Ok(dst);
         }
+        if let Some(dst) = self.cursor_field(node) {
+            return Ok(dst);
+        }
         let ty = self.ty(&recv)?;
         // A resource's slot holds its state.
         if matches!(ty, Ty::Resource(..)) && name == "state" {

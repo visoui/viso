@@ -742,7 +742,7 @@ impl Vm {
                     path: import.path.to_string(),
                     message,
                 };
-                let Some(entry) = natives.function(&import.path) else {
+                let Some(entry) = natives.internal_function(&import.path) else {
                     return Err(conflict(format!("`{}` is not registered", import.path)));
                 };
                 let function = entry.function;

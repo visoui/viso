@@ -31,6 +31,10 @@ mod herd_for;
 #[path = "native/herd_query.rs"]
 mod herd_query;
 #[rustfmt::skip]
+#[path = "native/herd_wrap.rs"]
+#[allow(dead_code)]
+mod herd_wrap;
+#[rustfmt::skip]
 #[path = "native/spin_query.rs"]
 mod spin_query;
 
@@ -62,6 +66,10 @@ pub const HERD_QUERY: &str = include_str!("native/herd_query.vs");
 /// The herd moved by a `for` over the query that sets each row's `Pos`:
 /// lowered as the query's update.
 pub const HERD_FOR: &str = include_str!("native/herd_for.vs");
+
+/// The herd moved by a `for` whose body branches and calls, which no kernel
+/// runs: a cursor over the query's columns.
+pub const HERD_WRAP: &str = include_str!("native/herd_wrap.vs");
 
 /// Column kernels over every kind of lane: vectors, a capture, selects,
 /// integer arithmetic that overflows after a dozen ticks, casts and math.
@@ -113,6 +121,7 @@ fn the_checked_in_lowerings_are_current() {
         ("herd", HERD),
         ("herd_for", HERD_FOR),
         ("herd_query", HERD_QUERY),
+        ("herd_wrap", HERD_WRAP),
         ("spin_query", SPIN_QUERY),
     ] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");

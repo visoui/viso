@@ -7,6 +7,7 @@
 //! arguments in source order, then the call), and every instruction records the
 //! span of the innermost expression or statement it lowers.
 
+mod cursor;
 mod expr;
 mod length;
 mod pattern;
@@ -1570,6 +1571,10 @@ struct Frame {
     captured: HashSet<LocalSlot>,
     /// The enclosing loops, innermost last.
     loops: Vec<LoopCx>,
+    /// The parts of rows cursor loops read field by field, by local.
+    cursor_parts: HashMap<LocalSlot, cursor::CursorPart>,
+    /// By a cursor loop's row and a code, the index of the value it holds.
+    cursor_reads: HashMap<(Reg, i128), u32>,
 }
 
 /// Lowers one function and the closures inside it.

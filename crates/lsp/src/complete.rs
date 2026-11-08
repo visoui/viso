@@ -847,7 +847,11 @@ fn path_members(
         let Some(name) = function.path.strip_prefix(&prefix) else {
             continue;
         };
-        if name.contains("::") || function.is_method(natives) || function.owner != owner {
+        if name.contains("::")
+            || function.function.internal
+            || function.is_method(natives)
+            || function.owner != owner
+        {
             continue;
         }
         let detail = signatures

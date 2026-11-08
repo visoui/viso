@@ -276,7 +276,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The local a one-segment path expression names.
-    fn local_of(&self, e: &Expr) -> Option<LocalSlot> {
+    pub(super) fn local_of(&self, e: &Expr) -> Option<LocalSlot> {
         if e.syntax().kind() != SyntaxKind::PathExpr {
             return None;
         }
@@ -305,7 +305,7 @@ fn is_place(node: &SyntaxNode) -> bool {
 }
 
 /// `pattern` without its `Pattern`/parenthesis wrappers.
-fn unwrap(pattern: &SyntaxNode) -> SyntaxNode {
+pub(super) fn unwrap(pattern: &SyntaxNode) -> SyntaxNode {
     let mut node = pattern.clone();
     while matches!(node.kind(), SyntaxKind::Pattern | SyntaxKind::ParenPattern) {
         match node.children().into_iter().next() {

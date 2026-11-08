@@ -273,21 +273,62 @@ export system Mover implements Startup + FixedUpdate {
 }
 "#;
 
+/// A `for` over a query whose body branches and calls, which no kernel
+/// runs: it walks the query's cursor, setting a row only past a bound no
+/// row reaches.
+const WRAPPER: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}
+
+@derive(Component)
+record Pos { x: F32; y: F32 }
+
+@derive(Component)
+record Vel { x: F32; y: F32 }
+
+fn wrap(x: F32) -> F32 {
+    x - 1000000000.0f32
+}
+
+export system Wrapper implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        for i in 0..ROWS {
+            let id = cx.world.create()
+            cx.world.set(id, Pos { x: i as F32, y: 0.0f32 })
+            cx.world.set(id, Vel { x: 1.0f32, y: 0.5f32 })
+        }
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            if p.x + v.x > 1000000000.0f32 {
+                frame.world.set(id, Pos { x: wrap(p.x), y: p.y })
+            }
+        }
+    }
+}
+"#;
+
 /// What a warm tick of a `for` over a query setting its rows allocates,
 /// over `rows` rows.
 fn mover_allocations(rows: usize) -> u64 {
+    loop_allocations(MOVER, rows, 1)
+}
+
+/// What a warm tick of the system `source` allocates over `rows` rows,
+/// its module holding `kernels` column kernels.
+fn loop_allocations(source: &str, rows: usize, kernels: usize) -> u64 {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
         language: None,
         ..Default::default()
     };
-    let source = MOVER.replace("ROWS", &rows.to_string());
+    let source = source.replace("ROWS", &rows.to_string());
     let compiled = compile_file_for(&source, &origin, viso_game::natives(), Default::default());
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = Rc::new(compiled.behavior.bytecode().expect("bytecode"));
-    assert_eq!(module.kernels().len(), 1, "the loop is the query's update");
+    assert_eq!(module.kernels().len(), kernels, "the loop's kernels");
     let budget = Budget {
         native_calls: u32::MAX,
         instructions: 1 << 32,
@@ -310,6 +351,18 @@ fn mover_allocations(rows: usize) -> u64 {
 #[test]
 fn a_row_loop_allocates_nothing_per_row() {
     let (few, many) = (mover_allocations(8), mover_allocations(100_000));
+    println!("{few} allocations a tick over 8 rows, {many} over 100k");
+    assert!(many <= few, "{few} over 8 rows, {many} over 100k");
+}
+
+/// A loop no kernel runs walks a cursor that builds no row: a tick
+/// allocates the same over 8 rows as over 100k.
+#[test]
+fn a_cursor_loop_allocates_nothing_per_row() {
+    let (few, many) = (
+        loop_allocations(WRAPPER, 8, 0),
+        loop_allocations(WRAPPER, 100_000, 0),
+    );
     println!("{few} allocations a tick over 8 rows, {many} over 100k");
     assert!(many <= few, "{few} over 8 rows, {many} over 100k");
 }

@@ -58,6 +58,7 @@ use alloc::sync::Arc;
 mod activity;
 mod bodies;
 pub(crate) mod components;
+mod cursor;
 mod handle;
 mod query;
 mod records;
@@ -76,6 +77,7 @@ pub use components::{
     Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
     NOBODY, Parent, Tags, Transform, Velocity,
 };
+pub(crate) use cursor::CURSOR_METHODS;
 pub(crate) use handle::PHYSICS;
 pub use handle::WorldPhysics;
 pub(crate) use query::QUERY_METHODS;
@@ -701,6 +703,8 @@ pub struct GameWorld {
     /// `update`'s tables and where each one's rows are new from, kept for
     /// their buffers.
     update_tables: RefCell<Vec<u32>>,
+    /// The walks of the cursors `for` loops dropped, buffers kept.
+    cursor_walks: RefCell<Vec<cursor::Walk>>,
     update_sinces: RefCell<Vec<Option<crate::storage::Stamp>>>,
     /// How the default writer sets the regions' activity, if it does.
     activity: Cell<Option<ActivityConfig>>,
@@ -837,6 +841,7 @@ impl GameWorld {
             event_ticks: Cell::new(1),
             query_tables: RefCell::default(),
             update_tables: RefCell::default(),
+            cursor_walks: RefCell::default(),
             update_sinces: RefCell::default(),
             activity: Cell::new(None),
             breaks: RefCell::default(),

@@ -118,6 +118,10 @@ pub fn write(libraries: &[&NativeLibrary]) -> Result<String, String> {
                 w.string(l.set);
                 w.end_object();
             }
+            if let Some(cursor) = ty.cursor {
+                w.name("cursor");
+                w.string(cursor);
+            }
             if !ty.payloads.is_empty() {
                 w.name("payloads");
                 w.begin_array();
@@ -245,6 +249,10 @@ fn function(f: &NativeFunction) -> String {
     // Written only when set, so a schema predating it reads the same.
     if f.realtime_bound {
         w.name("realtime_bound");
+        w.bool(true);
+    }
+    if f.internal {
+        w.name("internal");
         w.bool(true);
     }
     w.end_object();
@@ -814,6 +822,7 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
         presentation: flag(json, "presentation")?,
         debug_draw: flag(json, "debug_draw")?,
         realtime_bound: optional_flag(json, "realtime_bound")?,
+        internal: optional_flag(json, "internal")?,
         call: unlinked,
     })
 }
@@ -891,6 +900,10 @@ fn native_type(json: &JsonValue) -> Result<NativeType, String> {
                 update: leak(string(l, "update")?),
                 set: leak(string(l, "set")?),
             }),
+        },
+        cursor: match json.get("cursor") {
+            None => None,
+            Some(_) => Some(leak(string(json, "cursor")?)),
         },
     })
 }

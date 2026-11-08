@@ -36,14 +36,14 @@ use crate::storage::{Activities, ComponentId, FieldKind, Stamp, Store, TableId};
 /// A query of `.vs` component records: the records each row holds, in the
 /// query's order, and the filters.
 pub struct GameQuery {
-    world: Obj<GameWorld>,
+    pub(super) world: Obj<GameWorld>,
     /// Shared by the queries filtered from it: a filter copies none.
-    reads: Rc<[(ComponentId, Rc<RecordLayout>)]>,
+    pub(super) reads: Rc<[(ComponentId, Rc<RecordLayout>)]>,
     with: Rc<[ComponentId]>,
     without: Rc<[ComponentId]>,
     /// The tag bits a kept row carries all of.
     tag: Option<u64>,
-    changed: bool,
+    pub(super) changed: bool,
     /// Whether it yields the rows of every region, active or not.
     all_regions: bool,
     /// The box a kept row is placed within.
@@ -92,7 +92,7 @@ impl GameQuery {
     /// order, and where its rows are new from for `changed`: `None` when
     /// all of them are, as on the hook's first run, or for a region it last
     /// yielded longer ago than the activities tell.
-    fn each_table(&self, store: &Store, mut f: impl FnMut(TableId, Option<Stamp>)) {
+    pub(super) fn each_table(&self, store: &Store, mut f: impl FnMut(TableId, Option<Stamp>)) {
         let tables = self.matched(store);
         let now = self.world.now();
         let (every, offset) = self.world.hook_rate.get();
@@ -124,7 +124,7 @@ impl GameQuery {
     /// Whether a row of page `p` of `t` may be kept: the page's cached
     /// bounds meet the box, if the query has one; an unplaced table's
     /// rows are never within it.
-    fn keeps_page(&self, store: &Store, t: TableId, p: usize) -> bool {
+    pub(super) fn keeps_page(&self, store: &Store, t: TableId, p: usize) -> bool {
         let Some((min, max)) = self.within else {
             return true;
         };
@@ -139,7 +139,14 @@ impl GameQuery {
 
     /// Whether row `r` of page `p` of `t` is kept by the row filters,
     /// `since` where `t`'s rows are new from.
-    fn keeps(&self, store: &Store, t: TableId, p: usize, r: usize, since: Option<Stamp>) -> bool {
+    pub(super) fn keeps(
+        &self,
+        store: &Store,
+        t: TableId,
+        p: usize,
+        r: usize,
+        since: Option<Stamp>,
+    ) -> bool {
         if let Some((min, max)) = self.within {
             let placing = self.world.ids.placing();
             let raw = &store.tables[t.0 as usize];
@@ -170,7 +177,7 @@ impl GameQuery {
     }
 
     /// Makes the components `changed` compares tracked.
-    fn track(&self) {
+    pub(super) fn track(&self) {
         let mut store = self.world.store.borrow_mut();
         for (c, _) in self.reads.iter() {
             store.track(*c);
@@ -664,7 +671,7 @@ pub(super) const QUERY: NativeFunction = world(
 );
 
 /// A query's methods.
-pub(crate) static QUERY_METHODS: [NativeFunction; 9] = [
+pub(crate) static QUERY_METHODS: [NativeFunction; 10] = [
     world(
         viso_behavior::native!(fn "with" |_cx, this: Obj<GameQuery>, key: TypeKey<0>| -> Applied<GameQuery, TypeArg<0>> {
             let (c, _) = this.world.component_of(key.0)?;
@@ -714,4 +721,5 @@ pub(crate) static QUERY_METHODS: [NativeFunction; 9] = [
         })
         .generic(RESULT),
     ),
+    super::cursor::CURSOR,
 ];

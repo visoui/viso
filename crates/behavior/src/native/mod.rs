@@ -434,6 +434,9 @@ pub struct NativeFunction {
     /// Whether its result is fixed for the block a realtime hook runs on, so
     /// a realtime loop may be bounded by it.
     pub realtime_bound: bool,
+    /// Whether only the compiler calls it: source names it nowhere, and
+    /// lookups by source path or method name do not find it.
+    pub internal: bool,
     /// The Rust implementation.
     pub call: Thunk,
 }
@@ -466,6 +469,7 @@ impl NativeFunction {
             presentation: false,
             debug_draw: false,
             realtime_bound: false,
+            internal: false,
             call,
         }
     }
@@ -548,6 +552,12 @@ impl NativeFunction {
     /// realtime loop may be bounded by it.
     pub const fn realtime_bound(mut self) -> NativeFunction {
         self.realtime_bound = true;
+        self
+    }
+
+    /// Makes it callable only by the compiler ([`NativeFunction::internal`]).
+    pub const fn internal(mut self) -> NativeFunction {
+        self.internal = true;
         self
     }
 
@@ -673,6 +683,9 @@ pub struct NativeType {
     /// How a `for` loop that only writes each row's own records runs as a
     /// column kernel ([`NativeType::looped_by`]), if it may.
     pub row_loop: Option<RowLoop>,
+    /// The internal method opening a cursor over the rows a `for` loop walks
+    /// ([`NativeType::cursored_by`]), if any.
+    pub cursor: Option<&'static str>,
 }
 
 /// A `for (id, row) in handle` loop whose body only computes and writes the
@@ -704,6 +717,7 @@ impl NativeType {
             methods,
             iter: None,
             row_loop: None,
+            cursor: None,
         }
     }
 
@@ -723,6 +737,7 @@ impl NativeType {
             methods,
             iter: None,
             row_loop: None,
+            cursor: None,
         }
     }
 
@@ -745,6 +760,7 @@ impl NativeType {
             methods,
             iter: None,
             row_loop: None,
+            cursor: None,
         }
     }
 
@@ -779,6 +795,7 @@ impl NativeType {
             methods: &[],
             iter: None,
             row_loop: None,
+            cursor: None,
         }
     }
 
@@ -821,6 +838,19 @@ impl NativeType {
     /// a kernel closure ([`RowLoop`]).
     pub const fn looped_by(mut self, update: &'static str, set: &'static str) -> NativeType {
         self.row_loop = Some(RowLoop { update, set });
+        self
+    }
+
+    /// Makes a `for (id, row) in handle` loop that no kernel runs walk the
+    /// rows through a cursor rather than a list of them: the internal method
+    /// `method`, taking only the receiver, opens a cursor handle whose
+    /// internal methods are `next() -> Bool`, moving to the next row and
+    /// telling whether there is one, `id()`, the row's entity, `field(code)`,
+    /// a field of a record of the row, and `part(k)`, the row's `k`th record.
+    /// A `code` is `k | field << 8 | lane << 24`: `lane` is `0` for the
+    /// whole field, or one more than the index of the vector lane it reads.
+    pub const fn cursored_by(mut self, method: &'static str) -> NativeType {
+        self.cursor = Some(method);
         self
     }
 

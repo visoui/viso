@@ -145,7 +145,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Lowers a loop statement's body in a fresh loop context.
-    fn loop_body(&mut self, stmt: &SyntaxNode) -> Lower<LoopCx> {
+    pub(super) fn loop_body(&mut self, stmt: &SyntaxNode) -> Lower<LoopCx> {
         self.frame().loops.push(LoopCx::default());
         let lowered = match child_of(stmt, SyntaxKind::Block) {
             Some(block) => self.block(&block, false).map(|_| ()),
@@ -157,7 +157,7 @@ impl Lowerer<'_, '_> {
 
     /// Points a finished loop's `continue`s at `next` and its `break`s and `exits`
     /// past it.
-    fn close_loop(&mut self, cx: LoopCx, next: u32, exits: &[usize]) {
+    pub(super) fn close_loop(&mut self, cx: LoopCx, next: u32, exits: &[usize]) {
         for at in &cx.continues {
             self.patch(*at, next);
         }
@@ -177,7 +177,9 @@ impl Lowerer<'_, '_> {
         let mut ty = self.ty(&iterable)?;
         let mut walked = None;
         if let Some((entry, elem)) = self.cx.native_iteration(&ty) {
-            if self.row_loop(stmt, &iterable, &pattern, &ty)? {
+            if self.row_loop(stmt, &iterable, &pattern, &ty)?
+                || self.cursor_loop(stmt, &iterable, &pattern, &ty)?
+            {
                 return Ok(());
             }
             // A handle a `for` walks through the list its method returns.

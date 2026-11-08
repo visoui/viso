@@ -2439,6 +2439,7 @@ impl<'a> ModulePass<'a> {
             .natives
             .functions()
             .iter()
+            .filter(|f| !f.function.internal)
             .map(|f| &*f.path)
             .chain(self.natives.types().iter().map(|t| &*t.path))
             .filter_map(|p| p.strip_prefix(parent)?.strip_prefix("::"))

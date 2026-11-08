@@ -130,6 +130,80 @@ export system Move implements Startup + FixedUpdate {
 }
 "#;
 
+/// Loops a kernel cannot run, walking their queries' cursors: a `continue`,
+/// a `break`, a write before the reads (which see the row as the loop
+/// began), a lane of a vector field, a part a closure captures, a dropped
+/// id and part, and a loop inside another.
+const BY_CURSOR: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let mut sum = 0
+        let mut seen = 0
+        for (id, (p, s)) in frame.world.query::<(Pos, Spin)>() {
+            if s.n % 5 == 0 {
+                continue
+            }
+            frame.world.set(id, Pos { x: p.x + s.at.y, y: p.y })
+            frame.world.set(id, Spin { at: s.at, rate: s.rate, on: s.on, n: s.n + 3 })
+            let scale = |k: I64| k * (s.n % 7)
+            sum = sum + (p.x as I64) + scale(s.n)
+            seen = seen + 1
+            if seen == 200 {
+                break
+            }
+        }
+        for (_, v) in frame.world.query::<Vel>() {
+            if v.x > 100.0f32 {
+                for (id, _) in frame.world.query::<Pos>() {
+                    frame.world.set(id, Seen { n: 0 })
+                }
+            }
+        }
+        for (id, p) in frame.world.query::<Pos>() {
+            if p.x < 1.0f32 {
+                frame.world.set(id, Seen { n: sum + seen })
+            }
+        }
+    }
+}
+"#;
+
+/// The same, through `each` and `get`.
+const BY_EACH: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        let mut sum = 0
+        let mut seen = 0
+        for (id, s) in frame.world.each::<Spin>() {
+            if s.n % 5 == 0 {
+                continue
+            }
+            let p = match frame.world.get::<Pos>(id) {
+                Option::Some(p) => p,
+                Option::None => Pos { x: 0.0f32, y: 0.0f32 },
+            }
+            frame.world.set(id, Pos { x: p.x + s.at.y, y: p.y })
+            frame.world.set(id, Spin { at: s.at, rate: s.rate, on: s.on, n: s.n + 3 })
+            let scale = |k: I64| k * (s.n % 7)
+            sum = sum + (p.x as I64) + scale(s.n)
+            seen = seen + 1
+            if seen == 200 {
+                break
+            }
+        }
+        for (id, p) in frame.world.each::<Pos>() {
+            if p.x < 1.0f32 {
+                frame.world.set(id, Seen { n: sum + seen })
+            }
+        }
+    }
+}
+"#;
+
 fn origin() -> Origin {
     Origin {
         package: "app".to_owned(),
@@ -438,4 +512,47 @@ fn a_kernel_fault_undoes_the_hook() {
     assert!(message.contains("overflowed"), "{message}");
     // The first update of the faulting hook is undone too.
     assert_eq!(records(&game.world().store(), "main::Pos"), before);
+}
+
+#[test]
+fn a_cursor_loop_reads_the_rows_as_the_loop_began() {
+    let cursor = module(BY_CURSOR);
+    assert_eq!(cursor.kernels().len(), 0);
+    let imports: Vec<&str> = cursor.natives().iter().map(|n| &*n.path).collect();
+    assert!(
+        imports.contains(&"viso::game::QueryCursor::next"),
+        "{imports:?}"
+    );
+    assert!(!imports.contains(&"viso::game::Query::rows"), "{imports:?}");
+    let mut games = [game(BY_CURSOR), game(BY_EACH)];
+    for _ in 0..4 {
+        for g in &mut games {
+            g.step(1);
+            faults(g);
+        }
+        for name in ["main::Pos", "main::Spin", "main::Seen"] {
+            let a = records(&games[0].world().store(), name);
+            assert_eq!(a, records(&games[1].world().store(), name), "{name}");
+        }
+    }
+    let seen = records(&games[0].world().store(), "main::Seen");
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].1[0] > 200, "{seen:?}");
+}
+
+#[test]
+fn source_cannot_open_a_cursor() {
+    let errors = errors(
+        r#"
+export system Peek implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        let c = frame.world.query::<Pos>().cursor([0])
+    }
+}
+"#,
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("no method `cursor`")),
+        "{errors:?}"
+    );
 }

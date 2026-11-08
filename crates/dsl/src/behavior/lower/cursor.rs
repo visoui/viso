@@ -1,0 +1,382 @@
+//! A `for (id, parts) in handle` loop no column kernel runs, over a handle
+//! that walks its rows with a cursor ([`NativeType::cursored_by`]): each
+//! turn moves the cursor, and a field the body reads of a part, or a lane
+//! of a vector field, is read from the cursor rather than from a row built
+//! for it. A part the body uses whole is read whole once a turn.
+//!
+//! [`NativeType::cursored_by`]: viso_behavior::native::NativeType::cursored_by
+
+use viso_behavior::native::{NativeEntry, SchemaTy};
+
+use super::super::ir::{Const, Inst, Reg};
+use super::{Lower, Lowerer};
+use crate::ast::{AstNode, CallExpr, Expr, FieldExpr};
+use crate::hir::Ty;
+use crate::hir::infer::body::child_of;
+use crate::hir::infer::pattern::name_token;
+use crate::resolve::{LocalSlot, Resolution, SymbolId};
+use crate::syntax::{SyntaxKind, SyntaxNode};
+
+/// The lane of a code naming a part whole.
+const WHOLE: i128 = 0xff;
+
+/// A part of the row a cursor loop's body reads field by field.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorPart {
+    /// The register holding the row's aggregate.
+    row: Reg,
+    /// The part's index in the row.
+    part: u8,
+    /// The part's record.
+    record: SymbolId,
+}
+
+/// What a cursor loop binds.
+struct CursorPlan<'n> {
+    open: &'n NativeEntry,
+    next: &'n NativeEntry,
+    /// The id's local, unless the pattern drops it.
+    id: Option<LocalSlot>,
+    /// Each named part: its local, its index and its record.
+    parts: Vec<(LocalSlot, u8, SymbolId)>,
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Lowers the `for` statement `stmt` over the handle `iterable` of type
+    /// `ty` as a walk of the handle's cursor when the handle has one and the
+    /// pattern names the id and the row's records, returning whether it
+    /// did. When it does not, nothing is emitted.
+    pub(super) fn cursor_loop(
+        &mut self,
+        stmt: &SyntaxNode,
+        iterable: &Expr,
+        pattern: &SyntaxNode,
+        ty: &Ty,
+    ) -> Lower<bool> {
+        let Some(plan) = self.cursor_plan(stmt, pattern, ty) else {
+            return Ok(false);
+        };
+        let Some(block) = child_of(stmt, SyntaxKind::Block) else {
+            return Ok(false);
+        };
+        let row = self.reg();
+        // The values the row holds after whether it is on one and its
+        // entity: each part used whole, then each field read.
+        let mut codes = Vec::new();
+        let mut whole = Vec::new();
+        for &(slot, part, record) in &plan.parts {
+            if self.used_whole(&block, slot) {
+                whole.push((slot, codes.len()));
+                codes.push(i128::from(part) | WHOLE << 24);
+            } else {
+                self.frame()
+                    .cursor_parts
+                    .insert(slot, CursorPart { row, part, record });
+            }
+        }
+        let reads: Vec<SyntaxNode> = block
+            .descendants()
+            .into_iter()
+            .filter(|n| n.kind() == SyntaxKind::FieldExpr && !in_closure(n, &block))
+            .collect();
+        for node in &reads {
+            let Some((_, code)) = self.cursor_code(node) else {
+                continue;
+            };
+            // A lane read takes the field read it is over.
+            let taken = node
+                .parent()
+                .filter(|p| p.kind() == SyntaxKind::FieldExpr)
+                .is_some_and(|p| self.cursor_code(&p).is_some());
+            if !taken && !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        for (i, code) in codes.iter().enumerate() {
+            self.frame().cursor_reads.insert((row, *code), i as u32 + 2);
+        }
+        let handle = self.expr(iterable)?;
+        let items = codes
+            .iter()
+            .map(|c| self.constant(Const::Int(*c)))
+            .collect();
+        let list = self.reg();
+        self.emit(Inst::List { dst: list, items });
+        let cursor = self.reg();
+        let open = self.b.native(plan.open);
+        self.emit(Inst::Native {
+            dst: cursor,
+            import: open,
+            args: vec![handle, list],
+        });
+        let next = self.b.native(plan.next);
+        let top = self.here();
+        // Nothing else holds the row the cursor fills in place.
+        self.emit(Inst::Const {
+            dst: row,
+            value: Const::Unit,
+        });
+        self.emit(Inst::Native {
+            dst: row,
+            import: next,
+            args: vec![cursor],
+        });
+        let more = self.reg();
+        self.emit(Inst::Field {
+            dst: more,
+            src: row,
+            index: 0,
+        });
+        let exit = self.jump_if(more, false);
+        if let Some(slot) = plan.id {
+            let dst = self.reg();
+            self.emit(Inst::Field {
+                dst,
+                src: row,
+                index: 1,
+            });
+            self.bind(slot, dst, true);
+        }
+        for &(slot, at) in &whole {
+            let dst = self.reg();
+            self.emit(Inst::Field {
+                dst,
+                src: row,
+                index: at as u32 + 2,
+            });
+            self.bind(slot, dst, true);
+        }
+        let body = self.loop_body(stmt);
+        for (slot, ..) in &plan.parts {
+            self.frame().cursor_parts.remove(slot);
+        }
+        for code in &codes {
+            self.frame().cursor_reads.remove(&(row, *code));
+        }
+        let cx = body?;
+        self.emit(Inst::Jump { target: top });
+        self.close_loop(cx, top, &[exit]);
+        Ok(true)
+    }
+
+    /// The field read `node` taken from a cursor loop's row, when it reads
+    /// a field of a part the loop reads field by field, or a lane of a
+    /// vector field of one.
+    pub(super) fn cursor_field(&mut self, node: &SyntaxNode) -> Option<Reg> {
+        if self.frame().cursor_parts.is_empty() {
+            return None;
+        }
+        let (row, code) = self.cursor_code(node)?;
+        let index = *self.frame().cursor_reads.get(&(row, code))?;
+        let dst = self.reg();
+        self.emit(Inst::Field {
+            dst,
+            src: row,
+            index,
+        });
+        Some(dst)
+    }
+
+    /// The row and code ([`NativeType::cursored_by`]
+    /// (viso_behavior::native::NativeType::cursored_by)) of the field read
+    /// `node`, when it is one a cursor loop's row may hold.
+    fn cursor_code(&mut self, node: &SyntaxNode) -> Option<(Reg, i128)> {
+        let field = FieldExpr::cast(node.clone())?;
+        if is_callee(node) || self.cx.native_call(node.text_range()).is_some() {
+            return None;
+        }
+        let recv = field.receiver()?;
+        let name = field.field()?.text();
+        let name = name.trim_start_matches("r#");
+        if let Some(part) = self.cursor_part(&recv) {
+            let index = self
+                .field_index(&Ty::Named(part.record, Vec::new()), name)
+                .ok()?;
+            return Some((part.row, i128::from(part.part) | i128::from(index) << 8));
+        }
+        let inner = FieldExpr::cast(recv.syntax().clone())?;
+        let part = self.cursor_part(&inner.receiver()?)?;
+        if self.cx.native_call(inner.syntax().text_range()).is_some() {
+            return None;
+        }
+        let vector = self.ty(&recv).ok()?;
+        if !self.is_lanes(&vector) {
+            return None;
+        }
+        let inner_name = inner.field()?.text();
+        let record = Ty::Named(part.record, Vec::new());
+        let index = self
+            .field_index(&record, inner_name.trim_start_matches("r#"))
+            .ok()?;
+        let lane = self.field_index(&vector, name).ok()?;
+        Some((
+            part.row,
+            i128::from(part.part) | i128::from(index) << 8 | i128::from(lane + 1) << 24,
+        ))
+    }
+
+    /// The cursor part `e` names, if it is one.
+    fn cursor_part(&mut self, e: &Expr) -> Option<CursorPart> {
+        let slot = self.local_of(e)?;
+        self.frame().cursor_parts.get(&slot).copied()
+    }
+
+    /// Whether `ty` is a native value type of `F32` lanes: a vector a
+    /// component field stores lane by lane.
+    fn is_lanes(&self, ty: &Ty) -> bool {
+        let Ty::Native(id, _) = ty else {
+            return false;
+        };
+        self.env
+            .natives()
+            .and_then(|n| n.ty_by_id(*id))
+            .is_some_and(|t| {
+                t.ty.value
+                    && !t.ty.fields.is_empty()
+                    && t.ty.fields.iter().all(|f| matches!(f.ty, SchemaTy::F32))
+            })
+    }
+
+    /// The cursor loop `stmt` is when its handle walks a cursor and its
+    /// pattern is `(id, parts)`: `id` a name or `_`, `parts` a name (or `_`)
+    /// for a row of one record, a tuple of them for a tuple of records.
+    fn cursor_plan(
+        &self,
+        stmt: &SyntaxNode,
+        pattern: &SyntaxNode,
+        ty: &Ty,
+    ) -> Option<CursorPlan<'a>> {
+        let Ty::Native(id, targs) = ty else {
+            return None;
+        };
+        let natives = self.env.natives()?;
+        let handle = natives.ty_by_id(*id)?;
+        let method = handle.ty.cursor?;
+        let open = natives.internal_function(&format!("{}::{method}", handle.path))?;
+        let SchemaTy::Applied(cursor, _) = open.function.ret else {
+            return None;
+        };
+        let next = natives.internal_function(&format!("{cursor}::next"))?;
+        let (rows, tuple) = self.records(targs.first()?)?;
+        let pair = super::rows::unwrap(pattern);
+        if pair.kind() != SyntaxKind::TuplePattern {
+            return None;
+        }
+        let [id_pattern, parts] = &pair.children()[..] else {
+            return None;
+        };
+        let id = match self.binding(id_pattern)? {
+            Binding::Slot(slot) => Some(slot),
+            Binding::Dropped => None,
+        };
+        let parts = super::rows::unwrap(parts);
+        let names: Vec<SyntaxNode> = match (tuple, parts.kind()) {
+            (true, SyntaxKind::TuplePattern) => parts.children(),
+            (false, SyntaxKind::IdentPattern | SyntaxKind::WildcardPattern) => vec![parts],
+            _ => return None,
+        };
+        if names.len() != rows.len() || child_of(stmt, SyntaxKind::Block).is_none() {
+            return None;
+        }
+        let mut bound = Vec::new();
+        for (k, (name, &record)) in names.iter().zip(&rows).enumerate() {
+            if let Binding::Slot(slot) = self.binding(name)? {
+                bound.push((slot, u8::try_from(k).ok()?, record));
+            }
+        }
+        Some(CursorPlan {
+            open,
+            next,
+            id,
+            parts: bound,
+        })
+    }
+
+    /// What the name or wildcard pattern `pattern` binds.
+    fn binding(&self, pattern: &SyntaxNode) -> Option<Binding> {
+        let pattern = super::rows::unwrap(pattern);
+        match pattern.kind() {
+            SyntaxKind::WildcardPattern => Some(Binding::Dropped),
+            SyntaxKind::IdentPattern => {
+                match self.cx.resolution_at(name_token(&pattern)?.text_range())? {
+                    Resolution::Local(slot) => Some(Binding::Slot(slot)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `block` uses the part `slot` other than reading a field of
+    /// it outside a closure: a part used whole is read whole.
+    fn used_whole(&self, block: &SyntaxNode, slot: LocalSlot) -> bool {
+        block
+            .descendants()
+            .iter()
+            .filter(|n| n.kind() == SyntaxKind::PathExpr)
+            .filter(|n| Expr::cast((*n).clone()).is_some_and(|e| self.local_of(&e) == Some(slot)))
+            .any(|n| !read_by_field(n, block))
+    }
+}
+
+/// Whether `node` is the callee of a call: a method's, which reads its
+/// receiver whole.
+fn is_callee(node: &SyntaxNode) -> bool {
+    node.parent()
+        .and_then(CallExpr::cast)
+        .and_then(|call| call.callee())
+        .is_some_and(|c| c.syntax() == node)
+}
+
+/// Whether `node`, in `block`, sits inside a closure there.
+fn in_closure(node: &SyntaxNode, block: &SyntaxNode) -> bool {
+    let mut at = node.clone();
+    while let Some(up) = at.parent() {
+        if up == *block {
+            return false;
+        }
+        if up.kind() == SyntaxKind::ClosureExpr {
+            return true;
+        }
+        at = up;
+    }
+    false
+}
+
+/// What a pattern of a cursor loop binds.
+enum Binding {
+    Slot(LocalSlot),
+    Dropped,
+}
+
+/// Whether the path expression `path` in `block` is the receiver of a
+/// field read, outside any closure, assignment target or method call.
+fn read_by_field(path: &SyntaxNode, block: &SyntaxNode) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(field) = FieldExpr::cast(parent.clone()) else {
+        return false;
+    };
+    if field.receiver().is_none_or(|r| r.syntax() != path) || is_callee(&parent) {
+        return false;
+    }
+    // The place an assignment writes.
+    let mut place = parent;
+    while let Some(up) = place.parent()
+        && matches!(up.kind(), SyntaxKind::FieldExpr | SyntaxKind::IndexExpr)
+    {
+        place = up;
+    }
+    if let Some(up) = place.parent()
+        && up.kind() == SyntaxKind::AssignStmt
+        && up
+            .children()
+            .into_iter()
+            .next()
+            .is_some_and(|first| first == place)
+    {
+        return false;
+    }
+    !in_closure(&place, block)
+}

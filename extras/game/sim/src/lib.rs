@@ -489,7 +489,11 @@ pub static GAME: NativeLibrary = NativeLibrary {
             .generic(&["T"])
             .borrowed()
             .iterated_by("rows")
-            .looped_by("update", "viso::game::GameWorld::set"),
+            .looped_by("update", "viso::game::GameWorld::set")
+            .cursored_by("cursor"),
+        NativeType::new("QueryCursor", &world::CURSOR_METHODS)
+            .generic(&["T"])
+            .borrowed(),
         NativeType::value("EntityId", &[]),
         NativeType::value("Bundle", &world::BUNDLE_METHODS),
         NativeType::enumeration("GameTag", GameTag::VARIANTS),

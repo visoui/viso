@@ -446,6 +446,15 @@ impl Tables {
         }
     }
 
+    /// Lets go of every node, keeping the list's buffer: read no table
+    /// until a `clone_from` fills it again.
+    pub(crate) fn release(&mut self) {
+        self.close();
+        for old in self.nodes.drain(..) {
+            give_back(&self.spare, old.into_arc());
+        }
+    }
+
     /// Hands `each` the hash of every region holding rows, by region: the
     /// one `hash` computes, once after each write to it.
     pub(crate) fn each_region_hash(

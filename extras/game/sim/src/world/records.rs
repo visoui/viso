@@ -184,7 +184,7 @@ fn write_field(kind: FieldKind, v: &Value, out: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-fn read_field(kind: FieldKind, at: &[u8]) -> Value {
+pub(super) fn read_field(kind: FieldKind, at: &[u8]) -> Value {
     let f32_at = |i: usize| {
         Value::Float(f64::from(f32::from_ne_bytes(
             at[i * 4..i * 4 + 4].try_into().expect("4 bytes"),
