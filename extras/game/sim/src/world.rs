@@ -49,6 +49,7 @@ use super::kit::Model;
 use super::kit::steer::{Control, Routes, Steer};
 use super::physics::{Arcade, Physics, PhysicsError, PhysicsStep, PhysicsSync, PhysicsWrite};
 use super::scene::SceneKey;
+use super::snapshot::EngineState;
 use crate::storage::{
     Commands, Component, ComponentId, RegionGrid, Resource, ResourceId, RowTemplate, Stamp, Store,
     TableId, Txn, UndoLog,
@@ -351,7 +352,16 @@ impl Bundle {
     pub fn turn(mut self, axis: Vec3, degrees: f32) -> Bundle {
         let length = axis.length();
         if length > 0.0 && length.is_finite() && degrees.is_finite() {
-            let by = Quat::from_axis_angle(axis * (1.0 / length), degrees.to_radians());
+            // `libm`'s sine and cosine: the same bits on every target.
+            let half = degrees.to_radians() * 0.5;
+            let (sin, cos) = libm::sincosf(half);
+            let a = axis * (sin / length);
+            let by = Quat {
+                x: a.x,
+                y: a.y,
+                z: a.z,
+                w: cos,
+            };
             let [x, y, z, w] = self.turn;
             let r = by.mul(Quat { x, y, z, w });
             self.turn = [r.x, r.y, r.z, r.w];
@@ -1036,30 +1046,52 @@ impl GameWorld {
         self.physics.borrow().fork()
     }
 
-    /// [`save_physics`](Self::save_physics) into `into`, keeping the bytes
-    /// it holds when the engine's are the same.
-    pub(super) fn save_physics_into(&self, into: &mut Option<Rc<[u8]>>) {
+    /// [`save_physics`](Self::save_physics) into `into`, reusing what it
+    /// holds: the engine's held state refilled in place when no other
+    /// snapshot shares it, its bytes kept when the engine's are the same.
+    pub(super) fn save_physics_into(&self, into: &mut Option<EngineState>) {
         let physics = self.physics.borrow();
+        if let Some(EngineState::Held(held)) = into
+            && let Some(held) = Rc::get_mut(held)
+            && physics.hold_into(held)
+        {
+            return;
+        }
+        if let Some(held) = physics.hold() {
+            *into = Some(EngineState::Held(Rc::from(held)));
+            return;
+        }
         let mut scratch = self.physics_scratch.borrow_mut();
         scratch.clear();
         if !physics.save_into(&mut scratch) {
             *into = None;
             return;
         }
-        if into.as_deref() == Some(&scratch[..]) {
+        let bytes = match into {
+            Some(EngineState::Bytes(bytes)) => bytes,
+            _ => {
+                *into = Some(EngineState::Bytes(Rc::from(&scratch[..])));
+                return;
+            }
+        };
+        if bytes[..] == scratch[..] {
             return;
         }
         // The bytes it held, when no other snapshot shares them and they
         // are as long, take the new ones in place.
-        match into.as_mut().and_then(Rc::get_mut) {
-            Some(bytes) if bytes.len() == scratch.len() => bytes.copy_from_slice(&scratch),
-            _ => *into = Some(Rc::from(&scratch[..])),
+        match Rc::get_mut(bytes) {
+            Some(held) if held.len() == scratch.len() => held.copy_from_slice(&scratch),
+            _ => *bytes = Rc::from(&scratch[..]),
         }
     }
 
     /// What the engine keeps between steps, `None` when it cannot save it.
-    pub(super) fn save_physics(&self) -> Option<Rc<[u8]>> {
-        self.physics.borrow().save().map(Into::into)
+    pub(super) fn save_physics(&self) -> Option<EngineState> {
+        let physics = self.physics.borrow();
+        match physics.hold() {
+            Some(held) => Some(EngineState::Held(Rc::from(held))),
+            None => physics.save().map(|bytes| EngineState::Bytes(bytes.into())),
+        }
     }
 
     /// The store: every entity and component, the resources and events.
@@ -1547,11 +1579,14 @@ impl GameWorld {
         &self,
         store: Store,
         rng: u64,
-        physics: Option<&[u8]>,
+        physics: Option<&EngineState>,
     ) -> Result<(), PhysicsError> {
         let loaded = {
             let mut engine = self.physics.borrow_mut();
-            let loaded = physics.map_or(Ok(()), |state| engine.load(state));
+            let loaded = physics.map_or(Ok(()), |state| match state {
+                EngineState::Bytes(bytes) => engine.load(bytes),
+                EngineState::Held(held) => engine.load_held(&**held),
+            });
             if physics.is_none() || loaded.is_err() {
                 *engine = engine.fork();
             }

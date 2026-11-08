@@ -1660,6 +1660,33 @@ pub(crate) fn hull_content_bytes(hull: &HullData) -> Vec<u8> {
     bytes
 }
 
+// PORT EXTENSION — not in upstream C. A zero's sign in a hull depends on
+// how the optimizer evaluated the products that made it (a release build
+// with LTO folds some to +0 that a debug build leaves -0), and moves no
+// result; adding +0 makes every zero +0, so a hull, its hash and its
+// snapshot bytes are the same in every build and on every target.
+fn canonical_zeros(hull: &mut HullData) {
+    let v = |v: &mut Vec3| {
+        v.x += 0.0;
+        v.y += 0.0;
+        v.z += 0.0;
+    };
+    v(&mut hull.aabb.lower_bound);
+    v(&mut hull.aabb.upper_bound);
+    hull.surface_area += 0.0;
+    hull.volume += 0.0;
+    hull.inner_radius += 0.0;
+    v(&mut hull.center);
+    v(&mut hull.central_inertia.cx);
+    v(&mut hull.central_inertia.cy);
+    v(&mut hull.central_inertia.cz);
+    hull.points.iter_mut().for_each(v);
+    for p in &mut hull.planes {
+        v(&mut p.normal);
+        p.offset += 0.0;
+    }
+}
+
 fn compute_hull_hash(hull: &HullData) -> u32 {
     non_zero_hash(crate::core::hash(HASH_INIT, &hull_content_bytes(hull)))
 }
@@ -2066,6 +2093,7 @@ pub fn create_hull(points: &[Vec3], max_vertex_count: i32) -> Option<Arc<HullDat
         return None;
     }
 
+    canonical_zeros(&mut hull);
     hull.hash = 0;
     hull.hash = compute_hull_hash(&hull);
 
@@ -2205,6 +2233,7 @@ pub fn clone_and_transform_hull(original: &HullData, transform: Transform, scale
         return None;
     }
 
+    canonical_zeros(&mut hull);
     hull.hash = 0;
     hull.hash = compute_hull_hash(&hull);
 
@@ -2487,6 +2516,7 @@ pub fn make_transformed_box_hull(hx: f32, hy: f32, hz: f32, transform: Transform
     hull.points[6] = transform_point(transform, vec3(-h.x, -h.y, -h.z));
     hull.points[7] = transform_point(transform, vec3(h.x, -h.y, -h.z));
 
+    canonical_zeros(&mut hull);
     hull.hash = 0;
     hull.hash = compute_hull_hash(&hull);
 

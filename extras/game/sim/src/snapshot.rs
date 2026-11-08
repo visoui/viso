@@ -11,12 +11,14 @@
 //! an engine that cannot save its state is degraded: it restores the bodies,
 //! and the engine starts afresh over them.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
+use super::physics::HeldPhysics;
 use super::storage::Store;
 
 use viso_behavior::StableId;
@@ -43,7 +45,7 @@ pub struct GameSnapshot {
     pub(super) blob: Option<Rc<[u8]>>,
     /// What the physics engine keeps between steps; `None` when it cannot
     /// save it, which makes the snapshot degraded.
-    pub(super) physics: Option<Rc<[u8]>>,
+    pub(super) physics: Option<EngineState>,
     pub(super) systems: Box<[SystemState]>,
     /// The data of the static cells resident in the revision, which the
     /// world keeps while the snapshot holds it; empty when decoded, whose
@@ -74,6 +76,56 @@ impl PartialEq for GameSnapshot {
             && self.physics == other.physics
             && self.systems == other.systems
             && self.world_bytes() == other.world_bytes()
+    }
+}
+
+/// What a snapshot keeps of the physics engine: the bytes it saved, or its
+/// state held in memory, encoded only when the snapshot is.
+#[derive(Clone)]
+pub(super) enum EngineState {
+    Bytes(Rc<[u8]>),
+    Held(Rc<dyn HeldPhysics>),
+}
+
+impl EngineState {
+    /// Its bytes: a held state encoded.
+    pub(super) fn bytes(&self) -> Cow<'_, [u8]> {
+        match self {
+            EngineState::Bytes(bytes) => Cow::Borrowed(bytes),
+            EngineState::Held(held) => {
+                let mut out = Vec::new();
+                held.encode(&mut out);
+                Cow::Owned(out)
+            }
+        }
+    }
+}
+
+impl EngineState {
+    /// Whether it is `other`'s, shared.
+    pub(super) fn shares(&self, other: &EngineState) -> bool {
+        match (self, other) {
+            (EngineState::Bytes(a), EngineState::Bytes(b)) => Rc::ptr_eq(a, b),
+            (EngineState::Held(a), EngineState::Held(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// The bytes of memory it holds.
+    pub(super) fn size(&self) -> usize {
+        match self {
+            EngineState::Bytes(bytes) => bytes.len(),
+            EngineState::Held(held) => held.size(),
+        }
+    }
+}
+
+impl PartialEq for EngineState {
+    fn eq(&self, other: &EngineState) -> bool {
+        match (self, other) {
+            _ if self.shares(other) => true,
+            _ => self.bytes() == other.bytes(),
+        }
     }
 }
 
@@ -135,6 +187,11 @@ impl GameSnapshot {
         self.physics.is_none()
     }
 
+    /// The physics engine's saved state, `None` when it cannot save it.
+    pub fn physics(&self) -> Option<Cow<'_, [u8]>> {
+        self.physics.as_ref().map(EngineState::bytes)
+    }
+
     /// Its world's revision.
     pub fn store(&self) -> &Store {
         &self.world
@@ -185,7 +242,7 @@ impl GameSnapshot {
         let (like, _) = super::world::fresh_store();
         let world = Store::adopt(&like, &blob)?;
         let physics = if dec.read_bool()? {
-            Some(Rc::from(dec.read_bytes()?))
+            Some(EngineState::Bytes(Rc::from(dec.read_bytes()?)))
         } else {
             None
         };
@@ -257,7 +314,7 @@ impl GameSnapshot {
     fn write_rest(&self, enc: &mut Encoder) {
         enc.write_bool(self.physics.is_some());
         if let Some(physics) = &self.physics {
-            enc.write_bytes(physics);
+            enc.write_bytes(&physics.bytes());
         }
         write_list(enc, &self.systems, |enc, system| {
             write_stable_id(enc, system.id);

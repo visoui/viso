@@ -136,8 +136,8 @@ pub use input::{InputSnapshot, MoveAxes, TickInput};
 pub use level::{BakeCache, BakeError, Baked, Level, LevelCell, NoCache, StaticBox, StaticCell};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{
-    Arcade, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsTier,
-    PhysicsWrite, QueryShape,
+    Arcade, HeldPhysics, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
+    PhysicsTier, PhysicsWrite, QueryShape,
 };
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};

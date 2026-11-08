@@ -13,6 +13,7 @@ use viso_box3d::recording::{RecBuffer, Recording};
 use viso_box3d::recording_replay::load_registry;
 use viso_box3d::shape::create_hull_shape;
 use viso_box3d::types::*;
+use viso_box3d::world_fork::{WorldState, world_load_state, world_save_state};
 use viso_box3d::world_snapshot::{deserialize_into_shell, serialize_world};
 
 fn pyramid(base: i32) -> (World, usize) {
@@ -47,7 +48,7 @@ fn main() {
     const DT: f32 = 1.0 / 60.0;
     const SUBSTEPS: i32 = 4;
     const RUNS: u32 = 100;
-    println!("bodies   step µs   save µs   save/step   bytes      load µs");
+    println!("bodies   step µs   save µs   save/step   bytes      load µs   fork µs   fork/step   fork load µs");
     for base in [20, 45, 90] {
         let (mut world, bodies) = pyramid(base);
         for _ in 0..60 {
@@ -81,9 +82,35 @@ fn main() {
             std::hint::black_box(&shell);
         }
         let load = started.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS);
+        let mut state = WorldState::default();
+        world_save_state(&world, &mut state);
+        let started = Instant::now();
+        for _ in 0..RUNS {
+            world_save_state(&world, &mut state);
+            std::hint::black_box(&state);
+        }
+        let fork = started.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS);
+        let mut shell = create_world(&default_world_def());
+        world_enable_sleeping(&mut shell, false);
+        let started = Instant::now();
+        for _ in 0..RUNS {
+            world_load_state(&mut shell, &state);
+            std::hint::black_box(&shell);
+        }
+        let fork_load = started.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS);
+        // The fork steps on as the world does.
+        for _ in 0..30 {
+            world_step(&mut world, DT, SUBSTEPS);
+            world_step(&mut shell, DT, SUBSTEPS);
+        }
+        let (mut a, mut b) = (WorldState::default(), WorldState::default());
+        world_save_state(&world, &mut a);
+        world_save_state(&shell, &mut b);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "the fork diverged");
         println!(
-            "{bodies:6}   {step:7.1}   {save:7.1}   {:8.1}%   {bytes:9}   {load:7.1}",
-            100.0 * save / step
+            "{bodies:6}   {step:7.1}   {save:7.1}   {:8.1}%   {bytes:9}   {load:7.1}   {fork:7.1}   {:8.1}%   {fork_load:7.1}",
+            100.0 * save / step,
+            100.0 * fork / step
         );
     }
 }

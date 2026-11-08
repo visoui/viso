@@ -490,7 +490,7 @@ impl Scheduler {
                 self.instances = instances;
                 self.epoch += 1;
                 self.forget_published_states();
-                let _ = self.world.restore(store, rng, physics.as_deref());
+                let _ = self.world.restore(store, rng, physics.as_ref());
                 let _ = self.bind_records();
                 self.systems.reset();
                 self.clock.rewind(tick);
@@ -687,11 +687,9 @@ impl Scheduler {
         self.persist = persist;
         let fault = self.faults.drain(faults..).next();
         self.restore_states(&started);
-        let _ = self.world.restore(
-            started.world.clone(),
-            started.rng,
-            started.physics.as_deref(),
-        );
+        let _ = self
+            .world
+            .restore(started.world.clone(), started.rng, started.physics.as_ref());
         self.clock.rewind(started.tick);
         self.commands = held;
         self.input = input;
@@ -1489,7 +1487,7 @@ impl Scheduler {
         self.epoch += 1;
         let loaded = self
             .world
-            .restore(store, snapshot.rng, snapshot.physics.as_deref());
+            .restore(store, snapshot.rng, snapshot.physics.as_ref());
         // A snapshot of this build shares the registry the records are bound
         // to: a rollback binds nothing again.
         let bound = self.world.records_bound() || self.bind_records().is_ok();

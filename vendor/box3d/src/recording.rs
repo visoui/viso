@@ -37,6 +37,11 @@ pub struct RecBuffer {
     pub data: Vec<u8>,
     pub count_only_size: usize,
     pub count_only: bool,
+    /// PORT EXTENSION: writes every zero float as +0. The sign of a zero in
+    /// the simulation state differs between the SIMD paths and builds
+    /// without changing any result; a buffer for comparing states (a hash
+    /// across peers on different targets) writes them alike.
+    pub canonical_zeros: bool,
 }
 
 impl RecBuffer {
@@ -99,11 +104,13 @@ impl RecBuffer {
 
     #[inline]
     pub fn w_f32(&mut self, v: f32) {
+        let v = if self.canonical_zeros { v + 0.0 } else { v };
         self.append(&v.to_le_bytes());
     }
 
     #[inline]
     pub fn w_f64(&mut self, v: f64) {
+        let v = if self.canonical_zeros { v + 0.0 } else { v };
         self.append(&v.to_le_bytes());
     }
 

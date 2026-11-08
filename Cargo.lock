@@ -3353,6 +3353,7 @@ dependencies = [
 name = "viso-game-rigid"
 version = "0.0.0"
 dependencies = [
+ "libm",
  "viso-behavior",
  "viso-box3d",
  "viso-dsl",

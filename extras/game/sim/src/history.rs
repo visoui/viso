@@ -179,8 +179,8 @@ impl History {
 /// The bytes `older` holds that `newer` does not share.
 fn held(older: &GameSnapshot, newer: &GameSnapshot) -> usize {
     let physics = match (&older.physics, &newer.physics) {
-        (Some(a), Some(b)) if alloc::rc::Rc::ptr_eq(a, b) => 0,
-        (Some(a), _) => a.len(),
+        (Some(a), Some(b)) if a.shares(b) => 0,
+        (Some(a), _) => a.size(),
         (None, _) => 0,
     };
     older.world.unshared_bytes(&newer.world) + physics

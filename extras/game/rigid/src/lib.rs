@@ -14,6 +14,7 @@
 //! runs unchanged.
 
 mod convert;
+mod save;
 mod server;
 
 use viso_game::{Plugin, PluginBuild};
@@ -27,10 +28,6 @@ pub struct RigidPhysics;
 impl Plugin for RigidPhysics {
     fn name(&self) -> &str {
         "rigid"
-    }
-
-    fn saves(&self) -> viso_game::Saves {
-        viso_game::Saves::Never
     }
 
     fn build(&self, game: &mut PluginBuild<'_>) {

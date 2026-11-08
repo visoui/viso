@@ -112,9 +112,46 @@ pub trait Physics: fmt::Debug {
         Err(PhysicsError::new("this engine keeps no state to restore"))
     }
 
+    /// What it keeps between steps, held in memory: a copy of its arrays,
+    /// for a snapshot taken every tick when encoding them costs too much.
+    /// `None` when it holds none, and a snapshot takes [`save`](Self::save)'s
+    /// bytes.
+    fn hold(&self) -> Option<Box<dyn HeldPhysics>> {
+        None
+    }
+
+    /// [`hold`](Self::hold) into `into`, reusing what it holds; false when
+    /// `into` is not a state it holds, and the snapshot holds anew.
+    fn hold_into(&self, into: &mut dyn HeldPhysics) -> bool {
+        let _ = into;
+        false
+    }
+
+    /// Puts back what [`hold`](Self::hold) kept.
+    ///
+    /// # Errors
+    ///
+    /// A state it does not hold, which leaves it as after
+    /// [`reset`](Self::reset).
+    fn load_held(&mut self, held: &dyn HeldPhysics) -> Result<(), PhysicsError> {
+        let _ = held;
+        Err(PhysicsError::new("this engine holds no state to restore"))
+    }
+
     /// A new engine of the same kind and settings, keeping nothing: the one
     /// a rebuilt game steps with.
     fn fork(&self) -> Box<dyn Physics>;
+}
+
+/// An engine's state held in memory by [`Physics::hold`]: its own type,
+/// which it downcasts to load.
+pub trait HeldPhysics: core::any::Any + fmt::Debug {
+    /// The bytes [`Physics::save`] writes for this state, for a snapshot
+    /// encoded or hashed.
+    fn encode(&self, out: &mut Vec<u8>);
+
+    /// The bytes of memory it holds, for a history's budget.
+    fn size(&self) -> usize;
 }
 
 /// The world as a server reads it at its sync.

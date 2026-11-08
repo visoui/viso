@@ -1,0 +1,330 @@
+//! The bytes of a [`Rigid`] server: its Box3D world's snapshot image and
+//! geometry registry, then what it knows of the game's entities and static
+//! cells. A world loaded from them steps on bit for bit as the saved one.
+
+use viso_box3d::body::{body_get_shape_count, body_get_shapes, body_set_user_data};
+use viso_box3d::id::{BodyId, ShapeId};
+use viso_box3d::physics_world::World;
+use viso_box3d::recording::{RecBuffer, Recording, write_registry};
+use viso_box3d::recording_replay::load_registry;
+use viso_box3d::shape::shape_set_user_data;
+use viso_box3d::world_fork::{WorldState, world_load_state};
+use viso_box3d::world_snapshot::{SNAP_FLAG_VALIDATION, deserialize_into_shell, serialize_world};
+use viso_game::{BodyKind, EntityId, HeldPhysics};
+
+use crate::convert::{STATIC, data};
+use crate::server::{Cell, Entry, new_world};
+
+const MAGIC: &[u8; 4] = b"RGD1";
+
+/// What a save holds besides the world.
+pub(crate) struct Saved {
+    pub(crate) world: World,
+    pub(crate) entries: Vec<Option<Entry>>,
+    pub(crate) live: Vec<u32>,
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) touching: Vec<(EntityId, EntityId)>,
+}
+
+/// A server's state held in memory: its world's arrays, cloned, and what
+/// it knows of the entities and cells.
+#[derive(Debug, Default)]
+pub(crate) struct Held {
+    pub(crate) world: WorldState,
+    pub(crate) entries: Vec<Option<Entry>>,
+    pub(crate) live: Vec<u32>,
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) touching: Vec<(EntityId, EntityId)>,
+}
+
+impl HeldPhysics for Held {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let mut world = new_world();
+        world_load_state(&mut world, &self.world);
+        write(
+            &world,
+            (&self.entries, &self.live, &self.cells, &self.touching),
+            out,
+        );
+    }
+
+    fn size(&self) -> usize {
+        // The world's arrays, roughly, by its bodies; and the entries.
+        let bodies = self.live.len() + self.cells.len();
+        bodies * HELD_BODY + self.entries.len() * core::mem::size_of::<Option<Entry>>()
+    }
+}
+
+/// About what a held world keeps per body: the encoded size, which its
+/// arrays come near.
+const HELD_BODY: usize = 2400;
+
+/// The parts of a server a save writes beside its world.
+pub(crate) type Parts<'a> = (
+    &'a [Option<Entry>],
+    &'a [u32],
+    &'a [Cell],
+    &'a [(EntityId, EntityId)],
+);
+
+/// Appends the bytes of a server's `world` and `parts` to `out`.
+pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
+    // Every zero written +0: the same state saves to the same bytes on
+    // every target and in every build, so peers hash alike.
+    let mut image = RecBuffer::new();
+    image.canonical_zeros = true;
+    let mut rec = Recording::new();
+    rec.buffer.canonical_zeros = true;
+    serialize_world(world, &mut image, &mut rec);
+    // The flags word of the image's header marks a debug build's: cleared,
+    // the bytes and the snapshot hash are the same in every build.
+    if let Some(flags) = image.data.get_mut(12) {
+        *flags &= !(SNAP_FLAG_VALIDATION as u8);
+    }
+    write_registry(&mut rec);
+    let mut w = Writer(out);
+    w.bytes(MAGIC);
+    w.blob(&image.data);
+    w.blob(&rec.buffer.data);
+    let (entries, live, cells, touching) = parts;
+    w.u32(live.len() as u32);
+    for &index in live {
+        w.u32(index);
+        let e = entries[index as usize].as_ref().expect("a live entry");
+        w.entity(e.id);
+        w.body(e.body);
+        w.u8(e.kind as u8);
+        for &b in e.collider.iter().chain(&e.at).chain(&e.turn).chain(&e.vel) {
+            w.u32(b);
+        }
+        for &f in e.pos.iter().chain(&e.speed).chain(&e.walk) {
+            w.f32(f);
+        }
+        w.f32(e.jump);
+        w.f32(e.floor_cos);
+        w.f32(e.step);
+        w.u8(u8::from(e.on_floor));
+        match e.ground {
+            Some((body, point)) => {
+                w.u8(1);
+                w.body(body);
+                for f in point {
+                    w.f32(f);
+                }
+            }
+            None => w.u8(0),
+        }
+    }
+    w.u32(cells.len() as u32);
+    for c in cells {
+        w.u64(c.hash);
+        w.u32(c.removed.len() as u32);
+        for &i in &c.removed {
+            w.u32(i);
+        }
+        w.body(c.body);
+    }
+    w.u32(touching.len() as u32);
+    for &(a, b) in touching {
+        w.entity(a);
+        w.entity(b);
+    }
+}
+
+/// The server `state` holds; `None` when it is not one this build saved.
+pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
+    let mut r = Reader(state);
+    if r.take(4)? != MAGIC {
+        return None;
+    }
+    let image = r.blob()?;
+    let registry = r.blob()?;
+    let mut world = fresh;
+    let rdr = load_registry(registry)?;
+    if !deserialize_into_shell(image, &mut world, &rdr) {
+        return None;
+    }
+    let mut entries: Vec<Option<Entry>> = Vec::new();
+    let count = r.u32()? as usize;
+    let mut live = Vec::with_capacity(count.min(state.len()));
+    for _ in 0..count {
+        let index = r.u32()?;
+        let id = r.entity()?;
+        let body = r.body()?;
+        let kind = BodyKind::from_index(i64::from(r.u8()?))?;
+        let mut collider = [0; 7];
+        let mut at = [0; 3];
+        let mut turn = [0; 4];
+        let mut vel = [0; 6];
+        for b in collider
+            .iter_mut()
+            .chain(&mut at)
+            .chain(&mut turn)
+            .chain(&mut vel)
+        {
+            *b = r.u32()?;
+        }
+        let mut pos = [0.0; 3];
+        let mut speed = [0.0; 3];
+        let mut walk = [0.0; 3];
+        for f in pos.iter_mut().chain(&mut speed).chain(&mut walk) {
+            *f = r.f32()?;
+        }
+        let (jump, floor_cos, step) = (r.f32()?, r.f32()?, r.f32()?);
+        let on_floor = r.u8()? != 0;
+        let ground = match r.u8()? {
+            0 => None,
+            _ => Some((r.body()?, [r.f32()?, r.f32()?, r.f32()?])),
+        };
+        if id.index() != index {
+            return None;
+        }
+        let i = index as usize;
+        if i >= entries.len() {
+            entries.resize(i + 1, None);
+        }
+        if entries[i].is_some() {
+            return None;
+        }
+        // The image keeps no user data: the bodies learn their entity again.
+        tag(&mut world, body, data(id));
+        entries[i] = Some(Entry {
+            id,
+            body,
+            kind,
+            collider,
+            at,
+            turn,
+            vel,
+            pos,
+            speed,
+            walk,
+            jump,
+            floor_cos,
+            step,
+            on_floor,
+            ground,
+        });
+        live.push(index);
+    }
+    let count = r.u32()? as usize;
+    let mut cells = Vec::with_capacity(count.min(state.len()));
+    for _ in 0..count {
+        let hash = r.u64()?;
+        let n = r.u32()? as usize;
+        let mut removed = Vec::with_capacity(n.min(state.len()));
+        for _ in 0..n {
+            removed.push(r.u32()?);
+        }
+        let body = r.body()?;
+        tag(&mut world, body, STATIC);
+        cells.push(Cell {
+            hash,
+            removed,
+            body,
+        });
+    }
+    let count = r.u32()? as usize;
+    let mut touching = Vec::with_capacity(count.min(state.len()));
+    for _ in 0..count {
+        touching.push((r.entity()?, r.entity()?));
+    }
+    r.0.is_empty().then_some(Saved {
+        world,
+        entries,
+        live,
+        cells,
+        touching,
+    })
+}
+
+/// Sets the user data of `body` and its shapes.
+fn tag(world: &mut World, body: BodyId, user: u64) {
+    if !viso_box3d::physics_world::body_is_valid(world, body) {
+        return;
+    }
+    body_set_user_data(world, body, user);
+    let mut shapes = vec![ShapeId::default(); body_get_shape_count(world, body) as usize];
+    body_get_shapes(world, body, &mut shapes);
+    for shape in shapes {
+        shape_set_user_data(world, shape, user);
+    }
+}
+
+struct Writer<'a>(&'a mut Vec<u8>);
+
+impl Writer<'_> {
+    fn bytes(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.u32((v + 0.0).to_bits());
+    }
+    fn blob(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.bytes(b);
+    }
+    fn entity(&mut self, id: EntityId) {
+        self.u32(id.index());
+        self.u32(id.generation());
+    }
+    fn body(&mut self, b: BodyId) {
+        self.bytes(&b.index1.to_le_bytes());
+        self.bytes(&b.world0.to_le_bytes());
+        self.bytes(&b.generation.to_le_bytes());
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(head)
+    }
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.array().map(u16::from_le_bytes)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_le_bytes)
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+    fn f32(&mut self) -> Option<f32> {
+        self.u32().map(f32::from_bits)
+    }
+    fn blob(&mut self) -> Option<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+    fn entity(&mut self) -> Option<EntityId> {
+        Some(EntityId::new(self.u32()?, self.u32()?))
+    }
+    fn body(&mut self) -> Option<BodyId> {
+        Some(BodyId {
+            index1: self.array().map(i32::from_le_bytes)?,
+            world0: self.u16()?,
+            generation: self.u16()?,
+        })
+    }
+}

@@ -1,7 +1,7 @@
 //! [`Rigid`]: the Box3D world and what it knows of the game's entities.
 
+use std::any::Any;
 use std::fmt;
-use std::sync::Arc;
 
 use viso_behavior::native::Determinism;
 use viso_box3d::body::{
@@ -25,16 +25,17 @@ use viso_box3d::types::{
     BodyType, Capsule, CollisionPlane, ShapeProxy, Sphere, default_body_def, default_query_filter,
     default_shape_def, default_world_def,
 };
-use viso_game::level::StaticCell;
+use viso_box3d::world_fork::{world_load_state, world_save_state};
 use viso_game::storage::{ComponentId, Stamp, Store};
 use viso_game::{
-    Body, BodyKind, Character, Collider, EntityId, GRAVITY, NOBODY, Parent, Physics, PhysicsHit,
-    PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, QueryShape, ResidentStatic, ShapeKind,
-    Transform, Velocity,
+    Body, BodyKind, Character, Collider, EntityId, GRAVITY, HeldPhysics, NOBODY, Parent, Physics,
+    PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, QueryShape,
+    ResidentStatic, ShapeKind, Transform, Velocity,
 };
 use viso_math::Vec3;
 
 use crate::convert::{STATIC, arr, bits, data, entity, quat, rot, v3};
+use crate::save::Held;
 
 /// The substeps of each step.
 const SUBSTEPS: i32 = 4;
@@ -58,38 +59,51 @@ struct Slide {
 
 /// What the server knows of one entity's body.
 #[derive(Debug, Clone)]
-struct Entry {
-    id: EntityId,
-    body: BodyId,
-    kind: BodyKind,
+pub(crate) struct Entry {
+    pub(crate) id: EntityId,
+    pub(crate) body: BodyId,
+    pub(crate) kind: BodyKind,
     /// Its collider as last read, by bits: half extents, shape, density,
     /// friction and bounce.
-    collider: [u32; 7],
+    pub(crate) collider: [u32; 7],
     /// Its transform and velocity as last read or written, by bits: a
     /// request differs from them.
-    at: [u32; 3],
-    turn: [u32; 4],
-    vel: [u32; 6],
+    pub(crate) at: [u32; 3],
+    pub(crate) turn: [u32; 4],
+    pub(crate) vel: [u32; 6],
     /// A character's own motion: where it stands, how fast it goes, this
     /// tick's walk and jump, how steep a floor may be, and whether it stands
     /// on one.
-    pos: [f32; 3],
-    speed: [f32; 3],
-    walk: [f32; 3],
-    jump: f32,
-    floor_cos: f32,
-    step: f32,
-    on_floor: bool,
+    pub(crate) pos: [f32; 3],
+    pub(crate) speed: [f32; 3],
+    pub(crate) walk: [f32; 3],
+    pub(crate) jump: f32,
+    pub(crate) floor_cos: f32,
+    pub(crate) step: f32,
+    pub(crate) on_floor: bool,
     /// The body it stands on and where, after the last step.
-    ground: Option<(BodyId, [f32; 3])>,
+    pub(crate) ground: Option<(BodyId, [f32; 3])>,
 }
 
-/// A resident static cell's body.
-#[derive(Debug)]
-struct Cell {
-    data: Arc<StaticCell>,
-    removed: viso_game::Removed,
-    body: BodyId,
+/// A resident static cell's body, known by its data's content hash: the
+/// same in a save, a held state and another game.
+#[derive(Debug, Clone)]
+pub(crate) struct Cell {
+    pub(crate) hash: u64,
+    /// Its boxes removed, ascending.
+    pub(crate) removed: Vec<u32>,
+    pub(crate) body: BodyId,
+}
+
+impl Cell {
+    fn is(&self, r: &ResidentStatic) -> bool {
+        self.hash == r.hash
+            && self
+                .removed
+                .iter()
+                .map(|&i| i as usize)
+                .eq(r.removed.iter())
+    }
 }
 
 /// The body component ids of the store a server last synced.
@@ -137,6 +151,9 @@ pub struct Rigid {
     /// The store's stamp after the last write-back; `None` until the first
     /// sync and after a reset, when the next sync reads everything.
     since: Option<Stamp>,
+    /// Whether its world was loaded since the last sync: the sync reads
+    /// every page against it rather than starting afresh.
+    loaded: bool,
     ids: Option<Ids>,
     /// The bodies in query order, and each entity index's place in it.
     order: Vec<EntityId>,
@@ -164,7 +181,7 @@ impl Default for Rigid {
     }
 }
 
-fn new_world() -> World {
+pub(crate) fn new_world() -> World {
     let mut def = default_world_def();
     def.gravity = v3([0.0, -GRAVITY, 0.0]);
     def.worker_count = 0;
@@ -181,6 +198,7 @@ impl Rigid {
             cells: Vec::new(),
             cells_epoch: None,
             since: None,
+            loaded: false,
             ids: None,
             order: Vec::new(),
             rank: Vec::new(),
@@ -189,6 +207,21 @@ impl Rigid {
             planes: Vec::new(),
             now: Vec::new(),
         }
+    }
+
+    /// What it knows of the entities and the cells, for a save.
+    fn parts(&self) -> crate::save::Parts<'_> {
+        (&self.entries, &self.live, &self.cells, &self.touching)
+    }
+
+    /// After a load: the next sync reads every page against what it loaded.
+    fn loaded(&mut self) {
+        self.began.clear();
+        self.order.clear();
+        self.rank.clear();
+        self.cells_epoch = None;
+        self.since = None;
+        self.loaded = true;
     }
 
     /// How many bodies its world holds for entities.
@@ -304,7 +337,7 @@ impl Rigid {
             if let Some(c) = character {
                 e.walk = c.walk.to_array();
                 e.jump = c.jump;
-                e.floor_cos = c.max_slope.cos();
+                e.floor_cos = libm::cosf(c.max_slope);
                 e.step = c.step_height;
             }
             return;
@@ -358,7 +391,7 @@ impl Rigid {
                 (
                     c.walk.to_array(),
                     c.jump,
-                    c.max_slope.cos(),
+                    libm::cosf(c.max_slope),
                     c.step_height,
                     c.on_floor,
                 )
@@ -393,10 +426,9 @@ impl Rigid {
             .map(Some)
             .collect();
         for r in statics {
-            let found = kept.iter_mut().find(|c| {
-                c.as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(&c.data, &r.data) && c.removed.same(&r.removed))
-            });
+            let found = kept
+                .iter_mut()
+                .find(|c| c.as_ref().is_some_and(|c| c.is(r)));
             if let Some(cell) = found.and_then(Option::take) {
                 self.cells.push(cell);
                 continue;
@@ -415,8 +447,8 @@ impl Rigid {
                 create_hull_shape(&mut self.world, body, &shape, &hull);
             }
             self.cells.push(Cell {
-                data: r.data.clone(),
-                removed: r.removed.clone(),
+                hash: r.hash,
+                removed: r.removed.iter().map(|i| i as u32).collect(),
                 body,
             });
         }
@@ -849,9 +881,10 @@ impl Physics for Rigid {
     }
 
     fn sync(&mut self, world: &PhysicsSync<'_>) {
-        if self.since.is_none() {
+        if self.since.is_none() && !self.loaded {
             self.clear();
         }
+        self.loaded = false;
         self.sync_cells(world.statics(), world.statics_epoch());
         self.read(world.store());
     }
@@ -1076,6 +1109,69 @@ impl Physics for Rigid {
     fn reset(&mut self) {
         self.since = None;
         self.cells_epoch = None;
+    }
+
+    fn save(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        crate::save::write(&self.world, self.parts(), &mut out);
+        Some(out)
+    }
+
+    fn save_into(&self, out: &mut Vec<u8>) -> bool {
+        crate::save::write(&self.world, self.parts(), out);
+        true
+    }
+
+    fn hold(&self) -> Option<Box<dyn HeldPhysics>> {
+        let mut held = Box::new(Held::default());
+        self.hold_into(&mut *held);
+        Some(held)
+    }
+
+    fn hold_into(&self, into: &mut dyn HeldPhysics) -> bool {
+        let Some(held) = (into as &mut dyn Any).downcast_mut::<Held>() else {
+            return false;
+        };
+        world_save_state(&self.world, &mut held.world);
+        held.entries.clone_from(&self.entries);
+        held.live.clone_from(&self.live);
+        held.cells.clone_from(&self.cells);
+        held.touching.clone_from(&self.touching);
+        true
+    }
+
+    fn load_held(&mut self, held: &dyn HeldPhysics) -> Result<(), PhysicsError> {
+        let Some(held) = (held as &dyn Any).downcast_ref::<Held>() else {
+            self.clear();
+            self.since = None;
+            return Err(PhysicsError::new("not a rigid world this server held"));
+        };
+        world_load_state(&mut self.world, &held.world);
+        self.entries.clone_from(&held.entries);
+        self.live.clone_from(&held.live);
+        self.cells.clone_from(&held.cells);
+        self.touching.clone_from(&held.touching);
+        self.loaded();
+        Ok(())
+    }
+
+    fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
+        match crate::save::read(state, new_world()) {
+            Some(saved) => {
+                self.world = saved.world;
+                self.entries = saved.entries;
+                self.live = saved.live;
+                self.cells = saved.cells;
+                self.touching = saved.touching;
+                self.loaded();
+                Ok(())
+            }
+            None => {
+                self.clear();
+                self.since = None;
+                Err(PhysicsError::new("not a rigid world this build saved"))
+            }
+        }
     }
 
     fn fork(&self) -> Box<dyn Physics> {
