@@ -284,6 +284,60 @@ impl Store {
         into.stamp = self.stamp;
     }
 
+    /// Takes from `fork` what hooks that wrote only the components
+    /// `components` and sent only the events `events` did there: their
+    /// columns and queues, and the components they began tracking. `fork`
+    /// is a revision of this store taken before the hooks ran, with the
+    /// same tables, as a hook changes structure only at a commit; a region
+    /// whose columns came out the same stays shared.
+    pub(crate) fn take_writes(
+        &mut self,
+        fork: &Store,
+        components: &[ComponentId],
+        events: &[EventId],
+    ) {
+        debug_assert_eq!(self.tables.len(), fork.tables.len(), "the same tables");
+        if !Arc::ptr_eq(&self.registry, &fork.registry) {
+            let fresh: Vec<ComponentId> = fork
+                .registry
+                .tracked()
+                .filter(|&c| !self.registry.is_tracked(c))
+                .collect();
+            for c in fresh {
+                self.track(c);
+            }
+        }
+        for t in 0..self.tables.len().min(fork.tables.len()) {
+            let theirs = &fork.tables[t];
+            for &c in components {
+                let Some(column) = self.tables[t].meta.column(c) else {
+                    continue;
+                };
+                if !self.tables[t].same_column(column, theirs) {
+                    self.tables[t].adopt_column(column, theirs);
+                }
+            }
+        }
+        for e in events {
+            if let (Some(mine), Some(theirs)) = (
+                self.events.get_mut(e.0 as usize),
+                fork.events.get(e.0 as usize),
+            ) {
+                mine.clone_from(theirs);
+            }
+        }
+        self.stamp = self.stamp.max(fork.stamp);
+    }
+
+    /// Lets go of the pages a fork [`take_writes`](Self::take_writes) took
+    /// from shares, keeping the buffers for the next fork: what it shares
+    /// the store writes in place again. Read nothing from it until then.
+    pub(crate) fn release_fork(&mut self) {
+        self.tables.release();
+        self.directory.clone_from(&Directory::default());
+        self.resources.clear();
+    }
+
     /// Lets go of the regions [`rows_into`](Self::rows_into) shared, keeping
     /// the buffers for the next: read nothing from it until then.
     pub(crate) fn release_rows(&mut self) {

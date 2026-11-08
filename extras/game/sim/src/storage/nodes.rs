@@ -47,8 +47,22 @@ impl Clone for Node {
 
 /// A new write mark.
 fn next_written() -> u64 {
+    /// The marks a thread takes from at once: threads writing side by
+    /// side, each a row at a time, share no counter.
+    const BLOCK: u64 = 1 << 12;
     static WRITTEN: AtomicU64 = AtomicU64::new(1);
-    WRITTEN.fetch_add(1, Ordering::Relaxed)
+    std::thread_local! {
+        static NEXT: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+    }
+    NEXT.with(|next| {
+        let (mut at, mut end) = next.get();
+        if at == end {
+            at = WRITTEN.fetch_add(BLOCK, Ordering::Relaxed);
+            end = at + BLOCK;
+        }
+        next.set((at + 1, end));
+        at
+    })
 }
 
 // A slot hands its node across threads as an `Arc<Node>` would.
@@ -195,9 +209,14 @@ impl Drop for Tables {
 /// fewer than this.
 const SPARE: usize = 4096;
 
-fn give_back(spare: &Mutex<Vec<Arc<Node>>>, node: Arc<Node>) {
-    if Arc::strong_count(&node) == 1
-        && let Ok(mut spare) = spare.lock()
+fn give_back(spare: &Mutex<Vec<Arc<Node>>>, mut node: Arc<Node>) {
+    let Some(alone) = Arc::get_mut(&mut node) else {
+        return;
+    };
+    for table in &mut alone.tables {
+        table.drop_pages();
+    }
+    if let Ok(mut spare) = spare.lock()
         && spare.len() < SPARE
     {
         spare.push(node);

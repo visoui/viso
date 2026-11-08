@@ -505,6 +505,34 @@ pub struct Closure {
 }
 
 impl Value {
+    /// A copy of the value that shares no count with another: every string,
+    /// list and aggregate in it made anew, so the copy may be handed to
+    /// another thread's values once whoever made it lets go. `None` when it
+    /// holds a closure or a native handle, which have no such copy.
+    pub fn detached(&self) -> Option<Value> {
+        Some(match self {
+            Value::Nil => Value::Nil,
+            Value::Int(i) => Value::Int(*i),
+            Value::Float(f) => Value::Float(*f),
+            Value::Str(text) => Value::Str(Rc::new((**text).clone())),
+            Value::List(items) => {
+                let mut copy = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    copy.push(item.detached()?);
+                }
+                Value::List(Rc::new(copy))
+            }
+            Value::Agg(agg) => {
+                let mut fields = Vec::with_capacity(agg.fields.len());
+                for field in agg.fields.iter() {
+                    fields.push(field.detached()?);
+                }
+                Value::Agg(Agg::of(agg.tag, fields.into_iter()))
+            }
+            Value::Closure(_) | Value::Handle(_) => return None,
+        })
+    }
+
     /// A record of `fields`, in declaration order.
     pub fn record(fields: impl Into<Fields>) -> Value {
         Value::Agg(Agg::new(0, fields.into()))
@@ -777,6 +805,29 @@ mod tests {
         let many = Value::record((0..9).map(Value::Int).collect::<Fields>());
         assert_eq!(many.fields().map(<[Value]>::len), Some(9));
         assert_eq!(many.fields().unwrap()[8], Value::Int(8));
+    }
+
+    #[test]
+    fn a_detached_copy_shares_no_count() {
+        let text = Rc::new(Text::Owned("held".into()));
+        let list = Rc::new(alloc::vec![Value::Int(1), Value::Str(text.clone())]);
+        let value = Value::record(Fields::from([Value::List(list.clone()), Value::Float(0.5)]));
+        let copy = value.detached().expect("plain values");
+        assert!(copy == value);
+        assert_eq!((Rc::strong_count(&text), Rc::strong_count(&list)), (2, 2));
+        let Some([Value::List(items), _]) = copy.fields() else {
+            panic!("the record");
+        };
+        assert!(!Rc::ptr_eq(items, &list));
+        let closure = Value::Closure(Rc::new(Closure {
+            func: 0,
+            captures: Box::new([]),
+        }));
+        assert!(
+            Value::List(Rc::new(alloc::vec![closure]))
+                .detached()
+                .is_none()
+        );
     }
 
     #[test]

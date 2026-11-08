@@ -118,21 +118,26 @@ impl Outbox {
     }
 
     pub(super) fn push_command(&mut self, system: usize, command: &Deferred) {
-        let enc = &mut self.commands;
-        enc.write_varint(system as u64);
-        enc.write_varint(u64::from(command.import));
-        enc.write_varint(command.args.len() as u64);
-        for arg in command.args.iter() {
-            match arg {
-                // A session handle: the presentation side's own of its type.
-                Value::Handle(handle) => {
-                    enc.write_u8(1);
-                    enc.write_str(handle.path());
-                }
-                value => {
-                    enc.write_u8(0);
-                    write_value(enc, value);
-                }
+        write_command(&mut self.commands, system, command);
+    }
+}
+
+/// Encodes `command`, which system `system` issued, as
+/// [`Scheduler::read_command`] reads it back: a session handle by its type.
+pub(super) fn write_command(enc: &mut Encoder, system: usize, command: &Deferred) {
+    enc.write_varint(system as u64);
+    enc.write_varint(u64::from(command.import));
+    enc.write_varint(command.args.len() as u64);
+    for arg in command.args.iter() {
+        match arg {
+            // A session handle: the presentation side's own of its type.
+            Value::Handle(handle) => {
+                enc.write_u8(1);
+                enc.write_str(handle.path());
+            }
+            value => {
+                enc.write_u8(0);
+                write_value(enc, value);
             }
         }
     }
@@ -311,7 +316,7 @@ impl Scheduler {
         }
     }
 
-    fn read_command(&self, dec: &mut Decoder<'_>) -> Option<(usize, Deferred)> {
+    pub(super) fn read_command(&self, dec: &mut Decoder<'_>) -> Option<(usize, Deferred)> {
         let system = dec.read_varint().ok()? as usize;
         let import = u32::try_from(dec.read_varint().ok()?).ok()?;
         let n = dec.read_varint().ok()?;

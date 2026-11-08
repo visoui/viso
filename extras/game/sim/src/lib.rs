@@ -203,6 +203,17 @@ pub struct FixedFrame {
     kit: Obj<Kit>,
 }
 
+impl FixedFrame {
+    /// Sets its tick and every player's input to `other`'s.
+    pub(crate) fn copy_from(&self, other: &FixedFrame) {
+        self.tick.set(other.tick.get());
+        self.count.set(other.count.get());
+        for (to, from) in self.players.iter().zip(other.players.iter()) {
+            to.copy_from(from);
+        }
+    }
+}
+
 impl NativeObject for FixedFrame {
     const PATH: &'static str = "viso::game::FixedFrame";
 }

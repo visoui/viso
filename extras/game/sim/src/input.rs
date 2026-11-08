@@ -356,6 +356,21 @@ impl InputSnapshot {
         (self.axes.x.get(), self.axes.y.get())
     }
 
+    /// Sets it to what `other`, a snapshot of as many actions, holds.
+    pub(crate) fn copy_from(&self, other: &InputSnapshot) {
+        for (to, from) in [
+            (&self.held, &other.held),
+            (&self.pressed, &other.pressed),
+            (&self.released, &other.released),
+        ] {
+            for (t, f) in to.iter().zip(from.iter()) {
+                t.set(f.get());
+            }
+        }
+        self.axes.x.set(other.axes.x.get());
+        self.axes.y.set(other.axes.y.get());
+    }
+
     /// Sets it to `input`: the first 64 actions, nothing beyond.
     pub(crate) fn set(&self, input: &TickInput) {
         let words = [input.held, input.pressed, input.released];

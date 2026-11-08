@@ -391,6 +391,9 @@ impl GameQuery {
                     // enough to pay the wake: each job a range of pages in
                     // order, so the first fault in row order is the first
                     // job's.
+                    if pages.len() / PAGES_PER_JOB >= 2 {
+                        world.spread.set(true);
+                    }
                     let jobs = workers
                         .map_or(1, |w| w.threads())
                         .min(pages.len() / PAGES_PER_JOB)

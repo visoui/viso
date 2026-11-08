@@ -359,6 +359,15 @@ impl PageVec {
         self.0.as_ref().map_or(0, |t| t.len() as usize)
     }
 
+    /// Whether `other` shares its very table: the same pages.
+    pub(crate) fn same(&self, other: &PageVec) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn as_slice(&self) -> &[PageRef] {
         match &self.0 {
             // SAFETY: the table's first `len` slots are live references.

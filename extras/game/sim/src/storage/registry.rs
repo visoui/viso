@@ -255,6 +255,15 @@ impl Registry {
         self.tracked.get(c.0 as usize).copied().unwrap_or(false)
     }
 
+    /// The components tracked.
+    pub(crate) fn tracked(&self) -> impl Iterator<Item = ComponentId> + '_ {
+        self.tracked
+            .iter()
+            .enumerate()
+            .filter(|&(_, &t)| t)
+            .map(|(c, _)| ComponentId(c as u32))
+    }
+
     pub(crate) fn track(&mut self, c: ComponentId) {
         if self.tracked.len() <= c.0 as usize {
             self.tracked.resize(c.0 as usize + 1, false);

@@ -295,10 +295,87 @@ fn bench_vs(c: &mut Criterion) {
     }
 }
 
+/// Four `.vs` systems each moving its own `rows` rows with a `for` no
+/// kernel runs, reading the one velocity they share; with `history`, each
+/// also keeps a list of that many values it writes one of each tick.
+fn quarters_source(rows: usize, history: usize) -> String {
+    let mut source = String::from(
+        "import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}\n\n\
+         @derive(Component)\nrecord Vel { x: F32; y: F32 }\n\n\
+         fn wrap(x: F32) -> F32 {\n    x - 200000.0f32\n}\n",
+    );
+    for q in 0..4 {
+        source.push_str(&format!(
+            "\n@derive(Component)\nrecord P{q} {{ x: F32; y: F32 }}\n\n\
+             export system Herd{q} implements Startup + FixedUpdate {{\n\
+             \x20   state history: List<I64> = []\n\n\
+             \x20   action startup(cx: GameStart) {{\n\
+             \x20       for i in 0..{history} {{\n\
+             \x20           history.push(i)\n\
+             \x20       }}\n\
+             \x20       for i in 0..{n} {{\n\
+             \x20           let id = cx.world.create()\n\
+             \x20           cx.world.set(id, P{q} {{ x: i as F32, y: 0.0f32 }})\n\
+             \x20           cx.world.set(id, Vel {{ x: 1.0f32, y: (i as F32) * 0.001f32 }})\n\
+             \x20       }}\n\
+             \x20   }}\n\n\
+             \x20   action fixed_update(frame: FixedFrame) {{\n\
+             \x20       if {history} > 0 {{\n\
+             \x20           let at = frame.tick() % {history}\n\
+             \x20           history[at] = history[at] + 1\n\
+             \x20       }}\n\
+             \x20       for (id, (p, v)) in frame.world.query::<(P{q}, Vel)>() {{\n\
+             \x20           let x = p.x + v.x\n\
+             \x20           if x > 100000.0f32 {{\n\
+             \x20               frame.world.set(id, P{q} {{ x: wrap(x), y: p.y + v.y }})\n\
+             \x20           }} else {{\n\
+             \x20               frame.world.set(id, P{q} {{ x: x, y: p.y + v.y }})\n\
+             \x20           }}\n\
+             \x20       }}\n\
+             \x20   }}\n\
+             }}\n",
+            n = rows,
+        ));
+    }
+    source
+}
+
+/// The quarters on one thread and in one batch on two and four: the same
+/// world.
+fn bench_vs_batches(c: &mut Criterion) {
+    quarters(c, "vs_quarters", &quarters_source(N / 4, 0));
+    // A tenth of the rows and a list of 4096 values each, written each tick:
+    // what the states crossing to and from the sides cost.
+    quarters(c, "vs_quarters_history", &quarters_source(N / 40, 4096));
+}
+
+fn quarters(c: &mut Criterion, name: &str, source: &str) {
+    let mut hashes = Vec::new();
+    for threads in [1, 2, 4] {
+        let mut game = herd_of(source, None);
+        game.set_threads(threads);
+        game.step(2);
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+        assert_eq!(
+            game.counters().hooks_beside,
+            if threads == 1 { 0 } else { 4 }
+        );
+        hashes.push(game.snapshot().hash());
+        c.bench_function(&format!("ecs_move_100k/{name}_{threads}_threads"), |b| {
+            b.iter(|| game.step(1));
+        });
+        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    }
+    assert!(
+        hashes.iter().all(|&h| h == hashes[0]),
+        "the batch moves them as one thread does"
+    );
+}
+
 criterion_group!(systems, bench_systems);
 criterion_group! {
     name = vs;
     config = Criterion::default().sample_size(10);
-    targets = bench_vs
+    targets = bench_vs, bench_vs_batches
 }
 criterion_main!(systems, vs);

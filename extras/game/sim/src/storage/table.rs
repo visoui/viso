@@ -352,6 +352,31 @@ impl Table {
         self.columns[column].get_mut()
     }
 
+    /// Whether its column `column` holds the very pages and row stamps the
+    /// same column of `other`, a revision of the table, holds.
+    pub(crate) fn same_column(&self, column: usize, other: &Table) -> bool {
+        let (a, b) = (self.col(column), other.col(column));
+        a.pages.same(&b.pages) && a.tracked == b.tracked && a.stamps.same(&b.stamps)
+    }
+
+    /// Takes the column `column` of `other`, a revision of the table: its
+    /// pages and row stamps, shared.
+    pub(crate) fn adopt_column(&mut self, column: usize, other: &Table) {
+        self.col_mut(column).clone_from(other.col(column));
+    }
+
+    /// Lets go of its pages, keeping its buffers: a spare's, which a copy
+    /// fills again, holds no page a revision could otherwise write in place.
+    pub(crate) fn drop_pages(&mut self) {
+        self.entities = PageVec::new();
+        for cell in &mut self.columns {
+            let column = cell.get_mut();
+            column.pages = PageVec::new();
+            column.stamps = PageVec::new();
+            column.pending.clear();
+        }
+    }
+
     /// Settles every column's pages queries took for a write.
     ///
     /// # Safety

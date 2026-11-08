@@ -389,6 +389,24 @@ impl GameWorld {
             .ok_or_else(|| NativeError::new("the component record is not bound to this world"))
     }
 
+    /// Component `key`'s id and record, borrowed: a hot write takes no
+    /// count of the record.
+    fn component_ref(
+        &self,
+        key: usize,
+    ) -> Result<core::cell::Ref<'_, (ComponentId, Rc<RecordLayout>)>, NativeError> {
+        core::cell::Ref::filter_map(self.records.borrow(), |r| r.components.get(key))
+            .map_err(|_| NativeError::new("the component record is not bound to this world"))
+    }
+
+    fn event_ref(
+        &self,
+        key: usize,
+    ) -> Result<core::cell::Ref<'_, (EventId, Rc<RecordLayout>)>, NativeError> {
+        core::cell::Ref::filter_map(self.records.borrow(), |r| r.events.get(key))
+            .map_err(|_| NativeError::new("the event record is not bound to this world"))
+    }
+
     fn event_of(&self, key: usize) -> Result<(EventId, Rc<RecordLayout>), NativeError> {
         self.records
             .borrow()
@@ -415,7 +433,8 @@ impl GameWorld {
     /// holds one, else at the commit.
     fn set_record(&self, key: usize, id: EntityId, value: &Value) -> Result<(), NativeError> {
         let writer = self.writer()?;
-        let (c, layout) = self.component_of(key)?;
+        let record = self.component_ref(key)?;
+        let (c, layout) = (record.0, &record.1);
         let mut bytes = self.scratch.take();
         let done = layout.write(value, &mut bytes).and_then(|()| {
             let in_place = self.with_txn(|txn| txn.set_record(id, c, &bytes));
@@ -435,7 +454,7 @@ impl GameWorld {
     /// Removes `id`'s component of record `key` at the commit.
     fn unset_record(&self, key: usize, id: EntityId) -> Result<(), NativeError> {
         let writer = self.writer()?;
-        let (c, _) = self.component_of(key)?;
+        let c = self.component_ref(key)?.0;
         self.with_commands(writer, |commands| {
             commands.remove_component(id, c);
             Ok(())
@@ -444,7 +463,8 @@ impl GameWorld {
 
     /// `id`'s component of record `key`, `Nil` without one.
     fn get_record(&self, key: usize, id: EntityId) -> Result<Value, NativeError> {
-        let (c, layout) = self.component_of(key)?;
+        let record = self.component_ref(key)?;
+        let (c, layout) = (record.0, &record.1);
         let mut bytes = self.scratch.take();
         bytes.resize(layout.layout.size as usize, 0);
         let value = match self.store.borrow().read_record(id, c, &mut bytes) {
@@ -456,7 +476,7 @@ impl GameWorld {
     }
 
     fn has_record(&self, key: usize, id: EntityId) -> Result<bool, NativeError> {
-        let (c, _) = self.component_of(key)?;
+        let c = self.component_ref(key)?.0;
         Ok(self.store.borrow().has_component(id, c))
     }
 
@@ -490,7 +510,8 @@ impl GameWorld {
 
     fn emit_record(&self, key: usize, value: &Value) -> Result<(), NativeError> {
         self.writer()?;
-        let (e, layout) = self.event_of(key)?;
+        let record = self.event_ref(key)?;
+        let (e, layout) = (record.0, &record.1);
         let mut bytes = self.scratch.take();
         let done = layout.write(value, &mut bytes).and_then(|()| {
             match self.with_txn(|txn| txn.send_record(e, &bytes)) {

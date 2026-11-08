@@ -581,6 +581,21 @@ impl Commands {
         self.unregistered.clear();
     }
 
+    /// Trades what it holds for what `other`, the same writer's buffer in
+    /// another revision of the store, holds: the commands, kept in order,
+    /// but not what the last commit spawned. Each keeps its own registry.
+    pub(crate) fn trade(&mut self, other: &mut Commands) {
+        debug_assert_eq!(self.writer, other.writer, "the same writer");
+        core::mem::swap(&mut self.ops, &mut other.ops);
+        core::mem::swap(&mut self.earlier, &mut other.earlier);
+        core::mem::swap(&mut self.named, &mut other.named);
+        core::mem::swap(&mut self.parts, &mut other.parts);
+        core::mem::swap(&mut self.bytes, &mut other.bytes);
+        core::mem::swap(&mut self.spawns, &mut other.spawns);
+        core::mem::swap(&mut self.templates, &mut other.templates);
+        core::mem::swap(&mut self.unregistered, &mut other.unregistered);
+    }
+
     /// Resolves the pending ids in the `EntityId` fields of the record of
     /// `c` at byte `at`, as [`resolve`](Self::resolve) does: a spawn may
     /// name an earlier spawn of its writer, as a child its parent.

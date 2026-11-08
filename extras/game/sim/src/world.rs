@@ -59,6 +59,7 @@ mod activity;
 mod bodies;
 pub(crate) mod components;
 mod cursor;
+mod fork;
 mod handle;
 mod query;
 mod records;
@@ -732,6 +733,9 @@ pub struct GameWorld {
     /// The schedule's worker pool while a hook runs, else null: what
     /// `update` runs its pages on.
     pub(crate) workers: core::cell::Cell<*const crate::pool::Pool>,
+    /// Whether an `update` since it was last cleared had pages enough to
+    /// run them on the workers: its hook is best run alone, on all of them.
+    pub(crate) spread: Cell<bool>,
 }
 
 impl core::fmt::Debug for GameWorld {
@@ -855,6 +859,7 @@ impl GameWorld {
             kernels: RefCell::default(),
             kernel_scratches: RefCell::default(),
             workers: core::cell::Cell::new(core::ptr::null()),
+            spread: Cell::new(false),
         }
     }
 

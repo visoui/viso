@@ -14,6 +14,7 @@ use core::mem;
 pub use viso_schema::systems::Rebuild;
 
 mod publish;
+mod sides;
 pub use publish::{Published, Publishing};
 
 use super::audio::AUDIO_EVENT;
@@ -256,6 +257,8 @@ pub struct Scheduler {
     /// The contacts the last tick dropped over `[simulation] max_contacts`.
     contacts_dropped: u64,
     region_moves: u64,
+    /// The `.vs` hooks the last tick ran on the sides.
+    hooks_beside: u64,
     /// The tick profiler, while on.
     profiler: Option<Box<Profiler>>,
     instances: Vec<Instance>,
@@ -308,6 +311,8 @@ pub struct Scheduler {
     outbox: Option<Box<publish::Outbox>>,
     /// On a presentation side: the published states it shows, by system.
     shown: Option<Box<publish::Shown>>,
+    /// The sides its fixed hooks run in batches on, once made.
+    sides: Option<Box<sides::Sides>>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -397,6 +402,7 @@ impl Scheduler {
             rows_uploaded: core::cell::Cell::new(0),
             contacts_dropped: 0,
             region_moves: 0,
+            hooks_beside: 0,
             profiler: None,
             build: build_hash(&module),
             content: 0,
@@ -428,6 +434,7 @@ impl Scheduler {
             deliveries: 0,
             outbox: publishing.then(Box::default),
             shown: None,
+            sides: None,
             instances,
             epoch: 0,
             query_calls: 0,
@@ -1137,6 +1144,7 @@ impl Scheduler {
             rows_uploaded: self.rows_uploaded.get(),
             contacts_dropped: self.contacts_dropped,
             region_moves: self.region_moves,
+            hooks_beside: self.hooks_beside,
             tables: store.tables(),
             history_bytes: self.history_bytes(),
         }
@@ -1665,6 +1673,9 @@ impl Scheduler {
         if let Some(outbox) = &mut self.outbox {
             outbox.forget_states();
         }
+        if let Some(sides) = &mut self.sides {
+            sides.forget_states();
+        }
     }
 
     /// Runs `ticks` ticks now, paused or not, on the path frames run them on.
@@ -1778,15 +1789,7 @@ impl Scheduler {
         self.vm.defer_presentation(true);
         self.systems.hold_awake(true);
         self.fuel = 0;
-        for i in 0..self.hooks.fixed.len() {
-            let hook = self.hooks.fixed[i];
-            let arg = if hook.quick {
-                self.cx.quick_frame.clone()
-            } else {
-                self.cx.fixed_frame.clone()
-            };
-            self.run_hook(hook, arg, Phase::Tick);
-        }
+        self.run_fixed_hooks();
         self.run_systems(FixedUpdate::PHASE);
         let at = self.spanned("fixed_update", at);
         if !self.hooks.pre.is_empty() || self.systems.runs(PrePhysics::PHASE) {
@@ -2478,6 +2481,9 @@ pub struct GameCounters {
     /// `game.region_moves`: the entities the last tick moved to another
     /// region of `[world] cell_size`.
     pub region_moves: u64,
+    /// `game.hooks_beside`: the `.vs` hooks the last tick ran in batches on
+    /// the workers.
+    pub hooks_beside: u64,
     /// `game.tables`: the world's tables.
     pub tables: usize,
     /// `game.history_bytes`: what the dev history holds beyond the world.

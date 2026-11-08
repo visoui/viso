@@ -210,8 +210,11 @@ impl<'a> Txn<'a> {
     /// Sets `id`'s `c` to the record `bytes`; false if `id` lacks it or the
     /// bytes are no record of it.
     pub fn set_record(&mut self, id: EntityId, c: ComponentId, bytes: &[u8]) -> bool {
-        let registry = Arc::clone(&self.store.registry);
-        let layout = registry.layout(c);
+        // SAFETY: no write of a transaction replaces or changes the
+        // store's registry, which the store holds for the whole call: a
+        // count taken would be one more write to a count every fork of the
+        // store shares, at every row.
+        let layout = unsafe { &*Arc::as_ptr(&self.store.registry) }.layout(c);
         if !valid_record(layout, bytes) {
             return false;
         }
@@ -246,8 +249,11 @@ impl<'a> Txn<'a> {
         c: ComponentId,
         f: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
-        let registry = Arc::clone(&self.store.registry);
-        let layout = registry.layout(c);
+        // SAFETY: no write of a transaction replaces or changes the
+        // store's registry, which the store holds for the whole call: a
+        // count taken would be one more write to a count every fork of the
+        // store shares, at every row.
+        let layout = unsafe { &*Arc::as_ptr(&self.store.registry) }.layout(c);
         debug_assert_eq!(
             &*layout.name,
             T::NAME,
@@ -290,8 +296,11 @@ impl<'a> Txn<'a> {
         field: usize,
         value: F,
     ) -> bool {
-        let registry = Arc::clone(&self.store.registry);
-        let layout = registry.layout(c);
+        // SAFETY: no write of a transaction replaces or changes the
+        // store's registry, which the store holds for the whole call: a
+        // count taken would be one more write to a count every fork of the
+        // store shares, at every row.
+        let layout = unsafe { &*Arc::as_ptr(&self.store.registry) }.layout(c);
         let Some(f) = layout.fields.get(field).filter(|f| f.kind == F::KIND) else {
             return false;
         };
