@@ -74,8 +74,9 @@ pub trait Physics: fmt::Debug {
     /// ([`PhysicsQuery::alive`]): a ray or a cast appends its nearest hit,
     /// if any, an overlap every body it meets in query order. No query
     /// meets a sensor, nor what the ray or the box starts inside; a
-    /// direction is a unit vector and a distance finite. Of hits as near,
-    /// the static boxes come first, by cell and box, then the bodies in
+    /// direction is a unit vector and a distance finite. Which of hits as
+    /// near is kept is the engine's to fix, the same on every run: `arcade`
+    /// keeps the static boxes first, by cell and box, then the bodies in
     /// query order.
     fn query(&mut self, query: &PhysicsQuery<'_>, hits: &mut Vec<PhysicsHit>);
 

@@ -3350,6 +3350,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-rigid"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-box3d",
+ "viso-dsl",
+ "viso-game",
+ "viso-math",
+]
+
+[[package]]
 name = "viso-game-view"
 version = "0.0.0"
 dependencies = [

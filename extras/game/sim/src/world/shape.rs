@@ -24,7 +24,8 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
-    pub(crate) fn from_index(index: i64) -> Option<ShapeKind> {
+    /// The kind of index `index`, as `Collider.shape` holds it.
+    pub fn from_index(index: i64) -> Option<ShapeKind> {
         [ShapeKind::Cuboid, ShapeKind::Ball, ShapeKind::Capsule]
             .get(usize::try_from(index).ok()?)
             .copied()

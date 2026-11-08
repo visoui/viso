@@ -167,7 +167,8 @@ pub enum BodyKind {
 }
 
 impl BodyKind {
-    pub(crate) fn from_index(index: i64) -> Option<BodyKind> {
+    /// The kind of index `index`, as `Body.kind` holds it.
+    pub fn from_index(index: i64) -> Option<BodyKind> {
         [
             BodyKind::Character,
             BodyKind::Block,

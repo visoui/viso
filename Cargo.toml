@@ -35,6 +35,7 @@ members = [
     "extras/code-editor",
     "extras/game/sim",
     "extras/game/view",
+    "extras/game/rigid",
     "vendor/box3d",
     "tools/project",
     "tools/package",
@@ -117,6 +118,8 @@ viso-map = { path = "extras/map", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
 viso-game = { path = "extras/game/sim", version = "0.0.0" }
 viso-game-view = { path = "extras/game/view", version = "0.0.0" }
+viso-game-rigid = { path = "extras/game/rigid", version = "0.0.0" }
+viso-box3d = { path = "vendor/box3d", version = "0.1.0" }
 viso-behavior = { path = "crates/behavior", version = "0.0.0", default-features = false }
 viso-view = { path = "crates/view", version = "0.0.0", default-features = false }
 viso-dom = { path = "crates/dom", version = "0.0.0" }

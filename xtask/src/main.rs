@@ -566,6 +566,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &[],
             },
         ),
+        // The rigid-body physics server: Box3D behind the game's physics
+        // contract.
+        (
+            "viso-game-rigid",
+            Allowed {
+                dir: "extras/game/rigid",
+                deps: &["viso-behavior", "viso-box3d", "viso-game", "viso-math"],
+                dev: &["viso-dsl", "viso-game"],
+            },
+        ),
         // The game on a view: the session host, `GameViewport`, the World as
         // a scene, the audio device and the headless sheet. Its tests drive
         // the facade headless.

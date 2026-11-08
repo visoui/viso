@@ -1,0 +1,932 @@
+//! [`Rigid`]: the Box3D world and what it knows of the game's entities.
+
+use std::fmt;
+use std::sync::Arc;
+
+use viso_behavior::native::Determinism;
+use viso_box3d::body::{
+    body_get_angular_velocity, body_get_linear_velocity, body_get_transform, body_get_user_data,
+    body_set_angular_velocity, body_set_linear_velocity, body_set_target_transform,
+    body_set_transform, create_body, destroy_body,
+};
+use viso_box3d::hull::{make_box_hull, make_offset_box_hull};
+use viso_box3d::id::{BodyId, ShapeId};
+use viso_box3d::math_functions::{self as b3, WorldTransform};
+use viso_box3d::mover::{clip_vector, solve_planes};
+use viso_box3d::physics_world::{
+    World, create_world, world_cast_mover, world_cast_ray, world_cast_shape, world_collide_mover,
+    world_get_body_events, world_get_contact_events, world_get_sensor_events, world_overlap_shape,
+    world_step,
+};
+use viso_box3d::shape::{
+    create_capsule_shape, create_hull_shape, create_sphere_shape, shape_get_body, shape_is_sensor,
+};
+use viso_box3d::types::{
+    BodyType, Capsule, CollisionPlane, ShapeProxy, Sphere, default_body_def, default_query_filter,
+    default_shape_def, default_world_def,
+};
+use viso_game::level::StaticCell;
+use viso_game::storage::{ComponentId, Stamp, Store};
+use viso_game::{
+    Body, BodyKind, Character, Collider, EntityId, GRAVITY, Parent, Physics, PhysicsHit,
+    PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, QueryShape, ResidentStatic, ShapeKind,
+    Transform, Velocity,
+};
+use viso_math::Vec3;
+
+use crate::convert::{STATIC, arr, bits, data, entity, quat, rot, v3};
+
+/// The substeps of each step.
+const SUBSTEPS: i32 = 4;
+
+/// The mover's solver rounds a step, and the motion under which it stops.
+const MOVER_ROUNDS: usize = 5;
+const MOVER_TOLERANCE: f32 = 0.01;
+
+/// What the server knows of one entity's body.
+#[derive(Debug, Clone)]
+struct Entry {
+    id: EntityId,
+    body: BodyId,
+    kind: BodyKind,
+    /// Its collider as last read, by bits: half extents, shape, density,
+    /// friction and bounce.
+    collider: [u32; 7],
+    /// Its transform and velocity as last read or written, by bits: a
+    /// request differs from them.
+    at: [u32; 3],
+    turn: [u32; 4],
+    vel: [u32; 6],
+    /// A character's own motion: where it stands, how fast it goes, this
+    /// tick's walk and jump, how steep a floor may be, and whether it stands
+    /// on one.
+    pos: [f32; 3],
+    speed: [f32; 3],
+    walk: [f32; 3],
+    jump: f32,
+    floor_cos: f32,
+    on_floor: bool,
+}
+
+/// A resident static cell's body.
+#[derive(Debug)]
+struct Cell {
+    data: Arc<StaticCell>,
+    removed: viso_game::Removed,
+    body: BodyId,
+}
+
+/// The body component ids of the store a server last synced.
+#[derive(Debug, Clone, Copy)]
+struct Ids {
+    transform: ComponentId,
+    body: ComponentId,
+    collider: ComponentId,
+    velocity: Option<ComponentId>,
+    character: Option<ComponentId>,
+    parent: Option<ComponentId>,
+}
+
+impl Ids {
+    fn of(store: &Store) -> Option<Ids> {
+        Some(Ids {
+            transform: store.component::<Transform>()?,
+            body: store.component::<Body>()?,
+            collider: store.component::<Collider>()?,
+            velocity: store.component::<Velocity>(),
+            character: store.component::<Character>(),
+            parent: store.component::<Parent>(),
+        })
+    }
+}
+
+/// The rigid-body server: a Box3D world stepping the game's bodies.
+///
+/// Blocks are static bodies, sensors static sensor shapes, rigid bodies
+/// dynamic and kinematic ones of their shape; a character is a kinematic
+/// capsule as wide as its box's narrower side and as tall as its box, which
+/// the mover walks: its walk is its horizontal speed, its jump is added to
+/// its vertical one, and it falls at [`GRAVITY`], stopped and slid along
+/// what it meets, on a floor no steeper than its `max_slope`. A child entity
+/// takes no body. It steps on one thread, the same on every target and
+/// thread count.
+pub struct Rigid {
+    world: World,
+    /// By entity index.
+    entries: Vec<Option<Entry>>,
+    /// The entity indices with an entry, in no order.
+    live: Vec<u32>,
+    cells: Vec<Cell>,
+    cells_epoch: Option<u64>,
+    /// The store's stamp after the last write-back; `None` until the first
+    /// sync and after a reset, when the next sync reads everything.
+    since: Option<Stamp>,
+    ids: Option<Ids>,
+    /// The bodies in query order, and each entity index's place in it.
+    order: Vec<EntityId>,
+    rank: Vec<u32>,
+    /// The characters touching each other after the last step, ascending.
+    touching: Vec<(EntityId, EntityId)>,
+    began: Vec<(EntityId, EntityId)>,
+    /// Scratch.
+    planes: Vec<CollisionPlane>,
+    now: Vec<(EntityId, EntityId)>,
+}
+
+impl fmt::Debug for Rigid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rigid")
+            .field("bodies", &self.live.len())
+            .field("cells", &self.cells.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Rigid {
+    fn default() -> Rigid {
+        Rigid::new()
+    }
+}
+
+fn new_world() -> World {
+    let mut def = default_world_def();
+    def.gravity = v3([0.0, -GRAVITY, 0.0]);
+    def.worker_count = 0;
+    create_world(&def)
+}
+
+impl Rigid {
+    /// A server with no body yet.
+    pub fn new() -> Rigid {
+        Rigid {
+            world: new_world(),
+            entries: Vec::new(),
+            live: Vec::new(),
+            cells: Vec::new(),
+            cells_epoch: None,
+            since: None,
+            ids: None,
+            order: Vec::new(),
+            rank: Vec::new(),
+            touching: Vec::new(),
+            began: Vec::new(),
+            planes: Vec::new(),
+            now: Vec::new(),
+        }
+    }
+
+    /// How many bodies its world holds for entities.
+    pub fn bodies(&self) -> usize {
+        self.live.len()
+    }
+
+    /// How many of them are awake.
+    pub fn awake(&self) -> usize {
+        viso_box3d::physics_world::world_get_awake_body_count(&self.world) as usize
+    }
+
+    fn entry(&self, id: EntityId) -> Option<&Entry> {
+        let e = self.entries.get(id.index() as usize)?.as_ref()?;
+        (e.id == id).then_some(e)
+    }
+
+    fn kind_of(&self, id: EntityId) -> Option<BodyKind> {
+        self.entry(id).map(|e| e.kind)
+    }
+
+    /// The entity of `shape`'s body; `None` for a static cell's.
+    fn shape_entity(&self, shape: ShapeId) -> Option<EntityId> {
+        entity(body_get_user_data(
+            &self.world,
+            shape_get_body(&self.world, shape),
+        ))
+    }
+
+    /// Drops every body: the next sync reads the world whole.
+    fn clear(&mut self) {
+        self.world = new_world();
+        self.entries.clear();
+        self.live.clear();
+        self.cells.clear();
+        self.cells_epoch = None;
+        self.order.clear();
+        self.rank.clear();
+        self.touching.clear();
+        self.began.clear();
+    }
+
+    fn remove(&mut self, index: u32) {
+        if let Some(e) = self.entries[index as usize].take() {
+            destroy_body(&mut self.world, e.body);
+        }
+    }
+
+    /// Makes or remakes the body of `id`.
+    #[allow(clippy::too_many_arguments)]
+    fn put(
+        &mut self,
+        id: EntityId,
+        kind: BodyKind,
+        collider: &Collider,
+        transform: &Transform,
+        velocity: Option<&Velocity>,
+        character: Option<&Character>,
+    ) {
+        let index = id.index() as usize;
+        if index >= self.entries.len() {
+            self.entries.resize(index + 1, None);
+        }
+        let shape_bits = [
+            collider.half.x.to_bits(),
+            collider.half.y.to_bits(),
+            collider.half.z.to_bits(),
+            u32::from(collider.shape),
+            collider.density.to_bits(),
+            collider.friction.to_bits(),
+            collider.bounce.to_bits(),
+        ];
+        let at = transform.at.to_array();
+        let turn = [
+            transform.rot.x,
+            transform.rot.y,
+            transform.rot.z,
+            transform.rot.w,
+        ];
+        let (linear, angular) = velocity.map_or(([0.0; 3], [0.0; 3]), |v| {
+            (v.linear.to_array(), v.angular.to_array())
+        });
+        let vel = bits([
+            linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
+        ]);
+        if let Some(e) = &mut self.entries[index]
+            && e.id == id
+            && e.kind == kind
+            && e.collider == shape_bits
+        {
+            // The same body: a moved transform or a changed velocity is
+            // a request.
+            if e.at != bits(at) || e.turn != bits(turn) {
+                let q = if kind == BodyKind::Character {
+                    b3::Quat::IDENTITY
+                } else {
+                    quat(transform.rot)
+                };
+                body_set_transform(&mut self.world, e.body, v3(at), q);
+                e.at = bits(at);
+                e.turn = bits(turn);
+                e.pos = at;
+            }
+            if e.vel != vel {
+                if kind == BodyKind::Character {
+                    e.speed = linear;
+                } else if kind != BodyKind::Block && kind != BodyKind::Sensor {
+                    body_set_linear_velocity(&mut self.world, e.body, v3(linear));
+                    body_set_angular_velocity(&mut self.world, e.body, v3(angular));
+                }
+                e.vel = vel;
+            }
+            if let Some(c) = character {
+                e.walk = c.walk.to_array();
+                e.jump = c.jump;
+                e.floor_cos = c.max_slope.cos();
+            }
+            return;
+        }
+        if self.entries[index].is_some() {
+            self.remove(index as u32);
+        } else {
+            self.live.push(index as u32);
+        }
+        let mut def = default_body_def();
+        def.body_type = match kind {
+            BodyKind::Block | BodyKind::Sensor => BodyType::Static,
+            BodyKind::Dynamic => BodyType::Dynamic,
+            BodyKind::Kinematic | BodyKind::Character => BodyType::Kinematic,
+        };
+        def.position = v3(at);
+        if kind != BodyKind::Character {
+            def.rotation = quat(transform.rot);
+            def.linear_velocity = v3(linear);
+            def.angular_velocity = v3(angular);
+        }
+        def.user_data = data(id);
+        let body = create_body(&mut self.world, &def);
+        let mut shape = default_shape_def();
+        shape.density = collider.density;
+        shape.base_material.friction = collider.friction;
+        shape.base_material.restitution = collider.bounce;
+        shape.is_sensor = kind == BodyKind::Sensor;
+        shape.enable_sensor_events = kind != BodyKind::Block;
+        shape.enable_contact_events = matches!(kind, BodyKind::Character | BodyKind::Dynamic);
+        shape.user_data = data(id);
+        let [hx, hy, hz] = collider.half.to_array();
+        match (kind, collider.shape_of().kind) {
+            (BodyKind::Character, _) | (_, ShapeKind::Capsule) => {
+                let capsule = capsule_of(collider.half.to_array());
+                create_capsule_shape(&mut self.world, body, &shape, &capsule);
+            }
+            (_, ShapeKind::Ball) => {
+                let sphere = Sphere {
+                    center: b3::Vec3::ZERO,
+                    radius: hx,
+                };
+                create_sphere_shape(&mut self.world, body, &shape, &sphere);
+            }
+            (_, ShapeKind::Cuboid) => {
+                create_hull_shape(&mut self.world, body, &shape, &make_box_hull(hx, hy, hz));
+            }
+        }
+        let (walk, jump, floor_cos, on_floor) = character
+            .map_or(([0.0; 3], 0.0, 0.0, false), |c| {
+                (c.walk.to_array(), c.jump, c.max_slope.cos(), c.on_floor)
+            });
+        self.entries[index] = Some(Entry {
+            id,
+            body,
+            kind,
+            collider: shape_bits,
+            at: bits(at),
+            turn: bits(turn),
+            vel,
+            pos: at,
+            speed: linear,
+            walk,
+            jump,
+            floor_cos,
+            on_floor,
+        });
+    }
+
+    /// Brings the static cells' bodies in line with `statics`.
+    fn sync_cells(&mut self, statics: &[ResidentStatic], epoch: u64) {
+        if self.cells_epoch == Some(epoch) {
+            return;
+        }
+        self.cells_epoch = Some(epoch);
+        let mut kept: Vec<Option<Cell>> = core::mem::take(&mut self.cells)
+            .into_iter()
+            .map(Some)
+            .collect();
+        for r in statics {
+            let found = kept.iter_mut().find(|c| {
+                c.as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(&c.data, &r.data) && c.removed.same(&r.removed))
+            });
+            if let Some(cell) = found.and_then(Option::take) {
+                self.cells.push(cell);
+                continue;
+            }
+            let mut def = default_body_def();
+            def.user_data = STATIC;
+            let body = create_body(&mut self.world, &def);
+            let mut shape = default_shape_def();
+            shape.user_data = STATIC;
+            for (i, b) in r.data.boxes.iter().enumerate() {
+                if r.removed.contains(i) {
+                    continue;
+                }
+                let [hx, hy, hz] = b.half;
+                let hull = make_offset_box_hull(hx, hy, hz, v3(b.at));
+                create_hull_shape(&mut self.world, body, &shape, &hull);
+            }
+            self.cells.push(Cell {
+                data: r.data.clone(),
+                removed: r.removed.clone(),
+                body,
+            });
+        }
+        for cell in kept.into_iter().flatten() {
+            destroy_body(&mut self.world, cell.body);
+        }
+    }
+
+    /// Walks each character `dt` seconds with the mover, setting its body's
+    /// target there; the characters touching each other into `now`.
+    fn walk(&mut self, dt: f32) {
+        self.now.clear();
+        for i in 0..self.order.len() {
+            let id = self.order[i];
+            let Some(e) = self.entry(id) else {
+                continue;
+            };
+            if e.kind != BodyKind::Character {
+                continue;
+            }
+            let (body, half, floor_cos) = (e.body, self.half_of(e), e.floor_cos);
+            let mut speed = e.speed;
+            speed[0] = e.walk[0];
+            speed[2] = e.walk[2];
+            speed[1] += e.jump - GRAVITY * dt;
+            let start = e.pos;
+            let mover = capsule_of(half);
+            let target: [f32; 3] = core::array::from_fn(|k| start[k] + speed[k] * dt);
+            let mut at = start;
+            let mut on_floor = false;
+            let filter = default_query_filter();
+            for _ in 0..MOVER_ROUNDS {
+                self.planes.clear();
+                let (world, planes, now) = (&self.world, &mut self.planes, &mut self.now);
+                let entries = &self.entries;
+                let character = |t: EntityId| {
+                    entries
+                        .get(t.index() as usize)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|e| e.id == t && e.kind == BodyKind::Character)
+                };
+                world_collide_mover(world, v3(at), &mover, filter, &mut |shape, results| {
+                    let other = shape_get_body(world, shape);
+                    if other == body || shape_is_sensor(world, shape) {
+                        return true;
+                    }
+                    let them = entity(body_get_user_data(world, other)).filter(|&t| character(t));
+                    for r in results {
+                        if r.plane.normal.y >= floor_cos {
+                            on_floor = true;
+                        }
+                        planes.push(CollisionPlane {
+                            plane: r.plane,
+                            push_limit: f32::MAX,
+                            push: 0.0,
+                            clip_velocity: true,
+                        });
+                    }
+                    if let Some(them) = them
+                        && !results.is_empty()
+                    {
+                        now.push((id.min(them), id.max(them)));
+                    }
+                    true
+                });
+                let delta: [f32; 3] = core::array::from_fn(|k| target[k] - at[k]);
+                let solved = solve_planes(v3(delta), &mut self.planes);
+                let mut skip = |shape: ShapeId| {
+                    let other = shape_get_body(&self.world, shape);
+                    if other == body || shape_is_sensor(&self.world, shape) {
+                        return false;
+                    }
+                    // Characters push each other softly, through the planes.
+                    let them = entity(body_get_user_data(&self.world, other));
+                    !them.is_some_and(character)
+                };
+                let fraction = world_cast_mover(
+                    &self.world,
+                    v3(at),
+                    &mover,
+                    solved.delta,
+                    filter,
+                    Some(&mut skip),
+                );
+                let moved = arr(solved.delta).map(|d| d * fraction);
+                for k in 0..3 {
+                    at[k] += moved[k];
+                }
+                if moved.iter().map(|d| d * d).sum::<f32>() < MOVER_TOLERANCE * MOVER_TOLERANCE {
+                    break;
+                }
+            }
+            let speed = arr(clip_vector(v3(speed), &self.planes));
+            let target = WorldTransform {
+                p: v3(at),
+                q: b3::Quat::IDENTITY,
+            };
+            body_set_target_transform(&mut self.world, body, target, dt, true);
+            let e = self.entries[id.index() as usize]
+                .as_mut()
+                .expect("an entry");
+            e.pos = at;
+            e.speed = speed;
+            e.on_floor = on_floor;
+            e.walk = [0.0; 3];
+            e.jump = 0.0;
+        }
+        self.now.sort_unstable();
+        self.now.dedup();
+    }
+
+    fn half_of(&self, e: &Entry) -> [f32; 3] {
+        [
+            f32::from_bits(e.collider[0]),
+            f32::from_bits(e.collider[1]),
+            f32::from_bits(e.collider[2]),
+        ]
+    }
+
+    /// The nearest hit of `proxy`, a point when it has no points, moved from
+    /// `from` along `dir` up to `max`.
+    fn cast(
+        &self,
+        query: &PhysicsQuery<'_>,
+        half: Option<[f32; 3]>,
+        from: [f32; 3],
+        dir: [f32; 3],
+        max: f32,
+    ) -> Option<PhysicsHit> {
+        let translation = v3(dir.map(|d| d * max));
+        let mut best: Option<PhysicsHit> = None;
+        let mut hit = |shape: ShapeId, point: b3::Vec3, normal: b3::Vec3, fraction: f32| -> f32 {
+            if fraction == 0.0 || shape_is_sensor(&self.world, shape) {
+                return -1.0;
+            }
+            let entity = self.shape_entity(shape);
+            if entity.is_some_and(|id| !query.alive(id)) {
+                return -1.0;
+            }
+            if best.is_none_or(|b| fraction * max < b.distance) {
+                best = Some(PhysicsHit {
+                    entity,
+                    point: arr(point),
+                    normal: arr(normal),
+                    distance: fraction * max,
+                });
+            }
+            fraction
+        };
+        let filter = default_query_filter();
+        match half {
+            None => {
+                world_cast_ray(
+                    &self.world,
+                    v3(from),
+                    translation,
+                    filter,
+                    &mut |s, p, n, f, _, _, _| hit(s, p, n, f),
+                );
+            }
+            Some(half) => {
+                let points = corners(half);
+                let proxy = ShapeProxy {
+                    points: &points,
+                    radius: 0.0,
+                };
+                world_cast_shape(
+                    &self.world,
+                    v3(from),
+                    &proxy,
+                    translation,
+                    filter,
+                    &mut |s, p, n, f, _, _, _| hit(s, p, n, f),
+                );
+            }
+        }
+        best
+    }
+
+    /// Reads the store's pages stamped since the last sync, every page after
+    /// a reset.
+    fn read(&mut self, store: &Store) {
+        let Some(ids) = Ids::of(store) else {
+            return;
+        };
+        self.ids = Some(ids);
+        let since = self.since;
+        let newer = |s: Option<Stamp>| since.is_none_or(|since| s.is_some_and(|s| s > since));
+        let mut structural = since.is_none();
+        let tables: Vec<_> = store
+            .matching(&[ids.transform, ids.body, ids.collider], &[])
+            .collect();
+        for &t in &tables {
+            let table = store.table(t);
+            if ids.parent.is_some_and(|p| table.has(p)) {
+                continue;
+            }
+            for p in 0..table.pages() {
+                let rows = newer(Some(table.rows_stamp(p)));
+                let cols = [
+                    Some(ids.transform),
+                    Some(ids.body),
+                    Some(ids.collider),
+                    ids.velocity,
+                    ids.character,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|c| newer(table.stamp(c, p)));
+                if !rows && !cols {
+                    continue;
+                }
+                structural |= rows;
+                let transform = table.column::<Transform>(p).unwrap_or_default();
+                let body = table.column::<Body>(p).unwrap_or_default();
+                let collider = table.column::<Collider>(p).unwrap_or_default();
+                let velocity = table.column::<Velocity>(p);
+                let character = table.column::<Character>(p);
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    let kind =
+                        BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
+                    self.put(
+                        id,
+                        kind,
+                        &collider[r],
+                        &transform[r],
+                        velocity.map(|v| &v[r]),
+                        character.map(|c| &c[r]),
+                    );
+                }
+            }
+        }
+        if !structural {
+            return;
+        }
+        // Rows came or went: drop the bodies whose entities left, and put
+        // the rest in query order.
+        let has = |id: EntityId| {
+            store.contains(id)
+                && store.has::<Body>(id)
+                && store.has::<Collider>(id)
+                && store.has::<Transform>(id)
+                && !store.has::<Parent>(id)
+        };
+        let mut i = 0;
+        while i < self.live.len() {
+            let index = self.live[i];
+            let gone = self.entries[index as usize]
+                .as_ref()
+                .is_none_or(|e| !has(e.id));
+            if gone {
+                self.remove(index);
+                self.live.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.order.clear();
+        for &t in &tables {
+            let table = store.table(t);
+            if ids.parent.is_some_and(|p| table.has(p)) {
+                continue;
+            }
+            for p in 0..table.pages() {
+                self.order.extend_from_slice(table.entities(p));
+            }
+        }
+        self.rank.clear();
+        self.rank.resize(self.entries.len(), u32::MAX);
+        for (i, id) in self.order.iter().enumerate() {
+            if let Some(r) = self.rank.get_mut(id.index() as usize) {
+                *r = i as u32;
+            }
+        }
+    }
+
+    fn rank_of(&self, id: EntityId) -> u32 {
+        self.rank
+            .get(id.index() as usize)
+            .copied()
+            .unwrap_or(u32::MAX)
+    }
+}
+
+/// The upright capsule filling the box of half extents `half`: as wide as
+/// its narrower side, as tall as it.
+fn capsule_of([hx, hy, hz]: [f32; 3]) -> Capsule {
+    let radius = hx.min(hz).min(hy);
+    let segment = (hy - radius).max(0.0);
+    Capsule {
+        center1: v3([0.0, -segment, 0.0]),
+        center2: v3([0.0, segment, 0.0]),
+        radius,
+    }
+}
+
+/// The corners of the box of half extents `half` about the origin.
+fn corners([x, y, z]: [f32; 3]) -> [b3::Vec3; 8] {
+    core::array::from_fn(|i| {
+        let s = |bit: usize, v: f32| if i & bit == 0 { -v } else { v };
+        v3([s(1, x), s(2, y), s(4, z)])
+    })
+}
+
+impl Physics for Rigid {
+    fn name(&self) -> &str {
+        "rigid"
+    }
+
+    fn determinism(&self) -> Determinism {
+        Determinism::CrossPlatform
+    }
+
+    fn sync(&mut self, world: &PhysicsSync<'_>) {
+        if self.since.is_none() {
+            self.clear();
+        }
+        self.sync_cells(world.statics(), world.statics_epoch());
+        self.read(world.store());
+    }
+
+    fn step(&mut self, step: &mut PhysicsStep<'_>) {
+        let dt = step.dt();
+        self.sync_cells(step.statics(), step.statics_epoch());
+        self.walk(dt);
+        world_step(&mut self.world, dt, SUBSTEPS);
+        // The pairs that began: a sensor and a moving body, a character and
+        // a rigid body, and two characters.
+        let moving = |k: Option<BodyKind>| {
+            matches!(
+                k,
+                Some(BodyKind::Character | BodyKind::Dynamic | BodyKind::Kinematic)
+            )
+        };
+        let mut began = core::mem::take(&mut self.began);
+        for e in world_get_sensor_events(&self.world).begin_events {
+            let (Some(s), Some(v)) = (
+                self.shape_entity(e.sensor_shape_id),
+                self.shape_entity(e.visitor_shape_id),
+            ) else {
+                continue;
+            };
+            if moving(self.kind_of(v)) {
+                began.push((s, v));
+            }
+        }
+        for e in world_get_contact_events(&self.world).begin_events {
+            let (Some(a), Some(b)) = (
+                self.shape_entity(e.shape_id_a),
+                self.shape_entity(e.shape_id_b),
+            ) else {
+                continue;
+            };
+            let pair = (self.kind_of(a), self.kind_of(b));
+            if matches!(
+                pair,
+                (Some(BodyKind::Character), Some(BodyKind::Dynamic))
+                    | (Some(BodyKind::Dynamic), Some(BodyKind::Character))
+            ) {
+                began.push((a, b));
+            }
+        }
+        for &pair in &self.now {
+            if self.touching.binary_search(&pair).is_err() {
+                began.push(pair);
+            }
+        }
+        core::mem::swap(&mut self.touching, &mut self.now);
+        // Earlier in query order first in each pair, pairs in query order.
+        for pair in &mut began {
+            if self.rank_of(pair.1) < self.rank_of(pair.0) {
+                *pair = (pair.1, pair.0);
+            }
+        }
+        began.sort_unstable_by_key(|&(a, b)| (self.rank_of(a), self.rank_of(b)));
+        began.dedup();
+        self.began = began;
+    }
+
+    fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {
+        let store = world.store();
+        // The bodies the step moved, by its move events: the awake ones.
+        let moved: Vec<(u64, WorldTransform)> = world_get_body_events(&self.world)
+            .move_events
+            .iter()
+            .map(|e| (e.user_data, e.transform))
+            .collect();
+        for (user, _) in moved {
+            let Some(id) = entity(user) else {
+                continue;
+            };
+            let Some(e) = self
+                .entries
+                .get_mut(id.index() as usize)
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            if e.id != id || e.kind == BodyKind::Character {
+                continue;
+            }
+            let xf = body_get_transform(&self.world, e.body);
+            let linear = arr(body_get_linear_velocity(&self.world, e.body));
+            let angular = arr(body_get_angular_velocity(&self.world, e.body));
+            let (at, turn) = (arr(xf.p), rot(xf.q));
+            if let Some(mut t) = store.get_mut::<Transform>(id) {
+                t.at = Vec3::from_array(at);
+                t.rot = turn;
+            }
+            if let Some(mut v) = store.get_mut::<Velocity>(id) {
+                v.linear = Vec3::from_array(linear);
+                v.angular = Vec3::from_array(angular);
+            }
+            e.at = bits(at);
+            e.turn = bits([turn.x, turn.y, turn.z, turn.w]);
+            e.vel = bits([
+                linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
+            ]);
+        }
+        for i in 0..self.order.len() {
+            let id = self.order[i];
+            let Some(e) = self
+                .entries
+                .get_mut(id.index() as usize)
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            if e.id != id || e.kind != BodyKind::Character {
+                continue;
+            }
+            let (at, speed, on_floor) = (e.pos, e.speed, e.on_floor);
+            let moved = store
+                .get::<Transform>(id)
+                .is_some_and(|t| t.at.to_array() != at);
+            if moved && let Some(mut t) = store.get_mut::<Transform>(id) {
+                t.at = Vec3::from_array(at);
+            }
+            let sped = store
+                .get::<Velocity>(id)
+                .is_some_and(|v| v.linear.to_array() != speed);
+            if sped && let Some(mut v) = store.get_mut::<Velocity>(id) {
+                v.linear = Vec3::from_array(speed);
+            }
+            let stale = store
+                .get::<Character>(id)
+                .is_some_and(|c| c.walk != Vec3::ZERO || c.jump != 0.0 || c.on_floor != on_floor);
+            if stale && let Some(mut c) = store.get_mut::<Character>(id) {
+                c.walk = Vec3::ZERO;
+                c.jump = 0.0;
+                c.on_floor = on_floor;
+            }
+            let turn = store
+                .get::<Transform>(id)
+                .map_or([0.0, 0.0, 0.0, 1.0], |t| {
+                    [t.rot.x, t.rot.y, t.rot.z, t.rot.w]
+                });
+            let angular = store
+                .get::<Velocity>(id)
+                .map_or([0.0; 3], |v| v.angular.to_array());
+            e.at = bits(at);
+            e.turn = bits(turn);
+            e.vel = bits([
+                speed[0], speed[1], speed[2], angular[0], angular[1], angular[2],
+            ]);
+        }
+        self.since = Some(store.stamp());
+    }
+
+    fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>) {
+        began.append(&mut self.began);
+    }
+
+    fn query(&mut self, query: &PhysicsQuery<'_>, hits: &mut Vec<PhysicsHit>) {
+        match *query.shape() {
+            QueryShape::Ray { from, dir, max } => {
+                hits.extend(self.cast(query, None, from, dir, max));
+            }
+            QueryShape::Cast {
+                half,
+                from,
+                dir,
+                max,
+            } => {
+                hits.extend(self.cast(query, Some(half), from, dir, max));
+            }
+            QueryShape::Overlap { center, half } => {
+                let points = corners(half);
+                let proxy = ShapeProxy {
+                    points: &points,
+                    radius: 0.0,
+                };
+                let mut found = Vec::new();
+                world_overlap_shape(
+                    &self.world,
+                    v3(center),
+                    &proxy,
+                    default_query_filter(),
+                    &mut |shape| {
+                        if !shape_is_sensor(&self.world, shape)
+                            && let Some(id) = self.shape_entity(shape)
+                            && query.alive(id)
+                        {
+                            found.push(id);
+                        }
+                        true
+                    },
+                );
+                found.sort_unstable_by_key(|&id| (self.rank_of(id), id));
+                found.dedup();
+                hits.extend(found.into_iter().map(|id| {
+                    let at = self.entry(id).map_or(center, |e| {
+                        if e.kind == BodyKind::Character {
+                            e.pos
+                        } else {
+                            arr(body_get_transform(&self.world, e.body).p)
+                        }
+                    });
+                    PhysicsHit {
+                        entity: Some(id),
+                        point: at,
+                        normal: [0.0; 3],
+                        distance: 0.0,
+                    }
+                }));
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.since = None;
+        self.cells_epoch = None;
+    }
+
+    fn fork(&self) -> Box<dyn Physics> {
+        Box::new(Rigid::new())
+    }
+}

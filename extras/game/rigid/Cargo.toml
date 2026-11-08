@@ -1,0 +1,21 @@
+[package]
+name = "viso-game-rigid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Rigid-body physics for a game: Box3D as a server behind the game's
+# physics contract. A game that uses no rigid body never links it.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-box3d = { workspace = true }
+viso-game = { workspace = true }
+viso-math = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[lints]
+workspace = true
