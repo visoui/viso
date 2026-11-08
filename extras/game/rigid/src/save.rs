@@ -16,7 +16,7 @@ use crate::convert::{STATIC, data};
 use crate::server::joints::JOINT_BITS;
 use crate::server::{Cell, Entry, JointEntry, new_world};
 
-const MAGIC: &[u8; 4] = b"RGD2";
+const MAGIC: &[u8; 4] = b"RGD3";
 
 /// What a server knows beside its world: the entities' bodies, the static
 /// cells, the characters touching, the joints and the static body joints to
@@ -125,6 +125,8 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         w.entity(e.id);
         w.body(e.body);
         w.u8(e.kind as u8);
+        w.u8(u8::from(e.child));
+        w.u64(e.parts);
         for &b in e.collider.iter().chain(&e.at).chain(&e.turn).chain(&e.vel) {
             w.u32(b);
         }
@@ -207,7 +209,9 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
         let id = r.entity()?;
         let body = r.body()?;
         let kind = BodyKind::from_index(i64::from(r.u8()?))?;
-        let mut collider = [0; 7];
+        let child = r.u8()? != 0;
+        let parts = r.u64()?;
+        let mut collider = [0; 10];
         let mut at = [0; 3];
         let mut turn = [0; 4];
         let mut vel = [0; 6];
@@ -248,6 +252,8 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
             body,
             kind,
             collider,
+            parts,
+            child,
             at,
             turn,
             vel,

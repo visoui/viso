@@ -350,6 +350,7 @@ fn herd_start(cmds: &mut Commands) {
                 Transform::at(at),
                 viso_game::Body {
                     kind: BodyKind::Character as u16,
+                    bullet: false,
                 },
                 viso_game::Collider::cuboid(Vec3::splat(0.5)),
                 viso_game::Velocity {
@@ -475,6 +476,7 @@ fn carrier(cmds: &mut Commands) {
         global,
         viso_game::Body {
             kind: BodyKind::Character as u16,
+            bullet: false,
         },
         viso_game::Collider::cuboid(Vec3::new(0.4, 0.9, 0.4)),
         viso_game::Velocity {
@@ -489,6 +491,7 @@ fn carrier(cmds: &mut Commands) {
         Parent { entity: rider },
         viso_game::Body {
             kind: BodyKind::Block as u16,
+            bullet: false,
         },
         viso_game::Collider::cuboid(Vec3::splat(0.5)),
     ));
@@ -496,6 +499,7 @@ fn carrier(cmds: &mut Commands) {
         Transform::at(Vec3::new(0.0, -0.5, 0.0)),
         viso_game::Body {
             kind: BodyKind::Block as u16,
+            bullet: false,
         },
         viso_game::Collider::cuboid(Vec3::new(50.0, 0.5, 50.0)),
     ));

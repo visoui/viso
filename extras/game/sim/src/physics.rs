@@ -27,7 +27,8 @@ use core::cell::Cell;
 use super::kit::steer;
 use super::storage::Store;
 use super::world::{
-    BlockBox, Bodies, BodyKind, ContactScratch, EntityId, GRAVITY, Ids, Removed, ResidentStatic,
+    BlockBox, Bodies, BodyKind, CollisionShape, ContactScratch, EntityId, GRAVITY, Ids, Removed,
+    ResidentStatic,
 };
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -160,9 +161,21 @@ pub struct PhysicsSync<'a> {
     pub(super) ids: Ids,
     pub(super) statics: &'a [ResidentStatic],
     pub(super) statics_epoch: u64,
+    pub(super) geometry: &'a BTreeMap<u64, Arc<CollisionShape>>,
+    pub(super) geometry_epoch: u64,
 }
 
 impl<'a> PhysicsSync<'a> {
+    /// The collision geometry registered for `asset`.
+    pub fn geometry(&self, asset: u64) -> Option<&'a CollisionShape> {
+        self.geometry.get(&asset).map(|g| &**g)
+    }
+
+    /// Changes whenever any registered [`geometry`](Self::geometry) does.
+    pub fn geometry_epoch(&self) -> u64 {
+        self.geometry_epoch
+    }
+
     /// The store: the body components, each page with its stamps.
     pub fn store(&self) -> &'a Store {
         self.store

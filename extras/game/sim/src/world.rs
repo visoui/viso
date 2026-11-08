@@ -61,6 +61,7 @@ mod bodies;
 pub(crate) mod components;
 mod cursor;
 mod fork;
+mod geometry;
 mod handle;
 mod query;
 mod records;
@@ -81,6 +82,7 @@ pub use components::{
     NOBODY, Parent, Tags, Transform, Velocity,
 };
 pub(crate) use cursor::CURSOR_METHODS;
+pub use geometry::CollisionShape;
 pub(crate) use handle::PHYSICS;
 pub use handle::WorldPhysics;
 pub(crate) use query::QUERY_METHODS;
@@ -279,13 +281,16 @@ fn same_bits(a: &Value, b: &Value) -> bool {
 /// No rotation, as a bundle's turn holds it.
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// What a collider is but for its bounding box: its shape and material.
+/// What a collider is but for its bounding box: its shape, the asset of
+/// its geometry, its material, and whether its body is a bullet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Surface {
     pub(crate) shape: ShapeKind,
     pub(crate) density: f32,
     pub(crate) friction: f32,
     pub(crate) bounce: f32,
+    pub(crate) asset: u64,
+    pub(crate) bullet: bool,
 }
 
 impl Surface {
@@ -295,8 +300,11 @@ impl Surface {
         density: 1.0,
         friction: 0.5,
         bounce: 0.0,
+        asset: 0,
+        bullet: false,
     };
 
+    /// Its shape and material.
     fn bits(&self) -> [u32; 4] {
         [
             self.shape as u32,
@@ -304,6 +312,11 @@ impl Surface {
             self.friction.to_bits(),
             self.bounce.to_bits(),
         ]
+    }
+
+    /// Whether it has an asset's geometry or is a bullet.
+    fn special(&self) -> bool {
+        self.asset != 0 || self.bullet
     }
 }
 
@@ -316,6 +329,8 @@ impl Bundle {
         self.at.is_some() == other.at.is_some()
             && bits(&self.body) == bits(&other.body)
             && self.surface.bits() == other.surface.bits()
+            && self.surface.asset == other.surface.asset
+            && self.surface.bullet == other.surface.bullet
             && self.turn.map(f32::to_bits) == other.turn.map(f32::to_bits)
             && self.tags == other.tags
             && self.model == other.model
@@ -420,10 +435,18 @@ impl Bundle {
             body: Some((kind, shape.half)),
             surface: Surface {
                 shape: shape.kind,
+                asset: shape.asset,
                 ..Surface::BOX
             },
             ..Bundle::empty()
         }
+    }
+
+    /// A body kept from passing through moving bodies too: continuous
+    /// collision against them as against static ones, for what flies fast.
+    pub fn bullet(mut self) -> Bundle {
+        self.surface.bullet = true;
+        self
     }
 
     /// With its collider's density, in kilograms per cubic metre.
@@ -575,14 +598,24 @@ impl Bundle {
         }
         // An unturned box of the default surface writes nothing more: the
         // bundles of before write as they did.
-        let surface = self.surface != Surface::BOX;
+        let surface = self.surface.bits() != Surface::BOX.bits();
         let turned = self.turn.map(f32::to_bits) != IDENTITY.map(f32::to_bits);
         let joint = self.joint.is_some();
-        if surface || turned || joint {
-            enc.write_u8(u8::from(surface) | u8::from(turned) << 1 | u8::from(joint) << 2);
+        let special = self.surface.special();
+        if surface || turned || joint || special {
+            enc.write_u8(
+                u8::from(surface)
+                    | u8::from(turned) << 1
+                    | u8::from(joint) << 2
+                    | u8::from(special) << 3,
+            );
         }
         if surface {
             self.surface.bits().iter().for_each(|&v| enc.write_u32(v));
+        }
+        if special {
+            enc.write_u64(self.surface.asset);
+            enc.write_bool(self.surface.bullet);
         }
         if turned {
             self.turn.iter().for_each(|&v| enc.write_f32(v));
@@ -633,6 +666,8 @@ impl NativeValue for Bundle {
             tz,
             tw,
             joint,
+            shape_asset,
+            bullet,
         ] = &agg.fields[..]
         else {
             return None;
@@ -669,6 +704,8 @@ impl NativeValue for Bundle {
                 density: f(density)?,
                 friction: f(friction)?,
                 bounce: f(bounce)?,
+                asset: shape_asset.as_int()?.cast_unsigned(),
+                bullet: bullet.as_int()? != 0,
             },
             turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
             joint: match joint {
@@ -766,6 +803,8 @@ impl NativeValue for Bundle {
                         ]))
                     }
                 },
+                Value::Int(self.surface.asset.cast_signed()),
+                Value::Int(i64::from(self.surface.bullet)),
             ]),
         ))
     }
@@ -1000,6 +1039,7 @@ pub struct GameWorld {
     templates: RefCell<Vec<SpawnTemplate>>,
     /// The static cells' data, and the resident ones as the step reads them.
     statics: RefCell<statics::StaticLibrary>,
+    geometry: RefCell<geometry::GeometryLibrary>,
     /// The module's cell size, which places static items in their cells.
     cell_size: Cell<Option<f32>>,
     /// The entities after the last regroup.
@@ -1155,6 +1195,7 @@ impl GameWorld {
             spawn_scratch: RefCell::default(),
             templates: RefCell::default(),
             statics: RefCell::default(),
+            geometry: RefCell::default(),
             cell_size: Cell::new(None),
             grouped: Cell::new(0),
             stream: RefCell::new(None),
@@ -1992,11 +2033,27 @@ impl GameWorld {
                     ..Transform::at(at.unwrap_or(Vec3::ZERO))
                 };
                 scratch.part(&store, ids.transform, &transform);
-                scratch.part(&store, ids.body, &Body { kind: kind as u16 });
                 let surface = bundle.surface;
+                let body = Body {
+                    kind: kind as u16,
+                    bullet: surface.bullet,
+                };
+                scratch.part(&store, ids.body, &body);
+                // An asset's shape is as large as its geometry, once that
+                // is registered.
+                let half = match surface.asset {
+                    0 => half,
+                    asset => self
+                        .geometry
+                        .borrow()
+                        .shapes
+                        .get(&asset)
+                        .map_or(half, |g| g.half()),
+                };
                 let collider = Collider {
                     half: Vec3::from_array(half),
                     shape: surface.shape as u16,
+                    asset: surface.asset,
                     density: surface.density,
                     friction: surface.friction,
                     bounce: surface.bounce,
@@ -2283,11 +2340,14 @@ impl GameWorld {
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
         let mut physics = self.physics.borrow_mut();
+        let geometry = self.geometry.borrow();
         physics.sync(&PhysicsSync {
             store: &store,
             ids: self.ids,
             statics: &statics.resident,
             statics_epoch: statics.epoch,
+            geometry: &geometry.shapes,
+            geometry_epoch: geometry.epoch,
         });
         physics.step(&mut PhysicsStep {
             dt,
@@ -2804,7 +2864,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 24] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 26] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2830,6 +2890,12 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 24] = [
         Ok(Bundle::shaped(BodyKind::Kinematic, shape))
     })
     .constant(),
+    viso_behavior::native!(fn "fixed" |_cx, shape: Shape| -> Bundle {
+        Ok(Bundle::shaped(BodyKind::Block, shape))
+    })
+    .constant(),
+    viso_behavior::native!(fn "bullet" |_cx, this: Bundle| -> Bundle { Ok(this.bullet()) })
+        .constant(),
     viso_behavior::native!(fn "joint" |_cx, kind: JointKind, a: EntityId, b: EntityId| -> Bundle {
         Ok(Bundle::joint(kind, a, b))
     })

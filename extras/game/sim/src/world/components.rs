@@ -129,16 +129,21 @@ crate::component! {
 
 crate::component! {
     "viso::game::physics::Body",
-    /// What a body is: a [`BodyKind`](crate::BodyKind) index.
-    pub struct Body { pub kind: u16 }
+    /// What a body is: a [`BodyKind`](crate::BodyKind) index; a `bullet`
+    /// is kept from passing through moving bodies as well as static ones
+    /// (continuous collision against both).
+    pub struct Body { pub kind: u16, pub bullet: bool }
 }
 
 crate::component! {
     "viso::game::physics::Collider",
-    /// Its shape (0, a box of half extents `half`) and surface.
+    /// Its shape (a [`ShapeKind`](crate::ShapeKind) index; 0, a box of
+    /// half extents `half`), the asset of a hull's, mesh's or height
+    /// field's geometry, and its surface.
     pub struct Collider {
         pub half: Vec3,
         pub shape: u16,
+        pub asset: u64,
         pub density: f32,
         pub friction: f32,
         pub bounce: f32
@@ -151,6 +156,7 @@ impl Collider {
         Collider {
             half,
             shape: 0,
+            asset: 0,
             density: 1.0,
             friction: 0.5,
             bounce: 0.0,

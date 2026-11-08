@@ -9,7 +9,7 @@ use viso_box3d::body::{
     body_get_world_point_velocity, body_set_angular_velocity, body_set_linear_velocity,
     body_set_target_transform, body_set_transform, create_body, destroy_body,
 };
-use viso_box3d::hull::{make_box_hull, make_offset_box_hull};
+use viso_box3d::hull::make_offset_box_hull;
 use viso_box3d::id::{BodyId, ShapeId};
 use viso_box3d::math_functions::{self as b3, WorldTransform};
 use viso_box3d::mover::{clip_vector, solve_planes};
@@ -18,19 +18,17 @@ use viso_box3d::physics_world::{
     world_collide_mover, world_get_body_events, world_get_contact_events, world_get_sensor_events,
     world_overlap_shape, world_step,
 };
-use viso_box3d::shape::{
-    create_capsule_shape, create_hull_shape, create_sphere_shape, shape_get_body, shape_is_sensor,
-};
+use viso_box3d::shape::{create_hull_shape, shape_get_body, shape_is_sensor};
 use viso_box3d::types::{
-    BodyType, Capsule, CollisionPlane, ShapeProxy, Sphere, default_body_def, default_query_filter,
+    BodyType, Capsule, CollisionPlane, ShapeProxy, default_body_def, default_query_filter,
     default_shape_def, default_world_def,
 };
 use viso_box3d::world_fork::{world_load_state, world_save_state};
-use viso_game::storage::{ComponentId, Stamp, Store};
+use viso_game::storage::{ComponentId, Stamp, Store, TableView};
 use viso_game::{
-    Body, BodyKind, Character, Collider, EntityId, GRAVITY, HeldPhysics, NOBODY, Parent, Physics,
-    PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, QueryShape,
-    ResidentStatic, ShapeKind, Transform, Velocity,
+    Body, BodyKind, Character, Collider, EntityId, GRAVITY, GlobalTransform, HeldPhysics, NOBODY,
+    Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
+    PhysicsWrite, QueryShape, ResidentStatic, Transform, Velocity,
 };
 use viso_math::Vec3;
 
@@ -38,8 +36,10 @@ use crate::convert::{STATIC, arr, bits, data, entity, quat, rot, v3};
 use crate::save::Held;
 
 pub(crate) mod joints;
+mod shapes;
 
 pub(crate) use joints::JointEntry;
+use shapes::{Geometry, Part, add_shape, collider_bits, parts_hash};
 
 /// The substeps of each step.
 const SUBSTEPS: i32 = 4;
@@ -68,8 +68,12 @@ pub(crate) struct Entry {
     pub(crate) body: BodyId,
     pub(crate) kind: BodyKind,
     /// Its collider as last read, by bits: half extents, shape, density,
-    /// friction and bounce.
-    pub(crate) collider: [u32; 7],
+    /// friction, bounce, the asset's two words, and whether it is a bullet.
+    pub(crate) collider: [u32; 10],
+    /// The hash of its child colliders, 0 for none.
+    pub(crate) parts: u64,
+    /// Whether it is a child's body, which follows its global transform.
+    pub(crate) child: bool,
     /// Its transform and velocity as last read or written, by bits: a
     /// request differs from them.
     pub(crate) at: [u32; 3],
@@ -119,6 +123,7 @@ struct Ids {
     velocity: Option<ComponentId>,
     character: Option<ComponentId>,
     parent: Option<ComponentId>,
+    global: Option<ComponentId>,
 }
 
 impl Ids {
@@ -130,6 +135,7 @@ impl Ids {
             velocity: store.component::<Velocity>(),
             character: store.component::<Character>(),
             parent: store.component::<Parent>(),
+            global: store.component::<GlobalTransform>(),
         })
     }
 }
@@ -141,9 +147,12 @@ impl Ids {
 /// capsule as wide as its box's narrower side and as tall as its box, which
 /// the mover walks: its walk is its horizontal speed, its jump is added to
 /// its vertical one, and it falls at [`GRAVITY`], stopped and slid along
-/// what it meets, on a floor no steeper than its `max_slope`. A child entity
-/// takes no body. It steps on one thread, the same on every target and
-/// thread count.
+/// what it meets, on a floor no steeper than its `max_slope`. A child's
+/// collider without a body is a shape of its parent's body, at its place; a
+/// child's body is kinematic and follows its global transform, as of the
+/// tick before. A hull, a mesh or a height field is made of its asset's
+/// registered geometry. It steps on one thread, the same on every target
+/// and thread count.
 pub struct Rigid {
     world: World,
     /// By entity index.
@@ -179,6 +188,13 @@ pub struct Rigid {
     /// Scratch.
     planes: Vec<CollisionPlane>,
     now: Vec<(EntityId, EntityId)>,
+    /// The child colliders, by their bodies' entity index, then in query
+    /// order.
+    parts: Vec<Part>,
+    part_rows: usize,
+    geometry: Geometry,
+    /// Where the children's bodies go this step.
+    targets: Vec<(BodyId, WorldTransform)>,
 }
 
 impl fmt::Debug for Rigid {
@@ -227,6 +243,10 @@ impl Rigid {
             began: Vec::new(),
             planes: Vec::new(),
             now: Vec::new(),
+            parts: Vec::new(),
+            part_rows: 0,
+            geometry: Geometry::default(),
+            targets: Vec::new(),
         }
     }
 
@@ -252,6 +272,10 @@ impl Rigid {
         self.cells_epoch = None;
         self.since = None;
         self.loaded = true;
+        self.parts.clear();
+        self.part_rows = 0;
+        self.targets.clear();
+        self.geometry.forget();
     }
 
     /// How many bodies its world holds for entities.
@@ -296,6 +320,10 @@ impl Rigid {
         self.joints.clear();
         self.joint_live.clear();
         self.anchor = None;
+        self.parts.clear();
+        self.part_rows = 0;
+        self.targets.clear();
+        self.geometry.forget();
     }
 
     fn remove(&mut self, index: u32) {
@@ -305,12 +333,23 @@ impl Rigid {
         }
     }
 
-    /// Makes or remakes the body of `id`.
+    /// The child colliders of the entity at `index`.
+    fn parts_of(&self, index: u32) -> &[Part] {
+        let lo = self.parts.partition_point(|p| p.root.index() < index);
+        let hi = self.parts.partition_point(|p| p.root.index() <= index);
+        &self.parts[lo..hi]
+    }
+
+    /// Makes or remakes the body of `id`: a child's when `child`, placed
+    /// by its global `transform`.
     #[allow(clippy::too_many_arguments)]
     fn put(
         &mut self,
+        sync: &PhysicsSync<'_>,
         id: EntityId,
         kind: BodyKind,
+        body: &Body,
+        child: bool,
         collider: &Collider,
         transform: &Transform,
         velocity: Option<&Velocity>,
@@ -320,15 +359,10 @@ impl Rigid {
         if index >= self.entries.len() {
             self.entries.resize(index + 1, None);
         }
-        let shape_bits = [
-            collider.half.x.to_bits(),
-            collider.half.y.to_bits(),
-            collider.half.z.to_bits(),
-            u32::from(collider.shape),
-            collider.density.to_bits(),
-            collider.friction.to_bits(),
-            collider.bounce.to_bits(),
-        ];
+        let mut shape_bits = [0; 10];
+        shape_bits[..9].copy_from_slice(&collider_bits(collider));
+        shape_bits[9] = u32::from(body.bullet);
+        let parts = parts_hash(self.parts_of(id.index()));
         let at = transform.at.to_array();
         let turn = [
             transform.rot.x,
@@ -336,9 +370,10 @@ impl Rigid {
             transform.rot.z,
             transform.rot.w,
         ];
-        let (linear, angular) = velocity.map_or(([0.0; 3], [0.0; 3]), |v| {
-            (v.linear.to_array(), v.angular.to_array())
-        });
+        let (linear, angular) = match velocity {
+            Some(v) if !child => (v.linear.to_array(), v.angular.to_array()),
+            _ => ([0.0; 3], [0.0; 3]),
+        };
         let vel = bits([
             linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
         ]);
@@ -346,16 +381,26 @@ impl Rigid {
             && e.id == id
             && e.kind == kind
             && e.collider == shape_bits
+            && e.parts == parts
+            && e.child == child
         {
             // The same body: a moved transform or a changed velocity is
-            // a request.
+            // a request; a child's body goes where its parent took it.
             if e.at != bits(at) || e.turn != bits(turn) {
-                let q = if kind == BodyKind::Character {
-                    b3::Quat::IDENTITY
+                if child {
+                    let target = WorldTransform {
+                        p: v3(at),
+                        q: quat(transform.rot),
+                    };
+                    self.targets.push((e.body, target));
                 } else {
-                    quat(transform.rot)
-                };
-                body_set_transform(&mut self.world, e.body, v3(at), q);
+                    let q = if kind == BodyKind::Character {
+                        b3::Quat::IDENTITY
+                    } else {
+                        quat(transform.rot)
+                    };
+                    body_set_transform(&mut self.world, e.body, v3(at), q);
+                }
                 e.at = bits(at);
                 e.turn = bits(turn);
                 e.pos = at;
@@ -384,6 +429,7 @@ impl Rigid {
         }
         let mut def = default_body_def();
         def.body_type = match kind {
+            _ if child => BodyType::Kinematic,
             BodyKind::Block | BodyKind::Sensor => BodyType::Static,
             BodyKind::Dynamic => BodyType::Dynamic,
             BodyKind::Kinematic | BodyKind::Character => BodyType::Kinematic,
@@ -394,34 +440,55 @@ impl Rigid {
             def.linear_velocity = v3(linear);
             def.angular_velocity = v3(angular);
         }
+        def.is_bullet = body.bullet;
         def.user_data = data(id);
         self.remade = true;
         self.joints_stale = true;
-        let body = create_body(&mut self.world, &def);
+        let made = create_body(&mut self.world, &def);
         let mut shape = default_shape_def();
-        shape.density = collider.density;
-        shape.base_material.friction = collider.friction;
-        shape.base_material.restitution = collider.bounce;
         shape.is_sensor = kind == BodyKind::Sensor;
         shape.enable_sensor_events = kind != BodyKind::Block;
         shape.enable_contact_events = matches!(kind, BodyKind::Character | BodyKind::Dynamic);
         shape.user_data = data(id);
-        let [hx, hy, hz] = collider.half.to_array();
-        match (kind, collider.shape_of().kind) {
-            (BodyKind::Character, _) | (_, ShapeKind::Capsule) => {
-                let capsule = capsule_of(collider.half.to_array());
-                create_capsule_shape(&mut self.world, body, &shape, &capsule);
-            }
-            (_, ShapeKind::Ball) => {
-                let sphere = Sphere {
-                    center: b3::Vec3::ZERO,
-                    radius: hx,
-                };
-                create_sphere_shape(&mut self.world, body, &shape, &sphere);
-            }
-            (_, ShapeKind::Cuboid) => {
-                create_hull_shape(&mut self.world, body, &shape, &make_box_hull(hx, hy, hz));
-            }
+        let surface = |shape: &mut viso_box3d::types::ShapeDef, c: &Collider| {
+            shape.density = c.density;
+            shape.base_material.friction = c.friction;
+            shape.base_material.restitution = c.bounce;
+        };
+        surface(&mut shape, collider);
+        add_shape(
+            &mut self.world,
+            &mut self.geometry,
+            sync,
+            made,
+            kind,
+            collider,
+            &shape,
+            None,
+        );
+        let lo = self.parts.partition_point(|p| p.root.index() < id.index());
+        let hi = self.parts.partition_point(|p| p.root.index() <= id.index());
+        for part in &self.parts[lo..hi] {
+            surface(&mut shape, &part.collider);
+            let place = (
+                v3(part.at),
+                quat(viso_math::Quat {
+                    x: part.turn[0],
+                    y: part.turn[1],
+                    z: part.turn[2],
+                    w: part.turn[3],
+                }),
+            );
+            add_shape(
+                &mut self.world,
+                &mut self.geometry,
+                sync,
+                made,
+                kind,
+                &part.collider,
+                &shape,
+                Some(place),
+            );
         }
         let (walk, jump, floor_cos, step, on_floor) =
             character.map_or(([0.0; 3], 0.0, 0.0, 0.0, false), |c| {
@@ -435,9 +502,11 @@ impl Rigid {
             });
         self.entries[index] = Some(Entry {
             id,
-            body,
+            body: made,
             kind,
             collider: shape_bits,
+            parts,
+            child,
             at: bits(at),
             turn: bits(turn),
             vel,
@@ -783,43 +852,142 @@ impl Rigid {
         best
     }
 
+    /// Reads the child colliders anew when any changed since the last sync:
+    /// whether they differ from those it knew.
+    fn read_parts(&mut self, store: &Store, ids: Ids) -> bool {
+        let Some(parent) = ids.parent else {
+            let had = !self.parts.is_empty();
+            self.parts.clear();
+            return had;
+        };
+        let since = self.since;
+        let newer = |s: Option<Stamp>| since.is_none_or(|since| s.is_some_and(|s| s > since));
+        let all = [ids.transform, ids.collider, parent];
+        let none = [ids.body];
+        let mut stale = since.is_none();
+        let mut count = 0;
+        for t in store.matching(&all, &none) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                count += table.entities(p).len();
+                stale |= newer(Some(table.rows_stamp(p)))
+                    || all.iter().any(|&c| newer(table.stamp(c, p)));
+            }
+        }
+        // A table emptied keeps no page to stamp: the count tells.
+        stale |= count != self.part_rows;
+        if !stale {
+            return false;
+        }
+        self.part_rows = count;
+        let mut parts = Vec::new();
+        for t in store.matching(&all, &none) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let transform = table.column::<Transform>(p).unwrap_or_default();
+                let collider = table.column::<Collider>(p).unwrap_or_default();
+                let parents = table.column::<Parent>(p).unwrap_or_default();
+                for (r, &id) in table.entities(p).iter().enumerate() {
+                    let root = parents[r].entity;
+                    if !store.contains(root) || !store.has::<Body>(root) {
+                        continue;
+                    }
+                    let q = transform[r].rot;
+                    parts.push(Part {
+                        root,
+                        id,
+                        at: transform[r].at.to_array(),
+                        turn: [q.x, q.y, q.z, q.w],
+                        collider: collider[r],
+                    });
+                }
+            }
+        }
+        // By body, then in query order.
+        parts.sort_by_key(|p| p.root.index());
+        let changed = parts != self.parts;
+        self.parts = parts;
+        changed
+    }
+
     /// Reads the store's pages stamped since the last sync, every page after
-    /// a reset.
-    fn read(&mut self, store: &Store) {
+    /// a reset, a change of the child colliders or of the geometry.
+    fn read(&mut self, sync: &PhysicsSync<'_>) {
+        let store = sync.store();
         let Some(ids) = Ids::of(store) else {
             return;
         };
         self.ids = Some(ids);
         let since = self.since;
-        let newer = |s: Option<Stamp>| since.is_none_or(|since| s.is_some_and(|s| s > since));
+        let mut all = false;
+        if self.geometry.changed(sync.geometry_epoch()) {
+            // The bodies of an asset's geometry are made again.
+            for e in self.entries.iter_mut().flatten() {
+                if e.collider[7] != 0 || e.collider[8] != 0 {
+                    e.collider = [u32::MAX; 10];
+                }
+            }
+            all = true;
+        }
+        all |= self.read_parts(store, ids);
+        let newer =
+            |s: Option<Stamp>| all || since.is_none_or(|since| s.is_some_and(|s| s > since));
         let mut structural = since.is_none();
         let mut count = 0;
         let tables: Vec<_> = store
             .matching(&[ids.transform, ids.body, ids.collider], &[])
             .collect();
+        // Whether a table's bodies are children's, placed by their global
+        // transforms; `None` for children without one.
+        let child_of = |table: &TableView<'_>| match ids.parent {
+            Some(p) if table.has(p) => ids.global.filter(|&g| table.has(g)).map(|_| true),
+            _ => Some(false),
+        };
         for &t in &tables {
             let table = store.table(t);
-            if ids.parent.is_some_and(|p| table.has(p)) {
+            let Some(child) = child_of(&table) else {
                 continue;
-            }
+            };
+            let place = match ids.global {
+                Some(g) if child => g,
+                _ => ids.transform,
+            };
             for p in 0..table.pages() {
                 count += table.entities(p).len();
                 let rows = newer(Some(table.rows_stamp(p)));
-                let cols = [
-                    Some(ids.transform),
-                    Some(ids.body),
-                    Some(ids.collider),
-                    ids.velocity,
-                    ids.character,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|c| newer(table.stamp(c, p)));
+                // The hierarchy writes the global transforms after the
+                // write-back, at its stamp: a child's page is read always.
+                let cols = child
+                    || [
+                        Some(place),
+                        Some(ids.body),
+                        Some(ids.collider),
+                        ids.velocity,
+                        ids.character,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|c| newer(table.stamp(c, p)));
                 if !rows && !cols {
                     continue;
                 }
                 structural |= rows;
-                let transform = table.column::<Transform>(p).unwrap_or_default();
+                let globals: Vec<Transform>;
+                let transform = if child {
+                    globals = table
+                        .column::<GlobalTransform>(p)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|g| Transform {
+                            at: g.at,
+                            rot: g.rot,
+                            scale: g.scale,
+                        })
+                        .collect();
+                    &globals[..]
+                } else {
+                    table.column::<Transform>(p).unwrap_or_default()
+                };
                 let body = table.column::<Body>(p).unwrap_or_default();
                 let collider = table.column::<Collider>(p).unwrap_or_default();
                 let velocity = table.column::<Velocity>(p);
@@ -828,8 +996,11 @@ impl Rigid {
                     let kind =
                         BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
                     self.put(
+                        sync,
                         id,
                         kind,
+                        &body[r],
+                        child,
                         &collider[r],
                         &transform[r],
                         velocity.map(|v| &v[r]),
@@ -853,7 +1024,7 @@ impl Rigid {
                 && store.has::<Body>(id)
                 && store.has::<Collider>(id)
                 && store.has::<Transform>(id)
-                && !store.has::<Parent>(id)
+                && (!store.has::<Parent>(id) || store.has::<GlobalTransform>(id))
         };
         let mut i = 0;
         while i < self.live.len() {
@@ -871,7 +1042,7 @@ impl Rigid {
         self.order.clear();
         for &t in &tables {
             let table = store.table(t);
-            if ids.parent.is_some_and(|p| table.has(p)) {
+            if child_of(&table).is_none() {
                 continue;
             }
             for p in 0..table.pages() {
@@ -942,13 +1113,18 @@ impl Physics for Rigid {
         self.loaded = false;
         self.sync_cells(world.statics(), world.statics_epoch());
         let since = self.since;
-        self.read(world.store());
+        self.read(world);
         self.read_joints(world.store(), since);
     }
 
     fn step(&mut self, step: &mut PhysicsStep<'_>) {
         let dt = step.dt();
         self.sync_cells(step.statics(), step.statics_epoch());
+        for (body, target) in self.targets.drain(..) {
+            if body_is_valid(&self.world, body) {
+                body_set_target_transform(&mut self.world, body, target, dt, true);
+            }
+        }
         self.walk(dt);
         world_step(&mut self.world, dt, SUBSTEPS);
         // The pairs that began: a sensor and a moving body, a character and
@@ -1023,7 +1199,7 @@ impl Physics for Rigid {
             else {
                 continue;
             };
-            if e.id != id || e.kind == BodyKind::Character {
+            if e.id != id || e.kind == BodyKind::Character || e.child {
                 continue;
             }
             let xf = body_get_transform(&self.world, e.body);
