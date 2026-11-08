@@ -1262,6 +1262,8 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::array("shadow", IrType::F32X4, 12),
     IrField::new("shadow_params", IrType::F32X4),
     IrField::new("occlusion", IrType::F32X4),
+    IrField::new("light_params", IrType::F32X4),
+    IrField::array("lights", IrType::F32X4, 48),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1551,6 +1553,44 @@ static SCENE_AO_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["unread_samp0", "unread_samp1", "point_samp"],
 };
 
+/// The post passes' uniform block, `post`:
+/// `viso_gpu_abi::scene::PostUniforms`.
+const SCENE_POST: IrBlock = IrBlock {
+    name: "post",
+    struct_name: "PostBlock",
+    fields: &[
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("bound", IrType::F32X4),
+    ],
+};
+
+/// The post passes' resources past the frame's: their block, and what
+/// they read in texture slots 7 and 5 through the linear sampler.
+static SCENE_POST_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_POST],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "second_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "unread6",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["unread_samp0", "linear_samp", "unread_samp2"],
+};
+
 /// A scene program over vertices `attributes`.
 fn scene_program(
     attributes: &'static [IrField],
@@ -1680,6 +1720,45 @@ pub fn scene_ao_blur_ir() -> ShaderIr {
     )
 }
 
+/// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
+/// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
+pub fn scene_bloom_down_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_BLOOM_DOWN_FRAGMENT_BODY,
+    )
+}
+
+/// A bloom upsample (`viso_gpu_abi::scene::SceneProgram::BloomUp`), as
+/// `viso_gpu_abi::scene::shade_bloom_up` computes it.
+pub fn scene_bloom_up_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_BLOOM_UP_FRAGMENT_BODY,
+    )
+}
+
+/// The scene's last pass (`viso_gpu_abi::scene::SceneProgram::Post`):
+/// FXAA and the bloom, as `viso_gpu_abi::scene::shade_post` computes them.
+pub fn scene_post_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_POST_HELPERS,
+        SCENE_POST_FRAGMENT_BODY,
+    )
+}
+
 /// The mesh program over vertices that each carry a
 /// `viso_gpu_abi::scene::VertexExtra`
 /// (`viso_gpu_abi::scene::SceneProgram::ExtraMesh`): a second texture
@@ -1737,7 +1816,7 @@ pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 10] {
+pub fn scene_program_irs() -> [ShaderIr; 13] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -1749,6 +1828,9 @@ pub fn scene_program_irs() -> [ShaderIr; 10] {
         scene_extra_depth_ir(),
         scene_extra_skinned_ir(),
         scene_extra_skinned_depth_ir(),
+        scene_bloom_down_ir(),
+        scene_bloom_up_ir(),
+        scene_post_ir(),
     ]
 }
 
@@ -3570,6 +3652,109 @@ for (int k = 0; k < 9; ++k) {
 }
 return float4(sum / max(weight, 0.0001), c.y, c.z, 1.0);";
 
+const SCENE_BLOOM_DOWN_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 tx = float4(post.texel);
+float4 pp = float4(post.params);
+float4 pb = float4(post.bound);
+float2 t = tx.xy;
+float2 b = tx.zw;
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+float keep = 1.0;
+if (pp.w > 0.5) {
+    float bright = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
+    float soft = clamp(bright - pp.x + pp.y, 0.0, 2.0 * pp.y);
+    soft = soft * soft / (4.0 * pp.y + 0.00001);
+    keep = max(soft, bright - pp.x) / max(bright, 0.00001);
+}
+return float4(c.x * keep, c.y * keep, c.z * keep, 1.0);";
+
+const SCENE_BLOOM_UP_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 tx = float4(post.texel);
+float4 pp = float4(post.params);
+float4 pb = float4(post.bound);
+float2 t = tx.xy;
+float2 b = tx.zw;
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
+float4 d = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
+return float4((d.x + c.x) * 0.5, (d.y + c.y) * 0.5, (d.z + c.z) * 0.5, 1.0);";
+
+const SCENE_POST_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 tx = float4(post.texel);
+float4 pp = float4(post.params);
+float4 pb = float4(post.bound);
+float2 t = tx.xy;
+float2 b = tx.zw;
+float4 m = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 c = m;
+if (pp.w > 0.5) {
+    float lm = luma(m);
+    float lnw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+    float lne = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+    float lsw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+    float lse = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+    float lo = min(lm, min(min(lnw, lne), min(lsw, lse)));
+    float hi = max(lm, max(max(lnw, lne), max(lsw, lse)));
+    if (hi - lo >= max(hi * 0.125, 0.0312)) {
+        float dx = 0.0 - ((lnw + lne) - (lsw + lse));
+        float dy = (lnw + lsw) - (lne + lse);
+        float reduce = max((lnw + lne + lsw + lse) * 0.03125, 0.0078125);
+        float rcp = 1.0 / (min(abs(dx), abs(dy)) + reduce);
+        float2 dir = float2(clamp(dx * rcp, -8.0, 8.0) * t.x, clamp(dy * rcp, -8.0, 8.0) * t.y);
+        float4 a = source_tex.sample(linear_samp, min(max(uv + dir * -0.16666667, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.5;
+        a = a + source_tex.sample(linear_samp, min(max(uv + dir * 0.16666667, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.5;
+        float4 o = source_tex.sample(linear_samp, min(max(uv + dir * -0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
+        o = o + source_tex.sample(linear_samp, min(max(uv + dir * 0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
+        float4 wide = o + a * 0.5;
+        float lw = luma(wide);
+        if (lw < lo || lw > hi) {
+            c = a;
+        } else {
+            c = wide;
+        }
+    }
+}
+float3 rgb = c.xyz;
+if (pp.z > 0.0) {
+    float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
+    rgb = rgb + bloom.xyz * pp.z;
+}
+rgb = clamp(rgb, float3(0.0), float3(1.0));
+float alpha = min(max(c.w, max(rgb.x, max(rgb.y, rgb.z))), 1.0);
+return float4(rgb, alpha);";
+
+const SCENE_POST_HELPERS: &str = "\
+// The perceived brightness FXAA compares: of the color's square root,
+// about its sRGB encoding.
+static inline float luma(float4 c) {
+    return sqrt(max(c.x, 0.0)) * 0.299 + sqrt(max(c.y, 0.0)) * 0.587 + sqrt(max(c.z, 0.0)) * 0.114;
+}";
+
 const SCENE_HELPERS: &str = "\
 // The first texture coordinate set, or the second where the material's
 // `bits` set `flag`.
@@ -3589,6 +3774,19 @@ static inline float smith(float nv, float nl, float a2) {
     float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
     float gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
     return 0.5 / (gv + gl);
+}
+
+// What a surface of normal `n` seen along `v` reflects of a light toward
+// `l` of unit color: its diffuse and its specular, times the cosine.
+static inline float3 lit_by(float3 n, float3 v, float3 l, float3 f0, float3 albedo, float a2, float nv) {
+    float nl = max(dot(n, l), 0.0);
+    float3 h = normalize(l + v);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    float k = pow(1.0 - vh, 5.0);
+    float3 fresnel = f0 + (float3(1.0) - f0) * k;
+    float spec = ggx(nh, a2) * smith(nv, nl, a2);
+    return ((float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F)) * nl;
 }
 
 // The scale and bias of `f0` an environment's reflection is lit by: an
@@ -3876,6 +4074,31 @@ if (mode.x > 1.5) {
         float spec = ggx(nh, a2) * smith(nv, nl, a2);
         float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
         color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow));
+    }
+
+    // The point and spot lights: each falling off with the square of the
+    // distance to nothing at its range, a spot's across its cone's edge.
+    int light_count = int(float4(u.light_params).x);
+    for (int li = 0; li < 16; ++li) {
+        if (li < light_count) {
+            float4 lp = float4(u.lights[li * 3]);
+            float4 lc = float4(u.lights[li * 3 + 1]);
+            float4 ld = float4(u.lights[li * 3 + 2]);
+            float3 to = lp.xyz - in.world;
+            float d2 = max(dot(to, to), 0.0001);
+            float3 ll = to * (1.0 / sqrt(d2));
+            float q = d2 / (lp.w * lp.w);
+            float window = clamp(1.0 - q * q, 0.0, 1.0);
+            float falloff = window * window / max(d2, 0.01);
+            float cone = 1.0;
+            if (lc.w > -1.5) {
+                float t = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
+                cone = t * t;
+            }
+            if (falloff * cone > 0.0 && dot(n, ll) > 0.0) {
+                color = color + lit_by(n, v, ll, f0, albedo, a2, nv) * (lc.xyz * (falloff * cone));
+            }
+        }
     }
 
     // The environment: its irradiance, and its radiance prefiltered for the

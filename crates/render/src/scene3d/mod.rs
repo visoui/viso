@@ -31,6 +31,7 @@ mod group;
 mod lane;
 pub mod model;
 mod occlusion;
+mod post;
 mod resident;
 mod shadow;
 mod shapes;
@@ -45,13 +46,14 @@ pub(crate) use lane::SceneLane;
 pub use lane::SceneStats;
 pub use model::AlphaMode;
 pub use occlusion::AmbientOcclusion;
+pub use post::Post;
 pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    FrameUniforms, MAX_JOINTS, MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex,
-    VertexExtra,
+    FrameUniforms, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SceneInstance, SceneVertex,
+    SkinnedVertex, VertexExtra,
 };
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
@@ -293,6 +295,8 @@ pub struct SceneFrame {
     /// linear RGBA. A transparent background lets the 2D content behind the
     /// scene show through.
     pub background: LinearStraight,
+    /// What the picture goes through once drawn: bloom and FXAA.
+    pub post: Post,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,
@@ -300,6 +304,87 @@ pub struct SceneFrame {
     joints: Vec<[f32; 4]>,
     /// The retained groups it draws.
     groups: Vec<GroupRef>,
+    /// The point and spot lights.
+    lights: Vec<Light>,
+}
+
+/// A point light, or a spot light with a cone: its color linear, lighting a
+/// white diffuse surface it faces from one unit away as a directional light
+/// of `intensity` would, falling off with the square of the distance to
+/// nothing at `range`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub position: Vec3,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: f32,
+    /// A spot light's cone: the direction it points along and the inner and
+    /// outer half angles, in radians, across which it fades out.
+    pub spot: Option<Spot>,
+}
+
+/// A spot light's cone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub direction: Vec3,
+    pub inner: f32,
+    pub outer: f32,
+}
+
+impl Light {
+    /// A point light at `position` of `color` and `intensity`, reaching
+    /// `range`.
+    pub fn point(position: Vec3, color: [f32; 3], intensity: f32, range: f32) -> Light {
+        Light {
+            position,
+            color,
+            intensity,
+            range,
+            spot: None,
+        }
+    }
+
+    /// It as a spot along `direction`, full within `inner` of it and out
+    /// past `outer` (half angles, radians).
+    pub fn spot(mut self, direction: Vec3, inner: f32, outer: f32) -> Light {
+        let outer = outer.clamp(1e-3, core::f32::consts::FRAC_PI_2);
+        self.spot = Some(Spot {
+            direction,
+            inner: inner.clamp(0.0, outer),
+            outer,
+        });
+        self
+    }
+
+    /// How much it lights at `eye`: its intensity over the squared distance
+    /// to it, past its range none.
+    fn weight(&self, eye: Vec3) -> f32 {
+        let d = (self.position - eye).length();
+        self.intensity * self.color.iter().fold(0.0f32, |m, &c| m.max(c))
+            / (d.max(self.range * 0.25).max(1e-3)).powi(2)
+    }
+
+    /// Its three uniform rows.
+    fn rows(&self) -> [[f32; 4]; 3] {
+        let p = self.position;
+        let c = self.color.map(|c| c * self.intensity);
+        let (dir, inner, outer) = match self.spot {
+            Some(s) => {
+                let d = if s.direction.length() > 1e-6 {
+                    s.direction.normalize()
+                } else {
+                    vec3(0.0, -1.0, 0.0)
+                };
+                (d, s.inner.cos(), s.outer.cos())
+            }
+            None => (vec3(0.0, -1.0, 0.0), 1.0, -2.0),
+        };
+        [
+            [p.x, p.y, p.z, self.range.max(1e-3)],
+            [c[0], c[1], c[2], outer],
+            [dir.x, dir.y, dir.z, inner],
+        ]
+    }
 }
 
 /// One instance of a skinned mesh, posed by its own palette.
@@ -462,6 +547,43 @@ impl SceneFrame {
         self.skinned.clear();
         self.joints.clear();
         self.groups.clear();
+        self.lights.clear();
+    }
+
+    /// Add `light`. A fill lights with the [`MAX_LIGHTS`] whose reach the
+    /// camera sees that light the most where the camera is.
+    pub fn push_light(&mut self, light: Light) {
+        self.lights.push(light);
+    }
+
+    /// The lights, in the order they were pushed.
+    pub fn lights(&self) -> &[Light] {
+        &self.lights
+    }
+
+    /// The lights a fill seen through `frustum` from `eye` lights with, as
+    /// the frame uniforms hold them, and how many.
+    pub(crate) fn light_rows(
+        &self,
+        frustum: &Frustum,
+        eye: Vec3,
+        scratch: &mut Vec<(f32, u32)>,
+    ) -> ([[[f32; 4]; 3]; MAX_LIGHTS], usize) {
+        scratch.clear();
+        for (i, l) in self.lights.iter().enumerate() {
+            let reach = [l.range; 3];
+            if l.intensity > 0.0 && l.range > 0.0 && frustum.sees(l.position.to_array(), reach) {
+                scratch.push((l.weight(eye), i as u32));
+            }
+        }
+        // The brightest first, the earlier pushed first among equals.
+        scratch.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut rows = [[[0.0; 4]; 3]; MAX_LIGHTS];
+        let n = scratch.len().min(MAX_LIGHTS);
+        for (k, &(_, i)) in scratch[..n].iter().enumerate() {
+            rows[k] = self.lights[i as usize].rows();
+        }
+        (rows, n)
     }
 
     /// Draw retained `group` in this frame: uploaded by the first fill that

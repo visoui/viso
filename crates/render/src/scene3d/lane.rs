@@ -9,8 +9,8 @@ use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, Inl
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MAX_JOINTS, SHADOW_CASCADES, SceneProgram, Shading, SkinnedVertex,
-    SkyUniforms, VertexExtra,
+    MATERIAL_NORMAL_MAP, MAX_JOINTS, PostUniforms, SHADOW_CASCADES, SceneProgram, Shading,
+    SkinnedVertex, SkyUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -21,6 +21,7 @@ use viso_shader::scene_program_code;
 
 use super::fit_view;
 use super::occlusion::BIAS_PER_DISTANCE;
+use super::post::{self, BLOOM_LEVELS, OUTPUT, Step, StepKind};
 use super::shadow::{self, Cascade};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
 use super::{MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape};
@@ -119,11 +120,16 @@ pub struct SceneStats {
     /// Ambient occlusion rendered, one per filled scene with it: each its
     /// depth, occlusion and two blur passes.
     pub occlusion_passes: u32,
+    /// Post chains rendered, one per filled scene with bloom or FXAA: each
+    /// its downsamples, upsamples and last pass.
+    pub post_passes: u32,
     /// Retained groups drawn, and those culled whole.
     pub groups: u32,
     pub groups_culled: u32,
     /// Instance bytes written to the device: fills' and groups'.
     pub uploaded: u64,
+    /// Point and spot lights the fills lit with.
+    pub lights: u32,
 }
 
 /// A mesh on the device.
@@ -368,6 +374,22 @@ struct OcclusionTargets {
     groups: [BindGroupId; 3],
 }
 
+/// A slot's post chain at its targets' size: the picture the scene is drawn
+/// into, the bloom's levels, a depth to draw each level against, and each
+/// step's block and group.
+#[derive(Debug)]
+struct PostTargets {
+    size: [u32; 2],
+    blooms: bool,
+    /// The picture, then the chain's levels.
+    textures: Vec<TextureId>,
+    /// The depth of each level past the picture, by level less one.
+    depths: Vec<TextureId>,
+    steps: Vec<Step>,
+    blocks: Vec<BufferId>,
+    groups: Vec<BindGroupId>,
+}
+
 /// A caster of a fill.
 #[derive(Debug, Clone, Copy)]
 struct Caster {
@@ -445,6 +467,8 @@ struct Slot {
     /// The occlusion passes' uniform blocks: the occlusion and the blur
     /// across, then the blur down.
     occlusion_blocks: Option<[BufferId; 2]>,
+    /// The post chain, while the frame has one.
+    post: Option<PostTargets>,
     /// The frame has a sky.
     sky_drawn: bool,
 }
@@ -462,6 +486,8 @@ pub(crate) struct SceneLane {
     sky_pipeline: Option<PipelineId>,
     /// The occlusion program's and the occlusion blur's pipelines.
     ao_pipelines: [Option<PipelineId>; 2],
+    /// The bloom's downsample and upsample and the last post pass's.
+    post_pipelines: [Option<PipelineId>; 3],
     meshes: Vec<Option<GpuMesh>>,
     /// Uploaded mesh ids free for reuse.
     free: Vec<u32>,
@@ -491,6 +517,8 @@ pub(crate) struct SceneLane {
     /// A fill's casting group runs, and the places of the groups it holds.
     group_casters: Vec<GroupCaster>,
     held: Vec<u32>,
+    /// A fill's lights by how much they light.
+    lit: Vec<(f32, u32)>,
     pub(crate) stats: SceneStats,
 }
 
@@ -550,6 +578,9 @@ impl SceneLane {
         }
         for buffer in state.occlusion_blocks.into_iter().flatten() {
             backend.destroy_buffer(buffer);
+        }
+        if let Some(chain) = state.post {
+            release_post(backend, chain);
         }
         for buffer in state
             .uniforms
@@ -1824,6 +1855,12 @@ impl SceneLane {
         }
         let fitted = fit_view(&view_proj, used, size);
         let mut uniforms = slot.frame.uniforms(&fitted, &env.sh);
+        let mut lit = core::mem::take(&mut self.lit);
+        let (lights, count) = slot.frame.light_rows(&frustum, eye, &mut lit);
+        self.lit = lit;
+        uniforms.lights = lights;
+        uniforms.light_params = [count as f32, 0.0, 0.0, 0.0];
+        self.stats.lights += count as u32;
         let mut bytes = [0u8; FrameUniforms::SIZE];
         if let Some((cascades, tile)) = &fitted_shadow {
             for (c, fit) in cascades.iter().enumerate() {
@@ -1912,6 +1949,29 @@ impl SceneLane {
             backend.write_buffer(buffer, 0, &sky_bytes);
         }
         slot.sky_drawn = slot.frame.sky.is_some();
+        // The post chain: made for the targets' size while the frame has
+        // one, its blocks written for the pixels drawn.
+        let post = slot.frame.post;
+        if slot
+            .post
+            .as_ref()
+            .is_some_and(|c| !post.on() || c.size != size || c.blooms != post.blooms())
+        {
+            release_post(backend, slot.post.take().expect("checked"));
+        }
+        if post.on() {
+            let chain = slot.post.get_or_insert_with(|| {
+                make_post(backend, &shared, frame_buffer, size, post.blooms())
+            });
+            let mut bytes = [0u8; PostUniforms::SIZE];
+            for (step, &block) in chain.steps.iter().zip(&chain.blocks) {
+                post::uniforms(step, &post, size, used).write_to(&mut bytes);
+                backend.write_buffer(block, 0, &bytes);
+            }
+            for k in 0..3 {
+                self.post_pipelines[k].get_or_insert_with(|| post_pipeline(backend, k));
+            }
+        }
         // Every drawn material's bind group, and the pipelines they need: a
         // skinned draw's with its palette.
         let group_of = |backend: &mut B, gpu: &GpuMaterial, palette: BufferId| {
@@ -2269,8 +2329,9 @@ impl SceneLane {
             {
                 commands.push(sky);
             }
+            let picture = slot.post.as_ref().map_or(targets.color, |c| c.textures[0]);
             passes.push(RenderPass {
-                target: RenderTarget::Texture(targets.color),
+                target: RenderTarget::Texture(picture),
                 load: LoadOp::Clear(slot.clear),
                 depth: Some(DepthAttachment {
                     texture: targets.depth,
@@ -2280,6 +2341,50 @@ impl SceneLane {
                 command_count: commands.len() as u32 - first_command,
             });
             self.stats.passes += 1;
+            // The post chain over the picture, its last pass into the
+            // targets.
+            if let (Some(chain), [Some(down), Some(up), Some(last)], Some(shared)) =
+                (&slot.post, self.post_pipelines, self.shared)
+            {
+                let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
+                for (step, &group) in chain.steps.iter().zip(&chain.groups) {
+                    let pipeline = match step.kind {
+                        StepKind::Down => down,
+                        StepKind::Up => up,
+                        StepKind::Last => last,
+                    };
+                    let level = post::level(step.target);
+                    let (target, depth) = if step.target == OUTPUT {
+                        (targets.color, targets.depth)
+                    } else {
+                        (
+                            chain.textures[step.target],
+                            chain.depths[level as usize - 1],
+                        )
+                    };
+                    let [w, h] = post::level_used(slot.used, targets.size, level);
+                    passes.push(RenderPass {
+                        target: RenderTarget::Texture(target),
+                        load: LoadOp::Clear([0.0; 4]),
+                        depth: Some(DepthAttachment {
+                            texture: depth,
+                            clear: 0.0,
+                        }),
+                        first_command: commands.len() as u32,
+                        command_count: 1,
+                    });
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, w, h)),
+                    });
+                }
+                self.stats.post_passes += 1;
+            }
         }
     }
 
@@ -2316,6 +2421,124 @@ fn mesh_pipeline<B: GpuBackend>(
             depth: Some(depth),
             cull,
             blend,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// A post chain for targets of `size`, blooming or not, its groups over
+/// the frame's block `frame`.
+fn make_post<B: GpuBackend>(
+    backend: &mut B,
+    shared: &Shared,
+    frame: BufferId,
+    size: [u32; 2],
+    blooms: bool,
+) -> PostTargets {
+    let (extra, steps) = post::steps(blooms);
+    let texture = |backend: &mut B, level: u32, format, label| {
+        let [width, height] = post::level_size(size, level);
+        backend.create_texture(&TextureDesc {
+            width,
+            height,
+            format,
+            render_target: true,
+            label,
+        })
+    };
+    let textures: Vec<TextureId> = (0..=extra)
+        .map(|t| {
+            let label = if t == 0 {
+                "scene-picture"
+            } else {
+                "scene-bloom"
+            };
+            texture(backend, post::level(t), COLOR_FORMAT, label)
+        })
+        .collect();
+    let levels = if blooms { BLOOM_LEVELS as u32 } else { 0 };
+    let depths = (1..=levels)
+        .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
+        .collect();
+    let mut blocks = Vec::with_capacity(steps.len());
+    let mut groups = Vec::with_capacity(steps.len());
+    for step in &steps {
+        let block = backend.create_buffer(&BufferDesc {
+            size: PostUniforms::SIZE,
+            usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+            label: "scene-post",
+        });
+        let second = step.second.map_or(shared.white, |t| textures[t]);
+        let mut bindings = vec![
+            Binding::Uniform(frame),
+            Binding::Uniform(block),
+            Binding::Uniform(shared.spare),
+        ];
+        bindings.extend([Binding::Texture(shared.white); 5]);
+        bindings.extend([
+            Binding::Texture(second),
+            Binding::Texture(shared.white),
+            Binding::Texture(textures[step.source]),
+            Binding::Sampler(shared.linear),
+            Binding::Sampler(shared.linear),
+            Binding::Sampler(shared.point),
+        ]);
+        groups.push(backend.create_bind_group(&BindGroupDesc {
+            label: "scene-post",
+            bindings,
+        }));
+        blocks.push(block);
+    }
+    PostTargets {
+        size,
+        blooms,
+        textures,
+        depths,
+        steps,
+        blocks,
+        groups,
+    }
+}
+
+/// Destroy a slot's post chain.
+fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
+    for group in chain.groups {
+        backend.destroy_bind_group(group);
+    }
+    for buffer in chain.blocks {
+        backend.destroy_buffer(buffer);
+    }
+    for texture in chain.textures.into_iter().chain(chain.depths) {
+        backend.destroy_texture(texture);
+    }
+}
+
+/// The pipeline of post program `k`: the bloom's downsample, its upsample
+/// or the last pass, over the whole target, depth neither tested nor
+/// written.
+fn post_pipeline<B: GpuBackend>(backend: &mut B, k: usize) -> PipelineId {
+    let program = [
+        SceneProgram::BloomDown,
+        SceneProgram::BloomUp,
+        SceneProgram::Post,
+    ][k];
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-post",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: COLOR_FORMAT,
+            depth: Some(DepthState {
+                format: TextureFormat::Depth32Float,
+                compare: CompareFunction::Always,
+                write: false,
+            }),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),
         },
     )

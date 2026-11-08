@@ -11,9 +11,10 @@
 //!   (spawns, and the steering the step lowers to `walk`), committed and
 //!   discarded like hand-written ones; `facing` reads the committed world.
 //!   All reproduce on every target.
-//! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, `sound`,
-//!   `sound_at`, `beep`, `rumble`, and the debug draws `debug_line` and
-//!   `debug_box`.
+//! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
+//!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`,
+//!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
+//!   `debug_line` and `debug_box`.
 //!   Called from the Simulation they are deferred commands delivered after
 //!   their tick; from a `FrameUpdate` they run at once. They land on the
 //!   game's [`Stage`].
@@ -42,7 +43,7 @@ use viso_behavior::schema_enum;
 
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
-pub use stage::{DebugShape, MAX_CUES, RumbleCue, Stage};
+pub use stage::{DebugShape, LightCone, MAX_CUES, MAX_STAGE_LIGHTS, RumbleCue, Stage, StageLight};
 pub use synth::{Cue, MAX_VOICES, Sound, Synth};
 pub use terrain::Terrain;
 
@@ -170,13 +171,52 @@ fn amount(what: &str, v: f64) -> Result<f32, NativeError> {
     }
 }
 
+/// A light of `color` (linear RGB, each channel not negative) at
+/// `intensity` reaching `range` metres.
+fn stage_light(
+    at: Vec3,
+    color: Vec3,
+    intensity: f64,
+    range: f64,
+) -> Result<StageLight, NativeError> {
+    let color = color.to_array();
+    if !color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+        return Err(NativeError::new(format!(
+            "a light's color is finite and not negative, not {color:?}"
+        )));
+    }
+    Ok(StageLight {
+        at,
+        color,
+        intensity: amount("light intensity", intensity)?,
+        range: amount("light range", range)?,
+        cone: None,
+    })
+}
+
+/// The cone `inner_deg` and `outer_deg` from `direction`: the outer at most
+/// 89°, the inner at most the outer.
+fn light_cone(direction: Vec3, inner_deg: f64, outer_deg: f64) -> Result<LightCone, NativeError> {
+    let length = direction.length();
+    if !(length.is_finite() && length > 0.0) {
+        return Err(NativeError::new("a spot light points somewhere"));
+    }
+    let outer = amount("spot cone", outer_deg)?.min(89.0);
+    let inner = amount("spot cone", inner_deg)?.min(outer);
+    Ok(LightCone {
+        direction: direction / length,
+        inner: inner.to_radians(),
+        outer: outer.to_radians(),
+    })
+}
+
 /// A Simulation method: it reads or writes the world and reproduces on every
 /// target.
 const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 18] = [
+static KIT_METHODS: [NativeFunction; 23] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -264,6 +304,37 @@ static KIT_METHODS: [NativeFunction; 18] = [
     .presentation(),
     viso_behavior::native!(action "stop_emit" |_cx, this: Obj<Kit>, id: EntityId| -> () {
         this.stage().stop_emit(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "light" |_cx, this: Obj<Kit>, id: EntityId, color: Vec3, intensity: f64, range: f64| -> () {
+        let light = stage_light(Vec3::ZERO, color, intensity, range)?;
+        this.stage().light(Some(id), light);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "cone" |_cx, this: Obj<Kit>, id: EntityId, direction: Vec3, inner_deg: f64, outer_deg: f64| -> () {
+        let cone = light_cone(direction, inner_deg, outer_deg)?;
+        this.stage().cone(id, cone);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "light_at" |_cx, this: Obj<Kit>, at: Vec3, color: Vec3, intensity: f64, range: f64| -> () {
+        if !at.to_array().iter().all(|c| c.is_finite()) {
+            return Err(NativeError::new("a light's place is finite"));
+        }
+        let light = stage_light(at, color, intensity, range)?;
+        this.stage().light(None, light);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "unlight" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().unlight(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_lights" |_cx, this: Obj<Kit>| -> () {
+        this.stage().clear_lights();
         Ok(())
     })
     .presentation(),

@@ -493,3 +493,62 @@ fn a_module_that_cues_a_kit_sound_says_so() {
         TargetProfile::default()
     )));
 }
+
+const LIT: &str = r#"
+export system Lit implements QuickGame {
+    state lamp: Option<EntityId> = Option::None;
+    state ticks = 0;
+
+    action start(cx: QuickStart) {
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
+        lamp = Option::Some(h);
+        cx.kit.light(h, Vec3F32::new(1.0f32, 0.8f32, 0.6f32), 4.0, 6.0);
+        let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(-3.0f32, 0.8f32, 0.0f32)));
+        cx.kit.light(m, Vec3F32::new(1.0f32, 1.0f32, 1.0f32), 8.0, 10.0);
+        cx.kit.cone(m, Vec3F32::new(0.0f32, -2.0f32, 0.0f32), 20.0, 120.0);
+        cx.kit.light_at(Vec3F32::new(0.0f32, 3.0f32, 0.0f32), Vec3F32::new(0.2f32, 0.4f32, 1.0f32), 2.0, 9.0);
+    }
+
+    action fixed(frame: QuickFrame) {
+        ticks += 1;
+        if ticks == 30 {
+            match lamp {
+                Option::Some(h) => { frame.world.despawn(h); }
+                Option::None => {}
+            }
+        }
+        if ticks == 60 {
+            frame.kit.clear_lights();
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_stage_light_follows_its_entity_and_goes_out_with_it() {
+    let mut game = game_for(&format!("{IMPORTS}{LIT}"), 3);
+    // Before a frame placed them, only the fixed light is drawn.
+    assert_eq!(game.stage().lights().count(), 1);
+    game.frame(1.0 / 60.0);
+    let lights: Vec<_> = game.stage().lights().copied().collect();
+    assert_eq!(lights.len(), 3, "{lights:?}");
+    let hero = by_model(&game, Model::Hero).position;
+    let on_hero = lights.iter().find(|l| l.cone.is_none() && l.range == 6.0);
+    let on_hero = on_hero.expect("the hero's light");
+    assert!((on_hero.at - hero).length() < 1e-3, "{on_hero:?} {hero:?}");
+    assert_eq!(on_hero.color, [1.0, 0.8, 0.6]);
+    let spot = lights.iter().find_map(|l| l.cone).expect("the spot");
+    assert!((spot.direction.y + 1.0).abs() < 1e-6, "pointing down");
+    assert!(
+        (spot.outer - 89f32.to_radians()).abs() < 1e-6,
+        "at most 89°"
+    );
+    assert!((spot.inner - 20f32.to_radians()).abs() < 1e-6);
+    // The hero gone, so is its light.
+    game.step(40);
+    game.frame(1.0 / 60.0);
+    assert_eq!(game.stage().lights().count(), 2);
+    game.step(40);
+    game.frame(1.0 / 60.0);
+    assert_eq!(game.stage().lights().count(), 0, "cleared");
+}

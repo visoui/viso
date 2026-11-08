@@ -15,13 +15,15 @@
 
 use std::sync::Arc;
 
-use viso_game::kit::{Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite};
+use viso_game::kit::{
+    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageLight,
+};
 use viso_game::level::StaticMesh;
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, Lighting, LinearStraight, MaterialId, Projection, SceneFrame, SceneGroup,
+    Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneFrame, SceneGroup,
     SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
@@ -494,6 +496,7 @@ pub struct WorldScene {
     bodies: Vec<Option<Extracted>>,
     sprites: Vec<Sprite>,
     shapes: Vec<DebugShape>,
+    lights: Vec<StageLight>,
     camera: Option<CameraView>,
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
@@ -714,6 +717,7 @@ impl WorldScene {
         scheduler.note_rows_uploaded(uploaded as u64);
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
+        let same_lights = self.lights.iter().eq(stage.lights());
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set);
         if !same_statics {
@@ -723,6 +727,7 @@ impl WorldScene {
             && !freed
             && same_sprites
             && same_shapes
+            && same_lights
             && same_statics
             && !self.waiting
             && self.camera == Some(view)
@@ -737,11 +742,16 @@ impl WorldScene {
             self.shapes.clear();
             self.shapes.extend(stage.debug_shapes().copied());
         }
+        if !same_lights {
+            self.lights.clear();
+            self.lights.extend(stage.lights().copied());
+        }
         self.camera = Some(view);
         let camera = camera_of(&view);
         frame.clear_instances();
         frame.camera = camera;
         (frame.lighting, frame.background) = lighting(view.flat);
+        frame.post = post_of(view.flat);
         for drawn in &mut self.models {
             drawn.seen = false;
         }
@@ -819,6 +829,12 @@ impl WorldScene {
         for shape in &self.shapes {
             push_debug(frame, camera.eye, shape);
         }
+        // A flat view draws unlit.
+        if !view.flat {
+            for l in &self.lights {
+                frame.push_light(light_of(l));
+            }
+        }
         true
     }
 
@@ -841,6 +857,28 @@ impl WorldScene {
     /// Forgets what it drew, so the next fill draws.
     pub fn invalidate(&mut self) {
         self.camera = None;
+    }
+}
+
+/// What a view's picture goes through: a lit view glows where it is near
+/// white and has its edges smoothed; a flat one only the smoothing.
+fn post_of(flat: bool) -> Post {
+    if flat {
+        Post {
+            fxaa: true,
+            ..Post::NONE
+        }
+    } else {
+        Post::GLOW
+    }
+}
+
+/// The scene light a stage light draws as.
+fn light_of(l: &StageLight) -> Light {
+    let light = Light::point(l.at, l.color, l.intensity, l.range);
+    match l.cone {
+        Some(c) => light.spot(c.direction, c.inner, c.outer),
+        None => light,
     }
 }
 
@@ -1263,5 +1301,67 @@ system Idle implements FixedUpdate {
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(frame.groups().count(), 0);
         assert_eq!(drawn(&frame), shapes);
+    }
+
+    /// The stage's lights light a lit view, a spot with its cone, and a
+    /// fill whose lights did not change draws nothing new.
+    #[test]
+    fn the_stage_lights_light_a_lit_view() {
+        let source = "
+import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
+import viso::math::Vec3F32;
+system Lamps implements QuickGame {
+    action start(cx: QuickStart) {
+        cx.kit.light_at(Vec3F32::new(1.0f32, 2.0f32, 3.0f32), Vec3F32::new(1.0f32, 0.5f32, 0.25f32), 3.0, 7.0);
+    }
+    action fixed(frame: QuickFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(
+            frame.lights(),
+            [Light::point(
+                vec3(1.0, 2.0, 3.0),
+                [1.0, 0.5, 0.25],
+                3.0,
+                7.0
+            )]
+        );
+        assert!(!scene.fill(&game, None, &mut frame), "nothing changed");
+        let flat = CameraView {
+            flat: true,
+            ..game.stage().view()
+        };
+        assert!(scene.fill(&game, Some(flat), &mut frame));
+        assert!(frame.lights().is_empty(), "a flat view draws unlit");
+
+        let cone = viso_game::kit::LightCone {
+            direction: vec3(0.0, -1.0, 0.0),
+            inner: 0.2,
+            outer: 0.5,
+        };
+        let spot = light_of(&StageLight {
+            at: Vec3::ZERO,
+            color: [1.0; 3],
+            intensity: 1.0,
+            range: 4.0,
+            cone: Some(cone),
+        });
+        let want = Light::point(Vec3::ZERO, [1.0; 3], 1.0, 4.0).spot(cone.direction, 0.2, 0.5);
+        assert_eq!(spot, want);
     }
 }

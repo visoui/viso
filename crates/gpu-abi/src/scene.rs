@@ -99,11 +99,22 @@ pub enum SceneProgram {
     /// [`SkinnedDepth`](Self::SkinnedDepth) of a skinned mesh whose
     /// vertices carry [`VertexExtra`]s.
     ExtraSkinnedDepth = 10,
+    /// A bloom downsample ([`shade_bloom_down`]): thirteen taps of the level
+    /// above (texture slot 7) into a target half its size, the first from
+    /// the picture keeping only what is brighter than the threshold.
+    /// Uniform slot 1 holds the [`PostUniforms`].
+    BloomDown = 11,
+    /// A bloom upsample ([`shade_bloom_up`]): a tent of the level below
+    /// (slot 7) averaged with this level's downsample (slot 5).
+    BloomUp = 12,
+    /// The scene's last pass ([`shade_post`]): its picture (slot 7)
+    /// anti-aliased by FXAA when asked, the bloom (slot 5) added.
+    Post = 13,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 11] = [
+    pub const ALL: [SceneProgram; 14] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -115,6 +126,9 @@ impl SceneProgram {
         SceneProgram::ExtraDepth,
         SceneProgram::ExtraSkinnedMesh,
         SceneProgram::ExtraSkinnedDepth,
+        SceneProgram::BloomDown,
+        SceneProgram::BloomUp,
+        SceneProgram::Post,
     ];
 
     /// The vertex layout it reads.
@@ -172,7 +186,12 @@ impl SceneProgram {
     pub const fn screen(self) -> bool {
         matches!(
             self,
-            SceneProgram::Sky | SceneProgram::Ao | SceneProgram::AoBlur
+            SceneProgram::Sky
+                | SceneProgram::Ao
+                | SceneProgram::AoBlur
+                | SceneProgram::BloomDown
+                | SceneProgram::BloomUp
+                | SceneProgram::Post
         )
     }
 
@@ -552,7 +571,10 @@ pub struct SceneInstance {
     pub color: [f32; 4],
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 512 bytes.
+/// The most point and spot lights a frame lights its scene with.
+pub const MAX_LIGHTS: usize = 16;
+
+/// The frame's uniform block, uniform slot 0 of every scene draw. 1296 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -590,6 +612,14 @@ pub struct FrameUniforms {
     /// and height in pixels, which take a fragment's pixel to the
     /// occlusion's coordinate.
     pub occlusion: [f32; 4],
+    /// How many of `lights` light the frame, in `x`.
+    pub light_params: [f32; 4],
+    /// The point and spot lights, three rows apiece: the position and the
+    /// range, past which it lights nothing; the color times the intensity,
+    /// and the cosine of a spot's outer half angle (below `-1` for a point
+    /// light); the unit direction a spot points along, and the cosine of
+    /// its inner half angle.
+    pub lights: [[[f32; 4]; 3]; MAX_LIGHTS],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -662,6 +692,23 @@ pub struct AoUniforms {
     pub texel: [f32; 4],
     /// The blur's step, one texel along its axis, in the coordinates.
     pub step: [f32; 4],
+}
+
+/// The post passes' uniform block, uniform slot 1 of a
+/// [`SceneProgram::BloomDown`], [`SceneProgram::BloomUp`] or
+/// [`SceneProgram::Post`] draw. 48 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct PostUniforms {
+    /// One texel of the texture in slot 7 in its coordinates, then the
+    /// largest coordinates it holds the picture at.
+    pub texel: [f32; 4],
+    /// The bloom's threshold and soft knee, its strength, and whether the
+    /// pass thresholds (a downsample) or anti-aliases (the last pass):
+    /// `1.0` or `0.0`.
+    pub params: [f32; 4],
+    /// The largest coordinates the texture in slot 5 holds the picture at.
+    pub bound: [f32; 4],
 }
 
 /// How a material colors its fragments: [`MaterialUniforms::mode`]`[0]`.
@@ -758,10 +805,11 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 64);
-as_bytes!(FrameUniforms, 512);
+as_bytes!(FrameUniforms, 1296);
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 112);
+as_bytes!(PostUniforms, 48);
 
 impl SceneInstance {
     /// `p`, a point of the mesh, in the world.
@@ -851,9 +899,11 @@ impl MaterialUniforms {
     }
 }
 
+mod post;
 mod screen;
 mod shade;
 
+pub use post::{shade_bloom_down, shade_bloom_up, shade_post};
 pub use screen::{shade_ao, shade_ao_blur, shade_sky, sky_radiance};
 
 pub use shade::{

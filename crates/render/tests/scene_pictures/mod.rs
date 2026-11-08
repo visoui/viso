@@ -1,13 +1,14 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
-//! with ambient occlusion, and under a low sun's sky.
+//! with ambient occlusion, under a low sun's sky, by night under a point
+//! and a spot light, and through the bloom and FXAA.
 
 #![allow(dead_code)]
 
 use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, SceneFrame, SceneSprite, Shape, Sky, instance,
+    AmbientOcclusion, Camera, Light, Post, SceneFrame, SceneSprite, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -23,10 +24,14 @@ pub struct LanePicture {
     pub sky: Option<Sky>,
     pub occlusion: AmbientOcclusion,
     pub tolerance: u8,
+    /// By night: the sun and the environment dim, a point and a spot light.
+    pub lights: bool,
+    /// What the picture goes through once drawn.
+    pub post: Post,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 3] {
+pub fn lane_pictures() -> [LanePicture; 5] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -38,11 +43,21 @@ pub fn lane_pictures() -> [LanePicture; 3] {
         sky,
         occlusion,
         tolerance,
+        lights: false,
+        post: Post::NONE,
     };
     [
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
         picture("lane-shapes-ao", None, ao, 16),
         picture("lane-sky", Some(low_sun), ao, 16),
+        LanePicture {
+            lights: true,
+            ..picture("lane-lights", None, AmbientOcclusion::NONE, 3)
+        },
+        LanePicture {
+            post: Post::GLOW,
+            ..picture("lane-post", None, AmbientOcclusion::NONE, 4)
+        },
     ]
 }
 
@@ -60,6 +75,20 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     frame.background = LinearStraight::new(0.5, 0.6, 0.8, 1.0);
     frame.sky = picture.sky;
     frame.lighting.occlusion = picture.occlusion;
+    frame.post = picture.post;
+    if picture.lights {
+        frame.lighting.intensity = 0.05;
+        frame.lighting.ambient = 0.1;
+        frame.lighting.reflections = 0.1;
+        frame.push_light(Light::point(vec3(0.0, 0.6, 1.4), [1.0, 0.7, 0.4], 2.0, 6.0));
+        frame.push_light(
+            Light::point(vec3(1.2, 2.5, 0.0), [0.4, 0.6, 1.0], 6.0, 8.0).spot(
+                vec3(0.0, -1.0, 0.0),
+                0.25,
+                0.45,
+            ),
+        );
+    }
     let one = vec3(1.0, 1.0, 1.0);
     let turn = Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), 0.6);
     let color = |r, g, b| LinearStraight::new(r, g, b, 1.0);

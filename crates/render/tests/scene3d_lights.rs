@@ -1,0 +1,166 @@
+//! Point and spot lights in the 3D scene lane: a point light brightens the
+//! ground near it and nothing past its range, a spot lights inside its cone
+//! only, and a fill lights with the brightest of more lights than it holds.
+
+use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, instance};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+
+const W: u32 = 96;
+const H: u32 = 96;
+const SLOT: SceneSlot = SceneSlot(0);
+
+struct Kit {
+    gpu: CpuRaster,
+    surface: SurfaceId,
+    r: Renderer,
+    /// Each draw's revision, so the 2D stream draws its scene anew.
+    revision: u64,
+}
+
+impl Kit {
+    fn new() -> Kit {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        Kit {
+            gpu,
+            surface,
+            r,
+            revision: 0,
+        }
+    }
+
+    fn draw(&mut self, lights: &[Light]) -> Vec<u8> {
+        let mut frame = SceneFrame::new();
+        // Straight down onto a grey ground, by night.
+        frame.camera = Camera {
+            eye: vec3(0.0, 10.0, 0.01),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        frame.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+        frame.lighting.intensity = 0.0;
+        frame.lighting.ambient = 0.0;
+        frame.lighting.reflections = 0.0;
+        frame.lighting.shadows = Shadows::NONE;
+        frame.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+        frame.push(
+            Shape::Plane,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                vec3(20.0, 1.0, 20.0),
+                LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+            ),
+        );
+        for &l in lights {
+            frame.push_light(l);
+        }
+        self.r.swap_scene(SLOT, &mut frame);
+        self.revision += 1;
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        self.r.upload(
+            &mut self.gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: self.revision,
+                mask: None,
+            })],
+        );
+        self.r.submit(
+            &mut self.gpu,
+            self.surface,
+            [0.0, 0.0, 0.0, 1.0],
+            [W as f32, H as f32],
+        );
+        self.gpu.read_pixels_bgra8(self.surface)
+    }
+}
+
+/// The red at `(x, y)`.
+fn red(px: &[u8], x: u32, y: u32) -> u8 {
+    px[((y * W + x) * 4 + 2) as usize]
+}
+
+/// Where world `(x, z)` on the ground shows, seen from above.
+fn pixel(x: f32, z: f32) -> (u32, u32) {
+    // 50° field of view from 10 m up: the view spans 2·10·tan 25° ≈ 9.33 m.
+    let span = 2.0 * 10.0 * (25f32).to_radians().tan();
+    let u = (x / span + 0.5) * W as f32;
+    let v = (z / span + 0.5) * H as f32;
+    (u as u32, v as u32)
+}
+
+#[test]
+fn a_point_light_lights_the_ground_near_it_and_nothing_past_its_range() {
+    let mut k = Kit::new();
+    let dark = k.draw(&[]);
+    let (cx, cy) = pixel(0.0, 0.0);
+    assert!(red(&dark, cx, cy) < 3, "unlit by night");
+    let light = Light::point(vec3(0.0, 1.0, 0.0), [1.0, 1.0, 1.0], 1.0, 3.0);
+    let lit = k.draw(&[light]);
+    let under = red(&lit, cx, cy);
+    let (nx, ny) = pixel(1.5, 0.0);
+    let near = red(&lit, nx, ny);
+    let (fx, fy) = pixel(3.5, 0.0);
+    assert!(under > 100, "under it: {under}");
+    assert!(near > 10 && near < under, "falling off: {near} < {under}");
+    assert!(
+        red(&lit, fx, fy) < 3,
+        "past its range: {}",
+        red(&lit, fx, fy)
+    );
+    assert_eq!(k.r.take_scene_stats().lights, 1);
+}
+
+#[test]
+fn a_spot_lights_inside_its_cone_only() {
+    let mut k = Kit::new();
+    let spot = Light::point(vec3(0.0, 4.0, 0.0), [1.0, 1.0, 1.0], 16.0, 10.0).spot(
+        vec3(0.0, -1.0, 0.0),
+        0.2,
+        0.3,
+    );
+    let px = k.draw(&[spot]);
+    let (cx, cy) = pixel(0.0, 0.0);
+    // tan 0.3 · 4 m ≈ 1.24 m: past it, outside the cone.
+    let (ox, oy) = pixel(2.0, 0.0);
+    assert!(red(&px, cx, cy) > 100, "in the cone: {}", red(&px, cx, cy));
+    assert!(red(&px, ox, oy) < 3, "outside: {}", red(&px, ox, oy));
+}
+
+#[test]
+fn a_fill_lights_with_the_brightest_lights_it_holds() {
+    let mut k = Kit::new();
+    // Dim lights over the middle, a bright one in a corner pushed last.
+    let mut lights: Vec<Light> = (0..MAX_LIGHTS + 4)
+        .map(|i| {
+            let x = i as f32 * 0.1 - 1.0;
+            Light::point(vec3(x, 1.0, 0.0), [1.0, 1.0, 1.0], 0.01, 2.0)
+        })
+        .collect();
+    let bright = Light::point(vec3(3.0, 1.0, 3.0), [1.0, 1.0, 1.0], 2.0, 3.0);
+    lights.push(bright);
+    let px = k.draw(&lights);
+    assert_eq!(k.r.take_scene_stats().lights, MAX_LIGHTS as u32);
+    let (bx, by) = pixel(3.0, 3.0);
+    assert!(
+        red(&px, bx, by) > 100,
+        "the bright one is kept: {}",
+        red(&px, bx, by)
+    );
+    // A light whose reach the camera cannot see lights nothing and takes no place.
+    let behind = Light::point(vec3(0.0, 30.0, 0.0), [1.0, 1.0, 1.0], 100.0, 5.0);
+    k.draw(&[behind]);
+    assert_eq!(k.r.take_scene_stats().lights, 0);
+}

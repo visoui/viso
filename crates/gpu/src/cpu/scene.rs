@@ -17,10 +17,11 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, SAMPLER_SLOTS, SceneInstance,
-    SceneProgram, SceneTextures, SceneVertex, SkinnedVertex, SkyUniforms, TEXTURE_SAMPLERS,
-    TEXTURE_SLOTS, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao, shade_ao_blur, shade_depth,
-    shade_mesh, shade_sky, skin_vertex,
+    AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, PostUniforms, SAMPLER_SLOTS,
+    SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex, SkyUniforms,
+    TEXTURE_SAMPLERS, TEXTURE_SLOTS, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao,
+    shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_mesh, shade_post,
+    shade_sky, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -157,6 +158,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= AoUniforms::SIZE).then(|| AoUniforms::read_from(bytes))
     }
 
+    /// The post passes' block, uniform slot 1 of their draws.
+    fn post(&self) -> Option<PostUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= PostUniforms::SIZE).then(|| PostUniforms::read_from(bytes))
+    }
+
     /// The joint palette's rows, uniform slot 2.
     fn palette(&self) -> Vec<[f32; 4]> {
         let bytes = self.uniforms[2].unwrap_or(&[]);
@@ -236,8 +243,14 @@ pub(super) fn run<P: Px>(
         let Some(bound) = Bound::of(res, cmd) else {
             continue;
         };
-        let (Some(frame), Some(material)) = (bound.frame(), bound.material()) else {
+        let Some(frame) = bound.frame() else {
             continue;
+        };
+        // A screen program's slot 1 holds its own block, not a material.
+        let material = match bound.material() {
+            Some(m) => m,
+            None if program.screen() => MaterialUniforms::default(),
+            None => continue,
         };
         let sky = if program == SceneProgram::Sky {
             let Some(sky) = bound.sky() else { continue };
@@ -251,12 +264,22 @@ pub(super) fn run<P: Px>(
         } else {
             AoUniforms::default()
         };
+        let post = if matches!(
+            program,
+            SceneProgram::BloomDown | SceneProgram::BloomUp | SceneProgram::Post
+        ) {
+            let Some(post) = bound.post() else { continue };
+            post
+        } else {
+            PostUniforms::default()
+        };
         let draw = Draw {
             pipe,
             frame: &frame,
             material: &material,
             sky: &sky,
             ao: &ao,
+            post: &post,
             bound: &bound,
             program,
             scissor: scissor(cmd, target.width, target.height),
@@ -342,6 +365,8 @@ struct Draw<'a> {
     sky: &'a SkyUniforms,
     /// The occlusion passes' block, for theirs.
     ao: &'a AoUniforms,
+    /// The post passes' block, for theirs.
+    post: &'a PostUniforms,
     bound: &'a Bound<'a>,
     program: SceneProgram,
     scissor: [u32; 4],
@@ -562,6 +587,9 @@ fn shade(
         SceneProgram::Sky => Some(shade_sky(draw.frame, draw.sky, ndc)),
         SceneProgram::Ao => Some(shade_ao(draw.frame, draw.ao, ndc, draw.bound)),
         SceneProgram::AoBlur => Some(shade_ao_blur(draw.ao, ndc, draw.bound)),
+        SceneProgram::BloomDown => Some(shade_bloom_down(draw.post, ndc, draw.bound)),
+        SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
+        SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),
         p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),
         _ => shade_mesh(draw.frame, draw.material, &fragment, draw.bound),
     }

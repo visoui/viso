@@ -1,7 +1,7 @@
 //! The stage: everything the Kit's Presentation commands produce, as the
 //! frame reads it. The camera's view, the particles' sprites, the sound cues
 //! waiting for the audio thread, the gamepad rumble waiting for the host,
-//! and the debug shapes.
+//! the lights, and the debug shapes.
 //!
 //! A tick's commands reach the stage when the tick's commands are delivered;
 //! a `FrameUpdate`'s as it calls them. The scheduler advances the stage once
@@ -27,6 +27,9 @@ pub const MAX_CUES: usize = 64;
 const HEARING: f32 = 8.0;
 /// How far a positioned sound pans at most.
 const PAN: f32 = 0.8;
+/// The most lights the stage holds; more are dropped. The renderer draws
+/// the brightest of those the camera sees.
+pub const MAX_STAGE_LIGHTS: usize = 256;
 
 /// A rumble of the local player's gamepads: its strong (low-frequency) and
 /// weak (high-frequency) motors in `0..=1`, for `seconds`; both at zero, or
@@ -45,6 +48,38 @@ pub enum DebugShape {
     Box { center: Vec3, half_extents: Vec3 },
 }
 
+/// A light the stage holds, where the frame draws it: a point light, or a
+/// spot light when it has a cone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageLight {
+    pub at: Vec3,
+    /// Linear RGB.
+    pub color: [f32; 3],
+    pub intensity: f32,
+    /// The distance it reaches, in metres.
+    pub range: f32,
+    pub cone: Option<LightCone>,
+}
+
+/// A spot light's cone: full inside `inner`, dark past `outer`, both
+/// half-angles in radians about `direction`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightCone {
+    pub direction: Vec3,
+    pub inner: f32,
+    pub outer: f32,
+}
+
+/// A light and what it follows: an entity, drawn where the entity is, or
+/// nothing, fixed where it was placed.
+#[derive(Debug, Clone, Copy)]
+struct HeldLight {
+    on: Option<EntityId>,
+    light: StageLight,
+    /// Placed where it is drawn: an entity's light once a frame found it.
+    placed: bool,
+}
+
 /// What the Kit's Presentation commands produce.
 #[derive(Debug, Clone, Default)]
 pub struct Stage {
@@ -52,6 +87,7 @@ pub struct Stage {
     particles: Particles,
     cues: Vec<Cue>,
     rumble: Option<RumbleCue>,
+    lights: Vec<HeldLight>,
     tick_shapes: Vec<DebugShape>,
     frame_shapes: Vec<DebugShape>,
     in_frame: bool,
@@ -99,6 +135,11 @@ impl Stage {
         self.rumble.take()
     }
 
+    /// The lights to draw this frame.
+    pub fn lights(&self) -> impl Iterator<Item = &StageLight> {
+        self.lights.iter().filter(|l| l.placed).map(|l| &l.light)
+    }
+
     /// The debug shapes to draw this frame.
     pub fn debug_shapes(&self) -> impl Iterator<Item = &DebugShape> {
         self.tick_shapes.iter().chain(&self.frame_shapes)
@@ -122,6 +163,46 @@ impl Stage {
 
     pub(super) fn stop_emit(&mut self, entity: EntityId) {
         self.particles.stop(entity);
+    }
+
+    /// Lights `on` an entity, replacing its light, or places a fixed one.
+    pub(super) fn light(&mut self, on: Option<EntityId>, light: StageLight) {
+        let held = HeldLight {
+            on,
+            light,
+            placed: on.is_none(),
+        };
+        let same = on.and_then(|e| self.lights.iter().position(|l| l.on == Some(e)));
+        if let Some(i) = same {
+            // Where the entity was last drawn, until the frame places it.
+            let old = self.lights[i];
+            self.lights[i] = HeldLight {
+                light: StageLight {
+                    at: old.light.at,
+                    ..light
+                },
+                ..old
+            };
+        } else if self.lights.len() < MAX_STAGE_LIGHTS {
+            self.lights.push(held);
+        }
+    }
+
+    /// Makes an entity's light a spot light of `cone`.
+    pub(super) fn cone(&mut self, on: EntityId, cone: LightCone) {
+        if let Some(l) = self.lights.iter_mut().find(|l| l.on == Some(on)) {
+            l.light.cone = Some(cone);
+        }
+    }
+
+    /// Puts out an entity's light.
+    pub(super) fn unlight(&mut self, on: EntityId) {
+        self.lights.retain(|l| l.on != Some(on));
+    }
+
+    /// Puts out every light.
+    pub(super) fn clear_lights(&mut self) {
+        self.lights.clear();
     }
 
     /// Cues `sfx`, placed at `at` when given: panned and quieted by where
@@ -178,15 +259,28 @@ impl Stage {
         self.in_frame = false;
         self.camera.advance(dt, world, alpha);
         self.particles.advance(dt, world, alpha);
+        // An entity's light goes where the entity is drawn, and out with it.
+        self.lights.retain_mut(|l| {
+            let Some(e) = l.on else { return true };
+            match world.interpolated(e, alpha) {
+                Some(at) => {
+                    l.light.at = at;
+                    l.placed = true;
+                    true
+                }
+                None => false,
+            }
+        });
     }
 
-    /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble
-    /// or shape.
+    /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble,
+    /// light or shape.
     pub(crate) fn reset(&mut self) {
         self.camera.reset();
         self.particles.clear();
         self.cues.clear();
         self.rumble = None;
+        self.lights.clear();
         self.tick_shapes.clear();
         self.frame_shapes.clear();
     }

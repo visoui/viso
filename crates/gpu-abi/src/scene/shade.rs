@@ -5,8 +5,8 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, Shading, add, cross, dot,
-    length, normalize, scale, sub,
+    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MAX_LIGHTS, MaterialUniforms, SHADOW_CASCADES, Shading, add,
+    cross, dot, length, normalize, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -489,6 +489,37 @@ pub fn shade_mesh(
                     let fresnel = f0[i] + (1.0 - f0[i]) * k;
                     let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
                     color[i] = brdf * (frame.light_color[i] * e);
+                }
+            }
+
+            // The point and spot lights.
+            let count = (frame.light_params[0] as usize).min(MAX_LIGHTS);
+            for [lp, lc, ld] in &frame.lights[..count] {
+                let to = sub([lp[0], lp[1], lp[2]], f.world);
+                let d2 = dot(to, to).max(0.0001);
+                let ll = scale(to, 1.0 / d2.sqrt());
+                let q = d2 / (lp[3] * lp[3]);
+                let window = (1.0 - q * q).clamp(0.0, 1.0);
+                let falloff = window * window / d2.max(0.01);
+                let mut cone = 1.0;
+                if lc[3] > -1.5 {
+                    let t = ((0.0 - dot(ll, [ld[0], ld[1], ld[2]]) - lc[3])
+                        / (ld[3] - lc[3]).max(0.0001))
+                    .clamp(0.0, 1.0);
+                    cone = t * t;
+                }
+                let nl = dot(n, ll).max(0.0);
+                if falloff * cone > 0.0 && nl > 0.0 {
+                    let h = normalize(add(ll, v));
+                    let nh = dot(n, h).max(0.0);
+                    let vh = dot(v, h).max(0.0);
+                    let k = (1.0 - vh).powf(5.0);
+                    let spec = ggx(nh, a2) * smith(nv, nl, a2);
+                    for i in 0..3 {
+                        let fresnel = f0[i] + (1.0 - f0[i]) * k;
+                        let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
+                        color[i] += brdf * nl * (lc[i] * (falloff * cone));
+                    }
                 }
             }
 

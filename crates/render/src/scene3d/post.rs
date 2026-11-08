@@ -1,0 +1,225 @@
+//! What a scene's picture goes through once drawn: a bloom of what is
+//! brighter than a threshold, then FXAA. The picture is drawn into a target
+//! of its own, downsampled into a chain of half-size levels (the first
+//! keeping only what blooms), upsampled back level by level, each averaged
+//! with the downsample of its size, and the last pass reads the picture,
+//! smooths its edges and adds the bloom into the scene's target.
+//!
+//! The picture is tone mapped as it is drawn, so the bloom is of tone
+//! mapped light, by luminance: a threshold of `0.9` blooms what is near
+//! white and leaves a pale sky alone.
+
+use viso_gpu::scene::PostUniforms;
+
+/// How many half-size levels the bloom goes down.
+pub(crate) const BLOOM_LEVELS: usize = 4;
+
+/// A scene's post passes. [`Post::NONE`], the default, draws the picture
+/// straight into the scene's target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Post {
+    /// How much of the bloom is added; `0` blooms nothing.
+    pub bloom: f32,
+    /// The luminance past which a pixel blooms, in `0..=1` of the tone
+    /// mapped picture, and the soft knee below it across which it starts
+    /// to.
+    pub threshold: f32,
+    pub knee: f32,
+    /// Smooths the picture's edges with FXAA.
+    pub fxaa: bool,
+}
+
+impl Post {
+    pub const NONE: Post = Post {
+        bloom: 0.0,
+        threshold: 0.8,
+        knee: 0.2,
+        fxaa: false,
+    };
+
+    /// A glow of what is near white and smoothed edges.
+    pub const GLOW: Post = Post {
+        bloom: 0.5,
+        threshold: 0.9,
+        knee: 0.1,
+        fxaa: true,
+    };
+
+    /// Whether the picture goes through a pass at all.
+    pub fn on(&self) -> bool {
+        self.blooms() || self.fxaa
+    }
+
+    pub(crate) fn blooms(&self) -> bool {
+        self.bloom > 0.0
+    }
+}
+
+impl Default for Post {
+    fn default() -> Post {
+        Post::NONE
+    }
+}
+
+/// The output of a step: the scene's target.
+pub(crate) const OUTPUT: usize = usize::MAX;
+
+/// What a step runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepKind {
+    Down,
+    Up,
+    Last,
+}
+
+/// One pass of the chain, by index into its textures: 0 the picture, then
+/// the downsampled levels, then the upsampled ones; `second` read in slot
+/// 5 beside the `source` in slot 7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub(crate) kind: StepKind,
+    pub(crate) source: usize,
+    pub(crate) second: Option<usize>,
+    pub(crate) target: usize,
+}
+
+/// The chain's textures past the picture, and its passes: down
+/// [`BLOOM_LEVELS`] levels and back up when it blooms, then the last pass.
+pub(crate) fn steps(blooms: bool) -> (usize, Vec<Step>) {
+    let mut steps = Vec::new();
+    if !blooms {
+        steps.push(Step {
+            kind: StepKind::Last,
+            source: 0,
+            second: None,
+            target: OUTPUT,
+        });
+        return (0, steps);
+    }
+    let l = BLOOM_LEVELS;
+    for k in 0..l {
+        steps.push(Step {
+            kind: StepKind::Down,
+            source: k,
+            second: None,
+            target: k + 1,
+        });
+    }
+    // Upsampled level k is texture l + 1 + k, the size of downsample k.
+    for k in (0..l - 1).rev() {
+        steps.push(Step {
+            kind: StepKind::Up,
+            source: if k == l - 2 { l } else { l + 2 + k },
+            second: Some(1 + k),
+            target: l + 1 + k,
+        });
+    }
+    steps.push(Step {
+        kind: StepKind::Last,
+        source: 0,
+        second: Some(if l == 1 { 1 } else { l + 1 }),
+        target: OUTPUT,
+    });
+    (2 * l - 1, steps)
+}
+
+/// The level of texture `t` of the chain: 0 the picture, `k + 1` the
+/// downsample `k` and the upsample the size of it.
+pub(crate) fn level(t: usize) -> u32 {
+    if t == 0 || t == OUTPUT {
+        0
+    } else if t <= BLOOM_LEVELS {
+        t as u32
+    } else {
+        (t - BLOOM_LEVELS) as u32
+    }
+}
+
+/// The texels of a target at `level`, of `size` at level 0.
+pub(crate) fn level_size(size: [u32; 2], level: u32) -> [u32; 2] {
+    size.map(|n| (n >> level).max(1))
+}
+
+/// The texels of a target at `level` holding the picture, `used` of it at
+/// level 0.
+pub(crate) fn level_used(used: [u32; 2], size: [u32; 2], level: u32) -> [u32; 2] {
+    let s = level_size(size, level);
+    [0, 1].map(|i| used[i].div_ceil(1 << level).clamp(1, s[i]))
+}
+
+/// The block of `step` over targets of `size`, `used` of them.
+pub(crate) fn uniforms(step: &Step, post: &Post, size: [u32; 2], used: [u32; 2]) -> PostUniforms {
+    let bound = |t: usize| {
+        let l = level(t);
+        let (s, u) = (level_size(size, l), level_used(used, size, l));
+        [0, 1].map(|i| (u[i] as f32 - 0.5) / s[i] as f32)
+    };
+    let s = level_size(size, level(step.source));
+    let [bx, by] = bound(step.source);
+    let [cx, cy] = step.second.map_or([1.0; 2], bound);
+    let flag = match step.kind {
+        StepKind::Down => step.source == 0,
+        StepKind::Up => false,
+        StepKind::Last => post.fxaa,
+    };
+    let strength = if step.kind == StepKind::Last && step.second.is_some() {
+        post.bloom
+    } else {
+        0.0
+    };
+    PostUniforms {
+        texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
+        params: [
+            post.threshold.clamp(0.0, 1.0),
+            post.knee.max(0.0),
+            strength.max(0.0),
+            f32::from(u8::from(flag)),
+        ],
+        bound: [cx, cy, 0.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
+        let (extra, chain) = steps(true);
+        assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
+        assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
+        for s in &chain {
+            let (from, to) = (level(s.source), level(s.target));
+            match s.kind {
+                StepKind::Down => assert_eq!(to, from + 1, "{s:?}"),
+                StepKind::Up => {
+                    assert_eq!(to + 1, from, "{s:?}");
+                    assert_eq!(level(s.second.unwrap()), to, "{s:?}");
+                }
+                StepKind::Last => assert_eq!(level(s.second.unwrap()), 1),
+            }
+        }
+        // Each texture is written before it is read.
+        let mut written = vec![0];
+        for s in &chain {
+            assert!(written.contains(&s.source), "{s:?}");
+            assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
+            written.push(s.target);
+        }
+        assert_eq!(steps(false).1.len(), 1);
+    }
+
+    #[test]
+    fn a_step_reads_only_the_texels_holding_the_picture() {
+        let (_, chain) = steps(true);
+        let post = Post::GLOW;
+        let u = uniforms(&chain[0], &post, [128, 64], [100, 50]);
+        assert_eq!(u.texel[0], 1.0 / 128.0);
+        assert!((u.texel[2] - 99.5 / 128.0).abs() < 1e-6);
+        assert_eq!(u.params[3], 1.0, "the first downsample thresholds");
+        assert_eq!(level_used([100, 50], [128, 64], 2), [25, 13]);
+        let last = uniforms(chain.last().unwrap(), &post, [128, 64], [100, 50]);
+        assert_eq!(last.params[2], post.bloom);
+        assert!((last.bound[0] - 49.5 / 64.0).abs() < 1e-6);
+    }
+}
