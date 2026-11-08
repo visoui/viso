@@ -1,5 +1,5 @@
-//! Threads beside the loop's: started, counted, and the locks they share
-//! with it taken.
+//! Threads beside the loop's: started, counted, scheduled by how urgent
+//! their work is, and the locks they share with it taken.
 //!
 //! Native targets start an OS thread. A threaded web build (a shared-memory
 //! module, its standard library built with atomics) starts a dedicated Web
@@ -46,6 +46,154 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How urgent the work a thread runs is, which the OS schedules it by: on
+/// hybrid processors, background work goes to the efficiency cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Urgency {
+    /// Work the user waits on: what is on screen now.
+    Interactive,
+    /// Work nobody waits on yet: prefetch, caches, upkeep.
+    Background,
+}
+
+/// Run the calling thread at `urgency` from now on; `false` where the OS
+/// offers no such control or refused it.
+///
+/// - Apple targets set the thread's QoS class: user-initiated or utility.
+/// - Windows sets its priority (normal or below normal) and its power
+///   throttling (EcoQoS for background work).
+/// - Linux and Android set its nice value (0 or 10). Where raising it back
+///   is not allowed (a process without the right to lower nice values), the
+///   first call finds out with a one-step probe and every call is then a
+///   no-op, so no thread is left stuck low.
+/// - Other targets do nothing.
+pub fn set_urgency(urgency: Urgency) -> bool {
+    urgency::set(urgency)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod urgency {
+    use super::Urgency;
+
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    const QOS_CLASS_UTILITY: u32 = 0x11;
+
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+
+    pub(super) fn set(urgency: Urgency) -> bool {
+        let class = match urgency {
+            Urgency::Interactive => QOS_CLASS_USER_INITIATED,
+            Urgency::Background => QOS_CLASS_UTILITY,
+        };
+        // SAFETY: the call takes two integers and acts on the calling thread
+        // alone.
+        unsafe { pthread_set_qos_class_self_np(class, 0) == 0 }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod urgency {
+    use super::Urgency;
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, SetThreadPriority,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+        ThreadPowerThrottling,
+    };
+
+    pub(super) fn set(urgency: Urgency) -> bool {
+        let (priority, throttle) = match urgency {
+            Urgency::Interactive => (THREAD_PRIORITY_NORMAL, 0),
+            Urgency::Background => (
+                THREAD_PRIORITY_BELOW_NORMAL,
+                THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            ),
+        };
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: throttle,
+        };
+        // SAFETY: the pseudo-handle names the calling thread and needs no
+        // closing; `state` lives across the call and its size is the one
+        // passed.
+        unsafe {
+            let thread = GetCurrentThread();
+            let ranked = SetThreadPriority(thread, priority).is_ok();
+            // Older systems know no power throttling; the priority stands.
+            let _ = SetThreadInformation(
+                thread,
+                ThreadPowerThrottling,
+                (&raw const state).cast(),
+                size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            );
+            ranked
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod urgency {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use super::Urgency;
+
+    const UNKNOWN: u8 = 0;
+    const BOTH_WAYS: u8 = 1;
+    const ONE_WAY: u8 = 2;
+
+    /// Whether a thread's nice value may go back down once raised.
+    static RESTORE: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+    fn nice(value: i32) -> bool {
+        // SAFETY: `gettid` takes nothing; `setpriority` with `PRIO_PROCESS`
+        // and a thread id acts on that thread alone.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::setpriority(libc::PRIO_PROCESS, tid, value) == 0
+        }
+    }
+
+    fn restorable() -> bool {
+        match RESTORE.load(Ordering::Relaxed) {
+            BOTH_WAYS => true,
+            ONE_WAY => false,
+            _ => {
+                // One step up and back: a thread that cannot come back is
+                // left at nice 1, not 10.
+                let both = nice(1) && nice(0);
+                RESTORE.store(if both { BOTH_WAYS } else { ONE_WAY }, Ordering::Relaxed);
+                both
+            }
+        }
+    }
+
+    pub(super) fn set(urgency: Urgency) -> bool {
+        restorable()
+            && nice(match urgency {
+                Urgency::Interactive => 0,
+                Urgency::Background => 10,
+            })
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android"
+)))]
+mod urgency {
+    use super::Urgency;
+
+    pub(super) fn set(_urgency: Urgency) -> bool {
+        false
+    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -195,5 +343,26 @@ mod tests {
         .join();
         *lock(&shared) += 1;
         assert_eq!(*lock(&shared), 2);
+    }
+
+    #[test]
+    fn a_thread_goes_to_the_background_and_comes_back() {
+        let (done, ran) = mpsc::channel();
+        spawn("viso-urgency".to_owned(), move || {
+            let down = set_urgency(Urgency::Background);
+            let up = set_urgency(Urgency::Interactive);
+            let _ = done.send((down, up));
+        })
+        .unwrap();
+        let (down, up) = ran.recv().unwrap();
+        // Where the OS takes it one way it takes it the other.
+        assert_eq!(down, up);
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "windows"
+        )) {
+            assert!(down);
+        }
     }
 }
