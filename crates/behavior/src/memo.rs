@@ -120,18 +120,18 @@ pub(crate) struct ReadGraph {
 /// natives), so a value one cached is the value the other computes.
 impl PartialEq for ReadGraph {
     fn eq(&self, other: &ReadGraph) -> bool {
-        let same_code = match (&self.module, &other.module) {
-            (Some(a), Some(b)) => {
-                Rc::ptr_eq(a, b) || (a.chunks() == b.chunks() && a.natives() == b.natives())
-            }
-            (None, None) => true,
-            _ => false,
-        };
-        self.entry == other.entry
-            && self.entries == other.entries
+        // The cheap fields first: the modules' code compares last.
+        self.entries == other.entries
+            && self.entry == other.entry
             && self.by_state == other.by_state
             && self.by_input == other.by_input
-            && same_code
+            && match (&self.module, &other.module) {
+                (Some(a), Some(b)) => {
+                    Rc::ptr_eq(a, b) || (a.chunks() == b.chunks() && a.natives() == b.natives())
+                }
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

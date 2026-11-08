@@ -476,3 +476,27 @@ fn an_async_task_native_hands_over_its_work_and_the_work_has_the_value() {
     };
     assert_eq!(<Result<i64, String>>::from_value(&value), Some(Ok(42)));
 }
+
+#[test]
+fn a_native_that_declares_no_access_reaches_all_unless_pure_or_presentation() {
+    fn call(_: &mut NativeCx<'_>, _: &[Value]) -> Result<Value, NativeError> {
+        Ok(Value::Nil)
+    }
+    let plain = NativeFunction::new("f", NativeKind::Action, &[], SchemaTy::Unit, call);
+    assert_eq!(plain.access, NativeAccess::Undeclared);
+    assert_eq!(
+        plain.effective_access(),
+        NativeAccess::All,
+        "a side effect is unsafe beside others"
+    );
+    assert_eq!(plain.deterministic().effective_access(), NativeAccess::None);
+    assert_eq!(plain.presentation().effective_access(), NativeAccess::None);
+    assert_eq!(plain.reaches_none().effective_access(), NativeAccess::None);
+    // What a call reaches is part of what a module links to.
+    assert_ne!(plain.signature(), plain.reaches_none().signature());
+    assert_eq!(plain.signature(), plain.reaches_all().signature());
+    assert_eq!(
+        plain.deterministic().signature(),
+        plain.reaches_none().signature()
+    );
+}

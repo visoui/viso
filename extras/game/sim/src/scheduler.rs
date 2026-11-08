@@ -1782,12 +1782,18 @@ impl Scheduler {
         }
         let at = self.mark();
         // Events stay until the slowest reader has run since: a `.vs` system
-        // may read them in any of its hooks.
+        // reaching events in any of its hooks may read them there.
+        let events = |(d, _): &(viso_behavior::Text, u32)| &**d == crate::world::EVENT_DERIVE;
         let slowest = self
             .vm
             .module()
             .systems()
             .iter()
+            .filter(|s| {
+                s.access
+                    .iter()
+                    .any(|a| a.all || a.reads.iter().any(events) || a.writes.iter().any(events))
+            })
             .map(|s| s.every.max(1))
             .max();
         let every = slowest.unwrap_or(1).max(self.systems.event_reader_every());

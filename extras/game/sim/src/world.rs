@@ -2778,7 +2778,7 @@ fn dead(id: EntityId) -> NativeError {
 const fn world(f: NativeFunction) -> NativeFunction {
     let f = f.reproducible(Determinism::CrossPlatform);
     match f.access {
-        viso_behavior::native::NativeAccess::None => f.reaches_all(),
+        viso_behavior::native::NativeAccess::Undeclared => f.reaches_all(),
         _ => f,
     }
 }
@@ -2786,7 +2786,7 @@ const fn world(f: NativeFunction) -> NativeFunction {
 /// A world native that reaches nothing the systems share: a read of what
 /// only a commit changes, or of what its handle already names.
 const fn world_view(f: NativeFunction) -> NativeFunction {
-    f.reproducible(Determinism::CrossPlatform)
+    f.reproducible(Determinism::CrossPlatform).reaches_none()
 }
 
 pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [

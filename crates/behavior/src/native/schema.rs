@@ -255,7 +255,7 @@ fn function(f: &NativeFunction) -> String {
         w.name("internal");
         w.bool(true);
     }
-    if f.access != super::NativeAccess::None {
+    if f.access != super::NativeAccess::Undeclared {
         w.name("access");
         w.string(&f.access.spelling());
     }
@@ -828,7 +828,7 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
         realtime_bound: optional_flag(json, "realtime_bound")?,
         internal: optional_flag(json, "internal")?,
         access: match json.get("access") {
-            None => super::NativeAccess::None,
+            None => super::NativeAccess::Undeclared,
             Some(_) => {
                 let text = string(json, "access")?;
                 super::NativeAccess::parse(text).ok_or_else(|| format!("an access `{text}`"))?

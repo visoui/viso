@@ -472,7 +472,7 @@ impl NativeFunction {
             debug_draw: false,
             realtime_bound: false,
             internal: false,
-            access: NativeAccess::None,
+            access: NativeAccess::Undeclared,
             call,
         }
     }
@@ -579,7 +579,10 @@ impl NativeFunction {
         self
     }
 
-    /// Makes it reach nothing the systems share.
+    /// Makes it reach nothing the systems share: a read of the caller's
+    /// own state or a frame's fixed inputs, or a command delivered in system
+    /// order. Only a native that says so, is `deterministic` or is a
+    /// Presentation command runs beside other systems.
     pub const fn reaches_none(mut self) -> NativeFunction {
         self.access = NativeAccess::None;
         self
@@ -610,8 +613,23 @@ impl NativeFunction {
         self
     }
 
-    /// A hash of its kind, parameter and return types: a module compiled
-    /// against one signature links only to the same signature.
+    /// What a call reaches, its declaration resolved: one that declares
+    /// nothing reaches nothing when it is `deterministic` or a Presentation
+    /// command, and anything otherwise.
+    pub const fn effective_access(&self) -> NativeAccess {
+        match self.access {
+            NativeAccess::Undeclared if self.deterministic || self.presentation => {
+                NativeAccess::None
+            }
+            NativeAccess::Undeclared => NativeAccess::All,
+            access => access,
+        }
+    }
+
+    /// A hash of its kind, parameter and return types and what a call
+    /// reaches: a module compiled against one signature links only to the
+    /// same signature, so a module whose systems run side by side never
+    /// links a native that reaches more than it was compiled for.
     pub fn signature(&self) -> u64 {
         let mut h = Fnv::new();
         h.write(self.kind.keyword().as_bytes());
@@ -624,6 +642,13 @@ impl NativeFunction {
         }
         h.write(b"->");
         h.ty(&self.ret);
+        match self.effective_access() {
+            NativeAccess::None => {}
+            access => {
+                h.write(b"@");
+                h.write(access.spelling().as_bytes());
+            }
+        }
         h.finish()
     }
 }
@@ -723,10 +748,13 @@ pub struct NativeType {
 /// are disjoint may run side by side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NativeAccess {
+    /// Not declared: [`NativeFunction::effective_access`] resolves it,
+    /// to anything unless the function is pure or a Presentation command.
+    #[default]
+    Undeclared,
     /// Nothing the systems share: a pure function, a value's or the caller's
     /// own state, a frame's fixed inputs, or a command delivered in system
     /// order.
-    #[default]
     None,
     /// The records of the types its type parameter at this index names, by
     /// their keys, read.
@@ -738,9 +766,11 @@ pub enum NativeAccess {
 }
 
 impl NativeAccess {
-    /// Its schema spelling: `none`, `reads:0`, `writes:0` or `all`.
+    /// Its schema spelling: `none`, `reads:0`, `writes:0` or `all`;
+    /// `undeclared` for none declared, which a schema leaves out.
     pub fn spelling(self) -> String {
         match self {
+            NativeAccess::Undeclared => "undeclared".into(),
             NativeAccess::None => "none".into(),
             NativeAccess::Reads(p) => format!("reads:{p}"),
             NativeAccess::Writes(p) => format!("writes:{p}"),

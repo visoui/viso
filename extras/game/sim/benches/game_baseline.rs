@@ -48,8 +48,8 @@ export system Level implements Startup + FixedUpdate {
     }
 
     action fixed_update(frame: FixedFrame) {
-        let speed = if frame.tick() % 120 < 60 { 1.5 } else { -1.5 };
-        for id in frame.world.tagged(GameTag::enemy) { frame.physics.walk(id, speed, speed * 0.5); }
+        let speed = if frame.tick() % 120 < 60 { 1.5f32 } else { -1.5f32 };
+        for id in frame.world.tagged(GameTag::enemy) { frame.physics.walk(id, speed, speed * 0.5f32); }
     }
 }
 "#;
@@ -68,8 +68,8 @@ export system Level implements Startup + FixedUpdate {
     }
 
     action fixed_update(frame: FixedFrame) {
-        let speed = if frame.tick() % 120 < 60 { 1.5 } else { -1.5 };
-        for id in frame.world.tagged(GameTag::enemy) { frame.physics.walk(id, speed, speed * 0.5); }
+        let speed = if frame.tick() % 120 < 60 { 1.5f32 } else { -1.5f32 };
+        for id in frame.world.tagged(GameTag::enemy) { frame.physics.walk(id, speed, speed * 0.5f32); }
     }
 }
 "#;

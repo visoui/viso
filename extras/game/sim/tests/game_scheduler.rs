@@ -485,6 +485,33 @@ fn a_system_of_every_n_reads_every_event_sent_since_its_run_before() {
     assert!(runs[1..].iter().all(|&n| n == 4), "{runs:?}");
 }
 
+#[test]
+fn only_a_slow_system_reaching_events_keeps_them_longer() {
+    let kept = |slow: &str| {
+        let mut game = scheduler(module(&format!(
+            "@derive(Event) record Ping {{ n: I64 }}\n\
+             system Send implements FixedUpdate {{ action fixed_update(frame: FixedFrame) {{ for i in 0..16 {{ frame.world.emit(Ping {{ n: i }}) }} }} }}\n\
+             system Read implements FixedUpdate {{ state got = 0; action fixed_update(frame: FixedFrame) {{ for p in frame.world.events::<Ping>() {{ got += p.n }} }} }}\n\
+             @every(600) system Slow implements FixedUpdate {{ state got = 0; action fixed_update(frame: FixedFrame) {{ {slow} }} }}"
+        )));
+        game.step(300);
+        let store = game.world().store();
+        let ping = store.event_named("main::Ping").expect("the event");
+        store.events_kept(ping)
+    };
+    let idle = kept("got += 1");
+    let reading = kept("for p in frame.world.events::<Ping>() { got += p.n }");
+    // Sixteen a tick, dropped a page (1024) at a time.
+    assert!(
+        reading >= 300 * 16,
+        "a slow reader keeps all it has not read: {reading}"
+    );
+    assert!(
+        idle <= 2 * 1024,
+        "a slow system that reads no events keeps none: {idle}"
+    );
+}
+
 viso_game::component! {
     "test::Ping",
     pub struct Ping { pub n: i32 }

@@ -1021,6 +1021,36 @@ fn a_query_finds_its_tables_anew_in_a_revision_of_another_branch() {
 }
 
 #[test]
+fn a_query_finds_its_tables_anew_when_another_table_takes_the_same_place() {
+    // Every component registered at the root: both branches share one
+    // registry, so only the tables' identities tell them apart.
+    let mut s = Store::new();
+    s.register::<Pos>().unwrap();
+    s.register::<Vel>().unwrap();
+    s.register::<Hp>().unwrap();
+    s.insert_resource(Seen::default());
+    s.spawn((Pos { at: Vec3::ZERO },));
+    let root = s.clone();
+    s.spawn((
+        Pos { at: Vec3::ZERO },
+        Vel {
+            v: Vec3::new(3.0, 0.0, 0.0),
+        },
+    ));
+    let mut sched = Schedule::new();
+    sched.add_systems(FixedUpdate, sum_vel);
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(s.resource::<Seen>().unwrap().0.last(), Some(&(1, 3, 0)));
+    // The other branch's second table, at the same index, holds no `Vel`:
+    // a query keeping the first branch's table would read a column the
+    // table lacks.
+    s.clone_from(&root);
+    s.spawn((Pos { at: Vec3::ZERO }, Hp { hp: 1 }));
+    sched.run::<FixedUpdate>(&mut s, 1).unwrap();
+    assert_eq!(s.resource::<Seen>().unwrap().0.last(), Some(&(0, 0, 0)));
+}
+
+#[test]
 fn rows_spliced_in_with_older_stamps_are_changed_to_the_next_run() {
     let (mut s, _) = world();
     let mut sched = Schedule::new();

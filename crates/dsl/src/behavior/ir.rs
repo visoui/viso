@@ -660,8 +660,8 @@ impl ImportAccess {
     /// The access of a call of `function`.
     pub fn of(function: &viso_behavior::native::NativeFunction) -> ImportAccess {
         use viso_behavior::native::{NativeAccess, SchemaTy};
-        let (param, write) = match function.access {
-            NativeAccess::None => return ImportAccess::None,
+        let (param, write) = match function.effective_access() {
+            NativeAccess::None | NativeAccess::Undeclared => return ImportAccess::None,
             NativeAccess::All => return ImportAccess::All,
             NativeAccess::Reads(p) => (p, false),
             NativeAccess::Writes(p) => (p, true),

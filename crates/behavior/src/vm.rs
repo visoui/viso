@@ -581,6 +581,9 @@ pub struct Vm {
     /// Another VM's read graph found equal to `graph`: an instance it made
     /// caches here too.
     equal_graph: Option<Rc<ReadGraph>>,
+    /// The last other read graph found unequal to `graph`: an instance of
+    /// it is not compared again.
+    unequal_graph: Option<Rc<ReadGraph>>,
     /// Whether the running invocation's instance caches against `graph`.
     memo: bool,
     /// Whether a Presentation native defers instead of running.
@@ -618,6 +621,7 @@ impl Vm {
             linked: vec![None; module.natives().len()].into(),
             graph: Rc::new(ReadGraph::new(&module, |_| false)),
             equal_graph: None,
+            unequal_graph: None,
             memo: false,
             module,
             budget,
@@ -814,6 +818,7 @@ impl Vm {
         if graph != *self.graph {
             self.graph = Rc::new(graph);
             self.equal_graph = None;
+            self.unequal_graph = None;
         }
         Ok(())
     }
@@ -1289,9 +1294,18 @@ impl Vm {
             {
                 return true;
             }
+            if self
+                .unequal_graph
+                .as_ref()
+                .is_some_and(|g| Rc::ptr_eq(g, graph))
+            {
+                return false;
+            }
             let equal = **graph == *self.graph;
             if equal {
                 self.equal_graph = Some(Rc::clone(graph));
+            } else {
+                self.unequal_graph = Some(Rc::clone(graph));
             }
             equal
         });

@@ -164,12 +164,13 @@ pub(crate) fn scan(root: &Path, never: &[(&str, &str)]) -> Result<Vec<String>, S
             .map(|(_, to)| to.replace('-', "_"))
             .collect();
         let src = root.join(dir).join("src");
-        for file in sources(&src)? {
-            let module = module_of(&src, &file);
-            let text = std::fs::read_to_string(&file)
-                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-            let parsed = syn::parse_file(&text)
-                .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+        for (file, parsed) in production_files(root, dir)? {
+            // A build script is a crate of its own, its root the module.
+            let module = if file.starts_with(&src) {
+                module_of(&src, &file)
+            } else {
+                Vec::new()
+            };
             let mut paths = Paths {
                 module: module.clone(),
                 found: Vec::new(),
@@ -363,30 +364,7 @@ pub(crate) fn game_names(root: &Path, dirs: &[&str]) -> Result<Vec<String>, Stri
         if !src.is_dir() {
             continue;
         }
-        let mut files = sources(&src)?;
-        let build = root.join(dir).join("build.rs");
-        if build.is_file() {
-            files.push(build);
-        }
-        // The files of test-only modules (`#[cfg(test)] mod tests;`) are
-        // test code: read every file first for them.
-        let mut parsed = Vec::with_capacity(files.len());
-        let mut test_only: Vec<PathBuf> = Vec::new();
-        for file in files {
-            let text = std::fs::read_to_string(&file)
-                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-            let ast = syn::parse_file(&text)
-                .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
-            test_only.extend(test_modules(&file, &ast));
-            parsed.push((file, ast));
-        }
-        for (file, ast) in parsed {
-            if test_only
-                .iter()
-                .any(|t| file.starts_with(t) || file == t.with_extension("rs"))
-            {
-                continue;
-            }
+        for (file, ast) in production_files(root, dir)? {
             let shown = shown(root, &file);
             let mut names = GameNames {
                 strings: !GAME_STRINGS_ALLOWED.iter().any(|(f, _)| *f == shown),
@@ -415,6 +393,40 @@ pub(crate) fn game_names(root: &Path, dirs: &[&str]) -> Result<Vec<String>, Stri
         }
     }
     Ok(found)
+}
+
+/// The production sources of the crate at `dir` under `root`, parsed:
+/// every `.rs` file under its `src` and its build script, less the files
+/// of its out-of-line test-only modules (`#[cfg(test)] mod tests;`).
+fn production_files(root: &Path, dir: &str) -> Result<Vec<(PathBuf, syn::File)>, String> {
+    let src = root.join(dir).join("src");
+    let mut files = if src.is_dir() {
+        sources(&src)?
+    } else {
+        Vec::new()
+    };
+    let build = root.join(dir).join("build.rs");
+    if build.is_file() {
+        files.push(build);
+    }
+    // Every file read first: a test-only module's file is known only from
+    // the file declaring it.
+    let mut parsed = Vec::with_capacity(files.len());
+    let mut test_only: Vec<PathBuf> = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let ast =
+            syn::parse_file(&text).map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+        test_only.extend(test_modules(&file, &ast));
+        parsed.push((file, ast));
+    }
+    parsed.retain(|(file, _)| {
+        !test_only
+            .iter()
+            .any(|t| file.starts_with(t) || *file == t.with_extension("rs"))
+    });
+    Ok(parsed)
 }
 
 fn shown(root: &Path, file: &Path) -> String {
@@ -740,6 +752,26 @@ mod tests {
         names.visit_file(&parsed);
         let lines: Vec<usize> = names.found.iter().map(|(line, _)| *line).collect();
         assert_eq!(lines, [2, 3, 4, 5], "{:?}", names.found);
+    }
+
+    #[test]
+    fn production_files_take_the_build_script_and_leave_out_test_modules() {
+        let root = std::env::temp_dir().join(format!("xtask-prod-{}", std::process::id()));
+        let src = root.join("c/src");
+        std::fs::create_dir_all(src.join("tests")).unwrap();
+        std::fs::write(src.join("lib.rs"), "mod a;\n#[cfg(test)]\nmod tests;\n").unwrap();
+        std::fs::write(src.join("a.rs"), "pub fn f() {}\n").unwrap();
+        std::fs::write(src.join("tests.rs"), "mod more;\n").unwrap();
+        std::fs::write(src.join("tests/more.rs"), "fn g() {}\n").unwrap();
+        std::fs::write(root.join("c/build.rs"), "fn main() {}\n").unwrap();
+        let mut got: Vec<String> = production_files(&root, "c")
+            .unwrap()
+            .into_iter()
+            .map(|(f, _)| shown(&root, &f))
+            .collect();
+        got.sort();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, ["c/build.rs", "c/src/a.rs", "c/src/lib.rs"]);
     }
 
     #[test]

@@ -199,6 +199,15 @@ pub struct Streamed {
 }
 
 impl Streamed {
+    /// Becomes a copy of `from`, keeping its lists' storage.
+    fn copy_from(&mut self, from: &Streamed) {
+        self.level = from.level;
+        self.anchor = from.anchor;
+        self.resident.clone_from(&from.resident);
+        self.pending.clone_from(&from.pending);
+        self.dormant = from.dormant.clone();
+    }
+
     /// The resident cells, by cell.
     pub fn resident(&self) -> &[StreamCell] {
         &self.resident
@@ -576,6 +585,9 @@ impl Drop for Workers {
 /// The world's side of a streaming level: the level, its decoded images
 /// and the decode threads. Nothing here is part of a revision.
 pub(crate) struct Streamer {
+    /// What a step works on: the world's `Streamed` copied in, its lists'
+    /// storage kept from step to step.
+    scratch: Streamed,
     level: Arc<Level>,
     config: StreamConfig,
     size: f32,
@@ -842,6 +854,7 @@ impl GameWorld {
             registry: 0,
             earlier: Vec::new(),
             stopped: false,
+            scratch: Streamed::default(),
         };
         // A revision restored from another peer or a snapshot names the
         // static cells it had resident: the world holds them all.
@@ -1032,9 +1045,14 @@ impl GameWorld {
     fn stream_step(&self, tick: u64, now: bool) {
         let mut stream = self.stream.borrow_mut();
         let Some(st) = stream.as_mut() else { return };
-        let Some(mut state) = self.store.borrow().resource::<Streamed>().cloned() else {
-            return;
-        };
+        let mut state = core::mem::take(&mut st.scratch);
+        match self.store.borrow().resource::<Streamed>() {
+            Some(from) => state.copy_from(from),
+            None => {
+                st.scratch = state;
+                return;
+            }
+        }
         let relevelled = state.level != st.level.hash();
         if relevelled {
             // A world of an earlier bake (a rollback to before a reload of
@@ -1204,6 +1222,8 @@ impl GameWorld {
 
         if changed {
             self.store.borrow_mut().insert_resource(state);
+        } else {
+            st.scratch = state;
         }
     }
 
