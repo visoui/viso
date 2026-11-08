@@ -216,6 +216,7 @@ pub static PHYSICS: NativeLibrary = NativeLibrary {
         NativeType::new("Physics", &PHYSICS_METHODS).borrowed(),
         <PhysicsHit as NativeData>::TYPE,
         <super::Shape as NativeData>::TYPE,
+        NativeType::enumeration("JointKind", super::JointKind::VARIANTS),
     ],
     traits: &[],
     derives: &[],

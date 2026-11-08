@@ -149,6 +149,55 @@ schema_enum! {
 /// The derive that makes a unit-only enum the package's tags.
 pub const GAME_TAG_DERIVE: &str = "GameTag";
 
+schema_enum! {
+    /// What a joint lets its bodies do: turn about its axis (`hinge`), turn
+    /// every way about its anchor (`ball`), keep their distance
+    /// (`distance`), hold together (`weld`), slide along its axis
+    /// (`slider`), spin about its axis on a sprung axle (`wheel`), or be
+    /// driven toward each other's pose (`motor`).
+    JointKind = "viso::game::physics::JointKind" {
+        Hinge = "hinge", Ball = "ball", Distance = "distance", Weld = "weld",
+        Slider = "slider", Wheel = "wheel", Motor = "motor",
+    }
+}
+
+/// A joint bundle's joint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct JointSpec {
+    kind: JointKind,
+    a: EntityId,
+    b: EntityId,
+    axis: [f32; 3],
+    limit: Option<[f32; 2]>,
+    /// Speed and force.
+    motor: [f32; 2],
+    /// Hertz and damping.
+    spring: [f32; 2],
+}
+
+impl JointSpec {
+    fn bits(&self) -> [u32; 15] {
+        let [lo, hi] = self.limit.unwrap_or([0.0; 2]);
+        [
+            self.kind as u32,
+            self.a.index(),
+            self.a.generation(),
+            self.b.index(),
+            self.b.generation(),
+            self.axis[0].to_bits(),
+            self.axis[1].to_bits(),
+            self.axis[2].to_bits(),
+            u32::from(self.limit.is_some()),
+            lo.to_bits(),
+            hi.to_bits(),
+            self.motor[0].to_bits(),
+            self.motor[1].to_bits(),
+            self.spring[0].to_bits(),
+            self.spring[1].to_bits(),
+        ]
+    }
+}
+
 /// What a body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
@@ -200,6 +249,8 @@ pub struct Bundle {
     key: u64,
     /// The package's components: each record's key and value.
     parts: Vec<(i64, Value)>,
+    /// A joint bundle's joint.
+    joint: Option<JointSpec>,
 }
 
 /// Whether `a` and `b` are the same value bit for bit: floats by their
@@ -270,6 +321,9 @@ impl Bundle {
             && self.model == other.model
             && self.asset == other.asset
             && self.key == other.key
+            && self.joint.map(|j| j.bits()) == other.joint.map(|j| j.bits())
+            && (self.joint.is_none()
+                || self.at.map(|a| a.map(f32::to_bits)) == other.at.map(|a| a.map(f32::to_bits)))
             && self.parts.len() == other.parts.len()
             && self
                 .parts
@@ -287,14 +341,7 @@ impl Bundle {
         let half = |v: f32| v.abs() * 0.5;
         Bundle {
             body: Some((kind, [half(size.x), half(size.y), half(size.z)])),
-            surface: Surface::BOX,
-            turn: IDENTITY,
-            at: None,
-            tags: 0,
-            model: Model::Auto,
-            asset: 0,
-            key: 0,
-            parts: Vec::new(),
+            ..Bundle::empty()
         }
     }
 
@@ -310,7 +357,56 @@ impl Bundle {
             asset: 0,
             key: 0,
             parts: Vec::new(),
+            joint: None,
         }
+    }
+
+    /// A joint of `kind` between `a` and `b` (`NOBODY` for the world),
+    /// holding where it is placed, else midway between their centres as it
+    /// is made, about or along the y axis.
+    pub fn joint(kind: JointKind, a: EntityId, b: EntityId) -> Bundle {
+        Bundle {
+            joint: Some(JointSpec {
+                kind,
+                a,
+                b,
+                axis: [0.0, 1.0, 0.0],
+                limit: None,
+                motor: [0.0; 2],
+                spring: [0.0; 2],
+            }),
+            ..Bundle::empty()
+        }
+    }
+
+    fn joined(mut self, f: impl FnOnce(&mut JointSpec)) -> Bundle {
+        if let Some(j) = &mut self.joint {
+            f(j);
+        }
+        self
+    }
+
+    /// A joint turning about or sliding along `axis`.
+    pub fn axis(self, axis: Vec3) -> Bundle {
+        self.joined(|j| j.axis = axis.to_array())
+    }
+
+    /// A joint kept between `lower` and `upper`: degrees for a hinge's
+    /// angle and a ball's cone (`upper`), metres for a slider's, a wheel's
+    /// suspension and a distance.
+    pub fn limits(self, lower: f32, upper: f32) -> Bundle {
+        self.joined(|j| j.limit = Some([lower, upper]))
+    }
+
+    /// A joint driven at `speed` (degrees or metres a second) by at most
+    /// `force` (newtons, or newton-metres turning).
+    pub fn motor(self, speed: f32, force: f32) -> Bundle {
+        self.joined(|j| j.motor = [speed, force])
+    }
+
+    /// A joint sprung at `hertz`, damped by `damping` (1 is critical).
+    pub fn spring(self, hertz: f32, damping: f32) -> Bundle {
+        self.joined(|j| j.spring = [hertz, damping])
     }
 
     /// The player-sized character: 0.8 × 1.8 × 0.8.
@@ -481,14 +577,28 @@ impl Bundle {
         // bundles of before write as they did.
         let surface = self.surface != Surface::BOX;
         let turned = self.turn.map(f32::to_bits) != IDENTITY.map(f32::to_bits);
-        if surface || turned {
-            enc.write_u8(u8::from(surface) | u8::from(turned) << 1);
+        let joint = self.joint.is_some();
+        if surface || turned || joint {
+            enc.write_u8(u8::from(surface) | u8::from(turned) << 1 | u8::from(joint) << 2);
         }
         if surface {
             self.surface.bits().iter().for_each(|&v| enc.write_u32(v));
         }
         if turned {
             self.turn.iter().for_each(|&v| enc.write_f32(v));
+        }
+        if let Some(j) = &self.joint {
+            enc.write_u8(j.kind as u8);
+            write_id(enc, j.a);
+            write_id(enc, j.b);
+            j.axis.iter().for_each(|&v| enc.write_f32(v));
+            enc.write_bool(j.limit.is_some());
+            j.limit
+                .unwrap_or([0.0; 2])
+                .iter()
+                .chain(&j.motor)
+                .chain(&j.spring)
+                .for_each(|&v| enc.write_f32(v));
         }
     }
 }
@@ -522,6 +632,7 @@ impl NativeValue for Bundle {
             ty,
             tz,
             tw,
+            joint,
         ] = &agg.fields[..]
         else {
             return None;
@@ -560,6 +671,39 @@ impl NativeValue for Bundle {
                 bounce: f(bounce)?,
             },
             turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
+            joint: match joint {
+                Value::Nil => None,
+                Value::Agg(j) => {
+                    let [
+                        kind,
+                        a,
+                        b,
+                        x,
+                        y,
+                        z,
+                        limited,
+                        lo,
+                        hi,
+                        speed,
+                        force,
+                        hertz,
+                        damping,
+                    ] = &j.fields[..]
+                    else {
+                        return None;
+                    };
+                    Some(JointSpec {
+                        kind: JointKind::from_value(kind)?,
+                        a: EntityId::from_value(a)?,
+                        b: EntityId::from_value(b)?,
+                        axis: [f(x)?, f(y)?, f(z)?],
+                        limit: (limited.as_int()? != 0).then_some([f(lo)?, f(hi)?]),
+                        motor: [f(speed)?, f(force)?],
+                        spring: [f(hertz)?, f(damping)?],
+                    })
+                }
+                _ => return None,
+            },
         })
     }
 
@@ -601,6 +745,27 @@ impl NativeValue for Bundle {
                 f(self.turn[1]),
                 f(self.turn[2]),
                 f(self.turn[3]),
+                match self.joint {
+                    None => Value::Nil,
+                    Some(j) => {
+                        let [lo, hi] = j.limit.unwrap_or([0.0; 2]);
+                        Value::record(viso_behavior::Fields::from([
+                            j.kind.into_value(),
+                            j.a.into_value(),
+                            j.b.into_value(),
+                            f(j.axis[0]),
+                            f(j.axis[1]),
+                            f(j.axis[2]),
+                            Value::Int(i64::from(j.limit.is_some())),
+                            f(lo),
+                            f(hi),
+                            f(j.motor[0]),
+                            f(j.motor[1]),
+                            f(j.spring[0]),
+                            f(j.spring[1]),
+                        ]))
+                    }
+                },
             ]),
         ))
     }
@@ -665,6 +830,7 @@ pub(crate) struct Ids {
     pub(crate) parent: ComponentId,
     pub(crate) asset_model: ComponentId,
     pub(crate) keyed: ComponentId,
+    pub(crate) joint: ComponentId,
     pub(crate) routes: ResourceId,
     pub(crate) static_cells: ResourceId,
 }
@@ -700,8 +866,12 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         static_cells: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
+        joint: ComponentId(0),
     };
-    let _ = c(s.register::<Joint>());
+    let ids = Ids {
+        joint: c(s.register::<Joint>()),
+        ..ids
+    };
     // After the others, so their ids stay as they were.
     let ids = Ids {
         asset_model: c(s.register::<AssetModel>()),
@@ -1758,7 +1928,10 @@ impl GameWorld {
     /// place at the origin.
     fn template_of(&self, bundle: &Bundle) -> Result<SpawnTemplate, NativeError> {
         let mut key = bundle.clone();
-        key.at = key.at.map(|_| [0.0; 3]);
+        // A body's place is patched into each spawn; a joint's is its record.
+        if key.joint.is_none() {
+            key.at = key.at.map(|_| [0.0; 3]);
+        }
         let mut scratch = self.spawn_scratch.take();
         let made = self.records_of(&key, &mut scratch).map(|placed| {
             let SpawnScratch { parts, bytes, .. } = &scratch;
@@ -1849,6 +2022,24 @@ impl GameWorld {
                     scratch.part(&store, ids.facing, &facing);
                     scratch.part(&store, ids.steer, &Steer::NONE);
                 }
+            } else if let Some(j) = &bundle.joint {
+                let [lower, upper] = j.limit.unwrap_or([0.0; 2]);
+                let joint = Joint {
+                    a: j.a,
+                    b: j.b,
+                    kind: j.kind as u16,
+                    anchor: at.unwrap_or(Vec3::ZERO),
+                    placed: at.is_some(),
+                    axis: Vec3::from_array(j.axis),
+                    limit: j.limit.is_some(),
+                    lower,
+                    upper,
+                    speed: j.motor[0],
+                    force: j.motor[1],
+                    hertz: j.spring[0],
+                    damping: j.spring[1],
+                };
+                scratch.part(&store, ids.joint, &joint);
             } else if let Some(at) = at {
                 scratch.part(&store, ids.transform, &Transform::at(at));
             }
@@ -1882,7 +2073,9 @@ impl GameWorld {
             Ok(())
         });
         extra?;
-        Ok(bundle.at.is_some() && !replaced)
+        // A joint's place is its anchor, in its record: not a transform the
+        // spawns patch.
+        Ok(bundle.at.is_some() && !replaced && bundle.joint.is_none())
     }
 
     /// Reserves the next free slot for an entity with no component: what
@@ -2611,7 +2804,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 18] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 24] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
@@ -2635,6 +2828,28 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 18] = [
     .constant(),
     viso_behavior::native!(fn "kinematic" |_cx, shape: Shape| -> Bundle {
         Ok(Bundle::shaped(BodyKind::Kinematic, shape))
+    })
+    .constant(),
+    viso_behavior::native!(fn "joint" |_cx, kind: JointKind, a: EntityId, b: EntityId| -> Bundle {
+        Ok(Bundle::joint(kind, a, b))
+    })
+    .constant(),
+    viso_behavior::native!(fn "pin" |_cx, kind: JointKind, a: EntityId| -> Bundle {
+        Ok(Bundle::joint(kind, a, NOBODY))
+    })
+    .constant(),
+    viso_behavior::native!(fn "axis" |_cx, this: Bundle, axis: Vec3| -> Bundle { Ok(this.axis(axis)) })
+        .constant(),
+    viso_behavior::native!(fn "limits" |_cx, this: Bundle, lower: f32, upper: f32| -> Bundle {
+        Ok(this.limits(lower, upper))
+    })
+    .constant(),
+    viso_behavior::native!(fn "motor" |_cx, this: Bundle, speed: f32, force: f32| -> Bundle {
+        Ok(this.motor(speed, force))
+    })
+    .constant(),
+    viso_behavior::native!(fn "spring" |_cx, this: Bundle, hertz: f32, damping: f32| -> Bundle {
+        Ok(this.spring(hertz, damping))
     })
     .constant(),
     viso_behavior::native!(fn "density" |_cx, this: Bundle, density: f32| -> Bundle {

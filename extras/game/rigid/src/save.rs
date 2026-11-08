@@ -3,7 +3,7 @@
 //! cells. A world loaded from them steps on bit for bit as the saved one.
 
 use viso_box3d::body::{body_get_shape_count, body_get_shapes, body_set_user_data};
-use viso_box3d::id::{BodyId, ShapeId};
+use viso_box3d::id::{BodyId, JointId, ShapeId};
 use viso_box3d::physics_world::World;
 use viso_box3d::recording::{RecBuffer, Recording, write_registry};
 use viso_box3d::recording_replay::load_registry;
@@ -13,45 +13,65 @@ use viso_box3d::world_snapshot::{SNAP_FLAG_VALIDATION, deserialize_into_shell, s
 use viso_game::{BodyKind, EntityId, HeldPhysics};
 
 use crate::convert::{STATIC, data};
-use crate::server::{Cell, Entry, new_world};
+use crate::server::joints::JOINT_BITS;
+use crate::server::{Cell, Entry, JointEntry, new_world};
 
-const MAGIC: &[u8; 4] = b"RGD1";
+const MAGIC: &[u8; 4] = b"RGD2";
 
-/// What a save holds besides the world.
-pub(crate) struct Saved {
-    pub(crate) world: World,
+/// What a server knows beside its world: the entities' bodies, the static
+/// cells, the characters touching, the joints and the static body joints to
+/// the world hold to.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Known {
     pub(crate) entries: Vec<Option<Entry>>,
     pub(crate) live: Vec<u32>,
     pub(crate) cells: Vec<Cell>,
     pub(crate) touching: Vec<(EntityId, EntityId)>,
+    pub(crate) joints: Vec<Option<JointEntry>>,
+    pub(crate) joint_live: Vec<u32>,
+    pub(crate) anchor: Option<BodyId>,
+}
+
+impl Known {
+    fn parts(&self) -> Parts<'_> {
+        Parts {
+            entries: &self.entries,
+            live: &self.live,
+            cells: &self.cells,
+            touching: &self.touching,
+            joints: &self.joints,
+            joint_live: &self.joint_live,
+            anchor: self.anchor,
+        }
+    }
+}
+
+/// What a save holds: the world and what the server knows.
+pub(crate) struct Saved {
+    pub(crate) world: World,
+    pub(crate) known: Known,
 }
 
 /// A server's state held in memory: its world's arrays, cloned, and what
-/// it knows of the entities and cells.
+/// it knows.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     pub(crate) world: WorldState,
-    pub(crate) entries: Vec<Option<Entry>>,
-    pub(crate) live: Vec<u32>,
-    pub(crate) cells: Vec<Cell>,
-    pub(crate) touching: Vec<(EntityId, EntityId)>,
+    pub(crate) known: Known,
 }
 
 impl HeldPhysics for Held {
     fn encode(&self, out: &mut Vec<u8>) {
         let mut world = new_world();
         world_load_state(&mut world, &self.world);
-        write(
-            &world,
-            (&self.entries, &self.live, &self.cells, &self.touching),
-            out,
-        );
+        write(&world, self.known.parts(), out);
     }
 
     fn size(&self) -> usize {
         // The world's arrays, roughly, by its bodies; and the entries.
-        let bodies = self.live.len() + self.cells.len();
-        bodies * HELD_BODY + self.entries.len() * core::mem::size_of::<Option<Entry>>()
+        let k = &self.known;
+        let bodies = k.live.len() + k.cells.len();
+        bodies * HELD_BODY + k.entries.len() * core::mem::size_of::<Option<Entry>>()
     }
 }
 
@@ -59,13 +79,16 @@ impl HeldPhysics for Held {
 /// arrays come near.
 const HELD_BODY: usize = 2400;
 
-/// The parts of a server a save writes beside its world.
-pub(crate) type Parts<'a> = (
-    &'a [Option<Entry>],
-    &'a [u32],
-    &'a [Cell],
-    &'a [(EntityId, EntityId)],
-);
+/// What a server knows, borrowed, for a save.
+pub(crate) struct Parts<'a> {
+    pub(crate) entries: &'a [Option<Entry>],
+    pub(crate) live: &'a [u32],
+    pub(crate) cells: &'a [Cell],
+    pub(crate) touching: &'a [(EntityId, EntityId)],
+    pub(crate) joints: &'a [Option<JointEntry>],
+    pub(crate) joint_live: &'a [u32],
+    pub(crate) anchor: Option<BodyId>,
+}
 
 /// Appends the bytes of a server's `world` and `parts` to `out`.
 pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
@@ -86,7 +109,15 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
     w.bytes(MAGIC);
     w.blob(&image.data);
     w.blob(&rec.buffer.data);
-    let (entries, live, cells, touching) = parts;
+    let Parts {
+        entries,
+        live,
+        cells,
+        touching,
+        joints,
+        joint_live,
+        anchor,
+    } = parts;
     w.u32(live.len() as u32);
     for &index in live {
         w.u32(index);
@@ -128,6 +159,30 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
     for &(a, b) in touching {
         w.entity(a);
         w.entity(b);
+    }
+    w.u32(joint_live.len() as u32);
+    for &index in joint_live {
+        let j = joints[index as usize].as_ref().expect("a live joint");
+        w.entity(j.id);
+        match j.joint {
+            Some(id) => {
+                w.u8(1);
+                w.bytes(&id.index1.to_le_bytes());
+                w.bytes(&id.world0.to_le_bytes());
+                w.bytes(&id.generation.to_le_bytes());
+            }
+            None => w.u8(0),
+        }
+        for &b in &j.bits {
+            w.u32(b);
+        }
+    }
+    match anchor {
+        Some(body) => {
+            w.u8(1);
+            w.body(body);
+        }
+        None => w.u8(0),
     }
 }
 
@@ -229,12 +284,51 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
     for _ in 0..count {
         touching.push((r.entity()?, r.entity()?));
     }
+    let count = r.u32()? as usize;
+    let mut joints: Vec<Option<JointEntry>> = Vec::new();
+    let mut joint_live = Vec::with_capacity(count.min(state.len()));
+    for _ in 0..count {
+        let id = r.entity()?;
+        let joint = match r.u8()? {
+            0 => None,
+            _ => Some(JointId {
+                index1: r.array().map(i32::from_le_bytes)?,
+                world0: r.u16()?,
+                generation: r.u16()?,
+            }),
+        };
+        let mut bits = [0; JOINT_BITS];
+        for b in &mut bits {
+            *b = r.u32()?;
+        }
+        let i = id.index() as usize;
+        if i >= joints.len() {
+            joints.resize(i + 1, None);
+        }
+        if joints[i].is_some() {
+            return None;
+        }
+        joints[i] = Some(JointEntry { id, joint, bits });
+        joint_live.push(id.index());
+    }
+    let anchor = match r.u8()? {
+        0 => None,
+        _ => Some(r.body()?),
+    };
+    if let Some(body) = anchor {
+        tag(&mut world, body, STATIC);
+    }
     r.0.is_empty().then_some(Saved {
         world,
-        entries,
-        live,
-        cells,
-        touching,
+        known: Known {
+            entries,
+            live,
+            cells,
+            touching,
+            joints,
+            joint_live,
+            anchor,
+        },
     })
 }
 

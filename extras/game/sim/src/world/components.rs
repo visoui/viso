@@ -188,13 +188,27 @@ impl Default for Character {
 
 crate::component! {
     "viso::game::physics::Joint",
-    /// A joint between `a` and `b`, itself an entity.
+    /// A joint between `a` and `b` (no entity, index `u32::MAX`, for the
+    /// world), itself an entity: a [`JointKind`](crate::JointKind) index,
+    /// where it holds (when `placed`, else midway between the bodies'
+    /// centres as the joint is made) and the axis it turns about or slides
+    /// along, in world space; `lower`..`upper` when `limit`, in degrees or metres; a motor
+    /// of `speed` up to `force` when `force` is above 0; a spring of
+    /// `hertz` and `damping` when `hertz` is above 0.
     pub struct Joint {
         pub a: EntityId,
         pub b: EntityId,
         pub kind: u16,
         pub anchor: Vec3,
-        pub axis: Vec3
+        pub placed: bool,
+        pub axis: Vec3,
+        pub limit: bool,
+        pub lower: f32,
+        pub upper: f32,
+        pub speed: f32,
+        pub force: f32,
+        pub hertz: f32,
+        pub damping: f32
     }
 }
 

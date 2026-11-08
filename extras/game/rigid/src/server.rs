@@ -37,6 +37,10 @@ use viso_math::Vec3;
 use crate::convert::{STATIC, arr, bits, data, entity, quat, rot, v3};
 use crate::save::Held;
 
+pub(crate) mod joints;
+
+pub(crate) use joints::JointEntry;
+
 /// The substeps of each step.
 const SUBSTEPS: i32 = 4;
 
@@ -161,6 +165,13 @@ pub struct Rigid {
     /// it was listed.
     characters: Vec<EntityId>,
     remade: bool,
+    /// The joint entities by entity index, those with an entry, and the
+    /// static body joints to the world hold to; `joints_stale` when a body
+    /// was remade or dropped since the joints were checked.
+    joints: Vec<Option<JointEntry>>,
+    joint_live: Vec<u32>,
+    anchor: Option<BodyId>,
+    joints_stale: bool,
     rank: Vec<u32>,
     /// The characters touching each other after the last step, ascending.
     touching: Vec<(EntityId, EntityId)>,
@@ -207,6 +218,10 @@ impl Rigid {
             order: Vec::new(),
             characters: Vec::new(),
             remade: false,
+            joints: Vec::new(),
+            joint_live: Vec::new(),
+            anchor: None,
+            joints_stale: false,
             rank: Vec::new(),
             touching: Vec::new(),
             began: Vec::new(),
@@ -217,7 +232,15 @@ impl Rigid {
 
     /// What it knows of the entities and the cells, for a save.
     fn parts(&self) -> crate::save::Parts<'_> {
-        (&self.entries, &self.live, &self.cells, &self.touching)
+        crate::save::Parts {
+            entries: &self.entries,
+            live: &self.live,
+            cells: &self.cells,
+            touching: &self.touching,
+            joints: &self.joints,
+            joint_live: &self.joint_live,
+            anchor: self.anchor,
+        }
     }
 
     /// After a load: the next sync reads every page against what it loaded.
@@ -270,11 +293,15 @@ impl Rigid {
         self.rank.clear();
         self.touching.clear();
         self.began.clear();
+        self.joints.clear();
+        self.joint_live.clear();
+        self.anchor = None;
     }
 
     fn remove(&mut self, index: u32) {
         if let Some(e) = self.entries[index as usize].take() {
             destroy_body(&mut self.world, e.body);
+            self.joints_stale = true;
         }
     }
 
@@ -369,6 +396,7 @@ impl Rigid {
         }
         def.user_data = data(id);
         self.remade = true;
+        self.joints_stale = true;
         let body = create_body(&mut self.world, &def);
         let mut shape = default_shape_def();
         shape.density = collider.density;
@@ -765,6 +793,7 @@ impl Rigid {
         let since = self.since;
         let newer = |s: Option<Stamp>| since.is_none_or(|since| s.is_some_and(|s| s > since));
         let mut structural = since.is_none();
+        let mut count = 0;
         let tables: Vec<_> = store
             .matching(&[ids.transform, ids.body, ids.collider], &[])
             .collect();
@@ -774,6 +803,7 @@ impl Rigid {
                 continue;
             }
             for p in 0..table.pages() {
+                count += table.entities(p).len();
                 let rows = newer(Some(table.rows_stamp(p)));
                 let cols = [
                     Some(ids.transform),
@@ -808,6 +838,8 @@ impl Rigid {
                 }
             }
         }
+        // A table emptied keeps no page to stamp: the count tells.
+        structural |= count != self.live.len();
         if !structural {
             if core::mem::take(&mut self.remade) {
                 self.list_characters();
@@ -909,7 +941,9 @@ impl Physics for Rigid {
         }
         self.loaded = false;
         self.sync_cells(world.statics(), world.statics_epoch());
+        let since = self.since;
         self.read(world.store());
+        self.read_joints(world.store(), since);
     }
 
     fn step(&mut self, step: &mut PhysicsStep<'_>) {
@@ -1156,10 +1190,14 @@ impl Physics for Rigid {
             return false;
         };
         world_save_state(&self.world, &mut held.world);
-        held.entries.clone_from(&self.entries);
-        held.live.clone_from(&self.live);
-        held.cells.clone_from(&self.cells);
-        held.touching.clone_from(&self.touching);
+        let k = &mut held.known;
+        k.entries.clone_from(&self.entries);
+        k.live.clone_from(&self.live);
+        k.cells.clone_from(&self.cells);
+        k.touching.clone_from(&self.touching);
+        k.joints.clone_from(&self.joints);
+        k.joint_live.clone_from(&self.joint_live);
+        k.anchor = self.anchor;
         true
     }
 
@@ -1170,10 +1208,14 @@ impl Physics for Rigid {
             return Err(PhysicsError::new("not a rigid world this server held"));
         };
         world_load_state(&mut self.world, &held.world);
-        self.entries.clone_from(&held.entries);
-        self.live.clone_from(&held.live);
-        self.cells.clone_from(&held.cells);
-        self.touching.clone_from(&held.touching);
+        let k = &held.known;
+        self.entries.clone_from(&k.entries);
+        self.live.clone_from(&k.live);
+        self.cells.clone_from(&k.cells);
+        self.touching.clone_from(&k.touching);
+        self.joints.clone_from(&k.joints);
+        self.joint_live.clone_from(&k.joint_live);
+        self.anchor = k.anchor;
         self.loaded();
         Ok(())
     }
@@ -1181,11 +1223,15 @@ impl Physics for Rigid {
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
         match crate::save::read(state, new_world()) {
             Some(saved) => {
+                let k = saved.known;
                 self.world = saved.world;
-                self.entries = saved.entries;
-                self.live = saved.live;
-                self.cells = saved.cells;
-                self.touching = saved.touching;
+                self.entries = k.entries;
+                self.live = k.live;
+                self.cells = k.cells;
+                self.touching = k.touching;
+                self.joints = k.joints;
+                self.joint_live = k.joint_live;
+                self.anchor = k.anchor;
                 self.loaded();
                 Ok(())
             }
