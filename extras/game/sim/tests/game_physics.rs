@@ -12,7 +12,7 @@ use viso_dsl::hir::{CollisionDelivery, Determinism, TargetProfile};
 use viso_game::kit::{Sfx, Sound};
 use viso_game::{
     Arcade, Character, EntityId, GameError, GameSnapshot, InputTape, Physics, PhysicsError,
-    PhysicsStep, PhysicsSync, PhysicsWrite, Scheduler, Transform,
+    PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync, PhysicsWrite, Scheduler, Transform,
 };
 
 fn origin() -> Origin {
@@ -262,6 +262,8 @@ impl Physics for Drift {
     }
 
     fn contacts(&mut self, _began: &mut Vec<(EntityId, EntityId)>) {}
+
+    fn query(&mut self, _: &PhysicsQuery<'_>, _: &mut Vec<PhysicsHit>) {}
 
     fn reset(&mut self) {
         self.moving.clear();

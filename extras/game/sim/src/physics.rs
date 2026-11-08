@@ -33,6 +33,10 @@ use super::world::{
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::Determinism;
 
+mod query;
+
+pub use query::{PhysicsHit, PhysicsQuery, QueryShape};
+
 /// A physics server: it keeps the bodies in its own layout and steps them.
 ///
 /// The body components (`Transform`, `Body`, `Collider`, `Velocity`,
@@ -64,6 +68,16 @@ pub trait Physics: fmt::Debug {
 
     /// Appends the pairs whose contact began in the last step.
     fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>);
+
+    /// Answers `query` over the bodies and static cells as the last step
+    /// left them, less the bodies despawned since
+    /// ([`PhysicsQuery::alive`]): a ray or a cast appends its nearest hit,
+    /// if any, an overlap every body it meets in query order. No query
+    /// meets a sensor, nor what the ray or the box starts inside; a
+    /// direction is a unit vector and a distance finite. Of hits as near,
+    /// the static boxes come first, by cell and box, then the bodies in
+    /// query order.
+    fn query(&mut self, query: &PhysicsQuery<'_>, hits: &mut Vec<PhysicsHit>);
 
     /// Forgets what it read and derived from the world: the bodies were
     /// replaced (a restore, another engine), so the next sync reads them all.
@@ -300,6 +314,12 @@ impl Physics for Arcade {
         let tagged = core::mem::take(&mut b.tagged);
         if order.is_empty() {
             b.contacts.clear();
+            // With no body to step, the static cells are still there to query.
+            let bp = &mut self.bp;
+            if bp.cell == 0.0 {
+                bp.cell = MIN_CELL;
+            }
+            bp.prepare_statics(step.statics, step.statics_epoch);
         } else {
             let dt = step.dt;
             steer::steer(b, &movers, &tagged, dt, step.rng);
@@ -329,6 +349,10 @@ impl Physics for Arcade {
 
     fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>) {
         began.append(&mut self.began);
+    }
+
+    fn query(&mut self, query: &PhysicsQuery<'_>, hits: &mut Vec<PhysicsHit>) {
+        self.answer(query, hits);
     }
 
     fn reset(&mut self) {
@@ -730,6 +754,9 @@ const COARSE: f32 = 32.0;
 /// through the coarse grid.
 const LINEAR: usize = 64;
 
+/// The smallest cell the grids are built at, in metres.
+const MIN_CELL: f32 = 0.25;
+
 /// Scratch for a query of every block: the static grids it meets, and one
 /// grid's boxes.
 #[derive(Debug, Default)]
@@ -865,21 +892,7 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
 
     /// The static grids whose bounds meet `region`, ascending, into `grids`.
     fn grids_meeting(&self, region: Bounds, grids: &mut Vec<u32>) {
-        grids.clear();
-        let (lo, hi) = region;
-        let meets = |e: &Bounds| (0..3).all(|k| lo[k] <= e.1[k] && e.0[k] <= hi[k]);
-        if self.statics.len() <= LINEAR {
-            let hits = self.extents.iter().enumerate().filter(|(_, e)| meets(e));
-            grids.extend(hits.map(|(i, _)| i as u32));
-        } else {
-            if !self.coarse.query(region, grids) {
-                grids.clear();
-                grids.extend(0..self.statics.len() as u32);
-            }
-            grids.sort_unstable();
-            grids.dedup();
-            grids.retain(|&g| meets(&self.extents[g as usize]));
-        }
+        grids_meeting(self.statics.len(), self.extents, self.coarse, region, grids);
     }
 
     /// [`Bodies::step_up_box`], testing the blocks around the lifted
@@ -996,7 +1009,7 @@ impl Broadphase {
             }
         }
         let cell = if widest.is_finite() {
-            widest.clamp(0.25, 4096.0).log2().ceil().exp2()
+            widest.clamp(MIN_CELL, 4096.0).log2().ceil().exp2()
         } else {
             4096.0
         };
@@ -1241,6 +1254,33 @@ impl Broadphase {
             }
         }
         self.coarse.finish();
+    }
+}
+
+/// The static grids of the `statics` with bounds `extents`, gridded at
+/// [`COARSE`] metres in `coarse` past [`LINEAR`], whose bounds meet `region`,
+/// ascending, into `grids`.
+fn grids_meeting(
+    statics: usize,
+    extents: &[Bounds],
+    coarse: &Grid,
+    region: Bounds,
+    grids: &mut Vec<u32>,
+) {
+    grids.clear();
+    let (lo, hi) = region;
+    let meets = |e: &Bounds| (0..3).all(|k| lo[k] <= e.1[k] && e.0[k] <= hi[k]);
+    if statics <= LINEAR {
+        let hits = extents.iter().enumerate().filter(|(_, e)| meets(e));
+        grids.extend(hits.map(|(i, _)| i as u32));
+    } else {
+        if !coarse.query(region, grids) {
+            grids.clear();
+            grids.extend(0..statics as u32);
+        }
+        grids.sort_unstable();
+        grids.dedup();
+        grids.retain(|&g| meets(&extents[g as usize]));
     }
 }
 

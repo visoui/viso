@@ -6,12 +6,15 @@
 //! error. Whichever engine steps the world, the same `.vs` runs on it.
 
 use viso_behavior::native::{
-    Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj, Quat,
-    Vec3,
+    Determinism, NativeData, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType,
+    Obj, Quat, Vec3,
 };
+
+use alloc::vec::Vec;
 
 use super::components::{Character, Transform, Velocity};
 use super::{EntityId, GameWorld, dead};
+use crate::physics::{PhysicsHit, PhysicsQuery, QueryShape};
 
 /// The world's physics, behind a `viso::game::physics::Physics` handle.
 #[derive(Debug)]
@@ -56,6 +59,55 @@ impl GameWorld {
         Ok(())
     }
 
+    /// What the engine answers `shape` ([`Physics::query`]): the bodies and
+    /// static cells as the last step left them, less those despawned since.
+    /// A direction is a unit vector.
+    ///
+    /// # Errors
+    ///
+    /// While the engine steps.
+    ///
+    /// [`Physics::query`]: crate::Physics::query
+    pub fn physics_query(&self, shape: QueryShape) -> Result<Vec<PhysicsHit>, NativeError> {
+        let store = self.store.borrow();
+        let Ok(mut physics) = self.physics.try_borrow_mut() else {
+            return Err(NativeError::new("the physics is stepping"));
+        };
+        let mut hits = Vec::new();
+        physics.query(
+            &PhysicsQuery {
+                shape,
+                store: &store,
+            },
+            &mut hits,
+        );
+        Ok(hits)
+    }
+
+    /// The nearest hit of a box of half extents `half` moved from `from` to
+    /// `to`, a ray when it has none; none when they are the same point.
+    fn cast(&self, half: Vec3, from: Vec3, to: Vec3) -> Result<Option<PhysicsHit>, NativeError> {
+        let (from, to) = (from.to_array(), to.to_array());
+        let way: [f32; 3] = core::array::from_fn(|k| to[k] - from[k]);
+        let max = Vec3::from_array(way).length();
+        if !(max > 0.0 && max.is_finite()) {
+            return Ok(None);
+        }
+        let dir = way.map(|d| d / max);
+        let shape = if half == Vec3::ZERO {
+            QueryShape::Ray { from, dir, max }
+        } else {
+            let half = half.to_array().map(f32::abs);
+            QueryShape::Cast {
+                half,
+                from,
+                dir,
+                max,
+            }
+        };
+        Ok(self.physics_query(shape)?.pop())
+    }
+
     /// Adds `v` to `id`'s angular velocity.
     fn twist(&self, id: EntityId, v: Vec3) -> Result<(), NativeError> {
         self.writer()?;
@@ -72,7 +124,7 @@ const fn physics(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-pub(crate) static PHYSICS_METHODS: [NativeFunction; 10] = [
+pub(crate) static PHYSICS_METHODS: [NativeFunction; 13] = [
     physics(
         viso_behavior::native!(action "walk" |_cx, this: Obj<WorldPhysics>, id: EntityId, x: f32, z: f32| -> () {
             this.world.walk(id, x, z)
@@ -123,6 +175,23 @@ pub(crate) static PHYSICS_METHODS: [NativeFunction; 10] = [
             this.world.body::<Character, _>(id, |c| c.is_some_and(|c| c.on_floor))
         }),
     ),
+    physics(
+        viso_behavior::native!(fn "raycast" |_cx, this: Obj<WorldPhysics>, from: Vec3, to: Vec3| -> Option<PhysicsHit> {
+            this.world.cast(Vec3::ZERO, from, to)
+        }),
+    ),
+    physics(
+        viso_behavior::native!(fn "shapecast" |_cx, this: Obj<WorldPhysics>, half: Vec3, from: Vec3, to: Vec3| -> Option<PhysicsHit> {
+            this.world.cast(half, from, to)
+        }),
+    ),
+    physics(
+        viso_behavior::native!(fn "overlap" |_cx, this: Obj<WorldPhysics>, half: Vec3, at: Vec3| -> Vec<EntityId> {
+            let shape = QueryShape::Overlap { center: at.to_array(), half: half.to_array().map(f32::abs) };
+            let hits = this.world.physics_query(shape)?;
+            Ok(hits.into_iter().filter_map(|h| h.entity).collect::<Vec<_>>())
+        }),
+    ),
 ];
 
 /// The physics plugins' common surface: the `Physics` handle.
@@ -130,7 +199,10 @@ pub static PHYSICS: NativeLibrary = NativeLibrary {
     path: "viso::game::physics",
     version: 1,
     functions: &[],
-    types: &[NativeType::new("Physics", &PHYSICS_METHODS).borrowed()],
+    types: &[
+        NativeType::new("Physics", &PHYSICS_METHODS).borrowed(),
+        <PhysicsHit as NativeData>::TYPE,
+    ],
     traits: &[],
     derives: &[],
     widgets: &[],

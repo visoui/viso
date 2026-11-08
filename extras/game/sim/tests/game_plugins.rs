@@ -12,8 +12,8 @@ use viso_game::schedule::{FixedUpdate, Query, Res, ResMut, With, Without};
 use viso_game::storage::Commands;
 use viso_game::storage::Resource;
 use viso_game::{
-    Arcade, Character, EntityId, GameError, Physics, PhysicsStep, PhysicsSync, PhysicsWrite,
-    Plugin, PluginBuild, Rebuild, Saves, Scheduler,
+    Arcade, Character, EntityId, GameError, Physics, PhysicsHit, PhysicsQuery, PhysicsStep,
+    PhysicsSync, PhysicsWrite, Plugin, PluginBuild, Rebuild, Saves, Scheduler,
 };
 
 viso_game::component! {
@@ -224,6 +224,10 @@ impl Physics for Renamed {
 
     fn contacts(&mut self, began: &mut Vec<(EntityId, EntityId)>) {
         self.0.contacts(began);
+    }
+
+    fn query(&mut self, query: &PhysicsQuery<'_>, hits: &mut Vec<PhysicsHit>) {
+        self.0.query(query, hits);
     }
 
     fn reset(&mut self) {
