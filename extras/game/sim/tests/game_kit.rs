@@ -559,3 +559,79 @@ fn a_stage_light_and_bar_follow_their_entity_and_go_with_it() {
     game.frame(1.0 / 60.0);
     assert_eq!(game.stage().lights().count(), 0, "cleared");
 }
+
+const ANIMATED: &str = r#"
+import viso::game::kit::AnimGraph;
+
+const HERO_MOVES: AnimGraph = AnimGraph::new()
+    .blend("move", "speed").point(0.0f32, "Idle").point(3.0f32, "Run")
+    .once("wave", "Wave").rate(1.5f32)
+    .above("move", "wave", "greet", 0.5f32, 0.2f32)
+    .ended("wave", "move", 0.3f32);
+
+export system Animated implements QuickGame {
+    state hero: Option<EntityId> = Option::None;
+    state ticks = 0;
+
+    action start(cx: QuickStart) {
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
+        hero = Option::Some(h);
+        cx.kit.animate(h, HERO_MOVES);
+        cx.kit.anim_param(h, "greet", 1.0f32);
+        cx.kit.look_at(h, "Head", Vec3F32::new(0.0f32, 2.0f32, 5.0f32));
+        cx.kit.reach(h, "Hand_L", Vec3F32::new(1.0f32, 1.0f32, 1.0f32));
+        let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(-3.0f32, 0.8f32, 0.0f32)));
+        cx.kit.attach(m, h, "Hand_R");
+    }
+
+    action fixed(frame: QuickFrame) {
+        ticks += 1;
+        if ticks == 30 {
+            match hero {
+                Option::Some(h) => { frame.world.despawn(h); }
+                Option::None => {}
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn an_animated_entity_holds_its_graph_params_aims_and_sockets_and_goes_with_them() {
+    let mut game = game_for(&format!("{IMPORTS}{ANIMATED}"), 3);
+    game.frame(1.0 / 60.0);
+    let stage = game.stage();
+    let animators = stage.animators();
+    assert_eq!(animators.len(), 1);
+    let a = &animators[0];
+    let graph = a.graph.graph();
+    assert_eq!(graph.states.len(), 2);
+    assert_eq!(graph.states[1].rate, 1.5);
+    assert_eq!(
+        &*graph.params,
+        &["speed".into(), "rise".into(), "greet".into()]
+    );
+    assert_eq!(a.params[2], 1.0, "set by name");
+    assert_eq!(a.aims.len(), 2);
+    assert_eq!(stage.sockets().len(), 1);
+    assert_eq!(&*stage.sockets()[0].socket, "Hand_R");
+    assert_eq!(stage.sockets()[0].to, a.on);
+    drop(stage);
+    // Its entity gone, so are its animator and what was attached to it.
+    game.step(40);
+    game.frame(1.0 / 60.0);
+    assert!(game.stage().animators().is_empty());
+    assert!(game.stage().sockets().is_empty());
+}
+
+#[test]
+fn a_graph_naming_a_state_it_lacks_fails_to_compile() {
+    let source = format!(
+        "{IMPORTS}import viso::game::kit::AnimGraph;\n\
+         const G: AnimGraph = AnimGraph::new().clip(\"idle\", \"Idle\").ended(\"idle\", \"swim\", 0.1f32);\n\
+         export system S implements QuickGame {{ action start(cx: QuickStart) {{}} action fixed(frame: QuickFrame) {{}} }}\n"
+    );
+    let compiled = compiled(&source, TargetProfile::default());
+    let errors: Vec<String> = compiled.errors().map(|e| format!("{e:?}")).collect();
+    assert!(errors.iter().any(|e| e.contains("swim")), "{errors:#?}");
+}

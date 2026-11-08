@@ -1,7 +1,8 @@
 //! The stage: everything the Kit's Presentation commands produce, as the
 //! frame reads it. The camera's view, the particles' sprites, the sound cues
 //! waiting for the audio thread, the gamepad rumble waiting for the host,
-//! the lights, the bars over entities, and the debug shapes.
+//! the lights, the bars over entities, the animated entities with their
+//! graphs, aims and sockets, and the debug shapes.
 //!
 //! A tick's commands reach the stage when the tick's commands are delivered;
 //! a `FrameUpdate`'s as it calls them. The scheduler advances the stage once
@@ -9,8 +10,10 @@
 //! Debug shapes a tick drew last until the next tick delivers; those a frame
 //! drew, until the next frame.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
 use super::particles::{Particles, Sprite};
 use super::synth::{Cue, Sound};
@@ -70,6 +73,64 @@ struct HeldBar {
     placed: bool,
 }
 
+/// The most animated entities the stage holds; more are dropped.
+pub const MAX_ANIMATORS: usize = 4096;
+/// The most aims an animated entity holds.
+pub const MAX_AIMS: usize = 8;
+
+/// How an aim bends a model toward its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AimKind {
+    /// The node turns to face it (a head, an eye, a turret).
+    Look,
+    /// The node's two parents bend so that it reaches it (an arm, a leg).
+    Reach,
+}
+
+/// An aim of an animated entity: its model's node `node`, bent toward
+/// `target` after the graph posed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageAim {
+    pub node: Box<str>,
+    pub target: Vec3,
+    pub kind: AimKind,
+}
+
+/// An entity its graph animates: the graph, its parameters (the first two
+/// the entity's own motion as drawn), and the aims over it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageAnimator {
+    pub on: EntityId,
+    pub graph: AnimGraph,
+    pub params: Vec<f32>,
+    pub aims: Vec<StageAim>,
+    /// Where a frame last drew the entity.
+    last: Option<Vec3>,
+}
+
+impl StageAnimator {
+    /// `on` animated by `graph`, its parameters at zero: what a tool
+    /// driving the server without a game makes.
+    pub fn new(on: EntityId, graph: AnimGraph) -> StageAnimator {
+        StageAnimator {
+            on,
+            params: alloc::vec![0.0; graph.graph().params.len()],
+            graph,
+            aims: Vec::new(),
+            last: None,
+        }
+    }
+}
+
+/// An entity drawn at a node of another's model: a weapon in a hand, a
+/// rider on a saddle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageSocket {
+    pub on: EntityId,
+    pub to: EntityId,
+    pub socket: Box<str>,
+}
+
 /// A light the stage holds, where the frame draws it: a point light, or a
 /// spot light when it has a cone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,6 +172,8 @@ pub struct Stage {
     rumble: Option<RumbleCue>,
     lights: Vec<HeldLight>,
     bars: Vec<HeldBar>,
+    animators: Vec<StageAnimator>,
+    sockets: Vec<StageSocket>,
     tick_shapes: Vec<DebugShape>,
     frame_shapes: Vec<DebugShape>,
     in_frame: bool,
@@ -166,6 +229,16 @@ impl Stage {
     /// The bars to draw this frame.
     pub fn bars(&self) -> impl Iterator<Item = &StageBar> {
         self.bars.iter().filter(|b| b.placed).map(|b| &b.bar)
+    }
+
+    /// The animated entities.
+    pub fn animators(&self) -> &[StageAnimator] {
+        &self.animators
+    }
+
+    /// The entities drawn at a node of another's model.
+    pub fn sockets(&self) -> &[StageSocket] {
+        &self.sockets
     }
 
     /// The debug shapes to draw this frame.
@@ -254,6 +327,105 @@ impl Stage {
         self.bars.retain(|b| b.on != on);
     }
 
+    /// Animates an entity by `graph`, keeping its parameters when the
+    /// graph is the one it has.
+    pub(super) fn animate(&mut self, on: EntityId, graph: &AnimGraph) {
+        if let Some(a) = self.animators.iter_mut().find(|a| a.on == on) {
+            if !a.graph.same(graph) {
+                a.params.resize(graph.graph().params.len(), 0.0);
+                a.graph = graph.clone();
+            }
+        } else if self.animators.len() < MAX_ANIMATORS {
+            self.animators.push(StageAnimator {
+                on,
+                graph: graph.clone(),
+                params: alloc::vec![0.0; graph.graph().params.len()],
+                aims: Vec::new(),
+                last: None,
+            });
+        }
+    }
+
+    /// Sets an animated entity's parameter `name`; an error naming what is
+    /// missing.
+    pub(super) fn anim_param(
+        &mut self,
+        on: EntityId,
+        name: &str,
+        value: f32,
+    ) -> Result<(), &'static str> {
+        let a = self
+            .animators
+            .iter_mut()
+            .find(|a| a.on == on)
+            .ok_or("the entity is not animated: `animate` it first")?;
+        let p = a
+            .graph
+            .graph()
+            .param(name)
+            .ok_or("its graph has no such parameter")?;
+        a.params[p as usize] = value;
+        Ok(())
+    }
+
+    /// Stops animating an entity: it is drawn at rest.
+    pub(super) fn unanimate(&mut self, on: EntityId) {
+        self.animators.retain(|a| a.on != on);
+    }
+
+    /// Bends an animated entity's node toward `target`, replacing its aim
+    /// of that node.
+    pub(super) fn aim(
+        &mut self,
+        on: EntityId,
+        node: &str,
+        target: Vec3,
+        kind: AimKind,
+    ) -> Result<(), &'static str> {
+        let a = self
+            .animators
+            .iter_mut()
+            .find(|a| a.on == on)
+            .ok_or("the entity is not animated: `animate` it first")?;
+        if let Some(held) = a.aims.iter_mut().find(|h| &*h.node == node) {
+            held.target = target;
+            held.kind = kind;
+        } else if a.aims.len() < MAX_AIMS {
+            a.aims.push(StageAim {
+                node: node.into(),
+                target,
+                kind,
+            });
+        } else {
+            return Err("an entity holds at most 8 aims");
+        }
+        Ok(())
+    }
+
+    /// Lets every aim of an entity go.
+    pub(super) fn unaim(&mut self, on: EntityId) {
+        if let Some(a) = self.animators.iter_mut().find(|a| a.on == on) {
+            a.aims.clear();
+        }
+    }
+
+    /// Draws an entity at the node `socket` of another's model.
+    pub(super) fn attach(&mut self, on: EntityId, to: EntityId, socket: &str) {
+        self.sockets.retain(|s| s.on != on);
+        if self.sockets.len() < MAX_ANIMATORS {
+            self.sockets.push(StageSocket {
+                on,
+                to,
+                socket: socket.into(),
+            });
+        }
+    }
+
+    /// Draws an entity where it is again.
+    pub(super) fn detach(&mut self, on: EntityId) {
+        self.sockets.retain(|s| s.on != on);
+    }
+
     /// Puts out every light.
     pub(super) fn clear_lights(&mut self) {
         self.lights.clear();
@@ -335,10 +507,29 @@ impl Stage {
                 }
                 None => false,
             });
+        // An animated entity's motion as drawn is its graph's first two
+        // parameters; it goes with its entity.
+        self.animators.retain_mut(|a| {
+            let Some(at) = world.interpolated(a.on, alpha) else {
+                return false;
+            };
+            if dt > 0.0 {
+                if let Some(last) = a.last {
+                    let d = at - last;
+                    a.params[0] = (d.x * d.x + d.z * d.z).sqrt() / dt;
+                    a.params[1] = d.y / dt;
+                }
+                a.last = Some(at);
+            }
+            true
+        });
+        self.sockets.retain(|s| {
+            world.interpolated(s.on, alpha).is_some() && world.interpolated(s.to, alpha).is_some()
+        });
     }
 
     /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble,
-    /// light, bar or shape.
+    /// light, bar, animator, socket or shape.
     pub(crate) fn reset(&mut self) {
         self.camera.reset();
         self.particles.clear();
@@ -346,6 +537,8 @@ impl Stage {
         self.rumble = None;
         self.lights.clear();
         self.bars.clear();
+        self.animators.clear();
+        self.sockets.clear();
         self.tick_shapes.clear();
         self.frame_shapes.clear();
     }

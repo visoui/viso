@@ -13,7 +13,9 @@
 //!   All reproduce on every target.
 //! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
 //!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`, the
-//!   bars `bar` and `unbar`,
+//!   bars `bar` and `unbar`, the animation `animate`, `anim_param`,
+//!   `unanimate`, the aims `look_at`, `reach` and `unaim`, the sockets
+//!   `attach` and `detach`,
 //!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
 //!   `debug_line` and `debug_box`.
 //!   Called from the Simulation they are deferred commands delivered after
@@ -23,6 +25,7 @@
 //! Models, prefabs, particles, sounds and waves are schema enums, never
 //! strings: `Bundle::prefab(Prefab::car)`, `kit.sound(Sfx::coin)`.
 
+pub mod anim;
 pub mod camera;
 mod particles;
 mod stage;
@@ -42,11 +45,14 @@ use viso_behavior::native::{
 };
 use viso_behavior::schema_enum;
 
+pub use anim::{
+    AnimGraph, AnimState, Animator, ClipSample, Graph, MOTION_PARAMS, Motion, Transition, When,
+};
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
 pub use stage::{
-    DebugShape, LightCone, MAX_BARS, MAX_CUES, MAX_STAGE_LIGHTS, RumbleCue, Stage, StageBar,
-    StageLight,
+    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_STAGE_LIGHTS,
+    RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLight, StageSocket,
 };
 pub use synth::{Cue, MAX_VOICES, Sound, Synth};
 pub use terrain::Terrain;
@@ -220,7 +226,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 25] = [
+static KIT_METHODS: [NativeFunction; 33] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -362,6 +368,56 @@ static KIT_METHODS: [NativeFunction; 25] = [
         Ok(())
     })
     .presentation(),
+    viso_behavior::native!(action "animate" |_cx, this: Obj<Kit>, id: EntityId, graph: Obj<AnimGraph>| -> () {
+        this.stage().animate(id, &graph);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "anim_param" |_cx, this: Obj<Kit>, id: EntityId, name: alloc::string::String, value: f64| -> () {
+        let value = value as f32;
+        if !value.is_finite() {
+            return Err(NativeError::new("an animation parameter is finite"));
+        }
+        this.stage()
+            .anim_param(id, &name, value)
+            .map_err(|e| NativeError::new(format!("`anim_param(\"{name}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "unanimate" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().unanimate(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "look_at" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, at: Vec3| -> () {
+        this.stage()
+            .aim(id, &node, at, AimKind::Look)
+            .map_err(|e| NativeError::new(format!("`look_at(\"{node}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "reach" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, at: Vec3| -> () {
+        this.stage()
+            .aim(id, &node, at, AimKind::Reach)
+            .map_err(|e| NativeError::new(format!("`reach(\"{node}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "unaim" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().unaim(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "attach" |_cx, this: Obj<Kit>, id: EntityId, to: EntityId, socket: alloc::string::String| -> () {
+        if id == to {
+            return Err(NativeError::new("an entity is not attached to itself"));
+        }
+        this.stage().attach(id, to, &socket);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "detach" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().detach(id);
+        Ok(())
+    })
+    .presentation(),
     viso_behavior::native!(action "sound" |_cx, this: Obj<Kit>, sfx: Sfx| -> () {
         this.stage().sound(sfx, None);
         Ok(())
@@ -499,6 +555,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::new("Kit", &KIT_METHODS).borrowed(),
         NativeType::value("CameraRig", &CAMERA_RIG_METHODS),
         NativeType::value("Terrain", &TERRAIN_METHODS),
+        NativeType::new("AnimGraph", &anim::ANIM_GRAPH_METHODS),
         NativeType::enumeration("Model", Model::VARIANTS),
         NativeType::enumeration("Prefab", Prefab::VARIANTS),
         NativeType::enumeration("Particle", Particle::VARIANTS),

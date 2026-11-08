@@ -16,7 +16,8 @@
 use std::sync::Arc;
 
 use viso_game::kit::{
-    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageBar, StageLight,
+    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageAnimator, StageBar,
+    StageLight, StageSocket,
 };
 use viso_game::level::StaticMesh;
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -551,6 +552,14 @@ pub struct WorldScene {
     /// then, if any, and its rest pose. A fill resolves each resource once,
     /// and a model reloaded under the same resource gets its pose anew.
     models: Vec<Drawn>,
+    /// The animated entities' poses, the stage's animators and sockets as
+    /// last drawn, and by entity, the animators' places and the bodies'
+    /// slots.
+    anim: crate::anim::AnimServer,
+    animated: Vec<StageAnimator>,
+    sockets: Vec<StageSocket>,
+    anim_index: Vec<(viso_game::EntityId, u32)>,
+    by_id: Vec<(viso_game::EntityId, u32)>,
 }
 
 /// The bytes of static cell groups a viewport makes a fill and holds in
@@ -760,6 +769,15 @@ impl WorldScene {
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
         let same_lights = self.lights.iter().eq(stage.lights());
         let same_bars = self.bars.iter().eq(stage.bars());
+        // A paused game's animations hold still.
+        let dt = if scheduler.clock().paused() {
+            0.0
+        } else {
+            scheduler.frame_dt()
+        };
+        let same_animated = self.animated.as_slice() == stage.animators();
+        let animating = !stage.animators().is_empty() && dt > 0.0;
+        let same_sockets = self.sockets.as_slice() == stage.sockets();
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set);
         if !same_statics {
@@ -771,6 +789,9 @@ impl WorldScene {
             && same_shapes
             && same_lights
             && same_bars
+            && same_animated
+            && !animating
+            && same_sockets
             && same_statics
             && !self.waiting
             && self.camera == Some(view)
@@ -793,6 +814,25 @@ impl WorldScene {
             self.bars.clear();
             self.bars.extend(stage.bars().copied());
         }
+        if !same_animated {
+            self.animated.clear();
+            self.animated.extend_from_slice(stage.animators());
+        }
+        if !same_sockets {
+            self.sockets.clear();
+            self.sockets.extend_from_slice(stage.sockets());
+        }
+        let animators = stage.animators();
+        self.anim_index.clear();
+        self.anim_index
+            .extend(animators.iter().enumerate().map(|(i, a)| (a.on, i as u32)));
+        self.anim_index.sort_unstable();
+        self.by_id.clear();
+        // An entity drawn at a socket is drawn there, not where it is.
+        self.by_id
+            .extend(stage.sockets().iter().map(|s| (s.on, u32::MAX)));
+        self.by_id.sort_unstable();
+        self.anim.begin();
         self.camera = Some(view);
         let camera = camera_of(&view);
         frame.clear_instances();
@@ -804,6 +844,8 @@ impl WorldScene {
         }
         let live = self.bodies.iter().zip(all).filter(|(_, slot)| slot.live);
         let bodies = live.filter_map(|(body, _)| body.as_ref());
+        let socketed = &self.by_id;
+        let (anim, anim_index) = (&mut self.anim, &self.anim_index);
         let mut draw = |frame: &mut SceneFrame, body: &Extracted| {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
@@ -812,12 +854,24 @@ impl WorldScene {
                 _ => None,
             };
             match drawn.and_then(|d| self.models[d].model.as_ref()) {
-                Some((model, pose)) => push_asset(frame, body, model, pose),
+                Some((model, rest)) => {
+                    let transform = model_transform(body);
+                    let pose = match anim_index.binary_search_by(|(e, _)| e.cmp(&body.id)) {
+                        Ok(k) => {
+                            let a = &animators[anim_index[k].1 as usize];
+                            anim.pose(a, model.rig(), &transform, dt)
+                        }
+                        Err(_) => rest,
+                    };
+                    push_asset(frame, model, pose, &transform);
+                }
                 None => push(frame, body, view.flat),
             }
         };
         for body in bodies {
-            draw(frame, body);
+            if socketed.binary_search_by(|(e, _)| e.cmp(&body.id)).is_err() {
+                draw(frame, body);
+            }
         }
         // The cells nearest the camera hold groups within the budget; a
         // cell past it, or whose group waits for the next fill's upload,
@@ -868,6 +922,18 @@ impl WorldScene {
                 draw(frame, body);
             }
         }
+        if !stage.sockets().is_empty() {
+            let mut by_id = core::mem::take(&mut self.by_id);
+            by_id.clear();
+            let live = self.bodies.iter().zip(all).enumerate();
+            by_id.extend(live.filter_map(|(s, (b, slot))| {
+                b.as_ref().filter(|_| slot.live).map(|b| (b.id, s as u32))
+            }));
+            by_id.sort_unstable();
+            self.draw_sockets(frame, stage.sockets(), view.flat, &by_id);
+            self.by_id = by_id;
+        }
+        self.anim.end();
         self.models.retain(|d| d.seen);
         for s in &self.sprites {
             let [r, g, b, a] = s.color;
@@ -887,6 +953,63 @@ impl WorldScene {
             }
         }
         true
+    }
+
+    /// Draws each entity attached to a socket at its node of the model
+    /// it is attached to; one whose holder draws no such node, where it
+    /// is.
+    /// `by_id` is the live bodies' slots by entity.
+    fn draw_sockets(
+        &self,
+        frame: &mut SceneFrame,
+        sockets: &[StageSocket],
+        flat: bool,
+        by_id: &[(viso_game::EntityId, u32)],
+    ) {
+        let body = |id| {
+            by_id
+                .binary_search_by(|(e, _)| e.cmp(&id))
+                .ok()
+                .and_then(|k| self.bodies[by_id[k].1 as usize].as_ref())
+        };
+        let model = |b: &Extracted| {
+            self.models
+                .iter()
+                .find(|d| d.seen && d.resource == b.asset && b.asset != 0)
+                .and_then(|d| d.model.as_ref())
+        };
+        for s in sockets {
+            let Some(child) = body(s.on) else {
+                continue;
+            };
+            let at = body(s.to).and_then(|holder| {
+                let (m, rest) = model(holder)?;
+                let node = m.rig().node(&s.socket)?;
+                let pose = self.anim.posed(holder.id).unwrap_or(rest);
+                Some(model_transform(holder).mul(pose.world.get(node)?))
+            });
+            match (at, model(child)) {
+                (Some(at), Some((m, rest))) => {
+                    let pose = self.anim.posed(child.id).unwrap_or(rest);
+                    push_asset(frame, m, pose, &at);
+                }
+                (Some(at), None) => {
+                    let mut moved = *child;
+                    moved.position = vec3(at.v[12], at.v[13], at.v[14]);
+                    push(frame, &moved, flat);
+                }
+                (None, Some((m, rest))) => {
+                    let pose = self.anim.posed(child.id).unwrap_or(rest);
+                    push_asset(frame, m, pose, &model_transform(child));
+                }
+                (None, None) => push(frame, child, flat),
+            }
+        }
+    }
+
+    /// The entities the server animates.
+    pub fn animated(&self) -> usize {
+        self.anim.len()
     }
 
     /// The bodies the last fill drew anew.
@@ -979,10 +1102,10 @@ fn resolve(drawn: &mut Vec<Drawn>, m: &mut Models<'_, '_>, resource: u64) -> usi
     at
 }
 
-/// Pushes `e` as glTF `model`, in its rest `pose`.
-fn push_asset(frame: &mut SceneFrame, e: &Extracted, model: &SceneModel, pose: &Pose) {
+/// Pushes glTF `model` in `pose`, placed by `transform`.
+fn push_asset(frame: &mut SceneFrame, model: &SceneModel, pose: &Pose, transform: &Mat4) {
     let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
-    frame.push_model(model, pose, &model_transform(e), white);
+    frame.push_model(model, pose, transform, white);
 }
 
 /// What a viewport keeps beside its scene: its own rig, if it has one, the

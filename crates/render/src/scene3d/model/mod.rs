@@ -30,6 +30,7 @@
 
 pub(crate) mod geometry;
 mod gltf;
+pub mod ik;
 mod mips;
 
 use std::sync::{Arc, OnceLock};

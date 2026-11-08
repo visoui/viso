@@ -1623,6 +1623,12 @@ impl Scheduler {
         object::<RenderFrame>(&self.cx.render_frame).alpha.get()
     }
 
+    /// The wall seconds the last frame presented covered: what the
+    /// stage's camera eased and its animations played by.
+    pub fn frame_dt(&self) -> f32 {
+        object::<RenderFrame>(&self.cx.render_frame).dt.get() as f32
+    }
+
     /// [`present`](Self::present) at game time `time` and interpolation
     /// `alpha`, as a presentation side's clock gives them.
     pub(crate) fn present_at(&mut self, wall_dt: f64, time: f64, alpha: f32) {
