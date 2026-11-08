@@ -292,6 +292,9 @@ impl HeadlessApp {
     }
 
     fn next_event(&mut self) -> Option<RawEvent> {
+        // Headless never blocks: the loop sources that turned ready wake
+        // their tasks here.
+        crate::source::dispatch();
         if let Some(event) = self.pastes.pop_front() {
             return Some(event);
         }

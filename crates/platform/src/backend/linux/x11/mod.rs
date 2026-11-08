@@ -1999,7 +1999,9 @@ impl Display for X11 {
         if self.pump.has_work() {
             return true;
         }
-        poll_readable([self.conn.as_raw_fd(), wake_fd], deadline);
+        // A loop source (`crate::source`) wakes the wait like the wake pipe.
+        let sources = crate::source::set_fd().unwrap_or(-1);
+        poll_readable([self.conn.as_raw_fd(), wake_fd, sources], deadline);
         self.dispatch()
     }
 

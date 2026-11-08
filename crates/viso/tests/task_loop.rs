@@ -13,6 +13,8 @@
 //!   steps it takes, it costs the frames a one-step task does.
 //! - **an `AsyncCx` reports across awaits** — the writes a running task makes
 //!   land at the frame boundary, the last one standing.
+//! - **a task awaits a descriptor** — a loop source on a pipe holding data
+//!   resolves and the task writes what it read.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -228,4 +230,61 @@ fn an_async_cx_reports_across_awaits() {
     let app = drive_scripted::<YieldApp>(vec![redraw(), press()], STEP);
     assert_eq!(app.states().get(picked()), Some(StateValue::Int(103)));
     assert_eq!(app.store().task_count(), 0);
+}
+
+/// Awaits the read end of a pipe through a loop source and writes the byte
+/// it reads.
+#[cfg(unix)]
+struct PipeApp;
+
+#[cfg(unix)]
+thread_local! {
+    static PIPE: Cell<i32> = const { Cell::new(-1) };
+}
+
+#[cfg(unix)]
+impl Application for PipeApp {
+    fn new(_cx: &mut AppCx) -> Self {
+        PipeApp
+    }
+
+    fn window_config(&self) -> WindowConfig {
+        unframed()
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        build_root(cx, |ev, picked| {
+            let fd = PIPE.with(Cell::get);
+            ev.spawn_with(move |acx| async move {
+                let ready =
+                    viso::runtime::source::readiness(fd, viso::runtime::source::Interest::Readable)
+                        .await;
+                let mut byte = [0u8; 1];
+                // SAFETY: the test keeps the descriptor open; the file is
+                // never dropped, so it does not close it.
+                let mut file = std::mem::ManuallyDrop::new(unsafe {
+                    <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd)
+                });
+                let read = std::io::Read::read(&mut *file, &mut byte);
+                let value = match (ready, read) {
+                    (Ok(()), Ok(1)) => i32::from(byte[0]),
+                    _ => -2,
+                };
+                acx.set(picked, StateValue::Int(value));
+            });
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_task_awaits_a_descriptor() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let (read, mut write) = std::io::pipe().expect("a pipe");
+    write.write_all(&[42]).unwrap();
+    PIPE.with(|p| p.set(read.as_raw_fd()));
+    let app = drive_scripted::<PipeApp>(vec![redraw(), press()], STEP);
+    assert_eq!(app.states().get(picked()), Some(StateValue::Int(42)));
+    drop(read);
 }

@@ -864,7 +864,9 @@ impl Display for Wl {
         // `None`: events are already queued, so there is nothing to sleep on.
         if let Some(guard) = self.queue.prepare_read() {
             let fd = guard.connection_fd().as_raw_fd();
-            let [ready, _] = poll_readable([fd, wake_fd], deadline);
+            // A loop source (`crate::source`) wakes the wait like the wake pipe.
+            let sources = crate::source::set_fd().unwrap_or(-1);
+            let [ready, _, _] = poll_readable([fd, wake_fd, sources], deadline);
             if ready
                 && let Err(e) = guard.read()
                 && !would_block(&e)

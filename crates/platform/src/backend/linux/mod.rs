@@ -550,6 +550,7 @@ pub(crate) fn run<D: Display>(
                 if !display.borrow_mut().wait(wakes.fd(), None) {
                     break;
                 }
+                crate::source::dispatch();
             }
             ControlFlow::WaitUntil(deadline) => {
                 let alive = Instant::now() >= deadline
@@ -557,6 +558,7 @@ pub(crate) fn run<D: Display>(
                 if !alive {
                     break;
                 }
+                crate::source::dispatch();
                 let idle = !display.borrow().pump_ref().has_work();
                 if idle && Instant::now() >= deadline {
                     flow = deliver(app, display, handler, RawEvent::Wakeup);

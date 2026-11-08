@@ -68,6 +68,7 @@ mod panel;
 ))]
 mod placement;
 pub mod shell;
+pub mod source;
 pub mod stdio;
 pub mod thread;
 pub mod time;

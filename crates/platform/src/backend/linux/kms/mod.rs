@@ -71,6 +71,8 @@ const TAG_UEVENT: u64 = 3;
 const TAG_TIMER: u64 = 4;
 const TAG_WAKE: u64 = 5;
 const TAG_LIBINPUT: u64 = 6;
+/// The loop sources' epoll set (`crate::source`), dispatched after the wait.
+const TAG_SOURCES: u64 = 7;
 /// An input device: the tag's low half is its descriptor.
 const TAG_INPUT: u64 = 1 << 32;
 
@@ -257,6 +259,9 @@ pub(crate) struct KmsDisplay {
     timer: Timer,
     uevents: Option<Uevents>,
     wake_registered: bool,
+    /// Whether the loop sources' set is in `epoll` (it is made by the first
+    /// watch, so possibly after the display opened).
+    sources_registered: bool,
     inputs: Vec<InputDevice>,
     /// Devices to open again: path, next try, tries left.
     retry: Vec<(PathBuf, Instant, u8)>,
@@ -326,6 +331,7 @@ impl KmsDisplay {
             timer,
             uevents,
             wake_registered: false,
+            sources_registered: false,
             inputs: Vec::new(),
             retry: Vec::new(),
             keyboard,
@@ -499,7 +505,7 @@ impl KmsDisplay {
                 TAG_SEAT => self.seat_changed(),
                 TAG_UEVENT => self.hotplug(),
                 TAG_TIMER => self.timer.clear(),
-                TAG_WAKE => {}
+                TAG_WAKE | TAG_SOURCES => {}
                 TAG_LIBINPUT => self.read_libinput(),
                 _ => self.read_input((tag & 0xffff_ffff) as RawFd),
             }
@@ -986,6 +992,12 @@ impl Display for KmsDisplay {
         if !self.wake_registered {
             self.epoll.add(wake_fd, TAG_WAKE);
             self.wake_registered = true;
+        }
+        if !self.sources_registered
+            && let Some(fd) = crate::source::set_fd()
+        {
+            self.epoll.add(fd, TAG_SOURCES);
+            self.sources_registered = true;
         }
         let retry = self.retry.iter().map(|(_, at, _)| *at).min();
         let deadline = match (deadline, retry) {
