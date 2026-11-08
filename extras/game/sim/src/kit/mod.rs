@@ -12,7 +12,8 @@
 //!   discarded like hand-written ones; `facing` reads the committed world.
 //!   All reproduce on every target.
 //! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
-//!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`,
+//!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`, the
+//!   bars `bar` and `unbar`,
 //!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
 //!   `debug_line` and `debug_box`.
 //!   Called from the Simulation they are deferred commands delivered after
@@ -43,7 +44,10 @@ use viso_behavior::schema_enum;
 
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
-pub use stage::{DebugShape, LightCone, MAX_CUES, MAX_STAGE_LIGHTS, RumbleCue, Stage, StageLight};
+pub use stage::{
+    DebugShape, LightCone, MAX_BARS, MAX_CUES, MAX_STAGE_LIGHTS, RumbleCue, Stage, StageBar,
+    StageLight,
+};
 pub use synth::{Cue, MAX_VOICES, Sound, Synth};
 pub use terrain::Terrain;
 
@@ -216,7 +220,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 23] = [
+static KIT_METHODS: [NativeFunction; 25] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -335,6 +339,26 @@ static KIT_METHODS: [NativeFunction; 23] = [
     .presentation(),
     viso_behavior::native!(action "clear_lights" |_cx, this: Obj<Kit>| -> () {
         this.stage().clear_lights();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "bar" |_cx, this: Obj<Kit>, id: EntityId, height: f64, fraction: f64, color: Vec3| -> () {
+        let color = color.to_array();
+        if !color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(NativeError::new(format!(
+                "a bar's color is finite and not negative, not {color:?}"
+            )));
+        }
+        if !height.is_finite() {
+            return Err(NativeError::new("a bar's height is finite"));
+        }
+        let fraction = amount("bar fraction", fraction)?.min(1.0);
+        this.stage().bar(id, height as f32, fraction, color);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "unbar" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().unbar(id);
         Ok(())
     })
     .presentation(),

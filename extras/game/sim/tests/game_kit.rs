@@ -9,6 +9,7 @@ use std::sync::Arc;
 use viso_game::kit::{Model, RumbleCue, Sfx, Sound, Synth};
 use viso_game::{BodyKind, Extracted, Scheduler};
 
+use viso_behavior::native::Vec3;
 use viso_behavior::native::{NativeLibrary, NativeObject, NativeType, Natives, Obj, STANDARD};
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
@@ -503,6 +504,7 @@ export system Lit implements QuickGame {
         let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
         lamp = Option::Some(h);
         cx.kit.light(h, Vec3F32::new(1.0f32, 0.8f32, 0.6f32), 4.0, 6.0);
+        cx.kit.bar(h, 1.2, 1.5, Vec3F32::new(0.9f32, 0.1f32, 0.1f32));
         let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(-3.0f32, 0.8f32, 0.0f32)));
         cx.kit.light(m, Vec3F32::new(1.0f32, 1.0f32, 1.0f32), 8.0, 10.0);
         cx.kit.cone(m, Vec3F32::new(0.0f32, -2.0f32, 0.0f32), 20.0, 120.0);
@@ -525,7 +527,7 @@ export system Lit implements QuickGame {
 "#;
 
 #[test]
-fn a_stage_light_follows_its_entity_and_goes_out_with_it() {
+fn a_stage_light_and_bar_follow_their_entity_and_go_with_it() {
     let mut game = game_for(&format!("{IMPORTS}{LIT}"), 3);
     // Before a frame placed them, only the fixed light is drawn.
     assert_eq!(game.stage().lights().count(), 1);
@@ -537,6 +539,10 @@ fn a_stage_light_follows_its_entity_and_goes_out_with_it() {
     let on_hero = on_hero.expect("the hero's light");
     assert!((on_hero.at - hero).length() < 1e-3, "{on_hero:?} {hero:?}");
     assert_eq!(on_hero.color, [1.0, 0.8, 0.6]);
+    let bars: Vec<_> = game.stage().bars().copied().collect();
+    assert_eq!(bars.len(), 1);
+    assert!((bars[0].at - (hero + Vec3::new(0.0, 1.2, 0.0))).length() < 1e-3);
+    assert_eq!(bars[0].fraction, 1.0, "at most full");
     let spot = lights.iter().find_map(|l| l.cone).expect("the spot");
     assert!((spot.direction.y + 1.0).abs() < 1e-6, "pointing down");
     assert!(
@@ -548,6 +554,7 @@ fn a_stage_light_follows_its_entity_and_goes_out_with_it() {
     game.step(40);
     game.frame(1.0 / 60.0);
     assert_eq!(game.stage().lights().count(), 2);
+    assert_eq!(game.stage().bars().count(), 0, "the bar went with the hero");
     game.step(40);
     game.frame(1.0 / 60.0);
     assert_eq!(game.stage().lights().count(), 0, "cleared");

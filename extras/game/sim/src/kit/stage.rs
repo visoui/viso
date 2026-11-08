@@ -1,7 +1,7 @@
 //! The stage: everything the Kit's Presentation commands produce, as the
 //! frame reads it. The camera's view, the particles' sprites, the sound cues
 //! waiting for the audio thread, the gamepad rumble waiting for the host,
-//! the lights, and the debug shapes.
+//! the lights, the bars over entities, and the debug shapes.
 //!
 //! A tick's commands reach the stage when the tick's commands are delivered;
 //! a `FrameUpdate`'s as it calls them. The scheduler advances the stage once
@@ -48,6 +48,28 @@ pub enum DebugShape {
     Box { center: Vec3, half_extents: Vec3 },
 }
 
+/// The most bars the stage holds; more are dropped.
+pub const MAX_BARS: usize = 256;
+
+/// A bar over an entity, where the frame draws it: a meter facing the
+/// camera, `fraction` of it filled with `color` (linear RGB).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageBar {
+    pub at: Vec3,
+    pub fraction: f32,
+    pub color: [f32; 3],
+}
+
+/// A bar and the entity it floats `height` metres above.
+#[derive(Debug, Clone, Copy)]
+struct HeldBar {
+    on: EntityId,
+    height: f32,
+    bar: StageBar,
+    /// A frame found the entity.
+    placed: bool,
+}
+
 /// A light the stage holds, where the frame draws it: a point light, or a
 /// spot light when it has a cone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,6 +110,7 @@ pub struct Stage {
     cues: Vec<Cue>,
     rumble: Option<RumbleCue>,
     lights: Vec<HeldLight>,
+    bars: Vec<HeldBar>,
     tick_shapes: Vec<DebugShape>,
     frame_shapes: Vec<DebugShape>,
     in_frame: bool,
@@ -138,6 +161,11 @@ impl Stage {
     /// The lights to draw this frame.
     pub fn lights(&self) -> impl Iterator<Item = &StageLight> {
         self.lights.iter().filter(|l| l.placed).map(|l| &l.light)
+    }
+
+    /// The bars to draw this frame.
+    pub fn bars(&self) -> impl Iterator<Item = &StageBar> {
+        self.bars.iter().filter(|b| b.placed).map(|b| &b.bar)
     }
 
     /// The debug shapes to draw this frame.
@@ -198,6 +226,32 @@ impl Stage {
     /// Puts out an entity's light.
     pub(super) fn unlight(&mut self, on: EntityId) {
         self.lights.retain(|l| l.on != Some(on));
+    }
+
+    /// Shows a bar `height` metres above an entity, `fraction` filled,
+    /// replacing its bar.
+    pub(super) fn bar(&mut self, on: EntityId, height: f32, fraction: f32, color: [f32; 3]) {
+        if let Some(b) = self.bars.iter_mut().find(|b| b.on == on) {
+            b.height = height;
+            b.bar.fraction = fraction;
+            b.bar.color = color;
+        } else if self.bars.len() < MAX_BARS {
+            self.bars.push(HeldBar {
+                on,
+                height,
+                bar: StageBar {
+                    at: Vec3::ZERO,
+                    fraction,
+                    color,
+                },
+                placed: false,
+            });
+        }
+    }
+
+    /// Takes an entity's bar away.
+    pub(super) fn unbar(&mut self, on: EntityId) {
+        self.bars.retain(|b| b.on != on);
     }
 
     /// Puts out every light.
@@ -271,16 +325,27 @@ impl Stage {
                 None => false,
             }
         });
+        // A bar floats over where its entity is drawn, and goes with it.
+        self.bars
+            .retain_mut(|b| match world.interpolated(b.on, alpha) {
+                Some(at) => {
+                    b.bar.at = at + Vec3::new(0.0, b.height, 0.0);
+                    b.placed = true;
+                    true
+                }
+                None => false,
+            });
     }
 
     /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble,
-    /// light or shape.
+    /// light, bar or shape.
     pub(crate) fn reset(&mut self) {
         self.camera.reset();
         self.particles.clear();
         self.cues.clear();
         self.rumble = None;
         self.lights.clear();
+        self.bars.clear();
         self.tick_shapes.clear();
         self.frame_shapes.clear();
     }

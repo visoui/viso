@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use viso_game::kit::{
-    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageLight,
+    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageBar, StageLight,
 };
 use viso_game::level::StaticMesh;
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -421,6 +421,43 @@ fn push_line(frame: &mut SceneFrame, eye: Vec3, from: Vec3, to: Vec3) {
     frame.push_unlit(Shape::Cube, affine(&linear, centre.to_array(), color));
 }
 
+/// A bar's width and height, in metres, and how far its fill stands in
+/// front of its back.
+const BAR: [f32; 3] = [0.9, 0.11, 0.01];
+/// A bar's back, linear RGB.
+const BAR_BACK: [f32; 3] = [0.02, 0.02, 0.025];
+
+/// Pushes `bar` into `frame` facing `camera`: a dark back and, inset in
+/// front of it, its fill from the left.
+fn push_bar(frame: &mut SceneFrame, camera: &Camera, bar: &StageBar) {
+    let forward = camera.target - camera.eye;
+    if forward.length() < 1e-6 {
+        return;
+    }
+    let forward = forward.normalize();
+    let right = forward.cross(camera.up);
+    if right.length() < 1e-6 {
+        return;
+    }
+    let right = right.normalize();
+    let up = right.cross(forward);
+    let quad = |frame: &mut SceneFrame, centre: Vec3, w: f32, h: f32, color: [f32; 3]| {
+        let (a, b, c) = (right * (w * 0.5), up * (h * 0.5), forward * 0.002);
+        let linear = [[a.x, b.x, c.x], [a.y, b.y, c.y], [a.z, b.z, c.z]];
+        let color = LinearStraight::new(color[0], color[1], color[2], 1.0);
+        frame.push_unlit(Shape::Cube, affine(&linear, centre.to_array(), color));
+    };
+    let [w, h, lift] = BAR;
+    quad(frame, bar.at, w, h, BAR_BACK);
+    let f = bar.fraction.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let inner = w - h * 0.4;
+        let fill = inner * f;
+        let centre = bar.at - right * ((inner - fill) * 0.5) - forward * lift;
+        quad(frame, centre, fill, h * 0.6, bar.color);
+    }
+}
+
 /// Pushes a debug shape into `frame`, seen from `eye`: a line, or a box's
 /// twelve edges.
 fn push_debug(frame: &mut SceneFrame, eye: Vec3, shape: &DebugShape) {
@@ -497,6 +534,7 @@ pub struct WorldScene {
     sprites: Vec<Sprite>,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
+    bars: Vec<StageBar>,
     camera: Option<CameraView>,
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
@@ -718,6 +756,7 @@ impl WorldScene {
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
         let same_lights = self.lights.iter().eq(stage.lights());
+        let same_bars = self.bars.iter().eq(stage.bars());
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set);
         if !same_statics {
@@ -728,6 +767,7 @@ impl WorldScene {
             && same_sprites
             && same_shapes
             && same_lights
+            && same_bars
             && same_statics
             && !self.waiting
             && self.camera == Some(view)
@@ -745,6 +785,10 @@ impl WorldScene {
         if !same_lights {
             self.lights.clear();
             self.lights.extend(stage.lights().copied());
+        }
+        if !same_bars {
+            self.bars.clear();
+            self.bars.extend(stage.bars().copied());
         }
         self.camera = Some(view);
         let camera = camera_of(&view);
@@ -828,6 +872,9 @@ impl WorldScene {
         }
         for shape in &self.shapes {
             push_debug(frame, camera.eye, shape);
+        }
+        for bar in &self.bars {
+            push_bar(frame, &camera, bar);
         }
         // A flat view draws unlit.
         if !view.flat {
@@ -1119,6 +1166,43 @@ mod tests {
         for (got, want) in lengths.iter().zip(want) {
             assert!((got - want).abs() < 1e-5, "{lengths:?}");
         }
+    }
+
+    /// A bar faces the camera: its back the full width, its fill the
+    /// fraction of it from the left, in front of the back.
+    #[test]
+    fn a_bar_faces_the_camera_and_fills_from_the_left() {
+        let camera = Camera {
+            eye: vec3(0.0, 0.0, 10.0),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        let bar = StageBar {
+            at: vec3(1.0, 2.0, 0.0),
+            fraction: 0.25,
+            color: [1.0, 0.0, 0.0],
+        };
+        let mut frame = SceneFrame::new();
+        push_bar(&mut frame, &camera, &bar);
+        let (_, _, quads) = frame.batches().next().expect("a batch");
+        assert_eq!(quads.len(), 2);
+        let (back, fill) = (&quads[0].rows, &quads[1].rows);
+        assert!((back[0][0] - BAR[0] * 0.5).abs() < 1e-6, "across the view");
+        assert!(back[2][0].abs() < 1e-6 && back[1][1] > 0.0);
+        assert!(fill[2][3] > back[2][3], "nearer the camera");
+        let left = |r: &[[f32; 4]; 3]| r[0][3] - r[0][0];
+        assert!(left(fill) > left(back) && left(fill) - left(back) < BAR[1]);
+        assert!(fill[0][0] * 2.0 < BAR[0] * 0.3);
+        let mut empty = SceneFrame::new();
+        push_bar(
+            &mut empty,
+            &camera,
+            &StageBar {
+                fraction: 0.0,
+                ..bar
+            },
+        );
+        assert_eq!(empty.batches().next().map(|(_, _, q)| q.len()), Some(1));
     }
 
     /// Every composite fits roughly in its reference box.
