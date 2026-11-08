@@ -16,6 +16,8 @@ struct Kit {
     surface: SurfaceId,
     r: Renderer,
     revision: u64,
+    /// What the UI draws behind the scene.
+    behind: Rgba,
 }
 
 impl Kit {
@@ -30,22 +32,28 @@ impl Kit {
             surface,
             r,
             revision: 0,
+            behind: Rgba::new(0.0, 0.0, 0.0, 1.0),
         }
     }
 
-    fn draw(&mut self, mut frame: SceneFrame) -> Vec<u8> {
-        self.r.swap_scene(SLOT, &mut frame);
-        self.revision += 1;
+    fn draw(&mut self, frame: SceneFrame) -> Vec<u8> {
         let rect = Rect {
             x: 0.0,
             y: 0.0,
             w: W as f32,
             h: H as f32,
         };
+        self.draw_in(frame, rect)
+    }
+
+    /// Draws `frame` in `rect` of the window, over black.
+    fn draw_in(&mut self, mut frame: SceneFrame, rect: Rect) -> Vec<u8> {
+        self.r.swap_scene(SLOT, &mut frame);
+        self.revision += 1;
         let stream = vec![
             Primitive::Quad(Quad {
                 rect,
-                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+                color: self.behind,
                 radius: 0.0,
                 border: Border::NONE,
             }),
@@ -157,4 +165,65 @@ fn a_frame_without_a_chain_draws_as_before_and_lets_it_go() {
     let after = k.draw(frame(Post::NONE));
     assert_eq!(k.r.take_scene_stats().post_passes, 0);
     assert_eq!(after, before, "pixel for pixel");
+}
+
+#[test]
+fn fxaa_over_a_clear_picture_leaves_what_is_behind_it_alone() {
+    // A flat view: a thin bar over a clear background, the UI behind it
+    // gray.
+    let flat = |post: Post| {
+        let mut frame = SceneFrame::new();
+        frame.camera = Camera {
+            eye: vec3(0.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        frame.background = LinearStraight::new(0.0, 0.0, 0.0, 0.0);
+        frame.post = post;
+        frame.push_with(
+            Shape::Cube,
+            MaterialId::UNLIT,
+            instance(
+                vec3(-0.5, 0.3, 0.0),
+                Quat::IDENTITY,
+                vec3(1.0, 0.1, 0.1),
+                LinearStraight::new(0.9, 0.9, 0.2, 1.0),
+            ),
+        );
+        frame
+    };
+    let fxaa = Post {
+        fxaa: true,
+        ..Post::NONE
+    };
+    let rect = Rect {
+        x: 7.0,
+        y: 21.0,
+        w: 83.0,
+        h: 51.0,
+    };
+    let gray = || Kit {
+        behind: Rgba::new(0.5, 0.5, 0.5, 1.0),
+        ..Kit::new()
+    };
+    let sharp = gray().draw_in(flat(Post::NONE), rect);
+    let soft = gray().draw_in(flat(fxaa), rect);
+    let far: Vec<(u32, u32)> = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * W + x) * 4) as usize;
+            sharp[at..at + 4] != soft[at..at + 4]
+        })
+        .collect();
+    // Only pixels at the bar's edges change.
+    let (ys, xs): (Vec<u32>, Vec<u32>) = far.iter().map(|&(x, y)| (y, x)).unzip();
+    assert!(
+        far.len() < 80,
+        "{} pixels changed, rows {:?}..{:?}, columns {:?}..{:?}",
+        far.len(),
+        ys.iter().min(),
+        ys.iter().max(),
+        xs.iter().min(),
+        xs.iter().max()
+    );
 }
