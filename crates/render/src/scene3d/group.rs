@@ -35,6 +35,8 @@ pub struct SceneGroup {
     /// Its identity in the lane's cache: unique to each group made or
     /// cloned.
     pub(crate) key: u64,
+    /// How far from the camera its runs are drawn and cast.
+    pub(crate) reach: f32,
 }
 
 /// The next group's key.
@@ -45,6 +47,7 @@ impl Default for SceneGroup {
         SceneGroup {
             batches: Batches::default(),
             key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
+            reach: f32::INFINITY,
         }
     }
 }
@@ -54,6 +57,7 @@ impl Clone for SceneGroup {
     fn clone(&self) -> SceneGroup {
         SceneGroup {
             batches: self.batches.clone(),
+            reach: self.reach,
             ..SceneGroup::default()
         }
     }
@@ -62,6 +66,22 @@ impl Clone for SceneGroup {
 impl SceneGroup {
     pub fn new() -> SceneGroup {
         SceneGroup::default()
+    }
+
+    /// Draws (and casts) only its runs whose box comes within `metres` of
+    /// the camera: scatter, foliage and small props that a distant view
+    /// does not need. Unbounded by default.
+    pub fn set_reach(&mut self, metres: f32) {
+        self.reach = if metres.is_nan() {
+            f32::INFINITY
+        } else {
+            metres.max(0.0)
+        };
+    }
+
+    /// How far from the camera its runs are drawn.
+    pub fn reach(&self) -> f32 {
+        self.reach
     }
 
     /// Drop every instance, keeping the storage.

@@ -554,19 +554,22 @@ pub struct WorldScene {
 }
 
 /// The bytes of static cell groups a viewport makes a fill and holds in
-/// all (`game.upload_bytes`, `game.gpu_bytes`).
+/// all (`game.upload_bytes`, `game.gpu_bytes`), and the distance in metres
+/// past which a cell draws its proxy rather than its group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellBudget {
     pub upload_bytes: usize,
     pub gpu_bytes: usize,
+    pub proxy_beyond: u32,
 }
 
 impl Default for CellBudget {
-    /// 4 MiB a fill, 256 MiB held.
+    /// 4 MiB a fill, 256 MiB held, proxies past 400 m.
     fn default() -> CellBudget {
         CellBudget {
             upload_bytes: 4 << 20,
             gpu_bytes: 256 << 20,
+            proxy_beyond: 400,
         }
     }
 }
@@ -833,7 +836,8 @@ impl WorldScene {
             if cell.shapes.is_empty() {
                 continue;
             }
-            if held + cell.bytes > self.budget.gpu_bytes {
+            let far = (cell.centre - eye).length() > self.budget.proxy_beyond as f32;
+            if far || held + cell.bytes > self.budget.gpu_bytes {
                 cell.group = None;
                 frame.push_all(Shape::Cube, want, &cell.proxy);
                 continue;
@@ -1359,6 +1363,7 @@ system Idle implements FixedUpdate {
         scene.set_budget(CellBudget {
             upload_bytes: 0,
             gpu_bytes: usize::MAX,
+            ..CellBudget::default()
         });
         let mut frame = SceneFrame::new();
         let mut fills = 0;
@@ -1380,6 +1385,16 @@ system Idle implements FixedUpdate {
         scene.set_budget(CellBudget {
             upload_bytes: usize::MAX,
             gpu_bytes: 0,
+            ..CellBudget::default()
+        });
+        scene.invalidate();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.groups().count(), 0);
+        assert_eq!(drawn(&frame), shapes);
+        // Past the proxy distance too, held or not.
+        scene.set_budget(CellBudget {
+            proxy_beyond: 0,
+            ..CellBudget::default()
         });
         scene.invalidate();
         assert!(scene.fill(&game, None, &mut frame));

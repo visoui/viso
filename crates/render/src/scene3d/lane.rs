@@ -1453,11 +1453,23 @@ impl SceneLane {
         group_casters.clear();
         let mut held = core::mem::take(&mut self.held);
         self.hold_groups(backend, i as u32, &slot.frame, &mut held);
+        // How far a box's nearest point is from the eye.
+        let e = [eye.x, eye.y, eye.z];
+        let away = |centre: [f32; 3], half: [f32; 3]| {
+            let d: [f32; 3] =
+                core::array::from_fn(|k| ((centre[k] - e[k]).abs() - half[k]).max(0.0));
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
         for &at in &held {
+            let reach = self.retained[at as usize].group.reach;
             let group = &self.retained[at as usize].gpu;
             let Some(buffer) = group.buffer else {
                 continue;
             };
+            if away(group.centre, group.half) > reach {
+                self.stats.groups_culled += 1;
+                continue;
+            }
             let visible = frustum.sees(group.centre, group.half);
             if visible {
                 self.stats.groups += 1;
@@ -1470,7 +1482,7 @@ impl SceneLane {
                     continue;
                 };
                 let (material, gpu) = self.material(run.material);
-                if gpu.alpha == Alpha::Blend {
+                if gpu.alpha == Alpha::Blend || away(run.centre, run.half) > reach {
                     continue;
                 }
                 if casting {
@@ -1520,11 +1532,9 @@ impl SceneLane {
         self.evict_groups(backend);
         let opaque = draws.len();
         // A sky and the screen passes draw over an instance buffer too, when
-        // nothing else fills it.
-        if (slot.frame.sky.is_some() || !draws.is_empty() || !group_casters.is_empty())
-            && scratch.is_empty()
-            && blended.is_empty()
-        {
+        // nothing else fills it, and a frame that draws nothing still clears
+        // its targets to its background.
+        if scratch.is_empty() && blended.is_empty() {
             push(&mut scratch, &SceneInstance::default());
             total += 1;
         }

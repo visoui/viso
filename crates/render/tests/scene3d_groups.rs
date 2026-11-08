@@ -267,3 +267,33 @@ fn a_group_no_frame_holds_is_let_go_of() {
     k.r.release_scene(&mut k.gpu, SLOT);
     assert_eq!(Arc::strong_count(&held), 1);
 }
+
+#[test]
+fn a_group_past_its_reach_is_neither_drawn_nor_cast() {
+    let mut near = Kit::new();
+    let mut group = SceneGroup::new();
+    for (shape, i) in content() {
+        group.push(shape, i);
+    }
+    // The camera is some 7 m from the content.
+    group.set_reach(20.0);
+    let reached = Arc::new(group.clone());
+    let mut f = frame(Shadows::default());
+    f.push_group(&reached);
+    near.r.swap_scene(SLOT, &mut f);
+    near.present(1);
+    let stats = near.r.take_scene_stats();
+    assert_eq!((stats.groups, stats.draws), (1, 2), "{stats:?}");
+    group.set_reach(3.0);
+    let short = Arc::new(group);
+    let mut far = Kit::new();
+    let mut f = frame(Shadows::default());
+    f.push_group(&short);
+    far.r.swap_scene(SLOT, &mut f);
+    let px = far.present(1);
+    let stats = far.r.take_scene_stats();
+    assert_eq!((stats.groups, stats.groups_culled, stats.draws), (0, 1, 0));
+    assert_eq!(stats.shadow_draws, 0, "{stats:?}");
+    let background = at(&px, 48, 48);
+    assert!(background[2] > 200, "{background:?}");
+}
