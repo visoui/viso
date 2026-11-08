@@ -40,9 +40,9 @@ export system Duel implements Startup + FixedUpdate + CollisionListener {
         for p in 0..frame.players() {
             let input = frame.input_of(p);
             let id = heroes[p];
-            frame.world.walk(id, input.axis(InputAxis::move_x) * 5.0, input.axis(InputAxis::move_z) * 5.0);
+            frame.physics.walk(id, input.axis(InputAxis::move_x) * 5.0, input.axis(InputAxis::move_z) * 5.0);
             if input.pressed(InputAction::jump) && frame.world.on_floor(id) {
-                frame.world.jump(id, 5.0);
+                frame.physics.jump(id, 5.0);
                 jumps[p] = jumps[p] + 1;
             }
         }

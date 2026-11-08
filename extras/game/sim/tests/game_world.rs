@@ -149,9 +149,9 @@ system Late implements FixedUpdate {
     state mode = 0;
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
-            if mode == 0 { frame.world.walk(id, 2.0, 0.5f32); }
-            if mode == 1 { frame.world.teleport(id, Vec3F32::new(7.0f32, 0.0f32, 0.0f32)); }
-            if mode == 2 { frame.world.walk(id, 1.0, 0.0); }
+            if mode == 0 { frame.physics.walk(id, 2.0, 0.5f32); }
+            if mode == 1 { frame.physics.teleport(id, Vec3F32::new(7.0f32, 0.0f32, 0.0f32)); }
+            if mode == 2 { frame.physics.walk(id, 1.0, 0.0); }
         }
     }
 }
@@ -162,10 +162,10 @@ system Early implements FixedUpdate {
     state mode = 0;
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
-            if mode == 0 { frame.world.walk(id, 1.0, 0.0); }
+            if mode == 0 { frame.physics.walk(id, 1.0, 0.0); }
             if mode == 1 {
-                frame.world.teleport(id, Vec3F32::new(9.0f32, 0.0f32, 0.0f32));
-                frame.world.teleport(id, Vec3F32::new(5.0f32, 0.0f32, 0.0f32));
+                frame.physics.teleport(id, Vec3F32::new(9.0f32, 0.0f32, 0.0f32));
+                frame.physics.teleport(id, Vec3F32::new(5.0f32, 0.0f32, 0.0f32));
             }
             if mode == 2 { frame.world.despawn(id); }
         }
@@ -374,7 +374,7 @@ system Collector implements Startup + FixedUpdate + CollisionListener {
 
     action fixed_update(frame: FixedFrame) {
         match player {
-            Option::Some(id) => { frame.world.walk(id, 6.0, 0.0); },
+            Option::Some(id) => { frame.physics.walk(id, 6.0, 0.0); },
             Option::None => {},
         }
     }
@@ -544,7 +544,7 @@ export system Camera implements FrameUpdate {
     action frame_update(frame: RenderFrame) {
         for id in frame.world.entities() {
             y = frame.position(id).y;
-            if cheat { frame.world.jump(id, 5.0); }
+            if cheat { frame.physics.jump(id, 5.0); }
         }
     }
 }
@@ -591,11 +591,11 @@ export system TinyGame implements QuickGame {
         match player {
             Option::Some(id) => {
                 let move = frame.input.axis(InputAxis::move_x);
-                frame.world.walk(id, move * 6.0f32, 0.0f32);
+                frame.physics.walk(id, move * 6.0f32, 0.0f32);
 
                 if frame.input.pressed(InputAction::jump)
                     && frame.world.on_floor(id) {
-                    frame.world.jump(id, 10.0f32);
+                    frame.physics.jump(id, 10.0f32);
                 }
             },
             Option::None => {},
@@ -636,14 +636,14 @@ export system PlayerController implements Startup + FixedUpdate + CollisionListe
             Option::Some(id) => {
                 let world = frame.world;
                 let movement = frame.input.move_axes();
-                world.walk(id, movement.x * move_speed, movement.y * move_speed);
+                frame.physics.walk(id, movement.x * move_speed, movement.y * move_speed);
 
                 if frame.input.pressed(InputAction::jump) && world.on_floor(id) {
-                    world.jump(id, jump_speed);
+                    frame.physics.jump(id, jump_speed);
                 }
 
                 if world.position(id).y < -20.0f32 {
-                    world.teleport(id, respawn_point);
+                    frame.physics.teleport(id, respawn_point);
                 }
             },
             Option::None => {},
@@ -848,7 +848,7 @@ system Walk implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         ticks += 1;
         for id in frame.world.tagged(GameTag::player) {
-            frame.world.walk(id, 1.0, 0.0);
+            frame.physics.walk(id, 1.0, 0.0);
         }
     }
 }
@@ -986,7 +986,7 @@ export system Roam implements Startup + FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         let s = if (frame.tick() / 50) % 2 == 0 { 4.0 } else { -4.0 };
         for id in frame.world.tagged(GameTag::enemy) {
-            frame.world.walk(id, s, s * 0.5);
+            frame.physics.walk(id, s, s * 0.5);
         }
     }
 }
@@ -1124,7 +1124,7 @@ system Setup implements Startup {
 system Walk implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
-            frame.world.walk(id, 1.0, 0.0);
+            frame.physics.walk(id, 1.0, 0.0);
         }
     }
 }

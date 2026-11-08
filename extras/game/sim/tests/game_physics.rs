@@ -86,7 +86,7 @@ export system Order implements Startup + FixedUpdate + PrePhysics + PostPhysics 
     action fixed_update(frame: FixedFrame) {
         log = log * 10 + 1;
         match hero {
-            Option::Some(id) => frame.world.teleport(id, Vec3F32::new(0.0f32, 5.0f32, 0.0f32)),
+            Option::Some(id) => frame.physics.teleport(id, Vec3F32::new(0.0f32, 5.0f32, 0.0f32)),
             Option::None => {},
         }
     }
@@ -444,9 +444,9 @@ export system Controls implements FixedUpdate {
 
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
-            frame.world.walk(id, frame.input.axis(InputAxis::move_x) * 5.0, frame.input.axis(InputAxis::move_z) * 5.0);
+            frame.physics.walk(id, frame.input.axis(InputAxis::move_x) * 5.0, frame.input.axis(InputAxis::move_z) * 5.0);
             if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
-                frame.world.jump(id, 5.0);
+                frame.physics.jump(id, 5.0);
                 jumps += 1;
             }
         }

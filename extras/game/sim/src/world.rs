@@ -2339,7 +2339,7 @@ const fn world_view(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform)
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 25] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
@@ -2400,21 +2400,6 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 25] = [
     world(
         viso_behavior::native!(action "create" |_cx, this: Obj<GameWorld>| -> EntityId {
             this.create()
-        }),
-    ),
-    world(
-        viso_behavior::native!(action "walk" |_cx, this: Obj<GameWorld>, id: EntityId, x: f64, z: f64| -> () {
-            this.walk(id, x as f32, z as f32)
-        }),
-    ),
-    world(
-        viso_behavior::native!(action "jump" |_cx, this: Obj<GameWorld>, id: EntityId, speed: f64| -> () {
-            this.jump(id, speed as f32)
-        }),
-    ),
-    world(
-        viso_behavior::native!(action "teleport" |_cx, this: Obj<GameWorld>, id: EntityId, to: Vec3| -> () {
-            this.teleport(id, to.to_array())
         }),
     ),
     world(

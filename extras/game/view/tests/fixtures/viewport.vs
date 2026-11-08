@@ -11,7 +11,7 @@ system Stand implements Startup + FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         if frame.input.held(InputAction::jump) {
             for id in frame.world.entities() {
-                frame.world.walk(id, 2.0, 0.0f32)
+                frame.physics.walk(id, 2.0, 0.0f32)
             }
         }
     }

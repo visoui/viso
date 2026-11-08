@@ -79,9 +79,9 @@ export system Controls implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
             let mx = frame.input.axis(InputAxis::move_x)
-            frame.world.walk(id, mx * 5.0, frame.input.axis(InputAxis::move_z) * 5.0)
+            frame.physics.walk(id, mx * 5.0, frame.input.axis(InputAxis::move_z) * 5.0)
             if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
-                frame.world.jump(id, 5.0)
+                frame.physics.jump(id, 5.0)
                 jumps += 1
             }
             let lane = frame.tick() % 4

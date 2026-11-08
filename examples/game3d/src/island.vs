@@ -7,6 +7,7 @@
 
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
 import viso::game::{EntityId, Bundle, GameWorld, Cooldown}
+import viso::game::physics::Physics
 import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
 import viso::game::kit::{Kit, CameraRig, Terrain, Prefab, Model, Particle, Sfx, Wave}
 import viso::math::{Vec3F32, sqrt, atan2}
@@ -80,8 +81,8 @@ const COINS: I64 = 12
 const LIVES: I64 = 3
 // Two minutes at 60 ticks a second.
 const ROUND: I64 = 7200
-const WALK: F64 = 6.5
-const LEAP: F64 = 7.2
+const WALK: F32 = 6.5f32
+const LEAP: F32 = 7.2f32
 // Degrees the camera turns a tick while a turn is held.
 const TURN: F64 = 1.8
 
@@ -400,7 +401,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             Phase::title => {
                 yaw += 0.12
                 title_camera(frame.kit)
-                hop_shards(frame.world)
+                hop_shards(frame.world, frame.physics)
                 if input.pressed(Act::Start) || input.pressed(Act::Jump) {
                     yaw = 0.0
                     begin(frame)
@@ -478,7 +479,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                         leave_jeep(world, kit, car)
                     } else if world.position(car).y < -0.6f32 {
                         // Into the sea: the jeep is towed home, Pip swims back.
-                        world.teleport(car, at(JEEP_X, 0.62, JEEP_Z))
+                        frame.physics.teleport(car, at(JEEP_X, 0.62, JEEP_Z))
                         kit.stop_emit(car)
                         in_jeep = false
                         pip = Option::Some(spawn_pip(world, at(PLAZA_SPAWN_X, 0.92, PLAZA_SPAWN_Z)))
@@ -492,9 +493,9 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             match pip {
                 Option::Some(id) if world.is_alive(id) => {
                     let along = axes.relative_to(-yaw / 57.29578)
-                    world.walk(id, along.x * WALK, -along.y * WALK)
+                    frame.physics.walk(id, along.x * WALK, -along.y * WALK)
                     if input.pressed(Act::Jump) && world.on_floor(id) {
-                        world.jump(id, LEAP)
+                        frame.physics.jump(id, LEAP)
                         kit.sound(Sfx::jump)
                         kit.burst(Particle::dust, world.position(id).sub(Vec3F32::new(0.0f32, 0.85f32, 0.0f32)), 10)
                     }
@@ -508,7 +509,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                     } else if here.y < -0.8f32 {
                         // A splash, and Pip swims back to the plaza.
                         kit.beep(Wave::noise, 900.0, 200.0, 0.35)
-                        world.teleport(id, at(PLAZA_SPAWN_X, 0.92, PLAZA_SPAWN_Z))
+                        frame.physics.teleport(id, at(PLAZA_SPAWN_X, 0.92, PLAZA_SPAWN_Z))
                         hurt(world, kit, frame.tick())
                     }
                 }
@@ -516,7 +517,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             }
         }
         rouse(frame)
-        hop_shards(world)
+        hop_shards(world, frame.physics)
         if !shield.ready(frame.tick()) && shield.remaining(frame.tick()) == 1 {
             match pip {
                 Option::Some(id) => kit.stop_emit(id)
@@ -584,17 +585,17 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             }
             next.push(near)
             if p.y < -0.6f32 {
-                bonk(world, frame.kit, i, m)
+                bonk(world, frame.physics, frame.kit, i, m)
             }
         }
         awake = next
     }
 
     // Each shard gives a little hop now and then, glinting.
-    action hop_shards(world: GameWorld) {
+    action hop_shards(world: GameWorld, physics: Physics) {
         for (i, s) in shards.enumerate() {
             if (ticks + i * 17) % 75 == 0 && world.on_floor(s) {
-                world.jump(s, 2.6)
+                physics.jump(s, 2.6)
             }
         }
     }
@@ -708,14 +709,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                         kit.shake(0.25, 0.2)
                         kit.rumble(0.6, 0.3, 0.15)
                         points += 25
-                        bonk(world, kit, i, m)
+                        bonk(world, event.physics, kit, i, m)
                     }
                 }
             } else if shield.ready(event.tick()) {
                 kit.sound_at(Sfx::roar, world.position(other))
                 for (i, m) in mossbacks.enumerate() {
                     if m == other {
-                        bonk(world, kit, i, m)
+                        bonk(world, event.physics, kit, i, m)
                     }
                 }
                 hurt(world, kit, event.tick())
@@ -724,7 +725,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             if in_jeep {
                 kit.sound_at(Sfx::clank, world.position(other))
                 kit.shake(0.3, 0.2)
-                world.teleport(me, world.position(me))
+                event.physics.teleport(me, world.position(me))
             } else if shield.ready(event.tick()) {
                 kit.sound_at(Sfx::zap, world.position(other))
                 hurt(world, kit, event.tick())
@@ -742,11 +743,11 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     }
 
     // A Mossback knocked back to its den.
-    action bonk(world: GameWorld, kit: Kit, i: I64, m: EntityId) {
+    action bonk(world: GameWorld, physics: Physics, kit: Kit, i: I64, m: EntityId) {
         match dens.get(i) {
             Option::Some(den) => {
                 kit.burst(Particle::smoke, world.position(m), 30)
-                world.teleport(m, den)
+                physics.teleport(m, den)
             }
             Option::None => {}
         }

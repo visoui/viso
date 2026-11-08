@@ -105,9 +105,9 @@ export system Tiny implements QuickGame {
         roll += frame.world.random_range(0, 100);
         match player {
             Option::Some(id) => {
-                frame.world.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0);
+                frame.physics.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0);
                 if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
-                    frame.world.jump(id, 5.0);
+                    frame.physics.jump(id, 5.0);
                     jumps += 1;
                 }
             },
@@ -137,9 +137,9 @@ export system Tiny implements Startup + FixedUpdate {
         roll += frame.world.random_range(0, 100);
         match player {
             Option::Some(id) => {
-                frame.world.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0);
+                frame.physics.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0);
                 if frame.input.pressed(InputAction::jump) && frame.world.on_floor(id) {
-                    frame.world.jump(id, 5.0);
+                    frame.physics.jump(id, 5.0);
                     jumps += 1;
                 }
             },
@@ -305,8 +305,8 @@ import viso::math::Vec3F32;
 export system Second implements FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.entities() {
-            frame.world.teleport(id, Vec3F32::new(2.0f32, 0.0f32, 0.0f32));
-            frame.world.walk(id, 0.25, 0.0);
+            frame.physics.teleport(id, Vec3F32::new(2.0f32, 0.0f32, 0.0f32));
+            frame.physics.walk(id, 0.25, 0.0);
         }
     }
 }
@@ -317,8 +317,8 @@ export system First implements Startup + FixedUpdate {
     }
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.entities() {
-            frame.world.teleport(id, Vec3F32::new(1.0f32, 0.0f32, 0.0f32));
-            frame.world.walk(id, 0.5, 0.0);
+            frame.physics.teleport(id, Vec3F32::new(1.0f32, 0.0f32, 0.0f32));
+            frame.physics.walk(id, 0.5, 0.0);
         }
     }
 }

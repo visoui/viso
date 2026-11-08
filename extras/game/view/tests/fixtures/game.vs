@@ -20,7 +20,7 @@ system Runner implements Startup + FixedUpdate {
             pauses += 1
         }
         for id in frame.world.entities() {
-            frame.world.walk(id, 2.0, 0.0f32)
+            frame.physics.walk(id, 2.0, 0.0f32)
         }
     }
 }

@@ -42,7 +42,7 @@ export system Arena implements QuickGame {
             frame.kit.sound(Sfx::coin);
         }
         match hero {
-            Option::Some(id) => frame.world.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0),
+            Option::Some(id) => frame.physics.walk(id, frame.input.axis(InputAxis::move_x) * 6.0, 0.0),
             Option::None => {},
         }
     }

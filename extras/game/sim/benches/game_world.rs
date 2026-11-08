@@ -19,7 +19,7 @@ fn source(characters: i64, tiles: i64, sensors: i64, walk: bool) -> String {
     let side = (tiles as f64).sqrt().ceil() as i64;
     let walk = if walk {
         "let speed = if frame.tick() % 120 < 60 { 1.5 } else { -1.5 };
-        for id in frame.world.tagged(GameTag::enemy) { frame.world.walk(id, speed, speed * 0.5); }"
+        for id in frame.world.tagged(GameTag::enemy) { frame.physics.walk(id, speed, speed * 0.5); }"
     } else {
         ""
     };

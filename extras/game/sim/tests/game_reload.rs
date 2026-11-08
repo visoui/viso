@@ -43,7 +43,7 @@ import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, FrameUpdate, Re
 import viso::input::InputAction;
 import viso::math::Vec3F32;
 
-fn speed() -> F64 { 2.0 }
+fn speed() -> F32 { 2.0f32 }
 
 fn glow(x: F32) -> F32 { x * 0.5f32 }
 
@@ -61,7 +61,7 @@ system Mover implements FixedUpdate + FrameUpdate {
     action fixed_update(frame: FixedFrame) {
         steps += 1;
         for id in frame.world.entities() {
-            frame.world.walk(id, speed(), 0.0f32);
+            frame.physics.walk(id, speed(), 0.0f32);
         }
     }
 
@@ -109,7 +109,7 @@ fn a_fixed_hook_or_what_it_calls_is_a_logic_reload() {
         )
     );
     assert_eq!(
-        edit("F64 { 2.0 }", "F64 { 3.0 }"),
+        edit("F32 { 2.0f32 }", "F32 { 3.0f32 }"),
         (
             ReloadTier::Logic,
             vec![(SystemChangeKind::Simulation, "speed".to_owned())]

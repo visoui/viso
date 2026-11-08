@@ -36,7 +36,7 @@ system Walk implements Startup + FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         for id in frame.world.tagged(GameTag::player) {
             let at = frame.world.position(id);
-            frame.world.teleport(id, Vec3F32::new(at.x + 2.0f32, 0.9f32, at.z));
+            frame.physics.teleport(id, Vec3F32::new(at.x + 2.0f32, 0.9f32, at.z));
         }
     }
 }
