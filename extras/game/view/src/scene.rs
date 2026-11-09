@@ -1354,6 +1354,12 @@ impl WorldScene {
         }
     }
 
+    /// Takes the sounds its animations cued since the last take, each
+    /// where its entity was drawn.
+    pub(crate) fn take_anim_cues(&mut self) -> Vec<(viso_game::kit::Sfx, Vec3)> {
+        self.anim.take_cued()
+    }
+
     /// The entities the server animates.
     pub fn animated(&self) -> usize {
         self.anim.len()
@@ -1646,6 +1652,13 @@ pub(crate) fn fill_viewport(
     let filled = viewport
         .scene
         .fill_with(scheduler, view, target.frame, Some(models));
+    let cues = viewport.scene.take_anim_cues();
+    if !cues.is_empty() {
+        let mut stage = scheduler.stage_cues();
+        for (sfx, at) in cues {
+            stage.sound(sfx, Some(at));
+        }
+    }
     write_labels(scheduler.stage().labels(), target.labels);
     if paused {
         // The editor's panels after the stage's labels, within the label

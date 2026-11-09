@@ -574,10 +574,12 @@ const ANIMATED: &str = r#"
 import viso::game::kit::AnimGraph;
 
 const HERO_MOVES: AnimGraph = AnimGraph::new()
-    .blend("move", "speed").point(0.0f32, "Idle").point(3.0f32, "Run")
+    .blend("move", "speed").point(0.0f32, "Idle").point(3.0f32, "Run").event(0.5f32, Sfx::step)
     .once("wave", "Wave").rate(1.5f32)
     .above("move", "wave", "greet", 0.5f32, 0.2f32)
-    .ended("wave", "move", 0.3f32);
+    .ended("wave", "move", 0.3f32)
+    .layer("arms", "Spine", "aiming")
+    .blend2("hold", "aim_x", "aim_y").point2(0.0f32, 0.0f32, "Hold").point2(1.0f32, 0.0f32, "AimRight");
 
 export system Animated implements QuickGame {
     state hero: Option<EntityId> = Option::None;
@@ -615,11 +617,21 @@ fn an_animated_entity_holds_its_graph_params_aims_and_sockets_and_goes_with_them
     assert_eq!(animators.len(), 1);
     let a = &animators[0];
     let graph = a.graph.graph();
-    assert_eq!(graph.states.len(), 2);
+    assert_eq!(graph.states.len(), 3);
     assert_eq!(graph.states[1].rate, 1.5);
+    assert_eq!(graph.states[0].events, [(0.5, viso_game::kit::Sfx::Step)]);
+    assert_eq!(graph.states[2].layer, 1);
+    assert_eq!(graph.layers[1].mask.as_deref(), Some("Spine"));
     assert_eq!(
         &*graph.params,
-        &["speed".into(), "rise".into(), "greet".into()]
+        &[
+            "speed".into(),
+            "rise".into(),
+            "greet".into(),
+            "aiming".into(),
+            "aim_x".into(),
+            "aim_y".into()
+        ]
     );
     assert_eq!(a.params[2], 1.0, "set by name");
     assert_eq!(a.aims.len(), 2);

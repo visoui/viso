@@ -1105,6 +1105,13 @@ impl Scheduler {
         self.stage.borrow_mut()
     }
 
+    /// The stage, for a presentation drawing the game to cue the sounds
+    /// it plays (an animation's): held only while it cues, never across a
+    /// step or a fill.
+    pub fn stage_cues(&self) -> RefMut<'_, Stage> {
+        self.stage.borrow_mut()
+    }
+
     /// The interpreter.
     pub fn vm(&self) -> &Vm {
         &self.vm

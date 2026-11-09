@@ -46,7 +46,8 @@ use viso_behavior::native::{
 use viso_behavior::schema_enum;
 
 pub use anim::{
-    AnimGraph, AnimState, Animator, ClipSample, Graph, MOTION_PARAMS, Motion, Transition, When,
+    AnimGraph, AnimState, Animator, ClipSample, Graph, Layer, MOTION_PARAMS, Motion, Transition,
+    When,
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};

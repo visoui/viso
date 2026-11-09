@@ -12,7 +12,30 @@
 //!     .ended("jump", "move", 0.2f32);
 //! ```
 //!
-//! Its first state is where it starts. A Presentation hook hands it to an
+//! Its first state is where it starts.
+//!
+//! A blend may span two parameters, its clips at points of a plane mixed
+//! by gradient bands (`blend2`, `point2`). A state may cue a Kit sound at
+//! a point of its play, a share of its length, each time it passes it
+//! (`event`). A `layer` starts another state machine over the subtree of
+//! one node, weighted by a parameter: the states and transitions after it
+//! are its own, its pose laid over the layers before it on that subtree
+//! alone, an upper body aiming over the legs that walk.
+//!
+//! ```text
+//! const HERO: AnimGraph = AnimGraph::new()
+//!     .blend2("move", "move_x", "move_z")
+//!         .point2(0.0f32, 0.0f32, "Idle").point2(0.0f32, 3.0f32, "Walk")
+//!         .point2(-3.0f32, 0.0f32, "StrafeLeft").point2(3.0f32, 0.0f32, "StrafeRight")
+//!         .event(0.0f32, Sfx::step).event(0.5f32, Sfx::step)
+//!     .layer("arms", "Spine", "aiming")
+//!     .clip("hold", "Hold")
+//!     .once("shoot", "Shoot")
+//!     .above("hold", "shoot", "fire", 0.5f32, 0.05f32)
+//!     .ended("shoot", "hold", 0.1f32);
+//! ```
+//!
+//! A Presentation hook hands it to an
 //! entity with `kit.animate(id, HERO)` and sets its parameters with
 //! `kit.anim_param(id, "aim", 0.5f32)`; `speed` (horizontal metres a
 //! second) and `rise` (vertical) are the entity's own motion as drawn,
@@ -25,7 +48,11 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(not(feature = "std"))]
+use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeError, NativeFunction, NativeObject, Obj};
+
+use super::Sfx;
 
 /// The parameters every graph has, first: the entity's horizontal and
 /// vertical speed as drawn.
@@ -42,6 +69,71 @@ pub enum Motion {
         param: u16,
         points: Vec<(f32, Box<str>)>,
     },
+    /// The clips at points of the plane of two parameters, mixed by
+    /// gradient bands: each clip's weight falls off toward every other
+    /// point, so the mix runs smoothly between any of them.
+    Blend2 {
+        params: [u16; 2],
+        points: Vec<([f32; 2], Box<str>)>,
+    },
+}
+
+impl Motion {
+    /// The clips it mixes under `params`, each with its weight, those of
+    /// weight zero left out; the weights sum to one.
+    pub fn mix(&self, params: &[f32]) -> Vec<(&str, f32)> {
+        let param = |p: u16| params.get(p as usize).copied().unwrap_or(0.0);
+        match self {
+            Motion::Clip(c) => alloc::vec![(&**c, 1.0)],
+            Motion::Blend { param: p, points } => blend_weights(points, param(*p))
+                .into_iter()
+                .filter(|(_, w)| *w > 0.0)
+                .map(|(i, w)| (&*points[i].1, w))
+                .collect(),
+            Motion::Blend2 {
+                params: [x, z],
+                points,
+            } => {
+                let at = [param(*x), param(*z)];
+                band_weights(points, at)
+                    .into_iter()
+                    .zip(points)
+                    .filter(|(w, _)| *w > 0.0)
+                    .map(|(w, (_, c))| (&**c, w))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The gradient band weights of `points` at `at`: each point's, the least
+/// over the others of how far `at` is from it toward that other, clamped,
+/// then all scaled to sum to one.
+fn band_weights(points: &[([f32; 2], Box<str>)], at: [f32; 2]) -> Vec<f32> {
+    let mut w: Vec<f32> = points
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| {
+            let to = [at[0] - p[0], at[1] - p[1]];
+            points
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, (q, _))| {
+                    let d = [q[0] - p[0], q[1] - p[1]];
+                    let len = d[0] * d[0] + d[1] * d[1];
+                    (1.0 - (to[0] * d[0] + to[1] * d[1]) / len).clamp(0.0, 1.0)
+                })
+                .fold(1.0f32, f32::min)
+        })
+        .collect();
+    let sum: f32 = w.iter().sum();
+    if sum > 0.0 {
+        w.iter_mut().for_each(|v| *v /= sum);
+    } else if let Some(first) = w.first_mut() {
+        *first = 1.0;
+    }
+    w
 }
 
 /// A state of a graph.
@@ -53,6 +145,35 @@ pub struct AnimState {
     pub looping: bool,
     /// How fast it plays: `1.0` as authored.
     pub rate: f32,
+    /// The layer it is a state of.
+    pub layer: u16,
+    /// The sounds it cues, each at a share of its length, in `[0, 1)`.
+    pub events: Vec<(f32, Sfx)>,
+}
+
+impl AnimState {
+    /// A state of the base layer, at the authored rate, cueing nothing.
+    pub fn new(name: &str, motion: Motion, looping: bool) -> AnimState {
+        AnimState {
+            name: name.into(),
+            motion,
+            looping,
+            rate: 1.0,
+            layer: 0,
+            events: Vec::new(),
+        }
+    }
+}
+
+/// A layer of a graph: a state machine of its own, its pose laid over the
+/// layers before it on the subtree of `mask` (the whole model for `None`),
+/// by its `weight` parameter's value clamped to `[0, 1]` (fully, for
+/// `None`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    pub name: Box<str>,
+    pub mask: Option<Box<str>>,
+    pub weight: Option<u16>,
 }
 
 /// When a transition fires.
@@ -76,13 +197,14 @@ pub struct Transition {
     pub fade: f32,
 }
 
-/// A graph's states, transitions in the order they are tried, and
-/// parameters by name.
+/// A graph's states, transitions in the order they are tried, parameters
+/// by name, and layers, the first the base one every graph has.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Graph {
     pub states: Vec<AnimState>,
     pub transitions: Vec<Transition>,
     pub params: Vec<Box<str>>,
+    pub layers: Vec<Layer>,
 }
 
 impl Default for Graph {
@@ -91,6 +213,11 @@ impl Default for Graph {
             states: Vec::new(),
             transitions: Vec::new(),
             params: MOTION_PARAMS.iter().map(|&p| p.into()).collect(),
+            layers: alloc::vec![Layer {
+                name: "base".into(),
+                mask: None,
+                weight: None,
+            }],
         }
     }
 }
@@ -109,6 +236,14 @@ impl Graph {
         self.params
             .iter()
             .position(|p| &**p == name)
+            .map(|i| i as u16)
+    }
+
+    /// The state layer `layer` starts in: its first.
+    pub fn first_of(&self, layer: u16) -> Option<u16> {
+        self.states
+            .iter()
+            .position(|s| s.layer == layer)
             .map(|i| i as u16)
     }
 
@@ -167,12 +302,9 @@ impl AnimGraph {
             if g.states.len() >= u16::MAX as usize {
                 return Err("a graph has at most 65535 states".into());
             }
-            g.states.push(AnimState {
-                name: name.into(),
-                motion,
-                looping,
-                rate: 1.0,
-            });
+            let mut state = AnimState::new(&name, motion, looping);
+            state.layer = (g.layers.len() - 1) as u16;
+            g.states.push(state);
             Ok(())
         })
     }
@@ -199,6 +331,14 @@ impl AnimGraph {
                 Some(state(g, from)?)
             };
             let to = state(g, to)?;
+            let layer = |s: u16| g.states[s as usize].layer;
+            if from.is_some_and(|f| layer(f) != layer(to)) {
+                return Err(format!(
+                    "a transition runs within a layer: `{}` and `{}` are of two",
+                    g.states[from.unwrap_or(0) as usize].name,
+                    g.states[to as usize].name
+                ));
+            }
             let when = when(g);
             g.transitions.push(Transition {
                 from,
@@ -221,7 +361,7 @@ fn finite(what: &str, v: f64) -> Result<f32, NativeError> {
     }
 }
 
-pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 9] = [
+pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 13] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<AnimGraph> { Ok(Obj::new(AnimGraph::default())) })
         .constant(),
     viso_behavior::native!(fn "clip" |_cx, this: Obj<AnimGraph>, state: String, clip: String| -> Obj<AnimGraph> {
@@ -250,6 +390,57 @@ pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 9] = [
                 Ok(())
             }
             _ => Err("`point` adds to the `blend` declared last".into()),
+        })
+    })
+    .constant(),
+    viso_behavior::native!(fn "blend2" |_cx, this: Obj<AnimGraph>, state: String, x: String, z: String| -> Obj<AnimGraph> {
+        let mut g = (*this.0).clone();
+        let params = [g.param_or_new(&x), g.param_or_new(&z)];
+        AnimGraph(Rc::new(g)).add_state(state, Motion::Blend2 { params, points: Vec::new() }, true)
+    })
+    .constant(),
+    viso_behavior::native!(fn "point2" |_cx, this: Obj<AnimGraph>, x: f64, z: f64, clip: String| -> Obj<AnimGraph> {
+        let at = [finite("blend point", x)?, finite("blend point", z)?];
+        this.with(|g| match g.states.last_mut().map(|s| &mut s.motion) {
+            Some(Motion::Blend2 { points, .. }) => {
+                if points.iter().any(|(p, _)| *p == at) {
+                    return Err(format!("the blend already has a point at {at:?}"));
+                }
+                points.push((at, clip.into()));
+                Ok(())
+            }
+            _ => Err("`point2` adds to the `blend2` declared last".into()),
+        })
+    })
+    .constant(),
+    viso_behavior::native!(fn "event" |_cx, this: Obj<AnimGraph>, at: f64, sfx: Sfx| -> Obj<AnimGraph> {
+        let at = finite("cue's place", at)?;
+        this.with(|g| {
+            if !(0.0..1.0).contains(&at) {
+                return Err(format!("a cue is at a share of its state's length in [0, 1), not {at}"));
+            }
+            match g.states.last_mut() {
+                Some(s) => {
+                    s.events.push((at, sfx));
+                    Ok(())
+                }
+                None => Err("`event` cues from the state declared last".into()),
+            }
+        })
+    })
+    .constant(),
+    viso_behavior::native!(fn "layer" |_cx, this: Obj<AnimGraph>, name: String, node: String, weight: String| -> Obj<AnimGraph> {
+        this.with(|g| {
+            if g.layers.iter().any(|l| *l.name == *name) {
+                return Err(format!("the graph already has a layer `{name}`"));
+            }
+            if g.first_of((g.layers.len() - 1) as u16).is_none() {
+                return Err("a layer has a state before the next layer starts".into());
+            }
+            let weight = (!weight.is_empty()).then(|| g.param_or_new(&weight));
+            let mask = (!node.is_empty()).then(|| node.into());
+            g.layers.push(Layer { name: name.into(), mask, weight });
+            Ok(())
         })
     })
     .constant(),
@@ -319,6 +510,14 @@ fn blend_weights(points: &[(f32, Box<str>)], v: f32) -> [(usize, f32); 2] {
 }
 
 impl Animator {
+    /// An animator of `graph`'s layer `layer`, at its first state.
+    pub fn of_layer(graph: &Graph, layer: u16) -> Animator {
+        Animator {
+            state: graph.first_of(layer).unwrap_or(0),
+            ..Animator::default()
+        }
+    }
+
     /// The state playing.
     pub fn state(&self) -> u16 {
         self.state
@@ -340,17 +539,12 @@ impl Animator {
         let Some(state) = graph.states.get(s as usize) else {
             return 0.0;
         };
-        match &state.motion {
-            Motion::Clip(c) => length(c),
-            Motion::Blend { param, points } => {
-                let v = params.get(*param as usize).copied().unwrap_or(0.0);
-                blend_weights(points, v)
-                    .iter()
-                    .filter(|(_, w)| *w > 0.0)
-                    .map(|&(i, w)| length(&points[i].1) * w)
-                    .sum()
-            }
-        }
+        state
+            .motion
+            .mix(params)
+            .iter()
+            .map(|&(c, w)| length(c) * w)
+            .sum()
     }
 
     /// Plays `dt` seconds of `graph` under `params`, its clips `length`
@@ -363,8 +557,41 @@ impl Animator {
         dt: f32,
         length: &dyn Fn(&str) -> f32,
     ) {
+        self.advance_cueing(graph, params, dt, length, &mut |_| {});
+    }
+
+    /// [`advance`](Self::advance), each sound the playing state passes the
+    /// cue of handed to `cue`, in order.
+    pub fn advance_cueing(
+        &mut self,
+        graph: &Graph,
+        params: &[f32],
+        dt: f32,
+        length: &dyn Fn(&str) -> f32,
+        cue: &mut dyn FnMut(Sfx),
+    ) {
         let rate = |s: u16| graph.states.get(s as usize).map_or(1.0, |s| s.rate);
+        let before = self.time;
         self.time += dt * rate(self.state);
+        if let Some(state) = graph.states.get(self.state as usize)
+            && !state.events.is_empty()
+        {
+            let whole = Self::length(graph, self.state, params, length);
+            if whole > 0.0 {
+                let (a, b) = (before / whole, self.time / whole);
+                for &(at, sfx) in &state.events {
+                    let times = if state.looping {
+                        // Each lap past it, a few at most in one frame.
+                        ((b - at).floor() - (a - at).floor()).clamp(0.0, 4.0) as u32
+                    } else {
+                        u32::from(a < at && at <= b)
+                    };
+                    for _ in 0..times {
+                        cue(sfx);
+                    }
+                }
+            }
+        }
         if let Some((s, t)) = &mut self.from {
             *t += dt * rate(*s);
             self.faded += dt;
@@ -379,6 +606,7 @@ impl Animator {
         let fired = graph.transitions.iter().find(|t| {
             t.to != self.state
                 && t.from.is_none_or(|f| f == self.state)
+                && graph.states.get(t.to as usize).map(|s| s.layer) == Some(state.layer)
                 && match t.when {
                     When::Above(p, v) => param(p) > v,
                     When::Below(p, v) => param(p) < v,
@@ -442,25 +670,12 @@ impl Animator {
         } else {
             (time / whole).clamp(0.0, 1.0)
         };
-        match &state.motion {
-            Motion::Clip(c) => each(ClipSample {
-                clip: c,
-                time: phase * length(c),
-                weight,
-            }),
-            Motion::Blend { param, points } => {
-                let v = params.get(*param as usize).copied().unwrap_or(0.0);
-                for (i, w) in blend_weights(points, v) {
-                    if w > 0.0 {
-                        let clip = &*points[i].1;
-                        each(ClipSample {
-                            clip,
-                            time: phase * length(clip),
-                            weight: weight * w,
-                        });
-                    }
-                }
-            }
+        for (clip, w) in state.motion.mix(params) {
+            each(ClipSample {
+                clip,
+                time: phase * length(clip),
+                weight: weight * w,
+            });
         }
     }
 }
@@ -473,9 +688,9 @@ mod tests {
         let mut g = Graph::default();
         let speed = g.param("speed").unwrap();
         let rise = g.param("rise").unwrap();
-        g.states.push(AnimState {
-            name: "move".into(),
-            motion: Motion::Blend {
+        g.states.push(AnimState::new(
+            "move",
+            Motion::Blend {
                 param: speed,
                 points: alloc::vec![
                     (0.0, "Idle".into()),
@@ -483,15 +698,10 @@ mod tests {
                     (6.0, "Run".into())
                 ],
             },
-            looping: true,
-            rate: 1.0,
-        });
-        g.states.push(AnimState {
-            name: "jump".into(),
-            motion: Motion::Clip("Jump".into()),
-            looping: false,
-            rate: 1.0,
-        });
+            true,
+        ));
+        g.states
+            .push(AnimState::new("jump", Motion::Clip("Jump".into()), false));
         g.transitions.push(Transition {
             from: Some(0),
             to: 1,
@@ -566,6 +776,109 @@ mod tests {
         assert!((out[0].time - 0.55).abs() < 1e-5, "{}", out[0].time);
         a.advance(&g, &[0.0, 0.0], 0.1, &length);
         assert_eq!(a.state(), 0, "the jump ended");
+    }
+
+    #[test]
+    fn a_plane_blend_runs_smoothly_between_its_points() {
+        let points: Vec<([f32; 2], Box<str>)> = alloc::vec![
+            ([0.0, 0.0], "Idle".into()),
+            ([0.0, 3.0], "Walk".into()),
+            ([-3.0, 0.0], "Left".into()),
+            ([3.0, 0.0], "Right".into()),
+        ];
+        let motion = Motion::Blend2 {
+            params: [2, 3],
+            points,
+        };
+        let at = |x: f32, z: f32| motion.mix(&[0.0, 0.0, x, z]);
+        assert_eq!(at(0.0, 0.0), alloc::vec![("Idle", 1.0)]);
+        assert_eq!(at(3.0, 0.0), alloc::vec![("Right", 1.0)]);
+        let half = at(0.0, 1.5);
+        assert_eq!(half.len(), 2);
+        assert!(half.iter().all(|(_, w)| (w - 0.5).abs() < 1e-6), "{half:?}");
+        let corner = at(1.5, 1.5);
+        let sum: f32 = corner.iter().map(|(_, w)| w).sum();
+        assert!((sum - 1.0).abs() < 1e-6, "{corner:?}");
+        assert!(
+            corner.iter().any(|(c, _)| *c == "Walk") && corner.iter().any(|(c, _)| *c == "Right")
+        );
+        assert!(!corner.iter().any(|(c, _)| *c == "Left"), "{corner:?}");
+        // Past the points, the nearest edge's.
+        assert_eq!(at(9.0, 0.0), alloc::vec![("Right", 1.0)]);
+    }
+
+    #[test]
+    fn a_state_cues_its_sounds_each_lap_past_them() {
+        let mut g = hero();
+        g.states[0].events = alloc::vec![(0.0, Sfx::Step), (0.5, Sfx::Step)];
+        g.states[1].events = alloc::vec![(0.5, Sfx::Jump)];
+        let mut a = Animator::default();
+        let mut cued = Vec::new();
+        // At speed 2 the walk alone, a second a lap.
+        let params = [2.0, 0.0];
+        for _ in 0..10 {
+            a.advance_cueing(&g, &params, 0.25, &length, &mut |s| cued.push(s));
+        }
+        assert_eq!(cued, alloc::vec![Sfx::Step; 5], "two a lap, 2.5 laps");
+        cued.clear();
+        a.advance_cueing(&g, &[2.0, 3.0], 0.0, &length, &mut |s| cued.push(s));
+        assert_eq!(a.state(), 1);
+        for _ in 0..3 {
+            a.advance_cueing(&g, &[0.0, 3.0], 0.2, &length, &mut |s| cued.push(s));
+        }
+        assert_eq!(cued, alloc::vec![Sfx::Jump], "once, half way");
+    }
+
+    #[test]
+    fn a_layer_runs_its_own_states_and_transitions() {
+        let g = AnimGraph::default()
+            .add_state("move".into(), Motion::Clip("Walk".into()), true)
+            .unwrap();
+        let g = g
+            .with(|g| {
+                g.layers.push(Layer {
+                    name: "arms".into(),
+                    mask: Some("Spine".into()),
+                    weight: Some(2),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let g = g
+            .add_state("hold".into(), Motion::Clip("Hold".into()), true)
+            .unwrap();
+        let g = g
+            .add_state("shoot".into(), Motion::Clip("Shoot".into()), false)
+            .unwrap();
+        assert!(
+            g.add_transition("move", "shoot", |_| When::Ended, 0.1)
+                .is_err(),
+            "across layers"
+        );
+        let g = g.add_transition("*", "move", |_| When::Ended, 0.0).unwrap();
+        let g = g
+            .add_transition(
+                "hold",
+                "shoot",
+                |g| When::Above(g.param_or_new("fire"), 0.5),
+                0.0,
+            )
+            .unwrap();
+        let graph = g.graph();
+        assert_eq!(graph.states[1].layer, 1);
+        assert_eq!(graph.first_of(1), Some(1));
+        let mut base = Animator::of_layer(graph, 0);
+        let mut arms = Animator::of_layer(graph, 1);
+        assert_eq!(arms.state(), 1);
+        let fire = graph.param("fire").unwrap() as usize;
+        let mut params = alloc::vec![0.0; graph.params.len()];
+        params[fire] = 1.0;
+        base.advance(graph, &params, 0.1, &length);
+        arms.advance(graph, &params, 0.1, &length);
+        assert_eq!((base.state(), arms.state()), (0, 2));
+        // The base layer's `*` transition does not pull the arms back.
+        arms.advance(graph, &params, 5.0, &length);
+        assert_eq!(arms.state(), 2);
     }
 
     #[test]

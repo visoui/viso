@@ -507,7 +507,10 @@ impl Stage {
 
     /// Cues `sfx`, placed at `at` when given: panned and quieted by where
     /// it is from the camera.
-    pub(super) fn sound(&mut self, sfx: Sfx, at: Option<Vec3>) {
+    /// Cues `sfx`, placed against the camera's view when `at` is given:
+    /// what `kit.sound` and `kit.sound_at` do, and what the presentation
+    /// does for a sound an animation cues.
+    pub fn sound(&mut self, sfx: Sfx, at: Option<Vec3>) {
         let (gain, pan) = at.map_or((1.0, 0.0), |at| self.placed(at));
         self.cue(Cue {
             sound: Sound::Sfx(sfx),
