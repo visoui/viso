@@ -1578,6 +1578,9 @@ struct Frame {
     cursor_parts: HashMap<LocalSlot, cursor::CursorPart>,
     /// By a cursor loop's row and a code, the index of the value it holds.
     cursor_reads: HashMap<(Reg, i128), u32>,
+    /// The cursor loops whose rows a `set` may write through their cursor,
+    /// innermost last.
+    cursor_sets: Vec<cursor::CursorSet>,
 }
 
 /// Lowers one function and the closures inside it.

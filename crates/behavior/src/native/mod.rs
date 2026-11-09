@@ -947,12 +947,19 @@ impl NativeType {
 
     /// Makes a `for (id, row) in handle` loop that no kernel runs walk the
     /// rows through a cursor rather than a list of them: the internal method
-    /// `method`, taking only the receiver, opens a cursor handle whose
-    /// internal methods are `next() -> Bool`, moving to the next row and
-    /// telling whether there is one, `id()`, the row's entity, `field(code)`,
-    /// a field of a record of the row, and `part(k)`, the row's `k`th record.
-    /// A `code` is `k | field << 8 | lane << 24`: `lane` is `0` for the
-    /// whole field, or one more than the index of the vector lane it reads.
+    /// `method(codes: List<I64>)` opens a cursor handle whose internal method
+    /// `next()` moves to the next row and returns one aggregate, reused: whether
+    /// there is a row, its entity, then the value each code names. A `code`
+    /// is `k | field << 8 | lane << 24` for a field of the row's `k`th record
+    /// (`lane` `0` for the whole field, or one more than the index of the
+    /// vector lane read), or `k | 0xff << 24` for the record whole.
+    ///
+    /// When the handle also has a row loop ([`looped_by`](Self::looped_by)),
+    /// a call of its `set` in the loop's body, of a record of the row, calls
+    /// the cursor's internal `set(key, receiver, id, k, record)`, or for a
+    /// record literal of `n <= 8` fields `put{n}(key, receiver, id, k,
+    /// fields..)`, its fields in declaration order: the cursor writes the row
+    /// it is on when `id` is its entity, and as `set` does otherwise.
     pub const fn cursored_by(mut self, method: &'static str) -> NativeType {
         self.cursor = Some(method);
         self

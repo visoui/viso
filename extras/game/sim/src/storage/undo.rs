@@ -3,7 +3,9 @@
 //! Every row write appends the old record to a log first, with the row's
 //! stamp and its page's, so undo is O(writes): replaying the log backwards
 //! restores each row's earliest value, stamps included, without marking
-//! which rows were seen. An `update` writes its results into fresh pages
+//! which rows were seen. A write to a page another table or revision holds
+//! copies it anyway: the page it leaves is logged whole instead, and later
+//! writes to the copy log nothing. An `update` writes its results into fresh pages
 //! and swaps them in once every row is done, logging the pages it replaced;
 //! a fault before the swap drops the fresh pages. Events sent and resources
 //! written are logged by the queue's length and the resource's old value.
@@ -14,7 +16,7 @@ use alloc::vec::Vec;
 use super::layout::{FieldKind, FieldType, Layout, same_fields, valid_record};
 use super::page::PageRef;
 use super::store::ResourceSlot;
-use super::table::{Column, Table};
+use super::table::Table;
 use super::{Component, ComponentId, EventId, Resource, ResourceId, Stamp, Store};
 use crate::EntityId;
 
@@ -83,7 +85,6 @@ unsafe impl Send for UpdatePage {}
 unsafe impl Sync for UpdatePage {}
 
 /// A hook's log, kept between hooks for its buffers.
-#[derive(Default)]
 pub struct UndoLog {
     entries: Vec<Undo>,
     bytes: Vec<u8>,
@@ -95,11 +96,44 @@ pub struct UndoLog {
     fresh: Vec<Fresh>,
     /// The pages an update runs.
     pages: Vec<UpdatePage>,
+    /// Some of the pages logged whole (table, column, page), the latest
+    /// last: a write to one logs nothing more.
+    paged: [(u32, u32, u32); PAGED],
+}
+
+/// The pages logged whole a log remembers.
+const PAGED: usize = 4;
+
+/// No page.
+const NO_PAGE: (u32, u32, u32) = (u32::MAX, u32::MAX, u32::MAX);
+
+impl Default for UndoLog {
+    fn default() -> UndoLog {
+        UndoLog {
+            entries: Vec::new(),
+            bytes: Vec::new(),
+            events: Vec::new(),
+            resources: Vec::new(),
+            fresh: Vec::new(),
+            pages: Vec::new(),
+            paged: [NO_PAGE; PAGED],
+        }
+    }
 }
 
 impl UndoLog {
     pub fn new() -> UndoLog {
         UndoLog::default()
+    }
+
+    /// Whether page `key` is logged whole.
+    fn is_paged(&self, key: (u32, u32, u32)) -> bool {
+        self.paged.contains(&key)
+    }
+
+    fn remember_paged(&mut self, key: (u32, u32, u32)) {
+        self.paged.copy_within(1.., 0);
+        self.paged[PAGED - 1] = key;
     }
 
     /// The writes logged.
@@ -118,6 +152,7 @@ impl UndoLog {
         self.resources.clear();
         self.fresh.clear();
         self.pages.clear();
+        self.paged = [NO_PAGE; PAGED];
     }
 }
 
@@ -152,12 +187,6 @@ impl Store {
 }
 
 impl<'a> Txn<'a> {
-    /// Column `column` of `table` for a write: the table's region becomes
-    /// the store's own.
-    fn column(&mut self, table: u32, column: usize) -> &mut Column {
-        self.store.tables[table as usize].cell_mut(column)
-    }
-
     /// Where `id`'s record of `c` is: its table, column and row.
     fn locate(&self, id: EntityId, c: ComponentId) -> Option<(u32, usize, u32)> {
         let (t, row) = self.store.directory.get(id)?;
@@ -165,46 +194,61 @@ impl<'a> Txn<'a> {
         Some((t, column, row))
     }
 
-    /// Row `row` of `column` for a write, its old record logged.
+    /// Row `row` of `column` for a write, what it held logged: its page
+    /// whole when another table or revision holds the page (the write
+    /// copies it anyway, and leaves it as it was), else the row's record;
+    /// nothing when the page is logged whole already. The row is stamped
+    /// when its column is tracked: a caller writes only a record that
+    /// changes.
     fn row_for_write(&mut self, t: u32, column: usize, row: u32) -> *mut u8 {
-        let store = &*self.store;
-        let table = &store.tables[t as usize];
+        let table = &self.store.tables[t as usize];
         let (p, r) = table.split(row);
         let size = table.meta.columns[column].1 as usize;
-        let at = self.log.bytes.len();
-        // SAFETY: the row is a written record of `size` bytes.
-        let old = unsafe { core::slice::from_raw_parts(table.row_ptr(column, row), size) };
-        self.log.bytes.extend_from_slice(old);
-        self.log.entries.push(Undo::Row {
-            table: t,
-            column: column as u32,
-            row,
-            at: at as u32,
-            size: size as u32,
-            row_stamp: table.row_stamps(column, p).map(|s| s[r]),
-            page: table.column_page(column, p).stamp(),
-        });
+        let key = (t, column as u32, p as u32);
         let stamp = self.stamp;
-        let mut page = self.column(t, column).page_mut(p, stamp);
+        let log = &mut *self.log;
+        let col = self.store.tables[t as usize].cell_mut(column);
+        // The column's page table is the store's own now: a page it shares
+        // is one a revision or a cursor holds too.
+        let page = col.pages.get_mut(p);
+        if !log.is_paged(key) {
+            if page.is_shared() {
+                log.entries.push(Undo::Page {
+                    table: t,
+                    column: column as u32,
+                    p: p as u32,
+                    records: page.clone(),
+                    stamps: col.tracked.then(|| col.stamps.as_slice()[p].clone()),
+                });
+                log.remember_paged(key);
+            } else {
+                let at = log.bytes.len();
+                // SAFETY: row `r` of the page is a written record of `size`
+                // bytes.
+                let old = unsafe { core::slice::from_raw_parts(page.ptr().add(r * size), size) };
+                log.bytes.extend_from_slice(old);
+                // SAFETY: a tracked column's stamp page has room for `R`
+                // stamps, row `r`'s written.
+                let row_stamp = col
+                    .tracked
+                    .then(|| unsafe { *col.stamps.as_slice()[p].ptr().cast::<Stamp>().add(r) });
+                log.entries.push(Undo::Row {
+                    table: t,
+                    column: column as u32,
+                    row,
+                    at: at as u32,
+                    size: size as u32,
+                    row_stamp,
+                    page: page.stamp(),
+                });
+            }
+        }
         // SAFETY: row `r` of the page.
-        unsafe { page.ptr_mut().add(r * size) }
-    }
-
-    /// Stamps row `row` of a tracked `column` if its record now differs
-    /// from `old`.
-    fn settle(&mut self, t: u32, column: usize, row: u32, layout: &Layout, old: *const u8) {
-        let store = &*self.store;
-        let table = &store.tables[t as usize];
-        if !table.is_tracked(column) {
-            return;
+        let dst = unsafe { col.page_mut(p, stamp).ptr_mut().add(r * size) };
+        if col.tracked {
+            col.mark(p, r, stamp);
         }
-        // SAFETY: both are records of the layout.
-        if unsafe { same_fields(layout, old, table.row_ptr(column, row)) } {
-            return;
-        }
-        let (p, r) = table.split(row);
-        let stamp = self.stamp;
-        self.column(t, column).mark(p, r, stamp);
+        dst
     }
 
     /// Sets `id`'s `c` to the record `bytes`; false if `id` lacks it or the
@@ -221,6 +265,43 @@ impl<'a> Txn<'a> {
         let Some((t, column, row)) = self.locate(id, c) else {
             return false;
         };
+        self.set_located(t, column, row, layout, bytes);
+        true
+    }
+
+    /// Sets `id`'s `c` to the record `bytes`, as [`set_record`]
+    /// (Txn::set_record) does, looking first at row `row` of table `t`: a
+    /// cursor knows where the row it is on is.
+    pub fn set_record_at(
+        &mut self,
+        t: u32,
+        row: u32,
+        id: EntityId,
+        c: ComponentId,
+        bytes: &[u8],
+    ) -> bool {
+        let at = self.store.tables.get(t as usize).and_then(|table| {
+            if row >= table.len() {
+                return None;
+            }
+            let (p, r) = table.split(row);
+            (table.entities(p)[r] == id).then_some(table.meta.column(c)?)
+        });
+        let Some(column) = at else {
+            return self.set_record(id, c, bytes);
+        };
+        // SAFETY: as in `set_record`.
+        let layout = unsafe { &*Arc::as_ptr(&self.store.registry) }.layout(c);
+        if !valid_record(layout, bytes) {
+            return false;
+        }
+        self.set_located(t, column, row, layout, bytes);
+        true
+    }
+
+    /// Sets row `row` of `column` of table `t` to the record `bytes` of
+    /// `layout`.
+    fn set_located(&mut self, t: u32, column: usize, row: u32, layout: &Layout, bytes: &[u8]) {
         // An unchanged record is no write: its page is not copied or stamped.
         // SAFETY: both are records of the layout.
         if unsafe {
@@ -230,15 +311,11 @@ impl<'a> Txn<'a> {
                 self.store.tables[t as usize].row_ptr(column, row),
             )
         } {
-            return true;
+            return;
         }
         let dst = self.row_for_write(t, column, row);
-        let old = self.log.bytes.len() - bytes.len();
-        // SAFETY: a record of `c`.
+        // SAFETY: a record of the column's layout.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
-        let old = self.log.bytes[old..].as_ptr();
-        self.settle(t, column, row, layout, old);
-        true
     }
 
     /// Writes `id`'s `T`, component `c`, through `f`; `None` if `id` lacks
@@ -280,11 +357,8 @@ impl<'a> Txn<'a> {
             return Some(out);
         }
         let dst = self.row_for_write(t, column, row).cast::<T>();
-        let old = self.log.bytes.len() - core::mem::size_of::<T>();
         // SAFETY: the row is a written record of `T`, aligned.
         unsafe { dst.write(value) };
-        let old = self.log.bytes[old..].as_ptr();
-        self.settle(t, column, row, layout, old);
         Some(out)
     }
 
@@ -320,12 +394,8 @@ impl<'a> Txn<'a> {
             return true;
         }
         let dst = self.row_for_write(t, column, row);
-        let size = layout.size as usize;
-        let old = self.log.bytes.len() - size;
         // SAFETY: the field is an `F`, aligned for its kind.
         unsafe { dst.add(offset).cast::<F>().write(value) };
-        let old = self.log.bytes[old..].as_ptr();
-        self.settle(t, column, row, layout, old);
         true
     }
 
@@ -711,6 +781,18 @@ impl<'a> Txn<'a> {
             });
         }
         Ok(())
+    }
+
+    /// The writes logged so far.
+    #[cfg(test)]
+    pub(crate) fn logged(&self) -> usize {
+        self.log.entries.len()
+    }
+
+    /// The store as written so far.
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &Store {
+        self.store
     }
 
     /// Keeps the writes.

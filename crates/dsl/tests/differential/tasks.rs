@@ -65,21 +65,21 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
         match pc {
             0 => {
                 t!(vm, 0, 0, rt::tick(vm));
-                r0 = t!(vm, 0, 1, rt::load_state(vm, inst, 0));
+                { let v = t!(vm, 0, 1, rt::load_state(vm, inst, 0)); rt::put(&mut r0, v); }
                 t!(vm, 0, 1, rt::tick(vm));
-                r1 = t!(vm, 0, 2, rt::closure(vm, 13, Box::from([])));
+                { let v = t!(vm, 0, 2, rt::closure(vm, 13, Box::from([]))); rt::put(&mut r1, v); }
                 t!(vm, 0, 2, rt::tick(vm));
                 t!(vm, 0, 3, rt::start(vm, 7, Box::from([r0.clone()]), Some(r1.clone()), None, 0, 0, 0));
                 t!(vm, 0, 3, rt::tick(vm));
-                r2 = Value::Int(1);
+                { let v = Value::Int(1); rt::put(&mut r2, v); }
                 t!(vm, 0, 4, rt::tick(vm));
-                r3 = t!(vm, 0, 5, rt::load_state(vm, inst, 0));
+                { let v = t!(vm, 0, 5, rt::load_state(vm, inst, 0)); rt::put(&mut r3, v); }
                 t!(vm, 0, 5, rt::tick(vm));
-                r4 = Value::Int(t!(vm, 0, 6, t!(vm, 0, 6, rt::int(&r3)).checked_add(t!(vm, 0, 6, rt::int(&r2))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 0, 6, t!(vm, 0, 6, rt::int(&r3)).checked_add(t!(vm, 0, 6, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r4, v); }
                 t!(vm, 0, 6, rt::tick(vm));
                 t!(vm, 0, 7, rt::store_state(vm, inst, 0, r4.clone()));
                 t!(vm, 0, 7, rt::tick(vm));
-                r5 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r5, v); }
                 t!(vm, 0, 8, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r5)));
             }
@@ -102,17 +102,17 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
         match pc {
             0 => {
                 t!(vm, 1, 0, rt::tick(vm));
-                r1 = t!(vm, 1, 1, rt::closure(vm, 14, Box::from([r0.clone()])));
+                { let v = t!(vm, 1, 1, rt::closure(vm, 14, Box::from([r0.clone()]))); rt::put(&mut r1, v); }
                 t!(vm, 1, 1, rt::tick(vm));
                 t!(vm, 1, 2, rt::start(vm, 6, Box::from([]), Some(r1.clone()), None, 0, 4294967295, 0));
                 t!(vm, 1, 2, rt::tick(vm));
                 t!(vm, 1, 3, rt::start(vm, 8, Box::from([r0.clone()]), None, None, 0, 4294967295, 0));
                 t!(vm, 1, 3, rt::tick(vm));
-                r2 = t!(vm, 1, 4, rt::display(vm, DisplayKind::Signed, &r0));
+                { let v = t!(vm, 1, 4, rt::display(vm, DisplayKind::Signed, &r0)); rt::put(&mut r2, v); }
                 t!(vm, 1, 4, rt::tick(vm));
                 t!(vm, 1, 5, rt::store_state(vm, inst, 2, r2.clone()));
                 t!(vm, 1, 5, rt::tick(vm));
-                r3 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r3, v); }
                 t!(vm, 1, 6, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 1, std::mem::take(&mut r3)));
             }
@@ -133,7 +133,7 @@ fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
         match pc {
             0 => {
                 t!(vm, 2, 0, rt::tick(vm));
-                r0 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r0, v); }
                 t!(vm, 2, 1, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 2, std::mem::take(&mut r0)));
             }
@@ -154,7 +154,7 @@ fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
         match pc {
             0 => {
                 t!(vm, 3, 0, rt::tick(vm));
-                r0 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r0, v); }
                 t!(vm, 3, 1, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 3, std::mem::take(&mut r0)));
             }
@@ -177,7 +177,7 @@ fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
         match pc {
             0 => {
                 t!(vm, 4, 0, rt::tick(vm));
-                r0 = k[0].clone();
+                { let v = k[0].clone(); rt::put(&mut r0, v); }
                 t!(vm, 4, 1, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 4, std::mem::take(&mut r0)));
             }
@@ -198,7 +198,7 @@ fn c5(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
         match pc {
             0 => {
                 t!(vm, 5, 0, rt::tick(vm));
-                r0 = t!(vm, 5, 1, rt::load_state(vm, inst, 2));
+                { let v = t!(vm, 5, 1, rt::load_state(vm, inst, 2)); rt::put(&mut r0, v); }
                 t!(vm, 5, 1, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 5, std::mem::take(&mut r0)));
             }
@@ -217,7 +217,7 @@ fn t6(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
         match f.pc {
             0 => {
                 t!(vm, 6, 0, rt::tick(vm));
-                f.regs[0] = Value::Float(f64::from_bits(0x3ff0000000000000));
+                { let v = Value::Float(f64::from_bits(0x3ff0000000000000)); rt::put(&mut f.regs[0], v); }
                 t!(vm, 6, 1, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(f.regs[0].clone()); let (v, awaits) = t!(vm, 6, 2, rt::native_task(vm, 0, a)); f.regs[1] = v; if awaits { f.dst = 1; f.pc = 2; return Ok(Poll::Pending); } }
                 f.pc = 2;
@@ -225,7 +225,7 @@ fn t6(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
             }
             2 => {
                 t!(vm, 6, 2, rt::tick(vm));
-                f.regs[2] = Value::Int(3);
+                { let v = Value::Int(3); rt::put(&mut f.regs[2], v); }
                 t!(vm, 6, 3, rt::tick(vm));
                 return Ok(Poll::Ready(rt::ret(vm, inst, 6, std::mem::take(&mut f.regs[2]))));
             }
@@ -242,7 +242,7 @@ fn t7(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
         match f.pc {
             0 => {
                 t!(vm, 7, 0, rt::tick(vm));
-                f.regs[1] = Value::Float(f64::from_bits(0x3ff0000000000000));
+                { let v = Value::Float(f64::from_bits(0x3ff0000000000000)); rt::put(&mut f.regs[1], v); }
                 t!(vm, 7, 1, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(f.regs[1].clone()); let (v, awaits) = t!(vm, 7, 2, rt::native_task(vm, 0, a)); f.regs[2] = v; if awaits { f.dst = 2; f.pc = 2; return Ok(Poll::Pending); } }
                 f.pc = 2;
@@ -250,33 +250,33 @@ fn t7(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
             }
             2 => {
                 t!(vm, 7, 2, rt::tick(vm));
-                f.regs[4] = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut f.regs[4], v); }
                 t!(vm, 7, 3, rt::tick(vm));
-                f.regs[5] = Value::bool(t!(vm, 7, 4, rt::int(&f.regs[0])) < t!(vm, 7, 4, rt::int(&f.regs[4])));
+                { let v = Value::bool(t!(vm, 7, 4, rt::int(&f.regs[0])) < t!(vm, 7, 4, rt::int(&f.regs[4]))); rt::put(&mut f.regs[5], v); }
                 t!(vm, 7, 4, rt::tick(vm));
                 f.pc = if t!(vm, 7, 5, rt::int(&f.regs[5])) == 0 { 9 } else { 5 };
                 continue;
             }
             5 => {
                 t!(vm, 7, 5, rt::tick(vm));
-                f.regs[6] = k[1].clone();
+                { let v = k[1].clone(); rt::put(&mut f.regs[6], v); }
                 t!(vm, 7, 6, rt::tick(vm));
-                f.regs[7] = t!(vm, 7, 7, rt::make(vm, 1, [f.regs[6].clone()]));
+                { let v = t!(vm, 7, 7, rt::make(vm, 1, [f.regs[6].clone()])); rt::put(&mut f.regs[7], v); }
                 t!(vm, 7, 7, rt::tick(vm));
-                f.regs[3] = f.regs[7].clone();
+                { let v = f.regs[7].clone(); rt::put(&mut f.regs[3], v); }
                 t!(vm, 7, 8, rt::tick(vm));
                 f.pc = 13;
                 continue;
             }
             9 => {
                 t!(vm, 7, 9, rt::tick(vm));
-                f.regs[8] = Value::Int(2);
+                { let v = Value::Int(2); rt::put(&mut f.regs[8], v); }
                 t!(vm, 7, 10, rt::tick(vm));
-                f.regs[9] = Value::Int(t!(vm, 7, 11, t!(vm, 7, 11, rt::int(&f.regs[0])).checked_mul(t!(vm, 7, 11, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 7, 11, t!(vm, 7, 11, rt::int(&f.regs[0])).checked_mul(t!(vm, 7, 11, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[9], v); }
                 t!(vm, 7, 11, rt::tick(vm));
-                f.regs[10] = t!(vm, 7, 12, rt::make(vm, 0, [f.regs[9].clone()]));
+                { let v = t!(vm, 7, 12, rt::make(vm, 0, [f.regs[9].clone()])); rt::put(&mut f.regs[10], v); }
                 t!(vm, 7, 12, rt::tick(vm));
-                f.regs[3] = f.regs[10].clone();
+                { let v = f.regs[10].clone(); rt::put(&mut f.regs[3], v); }
                 f.pc = 13;
                 continue;
             }
@@ -295,22 +295,22 @@ fn t8(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
         match f.pc {
             0 => {
                 t!(vm, 8, 0, rt::tick(vm));
-                f.regs[1] = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut f.regs[1], v); }
                 t!(vm, 8, 1, rt::tick(vm));
-                f.regs[2] = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut f.regs[2], v); }
                 f.pc = 2;
                 continue;
             }
             2 => {
                 t!(vm, 8, 2, rt::tick(vm));
-                f.regs[3] = Value::bool(t!(vm, 8, 3, rt::int(&f.regs[1])) < t!(vm, 8, 3, rt::int(&f.regs[0])));
+                { let v = Value::bool(t!(vm, 8, 3, rt::int(&f.regs[1])) < t!(vm, 8, 3, rt::int(&f.regs[0]))); rt::put(&mut f.regs[3], v); }
                 t!(vm, 8, 3, rt::tick(vm));
                 f.pc = if t!(vm, 8, 4, rt::int(&f.regs[3])) == 0 { 13 } else { 4 };
                 continue;
             }
             4 => {
                 t!(vm, 8, 4, rt::tick(vm));
-                f.regs[4] = Value::Float(f64::from_bits(0x3ff0000000000000));
+                { let v = Value::Float(f64::from_bits(0x3ff0000000000000)); rt::put(&mut f.regs[4], v); }
                 t!(vm, 8, 5, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(f.regs[4].clone()); let (v, awaits) = t!(vm, 8, 6, rt::native_task(vm, 0, a)); f.regs[5] = v; if awaits { f.dst = 5; f.pc = 6; return Ok(Poll::Pending); } }
                 f.pc = 6;
@@ -318,17 +318,17 @@ fn t8(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
             }
             6 => {
                 t!(vm, 8, 6, rt::tick(vm));
-                f.regs[6] = Value::Int(t!(vm, 8, 7, t!(vm, 8, 7, rt::int(&f.regs[1])).checked_mul(t!(vm, 8, 7, rt::int(&f.regs[1]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 8, 7, t!(vm, 8, 7, rt::int(&f.regs[1])).checked_mul(t!(vm, 8, 7, rt::int(&f.regs[1]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[6], v); }
                 t!(vm, 8, 7, rt::tick(vm));
-                f.regs[7] = Value::Int(t!(vm, 8, 8, t!(vm, 8, 8, rt::int(&f.regs[2])).checked_add(t!(vm, 8, 8, rt::int(&f.regs[6]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 8, 8, t!(vm, 8, 8, rt::int(&f.regs[2])).checked_add(t!(vm, 8, 8, rt::int(&f.regs[6]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[7], v); }
                 t!(vm, 8, 8, rt::tick(vm));
-                f.regs[2] = f.regs[7].clone();
+                { let v = f.regs[7].clone(); rt::put(&mut f.regs[2], v); }
                 t!(vm, 8, 9, rt::tick(vm));
-                f.regs[8] = Value::Int(1);
+                { let v = Value::Int(1); rt::put(&mut f.regs[8], v); }
                 t!(vm, 8, 10, rt::tick(vm));
-                f.regs[9] = Value::Int(t!(vm, 8, 11, t!(vm, 8, 11, rt::int(&f.regs[1])).checked_add(t!(vm, 8, 11, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 8, 11, t!(vm, 8, 11, rt::int(&f.regs[1])).checked_add(t!(vm, 8, 11, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[9], v); }
                 t!(vm, 8, 11, rt::tick(vm));
-                f.regs[1] = f.regs[9].clone();
+                { let v = f.regs[9].clone(); rt::put(&mut f.regs[1], v); }
                 t!(vm, 8, 12, rt::tick(vm));
                 f.pc = 2;
                 continue;
@@ -350,7 +350,7 @@ fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
         match pc {
             0 => {
                 t!(vm, 9, 0, rt::tick(vm));
-                r2 = Value::Int(t!(vm, 9, 1, t!(vm, 9, 1, rt::int(&r0)).checked_add(t!(vm, 9, 1, rt::int(&r1))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 9, 1, t!(vm, 9, 1, rt::int(&r0)).checked_add(t!(vm, 9, 1, rt::int(&r1))).ok_or(FaultKind::Overflow))); rt::put(&mut r2, v); }
                 t!(vm, 9, 1, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 9, std::mem::take(&mut r2)));
             }
@@ -391,7 +391,7 @@ fn t10(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Res
             }
             2 => {
                 t!(vm, 10, 2, rt::tick(vm));
-                f.regs[3] = t!(vm, 10, 3, rt::closure(vm, 9, Box::from([f.regs[1].clone()])));
+                { let v = t!(vm, 10, 3, rt::closure(vm, 9, Box::from([f.regs[1].clone()]))); rt::put(&mut f.regs[3], v); }
                 f.pc = 3;
                 continue;
             }
@@ -421,7 +421,7 @@ fn t11(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Res
         match f.pc {
             0 => {
                 t!(vm, 11, 0, rt::tick(vm));
-                f.regs[1] = Value::Float(f64::from_bits(0x3ff0000000000000));
+                { let v = Value::Float(f64::from_bits(0x3ff0000000000000)); rt::put(&mut f.regs[1], v); }
                 t!(vm, 11, 1, rt::tick(vm));
                 { let mut a = rt::scratch(vm); a.push(f.regs[1].clone()); let (v, awaits) = t!(vm, 11, 2, rt::native_task(vm, 0, a)); f.regs[2] = v; if awaits { f.dst = 2; f.pc = 2; return Ok(Poll::Pending); } }
                 f.pc = 2;
@@ -429,19 +429,19 @@ fn t11(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Res
             }
             2 => {
                 t!(vm, 11, 2, rt::tick(vm));
-                f.regs[3] = Value::Int(1);
+                { let v = Value::Int(1); rt::put(&mut f.regs[3], v); }
                 t!(vm, 11, 3, rt::tick(vm));
-                f.regs[4] = Value::Int(2);
+                { let v = Value::Int(2); rt::put(&mut f.regs[4], v); }
                 t!(vm, 11, 4, rt::tick(vm));
-                f.regs[5] = Value::Int(3);
+                { let v = Value::Int(3); rt::put(&mut f.regs[5], v); }
                 t!(vm, 11, 5, rt::tick(vm));
-                f.regs[6] = t!(vm, 11, 6, rt::list(vm, vec![f.regs[3].clone(), f.regs[4].clone(), f.regs[5].clone()]));
+                { let v = t!(vm, 11, 6, rt::list(vm, vec![f.regs[3].clone(), f.regs[4].clone(), f.regs[5].clone()])); rt::put(&mut f.regs[6], v); }
                 t!(vm, 11, 6, rt::tick(vm));
-                f.regs[7] = t!(vm, 11, 7, rt::index(vm, &f.regs[6], &f.regs[0]));
+                { let v = t!(vm, 11, 7, rt::index(vm, &f.regs[6], &f.regs[0])); rt::put(&mut f.regs[7], v); }
                 t!(vm, 11, 7, rt::tick(vm));
-                f.regs[8] = Value::Int(9223372036854775807);
+                { let v = Value::Int(9223372036854775807); rt::put(&mut f.regs[8], v); }
                 t!(vm, 11, 8, rt::tick(vm));
-                f.regs[9] = Value::Int(t!(vm, 11, 9, t!(vm, 11, 9, rt::int(&f.regs[7])).checked_mul(t!(vm, 11, 9, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 11, 9, t!(vm, 11, 9, rt::int(&f.regs[7])).checked_mul(t!(vm, 11, 9, rt::int(&f.regs[8]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[9], v); }
                 t!(vm, 11, 9, rt::tick(vm));
                 return Ok(Poll::Ready(rt::ret(vm, inst, 11, std::mem::take(&mut f.regs[9]))));
             }
@@ -456,9 +456,9 @@ fn t12(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Res
         match f.pc {
             0 => {
                 t!(vm, 12, 0, rt::tick(vm));
-                f.regs[1] = Value::Int(1);
+                { let v = Value::Int(1); rt::put(&mut f.regs[1], v); }
                 t!(vm, 12, 1, rt::tick(vm));
-                f.regs[2] = Value::Int(t!(vm, 12, 2, t!(vm, 12, 2, rt::int(&f.regs[0])).checked_add(t!(vm, 12, 2, rt::int(&f.regs[1]))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 12, 2, t!(vm, 12, 2, rt::int(&f.regs[0])).checked_add(t!(vm, 12, 2, rt::int(&f.regs[1]))).ok_or(FaultKind::Overflow))); rt::put(&mut f.regs[2], v); }
                 t!(vm, 12, 2, rt::tick(vm));
                 return Ok(Poll::Ready(rt::ret(vm, inst, 12, std::mem::take(&mut f.regs[2]))));
             }
@@ -479,28 +479,28 @@ fn c13(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
         match pc {
             0 => {
                 t!(vm, 13, 0, rt::tick(vm));
-                r1 = t!(vm, 13, 1, rt::tag(&r0));
+                { let v = t!(vm, 13, 1, rt::tag(&r0)); rt::put(&mut r1, v); }
                 t!(vm, 13, 1, rt::tick(vm));
                 pc = if t!(vm, 13, 2, rt::int(&r1)) != 0 { 6 } else { 2 };
                 continue;
             }
             2 => {
                 t!(vm, 13, 2, rt::tick(vm));
-                r2 = t!(vm, 13, 3, rt::field(&r0, 0));
+                { let v = t!(vm, 13, 3, rt::field(&r0, 0)); rt::put(&mut r2, v); }
                 t!(vm, 13, 3, rt::tick(vm));
                 t!(vm, 13, 4, rt::store_state(vm, inst, 1, r2.clone()));
                 t!(vm, 13, 4, rt::tick(vm));
-                r3 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r3, v); }
                 t!(vm, 13, 5, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 13, std::mem::take(&mut r3)));
             }
             6 => {
                 t!(vm, 13, 6, rt::tick(vm));
-                r4 = t!(vm, 13, 7, rt::field(&r0, 0));
+                { let v = t!(vm, 13, 7, rt::field(&r0, 0)); rt::put(&mut r4, v); }
                 t!(vm, 13, 7, rt::tick(vm));
                 t!(vm, 13, 8, rt::store_state(vm, inst, 2, r4.clone()));
                 t!(vm, 13, 8, rt::tick(vm));
-                r5 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r5, v); }
                 t!(vm, 13, 9, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 13, std::mem::take(&mut r5)));
             }
@@ -524,15 +524,15 @@ fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Va
         match pc {
             0 => {
                 t!(vm, 14, 0, rt::tick(vm));
-                r2 = Value::Int(t!(vm, 14, 1, t!(vm, 14, 1, rt::int(&r0)).checked_add(t!(vm, 14, 1, rt::int(&r1))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 14, 1, t!(vm, 14, 1, rt::int(&r0)).checked_add(t!(vm, 14, 1, rt::int(&r1))).ok_or(FaultKind::Overflow))); rt::put(&mut r2, v); }
                 t!(vm, 14, 1, rt::tick(vm));
-                r3 = t!(vm, 14, 2, rt::load_state(vm, inst, 1));
+                { let v = t!(vm, 14, 2, rt::load_state(vm, inst, 1)); rt::put(&mut r3, v); }
                 t!(vm, 14, 2, rt::tick(vm));
-                r4 = Value::Int(t!(vm, 14, 3, t!(vm, 14, 3, rt::int(&r3)).checked_add(t!(vm, 14, 3, rt::int(&r2))).ok_or(FaultKind::Overflow)));
+                { let v = Value::Int(t!(vm, 14, 3, t!(vm, 14, 3, rt::int(&r3)).checked_add(t!(vm, 14, 3, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r4, v); }
                 t!(vm, 14, 3, rt::tick(vm));
                 t!(vm, 14, 4, rt::store_state(vm, inst, 1, r4.clone()));
                 t!(vm, 14, 4, rt::tick(vm));
-                r5 = Value::Int(0);
+                { let v = Value::Int(0); rt::put(&mut r5, v); }
                 t!(vm, 14, 5, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 14, std::mem::take(&mut r5)));
             }

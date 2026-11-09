@@ -2084,21 +2084,24 @@ impl Vm {
     /// Calls native import `import` with `args`, gathered into the native
     /// call scratch, which it gives back.
     fn call_import(&mut self, import: usize, mut args: Vec<Value>) -> Step<Value> {
-        let module = Rc::clone(&self.module);
-        let path = &module.natives()[import].path;
+        // Its path names it in a fault, the only place it is read.
+        let path = |vm: &Vm| vm.module.natives()[import].path.clone();
         let Some(Linked { function, denied }) = self.linked[import] else {
+            let path = path(self);
             return self.trap(
                 FaultKind::Unsupported,
                 format!("native `{path}` is not linked"),
             );
         };
         if let Some(capability) = denied {
+            let path = path(self);
             return self.trap(
                 FaultKind::CapabilityDenied,
                 format!("native `{path}` requires capability `{capability}`, which is not granted"),
             );
         }
         if function.thread == ThreadDomain::Worker {
+            let path = path(self);
             return self.trap(
                 FaultKind::Unsupported,
                 format!("native `{path}` runs on a worker thread, which this interpreter does not provide"),
@@ -2141,6 +2144,7 @@ impl Vm {
         }
         self.fuel -= spent;
         if pending.is_some() && function.kind != NativeKind::Task {
+            let path = path(self);
             return self.trap(
                 FaultKind::Internal,
                 format!("native `{path}` suspended, but it is no task"),
@@ -2150,15 +2154,23 @@ impl Vm {
             self.awaiting = pending;
         }
         match result {
+            // What an internal native returns is the compiler's own, made
+            // once and handed back again (a cursor's row): no allocation of
+            // the call's.
+            Ok(Ok(value)) if function.internal => Ok(value),
             Ok(Ok(value)) => {
                 self.charge(value.heap_bytes())?;
                 Ok(value)
             }
-            Ok(Err(error)) => self.trap(
-                FaultKind::NativeFailure,
-                format!("native `{path}` failed: {error}"),
-            ),
+            Ok(Err(error)) => {
+                let path = path(self);
+                self.trap(
+                    FaultKind::NativeFailure,
+                    format!("native `{path}` failed: {error}"),
+                )
+            }
             Err(payload) => {
+                let path = path(self);
                 let reason = payload
                     .downcast_ref::<&str>()
                     .copied()

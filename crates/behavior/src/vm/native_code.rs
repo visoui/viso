@@ -409,6 +409,18 @@ pub fn scratch(vm: &mut Vm) -> Vec<Value> {
     args
 }
 
+/// Stores `value` in the register `slot`. What the register held is
+/// dropped; one holding no heap part, the common case, needs no call for it.
+#[inline(always)]
+pub fn put(slot: &mut Value, value: Value) {
+    if matches!(slot, Value::Nil | Value::Int(_) | Value::Float(_)) {
+        // SAFETY: the value replaced owns nothing to drop.
+        unsafe { core::ptr::write(slot, value) }
+    } else {
+        *slot = value;
+    }
+}
+
 /// Calls native import `import` with `args`, gathered into [`scratch`].
 #[inline]
 pub fn native(vm: &mut Vm, import: u32, args: Vec<Value>) -> Step<Value> {

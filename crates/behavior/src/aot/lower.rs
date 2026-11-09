@@ -538,18 +538,31 @@ impl Lower<'_> {
             Op::Const { dst, index } => {
                 let value = &code.consts[index as usize];
                 let expr = literal(value).unwrap_or_else(|| format!("k[{index}].clone()"));
-                line(format!("{} = {expr};", r(dst.into())));
+                line(format!(
+                    "{{ let v = {expr}; rt::put(&mut {0}, v); }}",
+                    r(dst.into())
+                ));
             }
-            Op::Int { dst, value } => line(format!("{} = Value::Int({value});", r(dst.into()))),
-            Op::Nil { dst } => line(format!("{} = Value::Nil;", r(dst.into()))),
+            Op::Int { dst, value } => line(format!(
+                "{{ let v = Value::Int({value}); rt::put(&mut {0}, v); }}",
+                r(dst.into())
+            )),
+            Op::Nil { dst } => line(format!(
+                "{{ let v = Value::Nil; rt::put(&mut {0}, v); }}",
+                r(dst.into())
+            )),
             Op::Move { dst, src } => {
                 if dst != src {
-                    line(format!("{} = {}.clone();", r(dst.into()), r(src.into())));
+                    line(format!(
+                        "{{ let v = {1}.clone(); rt::put(&mut {0}, v); }}",
+                        r(dst.into()),
+                        r(src.into())
+                    ));
                 }
             }
             Op::LoadState { dst, slot } => {
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::load_state(vm, inst, {slot})"))
                 ));
@@ -563,7 +576,7 @@ impl Lower<'_> {
             )),
             Op::LoadInput { dst, slot } => {
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::load_input(vm, inst, {slot})"))
                 ));
@@ -575,7 +588,7 @@ impl Lower<'_> {
                     _ => "checked_mul",
                 };
                 line(format!(
-                    "{} = Value::Int({});",
+                    "{{ let v = Value::Int({1}); rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "{}.{method}({}).ok_or(FaultKind::Overflow)",
@@ -591,7 +604,7 @@ impl Lower<'_> {
                     "<="
                 };
                 line(format!(
-                    "{} = Value::bool({} {cmp} {});",
+                    "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::int(&{})", r(a.into()))),
                     t(&format!("rt::int(&{})", r(b.into())))
@@ -608,7 +621,7 @@ impl Lower<'_> {
                     _ => "/",
                 };
                 line(format!(
-                    "{} = Value::Float({} {sym} {});",
+                    "{{ let v = Value::Float({1} {sym} {2}); rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::float(&{})", r(a.into()))),
                     t(&format!("rt::float(&{})", r(b.into())))
@@ -621,14 +634,14 @@ impl Lower<'_> {
                     "<="
                 };
                 line(format!(
-                    "{} = Value::bool({} {cmp} {});",
+                    "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::float(&{})", r(a.into()))),
                     t(&format!("rt::float(&{})", r(b.into())))
                 ));
             }
             Op::Arith { op, dst, a, b } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!(
                     "rt::arith(ArithOp::new(Arith::{:?}, Num::{:?}), &{}, &{})",
@@ -639,34 +652,34 @@ impl Lower<'_> {
                 ))
             )),
             Op::Eq { dst, a, b } => line(format!(
-                "{} = Value::bool({} == {});",
+                "{{ let v = Value::bool({1} == {2}); rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 r(a.into()),
                 r(b.into())
             )),
             Op::Ne { dst, a, b } => line(format!(
-                "{} = Value::bool({} != {});",
+                "{{ let v = Value::bool({1} != {2}); rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 r(a.into()),
                 r(b.into())
             )),
             Op::Neg { num, dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::neg(Num::{num:?}, &{})", r(src.into())))
             )),
             Op::Not { dst, src } => line(format!(
-                "{} = Value::bool({} == 0);",
+                "{{ let v = Value::bool({1} == 0); rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::int(&{})", r(src.into())))
             )),
             Op::BitNot { num, dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::bit_not(Num::{num:?}, &{})", r(src.into())))
             )),
             Op::Cast { from, to, dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!(
                     "rt::cast(Num::{from:?}, Num::{to:?}, &{})",
@@ -755,7 +768,7 @@ impl Lower<'_> {
                     return;
                 }
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::call_value(vm, inst, depth, &{}, &[{}])",
@@ -782,7 +795,7 @@ impl Lower<'_> {
                 } else {
                     let _ = write!(
                         s,
-                        "{} = {}; }}",
+                        "{{ let v = {1}; rt::put(&mut {0}, v); }} }}",
                         r(dst.into()),
                         t(&format!("rt::native(vm, {}, a)", e[0]))
                     );
@@ -793,7 +806,7 @@ impl Lower<'_> {
                 let e = ext(at);
                 let n = e[1] as usize;
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::closure(vm, {}, Box::from([{}]))",
@@ -806,7 +819,7 @@ impl Lower<'_> {
                 let e = ext(at);
                 let n = e[1] as usize;
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::make(vm, {}, [{}])",
@@ -819,7 +832,7 @@ impl Lower<'_> {
                 let e = ext(at);
                 let n = e[0] as usize;
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::list(vm, vec![{}])",
@@ -833,7 +846,7 @@ impl Lower<'_> {
                 let parts: Vec<String> =
                     e[1..1 + n].iter().map(|&x| format!("&{}", r(x))).collect();
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!("rt::concat(vm, &[{}])", parts.join(", ")))
                 ));
@@ -847,19 +860,19 @@ impl Lower<'_> {
                 }
                 let _ = write!(
                     s,
-                    "{} = {}; }}",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }} }}",
                     r(dst.into()),
                     t(&format!("rt::translate(vm, &{}, &{}, a)", r(e[0]), r(e[1])))
                 );
                 line(s);
             }
             Op::Field { dst, src, index } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::field(&{}, {index})", r(src.into())))
             )),
             Op::Index { dst, list, index } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!(
                     "rt::index(vm, &{}, &{})",
@@ -923,12 +936,12 @@ impl Lower<'_> {
                 t(&format!("rt::truncate(vm, &mut {}, &len)", r(list.into())))
             )),
             Op::Len { dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::len(&{})", r(src.into())))
             )),
             Op::Str { op, dst, a, b } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!(
                     "rt::string(vm, rt::StrOp::{op:?}, &{}, &{})",
@@ -937,12 +950,12 @@ impl Lower<'_> {
                 ))
             )),
             Op::Tag { dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!("rt::tag(&{})", r(src.into())))
             )),
             Op::IsNil { dst, src } => line(format!(
-                "{} = Value::bool({}.is_nil());",
+                "{{ let v = Value::bool({1}.is_nil()); rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 r(src.into())
             )),
@@ -1005,7 +1018,7 @@ impl Lower<'_> {
                 let e = ext(at);
                 let n = e[2] as usize;
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::node(vm, {}, &{}, Box::from([{}]))",
@@ -1041,7 +1054,7 @@ impl Lower<'_> {
                 ));
             }
             Op::Display { kind, dst, src } => line(format!(
-                "{} = {};",
+                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                 r(dst.into()),
                 t(&format!(
                     "rt::display(vm, DisplayKind::{kind:?}, &{})",
@@ -1053,7 +1066,7 @@ impl Lower<'_> {
                     .as_str()
                     .unwrap_or_default();
                 line(format!(
-                    "{} = {};",
+                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
                     r(dst.into()),
                     t(&format!(
                         "rt::display_dim(vm, &{}, {suffix:?})",

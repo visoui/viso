@@ -124,10 +124,16 @@ impl RecordLayout {
         let Value::Agg(agg) = value else {
             return Err(self.mismatch());
         };
-        if agg.fields.len() != self.layout.fields.len() {
+        self.write_fields(&agg.fields, out)
+    }
+
+    /// Writes the record of the field values `fields`, in declaration
+    /// order, into `out`, as long as the record: padding is left as it is.
+    pub(crate) fn write_fields(&self, fields: &[Value], out: &mut [u8]) -> Result<(), NativeError> {
+        if fields.len() != self.layout.fields.len() || out.len() != self.layout.size as usize {
             return Err(self.mismatch());
         }
-        for (f, v) in self.layout.fields.iter().zip(&agg.fields) {
+        for (f, v) in self.layout.fields.iter().zip(fields) {
             let at = &mut out[f.offset as usize..(f.offset + f.kind.size()) as usize];
             write_field(f.kind, v, at).ok_or_else(|| self.mismatch())?;
         }
@@ -432,23 +438,39 @@ impl GameWorld {
     /// Sets `id`'s component of record `key` to `value`: in place if it
     /// holds one, else at the commit.
     fn set_record(&self, key: usize, id: EntityId, value: &Value) -> Result<(), NativeError> {
-        let writer = self.writer()?;
         let record = self.component_ref(key)?;
         let (c, layout) = (record.0, &record.1);
         let mut bytes = self.scratch.take();
-        let done = layout.write(value, &mut bytes).and_then(|()| {
-            let in_place = self.with_txn(|txn| txn.set_record(id, c, &bytes));
-            if !in_place {
-                self.with_commands(writer, |commands| {
-                    commands
-                        .insert_record(id, c, &bytes)
-                        .map_err(|e| NativeError::new(format!("{e}")))
-                })?;
-            }
-            Ok(())
-        });
+        let done = layout
+            .write(value, &mut bytes)
+            .and_then(|()| self.set_bytes(c, id, &bytes, None));
         self.scratch.replace(bytes);
         done
+    }
+
+    /// Sets `id`'s `c` to the record `bytes`: in place if it holds one,
+    /// found at row `at` of its table when that row is `id`'s, else at the
+    /// commit.
+    pub(super) fn set_bytes(
+        &self,
+        c: ComponentId,
+        id: EntityId,
+        bytes: &[u8],
+        at: Option<(u32, u32)>,
+    ) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        let in_place = self.with_txn(|txn| match at {
+            Some((t, row)) => txn.set_record_at(t, row, id, c, bytes),
+            None => txn.set_record(id, c, bytes),
+        });
+        if !in_place {
+            self.with_commands(writer, |commands| {
+                commands
+                    .insert_record(id, c, bytes)
+                    .map_err(|e| NativeError::new(format!("{e}")))
+            })?;
+        }
+        Ok(())
     }
 
     /// Removes `id`'s component of record `key` at the commit.

@@ -204,6 +204,66 @@ export system Move implements Startup + FixedUpdate {
 }
 "#;
 
+/// A cursor loop's `set`s of its row's records: a record whole, one built
+/// in the call with its fields out of order, and, from a loop inside, one
+/// of a row that loop is not on.
+const SETS_BY_CURSOR: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        for (id, (p, s)) in frame.world.query::<(Pos, Spin)>() {
+            if s.n % 2 == 0 {
+                let q = Pos { x: p.x * 2.0f32, y: p.y }
+                frame.world.set(id, q)
+            } else {
+                frame.world.set(id, Pos { y: p.y + 1.0f32, x: p.x - 1.0f32 })
+            }
+            frame.world.set(id, Spin { at: s.at, rate: s.rate, on: s.on, n: s.n + 1 })
+            if s.n % 50 == 0 {
+                for (_, q) in frame.world.query::<Pos>() {
+                    if q.y > 0.6f32 {
+                        frame.world.set(id, Pos { x: q.x, y: q.y + 0.25f32 })
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+/// The same, through `each` and `get`.
+const SETS_BY_EACH: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        for (id, s) in frame.world.each::<Spin>() {
+            let p = match frame.world.get::<Pos>(id) {
+                Option::Some(p) => p,
+                Option::None => Pos { x: 0.0f32, y: 0.0f32 },
+            }
+            if s.n % 2 == 0 {
+                let q = Pos { x: p.x * 2.0f32, y: p.y }
+                frame.world.set(id, q)
+            } else {
+                frame.world.set(id, Pos { y: p.y + 1.0f32, x: p.x - 1.0f32 })
+            }
+            frame.world.set(id, Spin { at: s.at, rate: s.rate, on: s.on, n: s.n + 1 })
+            if s.n % 50 == 0 {
+                for (_, q) in frame.world.each::<Pos>() {
+                    if q.y > 0.6f32 {
+                        frame.world.set(id, Pos { x: q.x, y: q.y + 0.25f32 })
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
 fn origin() -> Origin {
     Origin {
         package: "app".to_owned(),
@@ -538,6 +598,49 @@ fn a_cursor_loop_reads_the_rows_as_the_loop_began() {
     let seen = records(&games[0].world().store(), "main::Seen");
     assert_eq!(seen.len(), 1);
     assert!(seen[0].1[0] > 200, "{seen:?}");
+}
+
+#[test]
+fn a_cursor_loop_sets_its_rows_through_the_cursor() {
+    let cursor = module(SETS_BY_CURSOR);
+    let imports: Vec<&str> = cursor.natives().iter().map(|n| &*n.path).collect();
+    for path in [
+        "viso::game::QueryCursor::set",
+        "viso::game::QueryCursor::put2",
+        "viso::game::QueryCursor::put4",
+    ] {
+        assert!(imports.contains(&path), "{path}: {imports:?}");
+    }
+    assert!(!imports.contains(&"viso::game::World::set"), "{imports:?}");
+    // It writes `Pos` and `Spin` and reads them: no more.
+    let system = &cursor.systems()[0];
+    let at = system
+        .hooks
+        .iter()
+        .position(|(_, chunk)| {
+            cursor.chunks()[*chunk as usize]
+                .name
+                .ends_with("fixed_update")
+        })
+        .expect("the hook");
+    let tick = &system.access[at];
+    assert!(!tick.all);
+    assert_eq!(tick.writes.len(), 2, "{tick:?}");
+    let mut games = [game(SETS_BY_CURSOR), game(SETS_BY_EACH)];
+    for _ in 0..6 {
+        for g in &mut games {
+            g.step(1);
+            faults(g);
+        }
+        for name in ["main::Pos", "main::Spin"] {
+            let a = records(&games[0].world().store(), name);
+            assert_eq!(a, records(&games[1].world().store(), name), "{name}");
+        }
+        assert_eq!(
+            games[0].world().store().hash(),
+            games[1].world().store().hash()
+        );
+    }
 }
 
 #[test]

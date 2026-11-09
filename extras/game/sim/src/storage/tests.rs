@@ -668,6 +668,52 @@ fn an_aborted_transaction_leaves_the_store_as_it_was() {
 }
 
 #[test]
+fn a_write_to_a_shared_page_logs_the_page_once_and_aborts_whole() {
+    let mut s = Store::new();
+    let ids: Vec<_> = (0..1500).map(|i| s.spawn(pos(i as f32))).collect();
+    let p = s.component::<Pos>().unwrap();
+    s.track(p);
+    let before = s.hash();
+    let encoded = s.encode();
+    let mut log = UndoLog::new();
+    // Unique pages: each row's record is logged.
+    let mut txn = s.transaction(&mut log, Stamp(20));
+    for &id in &ids[..100] {
+        assert!(txn.set_field(id, p, 0, Vec3::new(-1.0, 0.0, 0.0)));
+    }
+    assert_eq!(txn.logged(), 100);
+    txn.abort();
+    assert_eq!(s.hash(), before);
+    let held = s.clone();
+    let mut txn = s.transaction(&mut log, Stamp(20));
+    // Held by a revision: the page is logged whole, once.
+    for &id in &ids[..100] {
+        assert!(txn.set_field(id, p, 0, Vec3::new(-1.0, 0.0, 0.0)));
+    }
+    assert_eq!(txn.logged(), 1);
+    // The page is shared again mid-transaction: logged whole again, and
+    // the abort still finds every row as it began.
+    let mid = txn.store().clone();
+    for &id in &ids[..1500] {
+        assert!(txn.set_field(id, p, 0, Vec3::new(-2.0, 0.0, 0.0)));
+    }
+    txn.abort();
+    assert_eq!(s.hash(), before);
+    assert_eq!(s.encode(), encoded);
+    assert_eq!(held.hash(), before);
+    assert_eq!(mid.get::<Pos>(ids[5]).unwrap().at.x, -1.0);
+    assert_eq!(changed(&s, 19), Vec::<f32>::new());
+    // Committed, every written row is stamped.
+    let mut txn = s.transaction(&mut log, Stamp(21));
+    for &id in &ids[..3] {
+        assert!(txn.set_field(id, p, 0, Vec3::new(-3.0, 0.0, 0.0)));
+    }
+    txn.commit();
+    assert_eq!(changed(&s, 20), vec![-3.0; 3]);
+    drop(held);
+}
+
+#[test]
 fn an_update_that_fails_writes_nothing() {
     let (mut s, _) = churned();
     let p = s.component::<Pos>().unwrap();

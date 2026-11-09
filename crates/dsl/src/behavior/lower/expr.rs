@@ -594,6 +594,15 @@ impl Lowerer<'_, '_> {
     /// A record or record-variant literal: fields evaluate in source order, then
     /// the `..base`; missing fields come from the base, else from their defaults.
     fn record(&mut self, node: &SyntaxNode) -> Lower<Reg> {
+        let (tag, fields) = self.record_fields(node)?;
+        let dst = self.reg();
+        self.emit(Inst::Make { dst, tag, fields });
+        Ok(dst)
+    }
+
+    /// The tag of the record literal `node` and its field values, evaluated
+    /// in source order, in declaration order.
+    pub(super) fn record_fields(&mut self, node: &SyntaxNode) -> Lower<(u32, Vec<Reg>)> {
         let heads: Vec<SyntaxToken> = node
             .children_with_tokens()
             .into_iter()
@@ -739,13 +748,7 @@ impl Lowerer<'_, '_> {
             };
             regs.push(reg);
         }
-        let dst = self.reg();
-        self.emit(Inst::Make {
-            dst,
-            tag,
-            fields: regs,
-        });
-        Ok(dst)
+        Ok((tag, regs))
     }
 
     // --- calls ---------------------------------------------------------------
@@ -755,6 +758,9 @@ impl Lowerer<'_, '_> {
             return self.bail("a malformed call");
         };
         if let Some(native) = self.cx.native_call(node.text_range()) {
+            if let Some(dst) = self.cursor_set(&call, native)? {
+                return Ok(dst);
+            }
             return self.native(&call, native);
         }
         if let Some(query) = self.cx.session_read_at(node.text_range()) {

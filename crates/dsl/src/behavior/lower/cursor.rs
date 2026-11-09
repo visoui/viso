@@ -2,17 +2,21 @@
 //! that walks its rows with a cursor ([`NativeType::cursored_by`]): each
 //! turn moves the cursor, and a field the body reads of a part, or a lane
 //! of a vector field, is read from the cursor rather than from a row built
-//! for it. A part the body uses whole is read whole once a turn.
+//! for it. A part the body uses whole is read whole once a turn. A `set`
+//! of a record of the row, when the handle's row loop names it, writes
+//! through the cursor: a record built in the call is handed over field by
+//! field, never made.
 //!
 //! [`NativeType::cursored_by`]: viso_behavior::native::NativeType::cursored_by
 
 use viso_behavior::native::{NativeEntry, SchemaTy};
 
 use super::super::ir::{Const, Inst, Reg};
-use super::{Lower, Lowerer};
+use super::{Lower, Lowerer, assigns};
 use crate::ast::{AstNode, CallExpr, Expr, FieldExpr};
 use crate::hir::Ty;
-use crate::hir::infer::body::child_of;
+use crate::hir::infer::NativeCall;
+use crate::hir::infer::body::{child_of, emit_args};
 use crate::hir::infer::pattern::name_token;
 use crate::resolve::{LocalSlot, Resolution, SymbolId};
 use crate::syntax::{SyntaxKind, SyntaxNode};
@@ -31,10 +35,31 @@ pub(super) struct CursorPart {
     record: SymbolId,
 }
 
+/// A cursor loop whose rows a `set` may write through its cursor.
+#[derive(Debug, Clone)]
+pub(super) struct CursorSet {
+    /// The register holding the cursor.
+    cursor: Reg,
+    /// The row's records.
+    rows: Vec<SymbolId>,
+    /// The handle's `set` the cursor stands in for.
+    set: &'static str,
+    /// The cursor type, whose internal methods `set` and `put{n}` write.
+    methods: &'static str,
+}
+
+/// The most fields a record handed to a cursor's `put` field by field has.
+const PUT_FIELDS: usize = 8;
+
 /// What a cursor loop binds.
 struct CursorPlan<'n> {
     open: &'n NativeEntry,
     next: &'n NativeEntry,
+    /// The row's records.
+    rows: Vec<SymbolId>,
+    /// The handle's `set` and the cursor type, when a `set` writes through
+    /// the cursor.
+    sets: Option<(&'static str, &'static str)>,
     /// The id's local, unless the pattern drops it.
     id: Option<LocalSlot>,
     /// Each named part: its local, its index and its record.
@@ -146,7 +171,18 @@ impl<'a> Lowerer<'_, 'a> {
             });
             self.bind(slot, dst, true);
         }
+        if let Some((set, methods)) = plan.sets {
+            self.frame().cursor_sets.push(CursorSet {
+                cursor,
+                rows: plan.rows.clone(),
+                set,
+                methods,
+            });
+        }
         let body = self.loop_body(stmt);
+        if plan.sets.is_some() {
+            self.frame().cursor_sets.pop();
+        }
         for (slot, ..) in &plan.parts {
             self.frame().cursor_parts.remove(slot);
         }
@@ -157,6 +193,102 @@ impl<'a> Lowerer<'_, 'a> {
         self.emit(Inst::Jump { target: top });
         self.close_loop(cx, top, &[exit]);
         Ok(true)
+    }
+
+    /// The call `call` of `native` lowered as a write through a cursor,
+    /// when it is the `set` a cursor loop stands in for, of a record of the
+    /// loop's row: `cursor.put{n}(key, world, id, part, fields..)` for a
+    /// record literal of at most eight fields, `cursor.set(key, world, id,
+    /// part, record)` otherwise. The cursor writes the row it is on when
+    /// the id is its entity, and as the `set` would otherwise.
+    pub(super) fn cursor_set(&mut self, call: &CallExpr, native: NativeCall) -> Lower<Option<Reg>> {
+        if self.frame().cursor_sets.is_empty() || !native.receiver {
+            return Ok(None);
+        }
+        let Some(natives) = self.env.natives() else {
+            return Ok(None);
+        };
+        let Some(entry) = natives.function_by_id(native.id) else {
+            return Ok(None);
+        };
+        let args = emit_args(call.syntax());
+        let [(None, target), (None, value)] = &args[..] else {
+            return Ok(None);
+        };
+        let Some(Ty::Named(record, targs)) = self.cx.type_of(value) else {
+            return Ok(None);
+        };
+        if !targs.is_empty() {
+            return Ok(None);
+        }
+        let record = *record;
+        let found = self.frame().cursor_sets.iter().rev().find_map(|s| {
+            if *s.set != *entry.path {
+                return None;
+            }
+            let part = s.rows.iter().position(|&r| r == record)?;
+            Some((s.cursor, part, s.methods))
+        });
+        let Some((cursor, part, methods)) = found else {
+            return Ok(None);
+        };
+        let Some(set) = natives.internal_function(&format!("{methods}::set")) else {
+            return Ok(None);
+        };
+        let Some(receiver) = call
+            .callee()
+            .and_then(|c| FieldExpr::cast(c.syntax().clone()))
+            .and_then(|f| f.receiver())
+        else {
+            return Ok(None);
+        };
+        let key = self
+            .cx
+            .type_keys_at(call.syntax().text_range())
+            .and_then(|keys| keys.first().copied())
+            .filter(|&k| k >= 0);
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        // Evaluated as the call would: the receiver, the id, the record.
+        let later = [target.syntax(), value.syntax()];
+        let mut world = self.expr(&receiver)?;
+        if self.is_local(world) && later.iter().any(|n| assigns(n)) {
+            world = self.copy(world);
+        }
+        let mut id = self.expr(target)?;
+        if self.is_local(id) && assigns(value.syntax()) {
+            id = self.copy(id);
+        }
+        let literal = value.syntax().kind() == SyntaxKind::RecordExpr;
+        let (import, fields) = if literal {
+            let (tag, fields) = self.record_fields(value.syntax())?;
+            let put = (fields.len() <= PUT_FIELDS)
+                .then(|| natives.internal_function(&format!("{methods}::put{}", fields.len())))
+                .flatten();
+            match put {
+                Some(put) => (put, fields),
+                None => {
+                    let dst = self.reg();
+                    self.emit(Inst::Make { dst, tag, fields });
+                    (set, vec![dst])
+                }
+            }
+        } else {
+            (set, vec![self.expr(value)?])
+        };
+        let key = self.constant(Const::Int(i128::from(key)));
+        let part = self.constant(Const::Int(part as i128));
+        let mut operands = vec![cursor, key, world, id, part];
+        operands.extend(fields);
+        let import = self.b.native(import);
+        let dst = self.reg();
+        self.emit(Inst::Native {
+            dst,
+            import,
+            args: operands,
+        });
+        Ok(Some(dst))
     }
 
     /// The field read `node` taken from a cursor loop's row, when it reads
@@ -258,6 +390,15 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let next = natives.internal_function(&format!("{cursor}::next"))?;
         let (rows, tuple) = self.records(targs.first()?)?;
+        let sets = handle
+            .ty
+            .row_loop
+            .filter(|_| {
+                natives
+                    .internal_function(&format!("{cursor}::set"))
+                    .is_some()
+            })
+            .map(|looped| (looped.set, cursor));
         let pair = super::rows::unwrap(pattern);
         if pair.kind() != SyntaxKind::TuplePattern {
             return None;
@@ -287,6 +428,8 @@ impl<'a> Lowerer<'_, 'a> {
         Some(CursorPlan {
             open,
             next,
+            rows,
+            sets,
             id,
             parts: bound,
         })

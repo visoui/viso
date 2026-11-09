@@ -2,21 +2,24 @@
 //! runs its body: each turn reads only the fields the body names, straight
 //! from the columns, into one aggregate the cursor reuses, and sees every
 //! row as it was when the loop began, whatever the body writes meanwhile.
-//! A part of the row the body uses whole is read whole.
+//! A part of the row the body uses whole is read whole. A `set` of a
+//! record of the row writes through the cursor, which knows where the row
+//! it is on is, and takes a record built in the call field by field.
 
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::marker::PhantomData;
 
 use viso_behavior::native::{
-    Applied, NativeError, NativeFunction, NativeObject, NativeValue, Obj, TypeArg,
+    Applied, Generic, NativeError, NativeFunction, NativeObject, NativeValue, Obj, TypeArg,
+    TypeKey, TypeParam,
 };
 use viso_behavior::{Agg, Value};
 
 use super::query::GameQuery;
-use super::records::read_field;
-use super::{EntityId, world_view};
-use crate::storage::{FieldKind, Stamp, Store, TableId};
+use super::records::{COMPONENT_DERIVE, read_field};
+use super::{EntityId, GameWorld, world, world_view};
+use crate::storage::{ComponentId, FieldKind, Stamp, Store, TableId};
 
 /// The lane of a code naming a part whole.
 const WHOLE: usize = 0xff;
@@ -236,6 +239,67 @@ impl GameCursor {
     }
 }
 
+impl GameCursor {
+    /// The row the cursor is on: its table, its row there and its entity.
+    fn here(&self) -> Option<(u32, u32, EntityId)> {
+        let walk = self.walk.borrow();
+        let w = walk.as_ref()?;
+        if !w.on {
+            return None;
+        }
+        let (t, _) = *w.tables.get(w.t)?;
+        let table = &w.rows.tables[t.0 as usize];
+        let row = w.p as u32 * table.rows_per_page() + w.r as u32;
+        Some((t.0, row, table.entities(w.p)[w.r]))
+    }
+
+    /// Sets `id`'s record of part `part` of the row to the record of
+    /// `fields`, written straight into the row the cursor is on when that
+    /// is `id`'s and `world` the cursor's, else as `world.set` does.
+    fn put(
+        &self,
+        world: &GameWorld,
+        id: EntityId,
+        part: i64,
+        fields: &[Value],
+    ) -> Result<(), NativeError> {
+        let Some((c, layout)) = usize::try_from(part)
+            .ok()
+            .and_then(|k| self.query.reads.get(k))
+        else {
+            return Err(NativeError::new("the row has no such part"));
+        };
+        let size = layout.layout.size as usize;
+        let mut stack = [0u8; 128];
+        let mut heap = Vec::new();
+        let bytes: &mut [u8] = if size <= stack.len() {
+            &mut stack[..size]
+        } else {
+            heap.resize(size, 0);
+            &mut heap
+        };
+        layout.write_fields(fields, bytes)?;
+        self.set_bytes(world, *c, id, bytes)
+    }
+
+    fn set_bytes(
+        &self,
+        world: &GameWorld,
+        c: ComponentId,
+        id: EntityId,
+        bytes: &[u8],
+    ) -> Result<(), NativeError> {
+        let at = match core::ptr::eq(world, &*self.query.world) {
+            true => self
+                .here()
+                .filter(|h| h.2 == id)
+                .map(|(t, row, _)| (t, row)),
+            false => None,
+        };
+        world.set_bytes(c, id, bytes, at)
+    }
+}
+
 impl Drop for GameCursor {
     fn drop(&mut self) {
         if let Some(mut walk) = self.walk.get_mut().take() {
@@ -253,10 +317,54 @@ pub(super) const CURSOR: NativeFunction = world_view(
     .internal(),
 );
 
-/// A cursor's methods, which only a lowered `for` loop calls.
-pub(crate) static CURSOR_METHODS: [NativeFunction; 1] = [world_view(
-    viso_behavior::native!(fn "next" |_cx, this: Obj<GameCursor>| -> TypeArg<0> {
-        this.next().map(TypeArg)
-    })
-    .internal(),
-)];
+/// The component a cursor's `set` writes, for its access.
+const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
+
+/// `cursor.put{n}(key, world, id, part, f0, .., f{n-1})`: a `world.set(id,
+/// R { .. })` of a record of the row in a lowered `for` loop, the record's
+/// `n` fields in declaration order.
+macro_rules! put {
+    ($name:literal, $($f:ident),+) => {
+        world(
+            viso_behavior::native!(action $name |_cx, this: Obj<GameCursor>, _key: TypeKey<0>, world: Obj<GameWorld>, id: EntityId, part: i64, $($f: Generic<0>),+| -> () {
+                this.put(&world, id, part, &[$($f.0),+])
+            })
+            .generic(COMPONENT)
+            .writes(0)
+            .internal(),
+        )
+    };
+}
+
+/// A cursor's methods, which only a lowered `for` loop calls: `next`, the
+/// `set` of a record of the row given whole, and the `put`s of one built
+/// in the call, by its field count.
+// A `put` takes the record's fields as its arguments.
+#[allow(clippy::too_many_arguments)]
+pub(crate) static CURSOR_METHODS: [NativeFunction; 10] = [
+    world_view(
+        viso_behavior::native!(fn "next" |_cx, this: Obj<GameCursor>| -> TypeArg<0> {
+            this.next().map(TypeArg)
+        })
+        .internal(),
+    ),
+    world(
+        viso_behavior::native!(action "set" |_cx, this: Obj<GameCursor>, _key: TypeKey<0>, world: Obj<GameWorld>, id: EntityId, part: i64, value: Generic<0>| -> () {
+            match &value.0 {
+                Value::Agg(agg) => this.put(&world, id, part, &agg.fields),
+                _ => Err(NativeError::new("a record is set whole")),
+            }
+        })
+        .generic(COMPONENT)
+        .writes(0)
+        .internal(),
+    ),
+    put!("put1", f0),
+    put!("put2", f0, f1),
+    put!("put3", f0, f1, f2),
+    put!("put4", f0, f1, f2, f3),
+    put!("put5", f0, f1, f2, f3, f4),
+    put!("put6", f0, f1, f2, f3, f4, f5),
+    put!("put7", f0, f1, f2, f3, f4, f5, f6),
+    put!("put8", f0, f1, f2, f3, f4, f5, f6, f7),
+];
