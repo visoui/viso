@@ -2229,9 +2229,10 @@ impl SceneLane {
         let fitted = fit_view(&view_proj, used, size);
         let mut uniforms = slot.frame.uniforms(&fitted, &env.sh);
         let mut lit = core::mem::take(&mut self.lit);
-        let (lights, count) = slot.frame.light_rows(&frustum, eye, &mut lit);
+        let count = slot
+            .frame
+            .light_rows(&frustum, eye, &mut uniforms, &mut lit);
         self.lit = lit;
-        uniforms.lights = lights;
         uniforms.light_params = [count as f32, 0.0, 0.0, 0.0];
         self.stats.lights += count as u32;
         let mut bytes = [0u8; FrameUniforms::SIZE];

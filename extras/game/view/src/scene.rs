@@ -779,8 +779,8 @@ fn hlod(
             c.hi[k] = c.hi[k].max(b[k]);
         }
         let w = ((b[0] - a[0]) * (b[2] - a[2])).max(1e-4);
-        for k in 0..4 {
-            c.tint[k] += tint[k] * w;
+        for (sum, v) in c.tint.iter_mut().zip(tint) {
+            *sum += v * w;
         }
         c.weight += w;
     }

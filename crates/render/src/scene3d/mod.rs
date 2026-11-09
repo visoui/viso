@@ -55,13 +55,13 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    FrameUniforms, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SceneInstance, SceneVertex,
-    SkinnedVertex, VertexExtra,
+    FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SceneInstance,
+    SceneVertex, SkinnedVertex, TILE_LIGHTS, VertexExtra,
 };
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 
-use viso_gpu::scene::normalize;
+use viso_gpu::scene::{LIGHT_TILES_X, LIGHT_TILES_Y, normalize};
 
 /// A material a scene draws instances in: one of the built-ins, one made
 /// with [`Renderer::create_scene_material`](crate::Renderer::create_scene_material),
@@ -373,6 +373,39 @@ impl Light {
             / (d.max(self.range * 0.25).max(1e-3)).powi(2)
     }
 
+    /// The tiles of the screen its reach covers through `uniforms`'s
+    /// view-projection: the first and last column and row, every tile when
+    /// the reach crosses the eye's plane.
+    fn tiles(&self, uniforms: &FrameUniforms) -> [usize; 4] {
+        let all = [0, 0, LIGHT_TILES_X - 1, LIGHT_TILES_Y - 1];
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let (p, r) = (self.position, self.range);
+        for corner in 0..8 {
+            let pick = |bit: u32, v: f32| {
+                if corner & (1 << bit) != 0 {
+                    v + r
+                } else {
+                    v - r
+                }
+            };
+            let clip = uniforms.clip([pick(0, p.x), pick(1, p.y), pick(2, p.z)]);
+            if clip[3] <= 1e-4 {
+                return all;
+            }
+            for k in 0..2 {
+                lo[k] = lo[k].min(clip[k] / clip[3]);
+                hi[k] = hi[k].max(clip[k] / clip[3]);
+            }
+        }
+        let at = |v: f32, n: usize| ((v * 0.5 + 0.5).clamp(0.0, 0.9999) * n as f32) as usize;
+        [
+            at(lo[0], LIGHT_TILES_X),
+            at(lo[1], LIGHT_TILES_Y),
+            at(hi[0], LIGHT_TILES_X),
+            at(hi[1], LIGHT_TILES_Y),
+        ]
+    }
+
     /// Its three uniform rows.
     fn rows(&self) -> [[f32; 4]; 3] {
         let p = self.position;
@@ -562,7 +595,8 @@ impl SceneFrame {
     }
 
     /// Add `light`. A fill lights with the [`MAX_LIGHTS`] whose reach the
-    /// camera sees that light the most where the camera is.
+    /// camera sees that light the most where the camera is, each tile of
+    /// the screen with the brightest [`TILE_LIGHTS`] of them that reach it.
     pub fn push_light(&mut self, light: Light) {
         self.lights.push(light);
     }
@@ -572,14 +606,17 @@ impl SceneFrame {
         &self.lights
     }
 
-    /// The lights a fill seen through `frustum` from `eye` lights with, as
-    /// the frame uniforms hold them, and how many.
+    /// Light `uniforms` (its view-projection set) seen through `frustum`
+    /// from `eye`: the [`MAX_LIGHTS`] whose reach the frustum sees that
+    /// light the most where the camera is, and by tile of the screen the
+    /// brightest [`TILE_LIGHTS`] of them whose reach covers it; how many.
     pub(crate) fn light_rows(
         &self,
         frustum: &Frustum,
         eye: Vec3,
+        uniforms: &mut FrameUniforms,
         scratch: &mut Vec<(f32, u32)>,
-    ) -> ([[[f32; 4]; 3]; MAX_LIGHTS], usize) {
+    ) -> usize {
         scratch.clear();
         for (i, l) in self.lights.iter().enumerate() {
             let reach = [l.range; 3];
@@ -589,12 +626,26 @@ impl SceneFrame {
         }
         // The brightest first, the earlier pushed first among equals.
         scratch.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut rows = [[[0.0; 4]; 3]; MAX_LIGHTS];
+        uniforms.lights = [[[0.0; 4]; 3]; MAX_LIGHTS];
+        uniforms.light_tiles = [[0; 4]; LIGHT_TILES];
+        let mut listed = [0u8; LIGHT_TILES];
         let n = scratch.len().min(MAX_LIGHTS);
         for (k, &(_, i)) in scratch[..n].iter().enumerate() {
-            rows[k] = self.lights[i as usize].rows();
+            let light = &self.lights[i as usize];
+            uniforms.lights[k] = light.rows();
+            let [x0, y0, x1, y1] = light.tiles(uniforms);
+            for ty in y0..=y1 {
+                for tx in x0..=x1 {
+                    let t = ty * LIGHT_TILES_X + tx;
+                    let c = usize::from(listed[t]);
+                    if c < TILE_LIGHTS {
+                        uniforms.light_tiles[t][c / 4] |= (k as u32 + 1) << ((c % 4) * 8);
+                        listed[t] += 1;
+                    }
+                }
+            }
         }
-        (rows, n)
+        n
     }
 
     /// Draw retained `group` in this frame: uploaded by the first fill that

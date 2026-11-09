@@ -1,6 +1,7 @@
 //! Point and spot lights in the 3D scene lane: a point light brightens the
 //! ground near it and nothing past its range, a spot lights inside its cone
-//! only, and a fill lights with the brightest of more lights than it holds.
+//! only, a fill lights with the brightest of more lights than it holds, and
+//! each tile of the screen with the lights that reach it.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
@@ -163,4 +164,28 @@ fn a_fill_lights_with_the_brightest_lights_it_holds() {
     let behind = Light::point(vec3(0.0, 30.0, 0.0), [1.0, 1.0, 1.0], 100.0, 5.0);
     k.draw(&[behind]);
     assert_eq!(k.r.take_scene_stats().lights, 0);
+}
+
+#[test]
+fn each_tile_of_the_screen_lights_with_its_own_lights() {
+    let mut k = Kit::new();
+    // Far more lights than one pixel is lit by, each over its own spot.
+    let at = |i: usize| vec3((i % 8) as f32 * 1.1 - 3.85, 0.3, (i / 8) as f32 * 1.4 - 3.5);
+    let lights: Vec<Light> = (0..48)
+        .map(|i| Light::point(at(i), [1.0, 1.0, 1.0], 0.3, 0.5))
+        .collect();
+    let px = k.draw(&lights);
+    assert_eq!(k.r.take_scene_stats().lights, 48);
+    for i in 0..48 {
+        let p = at(i);
+        let (x, y) = pixel(p.x, p.z);
+        assert!(
+            red(&px, x, y) > 60,
+            "light {i} lights its spot: {}",
+            red(&px, x, y)
+        );
+    }
+    // Between them, dark.
+    let (x, y) = pixel(-3.3, -2.8);
+    assert!(red(&px, x, y) < 3, "between: {}", red(&px, x, y));
 }

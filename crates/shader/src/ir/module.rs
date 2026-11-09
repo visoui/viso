@@ -1263,7 +1263,8 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("shadow_params", IrType::F32X4),
     IrField::new("occlusion", IrType::F32X4),
     IrField::new("light_params", IrType::F32X4),
-    IrField::array("lights", IrType::F32X4, 48),
+    IrField::array("lights", IrType::F32X4, 192),
+    IrField::array("light_tiles", IrType::U32X4, 144),
     IrField::new("motion", IrType::F32X4),
 ];
 
@@ -4081,11 +4082,18 @@ if (mode.x > 1.5) {
         color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow));
     }
 
-    // The point and spot lights: each falling off with the square of the
-    // distance to nothing at its range, a spot's across its cone's edge.
-    int light_count = int(float4(u.light_params).x);
-    for (int li = 0; li < 16; ++li) {
-        if (li < light_count) {
+    // The point and spot lights the tile of the screen this pixel is in
+    // lists: each falling off with the square of the distance to nothing
+    // at its range, a spot's across its cone's edge.
+    float4 seen = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
+        + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+    float2 at = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
+    int tile = int(at.y * 9.0) * 16 + int(at.x * 16.0);
+    uint4 listed = uint4(u.light_tiles[tile]);
+    for (int k = 0; k < 16; ++k) {
+        uint word = k < 8 ? (k < 4 ? listed.x : listed.y) : (k < 12 ? listed.z : listed.w);
+        int li = int((word >> (uint(k & 3) * 8u)) & 255u) - 1;
+        if (li >= 0) {
             float4 lp = float4(u.lights[li * 3]);
             float4 lc = float4(u.lights[li * 3 + 1]);
             float4 ld = float4(u.lights[li * 3 + 2]);

@@ -579,10 +579,41 @@ pub struct SceneInstance {
 }
 
 /// The most point and spot lights a frame lights its scene with.
-pub const MAX_LIGHTS: usize = 16;
+pub const MAX_LIGHTS: usize = 64;
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 1312 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// The most lights one tile of the screen is lit by.
+pub const TILE_LIGHTS: usize = 16;
+
+/// How many tiles across and down the screen is cut into for its lights.
+pub const LIGHT_TILES_X: usize = 16;
+pub const LIGHT_TILES_Y: usize = 9;
+
+/// How many tiles the screen is cut into for its lights.
+pub const LIGHT_TILES: usize = LIGHT_TILES_X * LIGHT_TILES_Y;
+
+/// The tile of the screen a clip-space point is in: its column from the
+/// left and its row from the bottom, as [`FrameUniforms::light_tiles`]
+/// holds them.
+#[inline]
+pub fn light_tile(clip: [f32; 4]) -> usize {
+    let w = clip[3].max(1e-4);
+    let at = |v: f32, n: usize| {
+        let t = (v / w * 0.5 + 0.5).clamp(0.0, 0.9999);
+        (t * n as f32) as usize
+    };
+    at(clip[1], LIGHT_TILES_Y) * LIGHT_TILES_X + at(clip[0], LIGHT_TILES_X)
+}
+
+/// The `k`th light tile `tile` lists, an index into
+/// [`FrameUniforms::lights`]; `None` past the last.
+#[inline]
+pub fn tile_light(tile: &[u32; 4], k: usize) -> Option<usize> {
+    let byte = (tile[k / 4] >> ((k % 4) * 8)) & 0xFF;
+    (byte != 0).then(|| byte as usize - 1)
+}
+
+/// The frame's uniform block, uniform slot 0 of every scene draw. 5920 bytes.
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
     /// World to clip space, column-major.
@@ -627,6 +658,10 @@ pub struct FrameUniforms {
     /// light); the unit direction a spot points along, and the cosine of
     /// its inner half angle.
     pub lights: [[[f32; 4]; 3]; MAX_LIGHTS],
+    /// By tile of the screen ([`light_tile`]), the lights that light it,
+    /// at most [`TILE_LIGHTS`]: a byte apiece, one more than the light's
+    /// index into `lights`, `0` past the last ([`tile_light`]).
+    pub light_tiles: [[u32; 4]; LIGHT_TILES],
     /// How far behind the latest step the frame draws, in `x`: `0.0` where
     /// the step left everything, `1.0` where it found it. An instance is
     /// drawn at its place less its `motion` times this.
@@ -783,32 +818,32 @@ macro_rules! as_bytes {
             /// Its size in bytes, as the shaders read it.
             pub const SIZE: usize = $size;
 
-            /// Its bytes, little-endian `f32`s in field order.
+            /// Its bytes, little-endian 32-bit words in field order.
             pub fn write_to(&self, out: &mut [u8]) {
                 const _: () = assert!(core::mem::size_of::<$ty>() == $size);
-                let floats: &[f32] = {
-                    // SAFETY: the type is `repr(C)` of `f32` fields and arrays
-                    // only (asserted size, no padding), so it is a valid
-                    // `[f32; SIZE / 4]`.
+                let words: &[u32] = {
+                    // SAFETY: the type is `repr(C)` of `f32` and `u32` fields
+                    // and arrays only (asserted size, no padding, 4-aligned),
+                    // so it is a valid `[u32; SIZE / 4]`.
                     unsafe {
-                        core::slice::from_raw_parts((self as *const $ty).cast::<f32>(), $size / 4)
+                        core::slice::from_raw_parts((self as *const $ty).cast::<u32>(), $size / 4)
                     }
                 };
-                for (chunk, f) in out[..$size].chunks_exact_mut(4).zip(floats) {
-                    chunk.copy_from_slice(&f.to_le_bytes());
+                for (chunk, w) in out[..$size].chunks_exact_mut(4).zip(words) {
+                    chunk.copy_from_slice(&w.to_le_bytes());
                 }
             }
 
             /// It, read back from `bytes` as [`write_to`](Self::write_to)
             /// wrote it.
             pub fn read_from(bytes: &[u8]) -> Self {
-                let mut floats = [0.0f32; $size / 4];
-                for (f, chunk) in floats.iter_mut().zip(bytes[..$size].chunks_exact(4)) {
-                    *f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                let mut words = [0u32; $size / 4];
+                for (w, chunk) in words.iter_mut().zip(bytes[..$size].chunks_exact(4)) {
+                    *w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 }
-                // SAFETY: as in `write_to`: every bit pattern of the floats is
-                // a valid value of the type.
-                unsafe { core::mem::transmute::<[f32; $size / 4], $ty>(floats) }
+                // SAFETY: as in `write_to`: every bit pattern of the words is
+                // a valid value of each `f32` and `u32` field.
+                unsafe { core::mem::transmute::<[u32; $size / 4], $ty>(words) }
             }
         }
     };
@@ -816,7 +851,14 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 1312);
+as_bytes!(FrameUniforms, 5920);
+
+impl Default for FrameUniforms {
+    /// Every field zero: no lights, and every tile lists none.
+    fn default() -> FrameUniforms {
+        FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
+    }
+}
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 112);

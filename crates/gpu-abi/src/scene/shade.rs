@@ -5,8 +5,8 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MAX_LIGHTS, MaterialUniforms, SHADOW_CASCADES, Shading, add,
-    cross, dot, length, normalize, scale, sub,
+    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, Shading, TILE_LIGHTS,
+    add, cross, dot, length, light_tile, normalize, scale, sub, tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -492,9 +492,13 @@ pub fn shade_mesh(
                 }
             }
 
-            // The point and spot lights.
-            let count = (frame.light_params[0] as usize).min(MAX_LIGHTS);
-            for [lp, lc, ld] in &frame.lights[..count] {
+            // The point and spot lights the tile of the screen it is in lists.
+            let listed = &frame.light_tiles[light_tile(frame.clip(f.world))];
+            for k in 0..TILE_LIGHTS {
+                let Some([lp, lc, ld]) = tile_light(listed, k).and_then(|i| frame.lights.get(i))
+                else {
+                    continue;
+                };
                 let to = sub([lp[0], lp[1], lp[2]], f.world);
                 let d2 = dot(to, to).max(0.0001);
                 let ll = scale(to, 1.0 / d2.sqrt());
