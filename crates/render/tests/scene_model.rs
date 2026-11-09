@@ -281,6 +281,18 @@ fn square(
     image: Option<(&[u8], u32)>,
     skinned: bool,
 ) -> Vec<u8> {
+    square_with(factor, colors, image, skinned, false)
+}
+
+/// [`square`], with `morph` a morph target lifting its top corners one
+/// unit and an animation `Grow` weighting it from 0 to 1 over a second.
+fn square_with(
+    factor: [f32; 4],
+    colors: Option<[[u8; 4]; 4]>,
+    image: Option<(&[u8], u32)>,
+    skinned: bool,
+    morph: bool,
+) -> Vec<u8> {
     let mut b = Bin::default();
     let mut attrs = Vec::new();
     let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -337,6 +349,27 @@ fn square(
         nodes = r#"{"mesh":0,"skin":0},{}"#.to_string();
         skin = r#","skins":[{"joints":[1]}]"#.to_string();
     }
+    let mut targets = String::new();
+    let mut animations = String::new();
+    if morph {
+        let lift = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+        let t = b.accessor(&floats(&lift), r#""componentType":5126,"type":"VEC3""#);
+        targets = format!(r#","targets":[{{"POSITION":{t}}}]"#);
+        let v = b.view(&floats(&[0.0, 1.0]));
+        b.accessors.push(format!(
+            r#"{{"bufferView":{v},"count":2,"componentType":5126,"type":"SCALAR","min":[0],"max":[1]}}"#
+        ));
+        let input = b.accessors.len() - 1;
+        let v = b.view(&floats(&[0.0, 1.0]));
+        b.accessors.push(format!(
+            r#"{{"bufferView":{v},"count":2,"componentType":5126,"type":"SCALAR"}}"#
+        ));
+        let output = b.accessors.len() - 1;
+        animations = format!(
+            r#","animations":[{{"name":"Grow","samplers":[{{"input":{input},"output":{output}}}],
+"channels":[{{"sampler":0,"target":{{"node":0,"path":"weights"}}}}]}}]"#
+        );
+    }
     let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
         .iter()
         .flat_map(|i| i.to_le_bytes())
@@ -348,11 +381,12 @@ fn square(
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"extensionsUsed":["KHR_materials_unlit"],
 "scenes":[{{"nodes":[0]}}],"nodes":[{nodes}]{skin},
-"meshes":[{{"primitives":[{{"attributes":{{{attrs}}},"indices":{i},"material":0}}]}}],
-"materials":[{{"pbrMetallicRoughness":{{{material}}},"extensions":{{"KHR_materials_unlit":{{}}}}}}]{textures},
+"meshes":[{{"primitives":[{{"attributes":{{{attrs}}},"indices":{i},"material":0{targets}}}]{weights}}}],
+"materials":[{{"pbrMetallicRoughness":{{{material}}},"extensions":{{"KHR_materials_unlit":{{}}}}}}]{textures}{animations},
 "accessors":[{accessors}],"bufferViews":[{views}],"buffers":[{{"byteLength":{len}}}]}}"#,
         attrs = attrs.join(","),
         i = b.accessors.len() - 1,
+        weights = if morph { r#","weights":[0]"# } else { "" },
         accessors = b.accessors.join(","),
         views = b.views.join(","),
         len = b.bytes.len(),
@@ -368,12 +402,16 @@ fn front_view<B: Device>(
     asset: &ModelAsset,
     [w, h]: [u32; 2],
     radius: Option<f32>,
+    morph: Option<f32>,
 ) -> Vec<u8> {
     use viso_gpu::{TextureDesc, TextureFormat};
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let model = r.create_scene_model(gpu, asset);
-    let pose = model.rig().rest_pose();
+    let mut pose = model.rig().rest_pose();
+    if let Some(m) = morph {
+        pose.weights.iter_mut().flatten().for_each(|w| *w = m);
+    }
     let (lo, hi) = bounds(&model, &pose);
     let (centre, radius) = match radius {
         Some(r) => (Vec3::ZERO, r),
@@ -425,21 +463,34 @@ struct FrontView<'a> {
     asset: &'a ModelAsset,
     size: [u32; 2],
     radius: Option<f32>,
+    morph: Option<f32>,
 }
 
 impl Draw for FrontView<'_> {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        front_view(gpu, self.asset, self.size, self.radius)
+        front_view(gpu, self.asset, self.size, self.radius, self.morph)
     }
 }
 
 /// `asset`'s front view on the CPU raster, and on each device here, which
 /// must draw the same.
 fn front_views(asset: &ModelAsset, size: [u32; 2], radius: Option<f32>, name: &str) -> Vec<u8> {
+    front_views_morphed(asset, size, radius, None, name)
+}
+
+/// [`front_views`] with every morph target weight `morph`, when given.
+fn front_views_morphed(
+    asset: &ModelAsset,
+    size: [u32; 2],
+    radius: Option<f32>,
+    morph: Option<f32>,
+    name: &str,
+) -> Vec<u8> {
     let view = FrontView {
         asset,
         size,
         radius,
+        morph,
     };
     let cpu = view.draw(&mut CpuRaster::new());
     let mut shots = vec![("cpu", cpu.clone())];
@@ -683,4 +734,56 @@ fn sample_models_draw_alike_on_every_device() {
         let asset = ModelAsset::decode_embedded(&converted).unwrap();
         front_views(&asset, [480, 360], None, &format!("front-{name}-converted"));
     }
+}
+
+/// A morph target's weights, at rest, animated and set, move the mesh's
+/// vertices on every device, skinned or not; a converted model keeps them.
+#[test]
+fn a_morph_target_moves_the_vertices_by_its_weight() {
+    use viso_render::scene3d::model::ChannelPath;
+    const S: [u32; 2] = [64, 64];
+    let bytes = square_with([1.0; 4], None, None, false, true);
+    let asset = ModelAsset::decode_embedded(&bytes).unwrap();
+    let p = &asset.meshes[0].primitives[0];
+    assert_eq!(p.targets.len(), 1);
+    assert_eq!(p.targets[0].positions[2], [0.0, 1.0, 0.0]);
+    let rig = &asset.rig;
+    assert_eq!(rig.morphs.len(), 1);
+    assert_eq!(
+        (rig.morphs[0].node, &rig.morphs[0].weights[..]),
+        (0, &[0.0][..])
+    );
+    assert_eq!(rig.animations[0].channels[0].path, ChannelPath::Weights);
+    let mut pose = rig.rest_pose();
+    rig.animate(&mut pose, 0, 0.25, 1.0);
+    assert!((pose.weights_of(rig, 0).unwrap()[0] - 0.25).abs() < 1e-6);
+    rig.animate(&mut pose, 0, 1.0, 0.5);
+    assert!((pose.weights[0][0] - 0.625).abs() < 1e-6, "half way to 1");
+
+    // The topmost row the square covers at the middle column: higher by
+    // the lift, framed on a radius of 2.2 about the origin.
+    let top = |px: &[u8]| (0..S[1]).find(|&y| rgb_at(px, S[0], S[0] / 2, y)[0] > 200);
+    let rest = front_views_morphed(&asset, S, Some(2.2), None, "morph-rest");
+    let grown = front_views_morphed(&asset, S, Some(2.2), Some(1.0), "morph-grown");
+    let (rest_top, grown_top) = (top(&rest).unwrap(), top(&grown).unwrap());
+    assert!(rest_top > grown_top + 8, "{rest_top} {grown_top}");
+    // A skinned square morphs alike, at rest and in its bind pose.
+    let skinned =
+        ModelAsset::decode_embedded(&square_with([1.0; 4], None, None, true, true)).unwrap();
+    let posed = front_views_morphed(&skinned, S, Some(2.2), Some(1.0), "morph-skinned");
+    assert_eq!(differing(&grown, &posed, 2), 0, "skinned as not");
+    // The build's quantizer leaves the targets as they are.
+    use viso_image::codec::Effort;
+    use viso_image::convert::{Plan, Quality, Sampler};
+    let plan = Plan {
+        sampler: Sampler::Bc,
+        quality: Quality::High,
+        format: None,
+        surface: None,
+        effort: Effort::Fast,
+    };
+    let (converted, _) = viso_image::glb::convert_glb(&bytes, &plan).unwrap();
+    let converted = ModelAsset::decode_embedded(&converted).unwrap();
+    let again = front_views_morphed(&converted, S, Some(2.2), Some(1.0), "morph-converted");
+    assert!(differing(&grown, &again, 2) == 0);
 }

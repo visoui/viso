@@ -314,6 +314,10 @@ pub struct SceneFrame {
     skinned: Vec<SkinnedDraw>,
     /// The skinned draws' palettes: three rows of each joint's affine.
     joints: Vec<[f32; 4]>,
+    /// The instances drawn from vertices of their own, a mesh's morphed.
+    morphed: Vec<MorphedDraw>,
+    /// The morphed draws' vertices, laid out as their meshes' are.
+    morph_bytes: Vec<u8>,
     /// The retained groups it draws.
     groups: Vec<GroupRef>,
     /// The body sets it draws.
@@ -455,6 +459,21 @@ pub(crate) struct SkinnedDraw {
     /// Its palette's rows in [`SceneFrame::joints`].
     pub joints: core::ops::Range<u32>,
     /// The posed mesh's box in its own space.
+    pub bounds: Bounds,
+}
+
+/// One instance of a mesh drawn from vertices of its own: the mesh's
+/// morphed, its indices kept, posed by its own palette when skinned.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MorphedDraw {
+    pub mesh: MeshId,
+    pub material: MaterialId,
+    pub instance: SceneInstance,
+    /// Its vertices' bytes in [`SceneFrame::morph_bytes`].
+    pub vertices: core::ops::Range<u32>,
+    /// Its palette's rows in [`SceneFrame::joints`], for a skinned mesh.
+    pub joints: Option<core::ops::Range<u32>>,
+    /// The morphed (and posed) mesh's box in its own space.
     pub bounds: Bounds,
 }
 
@@ -606,6 +625,8 @@ impl SceneFrame {
         self.sprites.clear();
         self.skinned.clear();
         self.joints.clear();
+        self.morphed.clear();
+        self.morph_bytes.clear();
         self.groups.clear();
         self.bodies.clear();
         self.lights.clear();
@@ -771,6 +792,61 @@ impl SceneFrame {
         });
     }
 
+    /// Adds `instance` of `mesh` in `material` drawn from vertices of its
+    /// own, which `write` appends to the bytes it is handed laid out as the
+    /// mesh's, returning the box their positions span; skinned by `joints`
+    /// (as [`push_skinned`](Self::push_skinned) takes them) when given.
+    /// Its box in the mesh's space is `posed` when given, else the one
+    /// `write` returns, grown by `pad` either way.
+    pub(crate) fn push_morphed(
+        &mut self,
+        (mesh, material, instance): (MeshId, MaterialId, SceneInstance),
+        write: impl FnOnce(&mut Vec<u8>) -> ([f32; 3], [f32; 3]),
+        joints: Option<impl Iterator<Item = Mat4>>,
+        posed: Option<([f32; 3], [f32; 3])>,
+        pad: f32,
+    ) {
+        let start = self.morph_bytes.len() as u32;
+        let spanned = write(&mut self.morph_bytes);
+        let vertices = start..self.morph_bytes.len() as u32;
+        let joints = joints.map(|joints| {
+            let first = self.joints.len() as u32;
+            for m in joints.take(MAX_JOINTS) {
+                let v = &m.v;
+                self.joints
+                    .extend((0..3).map(|r| [v[r], v[4 + r], v[8 + r], v[12 + r]]));
+            }
+            first..self.joints.len() as u32
+        });
+        let (lo, hi) = posed.unwrap_or(spanned);
+        self.morphed.push(MorphedDraw {
+            mesh,
+            material,
+            instance,
+            vertices,
+            joints,
+            bounds: Bounds {
+                centre: core::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
+                half: core::array::from_fn(|i| ((hi[i] - lo[i]) * 0.5).max(0.0) + pad),
+            },
+        });
+    }
+
+    /// The morphed draws, each with its vertices' bytes and its palette's
+    /// rows when skinned.
+    pub(crate) fn morphed(
+        &self,
+    ) -> impl Iterator<Item = (&MorphedDraw, &[u8], Option<&[[f32; 4]]>)> {
+        self.morphed.iter().map(|d| {
+            let bytes = &self.morph_bytes[d.vertices.start as usize..d.vertices.end as usize];
+            let rows = d
+                .joints
+                .as_ref()
+                .map(|j| &self.joints[j.start as usize..j.end as usize]);
+            (d, bytes, rows)
+        })
+    }
+
     /// The skinned draws, each with its palette's rows.
     pub(crate) fn skinned(&self) -> impl Iterator<Item = (&SkinnedDraw, &[[f32; 4]])> {
         self.skinned.iter().map(|d| {
@@ -802,6 +878,7 @@ impl SceneFrame {
         self.batches().map(|(_, _, b)| b.len()).sum::<usize>()
             + self.sprites.len()
             + self.skinned.len()
+            + self.morphed.len()
             + self.bodies.iter().map(|b| b.0.len()).sum::<usize>()
     }
 

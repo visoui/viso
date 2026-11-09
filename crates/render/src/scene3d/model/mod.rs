@@ -148,6 +148,24 @@ pub struct ModelPrimitive {
     pub material: Option<u32>,
     /// Its bounding box in its mesh's space: `(min, max)`.
     pub bounds: ([f32; 3], [f32; 3]),
+    /// Its morph targets: what each moves its vertices by at weight one,
+    /// the node's weights mixing them ([`Pose::weights_of`]).
+    pub targets: Vec<MorphTarget>,
+}
+
+/// A morph target: each vertex's offset, as long as the primitive's
+/// positions, and its normal's (empty when the target leaves the normals).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
+/// A node whose mesh morphs, and its weights at rest, one a target.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NodeMorph {
+    pub node: u32,
+    pub weights: Vec<f32>,
 }
 
 impl ModelPrimitive {
@@ -165,7 +183,12 @@ impl ModelPrimitive {
             + self.colors.len() * 16
             + self.joints.len() * 8
             + self.weights.len() * 16
-            + self.indices.len() * 4) as u64
+            + self.indices.len() * 4
+            + self
+                .targets
+                .iter()
+                .map(|t| (t.positions.len() + t.normals.len()) * 12)
+                .sum::<usize>()) as u64
     }
 }
 
@@ -383,6 +406,8 @@ pub enum ChannelPath {
     Translation,
     Rotation,
     Scale,
+    /// The node's morph target weights, one a target.
+    Weights,
 }
 
 /// How a channel's value runs between its keys.
@@ -431,6 +456,8 @@ pub struct ModelRig {
     pub animations: Vec<ModelAnimation>,
     /// Each mesh's bounding box in its own space, `(min, max)`.
     pub mesh_bounds: Vec<([f32; 3], [f32; 3])>,
+    /// The nodes whose meshes morph, by node.
+    pub morphs: Vec<NodeMorph>,
 }
 
 impl ModelRig {
@@ -468,6 +495,15 @@ impl ModelRig {
     pub fn rest(&self, pose: &mut Pose) {
         pose.locals.clear();
         pose.locals.extend(self.nodes.iter().map(|n| n.rest));
+        pose.weights.resize_with(self.morphs.len(), Vec::new);
+        for (w, m) in pose.weights.iter_mut().zip(&self.morphs) {
+            w.clone_from(&m.weights);
+        }
+    }
+
+    /// Where among [`morphs`](Self::morphs) node `node` is.
+    pub fn morph_of(&self, node: u32) -> Option<usize> {
+        self.morphs.binary_search_by_key(&node, |m| m.node).ok()
     }
 
     /// Samples animation `index` at `time` seconds (clamped to its keys)
@@ -483,6 +519,16 @@ impl ModelRig {
         };
         let weight = weight.clamp(0.0, 1.0);
         for channel in &animation.channels {
+            if channel.path == ChannelPath::Weights {
+                let Some(w) = self
+                    .morph_of(channel.node)
+                    .and_then(|m| pose.weights.get_mut(m))
+                else {
+                    continue;
+                };
+                sample_weights(channel, time, weight, w);
+                continue;
+            }
             let Some(local) = pose.locals.get_mut(channel.node as usize) else {
                 continue;
             };
@@ -509,6 +555,7 @@ impl ModelRig {
                         local.rotation.slerp(q, weight)
                     };
                 }
+                ChannelPath::Weights => {}
             }
         }
     }
@@ -535,9 +582,19 @@ impl ModelRig {
 pub struct Pose {
     pub locals: Vec<Trs>,
     pub world: Vec<Mat4>,
+    /// The morph target weights of each of the rig's
+    /// [`morphs`](ModelRig::morphs).
+    pub weights: Vec<Vec<f32>>,
 }
 
 impl Pose {
+    /// The morph target weights of node `node` of `rig`, when it morphs.
+    pub fn weights_of(&self, rig: &ModelRig, node: u32) -> Option<&[f32]> {
+        rig.morph_of(node)
+            .and_then(|m| self.weights.get(m))
+            .map(Vec::as_slice)
+    }
+
     /// Composes each node's transform with its parents', down the rig's
     /// hierarchy. Reuses its storage.
     pub fn solve(&mut self, rig: &ModelRig) {
@@ -554,6 +611,51 @@ impl Pose {
                 None => local,
             };
         }
+    }
+}
+
+/// `channel`'s weights at `time`, one a target of `out`, mixed into `out`
+/// by `weight`.
+fn sample_weights(channel: &Channel, time: f32, weight: f32, out: &mut [f32]) {
+    let lanes = out.len();
+    let times = &channel.times;
+    if lanes == 0 || times.is_empty() {
+        return;
+    }
+    let cubic = channel.interpolation == Interpolation::CubicSpline;
+    let stride = if cubic { lanes * 3 } else { lanes };
+    let at = |key: usize, part: usize, i: usize| {
+        channel
+            .values
+            .get(key * stride + part * lanes + i)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let value_part = usize::from(cubic);
+    let last = times.len() - 1;
+    let mut put = |i: usize, v: f32| out[i] += (v - out[i]) * weight;
+    if time <= times[0] || last == 0 || time >= times[last] {
+        let k = if time <= times[0] { 0 } else { last };
+        (0..lanes).for_each(|i| put(i, at(k, value_part, i)));
+        return;
+    }
+    let k = times.partition_point(|&t| t <= time) - 1;
+    let (t0, t1) = (times[k], times[k + 1]);
+    let dt = t1 - t0;
+    let s = if dt > 0.0 { (time - t0) / dt } else { 0.0 };
+    for i in 0..lanes {
+        let v = match channel.interpolation {
+            Interpolation::Step => at(k, 0, i),
+            Interpolation::Linear => at(k, 0, i) + (at(k + 1, 0, i) - at(k, 0, i)) * s,
+            Interpolation::CubicSpline => {
+                let (s2, s3) = (s * s, s * s * s);
+                (2.0 * s3 - 3.0 * s2 + 1.0) * at(k, 1, i)
+                    + (s3 - 2.0 * s2 + s) * dt * at(k, 2, i)
+                    + (-2.0 * s3 + 3.0 * s2) * at(k + 1, 1, i)
+                    + (s3 - s2) * dt * at(k + 1, 0, i)
+            }
+        };
+        put(i, v);
     }
 }
 

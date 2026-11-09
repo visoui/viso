@@ -17,7 +17,7 @@ use super::geometry;
 use super::{
     AlphaMode, Channel, ChannelPath, Interpolation, ModelAnimation, ModelAsset, ModelImage,
     ModelMaterial, ModelMesh, ModelNode, ModelPrimitive, ModelRig, ModelSkin, ModelTexture,
-    TextureRef, Trs, Wrap,
+    MorphTarget, NodeMorph, TextureRef, Trs, Wrap,
 };
 use viso_image::mips::{self, ImageKind};
 
@@ -138,6 +138,7 @@ pub(super) fn decode(
         skin.reach = reach(skin, s as u32, &nodes, &meshes);
     }
     let animations = doc.animations(nodes.len())?;
+    let morphs = doc.morphs(&nodes, &meshes);
     let mesh_bounds = meshes
         .iter()
         .map(|m| {
@@ -159,6 +160,7 @@ pub(super) fn decode(
             skins,
             animations,
             mesh_bounds,
+            morphs,
         }),
         meshes,
         materials,
@@ -965,6 +967,27 @@ impl<'a> Doc<'a> {
                 indices
             }
         };
+        let mut targets = Vec::new();
+        for (t, target) in array(p, "targets").iter().enumerate() {
+            let offsets = |name: &str| -> Result<Vec<[f32; 3]>, ModelError> {
+                let Some(a) = target.get(name).and_then(as_index) else {
+                    return Ok(Vec::new());
+                };
+                let v = chunk3(self.floats(a, 3)?);
+                sized(&format!("target {t}'s {name}"), v.len())?;
+                Ok(v)
+            };
+            let positions = offsets("POSITION")?;
+            let normals = offsets("NORMAL")?;
+            targets.push(MorphTarget {
+                positions: if positions.is_empty() {
+                    vec![[0.0; 3]; n]
+                } else {
+                    positions
+                },
+                normals,
+            });
+        }
         let mut positions = positions;
         let mut uvs = uvs;
         let mut uvs1 = uvs1;
@@ -980,6 +1003,11 @@ impl<'a> Doc<'a> {
             tangents = flat.gather(&tangents);
             joints = flat.gather(&joints);
             weights = flat.gather(&weights);
+            for t in &mut targets {
+                t.positions = flat.gather(&t.positions);
+                // Flat normals are made from the morphed faces, not offset.
+                t.normals.clear();
+            }
             indices = (0..positions.len() as u32).collect();
             normals = geometry::flat_normals(&positions);
         }
@@ -1010,7 +1038,45 @@ impl<'a> Doc<'a> {
             indices,
             material,
             bounds,
+            targets,
         }))
+    }
+
+    /// The nodes whose meshes have morph targets, by node, each with its
+    /// weights at rest: the node's, else its mesh's, else zero, one a
+    /// target of the most any of its primitives has.
+    fn morphs(&self, nodes: &[ModelNode], meshes: &[ModelMesh]) -> Vec<NodeMorph> {
+        let json_nodes = array(self.root, "nodes");
+        let json_meshes = array(self.root, "meshes");
+        let weights = |v: Option<&JsonValue>| -> Option<Vec<f32>> {
+            let a = v?.as_array()?;
+            Some(a.iter().map(|w| w.as_f64().unwrap_or(0.0) as f32).collect())
+        };
+        let mut out = Vec::new();
+        for (i, node) in nodes.iter().enumerate() {
+            let Some(m) = node.mesh else { continue };
+            let Some(mesh) = meshes.get(m as usize) else {
+                continue;
+            };
+            let count = mesh
+                .primitives
+                .iter()
+                .map(|p| p.targets.len())
+                .max()
+                .unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            let mut w = weights(json_nodes.get(i).and_then(|n| n.get("weights")))
+                .or_else(|| weights(json_meshes.get(m as usize).and_then(|j| j.get("weights"))))
+                .unwrap_or_default();
+            w.resize(count, 0.0);
+            out.push(NodeMorph {
+                node: i as u32,
+                weights: w,
+            });
+        }
+        out
     }
 
     /// The nodes, the default scene's roots, and its nodes parents first.
@@ -1162,7 +1228,8 @@ impl<'a> Doc<'a> {
                         Some("translation") => ChannelPath::Translation,
                         Some("rotation") => ChannelPath::Rotation,
                         Some("scale") => ChannelPath::Scale,
-                        // Morph weights and extension paths are not animated.
+                        Some("weights") => ChannelPath::Weights,
+                        // Extension paths are not animated.
                         _ => continue,
                     };
                     let Some(node) = node.filter(|&n| n < nodes) else {
@@ -1188,7 +1255,12 @@ impl<'a> Doc<'a> {
                         return err(format!("animation {a} has a sampler without keys"));
                     };
                     let times = self.floats(input, 1)?;
-                    let lanes = if path == ChannelPath::Rotation { 4 } else { 3 };
+                    let lanes = match path {
+                        ChannelPath::Rotation => 4,
+                        // A weight a target, however many the node's mesh has.
+                        ChannelPath::Weights => 1,
+                        _ => 3,
+                    };
                     let values = self.floats(output, lanes)?;
                     let per_key = if interpolation == Interpolation::CubicSpline {
                         3

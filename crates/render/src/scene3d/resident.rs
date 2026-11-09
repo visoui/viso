@@ -12,7 +12,8 @@ use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc, TextureDesc, Te
 use viso_math::Mat4;
 
 use super::model::{
-    AlphaMode, ModelAsset, ModelMaterial, ModelRig, ModelSkin, ModelTexture, Pose, TextureRef, Wrap,
+    AlphaMode, ModelAsset, ModelMaterial, ModelRig, ModelSkin, ModelTexture, MorphTarget, Pose,
+    TextureRef, Wrap,
 };
 use super::{LinearStraight, MaterialId, MeshId, SceneFrame, SceneInstance, SceneLane};
 use super::{MAX_JOINTS, SceneVertex, SkinnedVertex, VertexExtra, premultiplied};
@@ -31,8 +32,96 @@ pub struct SceneModel {
     primitives: Vec<Primitive>,
     materials: Vec<MaterialId>,
     textures: Vec<TextureId>,
+    /// The morphing primitives' vertices and targets, kept to morph them
+    /// as a pose's weights ask.
+    morphs: Arc<Vec<Morph>>,
     /// The bytes its buffers and textures take on the device.
     bytes: u64,
+}
+
+/// A morphing primitive's vertices as uploaded, and its targets.
+#[derive(Debug)]
+struct Morph {
+    vertices: Vec<SceneVertex>,
+    /// Each vertex's joints and weights, for a skinned primitive.
+    skin: Vec<([u16; 4], [f32; 4])>,
+    /// Each vertex's extra, when its mesh carries them.
+    extras: Vec<VertexExtra>,
+    targets: Vec<MorphTarget>,
+    /// How far each target moves a vertex at most, at weight one.
+    reach: Vec<f32>,
+}
+
+impl Morph {
+    /// Writes its vertices morphed by `weights`, one a target, laid out as
+    /// its mesh's, into `out`; the box the morphed positions span.
+    fn write(&self, weights: &[f32], out: &mut Vec<u8>) -> ([f32; 3], [f32; 3]) {
+        let stride = if self.skin.is_empty() {
+            SceneVertex::SIZE
+        } else {
+            SkinnedVertex::SIZE
+        } + if self.extras.is_empty() {
+            0
+        } else {
+            VertexExtra::SIZE
+        };
+        let start = out.len();
+        out.resize(start + self.vertices.len() * stride, 0);
+        let live: Vec<(f32, &MorphTarget)> = weights
+            .iter()
+            .zip(&self.targets)
+            .filter(|(w, _)| w.abs() > 1e-6)
+            .map(|(&w, t)| (w, t))
+            .collect();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let chunks = out[start..].chunks_exact_mut(stride);
+        for (i, (base, chunk)) in self.vertices.iter().zip(chunks).enumerate() {
+            let mut v = *base;
+            let mut bent = false;
+            for &(w, t) in &live {
+                if let Some(d) = t.positions.get(i) {
+                    (0..3).for_each(|k| v.position[k] += w * d[k]);
+                }
+                if let Some(d) = t.normals.get(i) {
+                    (0..3).for_each(|k| v.normal[k] += w * d[k]);
+                    bent = true;
+                }
+            }
+            if bent {
+                let len = v.normal.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if len > 1e-12 {
+                    v.normal = v.normal.map(|x| x / len);
+                }
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.position[k]);
+                hi[k] = hi[k].max(v.position[k]);
+            }
+            let rest = match self.skin.get(i) {
+                Some(&(j, w)) => {
+                    SkinnedVertex::new(v, j, w).write_to(chunk);
+                    &mut chunk[SkinnedVertex::SIZE..]
+                }
+                None => {
+                    v.write_to(chunk);
+                    &mut chunk[SceneVertex::SIZE..]
+                }
+            };
+            if let Some(e) = self.extras.get(i) {
+                e.write_to(rest);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// How far `weights` move a vertex at most.
+    fn reach(&self, weights: &[f32]) -> f32 {
+        weights
+            .iter()
+            .zip(&self.reach)
+            .map(|(w, r)| w.abs() * r)
+            .sum()
+    }
 }
 
 /// One primitive on the device.
@@ -42,6 +131,8 @@ struct Primitive {
     material: MaterialId,
     /// Its mesh is skinned: its joints pose it.
     skinned: bool,
+    /// Its place among the model's morphs, when it has targets.
+    morph: Option<u32>,
 }
 
 /// A material's maps in the order its program samples them, each with
@@ -173,6 +264,7 @@ impl SceneModel {
         let mut vertices = Vec::new();
         let mut skinned = Vec::new();
         let mut extras = Vec::new();
+        let mut morphs = Vec::new();
         for mesh in &asset.meshes {
             let start = primitives.len() as u32;
             for p in &mesh.primitives {
@@ -239,10 +331,38 @@ impl SceneModel {
                         lane.create_mesh_extra(backend, &vertices, &extras, &p.indices)
                     }
                 };
+                let morph = (!p.targets.is_empty()).then(|| {
+                    morphs.push(Morph {
+                        vertices: vertices.clone(),
+                        skin: if p.skinned() {
+                            p.joints
+                                .iter()
+                                .copied()
+                                .zip(p.weights.iter().copied())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
+                        extras: extras.clone(),
+                        reach: p
+                            .targets
+                            .iter()
+                            .map(|t| {
+                                t.positions
+                                    .iter()
+                                    .map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt())
+                                    .fold(0.0, f32::max)
+                            })
+                            .collect(),
+                        targets: p.targets.clone(),
+                    });
+                    (morphs.len() - 1) as u32
+                });
                 primitives.push(Primitive {
                     mesh,
                     material,
                     skinned: p.skinned(),
+                    morph,
                 });
             }
             meshes.push(start..primitives.len() as u32);
@@ -253,6 +373,7 @@ impl SceneModel {
             primitives,
             materials,
             textures,
+            morphs: Arc::new(morphs),
             bytes,
         }
     }
@@ -406,7 +527,16 @@ impl SceneFrame {
                 None => *transform,
             };
             let instance = placed(&world, color);
+            let weights = pose
+                .weights_of(rig, n)
+                .filter(|w| w.iter().any(|w| w.abs() > 1e-6));
             for p in &model.primitives[range.start as usize..range.end as usize] {
+                if let (Some(weights), Some(m)) =
+                    (weights, p.morph.and_then(|m| model.morphs.get(m as usize)))
+                {
+                    self.push_morph(p, m, weights, instance, skin.filter(|_| p.skinned), pose);
+                    continue;
+                }
                 match skin {
                     Some(skin) if p.skinned => {
                         self.push_posed(p.mesh, p.material, instance, skin, pose);
@@ -425,6 +555,51 @@ impl SceneFrame {
                 }
             }
         }
+    }
+
+    /// Adds `instance` of `p` drawn from its vertices `m` morphed by
+    /// `weights`, posed by `skin` in `pose` when given (a skinned mesh
+    /// without one in its bind pose).
+    fn push_morph(
+        &mut self,
+        p: &Primitive,
+        m: &Morph,
+        weights: &[f32],
+        instance: SceneInstance,
+        skin: Option<&ModelSkin>,
+        pose: &Pose,
+    ) {
+        let write = |out: &mut Vec<u8>| m.write(weights, out);
+        let draw = (p.mesh, p.material, instance);
+        if !p.skinned {
+            let none = None::<core::iter::Empty<Mat4>>;
+            self.push_morphed(draw, write, none, None, 0.0);
+            return;
+        }
+        let (palette, posed): (Vec<Mat4>, _) = match skin {
+            Some(skin) => {
+                let Some(bounds) = posed_skin_bounds(skin, pose) else {
+                    return;
+                };
+                let palette = (0..skin.joints.len().min(MAX_JOINTS))
+                    .map(|j| {
+                        let at = skin.joints[j] as usize;
+                        let world = pose.world.get(at).copied().unwrap_or(Mat4::IDENTITY);
+                        let ibm = skin.inverse_bind.get(j).copied().unwrap_or(Mat4::IDENTITY);
+                        world.mul(&ibm)
+                    })
+                    .collect();
+                (palette, Some(bounds))
+            }
+            None => (vec![Mat4::IDENTITY; MAX_JOINTS], None),
+        };
+        // The posed box is its joints' reach, the morph's offsets past it.
+        let pad = if posed.is_some() {
+            m.reach(weights)
+        } else {
+            0.0
+        };
+        self.push_morphed(draw, write, Some(palette.into_iter()), posed, pad);
     }
 
     /// Adds `instance` of skinned mesh `mesh` in `material`, its joints

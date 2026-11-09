@@ -563,8 +563,13 @@ struct Slot {
     shadow_groups: Vec<Option<(u32, [BindGroupId; SHADOW_TILES])>>,
     shadow_draws: Vec<ShadowDraw>,
     /// Each skinned draw's joint palette, by its place among the frame's
-    /// skinned draws.
+    /// skinned draws, then its morphed ones that are skinned.
     palettes: Vec<BufferId>,
+    /// Each morphed draw's mesh, by its place among the frame's morphed
+    /// draws: an entry of the lane's meshes whose vertices are a buffer of
+    /// the slot's own (its bytes long) and whose indices are the morphed
+    /// mesh's.
+    morphs: Vec<(MeshId, BufferId, usize)>,
     /// Each palette's bind group, with the material and its generation it
     /// was made for.
     skin_groups: Vec<Option<(MaterialId, u32, BindGroupId)>>,
@@ -705,6 +710,14 @@ impl SceneLane {
         }
         for buffer in state.palettes {
             backend.destroy_buffer(buffer);
+        }
+        for (mesh, buffer, _) in state.morphs {
+            backend.destroy_buffer(buffer);
+            // The indices are the morphed mesh's, kept with it.
+            if let Some(entry) = self.meshes.get_mut(mesh.index()) {
+                *entry = None;
+                self.free.push(mesh.0);
+            }
         }
         if let Some((buffer, group)) = state.sky {
             backend.destroy_bind_group(group);
@@ -1821,6 +1834,93 @@ impl SceneLane {
             );
             skins += 1;
         }
+        // Each morphed draw from its vertices, written to the slot's buffer
+        // of its place, the mesh's indices drawn over them.
+        let mut morphs = core::mem::take(&mut slot.morphs);
+        for (k, (d, bytes, rows)) in slot.frame.morphed().enumerate() {
+            let Some(base) = self.mesh(backend, d.mesh) else {
+                continue;
+            };
+            if base.skinned != rows.is_some() {
+                continue;
+            }
+            if morphs.get(k).is_none_or(|&(_, _, size)| size < bytes.len()) {
+                let buffer = backend.create_buffer(&BufferDesc {
+                    size: bytes.len().max(4),
+                    usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
+                    label: "scene-morph",
+                });
+                match morphs.get_mut(k) {
+                    Some(held) => {
+                        backend.destroy_buffer(held.1);
+                        (held.1, held.2) = (buffer, bytes.len().max(4));
+                    }
+                    None => {
+                        let id = match self.free.pop() {
+                            Some(id) => id,
+                            None => {
+                                let id = self.meshes.len().max(Shape::ALL.len()) as u32;
+                                self.meshes.resize(id as usize + 1, None);
+                                id
+                            }
+                        };
+                        morphs.push((MeshId::new(id), buffer, bytes.len().max(4)));
+                    }
+                }
+            }
+            let (id, buffer, _) = morphs[k];
+            backend.write_buffer(buffer, 0, bytes);
+            let mesh = GpuMesh {
+                vertices: buffer,
+                bounds: d.bounds,
+                ..base
+            };
+            self.meshes[id.index()] = Some(mesh);
+            let (material, gpu) = self.material(d.material);
+            let Some(rows) = rows else {
+                place(
+                    &mut scratch,
+                    &mut draws,
+                    &mut self.stats,
+                    (material, &gpu),
+                    (id, &mesh),
+                    &d.bounds,
+                    None,
+                    &d.instance,
+                    Winding::of(&d.instance),
+                );
+                continue;
+            };
+            let p = skins as usize;
+            if slot.palettes.len() <= p {
+                slot.palettes.push(backend.create_buffer(&BufferDesc {
+                    size: PALETTE_SIZE,
+                    usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                    label: "scene-palette",
+                }));
+            }
+            let palette = &mut self.palette_bytes;
+            palette.clear();
+            for row in rows {
+                for v in row {
+                    palette.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            backend.write_buffer(slot.palettes[p], 0, palette);
+            place(
+                &mut scratch,
+                &mut draws,
+                &mut self.stats,
+                (material, &gpu),
+                (id, &mesh),
+                &d.bounds,
+                Some(skins),
+                &d.instance,
+                Winding::of_skin(&d.instance, rows, &mesh.joints),
+            );
+            skins += 1;
+        }
+        slot.morphs = morphs;
         // The retained groups: each culled whole by its box, then a draw a
         // run from the group's own buffer; its runs cast into the cascades
         // they reach, seen or not.
