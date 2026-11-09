@@ -1,6 +1,7 @@
 //! A viewport's editor on a paused World: a press picks the body under it,
 //! a drag of its gizmo's handle moves it, snapped, and the finished drag
-//! is kept as an edit of its scene key; the selection draws over the scene.
+//! is kept as an edit of its scene key; the selection draws over the scene;
+//! a press on a static cell's box selects the box.
 
 use std::rc::Rc;
 
@@ -172,4 +173,35 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
     let mut empty = SceneFrame::new();
     editor.draw(&mut empty, &view(), &bodies);
     assert_eq!(empty.instance_count(), 0, "nothing selected draws nothing");
+}
+
+/// A press on the ground, a static cell's box, selects that box; a press on
+/// the hero standing on it takes the hero instead.
+#[test]
+fn a_press_on_a_static_box_selects_it_and_a_body_before_it_wins() {
+    let game = game();
+    let id = hero(&game);
+    let world = game.world();
+    let mut bodies = Vec::new();
+    world.extract(1.0, &mut bodies);
+    let mut editor = Editor::default();
+    assert!(editor.pointer(
+        &at(Press::Down, vec3(4.0, 0.0, 2.0)),
+        world,
+        &view(),
+        &bodies
+    ));
+    let hit = editor.selected_static().expect("the ground");
+    assert_eq!(editor.selected(), None);
+    assert!(
+        (hit.half - vec3(15.0, 0.5, 15.0)).length() < 1e-4,
+        "{hit:?}"
+    );
+    let mut frame = SceneFrame::new();
+    editor.draw(&mut frame, &view(), &bodies);
+    assert_eq!(frame.instance_count(), 12, "its box's edges, no gizmo");
+    let pivot = world.position(id).unwrap();
+    editor.pointer(&at(Press::Down, pivot), world, &view(), &bodies);
+    assert_eq!(editor.selected(), Some(id));
+    assert_eq!(editor.selected_static(), None);
 }

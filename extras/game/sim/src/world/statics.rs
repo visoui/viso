@@ -421,7 +421,7 @@ impl GameWorld {
     }
 
     /// The boxes removed from the resident cell at `cell`.
-    pub(super) fn removed_of(&self, cell: StaticCellKey) -> Removed {
+    pub(crate) fn removed_of(&self, cell: StaticCellKey) -> Removed {
         let store = self.store.borrow();
         let cells = store.resource::<StaticCells>();
         cells

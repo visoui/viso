@@ -8,7 +8,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use viso_game::editor::{Drag, GizmoMode, Snap, gizmo_lines, handle_at, pick, ray_through};
+use viso_game::editor::{
+    Drag, GizmoMode, Snap, StaticHit, gizmo_lines, handle_at, pick, pick_static, ray_through,
+};
 use viso_game::kit::CameraView;
 use viso_game::{EntityId, Extracted, GameWorld, Keyed, Transform};
 use viso_ui::scene3d::{LinearStraight, SceneFrame, Shape, Vec3, affine};
@@ -74,6 +76,8 @@ const SELECTED: [f32; 3] = [1.0, 0.75, 0.1];
 #[derive(Debug, Default)]
 pub struct Editor {
     selected: Option<EntityId>,
+    /// A static cell's box, selected where no body is nearer.
+    selected_static: Option<StaticHit>,
     drag: Option<(EntityId, Drag)>,
     edits: Vec<PlacedEdit>,
 }
@@ -86,7 +90,14 @@ impl Editor {
 
     pub fn select(&mut self, id: Option<EntityId>) {
         self.selected = id;
+        self.selected_static = None;
         self.drag = None;
+    }
+
+    /// The selected box of a static cell, when the click met one before
+    /// any body.
+    pub fn selected_static(&self) -> Option<StaticHit> {
+        self.selected_static
     }
 
     /// Takes the finished drags, in order.
@@ -127,9 +138,13 @@ impl Editor {
                     self.drag = Some((id, drag));
                     return false;
                 }
-                let picked = pick(&ray, bodies).map(|(id, _)| id);
-                let changed = picked != self.selected;
+                let body = pick(&ray, bodies);
+                let cell =
+                    pick_static(&ray, world).filter(|hit| body.is_none_or(|(_, at)| hit.at < at));
+                let picked = body.map(|(id, _)| id).filter(|_| cell.is_none());
+                let changed = picked != self.selected || cell != self.selected_static;
                 self.select(picked);
+                self.selected_static = cell;
                 changed
             }
             Press::Move | Press::Up => {
@@ -159,28 +174,37 @@ impl Editor {
     /// Draws the selection's box and gizmo into `frame`, seen through
     /// `view`, `bodies` as drawn.
     pub fn draw(&self, frame: &mut SceneFrame, view: &CameraView, bodies: &[Extracted]) {
+        let eye = view.eye;
+        if let Some(hit) = self.selected_static {
+            outline(frame, eye, hit.centre, hit.half);
+            return;
+        }
         let Some(id) = self.selected else {
             return;
         };
         let Some(body) = bodies.iter().find(|b| b.id == id) else {
             return;
         };
-        let eye = view.eye;
         let (c, h) = (body.position, body.half_extents);
-        let corner = |i: u32| {
-            let s = |bit: u32| if i & bit != 0 { 1.0 } else { -1.0 };
-            c + Vec3::new(h.x * s(1), h.y * s(2), h.z * s(4))
-        };
-        for i in 0..8u32 {
-            for bit in [1, 2, 4] {
-                if i & bit == 0 {
-                    line(frame, eye, corner(i), corner(i | bit), SELECTED);
-                }
-            }
-        }
+        outline(frame, eye, c, h);
         let mode = self.drag.map_or(GizmoMode::Move, |(_, d)| d.mode);
         for (from, to, color) in gizmo_lines(mode, c, Self::size(view, c)) {
             line(frame, eye, from, to, color);
+        }
+    }
+}
+
+/// The selection's box about `c`, `h` its half extents.
+fn outline(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3) {
+    let corner = |i: u32| {
+        let s = |bit: u32| if i & bit != 0 { 1.0 } else { -1.0 };
+        c + Vec3::new(h.x * s(1), h.y * s(2), h.z * s(4))
+    };
+    for i in 0..8u32 {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                line(frame, eye, corner(i), corner(i | bit), SELECTED);
+            }
         }
     }
 }

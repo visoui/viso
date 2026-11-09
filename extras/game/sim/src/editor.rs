@@ -16,7 +16,7 @@ use viso_math::{Quat, Vec3};
 use crate::kit::CameraView;
 use crate::storage::registry::EnumNames;
 use crate::storage::{FieldKind, Layout};
-use crate::{EntityId, Extracted, GameCounters, GameWorld, Transform};
+use crate::{EntityId, Extracted, GameCounters, GameWorld, StaticCellKey, Transform};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 
@@ -406,6 +406,47 @@ pub fn pick<'a>(
         .into_iter()
         .filter_map(|b| ray_box(ray, b.position, b.half_extents).map(|t| (b.id, t)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// A box of a resident static cell a ray met: the cell, the box's index
+/// among the cell's [`boxes`](crate::StaticCell::boxes), the box, and how
+/// far along the ray.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticHit {
+    pub cell: StaticCellKey,
+    pub index: u32,
+    pub centre: Vec3,
+    pub half: Vec3,
+    pub at: f32,
+}
+
+/// The box of the resident static cells `ray` meets first, if any: a box
+/// removed from its cell (promoted to an entity, say) is not there.
+pub fn pick_static(ray: &Ray, world: &GameWorld) -> Option<StaticHit> {
+    let mut best: Option<StaticHit> = None;
+    for (cell, _, data) in world.static_cells() {
+        let Some(data) = data else { continue };
+        let removed = world.removed_of(cell);
+        for (i, b) in data.boxes.iter().enumerate() {
+            if removed.contains(i) {
+                continue;
+            }
+            let (centre, half) = (Vec3::from_array(b.at), Vec3::from_array(b.half));
+            let Some(at) = ray_box(ray, centre, half) else {
+                continue;
+            };
+            if best.is_none_or(|h| at < h.at) {
+                best = Some(StaticHit {
+                    cell,
+                    index: i as u32,
+                    centre,
+                    half,
+                    at,
+                });
+            }
+        }
+    }
+    best
 }
 
 /// What a gizmo does to what it holds.

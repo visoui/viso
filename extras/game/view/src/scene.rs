@@ -1860,7 +1860,9 @@ system Lamps implements QuickGame {
             range: 4.0,
             cone: Some(cone),
         });
-        let want = Light::point(Vec3::ZERO, [1.0; 3], 1.0, 4.0).spot(cone.direction, 0.2, 0.5);
-        assert_eq!(spot, want);
+        let want = Light::point(Vec3::ZERO, [1.0; 3], 1.0, 4.0)
+            .spot(cone.direction, 0.2, 0.5)
+            .casting();
+        assert_eq!(spot, want, "a stage's spot casts");
     }
 }
