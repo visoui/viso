@@ -4,12 +4,14 @@
 //! runs at once, each hook on its system's side, a scheduler of its own
 //! over a sibling of the game's VM and a fork of its world. The game then
 //! takes back what each wrote: the columns and event queues, the commands,
-//! the states, the faults and the Presentation commands, in hook order.
+//! the states, the faults, the fuel, the Presentation commands and, while
+//! it profiles, each hook's span, in hook order.
 //!
-//! A batch is consecutive and each system's hooks run on the side it was
-//! first given, so every write keeps the stamp it has when the hooks run
-//! one after another, and the world comes out the same on any number of
-//! threads.
+//! A batch takes a hook past others it does not meet, which then run after
+//! it: none of them reads what it writes or writes what it reads, so the
+//! order between them changes nothing. Every write keeps the stamp of its
+//! system's place, the faults are kept in hook order, and the world comes
+//! out the same on any number of threads.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -21,6 +23,8 @@ use viso_ende::{Decoder, Encoder};
 use super::publish::write_command;
 use super::{CommandKey, FixedFrame, Hook, Phase, Scheduler, SystemFault, object};
 use crate::physics::Arcade;
+use crate::pool::worker_index;
+use crate::profile::{Epoch, SpanKind};
 use crate::storage::{ComponentId, EventId};
 use crate::world::{COMPONENT_DERIVE, EVENT_DERIVE};
 
@@ -36,6 +40,8 @@ struct Side {
     components: Vec<ComponentId>,
     events: Vec<EventId>,
     writers: Vec<usize>,
+    /// The game's profiling clock, while it profiles.
+    epoch: Option<Epoch>,
 }
 
 // SAFETY: every `Rc` a side holds is of its own graph: its VM is a sibling
@@ -59,6 +65,9 @@ struct HookOut {
     states: Vec<(usize, viso_behavior::Value)>,
     /// Whether an `update` of it would have run its pages on the workers.
     spread: bool,
+    /// When it began and how long it took, and the worker it ran on, while
+    /// the game profiles.
+    span: Option<(u64, u64, u32)>,
 }
 
 /// A system's side.
@@ -86,6 +95,10 @@ pub(super) struct Sides {
     batch: Vec<(usize, usize, usize)>,
     reads: Vec<(Text, u32)>,
     writes: Vec<(Text, u32)>,
+    /// What the hooks a batch passes over reach: a later hook joins only
+    /// when it meets none of them either.
+    passed_reads: Vec<(Text, u32)>,
+    passed_writes: Vec<(Text, u32)>,
     /// The bytes states cross in.
     bytes: Encoder,
 }
@@ -204,6 +217,8 @@ impl Scheduler {
             batch: Vec::new(),
             reads: Vec::new(),
             writes: Vec::new(),
+            passed_reads: Vec::new(),
+            passed_writes: Vec::new(),
             bytes: Encoder::new(),
         }))
     }
@@ -222,6 +237,7 @@ impl Scheduler {
             components: Vec::new(),
             events: Vec::new(),
             writers: Vec::new(),
+            epoch: None,
         })
     }
 
@@ -233,12 +249,19 @@ impl Scheduler {
             .batches_hooks()
             .then(|| self.sides_for_build())
             .flatten();
-        let mut i = 0;
-        while i < self.hooks.fixed.len() {
+        let first_fault = self.faults.len();
+        // By fault from `first_fault`, the hook that left it.
+        let mut fault_hooks: Vec<usize> = Vec::new();
+        let mut done = core::mem::take(&mut self.hooks_done);
+        done.clear();
+        done.resize(self.hooks.fixed.len(), false);
+        for i in 0..self.hooks.fixed.len() {
+            if done[i] {
+                continue;
+            }
             if let Some(s) = &mut sides {
-                let end = self.run_batch(s, i);
-                if end > i {
-                    i = end;
+                self.run_batch(s, i, &mut done, first_fault, &mut fault_hooks);
+                if done[i] {
                     continue;
                 }
             }
@@ -250,54 +273,81 @@ impl Scheduler {
             };
             self.world.spread.set(false);
             self.run_hook(hook, arg, Phase::Tick);
+            let left = self.faults.len() - first_fault - fault_hooks.len();
+            fault_hooks.extend(core::iter::repeat_n(i, left));
             if self.world.spread.get()
                 && let Some(s) = &mut sides
             {
                 s.access[i] = None;
             }
-            i += 1;
+            done[i] = true;
+        }
+        self.hooks_done = done;
+        // A batch ran hooks past others: the faults go back in hook order.
+        if !fault_hooks.is_sorted() {
+            let mut faults: Vec<_> = self.faults.drain(first_fault..).zip(fault_hooks).collect();
+            faults.sort_by_key(|&(_, i)| i);
+            self.faults.extend(faults.into_iter().map(|(f, _)| f));
         }
         if sides.is_some() {
             self.sides = sides;
         }
     }
 
-    /// Runs the batch of fixed hooks from `start`, when at least two hooks
-    /// from there may run at once, returning where the hooks after it start;
-    /// `start` when they may not.
-    fn run_batch(&mut self, sides: &mut Sides, start: usize) -> usize {
+    /// Runs a batch of the fixed hooks not `done` from `start`, when at
+    /// least two of them may run at once, marking them done; nothing when
+    /// they may not. A hook another meets, or one with commands waiting,
+    /// stays for this thread, and the batch goes on past it with the hooks
+    /// that meet neither the batch nor any it passed; one that may not run
+    /// on a side ends it. The faults left are each tagged with its hook.
+    fn run_batch(
+        &mut self,
+        sides: &mut Sides,
+        start: usize,
+        done: &mut [bool],
+        first_fault: usize,
+        fault_hooks: &mut Vec<usize>,
+    ) {
         if sides.sides.is_empty() {
-            return start;
+            return;
         }
         let module = self.vm.module().clone();
         let tick = self.clock.tick();
         sides.batch.clear();
         sides.reads.clear();
         sides.writes.clear();
-        let mut end = start;
-        while end < self.hooks.fixed.len() {
-            let hook = self.hooks.fixed[end];
-            let Some(access) = &sides.access[end] else {
+        sides.passed_reads.clear();
+        sides.passed_writes.clear();
+        for (at, &was) in done.iter().enumerate().skip(start) {
+            if was {
+                continue;
+            }
+            let hook = self.hooks.fixed[at];
+            let Some(access) = &sides.access[at] else {
                 break;
             };
-            if !self.world.commands_empty(hook.system) {
-                break;
+            if !module.systems()[hook.system].runs_on(tick) {
+                continue;
             }
-            if module.systems()[hook.system].runs_on(tick) {
-                let meets = meet(&access.writes, &sides.reads)
-                    || meet(&access.writes, &sides.writes)
-                    || meet(&access.reads, &sides.writes);
-                if meets {
-                    break;
-                }
-                merge(&mut sides.reads, &access.reads);
-                merge(&mut sides.writes, &access.writes);
-                sides.batch.push((end, 0, 0));
+            let meets = |reads: &[(Text, u32)], writes: &[(Text, u32)]| {
+                meet(&access.writes, reads)
+                    || meet(&access.writes, writes)
+                    || meet(&access.reads, writes)
+            };
+            if !self.world.commands_empty(hook.system)
+                || meets(&sides.reads, &sides.writes)
+                || meets(&sides.passed_reads, &sides.passed_writes)
+            {
+                merge(&mut sides.passed_reads, &access.reads);
+                merge(&mut sides.passed_writes, &access.writes);
+                continue;
             }
-            end += 1;
+            merge(&mut sides.reads, &access.reads);
+            merge(&mut sides.writes, &access.writes);
+            sides.batch.push((at, 0, 0));
         }
         if sides.batch.len() < 2 {
-            return start;
+            return;
         }
         for side in &mut sides.sides {
             side.hooks.clear();
@@ -325,20 +375,22 @@ impl Scheduler {
                 .world
                 .record_ids(&access.writes, &mut side.components, &mut side.events)
             {
-                return start;
+                return;
             }
         }
         // On one side, a batch would only cost the fork.
         if sides.sides.iter().filter(|s| !s.hooks.is_empty()).count() < 2 {
-            return start;
+            return;
         }
         // The sides fork the world and take the states their systems'
         // instances lack, here, while no worker runs.
         let frame = object::<FixedFrame>(&self.cx.fixed_frame);
+        let epoch = self.profiler.as_ref().map(|p| p.epoch);
         for (s, side) in sides.sides.iter_mut().enumerate() {
             if side.hooks.is_empty() {
                 continue;
             }
+            side.epoch = epoch;
             let at = &mut side.scheduler;
             at.world.fork_from(&self.world);
             at.clock.rewind(tick);
@@ -397,7 +449,14 @@ impl Scheduler {
                 sides.access[at] = None;
             }
             self.fuel = self.fuel.saturating_add(out.fuel);
+            fault_hooks.extend(core::iter::repeat_n(at, out.faults.len()));
             self.faults.append(&mut out.faults);
+            done[at] = true;
+            if let (Some(profiler), Some((start, nanos, thread))) = (&mut self.profiler, out.span) {
+                let name = &*module.layout(module.systems()[system].component).name;
+                let id = profiler.intern(name);
+                profiler.span_at(id, SpanKind::System, start, nanos, thread);
+            }
             dec_bytes.clear();
             dec_bytes.append(&mut out.commands);
             let mut dec = Decoder::new(&dec_bytes);
@@ -442,7 +501,7 @@ impl Scheduler {
                 }
             }
         }
-        end
+        debug_assert_eq!(self.faults.len() - first_fault, fault_hooks.len());
     }
 }
 
@@ -455,8 +514,13 @@ impl Side {
             at.sequences.fill(0);
             let arg = at.cx.fixed_frame.clone();
             at.world.spread.set(false);
+            let start = self.epoch.map(|e| e.now());
             at.run_hook(hook, arg, Phase::Tick);
             let out = &mut self.outs[j];
+            out.span = self
+                .epoch
+                .zip(start)
+                .map(|(e, start)| (start, e.now().saturating_sub(start), worker_index()));
             out.spread = at.world.spread.get();
             out.fuel = at.fuel - fuel;
             out.faults.append(&mut at.faults);

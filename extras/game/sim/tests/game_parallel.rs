@@ -166,10 +166,9 @@ fn hooks_run_beside_come_out_as_they_do_one_after_another() {
         let (run, run_faults) = run(SOURCE, threads, 12);
         assert_eq!(hashes(&run), hashes(&serial), "{threads} threads");
         assert_eq!(run_faults, faults, "{threads} threads");
-        // MoveA, MoveB and MoveC at once, then Count beside Slow on the
-        // ticks Slow runs: Count reads what MoveA writes. From then on
-        // MoveA's update, with the pages to spread, runs alone.
-        assert_eq!(run[0].1, 5, "{run:?}");
+        // MoveA, MoveB and MoveC at once, with Slow on the ticks it runs,
+        // then Count alone: it reads what MoveA writes.
+        assert_eq!(run[0].1, 4, "{run:?}");
         assert!(run.iter().all(|&(_, b)| b >= 3), "{run:?}");
     }
 }
@@ -184,8 +183,130 @@ fn a_hook_spreading_its_update_leaves_the_batches() {
     let hashes = |r: &[(u64, u64)]| r.iter().map(|&(h, _)| h).collect::<Vec<_>>();
     assert_eq!(hashes(&run), hashes(&serial));
     assert_eq!(run_faults, faults);
-    // Every hook batched on the first tick; then the updates with the
-    // pages to spread, MoveA's and MoveC's, run alone.
-    assert_eq!(run[0].1, 5, "{run:?}");
+    // Every hook but Count batched on the first tick; then the updates with
+    // the pages to spread, MoveA's and MoveC's, run alone.
+    assert_eq!(run[0].1, 4, "{run:?}");
     assert!(run[2..].iter().all(|&(_, b)| b < 3), "{run:?}");
+}
+
+/// Each tick's counters and the systems its profile timed, `source` run
+/// `ticks` ticks on `threads` threads, profiled.
+fn counted(source: &str, threads: usize, ticks: usize) -> Vec<(String, Vec<String>)> {
+    let budget = Budget {
+        native_calls: 1 << 20,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(module(source), budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    let mut game = Scheduler::new(vm).expect("start");
+    game.set_threads(threads);
+    game.set_profiling(true);
+    (0..ticks)
+        .map(|_| {
+            game.step(1);
+            let c = game.counters();
+            let counts = format!(
+                "fuel {} written {} tables {} moves {} dropped {}",
+                c.tick_fuel, c.pages.written, c.tables, c.region_moves, c.contacts_dropped
+            );
+            let mut systems: Vec<String> = game.system_us().into_iter().map(|(n, _)| n).collect();
+            systems.sort();
+            (counts, systems)
+        })
+        .collect()
+}
+
+#[test]
+fn the_counters_and_the_profile_are_the_same_on_any_number_of_threads() {
+    let serial = counted(SOURCE, 1, 8);
+    for threads in [2, 4] {
+        assert_eq!(counted(SOURCE, threads, 8), serial, "{threads} threads");
+    }
+}
+
+/// `ReadA` reads what `WriteA` writes and `ReadC` what `WriteC` writes, in
+/// the order `WriteA`, `ReadA`, `WriteC`, `ReadC`: a batch takes `WriteC`
+/// past `ReadA` and a second takes `ReadA` and `ReadC`.
+const PASSING: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}
+
+@derive(Component)
+record A { x: F32 }
+
+@derive(Component)
+record C { x: F32 }
+
+@derive(Component)
+record SeenA { n: I64 }
+
+@derive(Component)
+record SeenC { n: I64 }
+
+export system Seed implements Startup {
+    action startup(cx: GameStart) {
+        for i in 0..200 {
+            let id = cx.world.create()
+            cx.world.set(id, A { x: i as F32 })
+            cx.world.set(id, C { x: i as F32 })
+            cx.world.set(id, SeenA { n: 0 })
+            cx.world.set(id, SeenC { n: 0 })
+        }
+    }
+}
+
+export system WriteA implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        frame.world.query::<A>().update(|a| A { x: a.x + 1.0f32 })
+    }
+}
+
+export system ReadA implements FixedUpdate {
+    state t = 0
+
+    action fixed_update(frame: FixedFrame) {
+        t += 1
+        for (id, (a, s)) in frame.world.query::<(A, SeenA)>() {
+            frame.world.set(id, SeenA { n: s.n + (a.x as I64) % 3 })
+        }
+        if t % 4 == 1 {
+            let xs = [1, 2]
+            t += xs[t]
+        }
+    }
+}
+
+export system WriteC implements FixedUpdate {
+    state t = 0
+
+    action fixed_update(frame: FixedFrame) {
+        t += 1
+        frame.world.query::<C>().update(|c| C { x: c.x * 0.5f32 + 1.0f32 })
+        if t % 4 == 1 {
+            let xs = [1, 2]
+            t += xs[t + 1]
+        }
+    }
+}
+
+export system ReadC implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {
+        for (id, (c, s)) in frame.world.query::<(C, SeenC)>() {
+            frame.world.set(id, SeenC { n: s.n + (c.x as I64) % 5 })
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_batch_takes_a_hook_past_one_it_does_not_meet() {
+    let (serial, faults) = run(PASSING, 1, 9);
+    assert!(faults.len() >= 4, "both fault: {faults:?}");
+    let hashes = |r: &[(u64, u64)]| r.iter().map(|&(h, _)| h).collect::<Vec<_>>();
+    for threads in [2, 4] {
+        let (run, run_faults) = run(PASSING, threads, 9);
+        assert_eq!(hashes(&run), hashes(&serial), "{threads} threads");
+        assert_eq!(run_faults, faults, "{threads} threads");
+        // `WriteA` with `WriteC`, then `ReadA` with `ReadC`.
+        assert!(run.iter().all(|&(_, b)| b == 4), "{run:?}");
+    }
 }

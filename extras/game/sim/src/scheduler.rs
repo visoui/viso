@@ -314,6 +314,8 @@ pub struct Scheduler {
     shown: Option<Box<publish::Shown>>,
     /// The sides its fixed hooks run in batches on, once made.
     sides: Option<Box<sides::Sides>>,
+    /// By fixed hook, whether it ran this tick, kept for its buffer.
+    hooks_done: Vec<bool>,
 }
 
 /// Links a module into a VM the way the host linked the game's own: its
@@ -437,6 +439,7 @@ impl Scheduler {
             outbox: publishing.then(Box::default),
             shown: None,
             sides: None,
+            hooks_done: Vec::new(),
             instances,
             epoch: 0,
             query_calls: 0,
