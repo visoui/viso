@@ -1264,6 +1264,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("occlusion", IrType::F32X4),
     IrField::new("light_params", IrType::F32X4),
     IrField::array("lights", IrType::F32X4, 48),
+    IrField::new("motion", IrType::F32X4),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1348,6 +1349,7 @@ static SCENE_INSTANCE: &[IrField] = &[
     IrField::new("row1", IrType::F32X4),
     IrField::new("row2", IrType::F32X4),
     IrField::new("color", IrType::F32X4),
+    IrField::new("motion", IrType::F32X4),
 ];
 
 /// A material's uniform block, `material`:
@@ -3321,7 +3323,9 @@ macro_rules! scene_mesh_tail {
 float4 r0 = float4(inst.row0);
 float4 r1 = float4(inst.row1);
 float4 r2 = float4(inst.row2);
-float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+// Drawn back along the latest step's motion by the frame's lag.
+float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w)
+    - float4(inst.motion).xyz * float4(u.motion).x;
 
 // The normal through the cofactor of the linear part, so a non-uniform scale
 // keeps it perpendicular to the surface, and turned back out by a mirroring
@@ -3350,7 +3354,8 @@ macro_rules! scene_depth_tail {
 float4 r0 = float4(inst.row0);
 float4 r1 = float4(inst.row1);
 float4 r2 = float4(inst.row2);
-float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w)
+    - float4(inst.motion).xyz * float4(u.motion).x;
 float4 clip = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
     + float4(u.view_proj2) * world.z + float4(u.view_proj3);
 

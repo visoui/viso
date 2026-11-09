@@ -343,6 +343,7 @@ fn placed(m: &Mat4, color: [f32; 4]) -> SceneInstance {
     SceneInstance {
         rows: core::array::from_fn(|r| [v[r], v[4 + r], v[8 + r], v[12 + r]]),
         color,
+        motion: [0.0; 4],
     }
 }
 

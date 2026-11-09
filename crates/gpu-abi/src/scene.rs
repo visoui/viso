@@ -338,6 +338,10 @@ pub const INSTANCE_SCHEMA: InstanceSchema = InstanceSchema {
             name: "color",
             format: AttrFormat::Float4,
         },
+        SchemaAttr {
+            name: "motion",
+            format: AttrFormat::Float4,
+        },
     ],
 };
 
@@ -547,7 +551,7 @@ pub fn skin_vertex(v: &SkinnedVertex, palette: &[[f32; 4]]) -> SceneVertex {
     }
     let skin = SceneInstance {
         rows,
-        color: [0.0; 4],
+        ..SceneInstance::default()
     };
     SceneVertex {
         position: skin.place(v.position),
@@ -558,8 +562,10 @@ pub fn skin_vertex(v: &SkinnedVertex, palette: &[[f32; 4]]) -> SceneVertex {
 }
 
 /// One instance of a scene mesh: the affine from the mesh's space to the
-/// world, as three rows `[m00 m01 m02 tx]`, and its tint, premultiplied
-/// linear light, which multiplies its material's color. 64 bytes.
+/// world, as three rows `[m00 m01 m02 tx]`; its tint, premultiplied
+/// linear light, which multiplies its material's color; and in `motion.xyz`
+/// how far it moved in the latest step, which it is drawn back along by the
+/// frame's lag ([`FrameUniforms::motion`]). 80 bytes.
 ///
 /// Normals are carried to the world through the cofactor of the affine's
 /// linear part, so a non-uniform scale (a box's half extents) keeps faces
@@ -569,12 +575,13 @@ pub fn skin_vertex(v: &SkinnedVertex, palette: &[[f32; 4]]) -> SceneVertex {
 pub struct SceneInstance {
     pub rows: [[f32; 4]; 3],
     pub color: [f32; 4],
+    pub motion: [f32; 4],
 }
 
 /// The most point and spot lights a frame lights its scene with.
 pub const MAX_LIGHTS: usize = 16;
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 1296 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 1312 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -620,6 +627,10 @@ pub struct FrameUniforms {
     /// light); the unit direction a spot points along, and the cosine of
     /// its inner half angle.
     pub lights: [[[f32; 4]; 3]; MAX_LIGHTS],
+    /// How far behind the latest step the frame draws, in `x`: `0.0` where
+    /// the step left everything, `1.0` where it found it. An instance is
+    /// drawn at its place less its `motion` times this.
+    pub motion: [f32; 4],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -804,8 +815,8 @@ macro_rules! as_bytes {
 }
 
 as_bytes!(SceneVertex, 48);
-as_bytes!(SceneInstance, 64);
-as_bytes!(FrameUniforms, 1296);
+as_bytes!(SceneInstance, 80);
+as_bytes!(FrameUniforms, 1312);
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 112);
@@ -817,6 +828,14 @@ impl SceneInstance {
     pub fn place(&self, p: [f32; 3]) -> [f32; 3] {
         let r = &self.rows;
         core::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2] + r[i][3])
+    }
+
+    /// `p` where a frame `lag` behind the latest step draws it: its place
+    /// less `lag` of the step's motion.
+    #[inline]
+    pub fn place_lagging(&self, p: [f32; 3], lag: f32) -> [f32; 3] {
+        let w = self.place(p);
+        core::array::from_fn(|i| w[i] - self.motion[i] * lag)
     }
 
     /// Whether the linear part mirrors: its determinant is negative.
@@ -999,6 +1018,7 @@ mod tests {
                 [9.0, 10.0, 11.0, 12.0],
             ],
             color: [0.1, 0.2, 0.3, 1.0],
+            motion: [0.5, -0.5, 0.25, 0.0],
         };
         let mut bytes = [0u8; SceneInstance::SIZE];
         instance.write_to(&mut bytes);
@@ -1039,6 +1059,7 @@ mod tests {
                 [0.0, 0.0, 1.0, 0.0],
             ],
             color: [1.0; 4],
+            motion: [0.0; 4],
         };
         let tilted = normalize(flat.turn_normal(normalize([1.0, 1.0, 0.0])));
         // Squashed in y and stretched in x, the slope's normal turns toward y.
@@ -1056,6 +1077,7 @@ mod tests {
                 [0.0, 0.0, 1.0, 0.0],
             ],
             color: [1.0; 4],
+            motion: [0.0; 4],
         };
         assert!(mirror.mirrors());
         assert_eq!(mirror.turn_normal([1.0, 0.0, 0.0]), [-1.0, 0.0, 0.0]);

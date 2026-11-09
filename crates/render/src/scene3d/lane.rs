@@ -24,7 +24,9 @@ use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{self, BLOOM_LEVELS, OUTPUT, Step, StepKind};
 use super::shadow::{self, Cascade};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
-use super::{MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape};
+use super::{
+    BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
+};
 use crate::primitive::{ImageDraw, Rect, SceneDraw, SceneSlot};
 
 /// The pixel step a scene's targets grow and shrink by.
@@ -126,6 +128,9 @@ pub struct SceneStats {
     /// Retained groups drawn, and those culled whole.
     pub groups: u32,
     pub groups_culled: u32,
+    /// Rows of body sets drawn, and those culled by their page's box.
+    pub bodies: u32,
+    pub bodies_culled: u32,
     /// Instance bytes written to the device: fills' and groups'.
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
@@ -312,6 +317,50 @@ struct Held {
     slots: Vec<u32>,
 }
 
+/// A bucket of a body set on the device: its rows' buffer and its
+/// capacity in bytes, the write it was uploaded at, and each page's
+/// upload and world box.
+#[derive(Debug, Default)]
+struct GpuBucket {
+    buffer: Option<(BufferId, usize)>,
+    version: u64,
+    pages: Vec<GpuPage>,
+}
+
+/// A page of a bucket on the device: the write its box was taken at, the
+/// write it was uploaded at, and the box around its rows, where the step
+/// left them and where it found them. A page is boxed when it changes and
+/// uploaded only when a fill draws it or casts from it.
+#[derive(Debug, Clone, Copy, Default)]
+struct GpuPage {
+    boxed: u64,
+    uploaded: u64,
+    centre: [f32; 3],
+    half: [f32; 3],
+}
+
+/// How many pages a bucket casts as one run at most.
+const CAST_PAGES: usize = 8;
+
+/// Pages `pages` of bucket `bucket` of the `set`th body set a fill draws,
+/// to write if stale.
+#[derive(Debug, Clone, Copy)]
+struct BodyPages {
+    set: u32,
+    bucket: u32,
+    pages: (u32, u32),
+}
+
+/// A body set the lane holds: its buckets on the device, the write they
+/// were uploaded at, and the slots whose latest fill drew it.
+#[derive(Debug)]
+struct HeldBodies {
+    key: u64,
+    version: u64,
+    buckets: Vec<GpuBucket>,
+    slots: Vec<u32>,
+}
+
 /// A run of a group that casts, for a fill's cascades.
 #[derive(Debug, Clone, Copy)]
 struct GroupCaster {
@@ -322,6 +371,8 @@ struct GroupCaster {
     count: u32,
     centre: [f32; 3],
     half: [f32; 3],
+    /// A body set's pages, written when the run casts.
+    pages: Option<BodyPages>,
 }
 
 /// The box around two boxes, each its centre and half extents.
@@ -517,6 +568,15 @@ pub(crate) struct SceneLane {
     /// A fill's casting group runs, and the places of the groups it holds.
     group_casters: Vec<GroupCaster>,
     held: Vec<u32>,
+    /// The body sets the slots' frames hold, each one's place there by its
+    /// key, and the places of those a fill draws.
+    bodies: Vec<HeldBodies>,
+    bodies_at: HashMap<u64, u32>,
+    held_bodies: Vec<u32>,
+    /// The bytes of the pages of a bucket being written, and the pages a
+    /// fill draws or casts from.
+    body_bytes: Vec<u8>,
+    body_pages: Vec<BodyPages>,
     /// A fill's lights by how much they light.
     lit: Vec<(f32, u32)>,
     pub(crate) stats: SceneStats,
@@ -547,6 +607,10 @@ impl SceneLane {
             h.slots.retain(|&s| s != slot.0);
         }
         self.evict_groups(backend);
+        for h in &mut self.bodies {
+            h.slots.retain(|&s| s != slot.0);
+        }
+        self.evict_bodies(backend);
         if let Some((buffer, _)) = state.instances {
             backend.destroy_buffer(buffer);
         }
@@ -713,6 +777,184 @@ impl SceneLane {
             }
             if let Some(moved) = self.retained.get(k) {
                 self.retained_at.insert(moved.group.key, k as u32);
+            }
+        }
+    }
+
+    /// Holds the body sets `frame` names for slot `i`, writing the pages
+    /// changed since they were last uploaded, and lets go of the slot's
+    /// hold on the others; their places in `bodies`, in the frame's order,
+    /// go to `held`.
+    fn hold_bodies<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        i: u32,
+        frame: &SceneFrame,
+        held: &mut Vec<u32>,
+    ) {
+        for h in &mut self.bodies {
+            h.slots.retain(|&s| s != i);
+        }
+        held.clear();
+        for set in frame.bodies() {
+            let at = match self.bodies_at.get(&set.key) {
+                Some(&at) => at,
+                None => {
+                    self.bodies.push(HeldBodies {
+                        key: set.key,
+                        version: 0,
+                        buckets: Vec::new(),
+                        slots: Vec::new(),
+                    });
+                    let at = self.bodies.len() as u32 - 1;
+                    self.bodies_at.insert(set.key, at);
+                    at
+                }
+            };
+            self.box_bodies(backend, at as usize, set);
+            let h = &mut self.bodies[at as usize];
+            if !h.slots.contains(&i) {
+                h.slots.push(i);
+            }
+            held.push(at);
+        }
+    }
+
+    /// Boxes the pages of `set` changed since the lane's copy at `at` was
+    /// boxed, and grows each bucket's buffer to hold its rows.
+    fn box_bodies<B: GpuBackend>(&mut self, backend: &mut B, at: usize, set: &BodySet) {
+        if self.bodies[at].version == set.version {
+            return;
+        }
+        let mut done = true;
+        for (b, bucket) in set.buckets.iter().enumerate() {
+            if self.bodies[at].buckets.len() <= b {
+                self.bodies[at].buckets.push(GpuBucket::default());
+            }
+            if self.bodies[at].buckets[b].version == bucket.version {
+                continue;
+            }
+            let Some(mesh) = self.mesh(backend, bucket.mesh).filter(|m| !m.skinned) else {
+                // Drawn once its mesh is.
+                done = false;
+                continue;
+            };
+            let gpu = &mut self.bodies[at].buckets[b];
+            let len = bucket.len as usize;
+            let pages = len.div_ceil(BODY_PAGE);
+            gpu.pages.resize(pages, GpuPage::default());
+            gpu.version = bucket.version;
+            let need = pages * BODY_PAGE * SceneInstance::SIZE;
+            if need > gpu.buffer.map_or(0, |(_, capacity)| capacity) {
+                if let Some((buffer, _)) = gpu.buffer {
+                    backend.destroy_buffer(buffer);
+                }
+                let capacity = need.next_power_of_two();
+                let buffer = backend.create_buffer(&BufferDesc {
+                    size: capacity,
+                    usage: BufferUsage::INSTANCE | BufferUsage::CPU_WRITE,
+                    label: "scene-bodies",
+                });
+                gpu.buffer = Some((buffer, capacity));
+                // A new buffer holds nothing yet.
+                for page in &mut gpu.pages {
+                    page.uploaded = 0;
+                }
+            }
+            for (p, page) in gpu.pages.iter_mut().enumerate() {
+                let version = bucket.pages[p].version;
+                if page.boxed == version {
+                    continue;
+                }
+                let rows = &bucket.pages[p].rows[..(len - p * BODY_PAGE).min(BODY_PAGE)];
+                let mut boxed: Option<([f32; 3], [f32; 3])> = None;
+                for instance in rows {
+                    let (centre, half) = mesh.bounds.placed(instance);
+                    let back = core::array::from_fn(|k| centre[k] - instance.motion[k]);
+                    let both = union((centre, half), (back, half));
+                    boxed = Some(boxed.map_or(both, |b| union(b, both)));
+                }
+                (page.centre, page.half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
+                page.boxed = version;
+            }
+        }
+        // Buckets a cleared set no longer has.
+        let held = &mut self.bodies[at];
+        for gone in held
+            .buckets
+            .drain(set.buckets.len().min(held.buckets.len())..)
+        {
+            if let Some((buffer, _)) = gone.buffer {
+                backend.destroy_buffer(buffer);
+            }
+        }
+        if done {
+            held.version = set.version;
+        }
+    }
+
+    /// Writes the stale pages of the runs `runs` names, neighbouring pages
+    /// in one write.
+    fn write_bodies<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        frame: &SceneFrame,
+        held: &[u32],
+        runs: &[BodyPages],
+    ) {
+        let mut bytes = core::mem::take(&mut self.body_bytes);
+        for r in runs {
+            let Some(set) = frame.bodies().nth(r.set as usize) else {
+                continue;
+            };
+            let bucket = &set.buckets[r.bucket as usize];
+            let len = bucket.len as usize;
+            let gpu = &mut self.bodies[held[r.set as usize] as usize].buckets[r.bucket as usize];
+            let Some((buffer, _)) = gpu.buffer else {
+                continue;
+            };
+            let (mut p, end) = (r.pages.0 as usize, r.pages.1 as usize);
+            while p < end {
+                if gpu.pages[p].uploaded == bucket.pages[p].version {
+                    p += 1;
+                    continue;
+                }
+                let start = p;
+                bytes.clear();
+                while p < end && gpu.pages[p].uploaded != bucket.pages[p].version {
+                    let rows = &bucket.pages[p].rows[..(len - p * BODY_PAGE).min(BODY_PAGE)];
+                    for instance in rows {
+                        let at = bytes.len();
+                        bytes.resize(at + SceneInstance::SIZE, 0);
+                        instance.write_to(&mut bytes[at..]);
+                    }
+                    gpu.pages[p].uploaded = bucket.pages[p].version;
+                    p += 1;
+                }
+                backend.write_buffer(buffer, start * BODY_PAGE * SceneInstance::SIZE, &bytes);
+                self.stats.uploaded += bytes.len() as u64;
+            }
+        }
+        self.body_bytes = bytes;
+    }
+
+    /// Frees the body sets no slot's latest fill drew.
+    fn evict_bodies<B: GpuBackend>(&mut self, backend: &mut B) {
+        let mut k = 0;
+        while k < self.bodies.len() {
+            if !self.bodies[k].slots.is_empty() {
+                k += 1;
+                continue;
+            }
+            let gone = self.bodies.swap_remove(k);
+            self.bodies_at.remove(&gone.key);
+            for bucket in gone.buckets {
+                if let Some((buffer, _)) = bucket.buffer {
+                    backend.destroy_buffer(buffer);
+                }
+            }
+            if let Some(moved) = self.bodies.get(k) {
+                self.bodies_at.insert(moved.key, k as u32);
             }
         }
     }
@@ -1499,6 +1741,7 @@ impl SceneLane {
                         count: run.count,
                         centre: run.centre,
                         half: run.half,
+                        pages: None,
                     });
                     for k in 0..3 {
                         caster_box.0[k] = caster_box.0[k].min(run.centre[k] - run.half[k]);
@@ -1530,6 +1773,122 @@ impl SceneLane {
         }
         self.held = held;
         self.evict_groups(backend);
+        // The body sets: each bucket's pages culled by their boxes, a run of
+        // neighbouring pages seen a draw from the set's buffer, and runs of
+        // up to `CAST_PAGES` pages cast into the cascades their boxes reach.
+        // Only the pages drawn or cast from are written, after the fit.
+        let mut held_bodies = core::mem::take(&mut self.held_bodies);
+        let mut body_pages = core::mem::take(&mut self.body_pages);
+        body_pages.clear();
+        self.hold_bodies(backend, i as u32, &slot.frame, &mut held_bodies);
+        for (k, (set, &at)) in slot.frame.bodies().zip(&held_bodies).enumerate() {
+            for (b, bucket) in set.buckets.iter().enumerate() {
+                let len = bucket.len as usize;
+                let Some(gpu) = self.bodies[at as usize].buckets.get(b) else {
+                    continue;
+                };
+                let (Some((buffer, _)), true) = (gpu.buffer, gpu.version == bucket.version) else {
+                    continue;
+                };
+                if len == 0 {
+                    continue;
+                }
+                let Some(Some(mesh)) = self.meshes.get(bucket.mesh.index()).copied() else {
+                    continue;
+                };
+                let (material, gpu_material) = self.material(bucket.material);
+                if gpu_material.alpha == Alpha::Blend {
+                    continue;
+                }
+                let winding = if bucket.mirrored {
+                    Winding::Mirrored
+                } else {
+                    Winding::Kept
+                };
+                let pipeline = gpu_material.pipeline(&mesh, winding);
+                let cast_as = if gpu_material.alpha == Alpha::Mask {
+                    material
+                } else {
+                    MaterialId::LIT
+                };
+                let pages = len.div_ceil(BODY_PAGE);
+                let rows_of = |p: usize| (len - (p * BODY_PAGE).min(len)).min(BODY_PAGE) as u32;
+                let of = |p0: usize, p1: usize| BodyPages {
+                    set: k as u32,
+                    bucket: b as u32,
+                    pages: (p0 as u32, p1 as u32),
+                };
+                // The pages seen, a draw a run of them.
+                let mut run: Option<(usize, [f32; 3], [f32; 3])> = None;
+                for p in 0..=pages {
+                    let page = (p < pages).then(|| self.bodies[at as usize].buckets[b].pages[p]);
+                    let seen = page.filter(|g| frustum.sees(g.centre, g.half));
+                    if page.is_some() {
+                        if seen.is_some() {
+                            self.stats.bodies += rows_of(p);
+                        } else {
+                            self.stats.bodies_culled += rows_of(p);
+                        }
+                    }
+                    if let Some(g) = seen {
+                        match &mut run {
+                            Some(r) => (r.1, r.2) = union((r.1, r.2), (g.centre, g.half)),
+                            None => run = Some((p, g.centre, g.half)),
+                        }
+                        continue;
+                    }
+                    let Some((p0, centre, half)) = run.take() else {
+                        continue;
+                    };
+                    if gpu_material.lit {
+                        let c = super::vec3(centre[0], centre[1], centre[2]);
+                        let depth = (c - eye).dot(forward);
+                        let reach = super::vec3(half[0], half[1], half[2]).length();
+                        receivers = (
+                            receivers.0.min(depth - reach),
+                            receivers.1.max(depth + reach),
+                        );
+                    }
+                    draws.push(Draw {
+                        material,
+                        mesh: bucket.mesh,
+                        first: (p0 * BODY_PAGE) as u32,
+                        count: (p0..p).map(rows_of).sum(),
+                        pipeline,
+                        skin: None,
+                        buffer: Some(buffer),
+                    });
+                    body_pages.push(of(p0, p));
+                }
+                if !casting {
+                    continue;
+                }
+                for p0 in (0..pages).step_by(CAST_PAGES) {
+                    let p1 = (p0 + CAST_PAGES).min(pages);
+                    let gpu = &self.bodies[at as usize].buckets[b];
+                    let (centre, half) = gpu.pages[p0 + 1..p1]
+                        .iter()
+                        .fold((gpu.pages[p0].centre, gpu.pages[p0].half), |a, g| {
+                            union(a, (g.centre, g.half))
+                        });
+                    group_casters.push(GroupCaster {
+                        buffer,
+                        material: cast_as,
+                        mesh: bucket.mesh,
+                        first: (p0 * BODY_PAGE) as u32,
+                        count: (p0..p1).map(rows_of).sum(),
+                        centre,
+                        half,
+                        pages: Some(of(p0, p1)),
+                    });
+                    for k in 0..3 {
+                        caster_box.0[k] = caster_box.0[k].min(centre[k] - half[k]);
+                        caster_box.1[k] = caster_box.1[k].max(centre[k] + half[k]);
+                    }
+                }
+            }
+        }
+        self.evict_bodies(backend);
         let opaque = draws.len();
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
@@ -1655,6 +2014,7 @@ impl SceneLane {
                 }
                 for c in &group_casters {
                     if fit.reaches(c.centre, c.half) {
+                        body_pages.extend(c.pages);
                         shadow_draws.push(ShadowDraw {
                             cascade,
                             material: c.material,
@@ -1671,6 +2031,9 @@ impl SceneLane {
                 fitted_shadow = Some((cascades, tile));
             }
         }
+        self.write_bodies(backend, &slot.frame, &held_bodies, &body_pages);
+        self.held_bodies = held_bodies;
+        self.body_pages = body_pages;
         if !scratch.is_empty() {
             let buffer = match slot.instances {
                 Some((buffer, capacity)) if capacity >= scratch.len() => buffer,

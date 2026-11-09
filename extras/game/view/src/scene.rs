@@ -24,8 +24,8 @@ use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneFrame, SceneGroup,
-    SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
+    Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneBodies, SceneFrame,
+    SceneGroup, SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
 use viso_ui::scenes::{SceneModels, SceneSlot};
@@ -560,6 +560,57 @@ pub struct WorldScene {
     sockets: Vec<StageSocket>,
     anim_index: Vec<(viso_game::EntityId, u32)>,
     by_id: Vec<(viso_game::EntityId, u32)>,
+    /// The Kit-drawn bodies' rows, which the renderer keeps: a body's shapes
+    /// are keys `slot * PARTS ..`, and by slot, how many it holds.
+    rows: SceneBodies,
+    parts: Vec<u8>,
+    /// Whether the rows are drawn flat, and the sockets they were written
+    /// for: either changed, every row is written anew.
+    rows_flat: Option<bool>,
+    rows_sockets: Vec<viso_game::EntityId>,
+}
+
+/// The most shapes a Kit model draws.
+const PARTS: u32 = {
+    let all = [
+        TREE.len(),
+        ROCK.len(),
+        BARREL.len(),
+        COIN.len(),
+        GEM.len(),
+        FLAG.len(),
+        CAR.len(),
+        TRUCK.len(),
+        HERO.len(),
+        VILLAGER.len(),
+        MONSTER.len(),
+        ROBOT.len(),
+    ];
+    let mut most = 1;
+    let mut i = 0;
+    while i < all.len() {
+        if all[i] > most {
+            most = all[i];
+        }
+        i += 1;
+    }
+    most as u32
+};
+
+/// Forget slot `s`'s rows.
+fn drop_rows(rows: &mut SceneBodies, parts: &mut [u8], s: u32) {
+    let held = parts.get(s as usize).copied().unwrap_or(0);
+    for k in 0..u32::from(held) {
+        rows.remove(s * PARTS + k);
+    }
+    if let Some(p) = parts.get_mut(s as usize) {
+        *p = 0;
+    }
+}
+
+/// A culling cell as a body bucket's cluster.
+fn cluster((x, z): (i32, i32)) -> u32 {
+    ((x as u16 as u32) << 16) | z as u16 as u32
 }
 
 /// The bytes of static cell groups a viewport makes a fill and holds in
@@ -746,25 +797,80 @@ impl WorldScene {
         }
         let mut uploaded = 0;
         let mut freed = false;
-        for &s in slots
+        let mut redraw = false;
+        if self.parts.len() < all.len() {
+            self.parts.resize(all.len(), 0);
+        }
+        // Every row anew when they change material or sockets.
+        let sockets = stage.sockets();
+        let rewrite = self.rows_flat != Some(view.flat)
+            || sockets
+                .iter()
+                .any(|s| self.rows_sockets.binary_search(&s.on).is_err())
+            || self
+                .rows_sockets
+                .iter()
+                .any(|&on| !sockets.iter().any(|s| s.on == on));
+        if rewrite {
+            self.rows_flat = Some(view.flat);
+            self.rows_sockets.clear();
+            self.rows_sockets.extend(sockets.iter().map(|s| s.on));
+            self.rows_sockets.sort_unstable();
+            self.rows_sockets.dedup();
+        }
+        let every = (0..all.len() as u32).filter(|_| rewrite);
+        let changed = slots
             .written()
             .iter()
             .chain(slots.moving())
             .chain(slots.settled())
-        {
+            .copied();
+        for s in changed.chain(every) {
             let slot = &all[s as usize];
             if !slot.live {
                 freed = true;
+                drop_rows(&mut self.rows, &mut self.parts, s);
                 continue;
             }
             let body = slots.extracted(slot, alpha);
             if self.bodies[s as usize] != Some(body) {
                 self.bodies[s as usize] = Some(body);
-                uploaded += 1;
+                // A Kit body redraws by its row's motion and the frame's lag;
+                // the rest are drawn anew.
+                if body.asset != 0 {
+                    uploaded += 1;
+                }
+                redraw = true;
             }
+            let socketed = self.rows_sockets.binary_search(&slot.id).is_ok();
+            if body.asset != 0 || socketed {
+                drop_rows(&mut self.rows, &mut self.parts, s);
+                continue;
+            }
+            let latest = slots.extracted(slot, 1.0);
+            let latest = Extracted {
+                position: slot.at,
+                ..latest
+            };
+            let m = slots.motion(slot);
+            let (material, cell) = (material(view.flat), cluster(slot.cell()));
+            let mut n = 0;
+            let rows = &mut self.rows;
+            instances(&latest, |shape, mut instance| {
+                instance.motion = [m.x, m.y, m.z, 0.0];
+                if rows.put(s * PARTS + n, shape, material, cell, instance) {
+                    uploaded += 1;
+                }
+                n += 1;
+            });
+            for k in n..u32::from(self.parts[s as usize]) {
+                self.rows.remove(s * PARTS + k);
+            }
+            self.parts[s as usize] = n as u8;
         }
         self.uploaded = uploaded;
         scheduler.note_rows_uploaded(uploaded as u64);
+        let lag = 1.0 - alpha;
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
         let same_lights = self.lights.iter().eq(stage.lights());
@@ -783,7 +889,8 @@ impl WorldScene {
         if !same_statics {
             redraw_cells(&self.static_set, &mut self.cells, world);
         }
-        if uploaded == 0
+        if !redraw
+            && !rewrite
             && !freed
             && same_sprites
             && same_shapes
@@ -837,6 +944,8 @@ impl WorldScene {
         let camera = camera_of(&view);
         frame.clear_instances();
         frame.camera = camera;
+        frame.lag = lag;
+        frame.push_bodies(&mut self.rows);
         (frame.lighting, frame.background) = lighting(view.flat);
         frame.post = post_of(view.flat);
         for drawn in &mut self.models {
@@ -868,7 +977,8 @@ impl WorldScene {
                 None => push(frame, body, view.flat),
             }
         };
-        for body in bodies {
+        // The Kit bodies are the rows; the glTF ones are drawn anew.
+        for body in bodies.filter(|b| b.asset != 0) {
             if socketed.binary_search_by(|(e, _)| e.cmp(&body.id)).is_err() {
                 draw(frame, body);
             }

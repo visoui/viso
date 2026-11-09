@@ -1,0 +1,356 @@
+//! Body sets in the 3D scene lane: rows the renderer keeps across frames.
+//! A set draws what the same instances pushed with the frame draw; a fill
+//! uploads only the pages written since the last that it draws; a page out
+//! of view is culled and not written; a row's motion is drawn back by the
+//! frame's lag; and a set no frame holds is let go of.
+
+use std::sync::Arc;
+
+use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{
+    BODY_PAGE, Camera, MaterialId, SceneBodies, SceneFrame, SceneGroup, SceneInstance, Shadows,
+    Shape, instance,
+};
+use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
+
+const W: u32 = 96;
+const H: u32 = 96;
+const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const SLOT: SceneSlot = SceneSlot(0);
+
+struct Kit {
+    gpu: CpuRaster,
+    surface: SurfaceId,
+    r: Renderer,
+}
+
+impl Kit {
+    fn new() -> Kit {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        Kit { gpu, surface, r }
+    }
+
+    fn present(&mut self, revision: u64) -> Vec<u8> {
+        let stream = vec![
+            Primitive::Quad(Quad {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+                radius: 0.0,
+                border: Border::NONE,
+            }),
+            Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision,
+                mask: None,
+            }),
+        ];
+        self.r.upload(&mut self.gpu, &stream);
+        self.r
+            .submit(&mut self.gpu, self.surface, CLEAR, [W as f32, H as f32]);
+        self.gpu.read_pixels_bgra8(self.surface)
+    }
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i + 2], px[i + 1], px[i]]
+}
+
+/// A cube on a ground slab and a sphere beside it.
+fn content() -> Vec<(Shape, SceneInstance)> {
+    let white = LinearStraight::new(0.8, 0.8, 0.8, 1.0);
+    let red = LinearStraight::new(0.9, 0.1, 0.1, 1.0);
+    vec![
+        (
+            Shape::Cube,
+            instance(Vec3::ZERO, Quat::IDENTITY, vec3(0.6, 0.6, 0.6), white),
+        ),
+        (
+            Shape::Cube,
+            instance(
+                vec3(0.0, -0.8, 0.0),
+                Quat::IDENTITY,
+                vec3(4.0, 0.2, 4.0),
+                white,
+            ),
+        ),
+        (
+            Shape::Sphere,
+            instance(
+                vec3(1.5, 0.0, 1.0),
+                Quat::IDENTITY,
+                vec3(0.4, 0.4, 0.4),
+                red,
+            ),
+        ),
+    ]
+}
+
+fn frame(shadows: Shadows) -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 4.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 1.0, 1.0);
+    frame.lighting.direction = vec3(-1.0, 1.2, 0.0);
+    frame.lighting.shadows = shadows;
+    frame
+}
+
+fn pushed(k: &mut Kit, shadows: Shadows) {
+    let mut f = frame(shadows);
+    for (shape, i) in content() {
+        f.push(shape, i);
+    }
+    k.r.swap_scene(SLOT, &mut f);
+}
+
+fn bodies() -> SceneBodies {
+    let mut bodies = SceneBodies::new();
+    for (key, (shape, i)) in content().into_iter().enumerate() {
+        bodies.put(key as u32, shape, MaterialId::LIT, 0, i);
+    }
+    bodies
+}
+
+fn drawn(k: &mut Kit, bodies: &mut SceneBodies, shadows: Shadows, lag: f32) {
+    let mut f = frame(shadows);
+    f.lag = lag;
+    f.push_bodies(bodies);
+    k.r.swap_scene(SLOT, &mut f);
+}
+
+#[test]
+fn a_set_draws_what_its_instances_pushed_draw() {
+    for shadows in [Shadows::NONE, Shadows::default()] {
+        // Shadowed, as a group of the same instances: the cascades fit
+        // the boxes of the draws, a page's or a group run's.
+        let mut a = Kit::new();
+        if shadows == Shadows::NONE {
+            pushed(&mut a, shadows);
+        } else {
+            let mut group = SceneGroup::new();
+            for (shape, i) in content() {
+                group.push(shape, i);
+            }
+            let mut f = frame(shadows);
+            f.push_group(&Arc::new(group));
+            a.r.swap_scene(SLOT, &mut f);
+        }
+        let expected = a.present(1);
+        let mut b = Kit::new();
+        drawn(&mut b, &mut bodies(), shadows, 0.0);
+        let px = b.present(1);
+        let apart = px
+            .chunks(4)
+            .zip(expected.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(apart, 0, "{shadows:?}: pixel for pixel");
+        let stats = b.r.take_scene_stats();
+        assert_eq!((stats.bodies, stats.bodies_culled), (3, 0));
+        // One draw per bucket: a mesh in a material.
+        assert_eq!(stats.draws, 2, "{stats:?}");
+    }
+}
+
+#[test]
+fn a_fill_uploads_only_the_pages_written_since_the_last() {
+    let mut k = Kit::new();
+    let mut set = SceneBodies::new();
+    let white = LinearStraight::new(0.8, 0.8, 0.8, 1.0);
+    let n = BODY_PAGE * 4;
+    let box_at = |i: usize, y: f32| {
+        let (x, z) = ((i % 16) as f32 * 0.3 - 2.4, (i / 16) as f32 * 0.3 - 1.2);
+        instance(vec3(x, y, z), Quat::IDENTITY, Vec3::splat(0.1), white)
+    };
+    for i in 0..n {
+        set.put(i as u32, Shape::Cube, MaterialId::LIT, 0, box_at(i, 0.0));
+    }
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(1);
+    let first = k.r.take_scene_stats();
+    // The rows once, and the placeholder instance of the screen passes.
+    let row = SceneInstance::SIZE as u64;
+    assert_eq!(first.uploaded, (n as u64 + 1) * row, "{first:?}");
+    // Nothing written: nothing but the placeholder.
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(2);
+    assert_eq!(k.r.take_scene_stats().uploaded, row);
+    // One row of the third page written, and the same row set to what it
+    // holds: that page only.
+    set.put(
+        2 * BODY_PAGE as u32 + 5,
+        Shape::Cube,
+        MaterialId::LIT,
+        0,
+        box_at(69, 0.5),
+    );
+    set.put(7, Shape::Cube, MaterialId::LIT, 0, box_at(7, 0.0));
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(3);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(stats.uploaded, (BODY_PAGE as u64 + 1) * row, "{stats:?}");
+    assert_eq!(stats.bodies, n as u32);
+    // A body removed: the last row moves into its place, its page and the
+    // last are written.
+    set.remove(3);
+    assert_eq!(set.len(), n - 1);
+    assert_eq!(set.get(n as u32 - 1), Some(&box_at(n - 1, 0.0)));
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(4);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(
+        stats.uploaded,
+        (2 * BODY_PAGE as u64 - 1 + 1) * row,
+        "{stats:?}"
+    );
+    assert_eq!(stats.bodies, n as u32 - 1);
+}
+
+#[test]
+fn what_a_set_draws_matches_what_it_was_set_to_after_removals() {
+    let white = LinearStraight::new(0.8, 0.8, 0.8, 1.0);
+    let box_at = |i: usize| {
+        let (x, z) = ((i % 8) as f32 * 0.5 - 2.0, (i / 8) as f32 * 0.5 - 2.0);
+        instance(vec3(x, 0.0, z), Quat::IDENTITY, Vec3::splat(0.2), white)
+    };
+    let mut set = SceneBodies::new();
+    for i in 0..64 {
+        set.put(i, Shape::Cube, MaterialId::LIT, 0, box_at(i as usize));
+    }
+    let mut k = Kit::new();
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(1);
+    // Every third gone, and some moved to a sphere: a bucket of their own.
+    let mut f = frame(Shadows::NONE);
+    for i in 0..64usize {
+        if i % 3 == 0 {
+            set.remove(i as u32);
+        } else if i % 5 == 0 {
+            set.put(i as u32, Shape::Sphere, MaterialId::LIT, 0, box_at(i));
+            f.push(Shape::Sphere, box_at(i));
+        } else {
+            f.push(Shape::Cube, box_at(i));
+        }
+    }
+    let mut expect = Kit::new();
+    expect.r.swap_scene(SLOT, &mut f);
+    let expected = expect.present(1);
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    assert!(k.present(2) == expected, "pixel for pixel");
+}
+
+#[test]
+fn a_page_out_of_view_is_culled() {
+    let mut k = Kit::new();
+    let red = LinearStraight::new(1.0, 0.0, 0.0, 1.0);
+    let mut set = SceneBodies::new();
+    // A page in view and a page far behind the camera.
+    for i in 0..2 * BODY_PAGE {
+        let z = if i < BODY_PAGE { 0.0 } else { 80.0 };
+        let at = vec3((i % BODY_PAGE) as f32 * 0.1 - 1.6, 0.0, z);
+        let box_ = instance(at, Quat::IDENTITY, Vec3::splat(0.05), red);
+        set.put(i as u32, Shape::Cube, MaterialId::LIT, 0, box_);
+    }
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(1);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(
+        (stats.bodies, stats.bodies_culled, stats.draws),
+        (BODY_PAGE as u32, BODY_PAGE as u32, 1)
+    );
+    // Only the page drawn is written, and the placeholder.
+    let row = SceneInstance::SIZE as u64;
+    assert_eq!(stats.uploaded, (BODY_PAGE as u64 + 1) * row);
+}
+
+#[test]
+fn a_rows_motion_is_drawn_back_by_the_frames_lag() {
+    let red = LinearStraight::new(0.9, 0.1, 0.1, 1.0);
+    let moved = vec3(1.5, 0.0, 1.0);
+    let step = vec3(-1.2, 0.0, 0.3);
+    let draw_at = |lag: f32| {
+        let mut f = frame(Shadows::NONE);
+        let at = moved - step * lag;
+        f.push(
+            Shape::Sphere,
+            instance(at, Quat::IDENTITY, Vec3::splat(0.4), red),
+        );
+        let mut k = Kit::new();
+        k.r.swap_scene(SLOT, &mut f);
+        k.present(1)
+    };
+    let mut row = instance(moved, Quat::IDENTITY, Vec3::splat(0.4), red);
+    row.motion = [step.x, step.y, step.z, 0.0];
+    let mut set = SceneBodies::new();
+    set.put(0, Shape::Sphere, MaterialId::LIT, 0, row);
+    let mut k = Kit::new();
+    for (t, lag) in [0.0f32, 0.5, 1.0].into_iter().enumerate() {
+        drawn(&mut k, &mut set, Shadows::NONE, lag);
+        let px = k.present(t as u64 + 1);
+        let expected = draw_at(lag);
+        // The two place the sphere by different arithmetic: a pixel may
+        // round apart.
+        let apart = px
+            .chunks(4)
+            .zip(expected.chunks(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
+            .count();
+        assert!(apart <= 4, "lag {lag}: {apart} pixels apart");
+    }
+    // Between steps nothing is written.
+    k.r.take_scene_stats();
+    drawn(&mut k, &mut set, Shadows::NONE, 0.25);
+    k.present(9);
+    assert_eq!(k.r.take_scene_stats().uploaded, SceneInstance::SIZE as u64);
+}
+
+#[test]
+fn a_set_no_frame_holds_is_let_go_of_and_uploaded_whole_when_held_again() {
+    let mut k = Kit::new();
+    let mut set = bodies();
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(1);
+    // A frame without it: the lane lets it go at the fill.
+    let mut f = frame(Shadows::NONE);
+    k.r.swap_scene(SLOT, &mut f);
+    let px = k.present(2);
+    let background = at(&px, 48, 48);
+    assert!(background[2] > 200 && background[0] < 40, "{background:?}");
+    k.r.take_scene_stats();
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    k.present(3);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(stats.bodies, 3);
+    // Two buckets of whole pages' rows written as the rows they hold, and
+    // the placeholder.
+    assert_eq!(stats.uploaded, 4 * SceneInstance::SIZE as u64, "{stats:?}");
+    // A cleared set draws nothing.
+
+    set.clear();
+    drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+    let px = k.present(4);
+    assert_eq!(k.r.take_scene_stats().bodies, 0);
+    let background = at(&px, 48, 48);
+    assert!(background[2] > 200 && background[0] < 40, "{background:?}");
+    k.r.release_scene(&mut k.gpu, SLOT);
+}

@@ -336,7 +336,7 @@ pub(super) fn run<P: Px>(
                             },
                         };
                     }
-                    let world = instance.place(v.position);
+                    let world = instance.place_lagging(v.position, frame.motion[0]);
                     Clip {
                         pos: frame.clip(world),
                         vary: Varyings {

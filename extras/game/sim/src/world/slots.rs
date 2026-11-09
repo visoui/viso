@@ -53,6 +53,13 @@ pub struct RenderSlot {
     cell: (i32, i32),
 }
 
+impl RenderSlot {
+    /// Its culling cell, by `x` and `z`.
+    pub fn cell(&self) -> (i32, i32) {
+        self.cell
+    }
+}
+
 /// The stamps a page was synced at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Synced {
@@ -419,6 +426,16 @@ impl RenderSlots {
         out.clear();
         for slot in self.slots.iter().filter(|s| s.live) {
             out.push(self.extracted(slot, alpha));
+        }
+    }
+
+    /// How far `slot` moved in the latest tick: zero unless it moved in
+    /// it.
+    pub fn motion(&self, slot: &RenderSlot) -> Vec3 {
+        if slot.tick == self.tick && slot.prev != slot.at {
+            slot.at - slot.prev
+        } else {
+            Vec3::ZERO
         }
     }
 

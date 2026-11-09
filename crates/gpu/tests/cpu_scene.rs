@@ -69,6 +69,7 @@ fn at(z: f32, color: [f32; 4], back: bool) -> SceneInstance {
             [0.0, 0.0, 1.0, z],
         ],
         color,
+        motion: [0.0; 4],
     }
 }
 

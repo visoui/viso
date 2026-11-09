@@ -659,6 +659,7 @@ fn two_skinned_cubes<B: Device>(gpu: &mut B, joints: [Mat4; 2], placement: Mat4)
         viso_render::scene3d::SceneInstance {
             rows,
             color: [color.r, color.g, color.b, color.a],
+            motion: [0.0; 4],
         },
         &joints,
         ([-3.0, -1.0, -1.0], [3.0, 1.0, 2.5]),

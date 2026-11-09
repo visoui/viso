@@ -26,6 +26,7 @@
 //! [`Renderer::create_scene_material`]: crate::Renderer::create_scene_material
 //! [`Primitive::Scene`]: crate::Primitive::Scene
 
+mod bodies;
 mod environment;
 mod group;
 mod lane;
@@ -39,6 +40,8 @@ mod sky;
 
 use std::sync::Arc;
 
+use bodies::BodiesRef;
+pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use environment::Environment;
 use group::GroupRef;
 pub use group::SceneGroup;
@@ -297,6 +300,10 @@ pub struct SceneFrame {
     pub background: LinearStraight,
     /// What the picture goes through once drawn: bloom and FXAA.
     pub post: Post,
+    /// How far behind the latest step it draws, `0.0` (where the step left
+    /// everything) to `1.0` (where it found it): each instance is drawn
+    /// back along its `motion` by this much.
+    pub lag: f32,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,
@@ -304,6 +311,8 @@ pub struct SceneFrame {
     joints: Vec<[f32; 4]>,
     /// The retained groups it draws.
     groups: Vec<GroupRef>,
+    /// The body sets it draws.
+    bodies: Vec<BodiesRef>,
     /// The point and spot lights.
     lights: Vec<Light>,
 }
@@ -530,6 +539,7 @@ impl SceneSprite {
                 [x.z, y.z, z.z, p.z],
             ],
             color,
+            motion: [0.0; 4],
         }
     }
 }
@@ -547,6 +557,7 @@ impl SceneFrame {
         self.skinned.clear();
         self.joints.clear();
         self.groups.clear();
+        self.bodies.clear();
         self.lights.clear();
     }
 
@@ -592,6 +603,18 @@ impl SceneFrame {
     /// changed is a new `Arc`.
     pub fn push_group(&mut self, group: &Arc<SceneGroup>) {
         self.groups.push(GroupRef(group.clone()));
+    }
+
+    /// Draw `bodies` in this frame from the rows the lane keeps of them:
+    /// it uploads the pages written since it last drew them, and culls
+    /// each page by its box.
+    pub fn push_bodies(&mut self, bodies: &mut SceneBodies) {
+        self.bodies.push(BodiesRef(bodies.set().clone()));
+    }
+
+    /// The body sets it draws, in the order they were pushed.
+    pub fn bodies(&self) -> impl Iterator<Item = &Arc<BodySet>> {
+        self.bodies.iter().map(|b| &b.0)
     }
 
     /// The groups it draws, in the order they were pushed.
@@ -706,11 +729,13 @@ impl SceneFrame {
         &self.sprites
     }
 
-    /// How many instances and sprites the frame holds.
+    /// How many instances and sprites the frame holds, its body sets'
+    /// rows among them.
     pub fn instance_count(&self) -> usize {
         self.batches().map(|(_, _, b)| b.len()).sum::<usize>()
             + self.sprites.len()
             + self.skinned.len()
+            + self.bodies.iter().map(|b| b.0.len()).sum::<usize>()
     }
 
     /// The frame's uniform block, projected by `view_proj`, lit by an
@@ -727,6 +752,7 @@ impl SceneFrame {
             fog: [l.fog[0], l.fog[1], l.fog[2], l.fog_density],
             ambient: [l.ambient, l.reflections, l.fog_start, 0.0],
             sh: *sh,
+            motion: [self.lag.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
             ..FrameUniforms::default()
         }
     }
@@ -778,6 +804,7 @@ pub fn instance(
     SceneInstance {
         rows: core::array::from_fn(|i| [r[i] * s[0], r[4 + i] * s[1], r[8 + i] * s[2], p[i]]),
         color: premultiplied(color),
+        motion: [0.0; 4],
     }
 }
 
@@ -791,6 +818,7 @@ pub fn affine(
     SceneInstance {
         rows: core::array::from_fn(|r| [linear[r][0], linear[r][1], linear[r][2], translation[r]]),
         color: premultiplied(color),
+        motion: [0.0; 4],
     }
 }
 

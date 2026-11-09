@@ -92,6 +92,7 @@ fn placed(at: [f32; 3], half: [f32; 3], yaw: f32, color: [f32; 4]) -> SceneInsta
             [-s * half[0], 0.0, c * half[2], at[2]],
         ],
         color,
+        motion: [0.0; 4],
     }
 }
 
