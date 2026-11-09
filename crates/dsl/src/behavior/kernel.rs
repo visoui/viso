@@ -11,8 +11,9 @@
 //! stored field by field. Arithmetic, comparisons, casts, `!` and the
 //! vectors' and `viso::math`'s pure functions have lane forms; an `if` or a
 //! `&&`/`||` whose arms do nothing that faults becomes a select of both arms;
-//! anything else (a call, a loop, a `match`, a list, a string, state, a
-//! write, an event) has none.
+//! a call of a function lowered before the kernel is its body, inlined;
+//! anything else (a closure call, a loop, a `match`, a list, a string, state,
+//! a write, an event) has none.
 
 use std::collections::HashMap;
 
@@ -97,7 +98,12 @@ struct Compiler<'p> {
     loads: HashMap<(u8, u8, u8), u16>,
     /// The instruction being compiled, for a refusal's span.
     pc: usize,
+    /// How many calls deep the instructions being compiled are inlined.
+    depth: u8,
 }
+
+/// How deep calls inline.
+const MAX_DEPTH: u8 = 8;
 
 type Step<T> = Result<T, NoKernel>;
 
@@ -127,6 +133,7 @@ pub(crate) fn compile(program: &Program, req: &KernelRequest) -> Result<Kernel, 
         capture_regs: Vec::new(),
         loads: HashMap::new(),
         pc: 0,
+        depth: 0,
     };
     let mut env: HashMap<Reg, Sym> = HashMap::new();
     env.insert(
@@ -287,6 +294,7 @@ impl Compiler<'_> {
                     ..
                 } => !n.is_float(),
                 Inst::Return { .. } => true,
+                Inst::Call { func, .. } => calls_what_faults(self.program, *func, 0),
                 _ => false,
             };
             if bad {
@@ -527,9 +535,11 @@ impl Compiler<'_> {
                 env.insert(*dst, s);
             }
             Inst::Make { .. } => return self.refuse("it builds an enum value"),
-            Inst::Call { .. } | Inst::CallValue { .. } => {
-                return self.refuse("it calls a function");
+            Inst::Call { dst, func, args } => {
+                let s = self.call(env, *func, args)?;
+                env.insert(*dst, s);
             }
+            Inst::CallValue { .. } => return self.refuse("it calls a closure"),
             Inst::Closure { .. } => return self.refuse("it makes a closure"),
             Inst::List { .. }
             | Inst::Index { .. }
@@ -549,6 +559,34 @@ impl Compiler<'_> {
             _ => return self.refuse("it does what a column kernel cannot"),
         }
         Ok(())
+    }
+
+    /// A call of `func`: its body, inlined, on the arguments' values.
+    fn call(&mut self, env: &HashMap<Reg, Sym>, func: FuncId, args: &[Reg]) -> Step<Sym> {
+        let program = self.program;
+        let callee = &program.functions[func.0 as usize];
+        let body = match &callee.body {
+            Ok(body) if callee.captures.is_empty() && callee.params as usize == args.len() => body,
+            _ => return self.refuse(format!("it calls `{}`, not lowered before it", callee.name)),
+        };
+        if self.depth >= MAX_DEPTH {
+            return self.refuse("it calls functions too deeply");
+        }
+        let mut inner = HashMap::with_capacity(args.len());
+        for (i, &a) in args.iter().enumerate() {
+            inner.insert(Reg(i as u32), self.get(env, a)?);
+        }
+        let (spans, pc) = (self.spans, self.pc);
+        self.spans = &body.spans;
+        self.depth += 1;
+        let value = self.block(&body.insts, 0, body.insts.len(), &mut inner, true)?;
+        self.depth -= 1;
+        self.spans = spans;
+        self.pc = pc;
+        match value {
+            Some(value) => Ok(value),
+            None => self.refuse(format!("it calls `{}`, which returns nothing", callee.name)),
+        }
     }
 
     fn binary(&mut self, env: &HashMap<Reg, Sym>, op: BinaryOp, lhs: Reg, rhs: Reg) -> Step<Sym> {
@@ -747,6 +785,25 @@ impl Compiler<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether the body of `func` computes what may fault, or cannot be told.
+fn calls_what_faults(program: &Program, func: FuncId, depth: u8) -> bool {
+    let Ok(body) = &program.functions[func.0 as usize].body else {
+        return true;
+    };
+    if depth >= MAX_DEPTH {
+        return true;
+    }
+    body.insts.iter().any(|inst| match inst {
+        Inst::Binary { op, .. } => faults(op),
+        Inst::Unary {
+            op: UnaryOp::Neg(n),
+            ..
+        } => !n.is_float(),
+        Inst::Call { func, .. } => calls_what_faults(program, *func, depth + 1),
+        _ => false,
+    })
 }
 
 fn lane_of_vm(num: VmNum) -> LaneTy {

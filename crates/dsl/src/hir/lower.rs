@@ -582,14 +582,18 @@ fn lower_module(
         .filter_map(|c| Some((*env.scope.declared.get(&c.syntax().text_range())?, c)))
         .collect();
 
-    for item in cu.items() {
-        let decl = match item {
-            Item::Export(e) => match e.declaration() {
-                Some(inner) => inner,
-                None => continue,
-            },
-            other => other,
-        };
+    // `fn`s lower first, so a column kernel lowered with a body that calls
+    // one inlines it.
+    let decls: Vec<Item> = cu
+        .items()
+        .filter_map(|item| match item {
+            Item::Export(e) => e.declaration(),
+            other => Some(other),
+        })
+        .collect();
+    let (fns, rest): (Vec<Item>, Vec<Item>) =
+        decls.into_iter().partition(|d| matches!(d, Item::Fn(_)));
+    for decl in fns.into_iter().chain(rest) {
         for (name, attr, _) in crate::ast::decl_attributes(decl.syntax()) {
             if name == "every" && !matches!(decl, Item::System(_)) {
                 diagnostics.push(Diagnostic::error(

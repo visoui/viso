@@ -105,8 +105,8 @@ export system Move implements Startup + FixedUpdate {
 }
 "#;
 
-/// The same moves as loops a kernel cannot run (a call of a function, an
-/// id read past the `set`): they stay loops.
+/// The same moves as a loop through a function, which its kernel inlines,
+/// and one reading its id past the `set`, which stays a loop.
 const BY_LOOP: &str = r#"
 fn step(p: Pos, v: Vel, dt: F32) -> Pos {
     Pos { x: p.x + v.x * dt, y: p.y + v.y * dt }
@@ -369,9 +369,9 @@ fn update_writes_what_the_same_writes_row_by_row_do() {
 
 #[test]
 fn a_loop_setting_its_rows_writes_what_update_does() {
-    // Both loops of `BY_FOR` became kernels; neither of `BY_LOOP`'s did.
+    // Both loops of `BY_FOR` became kernels; the first of `BY_LOOP`'s did.
     assert_eq!(module(BY_FOR).kernels().len(), 2);
-    assert_eq!(module(BY_LOOP).kernels().len(), 0);
+    assert_eq!(module(BY_LOOP).kernels().len(), 1);
     let mut games = [game(BY_QUERY), game(BY_FOR), game(BY_LOOP)];
     for _ in 0..5 {
         for g in &mut games {
@@ -521,7 +521,11 @@ fn an_update_closure_with_no_kernel_form_is_e2201() {
         ),
         (
             "frame.world.query::<Pos>().update(|p| Pos { x: helper(p.x), y: p.y })",
-            "calls a function",
+            "",
+        ),
+        (
+            "frame.world.query::<Pos>().update(|p| Pos { x: sine(p.x), y: p.y })",
+            "has no lane form",
         ),
         (
             "frame.world.query::<(Pos, Pos)>().count()",
@@ -532,13 +536,13 @@ fn an_update_closure_with_no_kernel_form_is_e2201() {
             "",
         ),
     ];
-    for (i, (body, expect)) in cases.into_iter().enumerate() {
+    for (body, expect) in cases {
         let system = format!(
-            "fn helper(x: F32) -> F32 {{ x }}\nexport system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        {body}\n    }}\n}}\n"
+            "fn helper(x: F32) -> F32 {{ x * 2.0f32 }}\nfn sine(x: F32) -> F32 {{ viso::math::sin(x as F64) as F32 }}\nexport system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        {body}\n    }}\n}}\n"
         );
         let errors = errors(&system);
-        if i == 5 {
-            assert!(errors.is_empty(), "a select is a kernel: {errors:#?}");
+        if expect.is_empty() {
+            assert!(errors.is_empty(), "{body} is a kernel: {errors:#?}");
             continue;
         }
         assert!(

@@ -32,8 +32,11 @@ mod herd_for;
 mod herd_query;
 #[rustfmt::skip]
 #[path = "native/herd_wrap.rs"]
-#[allow(dead_code)]
 mod herd_wrap;
+#[rustfmt::skip]
+#[path = "native/herd_cursor.rs"]
+#[allow(dead_code)]
+mod herd_cursor;
 #[rustfmt::skip]
 #[path = "native/spin_query.rs"]
 mod spin_query;
@@ -67,9 +70,13 @@ pub const HERD_QUERY: &str = include_str!("native/herd_query.vs");
 /// lowered as the query's update.
 pub const HERD_FOR: &str = include_str!("native/herd_for.vs");
 
-/// The herd moved by a `for` whose body branches and calls, which no kernel
-/// runs: a cursor over the query's columns.
+/// The herd moved by a `for` whose body branches and calls: a kernel selecting
+/// between the arms.
 pub const HERD_WRAP: &str = include_str!("native/herd_wrap.vs");
+
+/// The herd moved by a `for` one arm of which may fault, which no kernel
+/// runs: a cursor over the query's columns.
+pub const HERD_CURSOR: &str = include_str!("native/herd_cursor.vs");
 
 /// Column kernels over every kind of lane: vectors, a capture, selects,
 /// integer arithmetic that overflows after a dozen ticks, casts and math.
@@ -122,6 +129,7 @@ fn the_checked_in_lowerings_are_current() {
         ("herd_for", HERD_FOR),
         ("herd_query", HERD_QUERY),
         ("herd_wrap", HERD_WRAP),
+        ("herd_cursor", HERD_CURSOR),
         ("spin_query", SPIN_QUERY),
     ] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");
@@ -205,6 +213,72 @@ fn a_row_loop_runs_as_its_querys_update_from_both_builds() {
         assert!(hashes.iter().all(|h| *h == hashes[0]), "tick {tick}");
     }
     assert!(games.iter().all(|g| g.faults().is_empty()));
+}
+
+#[test]
+fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
+    let start = |source: &str, native: Option<&'static viso_behavior::aot::NativeCode>| {
+        let budget = Budget {
+            native_calls: u32::MAX,
+            instructions: 1 << 32,
+            ..Budget::default()
+        };
+        let mut vm = Vm::new(compiled(source), budget);
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        if let Some(native) = native {
+            vm.install_native(native).expect("the lowered build");
+        }
+        Scheduler::with_seed(vm, 1).expect("a started game")
+    };
+    // The arms and the function they call are one kernel's selects.
+    assert_eq!(compiled(HERD_WRAP).kernels().len(), 1);
+    assert_eq!(herd_wrap::NATIVE.kernels.len(), 1);
+    // An arm whose integer `%` may fault leaves the loop a cursor's.
+    assert!(compiled(HERD_CURSOR).kernels().is_empty());
+    // The same loop as a cursor's: the id read beside the `set`s.
+    let looped = HERD_WRAP.replace(
+        "let x = p.x + v.x",
+        "let x = p.x + v.x\n            let same = id == id",
+    );
+    assert!(compiled(&looped).kernels().is_empty());
+    // An `else if` chain setting the one record in every arm.
+    let chained = HERD_WRAP.replace(
+        "} else {\n                frame.world.set(id, Pos { x: x, y: p.y + v.y })",
+        "} else if x < 99990.0f32 {\n                frame.world.set(id, Pos { x: x, y: p.y + v.y })\n            } else {\n                frame.world.set(id, Pos { x: x, y: p.y })",
+    );
+    assert_ne!(chained, HERD_WRAP);
+    assert_eq!(compiled(&chained).kernels().len(), 1);
+    let chained_loop = chained.replace(
+        "let x = p.x + v.x",
+        "let x = p.x + v.x\n            let same = id == id",
+    );
+    // Arms setting different records: no kernel.
+    let uneven = HERD_WRAP.replace(
+        "frame.world.set(id, Pos { x: x, y: p.y + v.y })",
+        "frame.world.set(id, Vel { x: v.x, y: 0.0f32 })",
+    );
+    assert_ne!(uneven, HERD_WRAP);
+    assert!(compiled(&uneven).kernels().is_empty());
+    let mut games = [
+        start(HERD_WRAP, None),
+        start(HERD_WRAP, Some(&herd_wrap::NATIVE)),
+        start(&looped, None),
+    ];
+    let mut chains = [start(&chained, None), start(&chained_loop, None)];
+    // Rows pass the wrap from the second tick.
+    for tick in 0..4 {
+        for group in [&mut games[..], &mut chains[..]] {
+            let hashes: Vec<_> = group
+                .iter_mut()
+                .map(|g| {
+                    g.step(1);
+                    g.snapshot().hash()
+                })
+                .collect();
+            assert!(hashes.iter().all(|h| *h == hashes[0]), "tick {tick}");
+        }
+    }
+    assert!(games.iter().chain(&chains).all(|g| g.faults().is_empty()));
 }
 
 #[test]

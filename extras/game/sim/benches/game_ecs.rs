@@ -173,6 +173,10 @@ mod herd_query;
 #[path = "../tests/native/herd_wrap.rs"]
 mod herd_wrap;
 
+#[rustfmt::skip]
+#[path = "../tests/native/herd_cursor.rs"]
+mod herd_cursor;
+
 fn herd(native: bool) -> Scheduler {
     herd_of(
         include_str!("../tests/native/herd.vs"),
@@ -264,21 +268,31 @@ fn bench_vs(c: &mut Criterion) {
         });
         assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
-    // A `for` whose body branches and calls: no kernel runs it.
-    let source = include_str!("../tests/native/herd_wrap.vs");
-    let (mut a, mut b) = (
-        herd_of(source, None),
-        herd_of(source, Some(&herd_wrap::NATIVE)),
-    );
-    a.step(2);
-    b.step(2);
-    assert!(a.faults().is_empty(), "{:?}", a.faults());
-    assert_eq!(a.snapshot().hash(), b.snapshot().hash());
-    for (mode, mut game) in [("bytecode", a), ("native", b)] {
-        c.bench_function(&format!("ecs_move_100k/vs_for_branchy_{mode}"), |b| {
-            b.iter(|| game.step(1));
-        });
-        assert!(game.faults().is_empty(), "{:?}", game.faults());
+    // A `for` whose body branches and calls: a kernel selecting the arms
+    // runs it; and one whose arm may fault, which only a cursor runs.
+    for (name, source, native) in [
+        (
+            "branchy",
+            include_str!("../tests/native/herd_wrap.vs"),
+            &herd_wrap::NATIVE,
+        ),
+        (
+            "cursor",
+            include_str!("../tests/native/herd_cursor.vs"),
+            &herd_cursor::NATIVE,
+        ),
+    ] {
+        let (mut a, mut b) = (herd_of(source, None), herd_of(source, Some(native)));
+        a.step(2);
+        b.step(2);
+        assert!(a.faults().is_empty(), "{:?}", a.faults());
+        assert_eq!(a.snapshot().hash(), b.snapshot().hash());
+        for (mode, mut game) in [("bytecode", a), ("native", b)] {
+            c.bench_function(&format!("ecs_move_100k/vs_for_{name}_{mode}"), |b| {
+                b.iter(|| game.step(1));
+            });
+            assert!(game.faults().is_empty(), "{:?}", game.faults());
+        }
     }
     // The `.vs` herd and four Rust systems moving their own 100k after it.
     for threads in [1, 4] {
@@ -296,13 +310,13 @@ fn bench_vs(c: &mut Criterion) {
 }
 
 /// Four `.vs` systems each moving its own `rows` rows with a `for` no
-/// kernel runs, reading the one velocity they share; with `history`, each
+/// kernel runs (an arm's `%` may fault), reading the one velocity they share; with `history`, each
 /// also keeps a list of that many values it writes one of each tick.
 fn quarters_source(rows: usize, history: usize) -> String {
     let mut source = String::from(
         "import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}\n\n\
          @derive(Component)\nrecord Vel { x: F32; y: F32 }\n\n\
-         fn wrap(x: F32) -> F32 {\n    x - 200000.0f32\n}\n",
+         fn wrap(x: F32) -> F32 {\n    ((x as I32) % 1000) as F32\n}\n",
     );
     for q in 0..4 {
         source.push_str(&format!(

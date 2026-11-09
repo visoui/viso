@@ -1,8 +1,9 @@
 //! A `for` over the rows of a handle that writes only the row's own records
-//! back: `for (id, (p, v)) in query { let .. ; world.set(id, P { .. }) }`.
-//! Its body lowers as a closure from the row to the records it sets, run as
-//! the handle's column update with the closure's kernel, so the loop builds
-//! no row and its writes land in the columns. A body the kernel cannot run
+//! back: `for (id, (p, v)) in query { let .. ; world.set(id, P { .. }) }`,
+//! the `set`s maybe under `if`s each arm of which sets the same records. Its
+//! body lowers as a closure from the row to the records it sets, run as the
+//! handle's column update with the closure's kernel, so the loop builds no
+//! row and its writes land in the columns. A body the kernel cannot run
 //! lowers as the loop it is.
 
 use viso_behavior::native::{NativeEntry, SchemaTy, TypeKeys};
@@ -22,8 +23,15 @@ use crate::syntax::{SyntaxKind, SyntaxNode};
 enum Step {
     /// A `let`, lowered as it is.
     Let(SyntaxNode),
-    /// A `set` of the row's id: the record value it writes.
-    Set(Expr),
+    /// A `set` of the row's id: the output it is, and the record it writes.
+    Set(usize, Expr),
+    /// An `if` both arms of which set the same outputs.
+    If {
+        cond: Expr,
+        then: Vec<Step>,
+        other: Vec<Step>,
+        sets: Vec<usize>,
+    },
 }
 
 /// A row loop the body of which fits a column update.
@@ -136,16 +144,9 @@ impl<'a> Lowerer<'_, 'a> {
     fn row_closure_body(&mut self, plan: &RowLoop<'_>) -> Lower<()> {
         let row = self.reg();
         self.destructure(&plan.parts, row, &plan.row)?;
-        let mut outs = Vec::with_capacity(plan.outputs.len());
-        for step in &plan.body {
-            match step {
-                Step::Let(stmt) => self.at(stmt.text_range(), |l| l.stmt(stmt))?,
-                Step::Set(value) => {
-                    let out = self.at(value.syntax().text_range(), |l| l.expr(value))?;
-                    outs.push(out);
-                }
-            }
-        }
+        let mut outs = vec![None; plan.outputs.len()];
+        self.row_steps(&plan.body, &mut outs, false)?;
+        let outs: Vec<Reg> = outs.into_iter().map(|o| o.expect("set")).collect();
         let src = match outs[..] {
             [one] => one,
             _ => {
@@ -159,6 +160,45 @@ impl<'a> Lowerer<'_, 'a> {
             }
         };
         self.emit(Inst::Return { src });
+        Ok(())
+    }
+
+    /// Lowers `steps`, each output's value into `outs`: under an `if`, moved
+    /// into the register the `if` gave it.
+    fn row_steps(&mut self, steps: &[Step], outs: &mut [Option<Reg>], arm: bool) -> Lower<()> {
+        for step in steps {
+            match step {
+                Step::Let(stmt) => self.at(stmt.text_range(), |l| l.stmt(stmt))?,
+                Step::Set(o, value) => {
+                    let v = self.at(value.syntax().text_range(), |l| l.expr(value))?;
+                    match outs[*o] {
+                        Some(dst) if arm => {
+                            self.emit(Inst::Move { dst, src: v });
+                        }
+                        _ => outs[*o] = Some(v),
+                    }
+                }
+                Step::If {
+                    cond,
+                    then,
+                    other,
+                    sets,
+                } => {
+                    for &o in sets {
+                        if outs[o].is_none() {
+                            outs[o] = Some(self.reg());
+                        }
+                    }
+                    let test = self.at(cond.syntax().text_range(), |l| l.expr(cond))?;
+                    let skip = self.jump_if(test, false);
+                    self.row_steps(then, outs, true)?;
+                    let end = self.jump();
+                    self.patch_here(&[skip]);
+                    self.row_steps(other, outs, true)?;
+                    self.patch_here(&[end]);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -207,47 +247,21 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return None;
         }
-        let mut body = Vec::new();
         let mut outputs = Vec::new();
         let mut keys = Vec::new();
-        for s in block.children() {
-            match s.kind() {
-                SyntaxKind::LetStmt => body.push(Step::Let(s)),
-                SyntaxKind::ExprStmt => {
-                    let call = CallExpr::cast(first_child_expr(&s)?.syntax().clone())?;
-                    let native = self.cx.native_call(call.syntax().text_range())?;
-                    let entry = natives.function_by_id(native.id)?;
-                    if !native.receiver || *entry.path != *looped.set {
-                        return None;
-                    }
-                    let receiver = call
-                        .callee()
-                        .and_then(|c| FieldExpr::cast(c.syntax().clone()))
-                        .and_then(|f| f.receiver())?;
-                    if !is_place(receiver.syntax()) {
-                        return None;
-                    }
-                    let args = emit_args(call.syntax());
-                    let [(None, target), (None, value)] = &args[..] else {
-                        return None;
-                    };
-                    if self.local_of(target) != Some(id_slot) {
-                        return None;
-                    }
-                    let Some(Ty::Named(record, a)) = self.cx.type_of(value) else {
-                        return None;
-                    };
-                    let at = rows.iter().position(|r| r == record)?;
-                    if !a.is_empty() || outputs.contains(&at) {
-                        return None;
-                    }
-                    outputs.push(at);
-                    keys.push(self.env.derive_key(bound, *record)?);
-                    body.push(Step::Set(value.clone()));
-                }
-                _ => return None,
-            }
-        }
+        let mut sets = 0;
+        let body = {
+            let mut cx = Sets {
+                rows: &rows,
+                id_slot,
+                bound,
+                set: looped.set,
+                outputs: &mut outputs,
+                keys: &mut keys,
+                count: &mut sets,
+            };
+            self.row_block(&block, &mut cx)?.0
+        };
         if outputs.is_empty() {
             return None;
         }
@@ -260,7 +274,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Expr::cast((*n).clone()).is_some_and(|e| self.local_of(&e) == Some(id_slot))
             })
             .count();
-        if reads != outputs.len() {
+        if reads != sets {
             return None;
         }
         Some(RowLoop {
@@ -273,6 +287,110 @@ impl<'a> Lowerer<'_, 'a> {
             outputs,
             keys: TypeKeys::<0>::pack(&keys)?,
         })
+    }
+
+    /// The steps of `block` and the outputs they set, each once.
+    fn row_block(&self, block: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(Vec<Step>, Vec<usize>)> {
+        let mut body = Vec::new();
+        let mut set: Vec<usize> = Vec::new();
+        for s in block.children() {
+            let (step, sets) = match s.kind() {
+                SyntaxKind::LetStmt => (Step::Let(s), Vec::new()),
+                SyntaxKind::IfStmt => self.row_if(&s, cx)?,
+                SyntaxKind::ExprStmt => {
+                    let (o, value) = self.row_set(&s, cx)?;
+                    (Step::Set(o, value), vec![o])
+                }
+                _ => return None,
+            };
+            for o in sets {
+                if set.contains(&o) {
+                    return None;
+                }
+                set.push(o);
+            }
+            body.push(step);
+        }
+        Some((body, set))
+    }
+
+    /// An `if` with an `else` (or an `else if`) each arm of which sets the
+    /// same outputs.
+    fn row_if(&self, node: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(Step, Vec<usize>)> {
+        let cond = first_child_expr(node)?;
+        let mut arms = node.children().into_iter().filter(|c| {
+            !c.ptr_eq(cond.syntax())
+                && matches!(
+                    c.kind(),
+                    SyntaxKind::Block | SyntaxKind::IfStmt | SyntaxKind::IfExpr
+                )
+        });
+        let then = arms.next()?;
+        let other = arms.next()?;
+        let (then, sets) = self.row_block(&then, cx)?;
+        let (other, mut other_sets) = match other.kind() {
+            SyntaxKind::Block => self.row_block(&other, cx)?,
+            _ => {
+                let (step, sets) = self.row_if(&other, cx)?;
+                (vec![step], sets)
+            }
+        };
+        let mut sorted = sets.clone();
+        sorted.sort_unstable();
+        other_sets.sort_unstable();
+        if sorted != other_sets {
+            return None;
+        }
+        let step = Step::If {
+            cond,
+            then,
+            other,
+            sets: sets.clone(),
+        };
+        Some((step, sets))
+    }
+
+    /// A `set` statement of the row's id: the output it is and its value.
+    fn row_set(&self, s: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(usize, Expr)> {
+        let natives = self.env.natives()?;
+        let call = CallExpr::cast(first_child_expr(s)?.syntax().clone())?;
+        let native = self.cx.native_call(call.syntax().text_range())?;
+        let entry = natives.function_by_id(native.id)?;
+        if !native.receiver || *entry.path != *cx.set {
+            return None;
+        }
+        let receiver = call
+            .callee()
+            .and_then(|c| FieldExpr::cast(c.syntax().clone()))
+            .and_then(|f| f.receiver())?;
+        if !is_place(receiver.syntax()) {
+            return None;
+        }
+        let args = emit_args(call.syntax());
+        let [(None, target), (None, value)] = &args[..] else {
+            return None;
+        };
+        if self.local_of(target) != Some(cx.id_slot) {
+            return None;
+        }
+        let Some(Ty::Named(record, a)) = self.cx.type_of(value) else {
+            return None;
+        };
+        let at = cx.rows.iter().position(|r| r == record)?;
+        if !a.is_empty() {
+            return None;
+        }
+        *cx.count += 1;
+        // An output's place is where it is first set.
+        let o = match cx.outputs.iter().position(|&o| o == at) {
+            Some(o) => o,
+            None => {
+                cx.outputs.push(at);
+                cx.keys.push(self.env.derive_key(cx.bound, *record)?);
+                cx.outputs.len() - 1
+            }
+        };
+        Some((o, value.clone()))
     }
 
     /// The local a one-segment path expression names.
@@ -290,6 +408,20 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         }
     }
+}
+
+/// What a row loop's `set`s are checked against and gather.
+struct Sets<'c> {
+    rows: &'c [SymbolId],
+    id_slot: LocalSlot,
+    bound: &'c str,
+    /// The handle's `set` method.
+    set: &'c str,
+    /// The records set, in the order first set, as indices into `rows`.
+    outputs: &'c mut Vec<usize>,
+    keys: &'c mut Vec<usize>,
+    /// How many `set`s there are.
+    count: &'c mut usize,
 }
 
 /// Whether `node` is a name or a field chain on one, which reads without
