@@ -14,7 +14,9 @@
 //!   visible to both stages — so a draw's uniforms are one `vkCmdPushConstants`.
 //! - **Buffers are persistently mapped host-coherent memory** (device-local
 //!   too where the heap allows it: UMA and resizable BAR), so `write_buffer` is a
-//!   memcpy exactly as on Metal.
+//!   memcpy while no submission is unfinished. While one is, the bytes are
+//!   staged and copied in by the next submission's upload buffer, after what
+//!   the GPU still reads, as on Metal.
 //! - **Textures are device-local optimal images** that rest in
 //!   `SHADER_READ_ONLY_OPTIMAL` between commands. Every operation that needs
 //!   another layout (upload, render, read-back) transitions away and back inside
@@ -306,6 +308,9 @@ pub struct VulkanBackend {
     slot: usize,
     /// The epoch the open recording was begun in, if one is open.
     recording: Option<Epoch>,
+    /// The buffers the open recording copies staged writes into: a later
+    /// write to one is staged too, so it lands after them.
+    staged: Vec<BufferId>,
     acquired: Option<Acquired>,
     buffers: SlotMap<VulkanBuffer>,
     textures: SlotMap<VulkanTexture>,
@@ -719,6 +724,7 @@ impl VulkanBackend {
             slots,
             slot: 0,
             recording: None,
+            staged: Vec::new(),
             acquired: None,
             buffers: SlotMap::new(),
             textures: SlotMap::new(),
@@ -1901,6 +1907,30 @@ impl VulkanBackend {
         // The end stamp follows the start the upload buffer wrote, which the
         // same submission runs first.
         unsafe {
+            if !self.staged.is_empty() {
+                // The staged copies land before any of this submission's
+                // draws read them.
+                let barrier = [vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(
+                        vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                            | vk::AccessFlags::INDEX_READ
+                            | vk::AccessFlags::UNIFORM_READ
+                            | vk::AccessFlags::SHADER_READ,
+                    )];
+                self.device.cmd_pipeline_barrier(
+                    slot.upload,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::VERTEX_INPUT
+                        | vk::PipelineStageFlags::VERTEX_SHADER
+                        | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &barrier,
+                    &[],
+                    &[],
+                );
+                self.staged.clear();
+            }
             slot.timed = None;
             if let Some(clock) = &self.clock
                 && slot.clocking
@@ -2013,6 +2043,62 @@ impl VulkanBackend {
         // Texel-copy offsets must be a multiple of 4 and of the texel size; 16
         // covers every format.
         self.stage_aligned(bytes, 16)
+    }
+
+    /// Whether a submission the GPU has not finished may still read a
+    /// buffer.
+    fn in_flight(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            // SAFETY: the fence is the slot's own, alive with the device.
+            slot.submitted
+                && !matches!(
+                    unsafe { self.device.get_fence_status(slot.fence) },
+                    Ok(true)
+                )
+        })
+    }
+
+    /// Write `bytes` at `offset` of buffer `id` through the staging arena:
+    /// the open recording's upload buffer copies them in after everything
+    /// submitted before, and before its own draws.
+    fn stage_write(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
+        self.ensure_recording();
+        let (src, src_offset) = self.stage_aligned(bytes, 4);
+        let dst = self.buffer(id).buffer;
+        let cmd = self.slots[self.slot].upload;
+        // SAFETY: `cmd` is recording outside a render pass; the region lies
+        // inside both buffers (the range was checked, the staging returned
+        // it). The first copy of a recording waits for every read submitted
+        // before it.
+        unsafe {
+            if self.staged.is_empty() {
+                let barrier = [vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)];
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &barrier,
+                    &[],
+                    &[],
+                );
+            }
+            self.device.cmd_copy_buffer(
+                cmd,
+                src,
+                dst,
+                &[vk::BufferCopy {
+                    src_offset,
+                    dst_offset: offset as u64,
+                    size: bytes.len() as u64,
+                }],
+            );
+        }
+        if !self.staged.contains(&id) {
+            self.staged.push(id);
+        }
     }
 
     /// [`stage`](Self::stage) at an offset that is a multiple of `align`.
@@ -3189,10 +3275,18 @@ impl GpuBackend for VulkanBackend {
             bytes.len(),
             buf.len
         );
+        let ptr = buf.ptr;
+        if bytes.is_empty() {
+            return;
+        }
+        if self.staged.contains(&id) || self.in_flight() {
+            return self.stage_write(id, offset, bytes);
+        }
         // SAFETY: the mapping covers `len` bytes and the range was checked; the
-        // memory is host-coherent, so no flush is needed.
+        // memory is host-coherent, so no flush is needed; no submission that
+        // could read it is unfinished.
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.ptr.add(offset), bytes.len());
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(offset), bytes.len());
         }
     }
 
