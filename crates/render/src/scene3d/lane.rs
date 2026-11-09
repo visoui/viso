@@ -297,6 +297,8 @@ struct Draw {
 #[derive(Debug)]
 struct GpuGroup {
     buffer: Option<BufferId>,
+    /// The meshes it owns, uploaded with it.
+    meshes: Vec<MeshId>,
     runs: Vec<GroupRun>,
     centre: [f32; 3],
     half: [f32; 3],
@@ -742,7 +744,22 @@ impl SceneLane {
         let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
         let mut boxed: Option<([f32; 3], [f32; 3])> = None;
         let mut first = 0u32;
-        for (material, mesh_id, batch) in group.batches.iter() {
+        let meshes: Vec<MeshId> = group
+            .owned
+            .iter()
+            .map(|o| {
+                let m = &o.mesh;
+                let id = self.create_mesh_extra(backend, &m.vertices, &m.extras, &m.indices);
+                self.stats.uploaded += m.bytes() as u64;
+                id
+            })
+            .collect();
+        let owned = group
+            .owned
+            .iter()
+            .zip(&meshes)
+            .map(|(o, &id)| (o.material, id, o.instances.as_slice()));
+        for (material, mesh_id, batch) in group.batches.iter().chain(owned) {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
             };
@@ -795,6 +812,7 @@ impl SceneLane {
         let (centre, half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
         GpuGroup {
             buffer,
+            meshes,
             runs,
             centre,
             half,
@@ -851,6 +869,9 @@ impl SceneLane {
             self.retained_at.remove(&gone.group.key);
             if let Some(buffer) = gone.gpu.buffer {
                 backend.destroy_buffer(buffer);
+            }
+            for mesh in gone.gpu.meshes {
+                self.release_mesh(backend, mesh);
             }
             if let Some(moved) = self.retained.get(k) {
                 self.retained_at.insert(moved.group.key, k as u32);

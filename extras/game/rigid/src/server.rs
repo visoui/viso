@@ -12,15 +12,16 @@ use viso_box3d::body::{
 use viso_box3d::hull::make_offset_box_hull;
 use viso_box3d::id::{BodyId, ShapeId};
 use viso_box3d::math_functions::{self as b3, WorldTransform};
+use viso_box3d::mesh::create_mesh;
 use viso_box3d::mover::{clip_vector, solve_planes};
 use viso_box3d::physics_world::{
     World, body_is_valid, create_world, world_cast_mover, world_cast_ray, world_cast_shape,
     world_collide_mover, world_get_body_events, world_get_contact_events, world_get_sensor_events,
     world_overlap_shape, world_step,
 };
-use viso_box3d::shape::{create_hull_shape, shape_get_body, shape_is_sensor};
+use viso_box3d::shape::{create_hull_shape, create_mesh_shape, shape_get_body, shape_is_sensor};
 use viso_box3d::types::{
-    BodyType, Capsule, CollisionPlane, ShapeProxy, default_body_def, default_query_filter,
+    BodyType, Capsule, CollisionPlane, MeshDef, ShapeProxy, default_body_def, default_query_filter,
     default_shape_def, default_world_def,
 };
 use viso_box3d::world_fork::{world_load_state, world_save_state};
@@ -551,6 +552,30 @@ impl Rigid {
                 let [hx, hy, hz] = b.half;
                 let hull = make_offset_box_hull(hx, hy, hz, v3(b.at));
                 create_hull_shape(&mut self.world, body, &shape, &hull);
+            }
+            // Its terrain as triangles in the world, split as the tile
+            // splits them.
+            for tile in &r.data.terrain {
+                let vertices: Vec<b3::Vec3> = (0..tile.rows)
+                    .flat_map(|j| (0..tile.columns).map(move |i| (i, j)))
+                    .map(|(i, j)| v3(tile.point(i, j)))
+                    .collect();
+                let indices: Vec<i32> = tile.triangles().flatten().map(|i| i as i32).collect();
+                let mesh = create_mesh(
+                    &MeshDef {
+                        vertices: &vertices,
+                        indices: &indices,
+                        material_indices: &[],
+                        weld_tolerance: 0.0,
+                        weld_vertices: false,
+                        use_median_split: false,
+                        identify_edges: true,
+                    },
+                    None,
+                );
+                if let Some(mesh) = mesh {
+                    create_mesh_shape(&mut self.world, body, &shape, &mesh, b3::Vec3::ONE);
+                }
             }
             self.cells.push(Cell {
                 hash: r.hash,

@@ -196,12 +196,67 @@ fn a_character_stands_on_a_static_cell() {
         }],
         batches: Vec::new(),
         scatter: Vec::new(),
+        terrain: Vec::new(),
     });
     game.world().load_static(Some((0, 0)), cell);
     game.step(60);
     let hero = spawned(&game)[4];
     let y = at(&game, hero)[1];
     assert!((y - 1.4).abs() < 0.05, "on the cell's top at 0.5: {y}");
+    assert!(game.world().unload_static(Some((0, 0))));
+    game.step(60);
+    let y = at(&game, hero)[1];
+    assert!((y - 0.9).abs() < 0.05, "back on the floor: {y}");
+}
+
+/// A character stands on a static cell's terrain, a ray meets it, and it
+/// goes with the cell.
+#[test]
+fn a_character_stands_on_a_static_cells_terrain() {
+    let mut game = game();
+    // A plane a metre up over 40 m, rising a little toward +x.
+    let (side, spacing) = (21u32, 2.0f32);
+    let heights = (0..side * side)
+        .map(|k| 1.0 + (k % side) as f32 * 0.01)
+        .collect();
+    let tile = viso_game::level::HeightTile {
+        origin: [-20.0, -20.0],
+        spacing,
+        columns: side,
+        rows: side,
+        heights,
+        splat: vec![[255, 0, 0, 0]; (side * side) as usize],
+        normals: vec![[0, 0]; (side * side) as usize],
+        layers: viso_game::level::GROUND_LAYERS,
+    };
+    let cell = Arc::new(StaticCell {
+        terrain: vec![tile.clone()],
+        ..StaticCell::default()
+    });
+    game.world().load_static(Some((0, 0)), cell);
+    game.step(60);
+    let hero = spawned(&game)[4];
+    let p = at(&game, hero);
+    let ground = tile.height_at(p[0], p[2]).expect("over the tile");
+    assert!(
+        (p[1] - 0.9 - ground).abs() < 0.05,
+        "on the terrain at {ground}: {p:?}"
+    );
+    let shape = QueryShape::Ray {
+        from: [3.0, 10.0, 3.0],
+        dir: [0.0, -1.0, 0.0],
+        max: 20.0,
+    };
+    let hit = game
+        .world()
+        .physics_query(shape)
+        .expect("a query")
+        .pop()
+        .expect("a hit");
+    assert!(
+        (hit.point[1] - tile.height_at(3.0, 3.0).unwrap()).abs() < 1e-3,
+        "{hit:?}"
+    );
     assert!(game.world().unload_static(Some((0, 0))));
     game.step(60);
     let y = at(&game, hero)[1];

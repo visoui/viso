@@ -1,0 +1,398 @@
+//! Height tiles: a static cell's piece of a smooth terrain, its heights on a
+//! square grid and each sample's weights of the terrain's four ground
+//! layers. Each grid square is two triangles split along the diagonal from
+//! its corner at the next column to its corner at the next row, as its mesh
+//! draws it and as its collider and its height queries read it.
+
+use alloc::vec::Vec;
+
+use viso_ende::{DecodeError, Decoder, Encoder};
+
+use super::Bounds;
+
+/// The layers a height tile's ground is painted with.
+pub const LAYERS: usize = 4;
+
+/// A static cell's piece of a terrain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeightTile {
+    /// The world `x` and `z` of its first sample.
+    pub origin: [f32; 2],
+    /// The distance between samples along `x` and `z`.
+    pub spacing: f32,
+    /// Its samples along `x` and along `z`, 2 at least.
+    pub columns: u32,
+    pub rows: u32,
+    /// Each sample's height, row by row from `origin`.
+    pub heights: Vec<f32>,
+    /// Each sample's weights of the layers, summing to 255.
+    pub splat: Vec<[u8; LAYERS]>,
+    /// Each sample's surface normal's `x` and `z` in 127ths, by the whole
+    /// field's heights, so neighbouring tiles shade their shared edge
+    /// alike ([`normal`](Self::normal) unpacks it).
+    pub normals: Vec<[i8; 2]>,
+    /// The layers' colors, straight linear RGBA.
+    pub layers: [[f32; 4]; LAYERS],
+}
+
+/// The default ground layers: grass, earth, rock and snow, straight linear.
+pub const GROUND_LAYERS: [[f32; 4]; LAYERS] = [
+    [0.16, 0.36, 0.11, 1.0],
+    [0.33, 0.22, 0.12, 1.0],
+    [0.32, 0.31, 0.30, 1.0],
+    [0.86, 0.88, 0.92, 1.0],
+];
+
+/// `t²(3 − 2t)` of `x` from `a` to `b`, clamped.
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The weights of the ground layers where the surface's normal rises `up`
+/// and its height is `t` of the terrain's: rock on the steep, snow high,
+/// earth on the slopes between, grass elsewhere; summing to 255.
+pub fn ground_splat(up: f32, t: f32) -> [u8; LAYERS] {
+    let rock = ramp(0.86, 0.7, up);
+    let snow = ramp(0.7, 0.85, t) * (1.0 - rock);
+    let earth = ramp(0.97, 0.9, up) * (1.0 - rock - snow).max(0.0);
+    let grass = (1.0 - rock - snow - earth).max(0.0);
+    let w = [grass, earth, rock, snow].map(|w| (w * 255.0 + 0.5) as u8);
+    // The rounding's rest on the heaviest.
+    let sum: u32 = w.iter().map(|&w| u32::from(w)).sum();
+    let mut w = w;
+    let k = (0..LAYERS).max_by_key(|&k| w[k]).unwrap_or(0);
+    w[k] = (i64::from(w[k]) + 255 - i64::from(sum)).clamp(0, 255) as u8;
+    w
+}
+
+impl HeightTile {
+    /// The tile of columns `cols` and rows `rows` of a field of `side ×
+    /// side` heights `spacing` apart from `origin`, painted by
+    /// [`ground_splat`] against the field's `relief` (its highest height).
+    pub fn of_field(
+        heights: &[f32],
+        side: u32,
+        spacing: f32,
+        origin: [f32; 2],
+        cols: core::ops::Range<u32>,
+        rows: core::ops::Range<u32>,
+        relief: f32,
+    ) -> HeightTile {
+        let (columns, n_rows) = (cols.len() as u32, rows.len() as u32);
+        let mut tile = HeightTile {
+            origin: [
+                origin[0] + cols.start as f32 * spacing,
+                origin[1] + rows.start as f32 * spacing,
+            ],
+            spacing,
+            columns,
+            rows: n_rows,
+            heights: Vec::with_capacity((columns * n_rows) as usize),
+            splat: Vec::new(),
+            normals: Vec::new(),
+            layers: GROUND_LAYERS,
+        };
+        for j in rows.clone() {
+            for i in cols.clone() {
+                tile.heights.push(heights[(j * side + i) as usize]);
+            }
+        }
+        // The normals from the whole field, so a tile's edge is shaded as
+        // its neighbour's is.
+        let whole = HeightTile {
+            origin,
+            spacing,
+            columns: side,
+            rows: side,
+            heights: Vec::new(),
+            splat: Vec::new(),
+            normals: Vec::new(),
+            layers: GROUND_LAYERS,
+        };
+        let at = |i: u32, j: u32| heights[(j.min(side - 1) * side + i.min(side - 1)) as usize];
+        for j in rows {
+            for i in cols.clone() {
+                let n = whole.normal_by(at, i, j);
+                let t = if relief > 0.0 { at(i, j) / relief } else { 0.0 };
+                tile.splat.push(ground_splat(n[1], t));
+                let unit = |v: f32| (v * 127.0).round().clamp(-127.0, 127.0) as i8;
+                tile.normals.push([unit(n[0]), unit(n[2])]);
+            }
+        }
+        tile
+    }
+
+    /// The height of sample `(i, j)`.
+    #[inline]
+    pub fn sample(&self, i: u32, j: u32) -> f32 {
+        self.heights[(j * self.columns + i) as usize]
+    }
+
+    /// Sample `(i, j)` in the world.
+    #[inline]
+    pub fn point(&self, i: u32, j: u32) -> [f32; 3] {
+        [
+            self.origin[0] + i as f32 * self.spacing,
+            self.sample(i, j),
+            self.origin[1] + j as f32 * self.spacing,
+        ]
+    }
+
+    /// Its triangles, by sample index (`j * columns + i`), wound
+    /// counter-clockwise seen from above: two a grid square, split along
+    /// its diagonal from the next column to the next row.
+    pub fn triangles(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
+        let n = self.columns;
+        (0..self.rows - 1).flat_map(move |j| {
+            (0..n - 1).flat_map(move |i| {
+                let (a, b, c, d) = (
+                    j * n + i,
+                    j * n + i + 1,
+                    (j + 1) * n + i,
+                    (j + 1) * n + i + 1,
+                );
+                [[a, c, b], [d, b, c]]
+            })
+        })
+    }
+
+    /// The world `x` and `z` of its far corner.
+    pub fn end(&self) -> [f32; 2] {
+        [
+            self.origin[0] + (self.columns - 1) as f32 * self.spacing,
+            self.origin[1] + (self.rows - 1) as f32 * self.spacing,
+        ]
+    }
+
+    /// The height of its surface at world `(x, z)`, `None` off it.
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let (u, v) = (
+            (x - self.origin[0]) / self.spacing,
+            (z - self.origin[1]) / self.spacing,
+        );
+        let (cols, rows) = ((self.columns - 1) as f32, (self.rows - 1) as f32);
+        if !(u >= 0.0 && v >= 0.0 && u <= cols && v <= rows) {
+            return None;
+        }
+        let (i, j) = (
+            (u.floor() as u32).min(self.columns - 2),
+            (v.floor() as u32).min(self.rows - 2),
+        );
+        let (fu, fv) = (u - i as f32, v - j as f32);
+        let (h10, h01) = (self.sample(i + 1, j), self.sample(i, j + 1));
+        // The triangle the point is in, of the two the diagonal splits.
+        Some(if fu + fv <= 1.0 {
+            let h00 = self.sample(i, j);
+            h00 + (h10 - h00) * fu + (h01 - h00) * fv
+        } else {
+            let h11 = self.sample(i + 1, j + 1);
+            h11 + (h01 - h11) * (1.0 - fu) + (h10 - h11) * (1.0 - fv)
+        })
+    }
+
+    /// The highest of its surface over the rectangle `lo..hi` in `x` and
+    /// `z`, `None` where the rectangle misses it: its samples within, and
+    /// the surface at the rectangle's corners and centre.
+    pub fn highest_over(&self, lo: [f32; 2], hi: [f32; 2]) -> Option<f32> {
+        let end = self.end();
+        if hi[0] < self.origin[0] || hi[1] < self.origin[1] || lo[0] > end[0] || lo[1] > end[1] {
+            return None;
+        }
+        let mut top = f32::NEG_INFINITY;
+        let points = [
+            lo,
+            hi,
+            [lo[0], hi[1]],
+            [hi[0], lo[1]],
+            [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5],
+        ];
+        for [x, z] in points {
+            let x = x.clamp(self.origin[0], end[0]);
+            let z = z.clamp(self.origin[1], end[1]);
+            if let Some(h) = self.height_at(x, z) {
+                top = top.max(h);
+            }
+        }
+        // The samples within, a range of columns and of rows each.
+        let span = |a: f32, b: f32, o: f32, n: u32| {
+            let first = ((a - o) / self.spacing).ceil().max(0.0) as u32;
+            let last = ((b - o) / self.spacing).floor().max(0.0) as u32;
+            first..last.min(n - 1) + 1
+        };
+        let rows = span(lo[1], hi[1], self.origin[1], self.rows);
+        for j in rows {
+            for i in span(lo[0], hi[0], self.origin[0], self.columns) {
+                top = top.max(self.sample(i, j));
+            }
+        }
+        top.is_finite().then_some(top)
+    }
+
+    /// The unit normal of its surface at world `(x, z)`, by the heights half
+    /// a spacing around it.
+    pub fn normal_at(&self, x: f32, z: f32) -> [f32; 3] {
+        let d = self.spacing * 0.5;
+        let end = self.end();
+        let h = |x: f32, z: f32| {
+            let (x, z) = (
+                x.clamp(self.origin[0], end[0]),
+                z.clamp(self.origin[1], end[1]),
+            );
+            self.height_at(x, z).unwrap_or(0.0)
+        };
+        let dx = (h(x + d, z) - h(x - d, z)) / (2.0 * d);
+        let dz = (h(x, z + d) - h(x, z - d)) / (2.0 * d);
+        let n = [-dx, 1.0, -dz];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        n.map(|v| v / len)
+    }
+
+    /// How far along the unit `dir` from `from` the ray first meets its
+    /// surface from above, up to `max`, and the surface's normal there:
+    /// stepped a third of a spacing at a time, then halved down to a
+    /// millimetre.
+    pub fn ray(&self, from: [f32; 3], dir: [f32; 3], max: f32) -> Option<(f32, [f32; 3])> {
+        let below = |t: f32| {
+            let p = [
+                from[0] + dir[0] * t,
+                from[1] + dir[1] * t,
+                from[2] + dir[2] * t,
+            ];
+            self.height_at(p[0], p[2]).map(|h| p[1] <= h)
+        };
+        if below(0.0) == Some(true) {
+            return None;
+        }
+        let step = self.spacing / 3.0;
+        let (mut a, mut t) = (0.0f32, 0.0f32);
+        while t < max {
+            t = (t + step).min(max);
+            if below(t) == Some(true) {
+                let mut b = t;
+                while b - a > 1e-3 {
+                    let m = (a + b) * 0.5;
+                    if below(m) == Some(true) {
+                        b = m;
+                    } else {
+                        a = m;
+                    }
+                }
+                let p = [from[0] + dir[0] * b, from[2] + dir[2] * b];
+                return Some((b, self.normal_at(p[0], p[1])));
+            }
+            a = t;
+        }
+        None
+    }
+
+    /// The unit normal of its surface at sample `(i, j)`.
+    pub fn normal(&self, i: u32, j: u32) -> [f32; 3] {
+        let [x, z] = self.normals[(j * self.columns + i) as usize].map(|v| f32::from(v) / 127.0);
+        let y = (1.0 - x * x - z * z).max(0.0).sqrt();
+        let len = (x * x + y * y + z * z).sqrt();
+        [x / len, y / len, z / len]
+    }
+
+    /// The unit normal at sample `(i, j)` of its grid with heights `h`,
+    /// clamped to the grid.
+    fn normal_by(&self, h: impl Fn(u32, u32) -> f32, i: u32, j: u32) -> [f32; 3] {
+        let (i0, i1) = (i.saturating_sub(1), (i + 1).min(self.columns - 1));
+        let (j0, j1) = (j.saturating_sub(1), (j + 1).min(self.rows - 1));
+        let dx = (h(i1, j) - h(i0, j)) / ((i1 - i0) as f32 * self.spacing);
+        let dz = (h(i, j1) - h(i, j0)) / ((j1 - j0) as f32 * self.spacing);
+        let n = [-dx, 1.0, -dz];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        n.map(|v| v / len)
+    }
+
+    /// The color of sample `(i, j)`: its layers' colors by its weights.
+    pub fn color(&self, i: u32, j: u32) -> [f32; 4] {
+        let w = self.splat[(j * self.columns + i) as usize];
+        let mut c = [0.0; 4];
+        for (k, layer) in self.layers.iter().enumerate() {
+            let t = f32::from(w[k]) / 255.0;
+            for (out, v) in c.iter_mut().zip(layer) {
+                *out += v * t;
+            }
+        }
+        c
+    }
+
+    /// The box holding it.
+    pub fn bounds(&self) -> Bounds {
+        let (lo, hi) = self
+            .heights
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &h| {
+                (lo.min(h), hi.max(h))
+            });
+        let end = self.end();
+        Bounds {
+            min: [self.origin[0], lo, self.origin[1]],
+            max: [end[0], hi, end[1]],
+        }
+    }
+
+    pub(super) fn write(&self, enc: &mut Encoder) {
+        enc.write_f32(self.origin[0]);
+        enc.write_f32(self.origin[1]);
+        enc.write_f32(self.spacing);
+        enc.write_varint(u64::from(self.columns));
+        enc.write_varint(u64::from(self.rows));
+        self.heights.iter().for_each(|&h| enc.write_f32(h));
+        self.splat.iter().flatten().for_each(|&w| enc.write_u8(w));
+        self.normals
+            .iter()
+            .flatten()
+            .for_each(|&v| enc.write_u8(v as u8));
+        self.layers.iter().flatten().for_each(|&v| enc.write_f32(v));
+    }
+
+    pub(super) fn read(dec: &mut Decoder<'_>) -> Result<HeightTile, DecodeError> {
+        let at = dec.position();
+        let origin = [dec.read_f32()?, dec.read_f32()?];
+        let spacing = dec.read_f32()?;
+        let side = |dec: &mut Decoder<'_>| -> Result<u32, DecodeError> {
+            u32::try_from(dec.read_varint()?)
+                .ok()
+                .filter(|&n| (2..=4097).contains(&n))
+                .ok_or(DecodeError::Malformed { offset: at })
+        };
+        let (columns, rows) = (side(dec)?, side(dec)?);
+        if !(spacing > 0.0 && spacing.is_finite()) {
+            return Err(DecodeError::Malformed { offset: at });
+        }
+        let n = (columns * rows) as usize;
+        let mut heights = Vec::with_capacity(n);
+        for _ in 0..n {
+            heights.push(dec.read_f32()?);
+        }
+        let mut splat = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut w = [0u8; LAYERS];
+            for x in &mut w {
+                *x = dec.read_u8()?;
+            }
+            splat.push(w);
+        }
+        let mut normals = Vec::with_capacity(n);
+        for _ in 0..n {
+            normals.push([dec.read_u8()? as i8, dec.read_u8()? as i8]);
+        }
+        let mut layers = [[0.0; 4]; LAYERS];
+        for v in layers.iter_mut().flatten() {
+            *v = dec.read_f32()?;
+        }
+        Ok(HeightTile {
+            origin,
+            spacing,
+            columns,
+            rows,
+            heights,
+            splat,
+            normals,
+            layers,
+        })
+    }
+}

@@ -285,8 +285,13 @@ record Pos { x: F32; y: F32 }
 @derive(Component)
 record Vel { x: F32; y: F32 }
 
+// A loop has no lane form: the system's loop stays off a kernel.
 fn wrap(x: F32) -> F32 {
-    x - 1000000000.0f32
+    let mut y = x
+    while y > 1000000000.0f32 {
+        y = y - 1000000000.0f32
+    }
+    y
 }
 
 export system Wrapper implements Startup + FixedUpdate {

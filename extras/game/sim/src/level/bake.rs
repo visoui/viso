@@ -11,7 +11,8 @@ use viso_behavior::{ChunkKind, Instance, Module, Vm};
 use viso_ende::Encoder;
 
 use super::{
-    BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, ScatterItem, StaticCell,
+    BAKE_VERSION, BakeCache, Baked, Bounds, HeightTile, Level, LevelCell, PageImage, ScatterItem,
+    StaticCell,
 };
 use crate::Keyed;
 use crate::scene::{Scatter, Scene, SceneItem, SceneKey};
@@ -89,6 +90,7 @@ struct CellItems<'s> {
     entities: Vec<&'s Bundle>,
     statics: Vec<&'s Bundle>,
     scatter: Vec<(&'s Scatter, ScatterItem)>,
+    terrain: Vec<HeightTile>,
 }
 
 /// Bakes `scene` for `module`: each cell from `cache` when it holds the
@@ -114,6 +116,12 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
                 for strewn in s.items() {
                     let cell = Some(static_key(cell_size, strewn.at));
                     cells.entry(cell).or_default().scatter.push((s, strewn));
+                }
+                continue;
+            }
+            SceneItem::Terrain(t) => {
+                for (cell, tile) in t.tiles(cell_size).map_err(failed)? {
+                    cells.entry(Some(cell)).or_default().terrain.push(tile);
                 }
                 continue;
             }
@@ -189,6 +197,10 @@ fn input_hash(
             .chain([&i.yaw, &i.scale])
             .for_each(|&v| enc.write_f32(v));
     }
+    enc.write_varint(items.terrain.len() as u64);
+    for t in &items.terrain {
+        t.write(&mut enc);
+    }
     let mut h = Hasher::new(BAKE_VERSION);
     // The engine's release: a cell baked by another bakes again.
     h.bytes(env!("CARGO_PKG_VERSION").as_bytes());
@@ -237,12 +249,14 @@ fn bake_cell(
         hash: rows.hash(),
     };
 
-    let statics = StaticCell::of(items.statics.iter().copied()).with_scatter(
-        items
-            .scatter
-            .iter()
-            .map(|&(s, i)| (s.model, s.half, s.reach, i)),
-    );
+    let statics = StaticCell::of(items.statics.iter().copied())
+        .with_terrain(items.terrain.iter().cloned())
+        .with_scatter(
+            items
+                .scatter
+                .iter()
+                .map(|&(s, i)| (s.model, s.half, s.reach, i)),
+        );
     bounds = bounds.union(statics.bounds());
     let hlod = statics
         .batches

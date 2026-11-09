@@ -231,7 +231,7 @@ static KIT_METHODS: [NativeFunction; 35] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
-            Ok(this.world.place_statics(&blocks, [])? as i64)
+            Ok(this.world.place_statics(&blocks, [], [])? as i64)
         }),
     ),
     simulation(
@@ -540,7 +540,7 @@ static CAMERA_RIG_METHODS: [NativeFunction; 12] = [
     .deterministic(),
 ];
 
-static TERRAIN_METHODS: [NativeFunction; 7] = [
+static TERRAIN_METHODS: [NativeFunction; 8] = [
     viso_behavior::native!(fn "flat" |_cx, size: f64| -> Terrain { Ok(Terrain::flat(size as f32)) })
         .constant(),
     viso_behavior::native!(fn "hills" |_cx, size: f64, height: f64| -> Terrain {
@@ -565,6 +565,9 @@ static TERRAIN_METHODS: [NativeFunction; 7] = [
     .deterministic(),
     viso_behavior::native!(fn "height_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
         this.height_at(x as f32, z as f32)
+    })
+    .deterministic(),    viso_behavior::native!(fn "smooth_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
+        this.smooth_at(x as f32, z as f32)
     })
     .deterministic(),
 ];

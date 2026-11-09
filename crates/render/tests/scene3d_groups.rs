@@ -350,3 +350,62 @@ fn a_group_dithers_out_over_the_band_before_its_reach() {
     k.r.swap_scene(SLOT, &mut f);
     assert_eq!(drawn(&k.present(1)), m);
 }
+
+/// A group draws a mesh it owns by the colors of its vertices, uploading
+/// the mesh with itself once, however many fills draw it.
+#[test]
+fn a_group_draws_the_mesh_it_owns_by_its_vertex_colors() {
+    use viso_render::scene3d::{MaterialId, SceneMesh, SceneVertex};
+    // A square 4 m a side on the ground: red at -x, green at +x.
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let vertices = vec![
+        corner(-2.0, -2.0),
+        corner(2.0, -2.0),
+        corner(-2.0, 2.0),
+        corner(2.0, 2.0),
+    ];
+    let (red, green) = ([0.9, 0.05, 0.05, 1.0], [0.05, 0.9, 0.05, 1.0]);
+    let mesh = Arc::new(SceneMesh::new(
+        vertices,
+        &[red, green, red, green],
+        &[0, 2, 1, 1, 2, 3],
+    ));
+    let mut group = SceneGroup::new();
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    group.push_mesh(
+        &mesh,
+        MaterialId::UNLIT,
+        instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+    );
+    let group = Arc::new(group);
+    let mut k = Kit::new();
+    let fill = |k: &mut Kit, revision| {
+        let mut f = frame(Shadows::default());
+        f.push_group(&group);
+        k.r.swap_scene(SLOT, &mut f);
+        k.present(revision)
+    };
+    let px = fill(&mut k, 1);
+    let first = k.r.take_scene_stats();
+    let (left, right) = (at(&px, 28, 60), at(&px, 68, 60));
+    // Red fades to green across it.
+    assert!(
+        left[0] > right[0] + 60 && right[1] > left[1] + 60,
+        "{left:?} {right:?}"
+    );
+    assert!(left[2] < 100 && right[2] < 100, "the ground, not the sky");
+    // Past what every fill writes (a frame of no instances of its own still
+    // writes one), the first uploads the mesh and its instance.
+    fill(&mut k, 2);
+    let again = k.r.take_scene_stats().uploaded;
+    assert_eq!(
+        first.uploaded - again,
+        (mesh.bytes() + SceneInstance::SIZE) as u64,
+        "{first:?}"
+    );
+}

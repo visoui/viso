@@ -44,7 +44,7 @@ use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use environment::Environment;
 use group::GroupRef;
-pub use group::SceneGroup;
+pub use group::{SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
 pub use lane::SceneStats;
 pub use model::AlphaMode;

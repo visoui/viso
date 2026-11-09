@@ -6,8 +6,8 @@
 //!   tables and pages ([`Store::encode_rows`](crate::storage::Store)), with
 //!   cell-local ids, checked against the build by the layouts' hash;
 //! - a static cell: the static geometry as boxes, a collider each, and the
-//!   batches drawing them, by mesh; and its scatter, drawn and collided
-//!   with by nothing, gone past its reach;
+//!   batches drawing them, by mesh; its scatter, drawn and collided
+//!   with by nothing, gone past its reach; and its terrain tiles;
 //! - nav tile slots, empty until navigation bakes;
 //! - its bounds, and an HLOD proxy: a box per batch.
 //!
@@ -32,17 +32,19 @@ use crate::storage::Hasher;
 use crate::world::Bundle;
 
 mod bake;
+mod height;
 
 #[cfg(feature = "std")]
 pub use bake::bake_module;
 pub use bake::{BakeError, bake, scenes};
+pub use height::{GROUND_LAYERS, HeightTile, LAYERS, ground_splat};
 
 const MAGIC: [u8; 4] = *b"VLV1";
 const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 4;
+pub(crate) const BAKE_VERSION: u64 = 5;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -201,6 +203,8 @@ pub struct StaticCell {
     /// What is scattered over it, by model, size and reach, in the order
     /// first scattered.
     pub scatter: Vec<ScatterBatch>,
+    /// Its pieces of terrain: drawn, collided with and stood on.
+    pub terrain: Vec<HeightTile>,
 }
 
 impl StaticCell {
@@ -216,6 +220,7 @@ impl StaticCell {
             boxes: self.boxes.clone(),
             batches: Vec::new(),
             scatter: self.scatter.clone(),
+            terrain: self.terrain.clone(),
         };
         let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = self
             .batches
@@ -243,13 +248,18 @@ impl StaticCell {
     }
 
     /// It with `items` scattered after its own scatter: each a model at
-    /// its half extents, the reach it is drawn within, and the item.
+    /// its half extents, the reach it is drawn within, and the item. A copy
+    /// over its terrain stands on the terrain rather than its plane.
     pub fn with_scatter(
         &self,
         items: impl IntoIterator<Item = (Model, [f32; 3], f32, ScatterItem)>,
     ) -> StaticCell {
         let mut cell = self.clone();
-        for (model, half, reach, item) in items {
+        for (model, half, reach, mut item) in items {
+            let [x, _, z] = item.at;
+            if let Some(ground) = self.ground_over([x, z], [x, z]) {
+                item.at[1] = ground + half[1] * item.scale;
+            }
             match cell
                 .scatter
                 .iter_mut()
@@ -267,27 +277,64 @@ impl StaticCell {
         cell
     }
 
-    /// The box holding every box and everything scattered.
+    /// Whether it holds nothing: no box, scatter or terrain.
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty() && self.scatter.is_empty() && self.terrain.is_empty()
+    }
+
+    /// It with `tiles` after its own terrain.
+    pub fn with_terrain(&self, tiles: impl IntoIterator<Item = HeightTile>) -> StaticCell {
+        let mut cell = self.clone();
+        cell.terrain.extend(tiles);
+        cell
+    }
+
+    /// The highest of its terrain over the rectangle `lo..hi` in `x` and
+    /// `z`, `None` where no tile lies under it.
+    pub fn ground_over(&self, lo: [f32; 2], hi: [f32; 2]) -> Option<f32> {
+        self.terrain
+            .iter()
+            .filter_map(|t| t.highest_over(lo, hi))
+            .reduce(f32::max)
+    }
+
+    /// The box holding every box, everything scattered and its terrain.
     pub fn bounds(&self) -> Bounds {
         let boxes = self
             .boxes
             .iter()
             .fold(Bounds::EMPTY, |acc, b| acc.union(b.bounds()));
-        self.scatter
+        let strewn = self
+            .scatter
             .iter()
-            .fold(boxes, |acc, b| acc.union(b.bounds()))
+            .fold(boxes, |acc, b| acc.union(b.bounds()));
+        self.terrain
+            .iter()
+            .fold(strewn, |acc, t| acc.union(t.bounds()))
     }
 
     /// The hash of its content: what a world's resident set names it by.
+    ///
+    /// A cell without scatter or terrain hashes by its boxes and batches
+    /// alone.
     pub fn hash(&self) -> u64 {
         let mut enc = Encoder::new();
-        self.write(&mut enc);
+        self.write_boxes(&mut enc);
+        if !(self.scatter.is_empty() && self.terrain.is_empty()) {
+            self.write_rest(&mut enc);
+        }
         let mut h = Hasher::new(0x7374_6174_6963_7331);
         h.bytes(enc.as_bytes());
         h.finish()
     }
 
     fn write(&self, enc: &mut Encoder) {
+        self.write_boxes(enc);
+        self.write_rest(enc);
+    }
+
+    /// Its boxes and batches.
+    fn write_boxes(&self, enc: &mut Encoder) {
         enc.write_varint(self.boxes.len() as u64);
         for b in &self.boxes {
             b.at.iter().chain(&b.half).for_each(|&v| enc.write_f32(v));
@@ -310,6 +357,10 @@ impl StaticCell {
                 .iter()
                 .for_each(|&b| enc.write_varint(u64::from(b)));
         }
+    }
+
+    /// Its scatter and terrain.
+    fn write_rest(&self, enc: &mut Encoder) {
         enc.write_varint(self.scatter.len() as u64);
         for batch in &self.scatter {
             enc.write_varint(batch.model as u64);
@@ -321,6 +372,10 @@ impl StaticCell {
                     .chain([&i.yaw, &i.scale])
                     .for_each(|&v| enc.write_f32(v));
             }
+        }
+        enc.write_varint(self.terrain.len() as u64);
+        for t in &self.terrain {
+            t.write(enc);
         }
     }
 
@@ -396,10 +451,16 @@ impl StaticCell {
                 items,
             });
         }
+        let n = dec.read_count(usize::MAX)?;
+        let mut terrain = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            terrain.push(HeightTile::read(dec)?);
+        }
         Ok(StaticCell {
             boxes,
             batches,
             scatter,
+            terrain,
         })
     }
 }

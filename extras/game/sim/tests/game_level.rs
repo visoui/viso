@@ -386,3 +386,136 @@ fn a_scatter_bakes_into_the_cells_its_copies_stand_in_as_a_start_strews_them() {
         .collect();
     assert_eq!(strewn, bake);
 }
+
+const HILLS: &str = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::game::kit::Terrain;
+import viso::game::scene::{Scene, SceneKey};
+import viso::math::Vec3F32;
+
+const TOWN: Scene = Scene::new()
+    .terrain(Terrain::hills(64.0, 8.0).seed(3))
+    .entity(Bundle::player().at(Vec3F32::new(20.0f32, 30.0f32, 18.0f32)), SceneKey::new("hero"));
+
+system Setup implements Startup {
+    state spawned = 0;
+    action startup(cx: GameStart) {
+        spawned = cx.spawn_scene(TOWN);
+    }
+}
+"#;
+
+/// A terrain bakes into a height tile in each cell it covers, sharing its
+/// edge samples with its neighbours and its surface with the Kit terrain's
+/// smooth one; a start places the same tiles.
+#[test]
+fn a_terrain_bakes_into_tiles_of_its_smooth_surface_by_cell() {
+    let level = baked(HILLS, &mut BTreeMap::new()).level;
+    let terrain = viso_game::kit::Terrain::hills(64.0, 8.0).seed(3);
+    let tiles: Vec<_> = level
+        .cells
+        .iter()
+        .flat_map(|c| c.statics.terrain.iter().map(move |t| (c.cell, t)))
+        .collect();
+    // 64 m in cells of 16: four a side.
+    assert_eq!(tiles.len(), 16);
+    let mut high = 0.0f32;
+    for (cell, t) in &tiles {
+        let (x, z) = cell.expect("a cell");
+        assert!(t.origin[0] <= x as f32 * 16.0 && t.end()[0] >= (x + 1) as f32 * 16.0);
+        assert!(t.origin[1] <= z as f32 * 16.0 && t.end()[1] >= (z + 1) as f32 * 16.0);
+        for (k, w) in t.splat.iter().enumerate() {
+            assert_eq!(w.iter().map(|&w| u32::from(w)).sum::<u32>(), 255, "{k}");
+        }
+        for (px, pz) in [(0.3, 0.7), (0.5, 0.5), (0.9, 0.1)] {
+            let (wx, wz) = ((x as f32 + px) * 16.0, (z as f32 + pz) * 16.0);
+            let h = t.height_at(wx, wz).expect("on the tile");
+            assert!((h - terrain.smooth_at(wx, wz).unwrap()).abs() < 1e-4);
+            high = high.max(h);
+        }
+    }
+    assert!(high > 1.0, "hills: {high}");
+    // Neighbours share their edge.
+    let tile = |c: (i32, i32)| tiles.iter().find(|(k, _)| *k == Some(c)).unwrap().1;
+    let (a, b) = (tile((0, 0)), tile((1, 0)));
+    for z in [1.0, 7.5, 15.0] {
+        assert_eq!(a.height_at(16.0, z), b.height_at(16.0, z));
+        assert_eq!(a.height_at(b.origin[0], z), b.height_at(b.origin[0], z));
+    }
+    assert_eq!(Level::decode(&level.encode()).expect("a level"), level);
+
+    let module = module_of(HILLS, Some(16.0));
+    let game = Scheduler::new(vm(&module)).expect("a game");
+    let placed: Vec<_> = game
+        .world()
+        .static_cells()
+        .into_iter()
+        .map(|(cell, _, data)| (cell, data.expect("the data").terrain.clone()))
+        .collect();
+    let bake: Vec<_> = level
+        .cells
+        .iter()
+        .filter(|c| !c.statics.terrain.is_empty())
+        .map(|c| (c.cell, c.statics.terrain.clone()))
+        .collect();
+    assert_eq!(placed, bake);
+}
+
+/// A character falls onto the terrain and stands on its surface, and a ray
+/// down meets the surface there.
+#[test]
+fn a_character_stands_on_the_terrain_a_ray_meets() {
+    let module = module_of(HILLS, Some(16.0));
+    let mut game = Scheduler::new(vm(&module)).expect("a game");
+    game.step(240);
+    let terrain = viso_game::kit::Terrain::hills(64.0, 8.0).seed(3);
+    let world = game.world();
+    let hero = world.entities()[0];
+    let at = world.position(hero).expect("the hero").to_array();
+    let ground = terrain.smooth_at(at[0], at[2]).unwrap();
+    // On the highest of the surface under its footprint.
+    assert!(at[1] - 0.9 >= ground - 1e-3, "{at:?} over {ground}");
+    assert!(at[1] - 0.9 < ground + 0.5, "{at:?} over {ground}");
+    let shape = viso_game::QueryShape::Ray {
+        from: [10.0, 40.0, -12.0],
+        dir: [0.0, -1.0, 0.0],
+        max: 80.0,
+    };
+    let hit = world
+        .physics_query(shape)
+        .expect("a query")
+        .pop()
+        .expect("a hit");
+    let below = terrain.smooth_at(10.0, -12.0).unwrap();
+    assert!((hit.point[1] - below).abs() < 0.01, "{hit:?} {below}");
+    assert!(hit.entity.is_none() && hit.normal[1] > 0.5, "{hit:?}");
+}
+
+/// A streamed level loads the cells that hold only terrain or scatter, as
+/// it loads those with boxes.
+#[test]
+fn a_streamed_level_loads_the_cells_of_terrain_alone() {
+    let level = std::sync::Arc::new(baked(HILLS, &mut BTreeMap::new()).level);
+    let idle = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+    let module = module_of(idle, Some(16.0));
+    let game = Scheduler::new(vm(&module)).expect("a game");
+    game.world()
+        .stream_level(
+            level,
+            viso_game::StreamConfig::for_cells(16.0),
+            viso_math::Vec3::new(0.0, 0.0, 0.0),
+        )
+        .expect("the level streams");
+    let cells = game.world().static_cells();
+    assert!(!cells.is_empty());
+    assert!(
+        cells
+            .iter()
+            .all(|(_, _, d)| d.as_ref().is_some_and(|d| !d.terrain.is_empty()))
+    );
+}

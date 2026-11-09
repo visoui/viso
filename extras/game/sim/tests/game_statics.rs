@@ -52,6 +52,7 @@ fn floor(n: usize) -> Arc<StaticCell> {
         boxes,
         batches: Vec::new(),
         scatter: Vec::new(),
+        terrain: Vec::new(),
     })
 }
 
@@ -134,6 +135,7 @@ fn replacing_a_cell_changes_the_hash_and_the_blocks() {
         }],
         batches: Vec::new(),
         scatter: Vec::new(),
+        terrain: Vec::new(),
     });
     game.world().load_static(Some((0, 0)), raised);
     assert_ne!(game.snapshot().hash(), low);

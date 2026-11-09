@@ -95,7 +95,7 @@ pub const GRAVITY: f32 = 9.81;
 
 /// How far apart two touching bodies may sit and still count as touching
 /// across the other axes, absorbing rounding at a resolved contact.
-const SKIN: f32 = 1e-3;
+pub(crate) const SKIN: f32 = 1e-3;
 
 /// The highest ledge a character standing on the floor walks up onto, in
 /// metres: a terrain terrace or a kerb, not a wall. A character lower than

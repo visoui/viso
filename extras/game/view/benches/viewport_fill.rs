@@ -122,6 +122,7 @@ fn cell(cx: i32, cz: i32) -> Arc<StaticCell> {
         boxes,
         batches,
         scatter: Vec::new(),
+        terrain: Vec::new(),
     })
 }
 

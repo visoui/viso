@@ -263,6 +263,18 @@ impl Arcade {
                 }
             }
         }
+        // The terrain, met by the box's lowest centre.
+        let low = [from[0], from[1] - half[1], from[2]];
+        for tile in self.bp.ground.iter().flat_map(|c| &c.terrain) {
+            if let Some((t, normal)) = tile.ray(low, dir, limit(&best).min(max)) {
+                best = Some(PhysicsHit {
+                    entity: None,
+                    point: core::array::from_fn(|k| low[k] + dir[k] * t),
+                    normal,
+                    distance: t,
+                });
+            }
+        }
         let b = &self.bodies;
         for &slot in &b.order {
             let s = slot as usize;

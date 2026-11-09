@@ -3,7 +3,8 @@
 //! [`Bundle`], under an optional stable [`SceneKey`]), Kit prefabs at a
 //! place, static boxes, static prefabs and static glTF models
 //! (`static_model`), scatter (`scatter`: copies of a static prefab strewn
-//! over an area, drawn only), and other scenes it includes.
+//! over an area, drawn only), terrain (`terrain`: a Kit terrain's smooth
+//! surface as height tiles), and other scenes it includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -27,7 +28,7 @@ use viso_behavior::native::{
 };
 use viso_math::Vec3;
 
-use crate::kit::{Model, Prefab};
+use crate::kit::{Model, Prefab, Terrain};
 use crate::level::ScatterItem;
 use crate::world::{BodyKind, Bundle};
 
@@ -80,6 +81,9 @@ pub enum SceneItem {
     /// Copies of a model strewn over an area: a spawn and a bake put each
     /// into the static cell it stands in, drawn only.
     Scatter(Scatter),
+    /// A terrain's smooth surface: a spawn and a bake put a tile of it into
+    /// each static cell it covers.
+    Terrain(Terrain),
 }
 
 impl SceneItem {
@@ -87,7 +91,7 @@ impl SceneItem {
     pub fn bundle(&self) -> Option<&Bundle> {
         match self {
             SceneItem::Entity(b) | SceneItem::Static(b) => Some(b),
-            SceneItem::Scatter(_) => None,
+            SceneItem::Scatter(_) | SceneItem::Terrain(_) => None,
         }
     }
 }
@@ -96,7 +100,8 @@ impl SceneItem {
 pub const MAX_SCATTER: u32 = 1 << 16;
 
 /// Copies of a Kit model strewn over an area, by a seed: the same copies
-/// on every platform. Each stands on the plane at `centre`'s height, at a
+/// on every platform. Each stands on the terrain of the cell it falls in,
+/// or without one on the plane at `centre`'s height, at a
 /// place within `area` (its width along `x` and depth along `z`) about
 /// `centre`, turned about `y` and scaled between 0.8 and 1.2, all drawn from
 /// the seed; and is drawn within `reach` metres of the camera, fading out
@@ -285,7 +290,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
 
 // A scatter's native takes its place, area, count, seed and reach.
 #[allow(clippy::too_many_arguments)]
-static SCENE_METHODS: [NativeFunction; 8] = [
+static SCENE_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -310,6 +315,11 @@ static SCENE_METHODS: [NativeFunction; 8] = [
     .constant(),
     viso_behavior::native!(fn "scatter" |_cx, this: Obj<Scene>, prefab: Prefab, centre: Vec3, area: Vec3, count: i64, seed: i64, reach: f32| -> Obj<Scene> {
         this.with([SceneItem::Scatter(Scatter::of(prefab, centre, area, count, seed, reach)?)])
+    })
+    .constant(),
+    viso_behavior::native!(fn "terrain" |_cx, this: Obj<Scene>, terrain: Terrain| -> Obj<Scene> {
+        terrain.field()?;
+        this.with([SceneItem::Terrain(terrain)])
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

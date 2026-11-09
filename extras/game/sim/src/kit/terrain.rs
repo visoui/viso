@@ -15,6 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Model;
+use crate::level::HeightTile;
 use crate::world::{BodyKind, Bundle};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -27,6 +28,9 @@ const MAX_CELLS: u32 = 256;
 const GROUND: f32 = 1.0;
 /// Octaves of noise summed; each adds detail at half the size.
 const OCTAVES: u32 = 4;
+
+/// A height tile and the static cell it is in.
+pub type CellTile = ((i32, i32), HeightTile);
 
 /// A terrain to build: a square of `size` metres centred on the origin, its
 /// ground at `y = 0`.
@@ -170,6 +174,107 @@ impl Terrain {
         } else {
             self.centre(level) + self.step * 0.5
         })
+    }
+
+    /// Its smooth surface, as a scene's `terrain` bakes it: the heights at
+    /// the corners of its `n × n` cells, `n + 1` a side row by row from its
+    /// low corner, normalized and shaped as the terraces are but not cut
+    /// into steps; and the samples' spacing.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn field(&self) -> Result<(Vec<f32>, u32, f32), NativeError> {
+        self.check()?;
+        let (n, cell) = self.grid();
+        let side = n + 1;
+        let origin = -self.size * 0.5;
+        let frequency = 1.0 / self.feature;
+        let at = |k: usize| origin + k as f32 * cell;
+        let mut raw = Vec::with_capacity(side * side);
+        for j in 0..side {
+            for i in 0..side {
+                raw.push(fbm(self.seed, at(i) * frequency, at(j) * frequency));
+            }
+        }
+        let (low, high) = raw
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        let span = high - low;
+        let (inner, outer) = (self.size * 0.12, self.size * 0.25);
+        for j in 0..side {
+            for i in 0..side {
+                let h = if span > 0.0 {
+                    (raw[j * side + i] - low) / span
+                } else {
+                    0.0
+                };
+                let (x, z) = (at(i), at(j));
+                let r = (x * x + z * z).sqrt();
+                let plaza = smooth(((r - inner) / (outer - inner)).clamp(0.0, 1.0));
+                raw[j * side + i] = h * h * plaza * self.height;
+            }
+        }
+        Ok((raw, side as u32, cell))
+    }
+
+    /// The height of its smooth surface at `(x, z)`, as [`field`](Self::field)
+    /// gives it between its samples; `0` off the terrain. It builds the
+    /// whole field, so a game reads it while placing things.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn smooth_at(&self, x: f32, z: f32) -> Result<f32, NativeError> {
+        let (heights, side, spacing) = self.field()?;
+        let o = -self.size * 0.5;
+        let tile = HeightTile::of_field(
+            &heights,
+            side,
+            spacing,
+            [o, o],
+            0..side,
+            0..side,
+            self.height,
+        );
+        Ok(tile.height_at(x, z).unwrap_or(0.0))
+    }
+
+    /// The tiles of its smooth surface ([`field`](Self::field)) in the
+    /// static cells of `cell_size` it covers, by cell; one tile of all of it
+    /// without cells. Neighbouring tiles share their edge samples.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn tiles(&self, cell_size: Option<f32>) -> Result<Vec<CellTile>, NativeError> {
+        let (heights, side, spacing) = self.field()?;
+        let o = -self.size * 0.5;
+        let tile = |cols, rows| {
+            HeightTile::of_field(&heights, side, spacing, [o, o], cols, rows, self.height)
+        };
+        let Some(size) = cell_size else {
+            return Ok(vec![((0, 0), tile(0..side, 0..side))]);
+        };
+        // The samples from the one at or before a cell's low edge to the one
+        // at or past its high edge: neighbours overlap by their shared edge.
+        let span = |c: i32| {
+            let lo = ((c as f32 * size - o) / spacing).floor().max(0.0) as u32;
+            let hi = (((c + 1) as f32 * size - o) / spacing).ceil() as u32;
+            lo.min(side - 1)..hi.min(side - 1) + 1
+        };
+        let first = (o / size).floor() as i32;
+        let last = ((-o) / size).ceil() as i32;
+        let mut out = Vec::new();
+        for cz in first..last {
+            for cx in first..last {
+                let (cols, rows) = (span(cx), span(cz));
+                if cols.len() >= 2 && rows.len() >= 2 {
+                    out.push(((cx, cz), tile(cols, rows)));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The cells a side and their width.

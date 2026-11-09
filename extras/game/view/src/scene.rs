@@ -19,13 +19,13 @@ use viso_game::kit::{
     Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageAnimator, StageBar,
     StageLabel, StageLight, StageSocket,
 };
-use viso_game::level::StaticMesh;
+use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
     Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneBodies, SceneFrame,
-    SceneGroup, SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
+    SceneGroup, SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -657,6 +657,13 @@ struct CellDraw {
     group: Option<(Vec<Arc<SceneGroup>>, MaterialId)>,
     /// Its stand-in: a box a column of its plan ([`hlod`]).
     proxy: Vec<SceneInstance>,
+    /// Its terrain tiles' meshes, and coarser ones its stand-in draws with,
+    /// in a group made in the material it was made for.
+    terrain: Vec<Arc<SceneMesh>>,
+    terrain_far: Vec<Arc<SceneMesh>>,
+    far: Option<(Arc<SceneGroup>, MaterialId)>,
+    /// The bytes its far terrain takes.
+    far_bytes: usize,
     /// The bytes its group takes, and its centre, to rank it by distance.
     bytes: usize,
     centre: Vec3,
@@ -671,6 +678,10 @@ impl CellDraw {
             assets: Vec::new(),
             group: None,
             proxy: Vec::new(),
+            terrain: Vec::new(),
+            terrain_far: Vec::new(),
+            far: None,
+            far_bytes: 0,
             bytes: 0,
             centre: Vec3::ZERO,
         };
@@ -729,6 +740,14 @@ impl CellDraw {
             draw.bytes += n * SceneInstance::SIZE;
             draw.scatter.push((batch.reach, shapes));
         }
+        for tile in &data.terrain {
+            let near = Arc::new(terrain_mesh(tile, 1));
+            let far = Arc::new(terrain_mesh(tile, FAR_STRIDE));
+            draw.bytes += near.bytes() + SceneInstance::SIZE;
+            draw.far_bytes += far.bytes() + SceneInstance::SIZE;
+            draw.terrain.push(near);
+            draw.terrain_far.push(far);
+        }
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         // Each instance's world box and tint.
         let mut boxes = Vec::new();
@@ -754,7 +773,7 @@ impl CellDraw {
                 (lo[2] + hi[2]) * 0.5,
             );
             draw.proxy = hlod(&boxes, lo, hi);
-        } else if !data.scatter.is_empty() {
+        } else if !data.scatter.is_empty() || !data.terrain.is_empty() {
             let b = data.bounds();
             draw.centre = vec3(
                 (b.min[0] + b.max[0]) * 0.5,
@@ -767,16 +786,20 @@ impl CellDraw {
 
     /// Whether it draws nothing of its own as a group.
     fn is_empty(&self) -> bool {
-        self.shapes.is_empty() && self.scatter.is_empty()
+        self.shapes.is_empty() && self.scatter.is_empty() && self.terrain.is_empty()
     }
 
-    /// Its groups, in `material`: its boxes', then each scatter batch's.
+    /// Its groups, in `material`: its boxes' and terrain's, then each
+    /// scatter batch's.
     fn make_groups(&mut self, material: MaterialId) -> Vec<Arc<SceneGroup>> {
         let mut groups = Vec::with_capacity(1 + self.scatter.len());
-        if !self.shapes.is_empty() {
+        if !self.shapes.is_empty() || !self.terrain.is_empty() {
             let mut group = SceneGroup::new();
             for (shape, all) in &self.shapes {
                 group.push_all(*shape, material, all);
+            }
+            for mesh in &self.terrain {
+                group.push_mesh(mesh, material, PLACED);
             }
             groups.push(Arc::new(group));
         }
@@ -791,6 +814,83 @@ impl CellDraw {
         self.group = Some((groups.clone(), material));
         groups
     }
+
+    /// The group of its coarse terrain, in `material`; `None` without
+    /// terrain.
+    fn far_group(&mut self, material: MaterialId) -> Option<Arc<SceneGroup>> {
+        if self.terrain_far.is_empty() {
+            return None;
+        }
+        match &self.far {
+            Some((g, m)) if *m == material => Some(g.clone()),
+            _ => {
+                let mut group = SceneGroup::new();
+                for mesh in &self.terrain_far {
+                    group.push_mesh(mesh, material, PLACED);
+                }
+                let group = Arc::new(group);
+                self.far = Some((group.clone(), material));
+                Some(group)
+            }
+        }
+    }
+}
+
+/// An instance placing a mesh as it is: its vertices are in the world.
+const PLACED: SceneInstance = SceneInstance {
+    rows: [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ],
+    color: [1.0; 4],
+    motion: [0.0; 4],
+};
+
+/// How many samples a side of a terrain tile the stand-in's coarse terrain
+/// skips to the next.
+const FAR_STRIDE: u32 = 4;
+
+/// The mesh of `tile`, every `stride`th sample a side and its last: in the
+/// world, lit by the tile's normals and colored by its layers.
+fn terrain_mesh(tile: &HeightTile, stride: u32) -> SceneMesh {
+    let along = |n: u32| {
+        let mut at: Vec<u32> = (0..n).step_by(stride.max(1) as usize).collect();
+        if at.last() != Some(&(n - 1)) {
+            at.push(n - 1);
+        }
+        at
+    };
+    let (cols, rows) = (along(tile.columns), along(tile.rows));
+    let mut vertices = Vec::with_capacity(cols.len() * rows.len());
+    let mut colors = Vec::with_capacity(cols.len() * rows.len());
+    for &j in &rows {
+        for &i in &cols {
+            let p = tile.point(i, j);
+            vertices.push(SceneVertex {
+                position: p,
+                normal: tile.normal(i, j),
+                uv: [p[0], p[2]],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+            colors.push(tile.color(i, j));
+        }
+    }
+    // Split as the tile is, so the ground drawn is the ground stood on.
+    let n = cols.len() as u32;
+    let mut indices = Vec::with_capacity((cols.len() - 1) * (rows.len() - 1) * 6);
+    for j in 0..rows.len() as u32 - 1 {
+        for i in 0..n - 1 {
+            let (a, b, c, d) = (
+                j * n + i,
+                j * n + i + 1,
+                (j + 1) * n + i,
+                (j + 1) * n + i + 1,
+            );
+            indices.extend_from_slice(&[a, c, b, d, b, c]);
+        }
+    }
+    SceneMesh::new(vertices, &colors, &indices)
 }
 
 /// How many columns a side a cell's stand-in has.
@@ -1112,6 +1212,10 @@ impl WorldScene {
             if far || held + cell.bytes > self.budget.gpu_bytes {
                 cell.group = None;
                 frame.push_all(Shape::Cube, want, &cell.proxy);
+                if let Some(g) = cell.far_group(want) {
+                    held += cell.far_bytes;
+                    frame.push_group(&g);
+                }
                 continue;
             }
             let groups = match &cell.group {
@@ -1132,6 +1236,10 @@ impl WorldScene {
                 None => {
                     self.waiting = true;
                     frame.push_all(Shape::Cube, want, &cell.proxy);
+                    if let Some(g) = cell.far_group(want) {
+                        held += cell.far_bytes;
+                        frame.push_group(&g);
+                    }
                 }
             }
         }
@@ -1755,6 +1863,7 @@ system Idle implements FixedUpdate {
                     boxes: (0..n as u32).collect(),
                 }],
                 scatter: Vec::new(),
+                terrain: Vec::new(),
             })
         };
         // Every instance drawn, the frame's and its groups', by material and
@@ -1833,6 +1942,7 @@ system Idle implements FixedUpdate {
                 boxes,
                 batches,
                 scatter: Vec::new(),
+                terrain: Vec::new(),
             })
         };
         game.world().load_static(Some((2, 0)), mixed(64.0));
@@ -1939,6 +2049,7 @@ system Idle implements FixedUpdate {
                     boxes: vec![0],
                 }],
                 scatter: vec![rocks.clone()],
+                terrain: Vec::new(),
             }),
         );
         game.world().load_static(
@@ -1984,6 +2095,81 @@ system Idle implements FixedUpdate {
             game.counters().gpu_bytes as usize,
             (1 + 2 * strewn.instance_count()) * SceneInstance::SIZE
         );
+    }
+
+    /// A cell's terrain draws as a mesh its group owns, every sample a
+    /// vertex colored by its layers; past the proxy distance, a coarser one.
+    #[test]
+    fn a_cells_terrain_draws_as_its_groups_mesh_and_coarser_from_afar() {
+        use std::sync::Arc;
+        use viso_game::StaticCell;
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let side = 17u32;
+        let n = (side * side) as usize;
+        let tile = HeightTile {
+            origin: [0.0, 0.0],
+            spacing: 1.0,
+            columns: side,
+            rows: side,
+            heights: (0..n).map(|k| (k % 7) as f32 * 0.1).collect(),
+            splat: vec![[0, 0, 255, 0]; n],
+            normals: vec![[0, 0]; n],
+            layers: viso_game::level::GROUND_LAYERS,
+        };
+        game.world().load_static(
+            Some((0, 0)),
+            Arc::new(StaticCell {
+                terrain: vec![tile.clone()],
+                ..StaticCell::default()
+            }),
+        );
+        let meshes = |frame: &SceneFrame| -> Vec<usize> {
+            frame
+                .groups()
+                .flat_map(|g| g.meshes().map(|(m, _, _)| m.vertices().len()))
+                .collect()
+        };
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(meshes(&frame), [n]);
+        let mesh = frame
+            .groups()
+            .next()
+            .unwrap()
+            .meshes()
+            .next()
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(mesh.indices().len(), (side as usize - 1).pow(2) * 6);
+        assert_eq!(mesh.vertices()[5].position, tile.point(5, 0));
+        scene.set_budget(CellBudget {
+            proxy_beyond: 0,
+            ..CellBudget::default()
+        });
+        scene.invalidate();
+        assert!(scene.fill(&game, None, &mut frame));
+        // Every fourth sample a side: 5 of 17.
+        assert_eq!(meshes(&frame), [25]);
     }
 
     /// A cell's stand-in is a column a part of its plan the instances

@@ -631,6 +631,7 @@ fn random_statics(rng: &mut Lcg, n: usize) -> Arc<crate::level::StaticCell> {
         boxes,
         batches: Vec::new(),
         scatter: Vec::new(),
+        terrain: Vec::new(),
     })
 }
 
@@ -660,6 +661,7 @@ fn resting_characters_see_every_block_change_around_them() {
             }],
             batches: Vec::new(),
             scatter: Vec::new(),
+            terrain: Vec::new(),
         });
         for world in [&fast, &slow] {
             world.load_static(Some((0, 0)), floor.clone());
@@ -722,6 +724,7 @@ fn resting_characters_see_every_block_change_around_them() {
                             boxes,
                             batches: Vec::new(),
                             scatter: Vec::new(),
+                            terrain: Vec::new(),
                         });
                         for world in [&fast, &slow] {
                             world.load_static(cell, data.clone());

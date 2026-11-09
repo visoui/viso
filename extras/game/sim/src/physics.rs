@@ -28,7 +28,7 @@ use super::kit::steer;
 use super::storage::Store;
 use super::world::{
     BlockBox, Bodies, BodyKind, CollisionShape, ContactScratch, EntityId, GRAVITY, Ids, Removed,
-    ResidentStatic,
+    ResidentStatic, SKIN, STEP_UP,
 };
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -595,6 +595,9 @@ impl Arcade {
                     break;
                 }
             }
+            if !bp.ground.is_empty() {
+                stand_on_ground(&bp.ground, b, slot, from, walks);
+            }
             // A rigid body on the floor slides to a stop.
             if !walks && b.floor[slot] {
                 let [x, _, z] = b.vel[slot];
@@ -763,6 +766,9 @@ struct Broadphase {
     extents: Vec<Bounds>,
     coarse: Grid,
     scratch: NearScratch,
+    /// The resident static cells with terrain, which holds up what stands
+    /// over it.
+    ground: Vec<Arc<StaticCell>>,
 }
 
 /// The boxes the blocks changed in, by generation, merged by [`COARSE`]
@@ -1263,6 +1269,13 @@ impl Broadphase {
         if self.statics_epoch == Some(epoch) && self.statics_cell == self.cell {
             return;
         }
+        self.ground.clear();
+        self.ground.extend(
+            statics
+                .iter()
+                .filter(|r| !r.data.terrain.is_empty())
+                .map(|r| r.data.clone()),
+        );
         let cell = self.cell;
         let regrid = self.statics_cell != cell;
         self.statics_epoch = Some(epoch);
@@ -1346,6 +1359,62 @@ impl Broadphase {
         }
         self.coarse.finish();
     }
+}
+
+/// How steep a slope of terrain a character walks up: a rise of this much a
+/// metre across, about 50°.
+const MAX_SLOPE: f32 = 1.2;
+
+/// Stands body `slot`, which moved from `from`, on the terrain of `ground`
+/// under it: one sunk into it rises to its surface, comes to rest on it and
+/// is on the floor. A character does not climb a rise past a step and
+/// [`MAX_SLOPE`] of its move across, staying where it was across instead;
+/// walking down, it keeps to the surface as far as the slope falls.
+fn stand_on_ground(
+    ground: &[Arc<StaticCell>],
+    b: &mut Bodies,
+    slot: usize,
+    from: [f32; 3],
+    walks: bool,
+) {
+    let half = b.half[slot];
+    let under = |p: [f32; 3]| {
+        let (lo, hi) = (
+            [p[0] - half[0], p[2] - half[2]],
+            [p[0] + half[0], p[2] + half[2]],
+        );
+        ground
+            .iter()
+            .filter_map(|c| c.ground_over(lo, hi))
+            .reduce(f32::max)
+    };
+    let Some(mut top) = under(b.pos[slot]) else {
+        return;
+    };
+    let p = b.pos[slot];
+    let run = ((p[0] - from[0]).powi(2) + (p[2] - from[2]).powi(2)).sqrt();
+    if walks {
+        let rise = top - (from[1] - half[1]);
+        if rise > STEP_UP.min(half[1]) + run * MAX_SLOPE {
+            b.pos[slot][0] = from[0];
+            b.pos[slot][2] = from[2];
+            match under(b.pos[slot]) {
+                Some(t) => top = t,
+                None => return,
+            }
+        }
+    }
+    let feet = b.pos[slot][1] - half[1];
+    // Above the surface it falls, but for a character walking down it.
+    let follows = walks && b.vel[slot][1] <= 0.0 && feet - top <= run * MAX_SLOPE + SKIN;
+    if feet > top && !follows {
+        return;
+    }
+    b.pos[slot][1] = top + half[1];
+    if b.vel[slot][1] < 0.0 {
+        b.vel[slot][1] = 0.0;
+    }
+    b.floor[slot] = true;
 }
 
 /// The static grids of the `statics` with bounds `extents`, gridded at

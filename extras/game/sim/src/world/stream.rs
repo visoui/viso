@@ -859,7 +859,7 @@ impl GameWorld {
         // A revision restored from another peer or a snapshot names the
         // static cells it had resident: the world holds them all.
         for data in &streamer.statics {
-            if !data.boxes.is_empty() {
+            if !data.is_empty() {
                 self.hold_static(data.clone());
             }
         }
@@ -979,7 +979,7 @@ impl GameWorld {
         debug_assert_eq!(before, state.dormant.len() + report.dropped.len());
         state.pending.retain(|&(c, _)| new_cells.contains_key(&c));
         for data in &st.statics {
-            if !data.boxes.is_empty() {
+            if !data.is_empty() {
                 self.hold_static(data.clone());
             }
         }
@@ -1257,7 +1257,7 @@ impl GameWorld {
             .dormant_of(cell)
             .map(|d| d.removed.clone())
             .unwrap_or_default();
-        if !st.statics[i].boxes.is_empty() {
+        if !st.statics[i].is_empty() {
             let key = Some(cell);
             self.load_static(key, st.statics[i].clone());
             if !removed.is_empty() {
