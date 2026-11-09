@@ -10,7 +10,10 @@
 //! record or tuple built from lanes is its fields. The result's records are
 //! stored field by field. Arithmetic, comparisons, casts, `!` and the
 //! vectors' and `viso::math`'s pure functions have lane forms; an `if` or a
-//! `&&`/`||` whose arms do nothing that faults becomes a select of both arms;
+//! `&&`/`||` becomes a select of both arms, each computed on every row: an
+//! operation of an arm that may fault takes its operands under the arm's
+//! condition, harmless ones on the rows that do not take the arm, so only a
+//! row that takes it faults;
 //! a call of a function lowered before the kernel is its body, inlined;
 //! anything else (a closure call, a loop, a `match`, a list, a string, state,
 //! a write, an event) has none.
@@ -100,6 +103,9 @@ struct Compiler<'p> {
     pc: usize,
     /// How many calls deep the instructions being compiled are inlined.
     depth: u8,
+    /// The `Bool` lane true on the rows that take the arm being compiled,
+    /// when it may fault; `None` outside such an arm.
+    guard: Option<u16>,
 }
 
 /// How deep calls inline.
@@ -134,6 +140,7 @@ pub(crate) fn compile(program: &Program, req: &KernelRequest) -> Result<Kernel, 
         loads: HashMap::new(),
         pc: 0,
         depth: 0,
+        guard: None,
     };
     let mut env: HashMap<Reg, Sym> = HashMap::new();
     env.insert(
@@ -283,32 +290,16 @@ impl Compiler<'_> {
             }
             _ => (target, target),
         };
-        for (i, inst) in insts.iter().enumerate().take(join).skip(pc + 1) {
-            if i == fall_end {
-                continue;
-            }
-            let bad = match inst {
-                Inst::Binary { op, .. } => faults(op),
-                Inst::Unary {
-                    op: UnaryOp::Neg(n),
-                    ..
-                } => !n.is_float(),
-                Inst::Return { .. } => true,
-                Inst::Call { func, .. } => calls_what_faults(self.program, *func, 0),
-                _ => false,
-            };
-            if bad {
-                self.pc = i;
-                return self.refuse(
-                    "a branch of it computes what may fault, which a kernel computes on every row",
-                );
-            }
-        }
         let c = self.lanes(env, cond, LaneTy::Bool, 1)?[0];
+        let outer = self.guard;
+        // The fallthrough arm runs where `cond != when`.
         let mut fall = env.clone();
+        self.guard = self.arm_guard(&insts[pc + 1..fall_end], c, !when, outer);
         self.block(insts, pc + 1, fall_end, &mut fall, false)?;
         let mut jumped = env.clone();
+        self.guard = self.arm_guard(&insts[target..join], c, when, outer);
         self.block(insts, target, join, &mut jumped, false)?;
+        self.guard = outer;
         // Where `cond == when`, the jumped-to arm's values.
         let (yes, no) = (jumped, fall);
         let mut keys: Vec<Reg> = yes.keys().chain(no.keys()).copied().collect();
@@ -331,6 +322,54 @@ impl Compiler<'_> {
         }
         self.pc = join;
         Ok(join)
+    }
+
+    /// The guard of an arm of `arm`'s instructions that runs where the `Bool`
+    /// lane `c` is `when`, inside the arm `outer` guards: a lane true where
+    /// both hold, made only when the arm computes what may fault.
+    fn arm_guard(&mut self, arm: &[Inst], c: u16, when: bool, outer: Option<u16>) -> Option<u16> {
+        let faults = arm.iter().any(|inst| match inst {
+            Inst::Binary { op, .. } => faults(op),
+            Inst::Unary {
+                op: UnaryOp::Neg(n),
+                ..
+            } => !n.is_float(),
+            Inst::Call { func, .. } => calls_what_faults(self.program, *func, 0),
+            _ => false,
+        });
+        if !faults {
+            return outer;
+        }
+        let here = match when {
+            true => c,
+            false => self.op(|dst| KernelOp::Not { dst, src: c }),
+        };
+        Some(match outer {
+            // `outer && here`.
+            Some(o) => self.op(|dst| KernelOp::Select {
+                dst,
+                cond: o,
+                a: here,
+                b: o,
+            }),
+            None => here,
+        })
+    }
+
+    /// `src` where the arm's guard holds, else `bits`: what an operation
+    /// that may fault takes, so a row that does not take the arm computes
+    /// something harmless.
+    fn guarded(&mut self, src: u16, bits: u64) -> u16 {
+        let Some(cond) = self.guard else {
+            return src;
+        };
+        let safe = self.op(|dst| KernelOp::Const { dst, bits });
+        self.op(|dst| KernelOp::Select {
+            dst,
+            cond,
+            a: src,
+            b: safe,
+        })
     }
 
     /// The lane count and type of a value, if it has them.
@@ -494,7 +533,10 @@ impl Compiler<'_> {
             Inst::Unary { dst, op, src } => {
                 let s = match *op {
                     UnaryOp::Neg(num) => {
-                        let src = self.lanes(env, *src, lane_of(num), 1)?[0];
+                        let mut src = self.lanes(env, *src, lane_of(num), 1)?[0];
+                        if !num.is_float() {
+                            src = self.guarded(src, 0);
+                        }
                         let num = vm_num(num);
                         Sym::Lanes(
                             vec![self.op(|dst| KernelOp::Neg { dst, src, num })],
@@ -628,6 +670,12 @@ impl Compiler<'_> {
         let mut b = self.lanes(env, rhs, operand_ty, 1)?[0];
         if swap {
             core::mem::swap(&mut a, &mut b);
+        }
+        if faults(&op) {
+            // `0 op 0`, or `0 / 1`, faults in no row.
+            let one = matches!(op, BinaryOp::Div(_) | BinaryOp::Rem(_));
+            a = self.guarded(a, 0);
+            b = self.guarded(b, u64::from(one));
         }
         let out = match aop.op() {
             Arith::Lt | Arith::Le => LaneTy::Bool,

@@ -269,7 +269,8 @@ fn bench_vs(c: &mut Criterion) {
         assert!(game.faults().is_empty(), "{:?}", game.faults());
     }
     // A `for` whose body branches and calls: a kernel selecting the arms
-    // runs it; and one whose arm may fault, which only a cursor runs.
+    // runs it; and one whose arm calls a native with no lane form, which
+    // only a cursor runs.
     for (name, source, native) in [
         (
             "branchy",
@@ -310,13 +311,13 @@ fn bench_vs(c: &mut Criterion) {
 }
 
 /// Four `.vs` systems each moving its own `rows` rows with a `for` no
-/// kernel runs (an arm's `%` may fault), reading the one velocity they share; with `history`, each
+/// kernel runs (an arm calls `sin`, which has no lane form), reading the one velocity they share; with `history`, each
 /// also keeps a list of that many values it writes one of each tick.
 fn quarters_source(rows: usize, history: usize) -> String {
     let mut source = String::from(
         "import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame}\n\n\
          @derive(Component)\nrecord Vel { x: F32; y: F32 }\n\n\
-         fn wrap(x: F32) -> F32 {\n    ((x as I32) % 1000) as F32\n}\n",
+         fn wrap(x: F32) -> F32 {\n    (viso::math::sin(x as F64) * 1000.0) as F32\n}\n",
     );
     for q in 0..4 {
         source.push_str(&format!(

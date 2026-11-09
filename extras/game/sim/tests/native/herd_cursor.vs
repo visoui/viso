@@ -7,7 +7,7 @@ record Pos { x: F32; y: F32 }
 record Vel { x: F32; y: F32 }
 
 fn wrap(x: F32) -> F32 {
-    ((x as I32) % 1000) as F32
+    (viso::math::sin(x as F64) * 1000.0) as F32
 }
 
 export system Herd implements Startup + FixedUpdate {

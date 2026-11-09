@@ -74,8 +74,8 @@ pub const HERD_FOR: &str = include_str!("native/herd_for.vs");
 /// between the arms.
 pub const HERD_WRAP: &str = include_str!("native/herd_wrap.vs");
 
-/// The herd moved by a `for` one arm of which may fault, which no kernel
-/// runs: a cursor over the query's columns.
+/// The herd moved by a `for` one arm of which calls `sin`, which has no lane
+/// form: a cursor over the query's columns.
 pub const HERD_CURSOR: &str = include_str!("native/herd_cursor.vs");
 
 /// Column kernels over every kind of lane: vectors, a capture, selects,
@@ -233,7 +233,7 @@ fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
     // The arms and the function they call are one kernel's selects.
     assert_eq!(compiled(HERD_WRAP).kernels().len(), 1);
     assert_eq!(herd_wrap::NATIVE.kernels.len(), 1);
-    // An arm whose integer `%` may fault leaves the loop a cursor's.
+    // An arm calling what has no lane form leaves the loop a cursor's.
     assert!(compiled(HERD_CURSOR).kernels().is_empty());
     // The same loop as a cursor's: the id read beside the `set`s.
     let looped = HERD_WRAP.replace(
@@ -264,6 +264,75 @@ fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
         start(HERD_WRAP, Some(&herd_wrap::NATIVE)),
         start(&looped, None),
     ];
+    // Arms that may fault: their operations take the arm's condition, so only
+    // the rows taking the arm compute them.
+    let wrapped = |body: &str| HERD_WRAP.replace("    x - 200000.0f32\n", &format!("    {body}\n"));
+    let modulo = wrapped("((x as I32) % 1000) as F32");
+    assert_ne!(modulo, HERD_WRAP);
+    assert_eq!(compiled(&modulo).kernels().len(), 1);
+    let modulo_loop = modulo.replace(
+        "let x = p.x + v.x",
+        "let x = p.x + v.x\n            let same = id == id",
+    );
+    // Dividing by zero in an arm no row takes faults nowhere.
+    let never =
+        wrapped("((x as I32) / 0) as F32").replace("x > 100000.0f32", "x > 1000000000.0f32");
+    assert_eq!(compiled(&never).kernels().len(), 1);
+    // A nested arm, under both conditions.
+    let nested = HERD_WRAP.replace(
+        "frame.world.set(id, Pos { x: wrap(x), y: p.y + v.y })",
+        "if p.y > 1000000000.0f32 {\n                    frame.world.set(id, Pos { x: ((x as I32) / 0) as F32, y: p.y })\n                } else {\n                    frame.world.set(id, Pos { x: wrap(x), y: (((p.y as I32) * 3) % 7) as F32 })\n                }",
+    );
+    assert_ne!(nested, HERD_WRAP);
+    assert_eq!(compiled(&nested).kernels().len(), 1);
+    let nested_loop = nested.replace(
+        "let x = p.x + v.x",
+        "let x = p.x + v.x\n            let same = id == id",
+    );
+    let mut guarded = [
+        [start(&modulo, None), start(&modulo_loop, None)],
+        [start(&nested, None), start(&nested_loop, None)],
+    ];
+    let mut never = start(&never, None);
+    for tick in 0..4 {
+        for pair in &mut guarded {
+            let hashes: Vec<_> = pair
+                .iter_mut()
+                .map(|g| {
+                    g.step(1);
+                    g.snapshot().hash()
+                })
+                .collect();
+            assert_eq!(hashes[0], hashes[1], "tick {tick}");
+        }
+        never.step(1);
+    }
+    assert!(guarded.iter().flatten().all(|g| g.faults().is_empty()));
+    assert!(never.faults().is_empty(), "{:?}", never.faults());
+    // An arm a row takes faults as the loop does, on the same tick.
+    let taken = wrapped("((x as I32) / 0) as F32");
+    assert_eq!(compiled(&taken).kernels().len(), 1);
+    let taken_loop = taken.replace(
+        "let x = p.x + v.x",
+        "let x = p.x + v.x\n            let same = id == id",
+    );
+    let mut pair = [start(&taken, None), start(&taken_loop, None)];
+    for tick in 0..4 {
+        let faulted: Vec<bool> = pair
+            .iter_mut()
+            .map(|g| {
+                g.step(1);
+                !g.take_faults().is_empty()
+            })
+            .collect();
+        assert_eq!(faulted[0], faulted[1], "tick {tick}");
+        assert_eq!(faulted[0], tick >= 1, "tick {tick}");
+        assert_eq!(
+            pair[0].snapshot().hash(),
+            pair[1].snapshot().hash(),
+            "tick {tick}"
+        );
+    }
     let mut chains = [start(&chained, None), start(&chained_loop, None)];
     // Rows pass the wrap from the second tick.
     for tick in 0..4 {
