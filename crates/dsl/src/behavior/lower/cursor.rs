@@ -17,6 +17,7 @@ use crate::ast::{AstNode, CallExpr, Expr, FieldExpr};
 use crate::hir::Ty;
 use crate::hir::infer::NativeCall;
 use crate::hir::infer::body::{child_of, emit_args};
+use crate::hir::infer::first_child_expr;
 use crate::hir::infer::pattern::name_token;
 use crate::resolve::{LocalSlot, Resolution, SymbolId};
 use crate::syntax::{SyntaxKind, SyntaxNode};
@@ -46,6 +47,11 @@ pub(super) struct CursorSet {
     set: &'static str,
     /// The cursor type, whose internal methods `set` and `put{n}` write.
     methods: &'static str,
+    /// The place the loop's handle was called on (`frame.world`), as its
+    /// local and field names, and the register it was read into before the
+    /// loop: a `set` on the same place takes it rather than reading it again
+    /// each row.
+    world: Option<(LocalSlot, Vec<String>, Reg)>,
 }
 
 /// The most fields a record handed to a cursor's `put` field by field has.
@@ -134,6 +140,15 @@ impl<'a> Lowerer<'_, 'a> {
             import: open,
             args: vec![handle, list],
         });
+        // The place a `set` names the world by, read once before the loop
+        // when nothing in it assigns the place's local.
+        let mut world = None;
+        if plan.sets.is_some()
+            && let Some((slot, path, place)) = self.handle_place(iterable)
+            && !self.assigned_in(&block, slot)
+        {
+            world = Some((slot, path, self.expr(&place)?));
+        }
         let next = self.b.native(plan.next);
         let top = self.here();
         // Nothing else holds the row the cursor fills in place.
@@ -177,6 +192,7 @@ impl<'a> Lowerer<'_, 'a> {
                 rows: plan.rows.clone(),
                 set,
                 methods,
+                world,
             });
         }
         let body = self.loop_body(stmt);
@@ -227,9 +243,9 @@ impl<'a> Lowerer<'_, 'a> {
                 return None;
             }
             let part = s.rows.iter().position(|&r| r == record)?;
-            Some((s.cursor, part, s.methods))
+            Some((s.cursor, part, s.methods, s.world.clone()))
         });
-        let Some((cursor, part, methods)) = found else {
+        let Some((cursor, part, methods, hoisted)) = found else {
             return Ok(None);
         };
         let Some(set) = natives.internal_function(&format!("{methods}::set")) else {
@@ -252,10 +268,20 @@ impl<'a> Lowerer<'_, 'a> {
         };
         // Evaluated as the call would: the receiver, the id, the record.
         let later = [target.syntax(), value.syntax()];
-        let mut world = self.expr(&receiver)?;
-        if self.is_local(world) && later.iter().any(|n| assigns(n)) {
-            world = self.copy(world);
-        }
+        let read = hoisted.filter(|(slot, path, _)| {
+            self.place_of(&receiver)
+                .is_some_and(|(s, p)| s == *slot && p == *path)
+        });
+        let world = match read {
+            Some((.., reg)) => reg,
+            None => {
+                let mut world = self.expr(&receiver)?;
+                if self.is_local(world) && later.iter().any(|n| assigns(n)) {
+                    world = self.copy(world);
+                }
+                world
+            }
+        };
         let mut id = self.expr(target)?;
         if self.is_local(id) && assigns(value.syntax()) {
             id = self.copy(id);
@@ -289,6 +315,58 @@ impl<'a> Lowerer<'_, 'a> {
             args: operands,
         });
         Ok(Some(dst))
+    }
+
+    /// A local or a chain of fields on one: the local and the fields' names.
+    fn place_of(&self, e: &Expr) -> Option<(LocalSlot, Vec<String>)> {
+        match e.syntax().kind() {
+            SyntaxKind::PathExpr => Some((self.local_of(e)?, Vec::new())),
+            SyntaxKind::FieldExpr => {
+                let f = FieldExpr::cast(e.syntax().clone())?;
+                let (slot, mut path) = self.place_of(&f.receiver()?)?;
+                path.push(f.field()?.text().to_string());
+                Some((slot, path))
+            }
+            _ => None,
+        }
+    }
+
+    /// The place the method chain `iterable` starts from: `frame.world` of
+    /// `frame.world.query::<P>().with::<C>()`.
+    fn handle_place(&self, iterable: &Expr) -> Option<(LocalSlot, Vec<String>, Expr)> {
+        let mut e = iterable.clone();
+        let mut calls = 0;
+        while let Some(call) = CallExpr::cast(e.syntax().clone()) {
+            e = FieldExpr::cast(call.callee()?.syntax().clone())?.receiver()?;
+            calls += 1;
+        }
+        if calls == 0 {
+            return None;
+        }
+        let (slot, path) = self.place_of(&e)?;
+        Some((slot, path, e))
+    }
+
+    /// Whether something in `block` may assign the local `slot`: an
+    /// assignment whose target is not known to be of another local.
+    fn assigned_in(&self, block: &SyntaxNode, slot: LocalSlot) -> bool {
+        block
+            .descendants()
+            .iter()
+            .filter(|n| n.kind() == SyntaxKind::AssignStmt)
+            .any(|n| {
+                // The target's root: the name under its fields and indices.
+                let mut target = first_child_expr(n);
+                while let Some(e) = &target {
+                    if e.syntax().kind() == SyntaxKind::PathExpr {
+                        break;
+                    }
+                    target = e.syntax().children().into_iter().find_map(Expr::cast);
+                }
+                target
+                    .and_then(|e| self.local_of(&e))
+                    .is_none_or(|s| s == slot)
+            })
     }
 
     /// The field read `node` taken from a cursor loop's row, when it reads

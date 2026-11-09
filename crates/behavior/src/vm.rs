@@ -2136,22 +2136,35 @@ impl Vm {
         let result = contain_panic(|| (function.call)(&mut cx, &args));
         let pending = cx.take_pending();
         let (spent, exhausted) = cx.fuel_spent();
-        args.clear();
+        clear_values(&mut args);
         self.native_args = args;
         if exhausted {
             self.fuel = 0;
             return Err(FaultKind::InstructionBudget);
         }
         self.fuel -= spent;
-        if pending.is_some() && function.kind != NativeKind::Task {
-            let path = path(self);
-            return self.trap(
-                FaultKind::Internal,
-                format!("native `{path}` suspended, but it is no task"),
-            );
-        }
-        if matches!(result, Ok(Ok(_))) {
-            self.awaiting = pending;
+        let ok = matches!(result, Ok(Ok(_)));
+        match pending {
+            Some(work) => {
+                if function.kind != NativeKind::Task {
+                    drop(work);
+                    let path = path(self);
+                    return self.trap(
+                        FaultKind::Internal,
+                        format!("native `{path}` suspended, but it is no task"),
+                    );
+                }
+                if ok {
+                    self.awaiting = Some(work);
+                }
+            }
+            // Most calls: nothing to store, and nothing to drop unless a
+            // call before left work.
+            None => {
+                if ok && self.awaiting.is_some() {
+                    self.awaiting = None;
+                }
+            }
         }
         match result {
             // What an internal native returns is the compiler's own, made
@@ -2266,5 +2279,25 @@ impl Vm {
         }
         *slot = src;
         Ok(())
+    }
+}
+
+/// Empties `values`, dropping only those that own a heap part: the
+/// scalars of a native call's arguments need no drop call each.
+#[inline]
+fn clear_values(values: &mut Vec<Value>) {
+    let len = values.len();
+    let base = values.as_mut_ptr();
+    // SAFETY: the length goes to zero first, so a drop that panics leaks
+    // the rest rather than dropping one twice; each of the `len` values is
+    // live and dropped at most once.
+    unsafe {
+        values.set_len(0);
+        for i in 0..len {
+            let v = base.add(i);
+            if !matches!(*v, Value::Nil | Value::Int(_) | Value::Float(_)) {
+                core::ptr::drop_in_place(v);
+            }
+        }
     }
 }

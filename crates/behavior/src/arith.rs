@@ -65,6 +65,31 @@ fn float(v: &Value) -> Result<f64, FaultKind> {
     v.as_float().ok_or(FaultKind::Internal)
 }
 
+/// `a op b` when both are floats and `op` is float arithmetic or a
+/// comparison: the common case, inlined where native code calls it; `None`
+/// leaves the rest to [`binary`].
+#[inline(always)]
+pub(crate) fn float_binary(op: ArithOp, a: &Value, b: &Value) -> Option<Value> {
+    let num = op.num();
+    let (Value::Float(x), Value::Float(y)) = (a, b) else {
+        return None;
+    };
+    if !num.is_float() {
+        return None;
+    }
+    let (x, y) = (*x, *y);
+    let r = match op.op() {
+        Arith::Add => x + y,
+        Arith::Sub => x - y,
+        Arith::Mul => x * y,
+        Arith::Div => x / y,
+        Arith::Lt => return Some(Value::bool(x < y)),
+        Arith::Le => return Some(Value::bool(x <= y)),
+        _ => return None,
+    };
+    Some(Value::Float(round(num, r)))
+}
+
 /// `a op b`.
 pub(crate) fn binary(op: ArithOp, a: &Value, b: &Value) -> Result<Value, FaultKind> {
     let num = op.num();

@@ -218,7 +218,10 @@ pub fn load_input(vm: &Vm, inst: &Instance, slot: u32) -> Step<Value> {
 /// A typed binary operator.
 #[inline]
 pub fn arith(op: ArithOp, a: &Value, b: &Value) -> Step<Value> {
-    arith::binary(op, a, b)
+    match arith::float_binary(op, a, b) {
+        Some(v) => Ok(v),
+        None => arith::binary(op, a, b),
+    }
 }
 
 /// `-v`.
