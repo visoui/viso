@@ -73,6 +73,29 @@ struct HeldBar {
     placed: bool,
 }
 
+/// The most labels the stage holds; more are dropped.
+pub const MAX_LABELS: usize = 256;
+
+/// A label over an entity, where the frame draws it: `text` facing the
+/// viewer, `size` dp tall, in `color` (linear RGB). Its `on` keeps a
+/// frame's labels in one order, so each keeps the text node that draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageLabel {
+    pub on: EntityId,
+    pub at: Vec3,
+    pub text: Box<str>,
+    pub size: f32,
+    pub color: [f32; 3],
+}
+
+/// A label and how far above its entity it floats.
+#[derive(Debug, Clone)]
+struct HeldLabel {
+    height: f32,
+    label: StageLabel,
+    placed: bool,
+}
+
 /// The most animated entities the stage holds; more are dropped.
 pub const MAX_ANIMATORS: usize = 4096;
 /// The most aims an animated entity holds.
@@ -172,6 +195,7 @@ pub struct Stage {
     rumble: Option<RumbleCue>,
     lights: Vec<HeldLight>,
     bars: Vec<HeldBar>,
+    labels: Vec<HeldLabel>,
     animators: Vec<StageAnimator>,
     sockets: Vec<StageSocket>,
     tick_shapes: Vec<DebugShape>,
@@ -229,6 +253,11 @@ impl Stage {
     /// The bars to draw this frame.
     pub fn bars(&self) -> impl Iterator<Item = &StageBar> {
         self.bars.iter().filter(|b| b.placed).map(|b| &b.bar)
+    }
+
+    /// The labels to draw this frame, by entity.
+    pub fn labels(&self) -> impl Iterator<Item = &StageLabel> {
+        self.labels.iter().filter(|l| l.placed).map(|l| &l.label)
     }
 
     /// The animated entities.
@@ -325,6 +354,51 @@ impl Stage {
     /// Takes an entity's bar away.
     pub(super) fn unbar(&mut self, on: EntityId) {
         self.bars.retain(|b| b.on != on);
+    }
+
+    /// Shows `text` `height` metres above an entity, `size` dp tall,
+    /// replacing its label.
+    pub(super) fn label(
+        &mut self,
+        on: EntityId,
+        text: &str,
+        height: f32,
+        size: f32,
+        color: [f32; 3],
+    ) {
+        let at = match self.labels.binary_search_by_key(&on, |l| l.label.on) {
+            Ok(at) => at,
+            Err(_) if self.labels.len() >= MAX_LABELS => return,
+            Err(at) => {
+                self.labels.insert(
+                    at,
+                    HeldLabel {
+                        height,
+                        label: StageLabel {
+                            on,
+                            at: Vec3::ZERO,
+                            text: text.into(),
+                            size,
+                            color,
+                        },
+                        placed: false,
+                    },
+                );
+                return;
+            }
+        };
+        let held = &mut self.labels[at];
+        held.height = height;
+        if *held.label.text != *text {
+            held.label.text = text.into();
+        }
+        held.label.size = size;
+        held.label.color = color;
+    }
+
+    /// Takes an entity's label away.
+    pub(super) fn unlabel(&mut self, on: EntityId) {
+        self.labels.retain(|l| l.label.on != on);
     }
 
     /// Animates an entity by `graph`, keeping its parameters when the
@@ -507,6 +581,16 @@ impl Stage {
                 }
                 None => false,
             });
+        // A label floats over where its entity is drawn, and goes with it.
+        self.labels
+            .retain_mut(|l| match world.interpolated(l.label.on, alpha) {
+                Some(at) => {
+                    l.label.at = at + Vec3::new(0.0, l.height, 0.0);
+                    l.placed = true;
+                    true
+                }
+                None => false,
+            });
         // An animated entity's motion as drawn is its graph's first two
         // parameters; it goes with its entity.
         self.animators.retain_mut(|a| {
@@ -529,7 +613,7 @@ impl Stage {
     }
 
     /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble,
-    /// light, bar, animator, socket or shape.
+    /// light, bar, label, animator, socket or shape.
     pub(crate) fn reset(&mut self) {
         self.camera.reset();
         self.particles.clear();
@@ -537,6 +621,7 @@ impl Stage {
         self.rumble = None;
         self.lights.clear();
         self.bars.clear();
+        self.labels.clear();
         self.animators.clear();
         self.sockets.clear();
         self.tick_shapes.clear();

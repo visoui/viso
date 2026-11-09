@@ -505,7 +505,9 @@ export system Lit implements QuickGame {
         lamp = Option::Some(h);
         cx.kit.light(h, Vec3F32::new(1.0f32, 0.8f32, 0.6f32), 4.0, 6.0);
         cx.kit.bar(h, 1.2, 1.5, Vec3F32::new(0.9f32, 0.1f32, 0.1f32));
+        cx.kit.label(h, "Hero", 1.6, 14.0, Vec3F32::new(1.0f32, 1.0f32, 1.0f32));
         let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(-3.0f32, 0.8f32, 0.0f32)));
+        cx.kit.label(m, "Monster", 1.4, 12.0, Vec3F32::new(1.0f32, 0.3f32, 0.2f32));
         cx.kit.light(m, Vec3F32::new(1.0f32, 1.0f32, 1.0f32), 8.0, 10.0);
         cx.kit.cone(m, Vec3F32::new(0.0f32, -2.0f32, 0.0f32), 20.0, 120.0);
         cx.kit.light_at(Vec3F32::new(0.0f32, 3.0f32, 0.0f32), Vec3F32::new(0.2f32, 0.4f32, 1.0f32), 2.0, 9.0);
@@ -527,7 +529,7 @@ export system Lit implements QuickGame {
 "#;
 
 #[test]
-fn a_stage_light_and_bar_follow_their_entity_and_go_with_it() {
+fn a_stage_light_bar_and_label_follow_their_entity_and_go_with_it() {
     let mut game = game_for(&format!("{IMPORTS}{LIT}"), 3);
     // Before a frame placed them, only the fixed light is drawn.
     assert_eq!(game.stage().lights().count(), 1);
@@ -543,6 +545,12 @@ fn a_stage_light_and_bar_follow_their_entity_and_go_with_it() {
     assert_eq!(bars.len(), 1);
     assert!((bars[0].at - (hero + Vec3::new(0.0, 1.2, 0.0))).length() < 1e-3);
     assert_eq!(bars[0].fraction, 1.0, "at most full");
+    let labels: Vec<_> = game.stage().labels().cloned().collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels[0].on < labels[1].on, "by entity");
+    let named = labels.iter().find(|l| &*l.text == "Hero").expect("the hero's label");
+    assert!((named.at - (hero + Vec3::new(0.0, 1.6, 0.0))).length() < 1e-3);
+    assert_eq!(named.size, 14.0);
     let spot = lights.iter().find_map(|l| l.cone).expect("the spot");
     assert!((spot.direction.y + 1.0).abs() < 1e-6, "pointing down");
     assert!(
@@ -555,6 +563,8 @@ fn a_stage_light_and_bar_follow_their_entity_and_go_with_it() {
     game.frame(1.0 / 60.0);
     assert_eq!(game.stage().lights().count(), 2);
     assert_eq!(game.stage().bars().count(), 0, "the bar went with the hero");
+    let labels: Vec<_> = game.stage().labels().map(|l| l.text.clone()).collect();
+    assert_eq!(labels, [Box::from("Monster")], "the label too");
     game.step(40);
     game.frame(1.0 / 60.0);
     assert_eq!(game.stage().lights().count(), 0, "cleared");

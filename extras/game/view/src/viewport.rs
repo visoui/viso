@@ -18,6 +18,10 @@ use viso_game::editor::GizmoMode;
 /// Its `camera`, the place of its one own property.
 const CAMERA: usize = 0;
 
+/// The most labels a viewport shows at once: the text nodes it lends its
+/// scene for them.
+pub(crate) const LABELS: usize = 32;
+
 /// A viewport's box, once built.
 #[derive(Debug, Default)]
 pub(crate) struct Viewport {
@@ -41,6 +45,20 @@ impl RustWidget for Viewport {
                 height: Length::Fill { weight: 1.0 },
             },
             style: BoxStyle::default(),
+        });
+        // The text nodes its labels are drawn with, over the scene, hidden
+        // until a label takes one; a press goes through them.
+        let labels: Vec<_> = (0..LABELS)
+            .map(|_| cx.leaf(LeafStyle::default()).id())
+            .collect();
+        cx.structure(|cx| {
+            for &label in &labels {
+                cx.store.set_hidden(label, true);
+                cx.store.set_hittable(label, false);
+            }
+            if let Some(slot) = cx.store.set_scene(node) {
+                cx.store.scenes_mut().set_label_nodes(slot, &labels);
+            }
         });
         cx.on_pointer(surface, move |ev| {
             if ev.phase() != DispatchPhase::Target {

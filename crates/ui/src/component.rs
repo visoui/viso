@@ -873,6 +873,8 @@ pub struct NodeStore {
     scenes: crate::scenes::SceneSlots,
     /// The scene commits being marked, kept for its capacity.
     scratch_scene_marks: Vec<(NodeId, u64)>,
+    /// The scene labels being placed, kept for its capacity.
+    scratch_label_places: Vec<crate::scenes::LabelPlace>,
     /// The assets `Content::Asset` nodes show, by resource.
     pub(crate) assets: AssetTable,
     /// Cold: the nodes shown in place of an asset node's picture while it
@@ -4461,6 +4463,55 @@ impl NodeStore {
             self.offer_asset(&asset);
             self.assets.hold(asset.id, node);
         }
+    }
+
+    /// Moves each slot's label nodes onto the labels its fill showed: a node
+    /// shows its label's text, shaped again only when its text, size or
+    /// color changed, centred by a translate where the slot's camera sees
+    /// it (a leaf's children lie centred over it); a node without a label,
+    /// or with one behind the camera or off the scene, hides.
+    pub(crate) fn place_scene_labels(&mut self) {
+        let mut places = std::mem::take(&mut self.scratch_label_places);
+        self.scenes.place_labels(&mut places);
+        for place in places.drain(..) {
+            let node = place.node;
+            if !self.arena.is_live(node) || !self.arena.is_live(place.scene) {
+                continue;
+            }
+            let size = self.bounds(place.scene);
+            // Where the camera sees it, in the scene's clip space.
+            let seen = place.label.as_ref().and_then(|label| {
+                let aspect = size.w / size.h.max(1.0);
+                let m = place.camera.view_proj(aspect.max(1e-6)).v;
+                let p = label.at;
+                let c: [f32; 4] = core::array::from_fn(|i| {
+                    m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]
+                });
+                let (x, y) = (c[0] / c[3], c[1] / c[3]);
+                (c[3] > 1e-6 && x.abs() <= 1.0 && y.abs() <= 1.0).then_some([x, y])
+            });
+            let (Some(label), Some(at)) = (place.label, seen) else {
+                self.set_hidden(node, true);
+                continue;
+            };
+            if place.restyled {
+                self.set_text(
+                    node,
+                    TextRequest {
+                        text: label.text.to_string(),
+                        font_size: crate::text_style::FontSize::Fixed(label.size),
+                        color: label.color,
+                        soft_wrap: false,
+                        locale: None,
+                        style: Default::default(),
+                        spans: Vec::new(),
+                    },
+                );
+            }
+            self.set_hidden(node, false);
+            self.set_translate(node, Vec2::new(at[0] * 0.5 * size.w, -at[1] * 0.5 * size.h));
+        }
+        self.scratch_label_places = places;
     }
 
     /// Frees node `node`'s slot, letting go of the program it paints with, its

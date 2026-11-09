@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use viso_game::kit::{
     Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageAnimator, StageBar,
-    StageLight, StageSocket,
+    StageLabel, StageLight, StageSocket,
 };
 use viso_game::level::StaticMesh;
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -28,8 +28,8 @@ use viso_ui::scene3d::{
     SceneGroup, SceneInstance, SceneSprite, Shape, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Mat4, SceneModel};
-use viso_ui::scenes::{SceneModels, SceneSlot};
-use viso_ui::{Asset, NodeStore, SceneTarget};
+use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
+use viso_ui::{Asset, NodeStore, Rgba, SceneTarget};
 
 /// One shape of a composite model, in metres about the model's centre at
 /// its reference size.
@@ -1363,6 +1363,38 @@ pub fn take_viewport_edits(
 /// Fills a viewport's scene from the World `scheduler` runs, `dt` seconds
 /// after the last frame; whether the frame changed.
 /// A scene that is not a viewport's is left to whoever fills it.
+/// Writes the stage's `labels` as the scene's, in their order: a label
+/// keeps the text it had when its text did not change.
+fn write_labels<'a>(labels: impl Iterator<Item = &'a StageLabel>, out: &mut Vec<SceneLabel>) {
+    let mut k = 0;
+    for l in labels {
+        let color = Rgba::new(l.color[0], l.color[1], l.color[2], 1.0);
+        let at = l.at.to_array();
+        match out.get_mut(k) {
+            Some(was) if *was.text == *l.text => {
+                was.at = at;
+                was.size = l.size;
+                was.color = color;
+            }
+            _ => {
+                let label = SceneLabel {
+                    text: Arc::from(&*l.text),
+                    at,
+                    size: l.size,
+                    color,
+                };
+                if k < out.len() {
+                    out[k] = label;
+                } else {
+                    out.push(label);
+                }
+            }
+        }
+        k += 1;
+    }
+    out.truncate(k);
+}
+
 pub(crate) fn fill_viewport(
     mut target: SceneTarget<'_>,
     scheduler: &Scheduler,
@@ -1419,6 +1451,7 @@ pub(crate) fn fill_viewport(
     let filled = viewport
         .scene
         .fill_with(scheduler, view, target.frame, Some(models));
+    write_labels(scheduler.stage().labels(), target.labels);
     if filled && paused && viewport.editor.selected().is_some() {
         scheduler
             .world()
@@ -1537,6 +1570,31 @@ mod tests {
         for (got, want) in lengths.iter().zip(want) {
             assert!((got - want).abs() < 1e-5, "{lengths:?}");
         }
+    }
+
+    /// The stage's labels become the scene's in their order, each keeping
+    /// its text where it did not change, so its node is not shaped again.
+    #[test]
+    fn a_label_keeps_its_text_while_it_says_the_same() {
+        let stage = |text: &str, x: f32| StageLabel {
+            on: viso_game::EntityId::default(),
+            at: vec3(x, 1.0, 0.0),
+            text: text.into(),
+            size: 12.0,
+            color: [1.0, 0.5, 0.0],
+        };
+        let mut out = Vec::new();
+        write_labels([stage("Ann", 0.0), stage("Bo", 1.0)].iter(), &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].at, [1.0, 1.0, 0.0]);
+        let ann = Arc::clone(&out[0].text);
+        write_labels([stage("Ann", 2.0)].iter(), &mut out);
+        assert_eq!(out.len(), 1, "Bo went");
+        assert!(Arc::ptr_eq(&out[0].text, &ann), "the same text kept");
+        assert_eq!(out[0].at, [2.0, 1.0, 0.0]);
+        assert_eq!(out[0].color, Rgba::new(1.0, 0.5, 0.0, 1.0));
+        write_labels([stage("Cy", 2.0)].iter(), &mut out);
+        assert_eq!(&*out[0].text, "Cy");
     }
 
     /// A bar faces the camera: its back the full width, its fill the

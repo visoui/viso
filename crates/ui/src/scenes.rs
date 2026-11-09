@@ -22,6 +22,13 @@
 //! the node shows the scene and its fills draw the model: a fill that
 //! reports a change names every model it draws, and its node lets go of the
 //! others, which the table sweeps under its budget.
+//!
+//! A fill also writes the labels shown over its scene ([`SceneLabel`]): text
+//! centred where its frame's camera sees a world point, drawn by text nodes
+//! its node lends the slot ([`SceneSlots::set_label_nodes`]), each moved
+//! there by a translate after the fill, so a label follows what it names in
+//! the frame it is drawn and shapes again only when its text, size or color
+//! changes. A label behind the camera or off the scene hides.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -32,6 +39,7 @@ pub use viso_render::scene3d::{SceneFrame, SceneModel};
 use crate::NodeId;
 use crate::asset::{Asset, AssetTable};
 use crate::node::NodeArena;
+use viso_render::Rgba;
 use viso_render::asset::ResourceId;
 
 struct Entry {
@@ -51,6 +59,38 @@ struct Entry {
     used: Vec<ResourceId>,
     /// The models a fill no longer drew, for its node to let go of.
     dropped: Vec<ResourceId>,
+    /// The labels the last fill showed, and the text nodes that draw them
+    /// with what each shows.
+    labels: Vec<SceneLabel>,
+    label_nodes: Vec<(NodeId, Option<SceneLabel>)>,
+}
+
+/// A label a fill shows over its scene: `text` centred where the frame's
+/// camera sees world point `at`, `size` dp tall, in straight linear `color`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneLabel {
+    pub text: Arc<str>,
+    pub at: [f32; 3],
+    pub size: f32,
+    pub color: Rgba,
+}
+
+impl SceneLabel {
+    /// Whether it draws as `other` does wherever it is.
+    fn looks_as(&self, other: &SceneLabel) -> bool {
+        self.text == other.text && self.size == other.size && self.color == other.color
+    }
+}
+
+/// What a label node is to show after a fill: its scene's node, itself, and
+/// its label, `None` to hide it; and whether its text, size or color
+/// changed.
+pub(crate) struct LabelPlace {
+    pub(crate) scene: NodeId,
+    pub(crate) camera: viso_render::scene3d::Camera,
+    pub(crate) node: NodeId,
+    pub(crate) label: Option<SceneLabel>,
+    pub(crate) restyled: bool,
 }
 
 /// The glTF models a frame client's fill draws a slot's scene with.
@@ -117,6 +157,10 @@ pub struct SceneTarget<'a> {
     pub fresh: bool,
     /// The glTF models it may draw.
     pub models: SceneModels<'a>,
+    /// The labels shown over it, in the order its label nodes take them: a
+    /// fill that reports a change writes them all. Past the nodes lent, a
+    /// label is not shown.
+    pub labels: &'a mut Vec<SceneLabel>,
 }
 
 impl SceneSlots {
@@ -133,6 +177,8 @@ impl SceneSlots {
             asked: Vec::new(),
             used: Vec::new(),
             dropped: Vec::new(),
+            labels: Vec::new(),
+            label_nodes: Vec::new(),
         };
         let at = match self.entries.iter().position(Option::is_none) {
             Some(at) => at,
@@ -254,6 +300,7 @@ impl SceneSlots {
                     asked: &mut entry.asked,
                     used: &mut entry.used,
                 },
+                labels: &mut entry.labels,
             };
             if fill(target) {
                 // The fill drew what it asked for, and nothing else.
@@ -291,6 +338,40 @@ impl SceneSlots {
                 }
             }
             dropped.extend(entry.dropped.drain(..).map(|id| (entry.node, id)));
+        }
+    }
+
+    /// Lends `slot` the text nodes `nodes` to draw its labels with, in
+    /// order, in place of any it had.
+    pub fn set_label_nodes(&mut self, slot: SceneSlot, nodes: &[NodeId]) {
+        if let Some(entry) = self.entry_mut(slot) {
+            entry.label_nodes = nodes.iter().map(|&n| (n, None)).collect();
+        }
+    }
+
+    /// What each label node of every slot is to show now, recording it as
+    /// shown.
+    pub(crate) fn place_labels(&mut self, out: &mut Vec<LabelPlace>) {
+        out.clear();
+        for entry in self.entries.iter_mut().flatten() {
+            for (k, (node, shown)) in entry.label_nodes.iter_mut().enumerate() {
+                let label = entry.labels.get(k).cloned();
+                let restyled = match (&label, &*shown) {
+                    (Some(l), Some(s)) => !l.looks_as(s),
+                    (None, None) => continue,
+                    _ => true,
+                };
+                if restyled {
+                    shown.clone_from(&label);
+                }
+                out.push(LabelPlace {
+                    scene: entry.node,
+                    camera: entry.frame.camera,
+                    node: *node,
+                    label,
+                    restyled,
+                });
+            }
         }
     }
 

@@ -228,7 +228,7 @@ pub use reactive::{
 };
 pub use refresh::RefreshStyle;
 pub use router::{BackRequest, Navigator, RouteEdit, RouterView, SharedRoutes, router_view};
-pub use scenes::{SceneSlots, SceneSync, SceneTarget};
+pub use scenes::{SceneLabel, SceneSlots, SceneSync, SceneTarget};
 pub use scroll_bar::{ScrollBarStyle, ScrollBars};
 pub use scroll_motion::{FlingCurve, OverscrollStyle, ScrollPhysics};
 pub use semantics::{

@@ -209,6 +209,7 @@ impl NodeStore {
         }
         self.hold_asked_models();
         self.mark_committed_scenes();
+        self.place_scene_labels();
     }
 
     /// Tells every client the app went to the background or the window is
@@ -420,6 +421,97 @@ mod tests {
         store.run_frame_clients(1.0);
         assert_eq!(store.frame_client_count(), 0, "dropped with its owner");
         assert_eq!(clock.borrow().elapsed, 0.75);
+    }
+
+    /// Fills its scenes with `labels`, reporting a change.
+    struct Labeller {
+        labels: Vec<crate::scenes::SceneLabel>,
+    }
+
+    impl FrameClient for Labeller {
+        fn frame(&mut self, _: f64) {}
+        fn key(&mut self, _: Key, _: bool) -> bool {
+            false
+        }
+        fn release_input(&mut self) {}
+        fn wants_frame(&self) -> bool {
+            true
+        }
+        fn fill_scenes(&mut self, owner: NodeId, scenes: &mut SceneFill<'_>) {
+            scenes.under(owner, |target| {
+                target.labels.clone_from(&self.labels);
+                true
+            });
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn a_scene_s_labels_follow_its_fill_onto_the_nodes_it_lends() {
+        use crate::scenes::SceneLabel;
+        use viso_render::scene3d::{Camera, vec3};
+        use viso_render::{Rect, Rgba};
+        let mut store = NodeStore::new();
+        let (scene, a, b) = {
+            let mut cx = BuildCx::new(&mut store);
+            let scene = cx.leaf(LeafStyle {
+                size: crate::layout::Sizing::fill(),
+                style: Default::default(),
+            });
+            (
+                scene.id(),
+                cx.leaf(LeafStyle::default()).id(),
+                cx.leaf(LeafStyle::default()).id(),
+            )
+        };
+        let slot = store.set_scene(scene).unwrap();
+        store.scenes_mut().set_label_nodes(slot, &[a, b]);
+        store.scenes_mut().frame_mut(slot).unwrap().camera = Camera {
+            eye: vec3(0.0, 0.0, 5.0),
+            target: vec3(0.0, 0.0, 0.0),
+            ..Camera::default()
+        };
+        store.layout(scene, Rect::new(0.0, 0.0, 200.0, 100.0), &mut Vec::new());
+        let label = |text: &str, at: [f32; 3]| SceneLabel {
+            text: text.into(),
+            at,
+            size: 14.0,
+            color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+        };
+        let client = Rc::new(RefCell::new(Labeller {
+            labels: vec![label("Ann", [0.0, 0.0, 0.0])],
+        }));
+        store.add_frame_client(scene, client.clone());
+        store.run_frame_clients(0.1);
+        assert_eq!(store.text_request(a).map(|r| r.text.as_str()), Some("Ann"));
+        assert!(!store.hidden(a));
+        let t = store.translate(a);
+        assert!(
+            t.x.abs() < 1e-3 && t.y.abs() < 1e-3,
+            "where the camera looks: {t:?}"
+        );
+        assert!(
+            store.text_request(b).is_none() && !store.hidden(b),
+            "never shown"
+        );
+        // Moved up and right, it is placed again without shaping again.
+        while store.text_request(a).is_some() {
+            store.take_text_requests(&mut Vec::new());
+        }
+        client.borrow_mut().labels = vec![label("Ann", [1.0, 1.0, 0.0])];
+        store.run_frame_clients(0.1);
+        assert!(store.text_request(a).is_none(), "the same text");
+        let t = store.translate(a);
+        assert!(t.x > 5.0 && t.y < -5.0, "{t:?}");
+        // Behind the camera, and then gone, its node hides.
+        client.borrow_mut().labels = vec![label("Ann", [0.0, 0.0, 9.0])];
+        store.run_frame_clients(0.1);
+        assert!(store.hidden(a));
+        client.borrow_mut().labels.clear();
+        store.run_frame_clients(0.1);
+        assert!(store.hidden(a));
     }
 
     #[test]

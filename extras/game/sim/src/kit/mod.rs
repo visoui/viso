@@ -13,7 +13,7 @@
 //!   All reproduce on every target.
 //! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
 //!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`, the
-//!   bars `bar` and `unbar`, the animation `animate`, `anim_param`,
+//!   bars `bar` and `unbar`, the labels `label` and `unlabel`, the animation `animate`, `anim_param`,
 //!   `unanimate`, the aims `look_at`, `reach` and `unaim`, the sockets
 //!   `attach` and `detach`,
 //!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
@@ -51,8 +51,9 @@ pub use anim::{
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
 pub use stage::{
-    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_STAGE_LIGHTS,
-    RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLight, StageSocket,
+    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_LABELS,
+    MAX_STAGE_LIGHTS, RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLabel, StageLight,
+    StageSocket,
 };
 pub use synth::{Cue, MAX_VOICES, Sound, Synth};
 pub use terrain::Terrain;
@@ -226,7 +227,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 33] = [
+static KIT_METHODS: [NativeFunction; 35] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -365,6 +366,28 @@ static KIT_METHODS: [NativeFunction; 33] = [
     .presentation(),
     viso_behavior::native!(action "unbar" |_cx, this: Obj<Kit>, id: EntityId| -> () {
         this.stage().unbar(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "label" |_cx, this: Obj<Kit>, id: EntityId, text: alloc::string::String, height: f64, size: f64, color: Vec3| -> () {
+        let color = color.to_array();
+        if !color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(NativeError::new(format!(
+                "a label's color is finite and not negative, not {color:?}"
+            )));
+        }
+        if !height.is_finite() {
+            return Err(NativeError::new("a label's height is finite"));
+        }
+        if !(size.is_finite() && size > 0.0) {
+            return Err(NativeError::new(format!("a label's size is above 0, not {size}")));
+        }
+        this.stage().label(id, &text, height as f32, size as f32, color);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "unlabel" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().unlabel(id);
         Ok(())
     })
     .presentation(),
