@@ -508,7 +508,7 @@ fn errors(system: &str) -> Vec<String> {
 fn an_update_closure_with_no_kernel_form_is_e2201() {
     let cases = [
         (
-            "frame.world.query::<Pos>().update(|p| Pos { x: viso::math::sin(p.x as F64) as F32, y: p.y })",
+            "frame.world.query::<Pos>().update(|p| Pos { x: viso::math::clamp(p.x as F64, 0.0, 1.0) as F32, y: p.y })",
             "has no lane form",
         ),
         (
@@ -538,7 +538,7 @@ fn an_update_closure_with_no_kernel_form_is_e2201() {
     ];
     for (body, expect) in cases {
         let system = format!(
-            "fn helper(x: F32) -> F32 {{ x * 2.0f32 }}\nfn sine(x: F32) -> F32 {{ viso::math::sin(x as F64) as F32 }}\nexport system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        {body}\n    }}\n}}\n"
+            "fn helper(x: F32) -> F32 {{ x * 2.0f32 }}\nfn sine(x: F32) -> F32 {{ viso::math::clamp(x as F64, 0.0, 1.0) as F32 }}\nexport system S implements FixedUpdate {{\n    action fixed_update(frame: FixedFrame) {{\n        {body}\n    }}\n}}\n"
         );
         let errors = errors(&system);
         if expect.is_empty() {

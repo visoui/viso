@@ -9,7 +9,8 @@
 //! lanes, numbers and `Bool`s are lanes, a vector is its `F32` lanes, and a
 //! record or tuple built from lanes is its fields. The result's records are
 //! stored field by field. Arithmetic, comparisons, casts, `!` and the
-//! vectors' and `viso::math`'s pure functions have lane forms; an `if` or a
+//! vectors' and `viso::math`'s pure functions (`sqrt`, `abs`, `floor`,
+//! `round`, `min`, `max` and the transcendentals) have lane forms; an `if` or a
 //! `&&`/`||` becomes a select of both arms, each computed on every row: an
 //! operation of an arm that may fault takes its operands under the arm's
 //! condition, harmless ones on the rows that do not take the arm, so only a
@@ -710,6 +711,15 @@ impl Compiler<'_> {
                 "round" => MathFn::RoundF64,
                 "min" => MathFn::MinF64,
                 "max" => MathFn::MaxF64,
+                "sin" => MathFn::SinF64,
+                "cos" => MathFn::CosF64,
+                "tan" => MathFn::TanF64,
+                "atan" => MathFn::AtanF64,
+                "atan2" => MathFn::Atan2F64,
+                "exp" => MathFn::ExpF64,
+                "log" => MathFn::LogF64,
+                "pow" => MathFn::PowF64,
+                "hypot" => MathFn::HypotF64,
                 _ => return self.refuse(format!("it calls `{path}`, which has no lane form")),
             };
             let a = self.lanes(env, args[0], LaneTy::F64, 1)?[0];
@@ -787,6 +797,23 @@ impl Compiler<'_> {
         Ok(Sym::Lanes(lanes, LaneTy::F32))
     }
 
+    /// The `n` fields of the record `record` is: built, a row's record
+    /// loaded, or a select of two, field by field.
+    fn fields_of(&mut self, record: Sym, n: usize) -> Step<Vec<Sym>> {
+        match record {
+            Sym::Agg(fields) if fields.len() == n => Ok(fields),
+            Sym::Record(i) => (0..n).map(|f| self.load(i, f as u32)).collect(),
+            Sym::Select(c, a, b) => {
+                let (a, b) = (self.fields_of(*a, n)?, self.fields_of(*b, n)?);
+                Ok(a.into_iter()
+                    .zip(b)
+                    .map(|(a, b)| select(c, true, a, b))
+                    .collect())
+            }
+            _ => self.refuse("it returns no record of its result"),
+        }
+    }
+
     /// Stores the closure's result into the result's records.
     fn store_result(&mut self, result: Sym) -> Step<()> {
         let records = if self.req.result_tuple {
@@ -801,15 +828,9 @@ impl Compiler<'_> {
             let input = self.req.outputs[o];
             let shapes = self.req.inputs[input].clone();
             let fields = match record {
-                Sym::Agg(fields) if fields.len() == shapes.len() => fields,
-                Sym::Record(i) if usize::from(i) == input => {
-                    // The record as it is: nothing to write.
-                    continue;
-                }
-                Sym::Record(i) => (0..shapes.len())
-                    .map(|f| self.load(i, f as u32))
-                    .collect::<Step<Vec<_>>>()?,
-                _ => return self.refuse("it returns no record of its result"),
+                // The record as it is: nothing to write.
+                Sym::Record(i) if usize::from(i) == input => continue,
+                record => self.fields_of(record, shapes.len())?,
             };
             for (f, (value, shape)) in fields.into_iter().zip(shapes).enumerate() {
                 let Some((n, ty)) = shape else {

@@ -1,6 +1,7 @@
 //! A `for` over the rows of a handle that writes only the row's own records
 //! back: `for (id, (p, v)) in query { let .. ; world.set(id, P { .. }) }`,
-//! the `set`s maybe under `if`s each arm of which sets the same records. Its
+//! the `set`s maybe under `if`s, an arm that sets a record another sets
+//! keeping the row's (an `if c { continue }` keeps every one). Its
 //! body lowers as a closure from the row to the records it sets, run as the
 //! handle's column update with the closure's kernel, so the loop builds no
 //! row and its writes land in the columns. A body the kernel cannot run
@@ -25,11 +26,12 @@ enum Step {
     Let(SyntaxNode),
     /// A `set` of the row's id: the output it is, and the record it writes.
     Set(usize, Expr),
-    /// An `if` both arms of which set the same outputs.
+    /// An `if`: the outputs either arm sets, and each arm's; an output one
+    /// arm does not set keeps the row's record there.
     If {
         cond: Expr,
-        then: Vec<Step>,
-        other: Vec<Step>,
+        then: (Vec<Step>, Vec<usize>),
+        other: (Vec<Step>, Vec<usize>),
         sets: Vec<usize>,
     },
 }
@@ -145,7 +147,12 @@ impl<'a> Lowerer<'_, 'a> {
         let row = self.reg();
         self.destructure(&plan.parts, row, &plan.row)?;
         let mut outs = vec![None; plan.outputs.len()];
-        self.row_steps(&plan.body, &mut outs, false)?;
+        let keep = Keep {
+            row,
+            tuple: plan.row_tuple,
+            outputs: &plan.outputs,
+        };
+        self.row_steps(&plan.body, &mut outs, false, &keep)?;
         let outs: Vec<Reg> = outs.into_iter().map(|o| o.expect("set")).collect();
         let src = match outs[..] {
             [one] => one,
@@ -165,7 +172,13 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers `steps`, each output's value into `outs`: under an `if`, moved
     /// into the register the `if` gave it.
-    fn row_steps(&mut self, steps: &[Step], outs: &mut [Option<Reg>], arm: bool) -> Lower<()> {
+    fn row_steps(
+        &mut self,
+        steps: &[Step],
+        outs: &mut [Option<Reg>],
+        arm: bool,
+        keep: &Keep<'_>,
+    ) -> Lower<()> {
         for step in steps {
             match step {
                 Step::Let(stmt) => self.at(stmt.text_range(), |l| l.stmt(stmt))?,
@@ -191,13 +204,42 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     let test = self.at(cond.syntax().text_range(), |l| l.expr(cond))?;
                     let skip = self.jump_if(test, false);
-                    self.row_steps(then, outs, true)?;
+                    self.row_arm(then, sets, outs, keep)?;
                     let end = self.jump();
                     self.patch_here(&[skip]);
-                    self.row_steps(other, outs, true)?;
+                    self.row_arm(other, sets, outs, keep)?;
                     self.patch_here(&[end]);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// An arm of an `if` setting `sets`: its steps, then the row's record for
+    /// each of `sets` it does not set.
+    fn row_arm(
+        &mut self,
+        (steps, set): &(Vec<Step>, Vec<usize>),
+        sets: &[usize],
+        outs: &mut [Option<Reg>],
+        keep: &Keep<'_>,
+    ) -> Lower<()> {
+        self.row_steps(steps, outs, true, keep)?;
+        for &o in sets.iter().filter(|o| !set.contains(o)) {
+            let dst = outs[o].expect("the if's register");
+            let src = match keep.tuple {
+                true => {
+                    let src = self.reg();
+                    self.emit(Inst::Field {
+                        dst: src,
+                        src: keep.row,
+                        index: keep.outputs[o] as u32,
+                    });
+                    src
+                }
+                false => keep.row,
+            };
+            self.emit(Inst::Move { dst, src });
         }
         Ok(())
     }
@@ -291,32 +333,48 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The steps of `block` and the outputs they set, each once.
     fn row_block(&self, block: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(Vec<Step>, Vec<usize>)> {
+        self.row_stmts(&block.children(), cx)
+    }
+
+    /// The steps of the statements `stmts` and the outputs they set.
+    fn row_stmts(
+        &self,
+        stmts: &[SyntaxNode],
+        cx: &mut Sets<'_>,
+    ) -> Option<(Vec<Step>, Vec<usize>)> {
         let mut body = Vec::new();
         let mut set: Vec<usize> = Vec::new();
-        for s in block.children() {
+        for (i, s) in stmts.iter().enumerate() {
             let (step, sets) = match s.kind() {
-                SyntaxKind::LetStmt => (Step::Let(s), Vec::new()),
-                SyntaxKind::IfStmt => self.row_if(&s, cx)?,
+                SyntaxKind::LetStmt => (Step::Let(s.clone()), Vec::new()),
+                // `if c { .. continue }`: the rest is its `else`.
+                SyntaxKind::IfStmt if continues(s) => {
+                    let (step, sets) = self.row_if(s, Some(&stmts[i + 1..]), cx)?;
+                    merge(&mut set, sets)?;
+                    body.push(step);
+                    return Some((body, set));
+                }
+                SyntaxKind::IfStmt => self.row_if(s, None, cx)?,
                 SyntaxKind::ExprStmt => {
-                    let (o, value) = self.row_set(&s, cx)?;
+                    let (o, value) = self.row_set(s, cx)?;
                     (Step::Set(o, value), vec![o])
                 }
                 _ => return None,
             };
-            for o in sets {
-                if set.contains(&o) {
-                    return None;
-                }
-                set.push(o);
-            }
+            merge(&mut set, sets)?;
             body.push(step);
         }
         Some((body, set))
     }
 
-    /// An `if` with an `else` (or an `else if`) each arm of which sets the
-    /// same outputs.
-    fn row_if(&self, node: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(Step, Vec<usize>)> {
+    /// An `if`, its `else` an `else if`, a block, `rest` when its block ends
+    /// in a `continue`, or nothing.
+    fn row_if(
+        &self,
+        node: &SyntaxNode,
+        rest: Option<&[SyntaxNode]>,
+        cx: &mut Sets<'_>,
+    ) -> Option<(Step, Vec<usize>)> {
         let cond = first_child_expr(node)?;
         let mut arms = node.children().into_iter().filter(|c| {
             !c.ptr_eq(cond.syntax())
@@ -326,20 +384,31 @@ impl<'a> Lowerer<'_, 'a> {
                 )
         });
         let then = arms.next()?;
-        let other = arms.next()?;
-        let (then, sets) = self.row_block(&then, cx)?;
-        let (other, mut other_sets) = match other.kind() {
-            SyntaxKind::Block => self.row_block(&other, cx)?,
-            _ => {
-                let (step, sets) = self.row_if(&other, cx)?;
+        let other = arms.next();
+        let then = match rest {
+            Some(_) => {
+                let stmts = then.children();
+                self.row_stmts(&stmts[..stmts.len() - 1], cx)?
+            }
+            None => self.row_block(&then, cx)?,
+        };
+        let other = match (rest, other) {
+            (Some(rest), None) => self.row_stmts(rest, cx)?,
+            (Some(_), Some(_)) => return None,
+            (None, None) => (Vec::new(), Vec::new()),
+            (None, Some(other)) if other.kind() == SyntaxKind::Block => {
+                self.row_block(&other, cx)?
+            }
+            (None, Some(other)) => {
+                let (step, sets) = self.row_if(&other, None, cx)?;
                 (vec![step], sets)
             }
         };
-        let mut sorted = sets.clone();
-        sorted.sort_unstable();
-        other_sets.sort_unstable();
-        if sorted != other_sets {
-            return None;
+        let mut sets = then.1.clone();
+        for &o in &other.1 {
+            if !sets.contains(&o) {
+                sets.push(o);
+            }
         }
         let step = Step::If {
             cond,
@@ -407,6 +476,46 @@ impl<'a> Lowerer<'_, 'a> {
             Some(Resolution::Local(slot)) => Some(slot),
             _ => None,
         }
+    }
+}
+
+/// Where an arm finds the row's records it keeps.
+struct Keep<'k> {
+    row: Reg,
+    tuple: bool,
+    /// Each output's index among the row's records.
+    outputs: &'k [usize],
+}
+
+/// Adds `sets` to `set`, none of them there already.
+fn merge(set: &mut Vec<usize>, sets: Vec<usize>) -> Option<()> {
+    for o in sets {
+        if set.contains(&o) {
+            return None;
+        }
+        set.push(o);
+    }
+    Some(())
+}
+
+/// Whether the `if` `node` has no `else` and its block ends in `continue`.
+fn continues(node: &SyntaxNode) -> bool {
+    let blocks: Vec<_> = node
+        .children()
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::Block | SyntaxKind::IfStmt | SyntaxKind::IfExpr
+            )
+        })
+        .collect();
+    match &blocks[..] {
+        [block] if block.kind() == SyntaxKind::Block => block
+            .children()
+            .last()
+            .is_some_and(|s| s.kind() == SyntaxKind::ContinueStmt),
+        _ => false,
     }
 }
 

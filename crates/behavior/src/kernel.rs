@@ -108,9 +108,21 @@ pub enum MathFn {
     MinF64,
     /// `a.max(b)` of `F64`s.
     MaxF64,
+    /// `viso::math`'s transcendental functions of `F64`s, `libm`'s as the
+    /// natives call them: the same bits on every target.
+    SinF64,
+    CosF64,
+    TanF64,
+    AtanF64,
+    /// `atan2(a, b)`: `a` is `y`.
+    Atan2F64,
+    ExpF64,
+    LogF64,
+    PowF64,
+    HypotF64,
 }
 
-const MATH_FNS: [MathFn; 7] = [
+const MATH_FNS: [MathFn; 16] = [
     MathFn::SqrtF32,
     MathFn::SqrtF64,
     MathFn::AbsF64,
@@ -118,12 +130,24 @@ const MATH_FNS: [MathFn; 7] = [
     MathFn::RoundF64,
     MathFn::MinF64,
     MathFn::MaxF64,
+    MathFn::SinF64,
+    MathFn::CosF64,
+    MathFn::TanF64,
+    MathFn::AtanF64,
+    MathFn::Atan2F64,
+    MathFn::ExpF64,
+    MathFn::LogF64,
+    MathFn::PowF64,
+    MathFn::HypotF64,
 ];
 
 impl MathFn {
     /// Whether it reads `b`.
     pub fn binary(self) -> bool {
-        matches!(self, MathFn::MinF64 | MathFn::MaxF64)
+        matches!(
+            self,
+            MathFn::MinF64 | MathFn::MaxF64 | MathFn::Atan2F64 | MathFn::PowF64 | MathFn::HypotF64
+        )
     }
 }
 
@@ -1083,6 +1107,15 @@ pub mod lane {
             MathFn::RoundF64 => f64_of(a).round().to_bits(),
             MathFn::MinF64 => f64_of(a).min(f64_of(b)).to_bits(),
             MathFn::MaxF64 => f64_of(a).max(f64_of(b)).to_bits(),
+            MathFn::SinF64 => libm::sin(f64_of(a)).to_bits(),
+            MathFn::CosF64 => libm::cos(f64_of(a)).to_bits(),
+            MathFn::TanF64 => libm::tan(f64_of(a)).to_bits(),
+            MathFn::AtanF64 => libm::atan(f64_of(a)).to_bits(),
+            MathFn::Atan2F64 => libm::atan2(f64_of(a), f64_of(b)).to_bits(),
+            MathFn::ExpF64 => libm::exp(f64_of(a)).to_bits(),
+            MathFn::LogF64 => libm::log(f64_of(a)).to_bits(),
+            MathFn::PowF64 => libm::pow(f64_of(a), f64_of(b)).to_bits(),
+            MathFn::HypotF64 => libm::hypot(f64_of(a), f64_of(b)).to_bits(),
         }
     }
 

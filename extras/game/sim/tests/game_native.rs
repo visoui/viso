@@ -74,8 +74,8 @@ pub const HERD_FOR: &str = include_str!("native/herd_for.vs");
 /// between the arms.
 pub const HERD_WRAP: &str = include_str!("native/herd_wrap.vs");
 
-/// The herd moved by a `for` one arm of which calls `sin`, which has no lane
-/// form: a cursor over the query's columns.
+/// The herd moved by a `for` that may `break`, which no kernel runs: a cursor
+/// over the query's columns.
 pub const HERD_CURSOR: &str = include_str!("native/herd_cursor.vs");
 
 /// Column kernels over every kind of lane: vectors, a capture, selects,
@@ -233,7 +233,7 @@ fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
     // The arms and the function they call are one kernel's selects.
     assert_eq!(compiled(HERD_WRAP).kernels().len(), 1);
     assert_eq!(herd_wrap::NATIVE.kernels.len(), 1);
-    // An arm calling what has no lane form leaves the loop a cursor's.
+    // A loop that may `break` is a cursor's.
     assert!(compiled(HERD_CURSOR).kernels().is_empty());
     // The same loop as a cursor's: the id read beside the `set`s.
     let looped = HERD_WRAP.replace(
@@ -252,13 +252,13 @@ fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
         "let x = p.x + v.x",
         "let x = p.x + v.x\n            let same = id == id",
     );
-    // Arms setting different records: no kernel.
+    // Arms setting different records: each keeps the row's other.
     let uneven = HERD_WRAP.replace(
         "frame.world.set(id, Pos { x: x, y: p.y + v.y })",
         "frame.world.set(id, Vel { x: v.x, y: 0.0f32 })",
     );
     assert_ne!(uneven, HERD_WRAP);
-    assert!(compiled(&uneven).kernels().is_empty());
+    assert_eq!(compiled(&uneven).kernels().len(), 1);
     let mut games = [
         start(HERD_WRAP, None),
         start(HERD_WRAP, Some(&herd_wrap::NATIVE)),
@@ -289,9 +289,36 @@ fn a_branching_row_loop_runs_as_one_kernel_from_both_builds() {
         "let x = p.x + v.x",
         "let x = p.x + v.x\n            let same = id == id",
     );
+    let looping = |source: &str| {
+        source.replace(
+            "let x = p.x + v.x",
+            "let x = p.x + v.x\n            let same = id == id",
+        )
+    };
+    // An `if` with no `else`: the other rows keep their record.
+    let lone = HERD_WRAP.replace(
+        "} else {\n                frame.world.set(id, Pos { x: x, y: p.y + v.y })\n            }",
+        "}",
+    );
+    assert_ne!(lone, HERD_WRAP);
+    assert_eq!(compiled(&lone).kernels().len(), 1);
+    // `if c { continue }`: the rest of the body is its `else`.
+    let skipping = HERD_WRAP.replace(
+        "if x > 100000.0f32 {\n                frame.world.set(id, Pos { x: wrap(x), y: p.y + v.y })\n            } else {\n                frame.world.set(id, Pos { x: x, y: p.y + v.y })\n            }",
+        "if x > 99000.0f32 {\n                continue\n            }\n            frame.world.set(id, Pos { x: x, y: p.y + v.y })",
+    );
+    assert_ne!(skipping, HERD_WRAP);
+    assert_eq!(compiled(&skipping).kernels().len(), 1);
+    // A transcendental in an arm: `libm`'s, as the native's.
+    let sine = wrapped("(viso::math::sin(x as F64) * 1000.0) as F32");
+    assert_eq!(compiled(&sine).kernels().len(), 1);
     let mut guarded = [
         [start(&modulo, None), start(&modulo_loop, None)],
         [start(&nested, None), start(&nested_loop, None)],
+        [start(&lone, None), start(&looping(&lone), None)],
+        [start(&skipping, None), start(&looping(&skipping), None)],
+        [start(&sine, None), start(&looping(&sine), None)],
+        [start(&uneven, None), start(&looping(&uneven), None)],
     ];
     let mut never = start(&never, None);
     for tick in 0..4 {

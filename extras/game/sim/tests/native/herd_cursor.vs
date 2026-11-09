@@ -7,7 +7,7 @@ record Pos { x: F32; y: F32 }
 record Vel { x: F32; y: F32 }
 
 fn wrap(x: F32) -> F32 {
-    (viso::math::sin(x as F64) * 1000.0) as F32
+    x - 200000.0f32
 }
 
 export system Herd implements Startup + FixedUpdate {
@@ -22,6 +22,9 @@ export system Herd implements Startup + FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
             let x = p.x + v.x
+            if x < -1.0f32 {
+                break
+            }
             if x > 100000.0f32 {
                 frame.world.set(id, Pos { x: wrap(x), y: p.y + v.y })
             } else {
