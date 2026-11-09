@@ -1216,7 +1216,8 @@ fn post_of(flat: bool) -> Post {
 fn light_of(l: &StageLight) -> Light {
     let light = Light::point(l.at, l.color, l.intensity, l.range);
     match l.cone {
-        Some(c) => light.spot(c.direction, c.inner, c.outer),
+        // A stage's spots cast, the brightest few the frame lights with.
+        Some(c) => light.spot(c.direction, c.inner, c.outer).casting(),
         None => light,
     }
 }

@@ -1,7 +1,7 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a point
-//! and a spot light, and through the bloom and FXAA.
+//! and a casting spot light, and through the bloom and FXAA.
 
 #![allow(dead_code)]
 
@@ -82,11 +82,9 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         frame.lighting.reflections = 0.1;
         frame.push_light(Light::point(vec3(0.0, 0.6, 1.4), [1.0, 0.7, 0.4], 2.0, 6.0));
         frame.push_light(
-            Light::point(vec3(1.2, 2.5, 0.0), [0.4, 0.6, 1.0], 6.0, 8.0).spot(
-                vec3(0.0, -1.0, 0.0),
-                0.25,
-                0.45,
-            ),
+            Light::point(vec3(1.2, 2.5, 0.0), [0.4, 0.6, 1.0], 6.0, 8.0)
+                .spot(vec3(0.0, -1.0, 0.0), 0.25, 0.45)
+                .casting(),
         );
     }
     let one = vec3(1.0, 1.0, 1.0);

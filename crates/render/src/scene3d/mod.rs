@@ -55,8 +55,8 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SceneInstance,
-    SceneVertex, SkinnedVertex, TILE_LIGHTS, VertexExtra,
+    FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SPOT_SHADOWS,
+    SceneInstance, SceneVertex, SkinnedVertex, TILE_LIGHTS, VertexExtra,
 };
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
@@ -330,6 +330,11 @@ pub struct Light {
     /// A spot light's cone: the direction it points along and the inner and
     /// outer half angles, in radians, across which it fades out.
     pub spot: Option<Spot>,
+    /// Whether, as a spot, it casts shadows: the brightest
+    /// [`SPOT_SHADOWS`] casting spots a fill lights with do, each into a
+    /// tile of the shadow atlas, under the frame's [`Shadows`] strength. A
+    /// point light casts none.
+    pub shadow: bool,
 }
 
 /// A spot light's cone.
@@ -350,7 +355,14 @@ impl Light {
             intensity,
             range,
             spot: None,
+            shadow: false,
         }
+    }
+
+    /// It casting shadows, as a spot ([`shadow`](Self::shadow)).
+    pub fn casting(mut self) -> Light {
+        self.shadow = true;
+        self
     }
 
     /// It as a spot along `direction`, full within `inner` of it and out
@@ -606,31 +618,31 @@ impl SceneFrame {
         &self.lights
     }
 
-    /// Light `uniforms` (its view-projection set) seen through `frustum`
-    /// from `eye`: the [`MAX_LIGHTS`] whose reach the frustum sees that
-    /// light the most where the camera is, and by tile of the screen the
-    /// brightest [`TILE_LIGHTS`] of them whose reach covers it; how many.
-    pub(crate) fn light_rows(
-        &self,
-        frustum: &Frustum,
-        eye: Vec3,
-        uniforms: &mut FrameUniforms,
-        scratch: &mut Vec<(f32, u32)>,
-    ) -> usize {
-        scratch.clear();
+    /// The lights a fill seen through `frustum` from `eye` lights with,
+    /// into `lit` by index, the brightest first: the [`MAX_LIGHTS`] whose
+    /// reach the frustum sees that light the most where the camera is.
+    pub(crate) fn pick_lights(&self, frustum: &Frustum, eye: Vec3, lit: &mut Vec<(f32, u32)>) {
+        lit.clear();
         for (i, l) in self.lights.iter().enumerate() {
             let reach = [l.range; 3];
             if l.intensity > 0.0 && l.range > 0.0 && frustum.sees(l.position.to_array(), reach) {
-                scratch.push((l.weight(eye), i as u32));
+                lit.push((l.weight(eye), i as u32));
             }
         }
         // The brightest first, the earlier pushed first among equals.
-        scratch.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        lit.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        lit.truncate(MAX_LIGHTS);
+    }
+
+    /// Light `uniforms` (its view-projection set) with `lit`, as
+    /// [`pick_lights`](Self::pick_lights) picked them: the table, and by
+    /// tile of the screen the brightest [`TILE_LIGHTS`] of them whose reach
+    /// covers it.
+    pub(crate) fn light_rows(&self, uniforms: &mut FrameUniforms, lit: &[(f32, u32)]) {
         uniforms.lights = [[[0.0; 4]; 3]; MAX_LIGHTS];
         uniforms.light_tiles = [[0; 4]; LIGHT_TILES];
         let mut listed = [0u8; LIGHT_TILES];
-        let n = scratch.len().min(MAX_LIGHTS);
-        for (k, &(_, i)) in scratch[..n].iter().enumerate() {
+        for (k, &(_, i)) in lit.iter().take(MAX_LIGHTS).enumerate() {
             let light = &self.lights[i as usize];
             uniforms.lights[k] = light.rows();
             let [x0, y0, x1, y1] = light.tiles(uniforms);
@@ -645,7 +657,6 @@ impl SceneFrame {
                 }
             }
         }
-        n
     }
 
     /// Draw retained `group` in this frame: uploaded by the first fill that

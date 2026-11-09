@@ -1265,6 +1265,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("light_params", IrType::F32X4),
     IrField::array("lights", IrType::F32X4, 192),
     IrField::array("light_tiles", IrType::U32X4, 144),
+    IrField::array("spot_shadow", IrType::F32X4, 15),
     IrField::new("motion", IrType::F32X4),
 ];
 
@@ -1450,7 +1451,7 @@ static SCENE_SKINNED_MESH_BINDINGS: SceneBindings = SceneBindings {
 static SCENE_DEPTH_VARYINGS: &[Varying] = &[
     Varying::new("position", IrType::F32X4, " [[position]]", ""),
     Varying::new("uv", IrType::F32X2, "", ""),
-    Varying::new("light_depth", IrType::F32, "", ""),
+    Varying::new("light_zw", IrType::F32X2, "", "its clip depth and w"),
     Varying::new("tint_alpha", IrType::F32, " [[flat]]", ""),
 ];
 
@@ -1459,7 +1460,7 @@ static SCENE_DEPTH_VARYINGS: &[Varying] = &[
 static SCENE_EXTRA_DEPTH_VARYINGS: &[Varying] = &[
     Varying::new("position", IrType::F32X4, " [[position]]", ""),
     Varying::new("uv", IrType::F32X2, "", ""),
-    Varying::new("light_depth", IrType::F32, "", ""),
+    Varying::new("light_zw", IrType::F32X2, "", "its clip depth and w"),
     Varying::new("tint_alpha", IrType::F32, " [[flat]]", ""),
     Varying::new("uv1", IrType::F32X2, "", ""),
     Varying::new("vertex_alpha", IrType::F32, "", ""),
@@ -3363,8 +3364,9 @@ float4 clip = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
 VOut out;
 out.position = clip;
 out.uv = float2(v.uv);
-// Reversed depth: the clip depth falls away from the light.
-out.light_depth = 1.0 - clip.z / clip.w;
+// Reversed depth: the clip depth falls away from the light. Divided per
+// fragment, so a spot's perspective depth is the fragment's own.
+out.light_zw = float2(clip.z, clip.w);
 out.tint_alpha = float4(inst.color).w;
 "
     };
@@ -4053,7 +4055,7 @@ if (mode.x > 1.5) {
                             for (int i = 0; i < 4; ++i) {
                                 float su = clamp(bu + (float(i) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
                                 float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
-                                float4 st = shadow_tex.sample(point_samp, float2((su + float(cb)) / 3.0, sv),
+                                float4 st = shadow_tex.sample(point_samp, float2((su + float(cb)) / 3.0, sv / max(sp.z, 1.0)),
                                     gradient2d(float2(0.0), float2(0.0)));
                                 if (reference <= unpack_depth(st)) {
                                     sum = sum + wu * wv;
@@ -4109,7 +4111,54 @@ if (mode.x > 1.5) {
                 cone = t * t;
             }
             if (falloff * cone > 0.0 && dot(n, ll) > 0.0) {
-                color = color + lit_by(n, v, ll, f0, albedo, a2, nv) * (lc.xyz * (falloff * cone));
+                // A shadowed spot's share: the point nudged along its normal
+                // by a texel at its distance, a 4x4 tent of comparisons in
+                // its tile of the atlas's second row.
+                float shade = 1.0;
+                for (int ss = 0; ss < 3; ++ss) {
+                    float4 se = float4(u.spot_shadow[ss * 5 + 4]);
+                    if (se.x == float(li + 1)) {
+                        float3 sn = n_geom * side;
+                        float dl = max(length(lp.xyz - in.world), 0.0001);
+                        float sslope = 1.0 - clamp(dot(sn, ll), 0.0, 1.0);
+                        float3 sat = in.world + sn * (se.y * dl * 1.5 * sslope);
+                        float sw = dot(float4(u.spot_shadow[ss * 5 + 3]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 3]).w;
+                        if (sw > 0.0001) {
+                            float sx = (dot(float4(u.spot_shadow[ss * 5]).xyz, sat) + float4(u.spot_shadow[ss * 5]).w) / sw;
+                            float sy = (dot(float4(u.spot_shadow[ss * 5 + 1]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 1]).w) / sw;
+                            float sz = (dot(float4(u.spot_shadow[ss * 5 + 2]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 2]).w) / sw;
+                            if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
+                                float4 spp = float4(u.shadow_params);
+                                float e = spp.y;
+                                float srows = max(spp.z, 1.0);
+                                float reference = 1.0 - sz - se.z * (1.0 + 2.0 * sslope) / dl;
+                                float tu = (sx * 0.5 + 0.5) / e - 0.5;
+                                float tv = (0.5 - sy * 0.5) / e - 0.5;
+                                float fu = tu - floor(tu);
+                                float fv = tv - floor(tv);
+                                float bu = (floor(tu) + 0.5) * e;
+                                float bv = (floor(tv) + 0.5) * e;
+                                float sum = 0.0;
+                                for (int j = 0; j < 4; ++j) {
+                                    float sv = clamp(bv + (float(j) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
+                                    float wv = j == 0 ? 1.0 - fv : (j == 3 ? fv : 1.0);
+                                    for (int i = 0; i < 4; ++i) {
+                                        float su = clamp(bu + (float(i) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
+                                        float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
+                                        float4 st = shadow_tex.sample(point_samp,
+                                            float2((su + float(ss)) / 3.0, (sv + 1.0) / srows),
+                                            gradient2d(float2(0.0), float2(0.0)));
+                                        if (reference <= unpack_depth(st)) {
+                                            sum = sum + wu * wv;
+                                        }
+                                    }
+                                }
+                                shade = 1.0 - se.w * (1.0 - min(sum / 9.0, 1.0));
+                            }
+                        }
+                    }
+                }
+                color = color + lit_by(n, v, ll, f0, albedo, a2, nv) * (lc.xyz * (falloff * cone * shade));
             }
         }
     }
@@ -4189,7 +4238,7 @@ if (mode.y > 0.5 && mode.y < 1.5) {
 }
 
 // 24 bits of depth, a byte to each of red, green and blue.
-float d = floor(clamp(in.light_depth, 0.0, 1.0) * 16777215.0);
+float d = floor(clamp(1.0 - in.light_zw.x / in.light_zw.y, 0.0, 1.0) * 16777215.0);
 float hi = floor(d * (1.0 / 65536.0));
 float rest = d - hi * 65536.0;
 float mid = floor(rest * (1.0 / 256.0));

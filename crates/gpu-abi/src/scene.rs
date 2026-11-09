@@ -612,7 +612,7 @@ pub fn tile_light(tile: &[u32; 4], k: usize) -> Option<usize> {
     (byte != 0).then(|| byte as usize - 1)
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 5920 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 6160 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -643,7 +643,9 @@ pub struct FrameUniforms {
     /// texels, in `y`.
     pub shadow: [[f32; 4]; SHADOW_CASCADES * 4],
     /// How dark the shadow makes the direct light, `0.0` casting none; the
-    /// size of one texel of a cascade's tile, `1 / resolution`.
+    /// size of one texel of a tile, `1 / resolution`; how many rows of
+    /// tiles the atlas holds, the cascades' first and the spots' second
+    /// (`0.0` as one).
     pub shadow_params: [f32; 4],
     /// How much of the environment's light the ambient occlusion (texture
     /// slot 7) takes away, `0.0` none; then one over the target's width
@@ -662,6 +664,15 @@ pub struct FrameUniforms {
     /// at most [`TILE_LIGHTS`]: a byte apiece, one more than the light's
     /// index into `lights`, `0` past the last ([`tile_light`]).
     pub light_tiles: [[u32; 4]; LIGHT_TILES],
+    /// Each of the [`SPOT_SHADOWS`] shadowed spots, five rows apiece: four
+    /// that take a world point `p` to the spot's clip space,
+    /// `dot(row.xyz, p) + row.w` for x, y, z and w (reversed depth: `1.0`
+    /// at its near plane, `0.0` at its range); then one more than the
+    /// index into `lights` of the spot it shadows (`0.0` none), the world
+    /// size of a texel a metre from the spot, the depth bias a metre from
+    /// it, and how dark the shadow makes the light. Its tile is tile
+    /// `index` of the atlas's second row.
+    pub spot_shadow: [[f32; 4]; SPOT_SHADOWS * 5],
     /// How far behind the latest step the frame draws, in `x`: `0.0` where
     /// the step left everything, `1.0` where it found it. An instance is
     /// drawn at its place less its `motion` times this.
@@ -812,6 +823,13 @@ pub const ENV_LEVELS: u32 = 6;
 /// is sampled through the nearest sampler.
 pub const SHADOW_CASCADES: usize = 3;
 
+/// How many spot lights cast shadows at most, each into a tile of the
+/// shadow atlas's second row, as many as the first's cascades.
+pub const SPOT_SHADOWS: usize = SHADOW_CASCADES;
+
+/// How many tiles the shadow atlas holds: the cascades', then the spots'.
+pub const SHADOW_TILES: usize = SHADOW_CASCADES + SPOT_SHADOWS;
+
 macro_rules! as_bytes {
     ($ty:ty, $size:expr) => {
         impl $ty {
@@ -851,7 +869,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 5920);
+as_bytes!(FrameUniforms, 6160);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights, and every tile lists none.
@@ -969,7 +987,8 @@ pub use screen::{shade_ao, shade_ao_blur, shade_sky, sky_radiance};
 
 pub use shade::{
     MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away,
-    pack_depth, sh_irradiance, shade_depth, shade_mesh, shadow_visibility, tonemap, unpack_depth,
+    pack_depth, sh_irradiance, shade_depth, shade_mesh, shadow_visibility, spot_visibility,
+    tonemap, unpack_depth,
 };
 
 #[inline]

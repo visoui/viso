@@ -94,23 +94,144 @@ impl Cascade {
     }
 
     /// The world-to-clip transform that draws the cascade into tile
-    /// `index` of an atlas of [`SHADOW_CASCADES`] tiles side by side, with
-    /// reversed depth: nearer the light is nearer.
-    pub(crate) fn clip(&self, index: usize) -> Mat4 {
-        let n = SHADOW_CASCADES as f32;
+    /// `index` of the first row of an atlas of [`SHADOW_CASCADES`] tiles
+    /// across and `rows` down, with reversed depth: nearer the light is
+    /// nearer.
+    pub(crate) fn clip(&self, index: usize, rows: usize) -> Mat4 {
         let [rx, ry, rz] = self.rows;
-        let x = [
-            rx[0] / n,
-            rx[1] / n,
-            rx[2] / n,
-            rx[3] / n + (2.0 * index as f32 + 1.0) / n - 1.0,
-        ];
         let z = [-rz[0], -rz[1], -rz[2], 1.0 - rz[3]];
         let w = [0.0, 0.0, 0.0, 1.0];
-        let rows = [x, ry, z, w];
-        Mat4 {
-            v: core::array::from_fn(|i| rows[i % 4][i / 4]),
+        in_tile([rx, ry, z, w], (index, 0), rows)
+    }
+}
+
+/// Clip-space `rows` (x, y, z and w, each `dot(row.xyz, p) + row.w`) moved
+/// into tile `(column, row)` of an atlas of [`SHADOW_CASCADES`] tiles across
+/// and `rows` down, the first row at the top.
+fn in_tile(clip: [[f32; 4]; 4], (column, row): (usize, usize), rows: usize) -> Mat4 {
+    let n = SHADOW_CASCADES as f32;
+    let m = rows.max(1) as f32;
+    let [x, y, z, w] = clip;
+    let dx = (2.0 * column as f32 + 1.0) / n - 1.0;
+    let dy = 1.0 - (2.0 * row as f32 + 1.0) / m;
+    let x = core::array::from_fn(|k| x[k] / n + dx * w[k]);
+    let y = core::array::from_fn(|k| y[k] / m + dy * w[k]);
+    let all = [x, y, z, w];
+    Mat4 {
+        v: core::array::from_fn(|i| all[i % 4][i / 4]),
+    }
+}
+
+/// A spot light's shadow: the world as its tile sees it, through a
+/// perspective from the light along its cone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpotShadow {
+    /// Rows taking a world point to the spot's clip space: x and y in
+    /// `[-w, w]` across the cone, z over w from `1.0` at its near plane to
+    /// `0.0` at its range, and w its distance along the cone.
+    pub rows: [[f32; 4]; 4],
+    /// The world size of a texel a metre from the light.
+    pub texel: f32,
+    /// The depth bias a metre from the light, falling off with distance as
+    /// the depth does.
+    pub bias: f32,
+    position: Vec3,
+    range: f32,
+    near: f32,
+}
+
+/// The widest half angle a spot's shadow covers; a wider cone shadows
+/// within it.
+const SPOT_SHADOW_HALF: f32 = 1.4;
+
+impl SpotShadow {
+    /// The shadow of a spot at `position` pointing along unit `direction`,
+    /// its cone `outer` wide (half angle) and reaching `range`, into a tile
+    /// `resolution` texels across.
+    pub(crate) fn fit(
+        position: Vec3,
+        direction: Vec3,
+        outer: f32,
+        range: f32,
+        resolution: u32,
+    ) -> SpotShadow {
+        let fwd = direction.normalize();
+        let hint = if fwd.y.abs() > 0.99 {
+            vec3(1.0, 0.0, 0.0)
+        } else {
+            vec3(0.0, 1.0, 0.0)
+        };
+        let right = hint.cross(fwd).normalize();
+        let up = fwd.cross(right);
+        let res = resolution.max(1) as f32;
+        // A texel of margin so the filter never reads past the cone.
+        let t = outer.clamp(1e-3, SPOT_SHADOW_HALF).tan() * (1.0 + 4.0 / res);
+        let far = range.max(1e-3);
+        let near = (far * 0.01).max(0.02).min(far * 0.5);
+        let (a, b) = (near * far / (far - near), near / (far - near));
+        let row = |v: Vec3, k: f32, c: f32| [v.x * k, v.y * k, v.z * k, c];
+        let texel = 2.0 * t / res;
+        SpotShadow {
+            rows: [
+                row(right, 1.0 / t, -right.dot(position) / t),
+                row(up, 1.0 / t, -up.dot(position) / t),
+                row(fwd, -b, a + b * fwd.dot(position)),
+                row(fwd, 1.0, -fwd.dot(position)),
+            ],
+            texel,
+            bias: texel * a,
+            position,
+            range: far,
+            near,
         }
+    }
+
+    /// World point `p` in the spot's clip space.
+    #[inline]
+    fn project(&self, p: [f32; 3]) -> [f32; 4] {
+        self.rows
+            .map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3])
+    }
+
+    /// Whether a box centred at `centre` with half extents `half` can cast
+    /// a shadow into the tile: within the light's reach and, unless it
+    /// crosses the near plane, overlapping the cone's square.
+    pub(crate) fn reaches(&self, centre: [f32; 3], half: [f32; 3]) -> bool {
+        let c = Vec3::from_array(centre);
+        if (c - self.position).length() - Vec3::from_array(half).length() > self.range {
+            return false;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let mut behind = 0;
+        for corner in 0..8 {
+            let pick = |k: usize| {
+                if corner & (1 << k) != 0 {
+                    centre[k] + half[k]
+                } else {
+                    centre[k] - half[k]
+                }
+            };
+            let q = self.project([pick(0), pick(1), pick(2)]);
+            if q[3] <= self.near {
+                behind += 1;
+                continue;
+            }
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k] / q[3]);
+                hi[k] = hi[k].max(q[k] / q[3]);
+            }
+        }
+        match behind {
+            8 => false,
+            0 => lo[0] <= 1.0 && hi[0] >= -1.0 && lo[1] <= 1.0 && hi[1] >= -1.0,
+            _ => true,
+        }
+    }
+
+    /// The world-to-clip transform that draws the spot into tile `index`
+    /// of the atlas's second row of two.
+    pub(crate) fn clip(&self, index: usize) -> Mat4 {
+        in_tile(self.rows, (index, 1), 2)
     }
 }
 
@@ -326,7 +447,7 @@ mod tests {
         let c = cascades[1];
         let centre = cam.target;
         let q = c.project(centre.to_array());
-        let clip = c.clip(1).transform_point(centre);
+        let clip = c.clip(1, 1).transform_point(centre);
         // Tile 1 of three spans clip x from -1/3 to 1/3.
         assert!((clip.x - q[0] / 3.0).abs() < 1e-4, "{clip:?} {q:?}");
         assert!((clip.y - q[1]).abs() < 1e-4);

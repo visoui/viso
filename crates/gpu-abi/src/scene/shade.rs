@@ -5,8 +5,8 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, Shading, TILE_LIGHTS,
-    add, cross, dot, length, light_tile, normalize, scale, sub, tile_light,
+    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading,
+    TILE_LIGHTS, add, cross, dot, length, light_tile, normalize, scale, sub, tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -254,16 +254,17 @@ fn in_cascade(q: [f32; 3]) -> bool {
 }
 
 /// The share of light reaching depth `reference` around tile coordinate
-/// `uv` of cascade `c`: a 4×4 tent of depth comparisons, the 3×3 box
-/// filter of the nearest texels interpolated across them so the penumbra
-/// is continuous.
+/// `uv` of the atlas's tile `c` of row `row`: a 4×4 tent of depth
+/// comparisons, the 3×3 box filter of the nearest texels interpolated
+/// across them so the penumbra is continuous.
 fn shadow_pcf(
     frame: &FrameUniforms,
-    c: usize,
+    (c, row): (usize, usize),
     uv: [f32; 2],
     reference: f32,
     tex: &dyn SceneTextures,
 ) -> f32 {
+    let rows = frame.shadow_params[2].max(1.0);
     let e = frame.shadow_params[1];
     let (tu, tv) = (uv[0] / e - 0.5, uv[1] / e - 0.5);
     let (fu, fv) = (tu - tu.floor(), tv - tv.floor());
@@ -278,7 +279,10 @@ fn shadow_pcf(
         let v = (bv + (j as f32 - 1.0) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
         for i in 0..4 {
             let u = (bu + (i as f32 - 1.0) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
-            let at = [(u + c as f32) / SHADOW_CASCADES as f32, v];
+            let at = [
+                (u + c as f32) / SHADOW_CASCADES as f32,
+                (v + row as f32) / rows,
+            ];
             let depth = unpack_depth(tex.sample(6, at, [0.0; 2], [0.0; 2]));
             if reference <= depth {
                 sum += weight(i, fu) * weight(j, fv);
@@ -323,7 +327,7 @@ pub fn shadow_visibility(
         let reference = q[2] - extra[0] * (1.0 + 2.0 * slope);
         let lit = shadow_pcf(
             frame,
-            c,
+            (c, 0),
             [q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5],
             reference,
             tex,
@@ -339,6 +343,59 @@ pub fn shadow_visibility(
         }
     }
     1.0 - strength * (1.0 - visible)
+}
+
+/// The shadowed spot, of the [`SPOT_SHADOWS`], that shadows light
+/// `light` of `frame.lights`, if one does.
+#[inline]
+pub fn spot_of(frame: &FrameUniforms, light: usize) -> Option<usize> {
+    (0..SPOT_SHADOWS).find(|&s| frame.spot_shadow[s * 5 + 4][0] == (light + 1) as f32)
+}
+
+/// How much of shadowed spot `s`'s light reaches world point `p` of a
+/// surface whose unit geometric normal, turned toward the viewer, is `n`,
+/// lit from unit direction `l`: `1.0` lit, down to `1 - strength` in full
+/// shadow. Outside the spot's tile, lit.
+///
+/// The point is nudged along its normal by a texel at its distance, more
+/// as the light grazes it, and compared with a bias that falls off with
+/// the distance as the depth does.
+pub fn spot_visibility(
+    frame: &FrameUniforms,
+    s: usize,
+    p: [f32; 3],
+    n: [f32; 3],
+    l: [f32; 3],
+    tex: &dyn SceneTextures,
+) -> f32 {
+    let extra = frame.spot_shadow[s * 5 + 4];
+    let Some([lp, _, _]) = frame.lights.get((extra[0] as usize).wrapping_sub(1)) else {
+        return 1.0;
+    };
+    let d = length(sub([lp[0], lp[1], lp[2]], p)).max(1e-4);
+    let slope = 1.0 - dot(n, l).clamp(0.0, 1.0);
+    let at = add(p, scale(n, extra[1] * d * 1.5 * slope));
+    let row = |k: usize| {
+        let r = frame.spot_shadow[s * 5 + k];
+        r[0] * at[0] + r[1] * at[1] + r[2] * at[2] + r[3]
+    };
+    let w = row(3);
+    if w <= 1e-4 {
+        return 1.0;
+    }
+    let q = [row(0) / w, row(1) / w, row(2) / w];
+    if q[0].abs().max(q[1].abs()) >= 1.0 || q[2] < 0.0 || q[2] > 1.0 {
+        return 1.0;
+    }
+    let reference = 1.0 - q[2] - extra[2] * (1.0 + 2.0 * slope) / d;
+    let lit = shadow_pcf(
+        frame,
+        (s, 1),
+        [q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5],
+        reference,
+        tex,
+    );
+    1.0 - extra[3] * (1.0 - lit)
 }
 
 /// The shadow atlas texel of depth fragment `f` in `material` under
@@ -514,6 +571,11 @@ pub fn shade_mesh(
                 }
                 let nl = dot(n, ll).max(0.0);
                 if falloff * cone > 0.0 && nl > 0.0 {
+                    let light = tile_light(listed, k).unwrap_or(0);
+                    let shadow = match spot_of(frame, light) {
+                        Some(s) => spot_visibility(frame, s, f.world, scale(n_geom, side), ll, tex),
+                        None => 1.0,
+                    };
                     let h = normalize(add(ll, v));
                     let nh = dot(n, h).max(0.0);
                     let vh = dot(v, h).max(0.0);
@@ -522,7 +584,7 @@ pub fn shade_mesh(
                     for i in 0..3 {
                         let fresnel = f0[i] + (1.0 - f0[i]) * k;
                         let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
-                        color[i] += brdf * nl * (lc[i] * (falloff * cone));
+                        color[i] += brdf * nl * (lc[i] * (falloff * cone * shadow));
                     }
                 }
             }

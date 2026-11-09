@@ -1,7 +1,8 @@
 //! Point and spot lights in the 3D scene lane: a point light brightens the
 //! ground near it and nothing past its range, a spot lights inside its cone
 //! only, a fill lights with the brightest of more lights than it holds, and
-//! each tile of the screen with the lights that reach it.
+//! each tile of the screen with the lights that reach it; a casting spot
+//! shadows the ground behind what stands in its light.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
@@ -36,6 +37,12 @@ impl Kit {
     }
 
     fn draw(&mut self, lights: &[Light]) -> Vec<u8> {
+        self.draw_over(lights, &[], Shadows::NONE)
+    }
+
+    /// The ground under `lights` with grey cubes at `cubes` (centre, half
+    /// extent), casting as `shadows` say.
+    fn draw_over(&mut self, lights: &[Light], cubes: &[(Vec3, f32)], shadows: Shadows) -> Vec<u8> {
         let mut frame = SceneFrame::new();
         // Straight down onto a grey ground, by night.
         frame.camera = Camera {
@@ -47,7 +54,18 @@ impl Kit {
         frame.lighting.intensity = 0.0;
         frame.lighting.ambient = 0.0;
         frame.lighting.reflections = 0.0;
-        frame.lighting.shadows = Shadows::NONE;
+        frame.lighting.shadows = shadows;
+        for &(at, half) in cubes {
+            frame.push(
+                Shape::Cube,
+                instance(
+                    at,
+                    Quat::IDENTITY,
+                    vec3(half, half, half),
+                    LinearStraight::new(0.5, 0.5, 0.5, 1.0),
+                ),
+            );
+        }
         frame.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
         frame.push(
             Shape::Plane,
@@ -188,4 +206,38 @@ fn each_tile_of_the_screen_lights_with_its_own_lights() {
     // Between them, dark.
     let (x, y) = pixel(-3.3, -2.8);
     assert!(red(&px, x, y) < 3, "between: {}", red(&px, x, y));
+}
+
+#[test]
+fn a_casting_spot_shadows_the_ground_behind_a_cube() {
+    let mut k = Kit::new();
+    // A spot 4 m up, straight down, over a cube 2 m up and 1 m aside: the
+    // cube's shadow falls 2 m aside, twice its size.
+    let spot = Light::point(vec3(0.0, 4.0, 0.0), [1.0, 1.0, 1.0], 16.0, 10.0).spot(
+        vec3(0.0, -1.0, 0.0),
+        0.5,
+        0.6,
+    );
+    let cube = [(vec3(1.0, 2.0, 0.0), 0.3)];
+    let (sx, sy) = pixel(2.0, 0.0);
+    let (ox, oy) = pixel(-2.0, 0.0);
+    let open = k.draw_over(&[spot], &cube, Shadows::default());
+    let lit = u32::from(red(&open, ox, oy));
+    assert!(lit > 40, "the other side is lit: {lit}");
+    assert!(
+        u32::from(red(&open, sx, sy)) * 2 > lit,
+        "a spot that casts nothing: {} against {lit}",
+        red(&open, sx, sy)
+    );
+    let cast = k.draw_over(&[spot.casting()], &cube, Shadows::default());
+    assert!(
+        u32::from(red(&cast, sx, sy)) * 4 < u32::from(red(&cast, ox, oy)),
+        "in the cube's shadow: {} against {}",
+        red(&cast, sx, sy),
+        red(&cast, ox, oy)
+    );
+    assert!(k.r.take_scene_stats().shadow_draws > 0);
+    // Without shadows, none.
+    let none = k.draw_over(&[spot.casting()], &cube, Shadows::NONE);
+    assert!(u32::from(red(&none, sx, sy)) * 2 > u32::from(red(&none, ox, oy)));
 }

@@ -9,8 +9,8 @@ use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, Inl
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MAX_JOINTS, PostUniforms, SHADOW_CASCADES, SceneProgram, Shading,
-    SkinnedVertex, SkyUniforms, VertexExtra,
+    MATERIAL_NORMAL_MAP, MAX_JOINTS, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS,
+    SceneProgram, Shading, SkinnedVertex, SkyUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -22,7 +22,7 @@ use viso_shader::scene_program_code;
 use super::fit_view;
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{self, BLOOM_LEVELS, OUTPUT, Step, StepKind};
-use super::shadow::{self, Cascade};
+use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
 use super::{
     BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
@@ -385,17 +385,57 @@ fn union(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3
     )
 }
 
-/// A slot's shadow atlas, its cascades' tiles side by side, and the depth
-/// its casters are drawn against.
+/// A slot's shadow atlas, its cascades' tiles side by side and below them
+/// its spots', and the depth its casters are drawn against.
 #[derive(Debug, Clone, Copy)]
 struct ShadowTargets {
     color: TextureId,
     depth: TextureId,
     /// A tile's edge in texels.
     tile: u32,
+    /// How many rows of tiles: one, or two with spots.
+    rows: u32,
 }
 
-/// One instanced draw of shadow casters into cascade `cascade`: `count`
+/// What a fill's shadow casters were drawn into: the sun's cascades if it
+/// casts, each casting spot's shadow with its index among the lights the
+/// fill lights with, and a tile's edge.
+#[derive(Debug, Clone, Copy)]
+struct ShadowFit {
+    cascades: Option<[Cascade; SHADOW_CASCADES]>,
+    spots: [Option<(usize, SpotShadow)>; SPOT_SHADOWS],
+    tile: u32,
+}
+
+impl ShadowFit {
+    /// How many rows of tiles its atlas holds.
+    fn rows(&self) -> u32 {
+        if self.spots[0].is_some() { 2 } else { 1 }
+    }
+
+    /// Whether a box centred at `centre` with half extents `half` casts
+    /// into shadow tile `tile`.
+    fn reaches(&self, tile: usize, centre: [f32; 3], half: [f32; 3]) -> bool {
+        match tile.checked_sub(SHADOW_CASCADES) {
+            None => self.cascades.is_some_and(|c| c[tile].reaches(centre, half)),
+            Some(s) => self.spots[s].is_some_and(|(_, spot)| spot.reaches(centre, half)),
+        }
+    }
+
+    /// The world-to-clip transform shadow tile `tile`'s casters are drawn
+    /// by; `None` for a tile nothing is drawn into.
+    fn clip(&self, tile: usize) -> Option<super::Mat4> {
+        match tile.checked_sub(SHADOW_CASCADES) {
+            None => self
+                .cascades
+                .map(|c| c[tile].clip(tile, self.rows() as usize)),
+            Some(s) => self.spots[s].map(|(_, spot)| spot.clip(s)),
+        }
+    }
+}
+
+/// One instanced draw of shadow casters into shadow tile `cascade` (the
+/// cascades', then the spots'): `count`
 /// instances of `mesh` from instance `first`, as material `material`
 /// casts (the built-in lit one for every material that masks nothing).
 #[derive(Debug, Clone, Copy)]
@@ -492,11 +532,11 @@ struct Slot {
     bound: Option<[TextureId; 3]>,
     draws: Vec<Draw>,
     shadow: Option<ShadowTargets>,
-    /// Each cascade's frame uniform block, for its casters' draws.
-    shadow_frames: [Option<BufferId>; SHADOW_CASCADES],
-    /// Each casting material's bind groups, one per cascade, by
+    /// Each shadow tile's frame uniform block, for its casters' draws.
+    shadow_frames: [Option<BufferId>; SHADOW_TILES],
+    /// Each casting material's bind groups, one per shadow tile, by
     /// [`MaterialId::index`], with the material's generation.
-    shadow_groups: Vec<Option<(u32, [BindGroupId; SHADOW_CASCADES])>>,
+    shadow_groups: Vec<Option<(u32, [BindGroupId; SHADOW_TILES])>>,
     shadow_draws: Vec<ShadowDraw>,
     /// Each skinned draw's joint palette, by its place among the frame's
     /// skinned draws.
@@ -504,8 +544,8 @@ struct Slot {
     /// Each palette's bind group, with the material and its generation it
     /// was made for.
     skin_groups: Vec<Option<(MaterialId, u32, BindGroupId)>>,
-    /// Each palette's caster groups, one per cascade, likewise.
-    skin_shadow_groups: Vec<Option<(MaterialId, u32, [BindGroupId; SHADOW_CASCADES])>>,
+    /// Each palette's caster groups, one per shadow tile, likewise.
+    skin_shadow_groups: Vec<Option<(MaterialId, u32, [BindGroupId; SHADOW_TILES])>>,
     used: [u32; 2],
     clear: [f32; 4],
     /// How many of `draws` are opaque: the sky is drawn after them, before
@@ -1540,7 +1580,29 @@ impl SceneLane {
         let eye = slot.frame.camera.eye;
         let lighting = slot.frame.lighting;
         let shadows = lighting.shadows;
-        let casting = shadows.strength > 0.0 && lighting.intensity > 0.0;
+        let tile = shadows.tile(used, max_size);
+        // The lights the fill lights with, the brightest first, and the
+        // brightest spots of them that cast, each fitted to its tile.
+        let mut lit = core::mem::take(&mut self.lit);
+        slot.frame.pick_lights(&frustum, eye, &mut lit);
+        let mut spots = [None; SPOT_SHADOWS];
+        if shadows.strength > 0.0 {
+            let casters = lit.iter().enumerate().filter_map(|(k, &(_, i))| {
+                let l = &slot.frame.lights()[i as usize];
+                let spot = l.spot.filter(|_| l.shadow)?;
+                let d = if spot.direction.length() > 1e-6 {
+                    spot.direction.normalize()
+                } else {
+                    super::vec3(0.0, -1.0, 0.0)
+                };
+                Some((k, SpotShadow::fit(l.position, d, spot.outer, l.range, tile)))
+            });
+            for (slot, spot) in spots.iter_mut().zip(casters) {
+                *slot = Some(spot);
+            }
+        }
+        let sun_casts = shadows.strength > 0.0 && lighting.intensity > 0.0;
+        let casting = sun_casts || spots[0].is_some();
         // The casters' world box and the receivers' depths along the view.
         let mut caster_box = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut receivers = (f32::MAX, f32::MIN);
@@ -1964,27 +2026,33 @@ impl SceneLane {
         shadow_draws.clear();
         let near = receivers.0.max(camera.near);
         let far = receivers.1.min(shadows.distance);
-        let mut fitted_shadow: Option<([Cascade; SHADOW_CASCADES], u32)> = None;
-        if (!casters.is_empty() || !group_casters.is_empty()) && far > near {
-            let tile = shadows.tile(used, max_size);
+        let mut fitted_shadow: Option<ShadowFit> = None;
+        if !casters.is_empty() || !group_casters.is_empty() {
             let d = lighting.direction;
             let light = if d.length() > 1e-6 {
                 d.normalize()
             } else {
                 super::vec3(0.0, 1.0, 0.0)
             };
-            let cascades = shadow::fit(
-                &camera,
-                aspect,
-                light.to_array(),
-                (near, far),
-                caster_box,
+            let cascades = (sun_casts && far > near).then(|| {
+                shadow::fit(
+                    &camera,
+                    aspect,
+                    light.to_array(),
+                    (near, far),
+                    caster_box,
+                    tile,
+                )
+            });
+            let fit = ShadowFit {
+                cascades,
+                spots,
                 tile,
-            );
+            };
             casters.sort_unstable_by_key(|c| (c.skin, c.material.index(), c.mesh));
-            for (cascade, fit) in cascades.iter().enumerate() {
+            for cascade in 0..SHADOW_TILES {
                 for c in &casters {
-                    if !fit.reaches(c.centre, c.half) {
+                    if !fit.reaches(cascade, c.centre, c.half) {
                         continue;
                     }
                     push(&mut scratch, &c.instance);
@@ -2013,7 +2081,7 @@ impl SceneLane {
                     total += 1;
                 }
                 for c in &group_casters {
-                    if fit.reaches(c.centre, c.half) {
+                    if fit.reaches(cascade, c.centre, c.half) {
                         body_pages.extend(c.pages);
                         shadow_draws.push(ShadowDraw {
                             cascade,
@@ -2028,7 +2096,7 @@ impl SceneLane {
                 }
             }
             if !shadow_draws.is_empty() {
-                fitted_shadow = Some((cascades, tile));
+                fitted_shadow = Some(fit);
             }
         }
         self.write_bodies(backend, &slot.frame, &held_bodies, &body_pages);
@@ -2057,17 +2125,18 @@ impl SceneLane {
         // The shadow atlas: made for the tile the fit needs, let go of when
         // nothing casts.
         let shadow_texture = match fitted_shadow {
-            Some((_, tile)) => match slot.shadow {
-                Some(t) if t.tile == tile => Some(t.color),
+            Some(fit) => match slot.shadow {
+                Some(t) if t.tile == fit.tile && t.rows == fit.rows() => Some(t.color),
                 old => {
                     if let Some(old) = old {
                         backend.destroy_texture(old.color);
                         backend.destroy_texture(old.depth);
                     }
+                    let (tile, rows) = (fit.tile, fit.rows());
                     let texture = |backend: &mut B, format, label| {
                         backend.create_texture(&TextureDesc {
                             width: tile * SHADOW_CASCADES as u32,
-                            height: tile,
+                            height: tile * rows,
                             format,
                             render_target: true,
                             label,
@@ -2077,6 +2146,7 @@ impl SceneLane {
                         color: texture(backend, SHADOW_FORMAT, "scene-shadow"),
                         depth: texture(backend, TextureFormat::Depth32Float, "scene-shadow-depth"),
                         tile,
+                        rows,
                     };
                     slot.shadow = Some(targets);
                     Some(targets.color)
@@ -2228,30 +2298,47 @@ impl SceneLane {
         }
         let fitted = fit_view(&view_proj, used, size);
         let mut uniforms = slot.frame.uniforms(&fitted, &env.sh);
-        let mut lit = core::mem::take(&mut self.lit);
-        let count = slot
-            .frame
-            .light_rows(&frustum, eye, &mut uniforms, &mut lit);
+        slot.frame.light_rows(&mut uniforms, &lit);
+        let count = lit.len();
         self.lit = lit;
         uniforms.light_params = [count as f32, 0.0, 0.0, 0.0];
         self.stats.lights += count as u32;
         let mut bytes = [0u8; FrameUniforms::SIZE];
-        if let Some((cascades, tile)) = &fitted_shadow {
-            for (c, fit) in cascades.iter().enumerate() {
-                uniforms.shadow[c * 4..c * 4 + 3].copy_from_slice(&fit.rows);
-                uniforms.shadow[c * 4 + 3] = [fit.bias, fit.texel, 0.0, 0.0];
+        if let Some(fit) = &fitted_shadow {
+            for c in 0..SHADOW_TILES {
                 let buffer = match slot.shadow_frames[c] {
                     Some(buffer) => buffer,
                     None => *slot.shadow_frames[c].insert(new_frame(backend, "scene-shadow-frame")),
                 };
+                // A tile nothing is drawn into keeps a frame that places
+                // nothing; a caster lags as the frame does.
                 let caster_frame = FrameUniforms {
-                    view_proj: fit.clip(c).v,
+                    view_proj: fit.clip(c).map_or([0.0; 16], |m| m.v),
+                    motion: uniforms.motion,
                     ..FrameUniforms::default()
                 };
                 caster_frame.write_to(&mut bytes);
                 backend.write_buffer(buffer, 0, &bytes);
             }
-            uniforms.shadow_params = [shadows.strength.min(1.0), 1.0 / *tile as f32, 0.0, 0.0];
+            let strength = shadows.strength.min(1.0);
+            let mut sun = 0.0;
+            if let Some(cascades) = &fit.cascades {
+                for (c, cascade) in cascades.iter().enumerate() {
+                    uniforms.shadow[c * 4..c * 4 + 3].copy_from_slice(&cascade.rows);
+                    uniforms.shadow[c * 4 + 3] = [cascade.bias, cascade.texel, 0.0, 0.0];
+                }
+                sun = strength;
+            }
+            for (s, (k, spot)) in fit
+                .spots
+                .iter()
+                .enumerate()
+                .filter_map(|(s, f)| Some((s, (*f)?)))
+            {
+                uniforms.spot_shadow[s * 5..s * 5 + 4].copy_from_slice(&spot.rows);
+                uniforms.spot_shadow[s * 5 + 4] = [(k + 1) as f32, spot.texel, spot.bias, strength];
+            }
+            uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, fit.rows() as f32, 0.0];
         }
         if let (Some(targets), Some(blocks)) = (slot.occlusion, slot.occlusion_blocks) {
             uniforms.occlusion = [
@@ -2407,10 +2494,10 @@ impl SceneLane {
                 }
             }
         }
-        // Every casting material's groups, one per cascade.
+        // Every casting material's groups, one per shadow tile.
         let shadow_groups_of = |backend: &mut B, gpu: &GpuMaterial, palette: BufferId| {
             core::array::from_fn(|c| {
-                let frame = slot.shadow_frames[c].expect("every cascade's frame is written");
+                let frame = slot.shadow_frames[c].expect("every shadow tile's frame is written");
                 let mut bindings = vec![
                     Binding::Uniform(frame),
                     Binding::Uniform(gpu.buffer),
@@ -2547,7 +2634,12 @@ impl SceneLane {
                         instance_buffer: draw.buffer.unwrap_or(instances),
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
-                        scissor: Some((draw.cascade as u32 * tile, 0, tile, tile)),
+                        scissor: Some((
+                            (draw.cascade % SHADOW_CASCADES) as u32 * tile,
+                            (draw.cascade / SHADOW_CASCADES) as u32 * tile,
+                            tile,
+                            tile,
+                        )),
                     });
                     self.stats.shadow_draws += 1;
                 }
