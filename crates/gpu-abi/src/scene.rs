@@ -630,7 +630,9 @@ pub struct FrameUniforms {
     /// (`0.0`: no fog).
     pub fog: [f32; 4],
     /// How strongly the environment lights: `x` its diffuse light, `y` its
-    /// reflections; `z` how far from the eye the fog begins.
+    /// reflections; `z` how far from the eye the fog begins; `w` `1.0`
+    /// when the frame draws into a picture past white
+    /// ([`past_white`](Self::past_white)).
     pub ambient: [f32; 4],
     /// The environment's diffuse irradiance over π as nine spherical
     /// harmonic terms, each scaled so the irradiance at unit normal `n` is
@@ -764,7 +766,9 @@ pub struct PostUniforms {
     /// pass thresholds (a downsample) or anti-aliases (the last pass):
     /// `1.0` or `0.0`.
     pub params: [f32; 4],
-    /// The largest coordinates the texture in slot 5 holds the picture at.
+    /// The largest coordinates the texture in slot 5 holds the picture at;
+    /// then `1.0` when the picture is past white, so the last pass tone
+    /// maps it.
     pub bound: [f32; 4],
 }
 
@@ -936,6 +940,15 @@ impl SceneInstance {
 }
 
 impl FrameUniforms {
+    /// Whether the frame draws into a picture past white: lit light and the
+    /// sky as they are (exposed, not tone mapped), unlit colors as the
+    /// light the curve takes to them, all tone mapped by the last post
+    /// pass.
+    #[inline]
+    pub fn past_white(&self) -> bool {
+        self.ambient[3] > 0.5
+    }
+
     /// `p`, a world point, in clip space.
     #[inline]
     pub fn clip(&self, p: [f32; 3]) -> [f32; 4] {

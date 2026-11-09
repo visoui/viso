@@ -863,6 +863,11 @@ pub struct Caps {
     /// device writes the shader's value as it is, so the renderer encodes for
     /// such a surface in a last pass.
     pub encodes_packed: bool,
+    /// Whether the device renders into `Rgba16Float` targets: a scene's
+    /// picture is then drawn in linear light past white, and tone mapped
+    /// as it is presented. GLES 3.0 needs `EXT_color_buffer_half_float` or
+    /// `EXT_color_buffer_float`; every other backend does.
+    pub renders_half_float: bool,
     /// The formats beyond the baseline the device samples: the
     /// 16-bit packed ones and the block-compressed families. An image in a
     /// format outside the set is decoded to RGBA8 before upload.

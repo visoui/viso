@@ -4,7 +4,7 @@
 //! expressions per fragment, as every backend's program does, in the same
 //! order.
 
-use super::{PostUniforms, SceneTextures};
+use super::{PostUniforms, SceneTextures, tonemap};
 
 /// The target coordinate of clip-space `ndc`, `y` down.
 #[inline]
@@ -25,10 +25,16 @@ fn mad(acc: [f32; 4], c: [f32; 4], w: f32) -> [f32; 4] {
     core::array::from_fn(|i| acc[i] + c[i] * w)
 }
 
+/// The most light, by luminance, the bloom takes from one texel: a picture
+/// past white blooms the brighter the light, up to this, so one blazing
+/// texel never floods the frame.
+pub const BLOOM_PEAK: f32 = 4.0;
+
 /// A bloom downsample at clip-space `ndc`: thirteen bilinear taps of the
 /// level above (texture slot 7), weighted so each block of four texels
 /// counts once; the first, from the picture, keeps only what is brighter
-/// (by luminance) than the threshold, with a soft knee below it.
+/// (by luminance) than the threshold, with a soft knee below it, and at most
+/// [`BLOOM_PEAK`] of it.
 pub fn shade_bloom_down(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let b = [post.texel[2], post.texel[3]];
@@ -52,7 +58,7 @@ pub fn shade_bloom_down(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextu
         let (threshold, knee) = (post.params[0], post.params[1]);
         let soft = (bright - threshold + knee).clamp(0.0, 2.0 * knee);
         let soft = soft * soft / (4.0 * knee + 0.00001);
-        keep = soft.max(bright - threshold) / bright.max(0.00001);
+        keep = soft.max(bright - threshold).min(BLOOM_PEAK) / bright.max(0.00001);
     }
     [c[0] * keep, c[1] * keep, c[2] * keep, 1.0]
 }
@@ -84,10 +90,15 @@ pub fn shade_bloom_up(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTexture
 }
 
 /// The perceived brightness FXAA compares: of the color's square root,
-/// about its sRGB encoding.
+/// about its sRGB encoding, tone mapped first from a picture past white.
 #[inline]
-fn luma(c: [f32; 4]) -> f32 {
-    c[0].max(0.0).sqrt() * 0.299 + c[1].max(0.0).sqrt() * 0.587 + c[2].max(0.0).sqrt() * 0.114
+fn luma(c: [f32; 4], hdr: f32) -> f32 {
+    let v = if hdr > 0.5 {
+        tonemap([c[0], c[1], c[2]])
+    } else {
+        [c[0], c[1], c[2]]
+    };
+    v[0].max(0.0).sqrt() * 0.299 + v[1].max(0.0).sqrt() * 0.587 + v[2].max(0.0).sqrt() * 0.114
 }
 
 /// The scene's last pass at clip-space `ndc`: its picture (texture slot 7),
@@ -101,11 +112,12 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     let m = s(0.0, 0.0);
     let mut c = m;
     if post.params[3] > 0.5 {
-        let lm = luma(m);
-        let lnw = luma(s(-1.0, -1.0));
-        let lne = luma(s(1.0, -1.0));
-        let lsw = luma(s(-1.0, 1.0));
-        let lse = luma(s(1.0, 1.0));
+        let hdr = post.bound[2];
+        let lm = luma(m, hdr);
+        let lnw = luma(s(-1.0, -1.0), hdr);
+        let lne = luma(s(1.0, -1.0), hdr);
+        let lsw = luma(s(-1.0, 1.0), hdr);
+        let lse = luma(s(1.0, 1.0), hdr);
         let lo = lm.min(lnw.min(lne).min(lsw.min(lse)));
         let hi = lm.max(lnw.max(lne).max(lsw.max(lse)));
         if hi - lo >= (hi * 0.125).max(0.0312) {
@@ -122,7 +134,7 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             let a = mad(mad([0.0; 4], a, 0.5), along(0.16666667), 0.5);
             let o = mad(mad([0.0; 4], along(-0.5), 0.25), along(0.5), 0.25);
             let wide = mad(o, a, 0.5);
-            let lw = luma(wide);
+            let lw = luma(wide, hdr);
             c = if lw < lo || lw > hi { a } else { wide };
         }
     }
@@ -132,6 +144,9 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
         for i in 0..3 {
             rgb[i] += bloom[i] * post.params[2];
         }
+    }
+    if post.bound[2] > 0.5 {
+        rgb = tonemap(rgb);
     }
     let rgb = rgb.map(|v| v.clamp(0.0, 1.0));
     let a = c[3].max(rgb[0].max(rgb[1]).max(rgb[2])).min(1.0);

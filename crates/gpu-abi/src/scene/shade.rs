@@ -186,6 +186,40 @@ pub fn tonemap(c: [f32; 3]) -> [f32; 3] {
     core::array::from_fn(|i| d[i] + (new_peak - d[i]) * g)
 }
 
+/// The linear light [`tonemap`] takes to `m`, a color in `[0, 1]`: what
+/// an unlit color is drawn as in a picture tone mapped once presented.
+///
+/// The curve whitens what it takes near white, so a bright saturated color
+/// is out of its reach: such a color comes back as itself dimmed, its hue
+/// and saturation kept, to the brightest the curve gives them.
+#[inline]
+pub fn untonemap(m: [f32; 3]) -> [f32; 3] {
+    let mut d = m.map(|v| v.max(0.0));
+    let top = d[0].max(d[1].max(d[2]));
+    if top >= 0.76 {
+        let e = 0.24;
+        // The curve whitens by `g` at a peak `np`; the color reaches it while
+        // `g` is at most its lowest channel over its top, which bounds `np`.
+        let r = d[0].min(d[1].min(d[2])) / top;
+        let k = r / (0.15 * (1.0 - r).max(0.0001)) + 0.48;
+        let reach = 1.0 - 0.1152 / (k + (k * k - 0.2304).max(0.0).sqrt());
+        let np = top.min(reach).min(0.9999);
+        let peak = 0.76 - e + e * e / (1.0 - np);
+        let g = 1.0 - 1.0 / (0.15 * (peak - np) + 1.0);
+        let to = np / top;
+        d = d.map(|v| ((v * to - np * g) / (1.0 - g)).max(0.0) * (peak / np));
+    }
+    let y = d[0].min(d[1].min(d[2]));
+    let mut offset = 0.04;
+    if y < 0.04 {
+        offset = (y.max(0.0) / 6.25).sqrt() - y;
+    }
+    d.map(|v| v + offset)
+}
+
+/// The brightest a channel of a picture past white holds.
+pub const PAST_WHITE: f32 = 60000.0;
+
 /// How much of a sprite covers `uv`: 1 at the centre of the unit square,
 /// falling smoothly to 0 at the inscribed circle.
 #[inline]
@@ -609,12 +643,24 @@ pub fn shade_mesh(
                     + reflected * (spec_occ * ambient[1])
                     + emissive[i];
             }
-            c = tonemap(scale(color, frame.camera[3]));
+            c = scale(color, frame.camera[3]);
+            if !frame.past_white() {
+                c = tonemap(c);
+            }
         }
     }
+    if frame.past_white() && material.shading() != Shading::Lit {
+        c = untonemap(c);
+    }
     let fog = 1.0 - (-frame.fog[3] * (distance - frame.ambient[2]).max(0.0)).exp();
-    let lit: [f32; 3] =
-        core::array::from_fn(|i| (c[i] + (frame.fog[i] - c[i]) * fog).clamp(0.0, 1.0));
+    let lit: [f32; 3] = core::array::from_fn(|i| {
+        let v = c[i] + (frame.fog[i] - c[i]) * fog;
+        if frame.past_white() {
+            v.clamp(0.0, PAST_WHITE)
+        } else {
+            v.clamp(0.0, 1.0)
+        }
+    });
     Some([lit[0] * a, lit[1] * a, lit[2] * a, a])
 }
 
@@ -808,6 +854,32 @@ mod tests {
         for n in [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]] {
             assert_eq!(sh_irradiance(&sh, n), [0.25, 0.5, 1.0]);
         }
+    }
+
+    #[test]
+    fn the_curve_takes_the_light_untonemap_finds_back_to_its_color() {
+        for r in 0..=12 {
+            for g in 0..=12 {
+                for b in [0.0, 0.01, 0.05, 0.5, 2.0, 9.0] {
+                    let m = tonemap([r as f32 * 0.5, g as f32 * 0.25, b]);
+                    let back = tonemap(untonemap(m));
+                    for i in 0..3 {
+                        assert!((back[i] - m[i]).abs() < 2e-3, "{m:?} -> {back:?}");
+                    }
+                }
+            }
+        }
+        // Out of the curve's reach: dimmed, the hue and saturation kept.
+        for m in [[1.0, 0.0, 0.0], [1.0, 0.8, 0.4], [0.2, 1.0, 0.3]] {
+            let back = tonemap(untonemap(m));
+            let top = back[0].max(back[1].max(back[2]));
+            assert!(top > 0.75 && top <= 1.0, "{m:?} -> {back:?}");
+            for i in 0..3 {
+                assert!((back[i] / top - m[i]).abs() < 4e-3, "{m:?} -> {back:?}");
+            }
+        }
+        let white = tonemap(untonemap([1.0; 3]));
+        assert!(white.iter().all(|&v| v > 0.999), "{white:?}");
     }
 
     #[test]

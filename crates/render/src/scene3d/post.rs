@@ -5,9 +5,11 @@
 //! with the downsample of its size, and the last pass reads the picture,
 //! smooths its edges and adds the bloom into the scene's target.
 //!
-//! The picture is tone mapped as it is drawn, so the bloom is of tone
-//! mapped light, by luminance: a threshold of `0.9` blooms what is near
-//! white and leaves a pale sky alone.
+//! Where the device renders half floats, a blooming picture is drawn past
+//! white, in linear light, and the last pass tone maps it: the bloom is of
+//! the light, by luminance, so a threshold of `0.9` blooms what is about as
+//! bright as white and more the brighter it is. Elsewhere the picture is
+//! tone mapped as it is drawn and the bloom is of the curve's light.
 
 use viso_gpu::scene::PostUniforms;
 
@@ -148,7 +150,13 @@ pub(crate) fn level_used(used: [u32; 2], size: [u32; 2], level: u32) -> [u32; 2]
 }
 
 /// The block of `step` over targets of `size`, `used` of them.
-pub(crate) fn uniforms(step: &Step, post: &Post, size: [u32; 2], used: [u32; 2]) -> PostUniforms {
+pub(crate) fn uniforms(
+    step: &Step,
+    post: &Post,
+    size: [u32; 2],
+    used: [u32; 2],
+    hdr: bool,
+) -> PostUniforms {
     let bound = |t: usize| {
         let l = level(t);
         let (s, u) = (level_size(size, l), level_used(used, size, l));
@@ -175,7 +183,12 @@ pub(crate) fn uniforms(step: &Step, post: &Post, size: [u32; 2], used: [u32; 2])
             strength.max(0.0),
             f32::from(u8::from(flag)),
         ],
-        bound: [cx, cy, 0.0, 0.0],
+        bound: [
+            cx,
+            cy,
+            f32::from(u8::from(hdr && step.kind == StepKind::Last)),
+            0.0,
+        ],
     }
 }
 
@@ -213,13 +226,17 @@ mod tests {
     fn a_step_reads_only_the_texels_holding_the_picture() {
         let (_, chain) = steps(true);
         let post = Post::GLOW;
-        let u = uniforms(&chain[0], &post, [128, 64], [100, 50]);
+        let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
         assert_eq!(u.texel[0], 1.0 / 128.0);
         assert!((u.texel[2] - 99.5 / 128.0).abs() < 1e-6);
         assert_eq!(u.params[3], 1.0, "the first downsample thresholds");
         assert_eq!(level_used([100, 50], [128, 64], 2), [25, 13]);
-        let last = uniforms(chain.last().unwrap(), &post, [128, 64], [100, 50]);
+        let last = uniforms(chain.last().unwrap(), &post, [128, 64], [100, 50], true);
         assert_eq!(last.params[2], post.bloom);
+        assert_eq!(
+            last.bound[2], 1.0,
+            "the last pass of a picture past white tonemaps"
+        );
         assert!((last.bound[0] - 49.5 / 64.0).abs() < 1e-6);
     }
 }

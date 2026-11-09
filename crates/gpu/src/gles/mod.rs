@@ -259,6 +259,7 @@ impl Gles3Backend {
                 program_instance_align: 4,
                 coverage_paths: false,
                 encodes_packed: false,
+                renders_half_float: false,
                 // Read from the context once it opens (`init_state`).
                 sampled: SampledFormats::empty(),
             },
@@ -390,6 +391,8 @@ impl Gles3Backend {
         self.imports.hardware_buffers &= has("GL_OES_EGL_image_external_essl3");
         self.imports.dma_bufs &= has("GL_OES_EGL_image");
         self.caps.sampled = sampled_formats(&has);
+        self.caps.renders_half_float =
+            has("GL_EXT_color_buffer_half_float") || has("GL_EXT_color_buffer_float");
         self.uniform_align = (align.max(16) as usize).next_power_of_two();
         self.caps.program_instance_align = 4;
         self.uniform_ring = new_buffer(gl, 0);

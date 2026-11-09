@@ -39,6 +39,13 @@ const MIN_SPRITE_PIXELS: f32 = 1.5;
 /// The color format of a scene's target: what an image texture holds.
 const COLOR_FORMAT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
 
+/// The format of a picture past white, tone mapped by its last pass.
+const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// How many mesh pipelines draw into one format; the pipelines into a
+/// picture past white follow those into the target.
+const MESH_PIPELINES: usize = 24;
+
 /// How many sky environments the lane keeps built for frames that name none.
 const KEPT_SKIES: usize = 4;
 
@@ -472,6 +479,8 @@ struct OcclusionTargets {
 struct PostTargets {
     size: [u32; 2],
     blooms: bool,
+    /// Whether the picture and the levels are past white.
+    hdr: bool,
     /// The picture, then the chain's levels.
     textures: Vec<TextureId>,
     /// The depth of each level past the picture, by level less one.
@@ -569,16 +578,17 @@ pub(crate) struct SceneLane {
     /// The mesh program's pipelines, over meshes then skinned meshes, each
     /// without and then with vertex extras: opaque or blended, each culling
     /// back faces, drawing both or culling front faces.
-    pipelines: [Option<PipelineId>; 24],
+    /// Into the target's format, then into a picture past white.
+    pipelines: [[Option<PipelineId>; MESH_PIPELINES]; 2],
     /// The depth program's pipelines, drawing shadow casters: over meshes
     /// and over skinned meshes, without and then with vertex extras.
     depth_pipelines: [Option<PipelineId>; 4],
     /// The sky program's pipeline.
-    sky_pipeline: Option<PipelineId>,
+    sky_pipeline: [Option<PipelineId>; 2],
     /// The occlusion program's and the occlusion blur's pipelines.
     ao_pipelines: [Option<PipelineId>; 2],
     /// The bloom's downsample and upsample and the last post pass's.
-    post_pipelines: [Option<PipelineId>; 3],
+    post_pipelines: [Option<PipelineId>; 5],
     meshes: Vec<Option<GpuMesh>>,
     /// Uploaded mesh ids free for reuse.
     free: Vec<u32>,
@@ -1435,8 +1445,12 @@ impl SceneLane {
         }
     }
 
+    /// Mesh pipeline `index`: past [`MESH_PIPELINES`], into a picture
+    /// past white.
     fn pipeline<B: GpuBackend>(&mut self, backend: &mut B, index: usize) -> PipelineId {
-        *self.pipelines[index].get_or_insert_with(|| {
+        let hdr = index >= MESH_PIPELINES;
+        let index = index % MESH_PIPELINES;
+        *self.pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
             let mut program = if index % 12 >= 6 {
                 SceneProgram::SkinnedMesh
@@ -1446,7 +1460,7 @@ impl SceneLane {
             if index >= 12 {
                 program = program.with_extra();
             }
-            mesh_pipeline(backend, program, index % 6 >= 3, cull)
+            mesh_pipeline(backend, program, index % 6 >= 3, cull, hdr)
         })
     }
 
@@ -1581,6 +1595,10 @@ impl SceneLane {
         let lighting = slot.frame.lighting;
         let shadows = lighting.shadows;
         let tile = shadows.tile(used, max_size);
+        // A blooming picture is drawn past white where the device renders
+        // half floats, so the bloom is of the light and not of its curve.
+        let post = slot.frame.post;
+        let hdr = post.blooms() && backend.caps().renders_half_float;
         // The lights the fill lights with, the brightest first, and the
         // brightest spots of them that cast, each fitted to its tile.
         let mut lit = core::mem::take(&mut self.lit);
@@ -2298,6 +2316,7 @@ impl SceneLane {
         }
         let fitted = fit_view(&view_proj, used, size);
         let mut uniforms = slot.frame.uniforms(&fitted, &env.sh);
+        uniforms.ambient[3] = f32::from(u8::from(hdr));
         slot.frame.light_rows(&mut uniforms, &lit);
         let count = lit.len();
         self.lit = lit;
@@ -2373,8 +2392,7 @@ impl SceneLane {
         backend.write_buffer(frame_buffer, 0, &bytes);
         // The sky's block, and its group over it and the frame's.
         if let Some(sky) = &slot.frame.sky {
-            self.sky_pipeline
-                .get_or_insert_with(|| sky_pipeline(backend));
+            self.sky_pipeline[usize::from(hdr)].get_or_insert_with(|| sky_pipeline(backend, hdr));
             let mut block = sky.uniforms(&fitted.invert().v);
             // The sun's disc at least a pixel and a half across, so a small
             // view still shows it.
@@ -2412,24 +2430,26 @@ impl SceneLane {
         slot.sky_drawn = slot.frame.sky.is_some();
         // The post chain: made for the targets' size while the frame has
         // one, its blocks written for the pixels drawn.
-        let post = slot.frame.post;
-        if slot
-            .post
-            .as_ref()
-            .is_some_and(|c| !post.on() || c.size != size || c.blooms != post.blooms())
-        {
+        if slot.post.as_ref().is_some_and(|c| {
+            !post.on() || c.size != size || c.blooms != post.blooms() || c.hdr != hdr
+        }) {
             release_post(backend, slot.post.take().expect("checked"));
         }
         if post.on() {
             let chain = slot.post.get_or_insert_with(|| {
-                make_post(backend, &shared, frame_buffer, size, post.blooms())
+                make_post(backend, &shared, frame_buffer, size, post.blooms(), hdr)
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
             for (step, &block) in chain.steps.iter().zip(&chain.blocks) {
-                post::uniforms(step, &post, size, used).write_to(&mut bytes);
+                post::uniforms(step, &post, size, used, hdr).write_to(&mut bytes);
                 backend.write_buffer(block, 0, &bytes);
             }
-            for k in 0..3 {
+            let wanted = if hdr {
+                [0, 1, 2, 3, 4].as_slice()
+            } else {
+                &[0, 1, 2]
+            };
+            for &k in wanted {
                 self.post_pipelines[k].get_or_insert_with(|| post_pipeline(backend, k));
             }
         }
@@ -2459,7 +2479,7 @@ impl SceneLane {
             })
         };
         for d in &draws {
-            self.pipeline(backend, d.pipeline);
+            self.pipeline(backend, d.pipeline + if hdr { MESH_PIPELINES } else { 0 });
             let (material, gpu) = self.material(d.material);
             match d.skin {
                 Some(k) => {
@@ -2736,7 +2756,8 @@ impl SceneLane {
                 self.stats.occlusion_passes += 1;
             }
             let first_command = commands.len() as u32;
-            let sky = match (slot.sky, self.sky_pipeline, self.shared) {
+            let hdr = slot.post.as_ref().is_some_and(|c| c.hdr);
+            let sky = match (slot.sky, self.sky_pipeline[usize::from(hdr)], self.shared) {
                 (Some((_, group)), Some(pipeline), Some(shared)) if slot.sky_drawn => {
                     let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
                     Some(DrawCommand {
@@ -2774,7 +2795,9 @@ impl SceneLane {
                         .flatten()
                         .map(|(_, g)| g),
                 };
-                let (Some(group), Some(pipeline)) = (group, self.pipelines[draw.pipeline]) else {
+                let (Some(group), Some(pipeline)) =
+                    (group, self.pipelines[usize::from(hdr)][draw.pipeline])
+                else {
                     continue;
                 };
                 let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
@@ -2809,8 +2832,10 @@ impl SceneLane {
             self.stats.passes += 1;
             // The post chain over the picture, its last pass into the
             // targets.
-            if let (Some(chain), [Some(down), Some(up), Some(last)], Some(shared)) =
-                (&slot.post, self.post_pipelines, self.shared)
+            let [down, up, last, hdr_down, hdr_up] = self.post_pipelines;
+            let (down, up) = if hdr { (hdr_down, hdr_up) } else { (down, up) };
+            if let (Some(chain), (Some(down), Some(up), Some(last)), Some(shared)) =
+                (&slot.post, (down, up, last), self.shared)
             {
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
                 for (step, &group) in chain.steps.iter().zip(&chain.groups) {
@@ -2868,6 +2893,7 @@ fn mesh_pipeline<B: GpuBackend>(
     program: SceneProgram,
     blended: bool,
     cull: CullMode,
+    hdr: bool,
 ) -> PipelineId {
     let (depth, blend) = if blended {
         (DepthState::REVERSED_TEST_ONLY, BlendMode::PremultipliedOver)
@@ -2879,11 +2905,14 @@ fn mesh_pipeline<B: GpuBackend>(
         &PipelineDesc {
             label: if blended { "scene-blended" } else { "scene" },
             builtin: BuiltinShader::Scene,
-            variant: program as u32 | u32::from(blended) << 8 | (cull as u32) << 9,
+            variant: program as u32
+                | u32::from(blended) << 8
+                | (cull as u32) << 9
+                | u32::from(hdr) << 12,
             code: scene_program_code(program, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: COLOR_FORMAT,
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(depth),
             cull,
             blend,
@@ -2900,6 +2929,7 @@ fn make_post<B: GpuBackend>(
     frame: BufferId,
     size: [u32; 2],
     blooms: bool,
+    hdr: bool,
 ) -> PostTargets {
     let (extra, steps) = post::steps(blooms);
     let texture = |backend: &mut B, level: u32, format, label| {
@@ -2919,7 +2949,8 @@ fn make_post<B: GpuBackend>(
             } else {
                 "scene-bloom"
             };
-            texture(backend, post::level(t), COLOR_FORMAT, label)
+            let format = if hdr { HDR_FORMAT } else { COLOR_FORMAT };
+            texture(backend, post::level(t), format, label)
         })
         .collect();
     let levels = if blooms { BLOOM_LEVELS as u32 } else { 0 };
@@ -2958,6 +2989,7 @@ fn make_post<B: GpuBackend>(
     PostTargets {
         size,
         blooms,
+        hdr,
         textures,
         depths,
         steps,
@@ -2982,22 +3014,25 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
 /// The pipeline of post program `k`: the bloom's downsample, its upsample
 /// or the last pass, over the whole target, depth neither tested nor
 /// written.
+/// Post pipeline `k`: the downsample, the upsample and the last pass,
+/// then the downsample and upsample into levels past white.
 fn post_pipeline<B: GpuBackend>(backend: &mut B, k: usize) -> PipelineId {
     let program = [
         SceneProgram::BloomDown,
         SceneProgram::BloomUp,
         SceneProgram::Post,
-    ][k];
+    ][k % 3];
+    let hdr = k >= 3;
     scene_pipeline(
         backend,
         &PipelineDesc {
             label: "scene-post",
             builtin: BuiltinShader::Scene,
-            variant: program as u32,
+            variant: program as u32 | u32::from(hdr) << 12,
             code: scene_program_code(program, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: COLOR_FORMAT,
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(DepthState {
                 format: TextureFormat::Depth32Float,
                 compare: CompareFunction::Always,
@@ -3061,17 +3096,17 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, blur: bool) -> PipelineId {
 
 /// The sky program's pipeline: drawn where the depth is still clear, never
 /// writing it.
-fn sky_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
+fn sky_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
     scene_pipeline(
         backend,
         &PipelineDesc {
             label: "scene-sky",
             builtin: BuiltinShader::Scene,
-            variant: SceneProgram::Sky as u32,
+            variant: SceneProgram::Sky as u32 | u32::from(hdr) << 12,
             code: scene_program_code(SceneProgram::Sky, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: COLOR_FORMAT,
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(DepthState {
                 format: TextureFormat::Depth32Float,
                 compare: CompareFunction::GreaterEqual,

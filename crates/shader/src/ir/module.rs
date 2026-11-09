@@ -3496,8 +3496,11 @@ if (sun.w > 0.0 && facing > 0.0) {
     float t = clamp((angle - sun.w * 0.85) / (sun.w * 1.15 - sun.w * 0.85), 0.0, 1.0);
     c = c + float4(sky.sun_radiance).xyz * (1.0 - t * t * (3.0 - 2.0 * t));
 }
-float3 m = tonemap(c * float4(u.camera).w);
-return float4(clamp(m, 0.0, 1.0), 1.0);";
+float3 m = c * float4(u.camera).w;
+if (float4(u.ambient).w > 0.5) {
+    return float4(min(max(m, float3(0.0)), float3(60000.0)), 1.0);
+}
+return float4(clamp(tonemap(m), 0.0, 1.0), 1.0);";
 
 const SCENE_AO_HELPERS: &str = "\
 // The depth a packed texel holds: 24 bits, the most significant byte in red.
@@ -3686,7 +3689,7 @@ if (pp.w > 0.5) {
     float bright = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
     float soft = clamp(bright - pp.x + pp.y, 0.0, 2.0 * pp.y);
     soft = soft * soft / (4.0 * pp.y + 0.00001);
-    keep = max(soft, bright - pp.x) / max(bright, 0.00001);
+    keep = min(max(soft, bright - pp.x), 4.0) / max(bright, 0.00001);
 }
 return float4(c.x * keep, c.y * keep, c.z * keep, 1.0);";
 
@@ -3721,11 +3724,11 @@ float2 b = tx.zw;
 float4 m = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 float4 c = m;
 if (pp.w > 0.5) {
-    float lm = luma(m);
-    float lnw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-    float lne = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-    float lsw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-    float lse = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+    float lm = luma(m, pb.z);
+    float lnw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
+    float lne = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
+    float lsw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
+    float lse = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
     float lo = min(lm, min(min(lnw, lne), min(lsw, lse)));
     float hi = max(lm, max(max(lnw, lne), max(lsw, lse)));
     if (hi - lo >= max(hi * 0.125, 0.0312)) {
@@ -3739,7 +3742,7 @@ if (pp.w > 0.5) {
         float4 o = source_tex.sample(linear_samp, min(max(uv + dir * -0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
         o = o + source_tex.sample(linear_samp, min(max(uv + dir * 0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
         float4 wide = o + a * 0.5;
-        float lw = luma(wide);
+        float lw = luma(wide, pb.z);
         if (lw < lo || lw > hi) {
             c = a;
         } else {
@@ -3752,18 +3755,50 @@ if (pp.z > 0.0) {
     float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
     rgb = rgb + bloom.xyz * pp.z;
 }
+if (pb.z > 0.5) {
+    rgb = tonemap(rgb);
+}
 rgb = clamp(rgb, float3(0.0), float3(1.0));
 float alpha = min(max(c.w, max(rgb.x, max(rgb.y, rgb.z))), 1.0);
 return float4(rgb, alpha);";
 
-const SCENE_POST_HELPERS: &str = "\
-// The perceived brightness FXAA compares: of the color's square root,
-// about its sRGB encoding.
-static inline float luma(float4 c) {
-    return sqrt(max(c.x, 0.0)) * 0.299 + sqrt(max(c.y, 0.0)) * 0.587 + sqrt(max(c.z, 0.0)) * 0.114;
-}";
+/// The tone curve, shared by the mesh, sky and last post programs.
+macro_rules! scene_tonemap {
+    () => {
+        "\
+// Linear light into [0, 1], hues kept: the Khronos PBR Neutral curve.
+static inline float3 tonemap(float3 c) {
+    float x = min(c.x, min(c.y, c.z));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    float3 d = c - offset;
+    float peak = max(d.x, max(d.y, d.z));
+    if (peak < 0.76) {
+        return d;
+    }
+    float e = 0.24;
+    float new_peak = 1.0 - e * e / (peak + e - 0.76);
+    d = d * (new_peak / peak);
+    float g = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
+    return d + (float3(new_peak) - d) * g;
+}
+"
+    };
+}
 
-const SCENE_HELPERS: &str = "\
+const SCENE_POST_HELPERS: &str = concat!(
+    scene_tonemap!(),
+    "
+// The perceived brightness FXAA compares: of the color's square root,
+// about its sRGB encoding, tone mapped first from a picture past white.
+static inline float luma(float4 c, float hdr) {
+    float3 v = hdr > 0.5 ? tonemap(c.xyz) : c.xyz;
+    return sqrt(max(v.x, 0.0)) * 0.299 + sqrt(max(v.y, 0.0)) * 0.587 + sqrt(max(v.z, 0.0)) * 0.114;
+}
+"
+);
+
+const SCENE_HELPERS: &str = concat!(
+    "\
 // The first texture coordinate set, or the second where the material's
 // `bits` set `flag`.
 static inline float2 uv_set(uint bits, uint flag, float2 first, float2 second) {
@@ -3840,21 +3875,35 @@ static inline bool in_cascade(float3 q) {
     return max(abs(q.x), abs(q.y)) < 1.0 && q.z >= 0.0 && q.z <= 1.0;
 }
 
-// Linear light into [0, 1], hues kept: the Khronos PBR Neutral curve.
-static inline float3 tonemap(float3 c) {
-    float x = min(c.x, min(c.y, c.z));
-    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
-    float3 d = c - offset;
-    float peak = max(d.x, max(d.y, d.z));
-    if (peak < 0.76) {
-        return d;
+",
+    scene_tonemap!(),
+    "
+
+// The linear light `tonemap` takes to `m`, a color in [0, 1]: what an
+// unlit color is drawn as in a picture tone mapped once presented; a bright
+// saturated color, out of the curve's reach, dimmed to the brightest it
+// gives that hue and saturation.
+static inline float3 untonemap(float3 m) {
+    float3 d = max(m, float3(0.0));
+    float top = max(d.x, max(d.y, d.z));
+    if (top >= 0.76) {
+        float e = 0.24;
+        float r = min(d.x, min(d.y, d.z)) / top;
+        float k = r / (0.15 * max(1.0 - r, 0.0001)) + 0.48;
+        float reach = 1.0 - 0.1152 / (k + sqrt(max(k * k - 0.2304, 0.0)));
+        float np = min(min(top, reach), 0.9999);
+        float peak = 0.76 - e + e * e / (1.0 - np);
+        float g = 1.0 - 1.0 / (0.15 * (peak - np) + 1.0);
+        d = max((d * (np / top) - float3(np * g)) / (1.0 - g), float3(0.0)) * (peak / np);
     }
-    float e = 0.24;
-    float new_peak = 1.0 - e * e / (peak + e - 0.76);
-    d = d * (new_peak / peak);
-    float g = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
-    return d + (float3(new_peak) - d) * g;
-}";
+    float y = min(d.x, min(d.y, d.z));
+    float offset = 0.04;
+    if (y < 0.04) {
+        offset = sqrt(max(y, 0.0) / 6.25) - y;
+    }
+    return d + offset;
+}"
+);
 
 /// The mesh program's fragment over vertices without extras: the first
 /// texture coordinate set in the second's place, a white vertex color.
@@ -4183,14 +4232,26 @@ if (mode.x > 1.5) {
     float4 ambient = float4(u.ambient);
     color = color + albedo * irradiance * (occlusion * ambient.x)
         + prefiltered * (f0 * ab.x + ab.y) * (spec_occ * ambient.y) + emissive;
-    c = tonemap(color * camera.w);
+    c = color * camera.w;
+    if (ambient.w < 0.5) {
+        c = tonemap(c);
+    }
+}
+if (mode.x > 0.5 && float4(u.ambient).w > 0.5) {
+    c = untonemap(c);
 }
 float4 fog_color = float4(u.fog);
 float fog = 1.0 - exp(-fog_color.w * max(distance - float4(u.ambient).z, 0.0));
 c = c + (fog_color.xyz - c) * fog;
 
-// Premultiplied linear light: the target's sRGB format encodes it.
-return float4(clamp(c, 0.0, 1.0) * a, a);"
+// Premultiplied linear light: the target's sRGB format encodes it, or a
+// picture past white holds it for its last pass to tone map.
+if (float4(u.ambient).w > 0.5) {
+    c = min(max(c, float3(0.0)), float3(60000.0));
+} else {
+    c = clamp(c, 0.0, 1.0);
+}
+return float4(c * a, a);"
     };
 }
 

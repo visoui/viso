@@ -669,6 +669,7 @@ impl D3D12Backend {
                 program_instance_align: 4,
                 coverage_paths: false,
                 encodes_packed: false,
+                renders_half_float: true,
                 sampled,
             },
             retire_queue: RetireQueue::new(),

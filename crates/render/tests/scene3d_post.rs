@@ -4,7 +4,7 @@
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, MaterialId, Post, SceneFrame, Shape, instance};
+use viso_render::scene3d::{Camera, Material, MaterialId, Post, SceneFrame, Shape, instance};
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -154,6 +154,50 @@ fn the_bloom_spreads_light_past_the_bright() {
         red(&glow, 2, 2) < red(&glow, 30, 48),
         "it fades with distance"
     );
+}
+
+#[test]
+fn a_brighter_light_past_white_glows_farther() {
+    // A small glowing cube, white in the middle however bright it is.
+    let glow_of = |light: f32| {
+        let mut k = Kit::new();
+        let material = k.r.create_scene_material(
+            &mut k.gpu,
+            &Material {
+                base_color: LinearStraight::new(0.0, 0.0, 0.0, 1.0),
+                emissive: [light; 3],
+                ..Material::default()
+            },
+        );
+        let mut f = frame(Post {
+            bloom: 1.0,
+            ..Post::NONE
+        });
+        f.clear_instances();
+        f.push_with(
+            Shape::Cube,
+            material,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(0.6),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+        k.draw(f)
+    };
+    let dim = glow_of(2.0);
+    let bright = glow_of(20.0);
+    assert!(red(&dim, 48, 48) > 240 && red(&bright, 48, 48) > 240);
+    // Off the cube the brighter one lights more of the black around it.
+    let lit = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 24).count();
+    assert!(
+        lit(&bright) > lit(&dim) + 200,
+        "{} pixels lit around the bright light, {} around the dim",
+        lit(&bright),
+        lit(&dim)
+    );
+    assert!(red(&bright, 48, 20) > red(&dim, 48, 20) + 8);
 }
 
 #[test]

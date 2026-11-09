@@ -91,7 +91,12 @@ pub fn sky_radiance(sky: &SkyUniforms, d: [f32; 3], disc: bool) -> [f32; 3] {
 pub fn shade_sky(frame: &FrameUniforms, sky: &SkyUniforms, ndc: [f32; 2]) -> [f32; 4] {
     let d = view_ray(&sky.inv_view_proj, ndc);
     let r = sky_radiance(sky, d, true);
-    let c = tonemap(r.map(|v| v * frame.camera[3]));
+    let m = r.map(|v| v * frame.camera[3]);
+    if frame.past_white() {
+        let m = m.map(|v| v.clamp(0.0, super::shade::PAST_WHITE));
+        return [m[0], m[1], m[2], 1.0];
+    }
+    let c = tonemap(m);
     [
         c[0].clamp(0.0, 1.0),
         c[1].clamp(0.0, 1.0),
