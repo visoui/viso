@@ -639,7 +639,8 @@ impl Default for CellBudget {
 /// after (a cell's batches are ordered Kit first). Made when the cell
 /// arrives or its removed boxes change. The Kit boxes draw as one retained
 /// group, uploaded once; until it is made, and while the budget holds the
-/// cell out, its proxy (a box a shape) draws in its place.
+/// cell out, its proxy (a box a column of its plan, [`hlod`]) draws in
+/// its place.
 #[derive(Debug)]
 struct CellDraw {
     cell: ResidentCell,
@@ -647,7 +648,7 @@ struct CellDraw {
     assets: Vec<Extracted>,
     /// The group of its shapes, made in the material it was made for.
     group: Option<(Arc<SceneGroup>, MaterialId)>,
-    /// A box around each shape's instances.
+    /// Its stand-in: a box a column of its plan ([`hlod`]).
     proxy: Vec<SceneInstance>,
     /// The bytes its group takes, and its centre, to rank it by distance.
     bytes: usize,
@@ -698,33 +699,21 @@ impl CellDraw {
                 });
             }
         }
-        let grey = LinearStraight::new(0.55, 0.55, 0.55, 1.0);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        // Each instance's world box and tint.
+        let mut boxes = Vec::new();
         for (_, all) in &draw.shapes {
-            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
             for i in all {
                 // A shape spans its unit box placed by the instance.
+                let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
                 for k in 0..3 {
                     let r = &i.rows[k];
                     let reach = r[0].abs() + r[1].abs() + r[2].abs();
-                    a[k] = a[k].min(r[3] - reach);
-                    b[k] = b[k].max(r[3] + reach);
+                    (a[k], b[k]) = (r[3] - reach, r[3] + reach);
+                    lo[k] = lo[k].min(a[k]);
+                    hi[k] = hi[k].max(b[k]);
                 }
-            }
-            let centre: [f32; 3] = core::array::from_fn(|k| (a[k] + b[k]) * 0.5);
-            let half: [f32; 3] = core::array::from_fn(|k| (b[k] - a[k]) * 0.5);
-            draw.proxy.push(affine(
-                &[
-                    [half[0], 0.0, 0.0],
-                    [0.0, half[1], 0.0],
-                    [0.0, 0.0, half[2]],
-                ],
-                centre,
-                grey,
-            ));
-            for k in 0..3 {
-                lo[k] = lo[k].min(a[k]);
-                hi[k] = hi[k].max(b[k]);
+                boxes.push((a, b, i.color));
             }
             draw.bytes += all.len() * SceneInstance::SIZE;
         }
@@ -734,6 +723,7 @@ impl CellDraw {
                 (lo[1] + hi[1]) * 0.5,
                 (lo[2] + hi[2]) * 0.5,
             );
+            draw.proxy = hlod(&boxes, lo, hi);
         }
         draw
     }
@@ -748,6 +738,71 @@ impl CellDraw {
         self.group = Some((group.clone(), material));
         group
     }
+}
+
+/// How many columns a side a cell's stand-in has.
+const HLOD_SIDE: usize = 6;
+
+/// A cell's stand-in from afar: its ground plan cut into `HLOD_SIDE` ×
+/// `HLOD_SIDE` columns, each a box around the instances whose centres fall
+/// in it, tinted their average tint by footprint; `boxes` are the cell's
+/// instances' world boxes (low and high corners) and tints, within `lo` and
+/// `hi`.
+fn hlod(
+    boxes: &[([f32; 3], [f32; 3], [f32; 4])],
+    lo: [f32; 3],
+    hi: [f32; 3],
+) -> Vec<SceneInstance> {
+    #[derive(Clone, Copy)]
+    struct Column {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        tint: [f32; 4],
+        weight: f32,
+    }
+    let empty = Column {
+        lo: [f32::MAX; 3],
+        hi: [f32::MIN; 3],
+        tint: [0.0; 4],
+        weight: 0.0,
+    };
+    let mut columns = [empty; HLOD_SIDE * HLOD_SIDE];
+    let span = |k: usize| (hi[k] - lo[k]).max(1e-3);
+    for (a, b, tint) in boxes {
+        let at = |k: usize| {
+            let t = ((a[k] + b[k]) * 0.5 - lo[k]) / span(k);
+            ((t * HLOD_SIDE as f32) as usize).min(HLOD_SIDE - 1)
+        };
+        let c = &mut columns[at(2) * HLOD_SIDE + at(0)];
+        for k in 0..3 {
+            c.lo[k] = c.lo[k].min(a[k]);
+            c.hi[k] = c.hi[k].max(b[k]);
+        }
+        let w = ((b[0] - a[0]) * (b[2] - a[2])).max(1e-4);
+        for k in 0..4 {
+            c.tint[k] += tint[k] * w;
+        }
+        c.weight += w;
+    }
+    columns
+        .iter()
+        .filter(|c| c.weight > 0.0)
+        .map(|c| {
+            let centre: [f32; 3] = core::array::from_fn(|k| (c.lo[k] + c.hi[k]) * 0.5);
+            let half: [f32; 3] = core::array::from_fn(|k| (c.hi[k] - c.lo[k]) * 0.5);
+            let t = c.tint.map(|v| v / c.weight);
+            SceneInstance {
+                rows: core::array::from_fn(|r| {
+                    let mut row = [0.0; 4];
+                    row[r] = half[r];
+                    row[3] = centre[r];
+                    row
+                }),
+                color: t,
+                motion: [0.0; 4],
+            }
+        })
+        .collect()
 }
 
 /// A glTF model a fill drew bodies with.
@@ -1690,9 +1745,11 @@ system Idle implements FixedUpdate {
             "the last fill made the last group"
         );
         let held = game.counters().gpu_bytes;
-        let shapes: usize = frame.groups().map(|g| g.batches().count()).sum();
         assert_eq!(held as usize, drawn(&frame) * SceneInstance::SIZE);
-        // Holding nothing, every cell draws its proxy: a box a shape.
+        // Holding nothing, every cell draws its proxy: a box a column.
+        let proxies: usize = scene.cells.iter().map(|c| c.proxy.len()).sum();
+        assert!(proxies > 0);
+        assert!(proxies <= scene.cells.len() * HLOD_SIDE * HLOD_SIDE);
         scene.set_budget(CellBudget {
             upload_bytes: usize::MAX,
             gpu_bytes: 0,
@@ -1701,7 +1758,7 @@ system Idle implements FixedUpdate {
         scene.invalidate();
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(frame.groups().count(), 0);
-        assert_eq!(drawn(&frame), shapes);
+        assert_eq!(drawn(&frame), proxies);
         // Past the proxy distance too, held or not.
         scene.set_budget(CellBudget {
             proxy_beyond: 0,
@@ -1710,7 +1767,38 @@ system Idle implements FixedUpdate {
         scene.invalidate();
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(frame.groups().count(), 0);
-        assert_eq!(drawn(&frame), shapes);
+        assert_eq!(drawn(&frame), proxies);
+    }
+
+    /// A cell's stand-in is a column a part of its plan the instances
+    /// fall in: two far apart keep their own boxes and tints, two side by
+    /// side merge into the box around both, tinted by footprint.
+    #[test]
+    fn a_cells_stand_in_is_a_box_a_column_tinted_by_footprint() {
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let (lo, hi) = ([0.0, 0.0, 0.0], [60.0, 4.0, 60.0]);
+        let apart = [
+            ([0.0, 0.0, 0.0], [2.0, 2.0, 2.0], red),
+            ([58.0, 0.0, 58.0], [60.0, 4.0, 60.0], blue),
+        ];
+        let boxes = hlod(&apart, lo, hi);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].color, red);
+        assert_eq!(boxes[0].rows[0][3], 1.0);
+        assert_eq!(boxes[1].color, blue);
+        assert_eq!(boxes[1].rows[1], [0.0, 2.0, 0.0, 2.0]);
+        // A wide red slab and a narrow blue post in one column.
+        let together = [
+            ([0.0, 0.0, 0.0], [3.0, 1.0, 3.0], red),
+            ([3.0, 0.0, 0.0], [4.0, 3.0, 1.0], blue),
+        ];
+        let boxes = hlod(&together, lo, hi);
+        assert_eq!(boxes.len(), 1);
+        let b = &boxes[0];
+        assert_eq!([b.rows[0][0], b.rows[1][1], b.rows[2][2]], [2.0, 1.5, 1.5]);
+        assert_eq!([b.rows[0][3], b.rows[1][3], b.rows[2][3]], [2.0, 1.5, 1.5]);
+        assert_eq!(b.color, [0.9, 0.0, 0.1, 1.0]);
     }
 
     /// The stage's lights light a lit view, a spot with its cone, and a
