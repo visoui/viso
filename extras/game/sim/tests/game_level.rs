@@ -408,6 +408,42 @@ system Setup implements Startup {
 /// A terrain bakes into a height tile in each cell it covers, sharing its
 /// edge samples with its neighbours and its surface with the Kit terrain's
 /// smooth one; a start places the same tiles.
+/// A sample's baked occlusion is the sky it sees: all of it on flat
+/// ground, less down a valley than up on its ridge, and less beside a box
+/// standing on it than away from it.
+#[test]
+fn a_terrain_bakes_the_sky_each_sample_sees() {
+    let side = 33u32;
+    let tile = |h: &dyn Fn(u32, u32) -> f32| {
+        let heights: Vec<f32> = (0..side * side).map(|k| h(k % side, k / side)).collect();
+        level::HeightTile::of_field(&heights, side, 1.0, [0.0, 0.0], 0..side, 0..side, 8.0)
+    };
+    let flat = tile(&|_, _| 0.0);
+    assert!(flat.occlusion.iter().all(|&o| o == 255));
+    // A valley along `z` at `x` = 16, its walls rising a metre a metre.
+    let valley = tile(&|i, _| (i as f32 - 16.0).abs());
+    let (floor, ridge) = (valley.occlusion(16, 16), valley.occlusion(0, 16));
+    assert!(floor < 0.8 && ridge > 0.95, "floor {floor}, ridge {ridge}");
+    // A wall half way up a slope sees the sky past the valley it faces.
+    assert!(valley.occlusion(8, 16) > floor);
+
+    let post = level::Bounds {
+        min: [15.5, 0.0, 15.5],
+        max: [16.5, 3.0, 16.5],
+    };
+    let shaded = flat.occlusion_by(&[post]);
+    let at = |i: u32, j: u32| shaded[(j * side + i) as usize];
+    assert!(at(17, 16) < 200, "beside it: {}", at(17, 16));
+    assert!(at(17, 16) < at(18, 16) && at(18, 16) < 255);
+    assert_eq!(at(25, 16), 255);
+    // Off the ground, it shades nothing.
+    let lamp = level::Bounds {
+        min: [15.5, 6.0, 15.5],
+        max: [16.5, 7.0, 16.5],
+    };
+    assert!(flat.occlusion_by(&[lamp]).iter().all(|&o| o == 255));
+}
+
 #[test]
 fn a_terrain_bakes_into_tiles_of_its_smooth_surface_by_cell() {
     let level = baked(HILLS, &mut BTreeMap::new()).level;

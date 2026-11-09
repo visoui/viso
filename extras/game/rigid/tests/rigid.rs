@@ -227,6 +227,7 @@ fn a_character_stands_on_a_static_cells_terrain() {
         heights,
         splat: vec![[255, 0, 0, 0]; (side * side) as usize],
         normals: vec![[0, 0]; (side * side) as usize],
+        occlusion: vec![255; (side * side) as usize],
         layers: viso_game::level::GROUND_LAYERS,
     };
     let cell = Arc::new(StaticCell {

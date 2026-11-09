@@ -5,9 +5,9 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading,
-    TILE_LIGHTS, add, cross, dither_keeps, dot, length, light_tile, normalize, scale, sub,
-    tile_light,
+    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
+    SHADOW_CASCADES, SPOT_SHADOWS, Shading, TILE_LIGHTS, add, cross, dither_keeps, dot, length,
+    light_tile, normalize, scale, sub, tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -86,6 +86,28 @@ impl Default for MeshFragment {
 }
 
 impl MeshFragment {
+    /// Its vertex color's alpha in `material`: one where the alpha is the
+    /// baked occlusion.
+    #[inline]
+    fn vertex_alpha(&self, material: &MaterialUniforms) -> f32 {
+        if material.flags() & MATERIAL_VERTEX_OCCLUSION != 0 {
+            1.0
+        } else {
+            self.vertex_color[3]
+        }
+    }
+
+    /// Its baked ambient occlusion in `material`: its vertex color's alpha
+    /// where the material says so, else one.
+    #[inline]
+    fn vertex_occlusion(&self, material: &MaterialUniforms) -> f32 {
+        if material.flags() & MATERIAL_VERTEX_OCCLUSION != 0 {
+            self.vertex_color[3]
+        } else {
+            1.0
+        }
+    }
+
     /// The texture coordinate map `k` of `material` reads (in texture slot
     /// order), with its two derivatives.
     #[inline]
@@ -457,7 +479,10 @@ pub fn shade_depth(
     }
     if material.alpha() == Alpha::Mask {
         let (uv, dx, dy) = f.uv_of(material, 0);
-        let a = tex.sample(0, uv, dx, dy)[3] * material.base_color[3] * f.vertex_color[3] * tint_a;
+        let a = tex.sample(0, uv, dx, dy)[3]
+            * material.base_color[3]
+            * f.vertex_alpha(material)
+            * tint_a;
         if a < material.mode[2] {
             return None;
         }
@@ -500,7 +525,9 @@ pub fn shade_mesh(
     };
     let factor = material.base_color;
     let texel = sample(0);
-    let mut base: [f32; 4] = core::array::from_fn(|i| texel[i] * factor[i] * f.vertex_color[i]);
+    let mut vertex = f.vertex_color;
+    vertex[3] = f.vertex_alpha(material);
+    let mut base: [f32; 4] = core::array::from_fn(|i| texel[i] * factor[i] * vertex[i]);
     let tint_a = f.color[3];
     if tint_a <= 0.0 {
         return None;
@@ -567,7 +594,9 @@ pub fn shade_mesh(
                 [0.0; 2],
             );
             let ambient_occlusion = 1.0 - frame.occlusion[0] * (1.0 - screen[0]);
-            let occlusion = (1.0 + params[3] * (sample(3)[0] - 1.0)) * ambient_occlusion;
+            let occlusion = (1.0 + params[3] * (sample(3)[0] - 1.0))
+                * ambient_occlusion
+                * f.vertex_occlusion(material);
             let glow = sample(4);
             let emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
 
@@ -858,6 +887,30 @@ mod tests {
         m.mode[1] = Alpha::Mask as u8 as f32;
         m.base_color[3] = 0.25;
         assert!(shade_depth(&fr, &m, &f, &Plain).is_none());
+    }
+
+    /// Under the vertex occlusion flag the vertex color's alpha occludes
+    /// the ambient light alone and covers nothing.
+    #[test]
+    fn a_vertex_occlusion_takes_the_ambient_light_and_no_coverage() {
+        let mut fr = frame();
+        fr.sh[0] = [1.0, 1.0, 1.0, 0.0];
+        let mut m = material(Shading::Lit);
+        m.mode[3] = MATERIAL_VERTEX_OCCLUSION as f32;
+        // Side on to the light: lit by the environment alone.
+        let mut f = fragment([0.0, 0.0, 1.0], [0.5; 2]);
+        let open = shade_mesh(&fr, &m, &f, &Plain).unwrap();
+        f.vertex_color[3] = 0.25;
+        let shut = shade_mesh(&fr, &m, &f, &Plain).unwrap();
+        assert!(
+            shut[0] < open[0] * 0.5 && shut[0] > 0.0,
+            "{shut:?} {open:?}"
+        );
+        assert_eq!(shut[3], open[3]);
+        // A mask does not cut by it.
+        m.mode[1] = Alpha::Mask as u8 as f32;
+        assert!(shade_mesh(&fr, &m, &f, &Plain).is_some());
+        assert!(shade_depth(&fr, &m, &f, &Plain).is_some());
     }
 
     #[test]

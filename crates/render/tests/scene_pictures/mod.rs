@@ -2,14 +2,18 @@
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a point
 //! and a casting spot light, through the bloom and FXAA, resolved over
-//! fills, and with the cube and sphere half dithered out.
+//! fills, with the cube and sphere half dithered out, and on ground of
+//! baked occlusion.
 
 #![allow(dead_code)]
 
+use std::sync::Arc;
 use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
+
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, Light, Post, SceneFrame, SceneSprite, Shape, Sky, instance,
+    AmbientOcclusion, Camera, Light, MaterialId, Post, SceneFrame, SceneGroup, SceneMesh,
+    SceneSprite, SceneVertex, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -33,10 +37,13 @@ pub struct LanePicture {
     pub fills: u32,
     /// The cube and the sphere half way through their fade.
     pub fading: bool,
+    /// The ground a mesh of vertex colors whose alpha is its baked
+    /// occlusion, in `MaterialId::BAKED`.
+    pub baked: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 7] {
+pub fn lane_pictures() -> [LanePicture; 8] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -52,6 +59,7 @@ pub fn lane_pictures() -> [LanePicture; 7] {
         post: Post::NONE,
         fills: 1,
         fading: false,
+        baked: false,
     };
     [
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
@@ -73,6 +81,10 @@ pub fn lane_pictures() -> [LanePicture; 7] {
         LanePicture {
             fading: true,
             ..picture("lane-fade", None, AmbientOcclusion::NONE, 3)
+        },
+        LanePicture {
+            baked: true,
+            ..picture("lane-baked", None, AmbientOcclusion::NONE, 3)
         },
     ]
 }
@@ -144,15 +156,47 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
             color(0.9, 0.8, 0.2),
         ),
     );
-    frame.push(
-        Shape::Plane,
-        instance(
-            vec3(0.0, -1.0, 0.0),
-            Quat::IDENTITY,
-            vec3(6.0, 1.0, 6.0),
-            color(0.3, 0.5, 0.3),
-        ),
-    );
+    if picture.baked {
+        // Open sky at the near corners, little under the far ones.
+        let corner = |x: f32, z: f32| SceneVertex {
+            position: [x, -1.0, z],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        };
+        let ground = Arc::new(SceneMesh::new(
+            vec![
+                corner(-3.0, -3.0),
+                corner(3.0, -3.0),
+                corner(-3.0, 3.0),
+                corner(3.0, 3.0),
+            ],
+            &[
+                [0.3, 0.5, 0.3, 0.1],
+                [0.3, 0.5, 0.3, 0.4],
+                [0.3, 0.5, 0.3, 1.0],
+                [0.3, 0.5, 0.3, 0.7],
+            ],
+            &[0, 2, 1, 1, 2, 3],
+        ));
+        let mut group = SceneGroup::new();
+        group.push_mesh(
+            &ground,
+            MaterialId::BAKED,
+            instance(Vec3::ZERO, Quat::IDENTITY, one, color(1.0, 1.0, 1.0)),
+        );
+        frame.push_group(&Arc::new(group));
+    } else {
+        frame.push(
+            Shape::Plane,
+            instance(
+                vec3(0.0, -1.0, 0.0),
+                Quat::IDENTITY,
+                vec3(6.0, 1.0, 6.0),
+                color(0.3, 0.5, 0.3),
+            ),
+        );
+    }
     frame.push_unlit(
         Shape::Cube,
         instance(

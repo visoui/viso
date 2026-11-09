@@ -4185,6 +4185,12 @@ if (in.fade < 1.0) {
         return float4(0.0);
     }
 }
+// A vertex color's alpha the baked ambient occlusion, the vertex opaque.
+float vertex_occlusion = 1.0;
+if ((bits & 128u) != 0u) {
+    vertex_occlusion = vertex_color.w;
+    vertex_color = float4(vertex_color.xyz, 1.0);
+}
 float4 base = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
     gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy)))
     * float4(material.base_color) * vertex_color;
@@ -4249,7 +4255,7 @@ if (mode.x > 1.5) {
         gradient2d(float2(0.0), float2(0.0))).x;
     float occlusion = (1.0 + params.w * (occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
         gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy))).x - 1.0))
-        * (1.0 - occ_params.x * (1.0 - screen_ao));
+        * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
     float3 emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
         gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz
         * float4(material.emissive).xyz;
@@ -4543,7 +4549,7 @@ const SCENE_EXTRA_DEPTH_FRAGMENT_BODY: &str = concat!(
     "\
 float4 mode = float4(material.mode);
 float2 uv_b = (uint(mode.w) & 4u) != 0u ? in.uv1 : in.uv;
-float vertex_alpha = in.vertex_alpha;
+float vertex_alpha = (uint(mode.w) & 128u) != 0u ? 1.0 : in.vertex_alpha;
 ",
     scene_depth_fragment!()
 );

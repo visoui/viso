@@ -16,7 +16,8 @@
 //! Meshes are the built-in [`Shape`]s, generated once on first use, ones
 //! uploaded with [`Renderer::create_scene_mesh`], or a glTF
 //! [`SceneModel`]'s. Each instance is drawn in a [`Material`]: the built-in
-//! [`MaterialId::LIT`] and [`MaterialId::UNLIT`], one made with
+//! [`MaterialId::LIT`], [`MaterialId::UNLIT`] and [`MaterialId::BAKED`]
+//! (lit, its vertex colors' alpha the baked ambient occlusion), one made with
 //! [`Renderer::create_scene_material`], or a model's own. Lit surfaces are
 //! shaded metallic-roughness by the frame's light and its [`Environment`],
 //! then tone mapped.
@@ -78,8 +79,12 @@ impl MaterialId {
     pub const UNLIT: MaterialId = MaterialId(1);
     /// A sprite's soft disc, blended.
     pub(crate) const SPRITE: MaterialId = MaterialId(2);
+    /// [`LIT`](Self::LIT) over a mesh whose vertex colors' alpha is each
+    /// vertex's baked ambient occlusion: the ambient light is occluded by
+    /// it, and the mesh is opaque. Baked ground's.
+    pub const BAKED: MaterialId = MaterialId(3);
     /// How many ids the built-ins take.
-    pub(crate) const BUILT_IN: u32 = 3;
+    pub(crate) const BUILT_IN: u32 = 4;
 
     /// The id's dense index.
     #[inline]

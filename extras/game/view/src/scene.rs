@@ -740,9 +740,15 @@ impl CellDraw {
             draw.bytes += n * SceneInstance::SIZE;
             draw.scatter.push((batch.reach, shapes));
         }
+        let occluders = if data.terrain.is_empty() {
+            Vec::new()
+        } else {
+            data.occluders()
+        };
         for tile in &data.terrain {
-            let near = Arc::new(terrain_mesh(tile, 1));
-            let far = Arc::new(terrain_mesh(tile, FAR_STRIDE));
+            let sky = tile.occlusion_by(&occluders);
+            let near = Arc::new(terrain_mesh(tile, &sky, 1));
+            let far = Arc::new(terrain_mesh(tile, &sky, FAR_STRIDE));
             draw.bytes += near.bytes() + SceneInstance::SIZE;
             draw.far_bytes += far.bytes() + SceneInstance::SIZE;
             draw.terrain.push(near);
@@ -799,7 +805,7 @@ impl CellDraw {
                 group.push_all(*shape, material, all);
             }
             for mesh in &self.terrain {
-                group.push_mesh(mesh, material, PLACED);
+                group.push_mesh(mesh, ground(material), PLACED);
             }
             groups.push(Arc::new(group));
         }
@@ -826,7 +832,7 @@ impl CellDraw {
             _ => {
                 let mut group = SceneGroup::new();
                 for mesh in &self.terrain_far {
-                    group.push_mesh(mesh, material, PLACED);
+                    group.push_mesh(mesh, ground(material), PLACED);
                 }
                 let group = Arc::new(group);
                 self.far = Some((group.clone(), material));
@@ -851,9 +857,20 @@ const PLACED: SceneInstance = SceneInstance {
 /// skips to the next.
 const FAR_STRIDE: u32 = 4;
 
+/// The material terrain draws in where the rest draws in `material`: lit
+/// ground takes its baked occlusion.
+fn ground(material: MaterialId) -> MaterialId {
+    if material == MaterialId::LIT {
+        MaterialId::BAKED
+    } else {
+        material
+    }
+}
+
 /// The mesh of `tile`, every `stride`th sample a side and its last: in the
-/// world, lit by the tile's normals and colored by its layers.
-fn terrain_mesh(tile: &HeightTile, stride: u32) -> SceneMesh {
+/// world, lit by the tile's normals, colored by its layers, its vertex
+/// colors' alpha the sky each sample sees (`sky`, in 255ths).
+fn terrain_mesh(tile: &HeightTile, sky: &[u8], stride: u32) -> SceneMesh {
     let along = |n: u32| {
         let mut at: Vec<u32> = (0..n).step_by(stride.max(1) as usize).collect();
         if at.last() != Some(&(n - 1)) {
@@ -873,7 +890,9 @@ fn terrain_mesh(tile: &HeightTile, stride: u32) -> SceneMesh {
                 uv: [p[0], p[2]],
                 tangent: [1.0, 0.0, 0.0, 1.0],
             });
-            colors.push(tile.color(i, j));
+            let mut color = tile.color(i, j);
+            color[3] = f32::from(sky[(j * tile.columns + i) as usize]) / 255.0;
+            colors.push(color);
         }
     }
     // Split as the tile is, so the ground drawn is the ground stood on.
@@ -2132,6 +2151,7 @@ system Idle implements FixedUpdate {
             heights: (0..n).map(|k| (k % 7) as f32 * 0.1).collect(),
             splat: vec![[0, 0, 255, 0]; n],
             normals: vec![[0, 0]; n],
+            occlusion: vec![255; n],
             layers: viso_game::level::GROUND_LAYERS,
         };
         game.world().load_static(
@@ -2151,6 +2171,12 @@ system Idle implements FixedUpdate {
         let mut frame = SceneFrame::new();
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(meshes(&frame), [n]);
+        // Lit ground takes its baked occlusion.
+        let materials: Vec<MaterialId> = frame
+            .groups()
+            .flat_map(|g| g.meshes().map(|(_, m, _)| m))
+            .collect();
+        assert_eq!(materials, [MaterialId::BAKED]);
         let mesh = frame
             .groups()
             .next()

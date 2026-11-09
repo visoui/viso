@@ -705,7 +705,8 @@ pub struct MaterialUniforms {
     pub params: [f32; 4],
     /// The [`Shading`] code, the [`Alpha`] code, the alpha cutoff of a
     /// masked material, and the [`MATERIAL_NORMAL_MAP`],
-    /// [`MATERIAL_DOUBLE_SIDED`] and [`MATERIAL_UV1`] flags.
+    /// [`MATERIAL_DOUBLE_SIDED`], [`MATERIAL_UV1`] and
+    /// [`MATERIAL_VERTEX_OCCLUSION`] flags.
     pub mode: [f32; 4],
 }
 
@@ -838,6 +839,10 @@ pub const MATERIAL_DOUBLE_SIDED: u32 = 2;
 /// reads the second texture coordinate set where `MATERIAL_UV1 << k` is
 /// set. A mesh without one reads the first in its place.
 pub const MATERIAL_UV1: u32 = 4;
+/// [`MaterialUniforms::mode`]`[3]` flag: the vertex color's alpha is the
+/// vertex's baked ambient occlusion, which the ambient light takes, and the
+/// vertex is opaque.
+pub const MATERIAL_VERTEX_OCCLUSION: u32 = 128;
 
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per

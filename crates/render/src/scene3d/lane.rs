@@ -9,8 +9,9 @@ use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, Inl
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MAX_JOINTS, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS,
-    SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms, VertexExtra,
+    MATERIAL_NORMAL_MAP, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, PostUniforms, SHADOW_CASCADES,
+    SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms,
+    VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -1395,11 +1396,14 @@ impl SceneLane {
         let mut sprite = lit;
         sprite.mode[0] = Shading::Sprite as u8 as f32;
         sprite.mode[1] = Alpha::Blend as u8 as f32;
+        let mut baked = lit;
+        baked.mode[3] = MATERIAL_VERTEX_OCCLUSION as f32;
         let sampler = SamplerDesc::LINEAR_CLAMP;
         for (id, uniforms) in [
             (MaterialId::LIT, lit),
             (MaterialId::UNLIT, unlit),
             (MaterialId::SPRITE, sprite),
+            (MaterialId::BAKED, baked),
         ] {
             let m = self.material_on_device(backend, &uniforms, [None; 5], sampler);
             self.materials[id.index()] = Some(m);

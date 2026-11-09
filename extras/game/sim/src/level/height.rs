@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use viso_ende::{DecodeError, Decoder, Encoder};
 
 use super::Bounds;
+use super::light::{CONTACT_REACH, contact_visibility, horizon_visibility};
 
 /// The layers a height tile's ground is painted with.
 pub const LAYERS: usize = 4;
@@ -31,6 +32,10 @@ pub struct HeightTile {
     /// field's heights, so neighbouring tiles shade their shared edge
     /// alike ([`normal`](Self::normal) unpacks it).
     pub normals: Vec<[i8; 2]>,
+    /// Each sample's baked ambient occlusion in 255ths of the sky it sees:
+    /// past the whole field's rises (what stands on it takes more,
+    /// [`occlusion_by`](Self::occlusion_by)).
+    pub occlusion: Vec<u8>,
     /// The layers' colors, straight linear RGBA.
     pub layers: [[f32; 4]; LAYERS],
 }
@@ -91,6 +96,7 @@ impl HeightTile {
             heights: Vec::with_capacity((columns * n_rows) as usize),
             splat: Vec::new(),
             normals: Vec::new(),
+            occlusion: Vec::new(),
             layers: GROUND_LAYERS,
         };
         for j in rows.clone() {
@@ -108,9 +114,14 @@ impl HeightTile {
             heights: Vec::new(),
             splat: Vec::new(),
             normals: Vec::new(),
+            occlusion: Vec::new(),
             layers: GROUND_LAYERS,
         };
         let at = |i: u32, j: u32| heights[(j.min(side - 1) * side + i.min(side - 1)) as usize];
+        let within = |i: i32, j: i32| {
+            (i >= 0 && j >= 0 && (i as u32) < side && (j as u32) < side)
+                .then(|| heights[(j as u32 * side + i as u32) as usize])
+        };
         for j in rows {
             for i in cols.clone() {
                 let n = whole.normal_by(at, i, j);
@@ -118,6 +129,8 @@ impl HeightTile {
                 tile.splat.push(ground_splat(n[1], t));
                 let unit = |v: f32| (v * 127.0).round().clamp(-127.0, 127.0) as i8;
                 tile.normals.push([unit(n[0]), unit(n[2])]);
+                let sky = horizon_visibility(within, spacing, i, j, n);
+                tile.occlusion.push((sky * 255.0 + 0.5) as u8);
             }
         }
         tile
@@ -306,6 +319,41 @@ impl HeightTile {
         n.map(|v| v / len)
     }
 
+    /// The fraction of the sky sample `(i, j)` sees.
+    #[inline]
+    pub fn occlusion(&self, i: u32, j: u32) -> f32 {
+        f32::from(self.occlusion[(j * self.columns + i) as usize]) / 255.0
+    }
+
+    /// Each sample's fraction of the sky, in 255ths, with what `occluders`
+    /// standing on the ground beside it take of it.
+    pub fn occlusion_by(&self, occluders: &[Bounds]) -> Vec<u8> {
+        let end = self.end();
+        // Only those within the tile or the widest reach of it.
+        let near: Vec<&Bounds> = occluders
+            .iter()
+            .filter(|b| {
+                b.max[0] >= self.origin[0] - CONTACT_REACH
+                    && b.max[2] >= self.origin[1] - CONTACT_REACH
+                    && b.min[0] <= end[0] + CONTACT_REACH
+                    && b.min[2] <= end[1] + CONTACT_REACH
+            })
+            .collect();
+        let mut out = self.occlusion.clone();
+        if near.is_empty() {
+            return out;
+        }
+        for j in 0..self.rows {
+            for i in 0..self.columns {
+                let p = self.point(i, j);
+                let open = near.iter().fold(1.0, |v, b| v * contact_visibility(p, b));
+                let k = (j * self.columns + i) as usize;
+                out[k] = (f32::from(out[k]) * open + 0.5) as u8;
+            }
+        }
+        out
+    }
+
     /// The color of sample `(i, j)`: its layers' colors by its weights.
     pub fn color(&self, i: u32, j: u32) -> [f32; 4] {
         let w = self.splat[(j * self.columns + i) as usize];
@@ -346,6 +394,7 @@ impl HeightTile {
             .iter()
             .flatten()
             .for_each(|&v| enc.write_u8(v as u8));
+        self.occlusion.iter().for_each(|&v| enc.write_u8(v));
         self.layers.iter().flatten().for_each(|&v| enc.write_f32(v));
     }
 
@@ -380,6 +429,10 @@ impl HeightTile {
         for _ in 0..n {
             normals.push([dec.read_u8()? as i8, dec.read_u8()? as i8]);
         }
+        let mut occlusion = Vec::with_capacity(n);
+        for _ in 0..n {
+            occlusion.push(dec.read_u8()?);
+        }
         let mut layers = [[0.0; 4]; LAYERS];
         for v in layers.iter_mut().flatten() {
             *v = dec.read_f32()?;
@@ -392,6 +445,7 @@ impl HeightTile {
             heights,
             splat,
             normals,
+            occlusion,
             layers,
         })
     }

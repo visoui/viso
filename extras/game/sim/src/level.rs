@@ -33,6 +33,7 @@ use crate::world::Bundle;
 
 mod bake;
 mod height;
+mod light;
 
 #[cfg(feature = "std")]
 pub use bake::bake_module;
@@ -44,7 +45,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 5;
+pub(crate) const BAKE_VERSION: u64 = 6;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,6 +185,14 @@ impl ScatterBatch {
         })
     }
 
+    /// The box holding `item`, turned by its yaw.
+    pub fn item_bounds(&self, item: &ScatterItem) -> Bounds {
+        let (sin, cos) = item.yaw.sin_cos();
+        let (sin, cos) = (sin.abs(), cos.abs());
+        let [x, y, z] = self.half.map(|h| h * item.scale);
+        Bounds::around(item.at, [cos * x + sin * z, y, sin * x + cos * z])
+    }
+
     /// Whether items of `model` at `half` within `reach` draw with its own.
     fn draws_as(&self, model: Model, half: [f32; 3], reach: f32) -> bool {
         self.model == model
@@ -287,6 +296,16 @@ impl StaticCell {
         let mut cell = self.clone();
         cell.terrain.extend(tiles);
         cell
+    }
+
+    /// The boxes of what stands on its terrain, shading it: its boxes and
+    /// its scattered copies' ([`HeightTile::occlusion_by`]).
+    pub fn occluders(&self) -> Vec<Bounds> {
+        let mut out: Vec<Bounds> = self.boxes.iter().map(StaticBox::bounds).collect();
+        for batch in &self.scatter {
+            out.extend(batch.items.iter().map(|i| batch.item_bounds(i)));
+        }
+        out
     }
 
     /// The highest of its terrain over the rectangle `lo..hi` in `x` and

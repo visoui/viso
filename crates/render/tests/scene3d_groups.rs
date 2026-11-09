@@ -409,3 +409,54 @@ fn a_group_draws_the_mesh_it_owns_by_its_vertex_colors() {
         "{first:?}"
     );
 }
+
+/// Ground in [`MaterialId::BAKED`] is darker where its vertex colors' alpha,
+/// its baked occlusion, is low, and opaque all over.
+#[test]
+fn baked_ground_darkens_where_its_vertices_see_little_sky() {
+    use viso_render::scene3d::{MaterialId, SceneMesh, SceneVertex};
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let vertices = vec![
+        corner(-2.0, -2.0),
+        corner(2.0, -2.0),
+        corner(-2.0, 2.0),
+        corner(2.0, 2.0),
+    ];
+    // Open sky at -x, a tenth of it at +x.
+    let (open, shut) = ([0.6, 0.6, 0.6, 1.0], [0.6, 0.6, 0.6, 0.1]);
+    let mesh = Arc::new(SceneMesh::new(
+        vertices,
+        &[open, shut, open, shut],
+        &[0, 2, 1, 1, 2, 3],
+    ));
+    let draw = |material| {
+        let mut group = SceneGroup::new();
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        group.push_mesh(
+            &mesh,
+            material,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+        );
+        let group = Arc::new(group);
+        let mut k = Kit::new();
+        let mut f = frame(Shadows::default());
+        f.push_group(&group);
+        k.r.swap_scene(SLOT, &mut f);
+        let px = k.present(1);
+        (at(&px, 28, 60), at(&px, 68, 60))
+    };
+    let (left, right) = draw(MaterialId::BAKED);
+    let sum = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    assert!(sum(left) > sum(right) + 12, "{left:?} {right:?}");
+    // Lit, the same vertices draw alike across: the alpha is no occlusion.
+    let (lit_left, lit_right) = draw(MaterialId::LIT);
+    assert!(
+        sum(lit_left).abs_diff(sum(lit_right)) < 6,
+        "{lit_left:?} {lit_right:?}"
+    );
+}
