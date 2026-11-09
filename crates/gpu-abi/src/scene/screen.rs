@@ -121,7 +121,7 @@ fn ndc_of(uv: [f32; 2]) -> [f32; 2] {
 }
 
 /// The world point at clip-space `ndc` and depth `z`.
-fn unproject(m: &[f32; 16], ndc: [f32; 2], z: f32) -> [f32; 3] {
+pub(super) fn unproject(m: &[f32; 16], ndc: [f32; 2], z: f32) -> [f32; 3] {
     let p: [f32; 4] =
         core::array::from_fn(|i| m[i] * ndc[0] + m[4 + i] * ndc[1] + m[8 + i] * z + m[12 + i]);
     [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
@@ -129,7 +129,7 @@ fn unproject(m: &[f32; 16], ndc: [f32; 2], z: f32) -> [f32; 3] {
 
 /// The view's clip depth at target coordinate `uv`, from its packed
 /// `1 - z` in texture slot 6; `0.0` where nothing was drawn.
-fn view_depth(tex: &dyn SceneTextures, uv: [f32; 2]) -> f32 {
+pub(super) fn view_depth(tex: &dyn SceneTextures, uv: [f32; 2]) -> f32 {
     1.0 - unpack_depth(tex.sample(6, uv, [0.0; 2], [0.0; 2]))
 }
 

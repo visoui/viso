@@ -200,6 +200,99 @@ fn a_brighter_light_past_white_glows_farther() {
     assert!(red(&bright, 48, 20) > red(&dim, 48, 20) + 8);
 }
 
+/// The white cube turned on black, seen from `eye`.
+fn seen_from(post: Post, eye: Vec3) -> SceneFrame {
+    let mut f = frame(post);
+    f.camera.eye = eye;
+    f
+}
+
+#[test]
+fn taa_smooths_a_still_edge_over_fills() {
+    let taa = Post {
+        taa: true,
+        ..Post::NONE
+    };
+    let mut plain = Kit::new();
+    let sharp = plain.draw(frame(Post::NONE));
+    let mut resolved = Kit::new();
+    let first = resolved.draw(frame(taa));
+    let mut soft = first.clone();
+    for _ in 0..16 {
+        soft = resolved.draw(frame(taa));
+    }
+    assert!(
+        between(&soft) > between(&sharp) + 20,
+        "{} edge pixels in between, {} without",
+        between(&soft),
+        between(&sharp)
+    );
+    // The middle of the cube and the corner of the background as they were.
+    for (x, y) in [(48, 48), (2, 2)] {
+        assert!(red(&soft, x, y).abs_diff(red(&sharp, x, y)) <= 2);
+    }
+    // A fill more changes the converged picture little.
+    let again = resolved.draw(frame(taa));
+    let moved = again
+        .chunks(4)
+        .zip(soft.chunks(4))
+        .filter(|(a, b)| a[2].abs_diff(b[2]) > 24)
+        .count();
+    assert!(moved < 20, "{moved} pixels flicker");
+}
+
+#[test]
+fn taa_follows_a_moving_camera_without_a_ghost() {
+    let taa = Post {
+        taa: true,
+        ..Post::NONE
+    };
+    let (from, to) = (vec3(0.0, 0.0, 5.0), vec3(1.5, 0.0, 5.0));
+    let mut moving = Kit::new();
+    for _ in 0..12 {
+        moving.draw(seen_from(taa, from));
+    }
+    let after = moving.draw(seen_from(taa, to));
+    let mut still = Kit::new();
+    let mut settled = Vec::new();
+    for _ in 0..12 {
+        settled = still.draw(seen_from(taa, to));
+    }
+    // Off the edges, where the settled picture is flat, they agree: no copy
+    // of the cube where it was.
+    let flat = |x: u32, y: u32| {
+        let near: Vec<u8> = (x.saturating_sub(1)..=(x + 1).min(W - 1))
+            .flat_map(|x| (y.saturating_sub(1)..=(y + 1).min(H - 1)).map(move |y| (x, y)))
+            .map(|(x, y)| red(&settled, x, y))
+            .collect();
+        near.iter().max().unwrap() - near.iter().min().unwrap() < 24
+    };
+    let ghost = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| flat(x, y) && red(&after, x, y).abs_diff(red(&settled, x, y)) > 24)
+        .count();
+    assert!(
+        ghost < 4,
+        "{ghost} pixels off the settled picture away from its edges"
+    );
+    // And its edges are near the settled ones: the history followed the
+    // camera, so it still holds their smoothing (read where the camera
+    // was, it would be a copy of other edges).
+    let edges: Vec<(u32, u32)> = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| !flat(x, y))
+        .collect();
+    let off: u32 = edges
+        .iter()
+        .map(|&(x, y)| u32::from(red(&after, x, y).abs_diff(red(&settled, x, y))))
+        .sum();
+    let mean = off / edges.len() as u32;
+    assert!(
+        mean < 50,
+        "edge pixels {mean} off the settled ones on average"
+    );
+}
+
 #[test]
 fn a_frame_without_a_chain_draws_as_before_and_lets_it_go() {
     let mut k = Kit::new();

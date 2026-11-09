@@ -912,6 +912,15 @@ pub(crate) fn fit_view(view_proj: &Mat4, used: [u32; 2], allocated: [u32; 2]) ->
     fit.mul(view_proj)
 }
 
+/// `view_proj` moved by `jitter` pixels of a target `allocated` pixels
+/// large, `y` down.
+pub(crate) fn jitter_view(view_proj: &Mat4, jitter: [f32; 2], allocated: [u32; 2]) -> Mat4 {
+    let mut shift = Mat4::IDENTITY;
+    shift.v[12] = 2.0 * jitter[0] / allocated[0] as f32;
+    shift.v[13] = -2.0 * jitter[1] / allocated[1] as f32;
+    shift.mul(view_proj)
+}
+
 /// The six planes of a clip volume, each `[a, b, c, d]` with the inside
 /// where `a x + b y + c z + d >= 0`.
 #[derive(Debug, Clone, Copy)]

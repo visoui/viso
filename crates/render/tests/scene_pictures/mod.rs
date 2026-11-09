@@ -1,7 +1,8 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a point
-//! and a casting spot light, and through the bloom and FXAA.
+//! and a casting spot light, through the bloom and FXAA, and resolved
+//! over fills.
 
 #![allow(dead_code)]
 
@@ -28,10 +29,12 @@ pub struct LanePicture {
     pub lights: bool,
     /// What the picture goes through once drawn.
     pub post: Post,
+    /// How many fills it is drawn over, each a frame of its own.
+    pub fills: u32,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 5] {
+pub fn lane_pictures() -> [LanePicture; 6] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -45,6 +48,7 @@ pub fn lane_pictures() -> [LanePicture; 5] {
         tolerance,
         lights: false,
         post: Post::NONE,
+        fills: 1,
     };
     [
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
@@ -57,6 +61,11 @@ pub fn lane_pictures() -> [LanePicture; 5] {
         LanePicture {
             post: Post::GLOW,
             ..picture("lane-post", None, AmbientOcclusion::NONE, 4)
+        },
+        LanePicture {
+            post: Post::TEMPORAL,
+            fills: 3,
+            ..picture("lane-taa", None, AmbientOcclusion::NONE, 4)
         },
     ]
 }
@@ -134,22 +143,12 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         ));
     }
     let slot = SceneSlot(0);
-    r.swap_scene(slot, &mut frame);
     let rect = Rect {
         x: 0.0,
         y: 0.0,
         w: side,
         h: side,
     };
-    r.upload(
-        gpu,
-        &[Primitive::Scene(SceneDraw {
-            rect,
-            slot,
-            revision: 1,
-            mask: None,
-        })],
-    );
     let target = gpu.create_texture(&TextureDesc {
         width: SIDE,
         height: SIDE,
@@ -157,6 +156,19 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         render_target: true,
         label: "lane",
     });
-    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
+    for fill in 1..=picture.fills.max(1) {
+        let mut next = frame.clone();
+        r.swap_scene(slot, &mut next);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(fill),
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
+    }
     target
 }

@@ -1,5 +1,5 @@
-//! What a scene's picture goes through once drawn: a bloom of what is
-//! brighter than a threshold, then FXAA. The picture is drawn into a target
+//! What a scene's picture goes through once drawn: a temporal resolve, a
+//! bloom of what is brighter than a threshold, then FXAA. The picture is drawn into a target
 //! of its own, downsampled into a chain of half-size levels (the first
 //! keeping only what blooms), upsampled back level by level, each averaged
 //! with the downsample of its size, and the last pass reads the picture,
@@ -10,6 +10,13 @@
 //! the light, by luminance, so a threshold of `0.9` blooms what is about as
 //! bright as white and more the brighter it is. Elsewhere the picture is
 //! tone mapped as it is drawn and the bloom is of the curve's light.
+//!
+//! With TAA each fill draws the picture jittered by a sub-pixel step of a
+//! Halton (2, 3) sequence, and the resolve blends it into a history of the
+//! fills before: each pixel's surface, by the view's depth, is looked up
+//! where it was a fill ago, so the camera may move; what moved on its own
+//! or came into view is held to the picture's neighbourhood. The chain past
+//! it reads the resolved picture.
 
 use viso_gpu::scene::PostUniforms;
 
@@ -29,6 +36,9 @@ pub struct Post {
     pub knee: f32,
     /// Smooths the picture's edges with FXAA.
     pub fxaa: bool,
+    /// Smooths the picture's edges over fills: each drawn jittered and
+    /// blended into the ones before.
+    pub taa: bool,
 }
 
 impl Post {
@@ -37,6 +47,7 @@ impl Post {
         threshold: 0.8,
         knee: 0.2,
         fxaa: false,
+        taa: false,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -45,11 +56,19 @@ impl Post {
         threshold: 0.9,
         knee: 0.1,
         fxaa: true,
+        taa: false,
+    };
+
+    /// [`GLOW`](Self::GLOW) smoothed over fills rather than by FXAA.
+    pub const TEMPORAL: Post = Post {
+        fxaa: false,
+        taa: true,
+        ..Post::GLOW
     };
 
     /// Whether the picture goes through a pass at all.
     pub fn on(&self) -> bool {
-        self.blooms() || self.fxaa
+        self.blooms() || self.fxaa || self.taa
     }
 
     pub(crate) fn blooms(&self) -> bool {
@@ -65,6 +84,29 @@ impl Default for Post {
 
 /// The output of a step: the scene's target.
 pub(crate) const OUTPUT: usize = usize::MAX;
+/// The history the resolve writes this fill, which the chain past it reads.
+pub(crate) const RESOLVED: usize = usize::MAX - 1;
+/// The history the resolve read, written the fill before.
+pub(crate) const PREVIOUS: usize = usize::MAX - 2;
+
+/// How much of each fill's picture the resolve keeps.
+pub(crate) const TAA_KEEP: f32 = 0.1;
+
+/// The sub-pixel jitter of fill `n`, in pixels within `[-0.5, 0.5)`: the
+/// Halton (2, 3) sequence over eight fills.
+pub(crate) fn jitter(n: u32) -> [f32; 2] {
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let i = n % 8 + 1;
+    [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+}
 
 /// What a step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +114,7 @@ pub(crate) enum StepKind {
     Down,
     Up,
     Last,
+    Taa,
 }
 
 /// One pass of the chain, by index into its textures: 0 the picture, then
@@ -85,9 +128,31 @@ pub(crate) struct Step {
     pub(crate) target: usize,
 }
 
-/// The chain's textures past the picture, and its passes: down
-/// [`BLOOM_LEVELS`] levels and back up when it blooms, then the last pass.
-pub(crate) fn steps(blooms: bool) -> (usize, Vec<Step>) {
+/// The chain's textures past the picture, and its passes: the resolve
+/// with TAA, down [`BLOOM_LEVELS`] levels and back up when it blooms, then
+/// the last pass; past the resolve the chain reads its [`RESOLVED`].
+pub(crate) fn steps(blooms: bool, taa: bool) -> (usize, Vec<Step>) {
+    let (extra, mut steps) = bloom_steps(blooms);
+    if taa {
+        for s in &mut steps {
+            if s.source == 0 {
+                s.source = RESOLVED;
+            }
+        }
+        steps.insert(
+            0,
+            Step {
+                kind: StepKind::Taa,
+                source: 0,
+                second: Some(PREVIOUS),
+                target: RESOLVED,
+            },
+        );
+    }
+    (extra, steps)
+}
+
+fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
     let mut steps = Vec::new();
     if !blooms {
         steps.push(Step {
@@ -128,7 +193,7 @@ pub(crate) fn steps(blooms: bool) -> (usize, Vec<Step>) {
 /// The level of texture `t` of the chain: 0 the picture, `k + 1` the
 /// downsample `k` and the upsample the size of it.
 pub(crate) fn level(t: usize) -> u32 {
-    if t == 0 || t == OUTPUT {
+    if t == 0 || t >= PREVIOUS {
         0
     } else if t <= BLOOM_LEVELS {
         t as u32
@@ -167,7 +232,7 @@ pub(crate) fn uniforms(
     let [cx, cy] = step.second.map_or([1.0; 2], bound);
     let flag = match step.kind {
         StepKind::Down => step.source == 0,
-        StepKind::Up => false,
+        StepKind::Up | StepKind::Taa => false,
         StepKind::Last => post.fxaa,
     };
     let strength = if step.kind == StepKind::Last && step.second.is_some() {
@@ -198,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(true);
+        let (extra, chain) = steps(true, false);
         assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
         assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
         for s in &chain {
@@ -210,6 +275,7 @@ mod tests {
                     assert_eq!(level(s.second.unwrap()), to, "{s:?}");
                 }
                 StepKind::Last => assert_eq!(level(s.second.unwrap()), 1),
+                StepKind::Taa => unreachable!(),
             }
         }
         // Each texture is written before it is read.
@@ -219,12 +285,37 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(false).1.len(), 1);
+        assert_eq!(steps(false, false).1.len(), 1);
+    }
+
+    #[test]
+    fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
+        for blooms in [false, true] {
+            let (_, chain) = steps(blooms, true);
+            assert_eq!(chain[0].kind, StepKind::Taa);
+            assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
+            assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
+            assert!(chain[1..].iter().any(|s| s.source == RESOLVED));
+        }
+    }
+
+    #[test]
+    fn the_jitter_covers_the_pixel_within_eight_fills() {
+        let all: Vec<[f32; 2]> = (0..8).map(jitter).collect();
+        assert!(all.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
+        for (i, a) in all.iter().enumerate() {
+            assert!(all[i + 1..].iter().all(|b| a != b), "{all:?}");
+        }
+        let mean = all
+            .iter()
+            .fold([0.0; 2], |m, j| [m[0] + j[0] / 8.0, m[1] + j[1] / 8.0]);
+        assert!(mean.iter().all(|v| v.abs() < 0.1), "{mean:?}");
+        assert_eq!(jitter(8), jitter(0));
     }
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(true);
+        let (_, chain) = steps(true, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
         assert_eq!(u.texel[0], 1.0 / 128.0);

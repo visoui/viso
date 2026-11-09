@@ -110,11 +110,16 @@ pub enum SceneProgram {
     /// The scene's last pass ([`shade_post`]): its picture (slot 7)
     /// anti-aliased by FXAA when asked, the bloom (slot 5) added.
     Post = 13,
+    /// The temporal resolve ([`shade_taa`]): the jittered picture (slot 7)
+    /// blended into the history (slot 5), reprojected by the view's depth
+    /// (slot 6, [`pack_depth`]ed `1 - z`) and held to the picture's
+    /// neighbourhood. Uniform slot 1 holds the [`TaaUniforms`].
+    Taa = 14,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 14] = [
+    pub const ALL: [SceneProgram; 15] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -129,6 +134,7 @@ impl SceneProgram {
         SceneProgram::BloomDown,
         SceneProgram::BloomUp,
         SceneProgram::Post,
+        SceneProgram::Taa,
     ];
 
     /// The vertex layout it reads.
@@ -192,6 +198,7 @@ impl SceneProgram {
                 | SceneProgram::BloomDown
                 | SceneProgram::BloomUp
                 | SceneProgram::Post
+                | SceneProgram::Taa
         )
     }
 
@@ -772,6 +779,25 @@ pub struct PostUniforms {
     pub bound: [f32; 4],
 }
 
+/// The temporal resolve's uniform block, uniform slot 1 of a
+/// [`SceneProgram::Taa`] draw. 160 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct TaaUniforms {
+    /// Clip to world space of this frame without its jitter, column-major:
+    /// a texel's depth is unprojected by it.
+    pub inv_view_proj: [f32; 16],
+    /// World to clip space of the frame before, without its jitter.
+    pub prev_view_proj: [f32; 16],
+    /// One texel of the targets in their coordinates, then the largest
+    /// coordinates holding the picture.
+    pub texel: [f32; 4],
+    /// How much of this frame's picture is kept, `1.0` where the history
+    /// is new; `1.0` when the picture is past white, so the blend weighs
+    /// each by its brightness; then unused.
+    pub params: [f32; 4],
+}
+
 /// How a material colors its fragments: [`MaterialUniforms::mode`]`[0]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
@@ -885,6 +911,7 @@ as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 112);
 as_bytes!(PostUniforms, 48);
+as_bytes!(TaaUniforms, 160);
 
 impl SceneInstance {
     /// `p`, a point of the mesh, in the world.
@@ -995,7 +1022,7 @@ mod post;
 mod screen;
 mod shade;
 
-pub use post::{shade_bloom_down, shade_bloom_up, shade_post};
+pub use post::{shade_bloom_down, shade_bloom_up, shade_post, shade_taa};
 pub use screen::{shade_ao, shade_ao_blur, shade_sky, sky_radiance};
 
 pub use shade::{

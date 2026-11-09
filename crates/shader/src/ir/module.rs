@@ -1569,6 +1569,52 @@ const SCENE_POST: IrBlock = IrBlock {
     ],
 };
 
+/// The temporal resolve's uniform block, `taa`:
+/// `viso_gpu_abi::scene::TaaUniforms`, its matrices as four columns each.
+const SCENE_TAA: IrBlock = IrBlock {
+    name: "taa",
+    struct_name: "TaaBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+    ],
+};
+
+/// The temporal resolve's resources past the frame's: its block, the
+/// history in texture slot 5 and the picture in slot 7 through the linear
+/// sampler, the view's depth in slot 6 through the nearest.
+static SCENE_TAA_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_TAA],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "second_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["unread_samp0", "linear_samp", "point_samp"],
+};
+
 /// The post passes' resources past the frame's: their block, and what
 /// they read in texture slots 7 and 5 through the linear sampler.
 static SCENE_POST_BINDINGS: SceneBindings = SceneBindings {
@@ -1750,6 +1796,19 @@ pub fn scene_bloom_up_ir() -> ShaderIr {
     )
 }
 
+/// The temporal resolve (`viso_gpu_abi::scene::SceneProgram::Taa`), as
+/// `viso_gpu_abi::scene::shade_taa` computes it.
+pub fn scene_taa_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_TAA_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_TAA_HELPERS,
+        SCENE_TAA_FRAGMENT_BODY,
+    )
+}
+
 /// The scene's last pass (`viso_gpu_abi::scene::SceneProgram::Post`):
 /// FXAA and the bloom, as `viso_gpu_abi::scene::shade_post` computes them.
 pub fn scene_post_ir() -> ShaderIr {
@@ -1820,7 +1879,7 @@ pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 13] {
+pub fn scene_program_irs() -> [ShaderIr; 14] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -1835,6 +1894,7 @@ pub fn scene_program_irs() -> [ShaderIr; 13] {
         scene_bloom_down_ir(),
         scene_bloom_up_ir(),
         scene_post_ir(),
+        scene_taa_ir(),
     ]
 }
 
@@ -3502,7 +3562,11 @@ if (float4(u.ambient).w > 0.5) {
 }
 return float4(clamp(tonemap(m), 0.0, 1.0), 1.0);";
 
-const SCENE_AO_HELPERS: &str = "\
+/// Reading the view's packed depth back into the world, shared by the
+/// occlusion and the temporal resolve.
+macro_rules! scene_depth_helpers {
+    () => {
+        "\
 // The depth a packed texel holds: 24 bits, the most significant byte in red.
 static inline float unpack_depth(float4 t) {
     float3 b = floor(t.xyz * 255.0 + 0.5);
@@ -3514,13 +3578,22 @@ static inline float unpack_depth(float4 t) {
 static inline float3 unproject(float4 i0, float4 i1, float4 i2, float4 i3, float2 ndc, float z) {
     float4 p = i0 * ndc.x + i1 * ndc.y + i2 * z + i3;
     return p.xyz / p.w;
+}"
+    };
 }
+
+const SCENE_TAA_HELPERS: &str = scene_depth_helpers!();
+
+const SCENE_AO_HELPERS: &str = concat!(
+    scene_depth_helpers!(),
+    "
 
 // Smoothstep over [0, 1].
 static inline float ramp(float t) {
     float c = clamp(t, 0.0, 1.0);
     return c * c * (3.0 - 2.0 * c);
-}";
+}"
+);
 
 const SCENE_AO_FRAGMENT_BODY: &str = "\
 float4 i0 = float4(ao.inv_view_proj0);
@@ -3692,6 +3765,96 @@ if (pp.w > 0.5) {
     keep = min(max(soft, bright - pp.x), 4.0) / max(bright, 0.00001);
 }
 return float4(c.x * keep, c.y * keep, c.z * keep, 1.0);";
+
+const SCENE_TAA_FRAGMENT_BODY: &str = "\
+float4 texel = float4(taa.texel);
+float4 params = float4(taa.params);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 t = texel.xy;
+float2 b = texel.zw;
+
+// This frame's picture and its 3x3 neighbourhood's bounds.
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 lo = c;
+float4 hi = c;
+float4 n = c;
+// The nearest depth about it, so an edge moves with what is in front.
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float2 at = uv;
+at = uv + t * float2(-1.0, -1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(0.0, -1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(1.0, -1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(-1.0, 0.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(1.0, 0.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(-1.0, 1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(0.0, 1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+at = uv + t * float2(1.0, 1.0);
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+lo = min(lo, n);
+hi = max(hi, n);
+z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+
+// Where the surface was a frame ago; the sky, where nothing was drawn, far.
+z = max(z, 0.000001);
+float3 p = unproject(float4(taa.inv_view_proj0), float4(taa.inv_view_proj1),
+    float4(taa.inv_view_proj2), float4(taa.inv_view_proj3), ndc, z);
+float4 q = float4(taa.prev_view_proj0) * p.x + float4(taa.prev_view_proj1) * p.y
+    + float4(taa.prev_view_proj2) * p.z + float4(taa.prev_view_proj3);
+float keep = params.x;
+float2 was = uv;
+if (q.w > 0.000001) {
+    float2 qn = q.xy / q.w;
+    was = float2(qn.x * 0.5 + 0.5, 0.5 - qn.y * 0.5);
+} else {
+    keep = 1.0;
+}
+if (was.x < 0.0 || was.y < 0.0 || was.x > b.x + t.x || was.y > b.y + t.y) {
+    keep = 1.0;
+}
+// A new history holds nothing to read.
+float4 h = c;
+if (keep < 1.0) {
+    h = clamp(second_tex.sample(linear_samp, min(max(was, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), lo, hi);
+}
+
+// Past white each weighed by its brightness, so a lone bright texel does
+// not flicker.
+float wc = keep;
+float wh = 1.0 - keep;
+if (params.y > 0.5) {
+    wc = wc / (1.0 + (c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722));
+    wh = wh / (1.0 + (h.x * 0.2126 + h.y * 0.7152 + h.z * 0.0722));
+}
+return (c * wc + h * wh) / max(wc + wh, 0.000001);";
 
 const SCENE_BLOOM_UP_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

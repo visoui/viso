@@ -364,6 +364,9 @@ fn each_device_draws_what_the_cpu_raster_draws() {
         }
     }
 
+    // Every picture on every device is drawn, and written out when asked,
+    // before any is judged.
+    let mut failed = Vec::new();
     for picture in lane_pictures() {
         let (name, side) = (picture.name, SIDE);
         let lane = Lane(picture);
@@ -377,13 +380,15 @@ fn each_device_draws_what_the_cpu_raster_draws() {
                 }
             }
             let off = differing(&cpu, &px, picture.tolerance);
-            assert!(
-                off * 100 < (side * side) as usize,
-                "{name}: {off} of {} pixels differ on {device}",
-                side * side
-            );
+            if off * 100 >= (side * side) as usize {
+                failed.push(format!(
+                    "{name}: {off} of {} pixels differ on {device}",
+                    side * side
+                ));
+            }
         }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// A cube over a ground slab, lit from up and to the left, seen from the

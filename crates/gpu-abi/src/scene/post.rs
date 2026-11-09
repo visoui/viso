@@ -1,10 +1,12 @@
-//! The scene's post passes as the CPU raster runs them: the bloom's
-//! downsamples and upsamples, then FXAA and the bloom over the picture.
+//! The scene's post passes as the CPU raster runs them: the temporal
+//! resolve, the bloom's downsamples and upsamples, then FXAA and the bloom
+//! over the picture.
 //! Each covers its target with one triangle and computes these
 //! expressions per fragment, as every backend's program does, in the same
 //! order.
 
-use super::{PostUniforms, SceneTextures, tonemap};
+use super::screen::{unproject, view_depth};
+use super::{PostUniforms, SceneTextures, TaaUniforms, tonemap};
 
 /// The target coordinate of clip-space `ndc`, `y` down.
 #[inline]
@@ -153,6 +155,74 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     [rgb[0], rgb[1], rgb[2], a]
 }
 
+/// The temporal resolve at clip-space `ndc`: this frame's jittered picture
+/// (texture slot 7) blended into the history (slot 5) where the surface the
+/// view's depth (slot 6) holds was a frame ago, by the nearest depth of its
+/// 3×3 neighbourhood so an edge moves with what is in front of it; the
+/// history first held
+/// inside the picture's 3×3 neighbourhood so what moved or appeared does
+/// not linger. Past white each is weighed by `1 / (1 + luminance)`, so a
+/// lone bright texel does not flicker.
+pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let t = [taa.texel[0], taa.texel[1]];
+    let b = [taa.texel[2], taa.texel[3]];
+    let c = tap(tex, 7, uv, b);
+    let (mut lo, mut hi) = (c, c);
+    // The nearest depth about it, so an edge moves with what is in front.
+    let mut z = view_depth(tex, uv);
+    for (x, y) in [
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (-1.0, 0.0),
+        (1.0, 0.0),
+        (-1.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+    ] {
+        let at = [uv[0] + x * t[0], uv[1] + y * t[1]];
+        let n = tap(tex, 7, at, b);
+        for i in 0..4 {
+            lo[i] = lo[i].min(n[i]);
+            hi[i] = hi[i].max(n[i]);
+        }
+        z = z.max(view_depth(tex, at));
+    }
+    // Where nothing was drawn the sky is far: a point along the view ray.
+    let z = z.max(0.000001);
+    let p = unproject(&taa.inv_view_proj, ndc, z);
+    let m = &taa.prev_view_proj;
+    let q: [f32; 4] =
+        core::array::from_fn(|i| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
+    let mut keep = taa.params[0];
+    let mut was = uv;
+    if q[3] > 0.000001 {
+        was = uv_of([q[0] / q[3], q[1] / q[3]]);
+    } else {
+        keep = 1.0;
+    }
+    if was[0] < 0.0 || was[1] < 0.0 || was[0] > b[0] + t[0] || was[1] > b[1] + t[1] {
+        keep = 1.0;
+    }
+    // A new history holds nothing to read.
+    let mut h = c;
+    if keep < 1.0 {
+        h = tap(tex, 5, was, b);
+        for i in 0..4 {
+            h[i] = h[i].clamp(lo[i], hi[i]);
+        }
+    }
+    let (mut wc, mut wh) = (keep, 1.0 - keep);
+    if taa.params[1] > 0.5 {
+        let luminance = |v: [f32; 4]| v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+        wc /= 1.0 + luminance(c);
+        wh /= 1.0 + luminance(h);
+    }
+    let w = 1.0 / (wc + wh).max(0.000001);
+    core::array::from_fn(|i| (c[i] * wc + h[i] * wh) * w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +244,77 @@ mod tests {
             let v = if uv[0] + uv[1] * 0.3 > 0.65 { 1.0 } else { 0.0 };
             [v, v, v, 1.0]
         }
+    }
+
+    /// A picture in slot 7 (an edge, or one color), a history of one color
+    /// in slot 5 and the view's depth at half way in slot 6.
+    struct Frames {
+        edge: bool,
+        picture: [f32; 4],
+        history: [f32; 4],
+    }
+
+    impl SceneTextures for Frames {
+        fn sample(&self, slot: usize, uv: [f32; 2], dx: [f32; 2], dy: [f32; 2]) -> [f32; 4] {
+            match slot {
+                7 if self.edge => Edge.sample(slot, uv, dx, dy),
+                7 => self.picture,
+                5 => self.history,
+                _ => crate::scene::pack_depth(0.5),
+            }
+        }
+    }
+
+    fn taa(prev_x: f32) -> TaaUniforms {
+        let mut identity = [0.0; 16];
+        for i in 0..4 {
+            identity[i * 5] = 1.0;
+        }
+        let mut prev = identity;
+        prev[12] = prev_x;
+        TaaUniforms {
+            inv_view_proj: identity,
+            prev_view_proj: prev,
+            texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
+            params: [0.1, 0.0, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn the_resolve_keeps_the_history_within_the_neighbourhood_and_drops_it_off_screen() {
+        // A still view over an edge: the history's gray lies within the
+        // neighbourhood, so it is mostly kept.
+        let edge = Frames {
+            edge: true,
+            picture: [0.0; 4],
+            history: [0.5, 0.5, 0.5, 1.0],
+        };
+        let at = [0.0, 0.0];
+        let c = Edge.sample(7, uv_of(at), [0.0; 2], [0.0; 2]);
+        let out = shade_taa(&taa(0.0), at, &edge);
+        assert!(
+            (out[0] - (c[0] * 0.1 + 0.45)).abs() < 1e-5,
+            "{out:?} of {c:?}"
+        );
+        // A flat field: a history unlike it is held to it.
+        let flat = Frames {
+            edge: false,
+            picture: [0.2, 0.4, 0.6, 1.0],
+            history: [1.0, 0.0, 1.0, 1.0],
+        };
+        let out = shade_taa(&taa(0.0), [0.0, 0.0], &flat);
+        assert!(
+            out.iter()
+                .zip(flat.picture)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+        // Where the surface was off screen a frame ago, this frame alone.
+        let fresh = Frames {
+            history: [0.3; 4],
+            ..flat
+        };
+        let out = shade_taa(&taa(3.0), [0.0, 0.0], &fresh);
+        assert_eq!(out, fresh.picture);
     }
 
     fn post(params: [f32; 4]) -> PostUniforms {

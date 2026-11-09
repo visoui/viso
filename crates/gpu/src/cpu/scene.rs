@@ -19,9 +19,9 @@ use crate::resource::{
 use crate::scene::{
     AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, PostUniforms, SAMPLER_SLOTS,
     SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex, SkyUniforms,
-    TEXTURE_SAMPLERS, TEXTURE_SLOTS, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao,
+    TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao,
     shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_mesh, shade_post,
-    shade_sky, skin_vertex,
+    shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -164,6 +164,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= PostUniforms::SIZE).then(|| PostUniforms::read_from(bytes))
     }
 
+    /// The temporal resolve's block, uniform slot 1 of its draw.
+    fn taa(&self) -> Option<TaaUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= TaaUniforms::SIZE).then(|| TaaUniforms::read_from(bytes))
+    }
+
     /// The joint palette's rows, uniform slot 2.
     fn palette(&self) -> Vec<[f32; 4]> {
         let bytes = self.uniforms[2].unwrap_or(&[]);
@@ -273,6 +279,12 @@ pub(super) fn run<P: Px>(
         } else {
             PostUniforms::default()
         };
+        let taa = if program == SceneProgram::Taa {
+            let Some(taa) = bound.taa() else { continue };
+            taa
+        } else {
+            TaaUniforms::default()
+        };
         let draw = Draw {
             pipe,
             frame: &frame,
@@ -280,6 +292,7 @@ pub(super) fn run<P: Px>(
             sky: &sky,
             ao: &ao,
             post: &post,
+            taa: &taa,
             bound: &bound,
             program,
             scissor: scissor(cmd, target.width, target.height),
@@ -367,6 +380,8 @@ struct Draw<'a> {
     ao: &'a AoUniforms,
     /// The post passes' block, for theirs.
     post: &'a PostUniforms,
+    /// The temporal resolve's block, for its.
+    taa: &'a TaaUniforms,
     bound: &'a Bound<'a>,
     program: SceneProgram,
     scissor: [u32; 4],
@@ -590,6 +605,7 @@ fn shade(
         SceneProgram::BloomDown => Some(shade_bloom_down(draw.post, ndc, draw.bound)),
         SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
         SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),
+        SceneProgram::Taa => Some(shade_taa(draw.taa, ndc, draw.bound)),
         p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),
         _ => shade_mesh(draw.frame, draw.material, &fragment, draw.bound),
     }
