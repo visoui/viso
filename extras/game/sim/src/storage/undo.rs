@@ -161,6 +161,26 @@ pub struct Txn<'a> {
     store: &'a mut Store,
     log: &'a mut UndoLog,
     stamp: Stamp,
+    /// The page the last row write went to, the store's own and stamped:
+    /// the next write to it skips the checks that made it so.
+    last: Option<Written>,
+}
+
+/// A page of a column a transaction has written, and its row stamps. Holds
+/// while the transaction swaps no page: nothing else reaches the store
+/// while it is held.
+#[derive(Clone, Copy)]
+struct Written {
+    t: u32,
+    column: u32,
+    p: u32,
+    shift: u32,
+    size: u32,
+    /// Whether the page is logged whole, so a row write logs nothing.
+    paged: bool,
+    records: *mut u8,
+    /// Null when the column is not tracked.
+    stamps: *mut Stamp,
 }
 
 impl Store {
@@ -171,6 +191,7 @@ impl Store {
             store: self,
             log,
             stamp,
+            last: None,
         }
     }
 
@@ -182,6 +203,7 @@ impl Store {
             store: self,
             log,
             stamp,
+            last: None,
         }
     }
 }
@@ -201,9 +223,46 @@ impl<'a> Txn<'a> {
     /// when its column is tracked: a caller writes only a record that
     /// changes.
     fn row_for_write(&mut self, t: u32, column: usize, row: u32) -> *mut u8 {
+        if let Some(w) = self.last
+            && w.t == t
+            && w.column == column as u32
+            && w.p == row >> w.shift
+        {
+            let r = (row & ((1 << w.shift) - 1)) as usize;
+            let size = w.size as usize;
+            // SAFETY: the page and its stamps are the store's own, live and
+            // unshared while the transaction swaps no page; row `r` is a
+            // written record of `size` bytes, a tracked stamp page has room
+            // for every row.
+            unsafe {
+                let dst = w.records.add(r * size);
+                let stamps = (!w.stamps.is_null()).then(|| w.stamps.add(r));
+                if !w.paged {
+                    let at = self.log.bytes.len();
+                    self.log
+                        .bytes
+                        .extend_from_slice(core::slice::from_raw_parts(dst, size));
+                    self.log.entries.push(Undo::Row {
+                        table: t,
+                        column: column as u32,
+                        row,
+                        at: at as u32,
+                        size: size as u32,
+                        row_stamp: stamps.map(|s| *s),
+                        // The first write stamped the page.
+                        page: self.stamp,
+                    });
+                }
+                if let Some(s) = stamps {
+                    s.write(self.stamp);
+                }
+                return dst;
+            }
+        }
         let table = &self.store.tables[t as usize];
         let (p, r) = table.split(row);
         let size = table.meta.columns[column].1 as usize;
+        let shift = table.meta.shift;
         let key = (t, column as u32, p as u32);
         let stamp = self.stamp;
         let log = &mut *self.log;
@@ -243,12 +302,28 @@ impl<'a> Txn<'a> {
                 });
             }
         }
+        let records = col.page_mut(p, stamp).ptr_mut();
+        let stamps = match col.tracked {
+            true => {
+                let stamps = col.stamps.get_mut(p).write(stamp).ptr_mut().cast::<Stamp>();
+                // SAFETY: a stamp page has room for every row.
+                unsafe { stamps.add(r).write(stamp) };
+                stamps
+            }
+            false => core::ptr::null_mut(),
+        };
+        self.last = Some(Written {
+            t,
+            column: column as u32,
+            p: p as u32,
+            shift,
+            size: size as u32,
+            paged: log.is_paged(key),
+            records,
+            stamps,
+        });
         // SAFETY: row `r` of the page.
-        let dst = unsafe { col.page_mut(p, stamp).ptr_mut().add(r * size) };
-        if col.tracked {
-            col.mark(p, r, stamp);
-        }
-        dst
+        unsafe { records.add(r * size) }
     }
 
     /// Sets `id`'s `c` to the record `bytes`; false if `id` lacks it or the
@@ -503,6 +578,7 @@ impl<'a> Txn<'a> {
         c: ComponentId,
         mut row: impl FnMut(EntityId, *const u8, *mut u8) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.last = None;
         let store = &*self.store;
         let stamp = self.stamp;
         let layout = store.registry.layout(c);
@@ -628,6 +704,7 @@ impl<'a> Txn<'a> {
         run: impl FnOnce(&[UpdatePage]) -> Result<(), E>,
     ) -> Result<(), E> {
         assert!(reads.len() <= MAX_COLUMNS && writes.len() <= MAX_COLUMNS);
+        self.last = None;
         let store = &*self.store;
         let stamp = self.stamp;
         let pool = &store.pool;
@@ -789,9 +866,11 @@ impl<'a> Txn<'a> {
         self.log.entries.len()
     }
 
-    /// The store as written so far.
+    /// The store as written so far. A clone of it shares the pages written,
+    /// so the next write checks its page again.
     #[cfg(test)]
-    pub(crate) fn store(&self) -> &Store {
+    pub(crate) fn store(&mut self) -> &Store {
+        self.last = None;
         self.store
     }
 

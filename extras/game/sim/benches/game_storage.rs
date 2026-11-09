@@ -271,18 +271,19 @@ fn bench(c: &mut Criterion) {
     }
     let pos = s.component::<Pos>().unwrap();
     let mut log = UndoLog::new();
-    for abort in [false, true] {
-        let name = if abort {
-            "txn/write_1k_abort"
-        } else {
-            "txn/write_1k_commit"
-        };
+    // Each write changes its row: a record written unchanged is no write.
+    for (name, step, n, abort) in [
+        ("txn/write_1k_commit", 100, 1000, false),
+        ("txn/write_1k_abort", 100, 1000, true),
+        ("txn/write_seq_10k_commit", 1, 10_000, false),
+    ] {
         c.bench_function(name, |b| {
             b.iter(|| {
                 stamp += 1;
+                let x = stamp as f32;
                 let mut txn = s.transaction(&mut log, Stamp(stamp));
-                for &id in ids.iter().step_by(100) {
-                    txn.set_field(id, pos, 0, Vec3::new(1.0, 2.0, 3.0));
+                for &id in ids.iter().step_by(step).take(n) {
+                    txn.set_field(id, pos, 0, Vec3::new(x, 2.0, 3.0));
                 }
                 match abort {
                     true => txn.abort(),

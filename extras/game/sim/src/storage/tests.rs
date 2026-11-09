@@ -714,6 +714,42 @@ fn a_write_to_a_shared_page_logs_the_page_once_and_aborts_whole() {
 }
 
 #[test]
+fn writes_to_the_page_last_written_log_each_row_and_abort_in_order() {
+    let mut s = Store::new();
+    let ids: Vec<_> = (0..3000).map(|i| s.spawn(pos(i as f32))).collect();
+    let p = s.component::<Pos>().unwrap();
+    s.track(p);
+    let before = s.hash();
+    let encoded = s.encode();
+    let mut log = UndoLog::new();
+    // Rows of one page, then another, then back, one row twice.
+    let order = [3usize, 4, 3, 2000, 2001, 5, 3];
+    let mut txn = s.transaction(&mut log, Stamp(20));
+    for (k, &i) in order.iter().enumerate() {
+        assert!(txn.set_field(ids[i], p, 0, Vec3::new(-(k as f32) - 1.0, 0.0, 0.0)));
+    }
+    assert_eq!(txn.logged(), order.len());
+    txn.abort();
+    assert_eq!(s.hash(), before);
+    assert_eq!(s.encode(), encoded);
+    assert_eq!(changed(&s, 19), Vec::<f32>::new());
+    let mut txn = s.transaction(&mut log, Stamp(21));
+    for (k, &i) in order.iter().enumerate() {
+        assert!(txn.set_field(ids[i], p, 0, Vec3::new(-(k as f32) - 1.0, 0.0, 0.0)));
+    }
+    txn.commit();
+    // The last write to each row stands, and each row written is stamped.
+    let x = |i: usize| s.get::<Pos>(ids[i]).unwrap().at.x;
+    assert_eq!(
+        [x(3), x(4), x(2000), x(2001), x(5)],
+        [-7.0, -2.0, -4.0, -5.0, -6.0]
+    );
+    let mut stamped = changed(&s, 20);
+    stamped.sort_by(f32::total_cmp);
+    assert_eq!(stamped, [-7.0, -6.0, -5.0, -4.0, -2.0]);
+}
+
+#[test]
 fn an_update_that_fails_writes_nothing() {
     let (mut s, _) = churned();
     let p = s.component::<Pos>().unwrap();
