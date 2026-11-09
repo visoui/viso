@@ -1,5 +1,5 @@
-//! `cargo xtask check-benches`: the gate on the frame's hot paths, the work
-//! tree against another commit on the same machine.
+//! `cargo xtask check-benches`: the gate on the frame's and the game's hot
+//! paths, the work tree against another commit on the same machine.
 //!
 //! ```text
 //! cargo xtask check-benches --against <rev> [--rounds <n>] [--tolerance <percent>]
@@ -24,12 +24,32 @@ use std::process::{Command, ExitCode};
 use crate::frame_tax::median_ns;
 use crate::worktree::Worktree;
 
-/// The benches held: the package and its bench targets.
-const BENCHES: &[(&str, &[&str])] = &[
-    ("viso", &["frame_loop", "list_scroll", "paint_scale"]),
+/// The benches held: the package and its bench targets, each with the
+/// criterion filter of the benchmarks held (every one when empty).
+const BENCHES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "viso",
+        &[("frame_loop", ""), ("list_scroll", ""), ("paint_scale", "")],
+    ),
     (
         "viso-ui",
-        &["reactive_binding", "grid_layout", "large_list"],
+        &[
+            ("reactive_binding", ""),
+            ("grid_layout", ""),
+            ("large_list", ""),
+        ],
+    ),
+    // Query iteration, the row loops' kernels and cursors, and a restore
+    // that hashes no static cell again.
+    (
+        "viso-game",
+        &[
+            (
+                "game_ecs",
+                "4_systems_in_place|vs_for_native|vs_for_branchy_native|vs_for_cursor_native",
+            ),
+            ("game_baseline", "restore"),
+        ],
     ),
 ];
 
@@ -162,11 +182,11 @@ fn check(o: &Options) -> Result<(), String> {
     for round in 0..o.rounds {
         let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
         for &(package, benches) in BENCHES {
-            for bench in benches {
+            for &(bench, filter) in benches {
                 eprintln!("check-benches: round {}, {package} {bench}", round + 1);
                 let mut got = [Medians::new(), Medians::new()];
                 for side in order {
-                    got[side] = run(o, &sides[side], package, bench)?;
+                    got[side] = run(o, &sides[side], package, bench, filter)?;
                 }
                 let [base, head] = got;
                 rounds.add(base, head);
@@ -194,9 +214,15 @@ fn check(o: &Options) -> Result<(), String> {
     }
 }
 
-/// Runs `bench` of `package` on `side` and reads each of its benchmarks'
-/// medians.
-fn run(o: &Options, side: &Side<'_>, package: &str, bench: &str) -> Result<Medians, String> {
+/// Runs the benchmarks of `bench` of `package` that `filter` matches on
+/// `side` and reads each one's median.
+fn run(
+    o: &Options,
+    side: &Side<'_>,
+    package: &str,
+    bench: &str,
+    filter: &str,
+) -> Result<Medians, String> {
     let _ = std::fs::remove_dir_all(&side.home);
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     let measure = o.measure_s.to_string();
@@ -206,6 +232,7 @@ fn run(o: &Options, side: &Side<'_>, package: &str, bench: &str) -> Result<Media
         .args(["bench", "-p", package, "--bench", bench])
         .args(["--", "--noplot", "--save-baseline", "gate"])
         .args(["--measurement-time", &measure, "--warm-up-time", &warm_up])
+        .args((!filter.is_empty()).then_some(filter))
         .env("CARGO_TARGET_DIR", &side.target)
         .env("CRITERION_HOME", &side.home);
     let status = command

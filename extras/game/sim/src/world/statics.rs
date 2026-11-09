@@ -221,6 +221,8 @@ pub(crate) struct StaticLibrary {
     /// set or came without being resident, each once. A resolve checks a
     /// few.
     candidates: alloc::collections::VecDeque<u64>,
+    /// The cells' data hashed so far.
+    hashed: u64,
 }
 
 /// The candidates a resolve checks at most: what bounds its cost whatever
@@ -286,7 +288,7 @@ impl GameWorld {
     /// a revision names it resident or a snapshot of one holds it. Between ticks, as a host loads content, or
     /// in a Simulation hook, which a fault undoes.
     pub fn load_static(&self, cell: StaticCellKey, data: Arc<StaticCell>) {
-        let hash = data.hash();
+        let hash = self.hash_static(&data);
         self.statics.borrow_mut().cells.insert(hash, data);
         let resident = ResidentCell {
             cell,
@@ -324,8 +326,21 @@ impl GameWorld {
     /// without making it resident: what a revision restored from elsewhere
     /// finds.
     pub(crate) fn hold_static(&self, data: Arc<StaticCell>) {
-        let hash = data.hash();
+        let hash = self.hash_static(&data);
         self.hold_static_hashed(hash, data);
+    }
+
+    /// `data`'s hash, counted.
+    fn hash_static(&self, data: &StaticCell) -> u64 {
+        self.statics.borrow_mut().hashed += 1;
+        data.hash()
+    }
+
+    /// How many times the world has hashed static cell data: once for each
+    /// cell loaded or streamed in. A restore takes its snapshot's hashes and
+    /// hashes nothing.
+    pub fn static_hashes(&self) -> u64 {
+        self.statics.borrow().hashed
     }
 
     /// [`hold_static`](Self::hold_static) of data whose hash is known: a

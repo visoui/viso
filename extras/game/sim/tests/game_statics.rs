@@ -344,3 +344,23 @@ fn the_world_lets_go_of_static_data_nothing_names_or_holds() {
             .all(|c| c.0 == Some((2, 0)))
     );
 }
+
+#[test]
+fn a_restore_takes_its_snapshots_static_hashes_and_hashes_nothing() {
+    let mut game = new_game();
+    game.world().load_static(Some((0, 0)), floor(5000));
+    assert_eq!(game.world().static_hashes(), 1);
+    game.step(60);
+    let standing = game.snapshot();
+    let decoded = GameSnapshot::decode(&standing.encode()).expect("decodes");
+    for _ in 0..8 {
+        assert!(game.world().unload_static(Some((0, 0))));
+        game.step(2);
+        game.restore(&standing);
+        game.restore(&decoded);
+    }
+    // Each restore held the floor under the hash its snapshot names.
+    assert_eq!(game.world().static_hashes(), 1);
+    game.step(30);
+    assert_eq!(height(&game), 0.9);
+}
