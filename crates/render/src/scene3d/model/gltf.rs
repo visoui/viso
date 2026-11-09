@@ -14,12 +14,12 @@ use viso_ende::JsonValue;
 use viso_math::{Mat4, Quat, Vec3, vec3};
 
 use super::geometry;
-use super::mips::{self, ImageKind};
 use super::{
     AlphaMode, Channel, ChannelPath, Interpolation, ModelAnimation, ModelAsset, ModelImage,
     ModelMaterial, ModelMesh, ModelNode, ModelPrimitive, ModelRig, ModelSkin, ModelTexture,
     TextureRef, Trs, Wrap,
 };
+use viso_image::mips::{self, ImageKind};
 
 /// Why an asset did not decode as a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +98,7 @@ pub(super) fn decode(
                 .and_then(|t| textures.get(t.texture as usize))
                 .and_then(|t| t.image);
             if let Some(slot) = image.and_then(|i| kinds.get_mut(i as usize))
-                && slot.is_none_or(|k| precedence(kind) < precedence(k))
+                && slot.is_none_or(|k| kind.precedence() < k.precedence())
             {
                 *slot = Some(kind);
             }
@@ -106,7 +106,9 @@ pub(super) fn decode(
     }
     for (image, kind) in images.iter_mut().zip(kinds) {
         image.kind = kind.unwrap_or_default();
-        image.mips = mips::chain(&image.rgba, image.width, image.height, image.kind);
+        if image.encoded.is_none() {
+            image.mips = mips::chain(&image.rgba, image.width, image.height, image.kind);
+        }
     }
     let mut meshes = doc.meshes(materials.len())?;
     // A normal map needs tangents: build them where the file has none,
@@ -163,15 +165,6 @@ pub(super) fn decode(
         textures,
         images,
     })
-}
-
-/// Which use of an image its mip chain is built for, lowest first.
-fn precedence(kind: ImageKind) -> u8 {
-    match kind {
-        ImageKind::Color => 0,
-        ImageKind::Normal => 1,
-        ImageKind::Data => 2,
-    }
 }
 
 /// The JSON text and the binary chunk of `bytes`.
@@ -667,6 +660,21 @@ impl<'a> Doc<'a> {
 
     fn images(&self, resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Vec<ModelImage> {
         let decode = |bytes: &[u8]| {
+            // An image a build converted: its chain as encoded.
+            if viso_image::texture::is_mipped(bytes) {
+                let m = viso_image::texture::read_mipped(bytes).ok()?;
+                return Some(ModelImage {
+                    width: m.width,
+                    height: m.height,
+                    rgba: Vec::new(),
+                    kind: ImageKind::Color,
+                    mips: Vec::new(),
+                    encoded: Some(super::EncodedImage {
+                        format: m.format,
+                        levels: m.levels.iter().map(|l| l.to_vec()).collect(),
+                    }),
+                });
+            }
             viso_image::raster::decode_straight(bytes)
                 .ok()
                 .map(|image| ModelImage {
@@ -675,6 +683,7 @@ impl<'a> Doc<'a> {
                     rgba: image.rgba,
                     kind: ImageKind::Color,
                     mips: Vec::new(),
+                    encoded: None,
                 })
         };
         array(self.root, "images")
@@ -700,6 +709,7 @@ impl<'a> Doc<'a> {
                     rgba: Vec::new(),
                     kind: ImageKind::Color,
                     mips: Vec::new(),
+                    encoded: None,
                 })
             })
             .collect()

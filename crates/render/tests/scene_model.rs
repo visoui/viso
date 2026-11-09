@@ -539,6 +539,54 @@ fn a_map_reads_the_texture_coordinate_set_it_names() {
     }
 }
 
+#[test]
+fn a_converted_models_texture_draws_as_its_picture_does() {
+    use viso_image::codec::Effort;
+    use viso_image::convert::{Plan, Quality, Sampler};
+    const S: [u32; 2] = [64, 64];
+    // 8×8: red on the left half, green on the right.
+    let bgra: Vec<u8> = (0..64)
+        .flat_map(|i| if i % 8 < 4 { [0, 0, 255, 255] } else { [0, 255, 0, 255] })
+        .collect();
+    let png = viso_image::snapshot::Image::from_bgra8(8, 8, &bgra).to_png();
+    let bytes = square([1.0; 4], None, Some((&png, 1)), false);
+    for sampler in [Sampler::Bc, Sampler::Astc, Sampler::Etc2] {
+        let plan = Plan {
+            sampler,
+            quality: Quality::High,
+            format: None,
+            surface: None,
+            effort: Effort::Fast,
+        };
+        let (converted, done) = viso_image::glb::convert_glb(&bytes, &plan).unwrap();
+        assert_eq!((done.images, done.kept), (1, 0), "{sampler:?}");
+        let asset = ModelAsset::decode_embedded(&converted).unwrap();
+        let image = &asset.images[0];
+        let encoded = image.encoded.as_ref().expect("converted");
+        assert!(image.rgba.is_empty() && image.mips.is_empty());
+        // 8, 4, 2, 1.
+        assert_eq!(encoded.levels.len(), 4, "{sampler:?}");
+        let name = format!("model-converted-{sampler:?}");
+        let px = front_views(&asset, S, Some(SQUARE), &name);
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 24);
+        let (left, right) = (rgb_at(&px, S[0], 20, 32), rgb_at(&px, S[0], 44, 32));
+        assert!(near(left, [255, 0, 0]), "{name}: {left:?}");
+        assert!(near(right, [0, 255, 0]), "{name}: {right:?}");
+        // Converted again, it is the same file.
+        assert_eq!(viso_image::glb::convert_glb(&bytes, &plan).unwrap().0, converted);
+    }
+    // A lossless build leaves it as written.
+    let lossless = Plan {
+        sampler: Sampler::Bc,
+        quality: Quality::Lossless,
+        format: None,
+        surface: None,
+        effort: Effort::Fast,
+    };
+    let (same, done) = viso_image::glb::convert_glb(&bytes, &lossless).unwrap();
+    assert_eq!((same == bytes, done.images, done.kept), (true, 0, 1));
+}
+
 /// Draws every model in `VISO_GLTF_SAMPLES` from its front on the CPU
 /// raster and on the Metal device, which must agree, into PNGs under
 /// `VISO_SCENE_SHOTS`; skipped without both.

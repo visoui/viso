@@ -8,7 +8,8 @@
 //! the target's overlay directory, which [`OVERLAY_ENV`] names to the build.
 //! An asset embeds its converted file from there (`viso_dsl::assets`); a file
 //! is rewritten only when its bytes change, so an unchanged asset never
-//! rebuilds the crate.
+//! rebuilds the crate. A glTF binary's images convert the same way, each
+//! with its mip chain, inside the file (`viso_image::glb`).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -35,7 +36,7 @@ pub const CONVERTED_ENV: &str = "VISO_IMAGES_CONVERTED";
 
 /// Bumped whenever a converter's output changes for the same input, so a
 /// cached result of an older one is never reused.
-const CONVERTER_VERSION: u32 = 1;
+const CONVERTER_VERSION: u32 = 2;
 
 /// What a build's conversion did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,6 +51,9 @@ pub struct Converted {
     pub converted_bytes: u64,
     /// Animated images, shipped as written: a texture holds one frame.
     pub animated: usize,
+    /// glTF binaries whose images converted, and the images.
+    pub models: usize,
+    pub model_images: usize,
 }
 
 /// How a build for `target` — the board `device` describes, for a device
@@ -215,7 +219,11 @@ fn convert_catalog(
     let mut converted = Converted::default();
     let mut written = BTreeSet::new();
     for (path, format) in catalog.files() {
-        // A video or a model embeds as written.
+        if format == AssetFormat::Gltf {
+            convert_model(catalog, path, conversion, cache, &into, &mut converted, &mut written)?;
+            continue;
+        }
+        // A video embeds as written.
         if !matches!(
             format.kind(),
             viso_schema::resource::AssetKind::Raster | viso_schema::resource::AssetKind::Vector
@@ -264,6 +272,47 @@ fn convert_catalog(
     remove_others(overlay, &written)
         .map_err(|e| format!("cannot clean `{}`: {e}", overlay.display()))?;
     Ok(converted)
+}
+
+/// Converts the images of the glTF binary at `path` of `catalog` as
+/// `conversion` says, kept in `cache` and written under `into`; a model
+/// with none to convert embeds as written.
+fn convert_model(
+    catalog: &AssetCatalog,
+    path: &str,
+    conversion: &Plan,
+    cache: &Path,
+    into: &Path,
+    converted: &mut Converted,
+    written: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let source = catalog.dir().join(path);
+    let bytes = fs::read(&source).map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
+    let key = cache_key(conversion, Some(-1.0), &bytes);
+    let cached = cache.join(&key);
+    let out = match fs::read(&cached) {
+        Ok(out) => {
+            converted.cached += 1;
+            out
+        }
+        Err(_) => {
+            let (out, done) = viso_image::glb::convert_glb(&bytes, conversion)
+                .map_err(|e| format!("`assets/{path}` does not convert: {e}"))?;
+            converted.model_images += done.images;
+            write_if_changed(&cached, &out)?;
+            out
+        }
+    };
+    if out == bytes {
+        return Ok(());
+    }
+    converted.models += 1;
+    converted.source_bytes += bytes.len() as u64;
+    converted.converted_bytes += out.len() as u64;
+    let file = into.join(path);
+    write_if_changed(&file, &out)?;
+    written.insert(file);
+    Ok(())
 }
 
 /// The cache name of `bytes` converted as `conversion` and `svg` say.

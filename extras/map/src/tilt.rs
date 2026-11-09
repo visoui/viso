@@ -155,6 +155,7 @@ impl Palette {
             rgba,
             kind: ImageKind::Color,
             mips: Vec::new(),
+            encoded: None,
         }
     }
 }

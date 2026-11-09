@@ -381,7 +381,13 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
             "viso-image",
             Allowed {
                 dir: "crates/image",
-                deps: &["viso-schema", "viso-gpu-abi", "viso-svg", "viso-math"],
+                deps: &[
+                    "viso-schema",
+                    "viso-gpu-abi",
+                    "viso-svg",
+                    "viso-math",
+                    "viso-ende",
+                ],
                 dev: &[],
             },
         ),

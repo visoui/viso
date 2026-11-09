@@ -194,7 +194,7 @@ impl JsonWriter {
 /// using the short forms where they exist (`\n`, `\r`, `\t`, `\b`, `\f`) and
 /// `\u00XX` otherwise. All other characters, including non-ASCII UTF-8, pass
 /// through verbatim (valid in JSON).
-fn write_escaped(out: &mut String, value: &str) {
+pub(crate) fn write_escaped(out: &mut String, value: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     out.reserve(value.len() + 2);
     out.push('"');

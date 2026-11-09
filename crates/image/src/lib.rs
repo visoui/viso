@@ -14,6 +14,8 @@ pub mod animation;
 pub mod codec;
 pub mod convert;
 mod decode;
+pub mod glb;
+pub mod mips;
 pub mod raster;
 pub mod resample;
 pub mod snapshot;

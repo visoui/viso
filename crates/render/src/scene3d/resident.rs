@@ -89,16 +89,48 @@ impl SceneModel {
                 return Some(t);
             }
             let img = &asset.images[image as usize];
-            if img.width == 0 || img.height == 0 || img.rgba.is_empty() {
+            if img.width == 0 || img.height == 0 {
                 return None;
             }
-            let format = if color {
-                TextureFormat::Rgba8UnormSrgb
-            } else {
-                TextureFormat::Rgba8Data
+            // A converted image as encoded where the device samples its
+            // format, decoded level by level where it does not.
+            let mut decoded = Vec::new();
+            let (format, levels): (TextureFormat, Vec<&[u8]>) = match &img.encoded {
+                Some(e) => {
+                    let format = if color {
+                        e.format.srgb().unwrap_or(e.format)
+                    } else {
+                        e.format.linear()
+                    };
+                    if backend.caps().samples(format) {
+                        (format, e.levels.iter().map(Vec::as_slice).collect())
+                    } else {
+                        for (k, level) in e.levels.iter().enumerate() {
+                            let (w, h) =
+                                viso_image::texture::level_size(img.width, img.height, k as u32);
+                            let texels = viso_image::codec::decode(e.format, w, h, level)?;
+                            decoded.push(texels.into_iter().flatten().collect::<Vec<u8>>());
+                        }
+                        let format = if color {
+                            TextureFormat::Rgba8UnormSrgb
+                        } else {
+                            TextureFormat::Rgba8Data
+                        };
+                        (format, decoded.iter().map(Vec::as_slice).collect())
+                    }
+                }
+                None if img.rgba.is_empty() => return None,
+                None => {
+                    let format = if color {
+                        TextureFormat::Rgba8UnormSrgb
+                    } else {
+                        TextureFormat::Rgba8Data
+                    };
+                    let mut levels: Vec<&[u8]> = vec![&img.rgba];
+                    levels.extend(img.mips.iter().map(Vec::as_slice));
+                    (format, levels)
+                }
             };
-            let mut levels: Vec<&[u8]> = vec![&img.rgba];
-            levels.extend(img.mips.iter().map(Vec::as_slice));
             let t = backend.create_texture_mipped(
                 &TextureDesc {
                     width: img.width,

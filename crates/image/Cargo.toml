@@ -20,6 +20,8 @@ viso-gpu-abi = { workspace = true }
 # coverage accumulation the renderer's mask and text lanes use.
 viso-svg = { workspace = true }
 viso-math = { workspace = true, features = ["std"] }
+# A glTF binary's JSON, read and written when its images convert.
+viso-ende = { workspace = true }
 ab_glyph_rasterizer = { workspace = true }
 zune-png = { workspace = true }
 zune-jpeg = { workspace = true }

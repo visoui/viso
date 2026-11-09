@@ -8,6 +8,8 @@
 //! overflow the stack, and an object keeps its members in order, duplicates
 //! included, for the caller to look up.
 
+use alloc::borrow::ToOwned;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -100,6 +102,71 @@ impl JsonValue {
 
     pub fn is_null(&self) -> bool {
         matches!(self, JsonValue::Null)
+    }
+
+    /// The first member `key` of an object, to change.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut JsonValue> {
+        match self {
+            JsonValue::Object(members) => members
+                .iter_mut()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// Sets member `key` of an object to `value`, appended when absent.
+    /// Does nothing to a value that is not an object.
+    pub fn set(&mut self, key: &str, value: JsonValue) {
+        if let JsonValue::Object(members) = self {
+            match members.iter_mut().find(|(k, _)| k == key) {
+                Some((_, v)) => *v = value,
+                None => members.push((key.to_owned(), value)),
+            }
+        }
+    }
+
+    /// It as compact JSON text, members in their order; a whole number
+    /// without a fraction, a number that is not finite as `null`.
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            JsonValue::Null => out.push_str("null"),
+            JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            JsonValue::Number(n) if !n.is_finite() => out.push_str("null"),
+            JsonValue::Number(n) if *n > -9.0e15 && *n < 9.0e15 && *n == (*n as i64) as f64 => {
+                out.push_str(&format!("{}", *n as i64));
+            }
+            JsonValue::Number(n) => out.push_str(&format!("{n}")),
+            JsonValue::String(s) => crate::json::write_escaped(out, s),
+            JsonValue::Array(items) => {
+                out.push('[');
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write(out);
+                }
+                out.push(']');
+            }
+            JsonValue::Object(members) => {
+                out.push('{');
+                for (i, (k, v)) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    crate::json::write_escaped(out, k);
+                    out.push(':');
+                    v.write(out);
+                }
+                out.push('}');
+            }
+        }
     }
 }
 
@@ -321,6 +388,18 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_value_written_reads_back_the_same() {
+        let text = r#"{"a":[1,2.5,-3e-7,true,null],"b":{"c":"q\"\n\u0001"},"d":[]}"#;
+        let v = JsonValue::parse(text).unwrap();
+        assert_eq!(JsonValue::parse(&v.to_json()).unwrap(), v);
+        assert_eq!(JsonValue::Number(4.0).to_json(), "4");
+        let mut o = JsonValue::Object(Vec::new());
+        o.set("x", JsonValue::Bool(true));
+        o.set("x", JsonValue::Number(1.5));
+        assert_eq!(o.to_json(), r#"{"x":1.5}"#);
+    }
+
     use super::*;
     use crate::JsonWriter;
 

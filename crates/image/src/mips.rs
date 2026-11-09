@@ -1,7 +1,7 @@
-//! Mip chains built at load: each level a 2×2 box filter of the one above,
-//! in the space its texels mean something in.
+//! Mip chains: each level a 2×2 box filter of the one above, in the space
+//! its texels mean something in.
 
-use viso_gpu::srgb;
+use viso_gpu_abi::srgb;
 
 /// What an image's texels hold, which decides how its levels are averaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,10 +16,22 @@ pub enum ImageKind {
     Normal,
 }
 
+impl ImageKind {
+    /// Which of two uses an image sampled both ways is averaged as: color
+    /// before a normal map before data, the lower first.
+    pub fn precedence(self) -> u8 {
+        match self {
+            ImageKind::Color => 0,
+            ImageKind::Normal => 1,
+            ImageKind::Data => 2,
+        }
+    }
+}
+
 /// The levels below `rgba`, a `width × height` straight RGBA8 image, down
 /// to 1×1: each half the previous in each dimension, rounded down, at least
 /// one texel.
-pub(crate) fn chain(rgba: &[u8], width: u32, height: u32, kind: ImageKind) -> Vec<Vec<u8>> {
+pub fn chain(rgba: &[u8], width: u32, height: u32, kind: ImageKind) -> Vec<Vec<u8>> {
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let (mut w, mut h) = (width as usize, height as usize);
     if rgba.len() < w * h * 4 {

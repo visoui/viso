@@ -31,12 +31,11 @@
 pub(crate) mod geometry;
 mod gltf;
 pub mod ik;
-mod mips;
 
 use std::sync::{Arc, OnceLock};
 
 pub use gltf::ModelError;
-pub use mips::ImageKind;
+pub use viso_image::mips::ImageKind;
 use viso_math::{Mat4, Quat, Vec3, vec3};
 
 /// How a model decodes, set by [`ModelAsset::link`].
@@ -107,6 +106,9 @@ impl ModelAsset {
         for image in &self.images {
             n += image.rgba.len() as u64;
             n += image.mips.iter().map(|m| m.len() as u64).sum::<u64>();
+            if let Some(e) = &image.encoded {
+                n += e.levels.iter().map(|l| l.len() as u64).sum::<u64>();
+            }
         }
         n + self.rig.bytes()
     }
@@ -270,19 +272,32 @@ pub struct ModelImage {
     pub kind: ImageKind,
     /// The levels below `rgba`, each half the previous, down to 1×1.
     pub mips: Vec<Vec<u8>>,
+    /// The image as a build converted it, its chain encoded in a block
+    /// format the target samples; `rgba` and `mips` are then empty.
+    pub encoded: Option<EncodedImage>,
+}
+
+/// An image a build converted: `width × height` (the image's size, whole
+/// blocks) in `format`, its linear variant, each level encoded, largest
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedImage {
+    pub format: viso_gpu::TextureFormat,
+    pub levels: Vec<Vec<u8>>,
 }
 
 impl ModelImage {
     /// A `width × height` image of `kind` with its mip chain built: what a
     /// texture seen from afar or at a slant needs to sample smoothly.
     pub fn mipped(width: u32, height: u32, rgba: Vec<u8>, kind: ImageKind) -> ModelImage {
-        let mips = mips::chain(&rgba, width, height, kind);
+        let mips = viso_image::mips::chain(&rgba, width, height, kind);
         ModelImage {
             width,
             height,
             rgba,
             kind,
             mips,
+            encoded: None,
         }
     }
 }

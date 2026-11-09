@@ -154,6 +154,145 @@ pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
     })
 }
 
+/// The first four bytes of a converted image with its mip chain: a model's
+/// texture, which is sampled from afar and at a slant.
+///
+/// | offset | bytes | field |
+/// |---|---|---|
+/// | 0 | 4 | magic `VTM1` |
+/// | 4 | 1 | format ([`format_code`]) |
+/// | 5 | 3 | zero |
+/// | 8 | 4 | width in texels, `u32` LE |
+/// | 12 | 4 | height in texels, `u32` LE |
+/// | 16 | 4 | levels, `u32` LE |
+/// | 20 | 4 | zero |
+/// | 24 | 4 × levels | each level's bytes, `u32` LE |
+/// | … | … | the levels, largest first, each starting at a multiple of [`TEXEL_ALIGN`] |
+///
+/// Level `k` is `max(width >> k, 1) × max(height >> k, 1)` texels, the
+/// format's [`TextureFormat::data_size`] for them: the first whole blocks,
+/// the smaller ones what part of a block they cover.
+pub const MIPPED_MAGIC: [u8; 4] = *b"VTM1";
+
+/// The most levels a mipped image holds: a chain down from the largest
+/// image.
+const MAX_LEVELS: u32 = 16;
+
+/// Whether `bytes` are a mipped converted image (by their magic alone).
+pub fn is_mipped(bytes: &[u8]) -> bool {
+    bytes.starts_with(&MIPPED_MAGIC)
+}
+
+/// A mipped converted image, its levels borrowed from the bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mipped<'a> {
+    pub format: TextureFormat,
+    pub width: u32,
+    pub height: u32,
+    pub levels: Vec<&'a [u8]>,
+}
+
+/// The size of level `k` of a `width × height` image.
+pub fn level_size(width: u32, height: u32, k: u32) -> (u32, u32) {
+    ((width >> k).max(1), (height >> k).max(1))
+}
+
+/// A `width × height` image of `format` and its `levels`, as a mipped
+/// converted image's bytes.
+///
+/// # Panics
+///
+/// When the format has no [`format_code`], a block format's size is not
+/// whole blocks, or a level's bytes are not its size's.
+pub fn write_mipped(format: TextureFormat, width: u32, height: u32, levels: &[Vec<u8>]) -> Vec<u8> {
+    let code = format_code(format).expect("a format a converted image holds");
+    let block = format.block();
+    assert!(
+        width.is_multiple_of(block.width) && height.is_multiple_of(block.height),
+        "a {format:?} image is whole blocks"
+    );
+    assert!(!levels.is_empty() && levels.len() as u32 <= MAX_LEVELS);
+    let mut out = Vec::new();
+    out.extend_from_slice(&MIPPED_MAGIC);
+    out.extend_from_slice(&[code, 0, 0, 0]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&(levels.len() as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    for (k, level) in levels.iter().enumerate() {
+        let (w, h) = level_size(width, height, k as u32);
+        assert_eq!(level.len(), format.data_size(w, h), "level {k}'s bytes");
+        out.extend_from_slice(&(level.len() as u32).to_le_bytes());
+    }
+    for level in levels {
+        out.resize(out.len().next_multiple_of(TEXEL_ALIGN), 0);
+        out.extend_from_slice(level);
+    }
+    out
+}
+
+/// The mipped image `bytes` hold.
+///
+/// # Errors
+///
+/// A short header, an unknown format, non-zero reserved bytes, a size of no
+/// texels or past [`MAX_DIMENSION`], a block image that is not whole blocks,
+/// no levels or more than a chain has, or levels that are not their sizes'
+/// bytes or run past the end.
+pub fn read_mipped(bytes: &[u8]) -> Result<Mipped<'_>, AssetError> {
+    let fail = |why: &str| AssetError::Decode(format!("a mipped image {why}"));
+    let u32_at = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+    };
+    if !is_mipped(bytes) {
+        return Err(AssetError::Format);
+    }
+    let short = || fail("is shorter than its header");
+    let format = format_of(*bytes.get(4).ok_or_else(short)?)
+        .ok_or_else(|| fail("names an unknown format"))?;
+    if bytes.get(5..8) != Some(&[0; 3]) || bytes.get(20..24) != Some(&[0; 4]) {
+        return Err(fail("has non-zero reserved bytes"));
+    }
+    let (width, height) = (u32_at(8).ok_or_else(short)?, u32_at(12).ok_or_else(short)?);
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(AssetError::TooLarge { width, height });
+    }
+    let block = format.block();
+    if !width.is_multiple_of(block.width) || !height.is_multiple_of(block.height) {
+        return Err(fail("is not whole blocks"));
+    }
+    let count = u32_at(16).ok_or_else(short)?;
+    if count == 0 || count > MAX_LEVELS || (width.max(height) >> (count - 1)) == 0 {
+        return Err(fail("holds no chain of levels"));
+    }
+    let mut at = 24 + 4 * count as usize;
+    let mut levels = Vec::with_capacity(count as usize);
+    for k in 0..count {
+        let len = u32_at(24 + 4 * k as usize).ok_or_else(short)? as usize;
+        let (w, h) = level_size(width, height, k);
+        if len != format.data_size(w, h) {
+            return Err(fail("has a level of the wrong size"));
+        }
+        at = at.next_multiple_of(TEXEL_ALIGN);
+        let level = bytes
+            .get(at..at + len)
+            .ok_or_else(|| fail("runs past its end"))?;
+        levels.push(level);
+        at += len;
+    }
+    if at != bytes.len() {
+        return Err(fail("has bytes past its levels"));
+    }
+    Ok(Mipped {
+        format,
+        width,
+        height,
+        levels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +306,35 @@ mod tests {
             format: TextureFormat::Bc1RgbaUnorm,
             texels: Texels::owned((0..8).collect()),
         }
+    }
+
+    #[test]
+    fn a_mipped_image_reads_back_its_levels() {
+        let f = TextureFormat::Bc1RgbaUnorm;
+        // 8×4: two blocks, then one, one, one.
+        let levels: Vec<Vec<u8>> = [16usize, 8, 8, 8]
+            .iter()
+            .enumerate()
+            .map(|(k, &n)| vec![k as u8; n])
+            .collect();
+        let bytes = write_mipped(f, 8, 4, &levels);
+        let back = read_mipped(&bytes).expect("reads");
+        assert_eq!((back.format, back.width, back.height), (f, 8, 4));
+        assert_eq!(back.levels.len(), 4);
+        for (k, level) in back.levels.iter().enumerate() {
+            assert_eq!(*level, levels[k].as_slice());
+            let at = level.as_ptr() as usize - bytes.as_ptr() as usize;
+            assert!(at.is_multiple_of(TEXEL_ALIGN));
+        }
+        let mut cut = bytes.clone();
+        cut.pop();
+        assert!(read_mipped(&cut).is_err(), "short");
+        let mut long = bytes.clone();
+        long.push(0);
+        assert!(read_mipped(&long).is_err(), "trailing");
+        let mut wrong = bytes;
+        wrong[24] = 15;
+        assert!(read_mipped(&wrong).is_err(), "a level's size");
     }
 
     #[test]

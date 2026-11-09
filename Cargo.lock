@@ -3433,6 +3433,7 @@ dependencies = [
  "image-webp",
  "miniz_oxide",
  "rav1d",
+ "viso-ende",
  "viso-gpu-abi",
  "viso-math",
  "viso-schema",
