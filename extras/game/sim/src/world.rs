@@ -74,7 +74,9 @@ pub use activity::ActivityConfig;
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
-pub use stream::{LevelReload, StreamCell, StreamConfig, StreamError, StreamStats, Streamed};
+pub use stream::{
+    LevelReload, StreamCell, StreamCells, StreamConfig, StreamError, StreamStats, Streamed,
+};
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{

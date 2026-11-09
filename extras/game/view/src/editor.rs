@@ -6,13 +6,16 @@
 //! written into its scene's source: the host's mounted sources that spell
 //! the key are rewritten where the scene places it (`place_keyed_hash`),
 //! and the watcher hot-reloads the scene as any edit. The selection's box
-//! and gizmo draw over the scene.
+//! and gizmo draw over the scene, with the outlines of the World's cells
+//! and regions, and panels of the selection's components and the game's
+//! counters pinned to the scene's top corners.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use viso_game::editor::{
-    Drag, GizmoMode, Snap, StaticHit, gizmo_lines, handle_at, pick, pick_static, ray_through,
+    Drag, GizmoMode, Snap, StaticHit, cell_overlays, gizmo_lines, handle_at, inspector_text, pick,
+    pick_static, profile_rows, profile_text, ray_through,
 };
 use viso_game::kit::CameraView;
 #[cfg(feature = "editor")]
@@ -196,6 +199,31 @@ impl Editor {
         }
     }
 
+    /// Outlines the World's cells and regions into `frame`, seen through
+    /// `view`: the static cells' geometry, the streamed cells by state and
+    /// the regions holding rows by how they are simulated
+    /// ([`cell_overlays`]).
+    pub fn draw_overlays(&self, frame: &mut SceneFrame, view: &CameraView, world: &GameWorld) {
+        for o in cell_overlays(world) {
+            let (c, h) = ((o.min + o.max) * 0.5, (o.max - o.min) * 0.5);
+            outline_in(frame, view.eye, c, h, o.kind.color());
+        }
+    }
+
+    /// The panels shown over the scene while editing, pinned to its top
+    /// corners: the selected entity's components by field at the left, the
+    /// game's counters at the right.
+    pub fn panels(&self, game: &viso_game::Scheduler) -> Vec<(String, [f32; 2])> {
+        let mut out = Vec::new();
+        if let Some(id) = self.selected
+            && let Some(components) = game.world().inspect(id)
+        {
+            out.push((inspector_text(&components), [-0.98, 0.97]));
+        }
+        out.push((profile_text(&profile_rows(&game.counters())), [0.98, 0.97]));
+        out
+    }
+
     /// Draws the selection's box and gizmo into `frame`, seen through
     /// `view`, `bodies` as drawn.
     pub fn draw(&self, frame: &mut SceneFrame, view: &CameraView, bodies: &[Extracted]) {
@@ -221,6 +249,11 @@ impl Editor {
 
 /// The selection's box about `c`, `h` its half extents.
 fn outline(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3) {
+    outline_in(frame, eye, c, h, SELECTED);
+}
+
+/// The box about `c`, `h` its half extents, outlined in `color`.
+fn outline_in(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3, color: [f32; 3]) {
     let corner = |i: u32| {
         let s = |bit: u32| if i & bit != 0 { 1.0 } else { -1.0 };
         c + Vec3::new(h.x * s(1), h.y * s(2), h.z * s(4))
@@ -228,7 +261,7 @@ fn outline(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3) {
     for i in 0..8u32 {
         for bit in [1, 2, 4] {
             if i & bit == 0 {
-                line(frame, eye, corner(i), corner(i | bit), SELECTED);
+                line(frame, eye, corner(i), corner(i | bit), color);
             }
         }
     }

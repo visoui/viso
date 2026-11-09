@@ -4481,6 +4481,9 @@ impl NodeStore {
             let size = self.bounds(place.scene);
             // Where the camera sees it, in the scene's clip space.
             let seen = place.label.as_ref().and_then(|label| {
+                if let Some(pin) = label.pin {
+                    return Some(pin);
+                }
                 let aspect = size.w / size.h.max(1.0);
                 let m = place.camera.view_proj(aspect.max(1e-6)).v;
                 let p = label.at;
@@ -4503,13 +4506,27 @@ impl NodeStore {
                         color: label.color,
                         soft_wrap: false,
                         locale: None,
-                        style: Default::default(),
+                        style: crate::text_style::TextStyle {
+                            align: label.align(),
+                            ..Default::default()
+                        },
                         spans: Vec::new(),
                     },
                 );
             }
             self.set_hidden(node, false);
-            self.set_translate(node, Vec2::new(at[0] * 0.5 * size.w, -at[1] * 0.5 * size.h));
+            // A pinned label's corner facing the pin held to it.
+            let own = match label.pin {
+                Some(_) => self.bounds(node),
+                None => Rect::new(0.0, 0.0, 0.0, 0.0),
+            };
+            self.set_translate(
+                node,
+                Vec2::new(
+                    at[0] * 0.5 * (size.w - own.w),
+                    -at[1] * 0.5 * (size.h - own.h),
+                ),
+            );
         }
         self.scratch_label_places = places;
     }

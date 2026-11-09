@@ -218,3 +218,33 @@ fn a_press_on_a_static_box_selects_it_and_a_body_before_it_wins() {
     assert_eq!(editor.selected(), Some(id));
     assert_eq!(editor.selected_static(), None);
 }
+
+/// While editing, the static cells are outlined, and the panels show the
+/// selected entity's components at the left and the counters at the right.
+#[test]
+fn the_editor_outlines_the_cells_and_shows_the_selections_components() {
+    use viso_game::editor::{OverlayKind, cell_overlays};
+    let game = game();
+    let world = game.world();
+    let overlays = cell_overlays(world);
+    assert!(
+        overlays.iter().any(|o| o.kind == OverlayKind::Static),
+        "{overlays:?}"
+    );
+    let mut editor = Editor::default();
+    let mut frame = SceneFrame::new();
+    editor.draw_overlays(&mut frame, &view(), world);
+    assert!(frame.instance_count() >= 12, "{}", frame.instance_count());
+    let panels = editor.panels(&game);
+    assert_eq!(panels.len(), 1, "the counters alone");
+    editor.select(Some(hero(&game)));
+    let panels = editor.panels(&game);
+    assert_eq!(panels.len(), 2);
+    assert!(
+        panels[0].0.contains("Transform\n  at: ("),
+        "{}",
+        panels[0].0
+    );
+    assert!(panels[0].1[0] < 0.0 && panels[1].1[0] > 0.0);
+    assert!(panels[1].0.starts_with("game.tick_ms"), "{}", panels[1].0);
+}

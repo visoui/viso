@@ -66,19 +66,37 @@ struct Entry {
 }
 
 /// A label a fill shows over its scene: `text` centred where the frame's
-/// camera sees world point `at`, `size` dp tall, in straight linear `color`.
+/// camera sees world point `at`, `size` dp tall, in straight linear `color`;
+/// or, `pin`ned, held to a point of the scene's box instead, in its clip
+/// space (`x` right, `y` up, each in `[-1, 1]`), by the corner of its own box
+/// facing that way: a pin at `[-1, 1]` holds its top left corner to the
+/// box's, its lines aligned to their start; one at `x` past 0 to their end.
+/// A pinned label is placed by its box as the last layout laid it, so a
+/// text that changes size lands where it should a frame later.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneLabel {
     pub text: Arc<str>,
     pub at: [f32; 3],
     pub size: f32,
     pub color: Rgba,
+    pub pin: Option<[f32; 2]>,
 }
 
 impl SceneLabel {
     /// Whether it draws as `other` does wherever it is.
     fn looks_as(&self, other: &SceneLabel) -> bool {
-        self.text == other.text && self.size == other.size && self.color == other.color
+        self.text == other.text
+            && self.size == other.size
+            && self.color == other.color
+            && self.align() == other.align()
+    }
+
+    /// How its lines align: to their end when pinned right of the centre.
+    pub(crate) fn align(&self) -> crate::text_style::TextAlign {
+        match self.pin {
+            Some([x, _]) if x > 0.0 => crate::text_style::TextAlign::End,
+            _ => crate::text_style::TextAlign::Start,
+        }
     }
 }
 

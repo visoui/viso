@@ -1564,6 +1564,7 @@ fn write_labels<'a>(labels: impl Iterator<Item = &'a StageLabel>, out: &mut Vec<
                     at,
                     size: l.size,
                     color,
+                    pin: None,
                 };
                 if k < out.len() {
                     out[k] = label;
@@ -1576,6 +1577,9 @@ fn write_labels<'a>(labels: impl Iterator<Item = &'a StageLabel>, out: &mut Vec<
     }
     out.truncate(k);
 }
+
+/// The editor's panels' text size, in dp.
+const PANEL_TEXT: f32 = 11.0;
 
 pub(crate) fn fill_viewport(
     mut target: SceneTarget<'_>,
@@ -1634,11 +1638,33 @@ pub(crate) fn fill_viewport(
         .scene
         .fill_with(scheduler, view, target.frame, Some(models));
     write_labels(scheduler.stage().labels(), target.labels);
-    if filled && paused && viewport.editor.selected().is_some() {
-        scheduler
-            .world()
-            .extract(scheduler.frame_alpha(), &mut viewport.bodies);
-        viewport.editor.draw(target.frame, &shown, &viewport.bodies);
+    if paused {
+        // The editor's panels after the stage's labels, within the label
+        // nodes the viewport lends.
+        let panels = viewport.editor.panels(scheduler);
+        target
+            .labels
+            .truncate(crate::viewport::LABELS.saturating_sub(panels.len()));
+        for (text, pin) in panels {
+            target.labels.push(SceneLabel {
+                text: Arc::from(text),
+                at: [0.0; 3],
+                size: PANEL_TEXT,
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+                pin: Some(pin),
+            });
+        }
+    }
+    if filled && paused {
+        viewport
+            .editor
+            .draw_overlays(target.frame, &shown, scheduler.world());
+        if viewport.editor.selected().is_some() {
+            scheduler
+                .world()
+                .extract(scheduler.frame_alpha(), &mut viewport.bodies);
+            viewport.editor.draw(target.frame, &shown, &viewport.bodies);
+        }
     }
     filled
 }

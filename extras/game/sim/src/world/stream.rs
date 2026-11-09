@@ -343,6 +343,14 @@ impl Resource for Streamed {
     }
 }
 
+/// A streaming level's cells by state, each list by cell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamCells {
+    pub resident: Vec<StreamCell>,
+    pub pending: Vec<StreamCell>,
+    pub dormant: Vec<StreamCell>,
+}
+
 /// What streaming has done, for counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamStats {
@@ -1008,6 +1016,23 @@ impl GameWorld {
             stream_bytes: stats.map_or(0, |s| s.stream_bytes),
             dormant_bytes: stats.map_or(0, |s| s.dormant_bytes),
         }
+    }
+
+    /// The streaming level's cell size and its cells by state, resident,
+    /// pending and dormant, each list by cell; `None` when none streams.
+    pub fn stream_cells(&self) -> Option<(f32, StreamCells)> {
+        let stream = self.stream.borrow();
+        let size = stream.as_ref()?.level.cell_size?;
+        let store = self.store.borrow();
+        let state = store.resource::<Streamed>()?;
+        Some((
+            size,
+            StreamCells {
+                resident: state.resident.clone(),
+                pending: state.pending.iter().map(|&(c, _)| c).collect(),
+                dormant: state.dormant().collect(),
+            },
+        ))
     }
 
     /// The streaming level's counters; `None` when none streams.

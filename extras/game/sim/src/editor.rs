@@ -705,3 +705,134 @@ pub fn profile_rows(c: &GameCounters) -> Vec<(&'static str, String)> {
         ("game.stream_stalls", format!("{}", c.cells.stream_stalls)),
     ]
 }
+
+/// What a cell overlay shows a cell or region as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// A static cell's geometry.
+    Static,
+    /// A streamed cell resident, waiting to splice, or dormant.
+    Resident,
+    Pending,
+    Dormant,
+    /// A region holding rows, simulated every tick, one in `reduced_every`,
+    /// or not.
+    Active,
+    Reduced,
+    Asleep,
+}
+
+impl OverlayKind {
+    /// Its outline's color, linear RGB.
+    pub fn color(self) -> [f32; 3] {
+        match self {
+            OverlayKind::Static => [0.7, 0.7, 0.7],
+            OverlayKind::Resident | OverlayKind::Active => [0.2, 0.9, 0.3],
+            OverlayKind::Pending | OverlayKind::Reduced => [1.0, 0.7, 0.1],
+            OverlayKind::Dormant | OverlayKind::Asleep => [0.3, 0.5, 1.0],
+        }
+    }
+}
+
+/// A box the editor outlines over the scene: a cell or a region, and what
+/// it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellOverlay {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub kind: OverlayKind,
+}
+
+/// The overlays of the World's cells and regions: each static cell's box
+/// about its geometry; each cell of a streaming level by its state, a
+/// square at the ground; and each region holding rows by how it is
+/// simulated, a square a little above it.
+pub fn cell_overlays(world: &GameWorld) -> Vec<CellOverlay> {
+    let mut out = Vec::new();
+    for (_, _, data) in world.static_cells() {
+        let Some(data) = data else { continue };
+        let b = data.bounds();
+        if b.min[0] <= b.max[0] {
+            out.push(CellOverlay {
+                min: Vec3::from_array(b.min),
+                max: Vec3::from_array(b.max),
+                kind: OverlayKind::Static,
+            });
+        }
+    }
+    let square = |size: f32, (x, z): (i32, i32), y: f32, kind| CellOverlay {
+        min: Vec3::new(x as f32 * size, y, z as f32 * size),
+        max: Vec3::new((x + 1) as f32 * size, y, (z + 1) as f32 * size),
+        kind,
+    };
+    if let Some((size, cells)) = world.stream_cells() {
+        for (list, kind) in [
+            (&cells.resident, OverlayKind::Resident),
+            (&cells.pending, OverlayKind::Pending),
+            (&cells.dormant, OverlayKind::Dormant),
+        ] {
+            out.extend(list.iter().map(|&c| square(size, c, 0.0, kind)));
+        }
+    }
+    let store = world.store();
+    if let Some(grid) = store.grid() {
+        let activities = store.resource::<crate::storage::Activities>();
+        for region in store.regions_with_rows() {
+            let Some(cell) = crate::storage::RegionGrid::cell(region) else {
+                continue;
+            };
+            let kind = match activities.map(|a| a.of(region)) {
+                Some(crate::storage::Activity::Reduced) => OverlayKind::Reduced,
+                Some(crate::storage::Activity::Dormant) => OverlayKind::Asleep,
+                _ => OverlayKind::Active,
+            };
+            out.push(square(grid.cell, cell, 0.05, kind));
+        }
+    }
+    out
+}
+
+/// An inspector panel's text of `components`: each component's name, then
+/// a line a field, its name and value.
+pub fn inspector_text(components: &[ComponentView]) -> String {
+    let mut out = String::new();
+    for c in components {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&c.name);
+        for f in &c.fields {
+            out.push_str(&format!("\n  {}: {}", f.name, field_text(&f.value)));
+        }
+    }
+    out
+}
+
+/// A field's value as a panel shows it.
+fn field_text(v: &FieldValue) -> String {
+    match v {
+        FieldValue::Bool(b) => format!("{b}"),
+        FieldValue::Int(n) => format!("{n}"),
+        FieldValue::Float(x) => format!("{x:.3}"),
+        FieldValue::Entity(id) => format!("{id:?}"),
+        FieldValue::Lanes(lanes) => {
+            let parts: Vec<String> = lanes.iter().map(|x| format!("{x:.3}")).collect();
+            format!("({})", parts.join(", "))
+        }
+        FieldValue::Enum(_, Some(name)) => format!("{name}"),
+        FieldValue::Enum(k, None) => format!("#{k}"),
+        FieldValue::Asset(a) => format!("asset {a:#x}"),
+    }
+}
+
+/// A profiler panel's text of `rows`: a line a counter.
+pub fn profile_text(rows: &[(&str, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in rows {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{name}  {value}"));
+    }
+    out
+}

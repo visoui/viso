@@ -479,6 +479,7 @@ mod tests {
             at,
             size: 14.0,
             color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            pin: None,
         };
         let client = Rc::new(RefCell::new(Labeller {
             labels: vec![label("Ann", [0.0, 0.0, 0.0])],
@@ -512,6 +513,37 @@ mod tests {
         client.borrow_mut().labels.clear();
         store.run_frame_clients(0.1);
         assert!(store.hidden(a));
+        // Pinned to the top left, it is held there by its own box's corner,
+        // its lines to their start; to the right, to their end.
+        let pinned = |pin| SceneLabel {
+            pin: Some(pin),
+            ..label("Panel", [0.0, 0.0, 9.0])
+        };
+        client.borrow_mut().labels = vec![pinned([-1.0, 1.0])];
+        store.run_frame_clients(0.1);
+        assert!(
+            !store.hidden(a),
+            "a pinned label is never behind the camera"
+        );
+        assert_eq!(
+            store.text_request(a).map(|r| r.style.align),
+            Some(crate::text_style::TextAlign::Start)
+        );
+        let own = store.bounds(a);
+        let t = store.translate(a);
+        assert!(
+            (t.x + (200.0 - own.w) * 0.5).abs() < 1e-3
+                && (t.y + (100.0 - own.h) * 0.5).abs() < 1e-3,
+            "{t:?} {own:?}"
+        );
+        client.borrow_mut().labels = vec![pinned([1.0, -1.0])];
+        store.run_frame_clients(0.1);
+        assert_eq!(
+            store.text_request(a).map(|r| r.style.align),
+            Some(crate::text_style::TextAlign::End)
+        );
+        let t = store.translate(a);
+        assert!(t.x >= 0.0 && t.y >= 0.0, "{t:?}");
     }
 
     #[test]
