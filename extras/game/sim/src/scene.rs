@@ -2,7 +2,8 @@
 //! constants. A [`Scene`] lists what to spawn, in order: entities (each a
 //! [`Bundle`], under an optional stable [`SceneKey`]), Kit prefabs at a
 //! place, static boxes, static prefabs and static glTF models
-//! (`static_model`), and other scenes it includes.
+//! (`static_model`), scatter (`scatter`: copies of a static prefab strewn
+//! over an area, drawn only), and other scenes it includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -26,7 +27,8 @@ use viso_behavior::native::{
 };
 use viso_math::Vec3;
 
-use crate::kit::Prefab;
+use crate::kit::{Model, Prefab};
+use crate::level::ScatterItem;
 use crate::world::{BodyKind, Bundle};
 
 /// The stable key of a scene object: a 64-bit hash of its name, the same on
@@ -75,14 +77,97 @@ pub enum SceneItem {
     /// Static geometry: a block, a static Kit prefab or model. A spawn and
     /// a bake put it into the static cell it stands in, no entity.
     Static(Bundle),
+    /// Copies of a model strewn over an area: a spawn and a bake put each
+    /// into the static cell it stands in, drawn only.
+    Scatter(Scatter),
 }
 
 impl SceneItem {
-    /// What it spawns.
-    pub fn bundle(&self) -> &Bundle {
+    /// What it spawns as an entity or a static box; scatter is neither.
+    pub fn bundle(&self) -> Option<&Bundle> {
         match self {
-            SceneItem::Entity(b) | SceneItem::Static(b) => b,
+            SceneItem::Entity(b) | SceneItem::Static(b) => Some(b),
+            SceneItem::Scatter(_) => None,
         }
+    }
+}
+
+/// The most copies one scatter strews.
+pub const MAX_SCATTER: u32 = 1 << 16;
+
+/// Copies of a Kit model strewn over an area, by a seed: the same copies
+/// on every platform. Each stands on the plane at `centre`'s height, at a
+/// place within `area` (its width along `x` and depth along `z`) about
+/// `centre`, turned about `y` and scaled between 0.8 and 1.2, all drawn from
+/// the seed; and is drawn within `reach` metres of the camera, fading out
+/// before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scatter {
+    pub model: Model,
+    /// The model's half extents at scale 1.
+    pub half: [f32; 3],
+    pub centre: [f32; 3],
+    pub area: [f32; 2],
+    pub count: u32,
+    pub seed: u64,
+    pub reach: f32,
+}
+
+impl Scatter {
+    /// Its copies, in order.
+    pub fn items(&self) -> impl Iterator<Item = ScatterItem> + '_ {
+        (0..u64::from(self.count)).map(move |i| {
+            let mut state = self.seed ^ i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut unit = || {
+                // splitmix64, its top 24 bits a fraction in [0, 1).
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ (z >> 31)) >> 40) as f32 / (1u32 << 24) as f32
+            };
+            let (u, v, turn, size) = (unit(), unit(), unit(), unit());
+            let scale = 0.8 + 0.4 * size;
+            ScatterItem {
+                at: [
+                    self.centre[0] + (u - 0.5) * self.area[0],
+                    self.centre[1] + self.half[1] * scale,
+                    self.centre[2] + (v - 0.5) * self.area[1],
+                ],
+                yaw: turn * core::f32::consts::TAU,
+                scale,
+            }
+        })
+    }
+
+    /// The scatter of `prefab`, or why it does not strew.
+    fn of(
+        prefab: Prefab,
+        centre: Vec3,
+        area: Vec3,
+        count: i64,
+        seed: i64,
+        reach: f32,
+    ) -> Result<Scatter, NativeError> {
+        let bundle = static_prefab("scatter", prefab, centre)?;
+        let count = u32::try_from(count)
+            .ok()
+            .filter(|&n| n <= MAX_SCATTER)
+            .ok_or_else(|| NativeError::new("`scatter` strews from 0 to 65536 copies"))?;
+        if !(reach > 0.0 && reach.is_finite()) || !(area.x.is_finite() && area.z.is_finite()) {
+            return Err(NativeError::new(
+                "`scatter` takes a finite area and a reach of more than 0 m",
+            ));
+        }
+        Ok(Scatter {
+            model: bundle.drawn_as(),
+            half: bundle.half_extents().unwrap_or([0.5; 3]),
+            centre: centre.to_array(),
+            area: [area.x.abs(), area.z.abs()],
+            count,
+            seed: seed.cast_unsigned(),
+            reach,
+        })
     }
 }
 
@@ -175,17 +260,19 @@ impl Scene {
 }
 
 fn keys_of(items: &[SceneItem]) -> impl Iterator<Item = SceneKey> + '_ {
-    items.iter().filter_map(|i| i.bundle().scene_key())
+    items
+        .iter()
+        .filter_map(|i| i.bundle().and_then(Bundle::scene_key))
 }
 
-/// A static prefab's bundle, or why `prefab` is none.
-fn static_prefab(prefab: Prefab, at: Vec3) -> Result<Bundle, NativeError> {
+/// A static prefab's bundle, or why `prefab` is none for native `name`.
+fn static_prefab(name: &str, prefab: Prefab, at: Vec3) -> Result<Bundle, NativeError> {
     let bundle = prefab.bundle();
     match bundle.kind() {
         Some(BodyKind::Block) => Ok(bundle.at(at)),
-        _ => Err(NativeError::new(
-            "`static_mesh` places a static prefab: `wall`, `platform`, `tree`, `rock` or `barrel`",
-        )),
+        _ => Err(NativeError::new(alloc::format!(
+            "`{name}` places a static prefab: `wall`, `platform`, `tree`, `rock` or `barrel`"
+        ))),
     }
 }
 
@@ -196,7 +283,9 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
     .constant(),
 ];
 
-static SCENE_METHODS: [NativeFunction; 7] = [
+// A scatter's native takes its place, area, count, seed and reach.
+#[allow(clippy::too_many_arguments)]
+static SCENE_METHODS: [NativeFunction; 8] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -208,7 +297,7 @@ static SCENE_METHODS: [NativeFunction; 7] = [
     })
     .constant(),
     viso_behavior::native!(fn "static_mesh" |_cx, this: Obj<Scene>, prefab: Prefab, at: Vec3| -> Obj<Scene> {
-        this.with([SceneItem::Static(static_prefab(prefab, at)?)])
+        this.with([SceneItem::Static(static_prefab("static_mesh", prefab, at)?)])
     })
     .constant(),
     viso_behavior::native!(fn "static_box" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3| -> Obj<Scene> {
@@ -217,6 +306,10 @@ static SCENE_METHODS: [NativeFunction; 7] = [
     .constant(),
     viso_behavior::native!(fn "static_model" |_cx, this: Obj<Scene>, model: ModelRef, at: Vec3, size: Vec3| -> Obj<Scene> {
         this.with([SceneItem::Static(Bundle::new(BodyKind::Block, size).at(at).asset(model))])
+    })
+    .constant(),
+    viso_behavior::native!(fn "scatter" |_cx, this: Obj<Scene>, prefab: Prefab, centre: Vec3, area: Vec3, count: i64, seed: i64, reach: f32| -> Obj<Scene> {
+        this.with([SceneItem::Scatter(Scatter::of(prefab, centre, area, count, seed, reach)?)])
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {
@@ -249,7 +342,7 @@ mod tests {
         let items = scene.items();
         items
             .iter()
-            .map(|i| i.bundle().placed().unwrap()[0])
+            .map(|i| i.bundle().unwrap().placed().unwrap()[0])
             .collect()
     }
 

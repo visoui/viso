@@ -136,7 +136,10 @@ pub use control::SESSION;
 pub use control::{GameControl, PAUSE_PATH, RESUME_PATH};
 pub use history::{DEFAULT_HISTORY_BYTES, DEFAULT_HISTORY_SECONDS, ReplayError, Replayed};
 pub use input::{InputSnapshot, MoveAxes, TickInput};
-pub use level::{BakeCache, BakeError, Baked, Level, LevelCell, NoCache, StaticBox, StaticCell};
+pub use level::{
+    BakeCache, BakeError, Baked, Level, LevelCell, NoCache, ScatterBatch, ScatterItem, StaticBox,
+    StaticCell,
+};
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{
     Arcade, HeldPhysics, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
@@ -144,7 +147,7 @@ pub use physics::{
 };
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
-pub use scene::{Scene, SceneKey};
+pub use scene::{MAX_SCATTER, Scatter, Scene, SceneKey};
 pub use scheduler::{
     CellCounts, CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker,
     MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
@@ -350,15 +353,16 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
     .reproducible(viso_behavior::native::Determinism::CrossPlatform)
     .reaches_all(),
     viso_behavior::native!(action "spawn_scene" |_cx, this: Obj<GameStart>, scene: Obj<Scene>| -> i64 {
-        let mut statics = Vec::new();
+        let (mut statics, mut scatter) = (Vec::new(), Vec::new());
         let items = scene.items();
         for item in items.iter() {
             match item {
                 scene::SceneItem::Entity(bundle) => drop(this.world.spawn(bundle.clone())?),
                 scene::SceneItem::Static(bundle) => statics.push(bundle),
+                scene::SceneItem::Scatter(s) => scatter.push(s),
             }
         }
-        this.world.place_statics(statics)?;
+        this.world.place_statics(statics, scatter)?;
         Ok(items.len() as i64)
     })
     .reproducible(viso_behavior::native::Determinism::CrossPlatform)

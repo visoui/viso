@@ -1399,6 +1399,12 @@ static SCENE_MESH_VARYINGS: &[Varying] = &[
     Varying::new("tangent", IrType::F32X4, "", ""),
     Varying::new("uv", IrType::F32X2, "", ""),
     Varying::new("color", IrType::F32X4, " [[flat]]", ""),
+    Varying::new(
+        "fade",
+        IrType::F32,
+        " [[flat]]",
+        "how much of its instance is drawn",
+    ),
 ];
 
 /// The mesh program's varyings over vertices with extras: the second
@@ -1412,6 +1418,12 @@ static SCENE_EXTRA_MESH_VARYINGS: &[Varying] = &[
     Varying::new("color", IrType::F32X4, " [[flat]]", ""),
     Varying::new("uv1", IrType::F32X2, "", ""),
     Varying::new("vertex_color", IrType::F32X4, "", ""),
+    Varying::new(
+        "fade",
+        IrType::F32,
+        " [[flat]]",
+        "how much of its instance is drawn",
+    ),
 ];
 
 /// The mesh program's resources past the frame's: the material's block, its
@@ -1453,6 +1465,12 @@ static SCENE_DEPTH_VARYINGS: &[Varying] = &[
     Varying::new("uv", IrType::F32X2, "", ""),
     Varying::new("light_zw", IrType::F32X2, "", "its clip depth and w"),
     Varying::new("tint_alpha", IrType::F32, " [[flat]]", ""),
+    Varying::new(
+        "fade",
+        IrType::F32,
+        " [[flat]]",
+        "how much of its instance is drawn",
+    ),
 ];
 
 /// The depth program's varyings over vertices with extras: the second
@@ -1464,6 +1482,12 @@ static SCENE_EXTRA_DEPTH_VARYINGS: &[Varying] = &[
     Varying::new("tint_alpha", IrType::F32, " [[flat]]", ""),
     Varying::new("uv1", IrType::F32X2, "", ""),
     Varying::new("vertex_alpha", IrType::F32, "", ""),
+    Varying::new(
+        "fade",
+        IrType::F32,
+        " [[flat]]",
+        "how much of its instance is drawn",
+    ),
 ];
 
 /// The depth program's resources past the frame's: the material's block
@@ -3405,6 +3429,12 @@ out.normal = (cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z) *
 out.tangent = float4(c0 * t.x + c1 * t.y + c2 * t.z, t.w * side);
 out.uv = float2(v.uv);
 out.color = float4(inst.color);
+// How much of the instance is drawn: all of it nearer than its fade band,
+// none at its fade distance.
+float fade_at = float4(inst.motion).w;
+out.fade = fade_at > 0.0
+    ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
+    : 1.0;
 "
     };
 }
@@ -3428,6 +3458,12 @@ out.uv = float2(v.uv);
 // fragment, so a spot's perspective depth is the fragment's own.
 out.light_zw = float2(clip.z, clip.w);
 out.tint_alpha = float4(inst.color).w;
+// How much of the instance is drawn: all of it nearer than its fade band,
+// none at its fade distance.
+float fade_at = float4(inst.motion).w;
+out.fade = fade_at > 0.0
+    ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
+    : 1.0;
 "
     };
 }
@@ -4137,6 +4173,18 @@ if ((bits & 2u) == 0u) {
 macro_rules! scene_fragment_rest {
     () => {
         "\
+// A fading instance's fragments dropped by a 4 x 4 ordered threshold.
+if (in.fade < 1.0) {
+    uint fade_x = uint(in.position.x) & 3u;
+    uint fade_y = uint(in.position.y) & 3u;
+    uint fade_a = fade_x ^ fade_y;
+    uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
+        | ((fade_y >> 1u) & 1u);
+    if (in.fade <= (float(fade_v) + 0.5) / 16.0) {
+        discard_fragment();
+        return float4(0.0);
+    }
+}
 float4 base = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
     gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy)))
     * float4(material.base_color) * vertex_color;
@@ -4448,6 +4496,18 @@ macro_rules! scene_depth_fragment {
         "\
 float2 uv_dx = dfdx(uv_b);
 float2 uv_dy = dfdy(uv_b);
+// A fading instance's fragments dropped by a 4 x 4 ordered threshold.
+if (in.fade < 1.0) {
+    uint fade_x = uint(in.position.x) & 3u;
+    uint fade_y = uint(in.position.y) & 3u;
+    uint fade_a = fade_x ^ fade_y;
+    uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
+        | ((fade_y >> 1u) & 1u);
+    if (in.fade <= (float(fade_v) + 0.5) / 16.0) {
+        discard_fragment();
+        return float4(0.0);
+    }
+}
 if (in.tint_alpha <= 0.0) {
     discard_fragment();
     return float4(0.0);

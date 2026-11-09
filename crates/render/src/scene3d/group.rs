@@ -70,7 +70,9 @@ impl SceneGroup {
 
     /// Draws (and casts) only its runs whose box comes within `metres` of
     /// the camera: scatter, foliage and small props that a distant view
-    /// does not need. Unbounded by default.
+    /// does not need. Each instance dithers out over the last
+    /// [`FADE_BAND`](super::FADE_BAND) of the reach by its distance, unless
+    /// it fades nearer of its own (`motion.w`). Unbounded by default.
     pub fn set_reach(&mut self, metres: f32) {
         self.reach = if metres.is_nan() {
             f32::INFINITY

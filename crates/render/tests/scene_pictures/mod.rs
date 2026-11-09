@@ -1,8 +1,8 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a point
-//! and a casting spot light, through the bloom and FXAA, and resolved
-//! over fills.
+//! and a casting spot light, through the bloom and FXAA, resolved over
+//! fills, and with the cube and sphere half dithered out.
 
 #![allow(dead_code)]
 
@@ -31,10 +31,12 @@ pub struct LanePicture {
     pub post: Post,
     /// How many fills it is drawn over, each a frame of its own.
     pub fills: u32,
+    /// The cube and the sphere half way through their fade.
+    pub fading: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 6] {
+pub fn lane_pictures() -> [LanePicture; 7] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -49,6 +51,7 @@ pub fn lane_pictures() -> [LanePicture; 6] {
         lights: false,
         post: Post::NONE,
         fills: 1,
+        fading: false,
     };
     [
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
@@ -66,6 +69,10 @@ pub fn lane_pictures() -> [LanePicture; 6] {
             post: Post::TEMPORAL,
             fills: 3,
             ..picture("lane-taa", None, AmbientOcclusion::NONE, 4)
+        },
+        LanePicture {
+            fading: true,
+            ..picture("lane-fade", None, AmbientOcclusion::NONE, 3)
         },
     ]
 }
@@ -99,13 +106,33 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     let one = vec3(1.0, 1.0, 1.0);
     let turn = Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), 0.6);
     let color = |r, g, b| LinearStraight::new(r, g, b, 1.0);
+    let eye = frame.camera.eye;
+    // Gone a little past where it stands, so half of it is drawn.
+    let fading = |mut i: viso_render::scene3d::SceneInstance| {
+        if picture.fading {
+            let at = vec3(i.rows[0][3], i.rows[1][3], i.rows[2][3]);
+            let band = viso_render::scene3d::FADE_BAND;
+            i.motion[3] = (at - eye).length() / (1.0 - 0.5 * band);
+        }
+        i
+    };
     frame.push(
         Shape::Cube,
-        instance(vec3(-1.2, 0.0, 0.0), turn, one, color(0.9, 0.2, 0.1)),
+        fading(instance(
+            vec3(-1.2, 0.0, 0.0),
+            turn,
+            one,
+            color(0.9, 0.2, 0.1),
+        )),
     );
     frame.push(
         Shape::Sphere,
-        instance(vec3(1.2, 0.0, 0.0), turn, one, color(0.1, 0.6, 0.9)),
+        fading(instance(
+            vec3(1.2, 0.0, 0.0),
+            turn,
+            one,
+            color(0.1, 0.6, 0.9),
+        )),
     );
     // Mirrored, so its far side is culled by the other winding.
     frame.push(

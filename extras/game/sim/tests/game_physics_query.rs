@@ -75,6 +75,7 @@ fn floor() -> Arc<StaticCell> {
             half: [10.0, 0.5, 10.0],
         }],
         batches: Vec::new(),
+        scatter: Vec::new(),
     })
 }
 

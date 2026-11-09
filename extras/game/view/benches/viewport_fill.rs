@@ -118,7 +118,11 @@ fn cell(cx: i32, cz: i32) -> Arc<StaticCell> {
             boxes: (0..BOXES as u32).filter(|i| *i as usize % 4 == m).collect(),
         })
         .collect();
-    Arc::new(StaticCell { boxes, batches })
+    Arc::new(StaticCell {
+        boxes,
+        batches,
+        scatter: Vec::new(),
+    })
 }
 
 fn run(game: &mut Scheduler, churn: bool) -> (Vec<f64>, usize) {

@@ -67,6 +67,14 @@ impl Varyings {
     }
 }
 
+/// What every fragment of an instance reads alike: its tint and how much
+/// of it is drawn.
+#[derive(Debug, Clone, Copy)]
+struct Flat {
+    color: [f32; 4],
+    fade: f32,
+}
+
 /// A vertex in clip space with what the fragment interpolates.
 #[derive(Debug, Clone, Copy)]
 struct Clip {
@@ -333,6 +341,13 @@ pub(super) fn run<P: Px>(
                 break;
             };
             let instance = SceneInstance::read_from(bytes);
+            let flat = Flat {
+                color: instance.color,
+                fade: instance.fade([frame.camera[0], frame.camera[1], frame.camera[2]]),
+            };
+            if flat.fade <= 0.0 {
+                continue;
+            }
             for t in 0..index_count / 3 {
                 let corner = |k: u32| {
                     let i = read_index(indices, index_format, index_offset + t * 3 + k) as usize;
@@ -363,7 +378,7 @@ pub(super) fn run<P: Px>(
                     }
                 };
                 let tri = [corner(0), corner(1), corner(2)];
-                draw_triangle(target, &draw, instance.color, &tri);
+                draw_triangle(target, &draw, flat, &tri);
             }
         }
     }
@@ -412,7 +427,7 @@ fn read_index(indices: &[u8], format: IndexFormat, at: u32) -> u32 {
 fn draw_triangle<P: Px>(
     target: &mut SceneTarget<'_, P>,
     draw: &Draw<'_>,
-    color: [f32; 4],
+    flat: Flat,
     tri: &[Clip; 3],
 ) {
     let mut poly: Vec<Clip> = tri.to_vec();
@@ -426,7 +441,7 @@ fn draw_triangle<P: Px>(
         }
     }
     for k in 1..poly.len() - 1 {
-        raster(target, draw, color, [&poly[0], &poly[k], &poly[k + 1]]);
+        raster(target, draw, flat, [&poly[0], &poly[k], &poly[k + 1]]);
     }
 }
 
@@ -447,7 +462,7 @@ fn clip_polygon(poly: &[Clip], distance: fn(&Clip) -> f32) -> Vec<Clip> {
 }
 
 /// A clip-space triangle, all of it inside the depth range, rasterized.
-fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, color: [f32; 4], v: [&Clip; 3]) {
+fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, flat: Flat, v: [&Clip; 3]) {
     let (w, h) = (target.width as f32, target.height as f32);
     // Screen position (y down), depth and 1/w of each corner.
     let screen = v.map(|c| {
@@ -539,7 +554,7 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, color: [f32; 
             let here = at(p);
             let Some(shaded) = shade(
                 draw,
-                color,
+                flat,
                 p,
                 &here,
                 &at([p[0] + 1.0, p[1]]),
@@ -569,7 +584,7 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, color: [f32; 
 /// discards.
 fn shade(
     draw: &Draw<'_>,
-    color: [f32; 4],
+    flat: Flat,
     pixel: [f32; 2],
     v: &Varyings,
     right: &Varyings,
@@ -585,7 +600,7 @@ fn shade(
         uv: v.uv,
         uv1: v.uv1,
         vertex_color: v.color,
-        color,
+        color: flat.color,
         uv_dx: d2(v.uv, right.uv),
         uv_dy: d2(v.uv, down.uv),
         uv1_dx: d2(v.uv1, right.uv1),
@@ -596,6 +611,7 @@ fn shade(
         world_dy: d3(v.world, down.world),
         pixel,
         face_test: draw.program.skinned() && !draw.program.casts(),
+        fade: flat.fade,
     };
     let ndc = [v.world[0], v.world[1]];
     match draw.program {

@@ -231,7 +231,7 @@ static KIT_METHODS: [NativeFunction; 35] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
-            Ok(this.world.place_statics(&blocks)? as i64)
+            Ok(this.world.place_statics(&blocks, [])? as i64)
         }),
     ),
     simulation(

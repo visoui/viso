@@ -751,6 +751,13 @@ impl SceneLane {
                 for instance in batch.iter().filter(|i| Winding::of(i) == winding) {
                     let at = bytes.len();
                     bytes.resize(at + SceneInstance::SIZE, 0);
+                    // A group with a reach fades out up to it, but for an
+                    // instance that fades nearer of its own.
+                    let mut instance = *instance;
+                    if group.reach.is_finite() && instance.motion[3] <= 0.0 {
+                        instance.motion[3] = group.reach;
+                    }
+                    let instance = &instance;
                     instance.write_to(&mut bytes[at..]);
                     let placed = mesh.bounds.placed(instance);
                     let r = run.get_or_insert(GroupRun {
@@ -2357,9 +2364,11 @@ impl SceneLane {
                     None => *slot.shadow_frames[c].insert(new_frame(backend, "scene-shadow-frame")),
                 };
                 // A tile nothing is drawn into keeps a frame that places
-                // nothing; a caster lags as the frame does.
+                // nothing; a caster lags as the frame does, and fades by
+                // its distance from the frame's eye, not the light's.
                 let caster_frame = FrameUniforms {
                     view_proj: fit.clip(c).map_or([0.0; 16], |m| m.v),
+                    camera: uniforms.camera,
                     motion: uniforms.motion,
                     ..FrameUniforms::default()
                 };

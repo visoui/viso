@@ -6,7 +6,8 @@ use core::f32::consts::PI;
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
     MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading,
-    TILE_LIGHTS, add, cross, dot, length, light_tile, normalize, scale, sub, tile_light,
+    TILE_LIGHTS, add, cross, dither_keeps, dot, length, light_tile, normalize, scale, sub,
+    tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -51,10 +52,15 @@ pub struct MeshFragment {
     /// [`faces_away`], rather than leaving it to the pipeline: a skinned
     /// one, whose joints may mirror some triangles and not others.
     pub face_test: bool,
+    /// How much of its instance is drawn ([`SceneInstance::fade`]): below
+    /// `1.0`, the fragment is dropped by [`dither_keeps`].
+    ///
+    /// [`SceneInstance::fade`]: super::SceneInstance::fade
+    pub fade: f32,
 }
 
 impl Default for MeshFragment {
-    /// Everything zero but a white vertex color.
+    /// Everything zero but a white vertex color, drawn whole.
     fn default() -> MeshFragment {
         MeshFragment {
             world: [0.0; 3],
@@ -74,6 +80,7 @@ impl Default for MeshFragment {
             world_dy: [0.0; 3],
             pixel: [0.0; 2],
             face_test: false,
+            fade: 1.0,
         }
     }
 }
@@ -441,6 +448,9 @@ pub fn shade_depth(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
+    if !dither_keeps(f.fade, f.pixel) {
+        return None;
+    }
     let tint_a = f.color[3];
     if tint_a <= 0.0 {
         return None;
@@ -476,6 +486,9 @@ pub fn shade_mesh(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
+    if !dither_keeps(f.fade, f.pixel) {
+        return None;
+    }
     let camera = [frame.camera[0], frame.camera[1], frame.camera[2]];
     if f.face_test && material.flags() & MATERIAL_DOUBLE_SIDED == 0 && faces_away(f, camera) {
         return None;

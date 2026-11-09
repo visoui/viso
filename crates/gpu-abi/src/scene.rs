@@ -570,9 +570,12 @@ pub fn skin_vertex(v: &SkinnedVertex, palette: &[[f32; 4]]) -> SceneVertex {
 
 /// One instance of a scene mesh: the affine from the mesh's space to the
 /// world, as three rows `[m00 m01 m02 tx]`; its tint, premultiplied
-/// linear light, which multiplies its material's color; and in `motion.xyz`
+/// linear light, which multiplies its material's color; in `motion.xyz`
 /// how far it moved in the latest step, which it is drawn back along by the
-/// frame's lag ([`FrameUniforms::motion`]). 80 bytes.
+/// frame's lag ([`FrameUniforms::motion`]); and in `motion.w` the distance
+/// from the camera at which it is gone, `0.0` for never: over the last
+/// [`FADE_BAND`] of it, its fragments are dropped in an ordered dither
+/// ([`SceneInstance::fade`], [`dither_keeps`]). 80 bytes.
 ///
 /// Normals are carried to the world through the cofactor of the affine's
 /// linear part, so a non-uniform scale (a box's half extents) keeps faces
@@ -913,7 +916,40 @@ as_bytes!(AoUniforms, 112);
 as_bytes!(PostUniforms, 48);
 as_bytes!(TaaUniforms, 160);
 
+/// The part of an instance's fade distance (`motion.w`) over which it
+/// dithers out.
+pub const FADE_BAND: f32 = 0.2;
+
+/// Whether a fragment of an instance at `fade` ([`SceneInstance::fade`])
+/// at `pixel` (from the target's top left, a pixel's centre at `+ 0.5`)
+/// is kept: by a 4 × 4 ordered threshold, so a fading instance drops an
+/// even share of its pixels rather than its whole self at once.
+#[inline]
+pub fn dither_keeps(fade: f32, pixel: [f32; 2]) -> bool {
+    if fade >= 1.0 {
+        return true;
+    }
+    let (x, y) = (pixel[0] as u32 & 3, pixel[1] as u32 & 3);
+    let a = x ^ y;
+    let v = ((a & 1) << 3) | ((y & 1) << 2) | ((a >> 1) & 1) << 1 | ((y >> 1) & 1);
+    fade > (v as f32 + 0.5) / 16.0
+}
+
 impl SceneInstance {
+    /// How much of it is drawn seen from `eye`: `1.0` nearer than its fade
+    /// band (or without a fade distance), down to `0.0` at the distance,
+    /// by how far its origin is.
+    #[inline]
+    pub fn fade(&self, eye: [f32; 3]) -> f32 {
+        let at = self.motion[3];
+        if at <= 0.0 {
+            return 1.0;
+        }
+        let r = &self.rows;
+        let d = length(sub([r[0][3], r[1][3], r[2][3]], eye));
+        ((at - d) / (FADE_BAND * at)).clamp(0.0, 1.0)
+    }
+
     /// `p`, a point of the mesh, in the world.
     #[inline]
     pub fn place(&self, p: [f32; 3]) -> [f32; 3] {

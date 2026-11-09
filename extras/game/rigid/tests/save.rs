@@ -85,6 +85,7 @@ fn cell() -> Arc<StaticCell> {
             },
         ],
         batches: Vec::new(),
+        scatter: Vec::new(),
     })
 }
 

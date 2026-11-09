@@ -19,7 +19,8 @@ use viso_behavior::native::NativeError;
 
 use super::{BodyKind, Bundle, EntityId, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
 use crate::kit::Model;
-use crate::level::{StaticBox, StaticCell, StaticMesh};
+use crate::level::{ScatterItem, StaticBox, StaticCell, StaticMesh};
+use crate::scene::Scatter;
 use crate::storage::{RegionGrid, Resource};
 
 /// A static cell's place: its `(x, z)` cell of the world's cell size, or
@@ -451,10 +452,10 @@ impl GameWorld {
         }
     }
 
-    /// Adds the static items `items` to the cells they stand in, after the
-    /// boxes a cell already holds: by the module's cell size, every item in
-    /// one cell without it, as a bake places them. Only in a Simulation
-    /// hook.
+    /// Adds the static items `items` and the copies `scatter` strews to the
+    /// cells they stand in, after what a cell already holds: by the
+    /// module's cell size, everything in one cell without it, as a bake
+    /// places them. Only in a Simulation hook. The static items placed.
     ///
     /// # Errors
     ///
@@ -462,23 +463,37 @@ impl GameWorld {
     pub(crate) fn place_statics<'a>(
         &self,
         items: impl IntoIterator<Item = &'a Bundle>,
+        scatter: impl IntoIterator<Item = &'a Scatter>,
     ) -> Result<usize, NativeError> {
         self.writer()?;
         let size = self.cell_size.get();
-        let mut by_cell: BTreeMap<(i32, i32), Vec<&Bundle>> = BTreeMap::new();
+        type Strewn = (Model, [f32; 3], f32, ScatterItem);
+        type Placed<'b> = (Vec<&'b Bundle>, Vec<Strewn>);
+        let mut by_cell: BTreeMap<(i32, i32), Placed<'_>> = BTreeMap::new();
         let mut n = 0;
         for item in items {
             let at = item.placed().unwrap_or_default();
-            by_cell.entry(static_key(size, at)).or_default().push(item);
+            by_cell
+                .entry(static_key(size, at))
+                .or_default()
+                .0
+                .push(item);
             n += 1;
         }
-        for (cell, items) in by_cell {
+        for s in scatter {
+            for item in s.items() {
+                let cell = by_cell.entry(static_key(size, item.at)).or_default();
+                cell.1.push((s.model, s.half, s.reach, item));
+            }
+        }
+        for (cell, (items, strewn)) in by_cell {
             let key = Some(cell);
             let held = self.static_cells().into_iter().find(|c| c.0 == key);
             let data = match held.and_then(|c| c.2) {
                 Some(data) => data.with(items),
                 None => StaticCell::of(items),
-            };
+            }
+            .with_scatter(strewn);
             // The boxes it held keep their places, so what was removed of
             // them stays removed.
             let removed = self.removed_of(key);

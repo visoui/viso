@@ -634,20 +634,27 @@ impl Default for CellBudget {
     }
 }
 
+/// Instances by the shape they draw.
+type ByShape = Vec<(Shape, Vec<SceneInstance>)>;
+
 /// A resident static cell as drawn: its Kit boxes' instances by shape, in
 /// the order its boxes give them, and its glTF boxes as bodies, which come
 /// after (a cell's batches are ordered Kit first). Made when the cell
 /// arrives or its removed boxes change. The Kit boxes draw as one retained
-/// group, uploaded once; until it is made, and while the budget holds the
-/// cell out, its proxy (a box a column of its plan, [`hlod`]) draws in
-/// its place.
+/// group, uploaded once, and each of its scatter batches as a group of its
+/// own within the batch's reach; until they are made, and while the budget
+/// holds the cell out, its proxy (a box a column of its plan, [`hlod`])
+/// draws in place of its boxes, and its scatter not at all.
 #[derive(Debug)]
 struct CellDraw {
     cell: ResidentCell,
-    shapes: Vec<(Shape, Vec<SceneInstance>)>,
+    shapes: ByShape,
+    /// Each scatter batch's reach and instances by shape.
+    scatter: Vec<(f32, ByShape)>,
     assets: Vec<Extracted>,
-    /// The group of its shapes, made in the material it was made for.
-    group: Option<(Arc<SceneGroup>, MaterialId)>,
+    /// The groups of its shapes and its scatter, made in the material they
+    /// were made for.
+    group: Option<(Vec<Arc<SceneGroup>>, MaterialId)>,
     /// Its stand-in: a box a column of its plan ([`hlod`]).
     proxy: Vec<SceneInstance>,
     /// The bytes its group takes, and its centre, to rank it by distance.
@@ -660,12 +667,19 @@ impl CellDraw {
         let mut draw = CellDraw {
             cell: cell.clone(),
             shapes: Vec::new(),
+            scatter: Vec::new(),
             assets: Vec::new(),
             group: None,
             proxy: Vec::new(),
             bytes: 0,
             centre: Vec3::ZERO,
         };
+        // An instance among those of its shape.
+        let by_shape =
+            |all: &mut ByShape, shape, instance| match all.iter_mut().find(|(s, _)| *s == shape) {
+                Some((_, all)) => all.push(instance),
+                None => all.push((shape, vec![instance])),
+            };
         for batch in &data.batches {
             let (model, asset) = match batch.mesh {
                 StaticMesh::Kit(model) => (model, 0),
@@ -692,12 +706,28 @@ impl CellDraw {
                     continue;
                 }
                 instances(&e, |shape, instance| {
-                    match draw.shapes.iter_mut().find(|(s, _)| *s == shape) {
-                        Some((_, all)) => all.push(instance),
-                        None => draw.shapes.push((shape, vec![instance])),
-                    }
+                    by_shape(&mut draw.shapes, shape, instance)
                 });
             }
+        }
+        for batch in &data.scatter {
+            let mut shapes = Vec::new();
+            for item in &batch.items {
+                let e = Extracted {
+                    id: viso_game::NOBODY,
+                    kind: BodyKind::Block,
+                    tags: 0,
+                    position: Vec3::from_array(item.at),
+                    half_extents: Vec3::from_array(batch.half) * item.scale,
+                    model: batch.model,
+                    asset: 0,
+                    facing: [item.yaw.sin(), item.yaw.cos()],
+                };
+                instances(&e, |shape, instance| by_shape(&mut shapes, shape, instance));
+            }
+            let n: usize = shapes.iter().map(|(_, all)| all.len()).sum();
+            draw.bytes += n * SceneInstance::SIZE;
+            draw.scatter.push((batch.reach, shapes));
         }
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         // Each instance's world box and tint.
@@ -724,19 +754,42 @@ impl CellDraw {
                 (lo[2] + hi[2]) * 0.5,
             );
             draw.proxy = hlod(&boxes, lo, hi);
+        } else if !data.scatter.is_empty() {
+            let b = data.bounds();
+            draw.centre = vec3(
+                (b.min[0] + b.max[0]) * 0.5,
+                (b.min[1] + b.max[1]) * 0.5,
+                (b.min[2] + b.max[2]) * 0.5,
+            );
         }
         draw
     }
 
-    /// Its group, in `material`.
-    fn make_group(&mut self, material: MaterialId) -> Arc<SceneGroup> {
-        let mut group = SceneGroup::new();
-        for (shape, all) in &self.shapes {
-            group.push_all(*shape, material, all);
+    /// Whether it draws nothing of its own as a group.
+    fn is_empty(&self) -> bool {
+        self.shapes.is_empty() && self.scatter.is_empty()
+    }
+
+    /// Its groups, in `material`: its boxes', then each scatter batch's.
+    fn make_groups(&mut self, material: MaterialId) -> Vec<Arc<SceneGroup>> {
+        let mut groups = Vec::with_capacity(1 + self.scatter.len());
+        if !self.shapes.is_empty() {
+            let mut group = SceneGroup::new();
+            for (shape, all) in &self.shapes {
+                group.push_all(*shape, material, all);
+            }
+            groups.push(Arc::new(group));
         }
-        let group = Arc::new(group);
-        self.group = Some((group.clone(), material));
-        group
+        for (reach, shapes) in &self.scatter {
+            let mut group = SceneGroup::new();
+            for (shape, all) in shapes {
+                group.push_all(*shape, material, all);
+            }
+            group.set_reach(*reach);
+            groups.push(Arc::new(group));
+        }
+        self.group = Some((groups.clone(), material));
+        groups
     }
 }
 
@@ -1052,7 +1105,7 @@ impl WorldScene {
         let want = material(view.flat);
         for &c in &order {
             let cell = &mut self.cells[c];
-            if cell.shapes.is_empty() {
+            if cell.is_empty() {
                 continue;
             }
             let far = (cell.centre - eye).length() > self.budget.proxy_beyond as f32;
@@ -1061,18 +1114,20 @@ impl WorldScene {
                 frame.push_all(Shape::Cube, want, &cell.proxy);
                 continue;
             }
-            let group = match &cell.group {
+            let groups = match &cell.group {
                 Some((g, m)) if *m == want => Some(g.clone()),
                 _ if made + cell.bytes <= self.budget.upload_bytes || made == 0 => {
                     made += cell.bytes;
-                    Some(cell.make_group(want))
+                    Some(cell.make_groups(want))
                 }
                 _ => None,
             };
-            match group {
-                Some(g) => {
+            match groups {
+                Some(groups) => {
                     held += cell.bytes;
-                    frame.push_group(&g);
+                    for g in &groups {
+                        frame.push_group(g);
+                    }
                 }
                 None => {
                     self.waiting = true;
@@ -1699,6 +1754,7 @@ system Idle implements FixedUpdate {
                     mesh: viso_game::level::StaticMesh::Kit(Model::Cube),
                     boxes: (0..n as u32).collect(),
                 }],
+                scatter: Vec::new(),
             })
         };
         // Every instance drawn, the frame's and its groups', by material and
@@ -1773,7 +1829,11 @@ system Idle implements FixedUpdate {
                     boxes: (0..12u32).filter(|i| *i as usize % 3 == m).collect(),
                 })
                 .collect();
-            Arc::new(StaticCell { boxes, batches })
+            Arc::new(StaticCell {
+                boxes,
+                batches,
+                scatter: Vec::new(),
+            })
         };
         game.world().load_static(Some((2, 0)), mixed(64.0));
         game.world().load_static(Some((3, 0)), mixed(96.0));
@@ -1827,6 +1887,103 @@ system Idle implements FixedUpdate {
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(frame.groups().count(), 0);
         assert_eq!(drawn(&frame), proxies);
+    }
+
+    /// A cell's scatter draws as a group of its own within the scatter's
+    /// reach, apart from its boxes': each copy what a body of its model,
+    /// size and turn draws.
+    #[test]
+    fn a_cells_scatter_draws_as_a_group_within_its_reach() {
+        use std::sync::Arc;
+        use viso_game::level::{ScatterBatch, ScatterItem, StaticBatch, StaticMesh};
+        use viso_game::{StaticBox, StaticCell};
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let item = |x: f32, yaw: f32| ScatterItem {
+            at: [x, 0.5, 2.0],
+            yaw,
+            scale: 1.2,
+        };
+        let rocks = ScatterBatch {
+            model: Model::Rock,
+            half: [0.7, 0.5, 0.7],
+            reach: 40.0,
+            items: vec![item(1.0, 0.0), item(3.0, 1.0), item(5.0, 2.5)],
+        };
+        game.world().load_static(
+            Some((0, 0)),
+            Arc::new(StaticCell {
+                boxes: vec![StaticBox {
+                    at: [0.0, -0.5, 0.0],
+                    half: [8.0, 0.5, 8.0],
+                }],
+                batches: vec![StaticBatch {
+                    mesh: StaticMesh::Kit(Model::Cube),
+                    boxes: vec![0],
+                }],
+                scatter: vec![rocks.clone()],
+            }),
+        );
+        game.world().load_static(
+            Some((1, 0)),
+            Arc::new(StaticCell {
+                scatter: vec![rocks.clone()],
+                ..StaticCell::default()
+            }),
+        );
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        // The nearer cell first: a group of its scatter alone.
+        let reaches: Vec<f32> = frame.groups().map(|g| g.reach()).collect();
+        assert_eq!(reaches, [40.0, f32::INFINITY, 40.0], "boxes, then scatter");
+        // A copy draws as a body of it would.
+        let mut body = SceneFrame::new();
+        for i in &rocks.items {
+            push(
+                &mut body,
+                &Extracted {
+                    id: viso_game::NOBODY,
+                    kind: BodyKind::Block,
+                    tags: 0,
+                    position: Vec3::from_array(i.at),
+                    half_extents: Vec3::from_array(rocks.half) * i.scale,
+                    model: Model::Rock,
+                    asset: 0,
+                    facing: [i.yaw.sin(), i.yaw.cos()],
+                },
+                false,
+            );
+        }
+        let strewn = frame.groups().next().expect("the scatter");
+        let instances = |b: &mut dyn Iterator<
+            Item = (MaterialId, viso_ui::scene3d::MeshId, &[SceneInstance]),
+        >| { b.flat_map(|(_, _, i)| i.to_vec()).collect::<Vec<_>>() };
+        assert_eq!(
+            instances(&mut strewn.batches()),
+            instances(&mut body.batches())
+        );
+        assert_eq!(
+            game.counters().gpu_bytes as usize,
+            (1 + 2 * strewn.instance_count()) * SceneInstance::SIZE
+        );
     }
 
     /// A cell's stand-in is a column a part of its plan the instances

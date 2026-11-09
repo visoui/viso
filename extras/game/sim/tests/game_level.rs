@@ -308,3 +308,81 @@ fn reordered_enum_variants_change_the_layouts_a_level_is_baked_in() {
     );
     assert!(same.is_ok(), "{same:?}");
 }
+
+const STREWN: &str = r#"
+import viso::game::{Startup, GameStart};
+import viso::game::kit::Prefab;
+import viso::game::scene::Scene;
+import viso::math::Vec3F32;
+
+const TOWN: Scene = Scene::new()
+    .static_box(Vec3F32::new(0.0f32, -0.5f32, 0.0f32), Vec3F32::new(8.0f32, 1.0f32, 8.0f32))
+    .scatter(Prefab::rock, Vec3F32::new(16.0f32, 0.0f32, 8.0f32),
+        Vec3F32::new(30.0f32, 0.0f32, 14.0f32), 200, SEED, 60.0f32);
+
+const SEED: I64 = 7;
+
+system Setup implements Startup {
+    state spawned = 0;
+    action startup(cx: GameStart) {
+        spawned = cx.spawn_scene(TOWN);
+    }
+}
+"#;
+
+/// A scatter bakes into the cells its copies stand in, the same copies a
+/// start strews, from its seed alone: drawn only, no box among the cell's.
+#[test]
+fn a_scatter_bakes_into_the_cells_its_copies_stand_in_as_a_start_strews_them() {
+    let level = baked(STREWN, &mut BTreeMap::new()).level;
+    let mut total = 0;
+    for c in &level.cells {
+        let (x, _) = c.cell.expect("a cell");
+        for batch in &c.statics.scatter {
+            assert_eq!(batch.model, viso_game::kit::Model::Rock);
+            assert_eq!(batch.reach, 60.0);
+            for i in &batch.items {
+                assert_eq!((i.at[0] / 16.0).floor() as i32, x, "{i:?}");
+                assert!((1.0..31.0).contains(&i.at[0]) && (1.0..15.0).contains(&i.at[2]));
+                assert!((0.8..=1.2).contains(&i.scale), "{i:?}");
+                assert_eq!(i.at[1], batch.half[1] * i.scale, "it stands on the plane");
+            }
+            total += batch.items.len();
+        }
+        assert!(c.bounds.max[0] >= c.statics.bounds().max[0]);
+    }
+    assert_eq!(total, 200);
+    let east = cell(&level, (1, 0));
+    assert!(east.statics.boxes.is_empty() && !east.statics.scatter.is_empty());
+    assert_eq!(
+        cell(&level, (0, 0)).statics.boxes.len(),
+        1,
+        "the ground alone"
+    );
+
+    assert_eq!(
+        baked(STREWN, &mut BTreeMap::new()).level.hash(),
+        level.hash()
+    );
+    let reseeded = STREWN.replace("SEED: I64 = 7", "SEED: I64 = 8");
+    assert_ne!(
+        baked(&reseeded, &mut BTreeMap::new()).level.hash(),
+        level.hash()
+    );
+    assert_eq!(Level::decode(&level.encode()).expect("a level"), level);
+
+    let module = module_of(STREWN, Some(16.0));
+    let game = Scheduler::new(vm(&module)).expect("a game");
+    let strewn: Vec<_> = game
+        .world()
+        .static_cells()
+        .into_iter()
+        .map(|(cell, _, data)| (cell, data.expect("the data").scatter.clone()))
+        .collect();
+    let bake: Vec<_> = level
+        .cells
+        .iter()
+        .map(|c| (c.cell, c.statics.scatter.clone()))
+        .collect();
+    assert_eq!(strewn, bake);
+}

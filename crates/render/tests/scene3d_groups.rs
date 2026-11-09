@@ -297,3 +297,56 @@ fn a_group_past_its_reach_is_neither_drawn_nor_cast() {
     let background = at(&px, 48, 48);
     assert!(background[2] > 200, "{background:?}");
 }
+
+/// A group dithers out over the last of its reach rather than cutting off:
+/// half way through the band, half the cube's pixels are drawn, an even
+/// share of each 4 × 4 block; an instance pushed with a fade distance of
+/// its own fades alike.
+#[test]
+fn a_group_dithers_out_over_the_band_before_its_reach() {
+    let white = LinearStraight::new(0.8, 0.8, 0.8, 1.0);
+    let cube = instance(Vec3::ZERO, Quat::IDENTITY, vec3(1.2, 1.2, 1.2), white);
+    // The cube's origin is √52 m from the eye: half through the band.
+    let half_way = 52f32.sqrt() / (1.0 - 0.5 * viso_render::scene3d::FADE_BAND);
+    let drawn = |px: &[u8]| {
+        (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| at(px, x, y)[2] < 200)
+            .count()
+    };
+    let draw = |reach: f32| {
+        let mut group = SceneGroup::new();
+        group.push(Shape::Cube, cube);
+        group.set_reach(reach);
+        let group = Arc::new(group);
+        let mut k = Kit::new();
+        let mut f = frame(Shadows::default());
+        f.push_group(&group);
+        k.r.swap_scene(SLOT, &mut f);
+        k.present(1)
+    };
+    let whole = draw(20.0);
+    let faded = draw(half_way);
+    let (n, m) = (drawn(&whole), drawn(&faded));
+    assert!(n > 400, "{n}");
+    let share = m as f32 / n as f32;
+    assert!((0.4..0.6).contains(&share), "{m} of {n}");
+    // A block wholly on the cube keeps half its pixels, spread over it.
+    let (bx, by) = (44, 52);
+    assert!((0..4).all(|i| at(&whole, bx + i, by + i)[2] < 200));
+    let kept: Vec<bool> = (0..16)
+        .map(|i| at(&faded, bx + i % 4, by + i / 4)[2] < 200)
+        .collect();
+    assert_eq!(kept.iter().filter(|&&k| k).count(), 8, "{kept:?}");
+    for row in kept.chunks(4) {
+        assert_eq!(row.iter().filter(|&&k| k).count(), 2, "{kept:?}");
+    }
+
+    let mut own = cube;
+    own.motion[3] = half_way;
+    let mut k = Kit::new();
+    let mut f = frame(Shadows::default());
+    f.push(Shape::Cube, own);
+    k.r.swap_scene(SLOT, &mut f);
+    assert_eq!(drawn(&k.present(1)), m);
+}

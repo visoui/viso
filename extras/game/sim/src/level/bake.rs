@@ -10,9 +10,11 @@ use viso_behavior::native::{NativeValue, Obj};
 use viso_behavior::{ChunkKind, Instance, Module, Vm};
 use viso_ende::Encoder;
 
-use super::{BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, StaticCell};
+use super::{
+    BAKE_VERSION, BakeCache, Baked, Bounds, Level, LevelCell, PageImage, ScatterItem, StaticCell,
+};
 use crate::Keyed;
-use crate::scene::{Scene, SceneItem, SceneKey};
+use crate::scene::{Scatter, Scene, SceneItem, SceneKey};
 use crate::storage::Hasher;
 use crate::world::{Bundle, GameWorld, static_key};
 
@@ -81,11 +83,12 @@ pub fn bake_module(
         .collect()
 }
 
-/// The items of one cell.
+/// The items of one cell, and the copies scattered over it.
 #[derive(Default)]
 struct CellItems<'s> {
     entities: Vec<&'s Bundle>,
     statics: Vec<&'s Bundle>,
+    scatter: Vec<(&'s Scatter, ScatterItem)>,
 }
 
 /// Bakes `scene` for `module`: each cell from `cache` when it holds the
@@ -104,15 +107,26 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
     let all = scene.items();
     let mut cells: BTreeMap<Option<(i32, i32)>, CellItems<'_>> = BTreeMap::new();
     for item in all.iter() {
-        let bundle = item.bundle();
-        let cell = match bundle.placed() {
-            None if matches!(item, SceneItem::Entity(_)) => None,
+        let (b, entity) = match item {
+            SceneItem::Entity(b) => (b, true),
+            SceneItem::Static(b) => (b, false),
+            SceneItem::Scatter(s) => {
+                for strewn in s.items() {
+                    let cell = Some(static_key(cell_size, strewn.at));
+                    cells.entry(cell).or_default().scatter.push((s, strewn));
+                }
+                continue;
+            }
+        };
+        let cell = match b.placed() {
+            None if entity => None,
             at => Some(static_key(cell_size, at.unwrap_or_default())),
         };
         let items = cells.entry(cell).or_default();
-        match item {
-            SceneItem::Entity(b) => items.entities.push(b),
-            SceneItem::Static(b) => items.statics.push(b),
+        if entity {
+            items.entities.push(b);
+        } else {
+            items.statics.push(b);
         }
     }
 
@@ -165,6 +179,16 @@ fn input_hash(
             b.write_canonical(&mut enc);
         }
     }
+    enc.write_varint(items.scatter.len() as u64);
+    for (s, i) in &items.scatter {
+        enc.write_varint(s.model as u64);
+        s.half
+            .iter()
+            .chain([&s.reach])
+            .chain(&i.at)
+            .chain([&i.yaw, &i.scale])
+            .for_each(|&v| enc.write_f32(v));
+    }
     let mut h = Hasher::new(BAKE_VERSION);
     // The engine's release: a cell baked by another bakes again.
     h.bytes(env!("CARGO_PKG_VERSION").as_bytes());
@@ -213,7 +237,12 @@ fn bake_cell(
         hash: rows.hash(),
     };
 
-    let statics = StaticCell::of(items.statics.iter().copied());
+    let statics = StaticCell::of(items.statics.iter().copied()).with_scatter(
+        items
+            .scatter
+            .iter()
+            .map(|&(s, i)| (s.model, s.half, s.reach, i)),
+    );
     bounds = bounds.union(statics.bounds());
     let hlod = statics
         .batches

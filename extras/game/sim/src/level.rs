@@ -6,7 +6,8 @@
 //!   tables and pages ([`Store::encode_rows`](crate::storage::Store)), with
 //!   cell-local ids, checked against the build by the layouts' hash;
 //! - a static cell: the static geometry as boxes, a collider each, and the
-//!   batches drawing them, by mesh;
+//!   batches drawing them, by mesh; and its scatter, drawn and collided
+//!   with by nothing, gone past its reach;
 //! - nav tile slots, empty until navigation bakes;
 //! - its bounds, and an HLOD proxy: a box per batch.
 //!
@@ -41,7 +42,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 3;
+pub(crate) const BAKE_VERSION: u64 = 4;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,6 +151,45 @@ impl StaticBox {
     }
 }
 
+/// One scattered copy of a model: where its centre stands, its turn about
+/// `y` in radians and its scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScatterItem {
+    pub at: [f32; 3],
+    pub yaw: f32,
+    pub scale: f32,
+}
+
+/// A static cell's scatter of one Kit model at one size: drawn only, no
+/// collider and no entity, and only within `reach` metres of the camera,
+/// fading out before it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScatterBatch {
+    pub model: Model,
+    /// The model's half extents at scale 1.
+    pub half: [f32; 3],
+    pub reach: f32,
+    pub items: Vec<ScatterItem>,
+}
+
+impl ScatterBatch {
+    /// The box holding every item, turned any way about `y`.
+    pub fn bounds(&self) -> Bounds {
+        let side = self.half[0].hypot(self.half[2]);
+        self.items.iter().fold(Bounds::EMPTY, |acc, i| {
+            let s = i.scale;
+            acc.union(Bounds::around(i.at, [side * s, self.half[1] * s, side * s]))
+        })
+    }
+
+    /// Whether items of `model` at `half` within `reach` draw with its own.
+    fn draws_as(&self, model: Model, half: [f32; 3], reach: f32) -> bool {
+        self.model == model
+            && self.half.map(f32::to_bits) == half.map(f32::to_bits)
+            && self.reach.to_bits() == reach.to_bits()
+    }
+}
+
 /// A cell's static geometry: no entity, component or page. A world holds
 /// the resident ones behind an `Arc`, by cell and [`hash`](Self::hash).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -158,6 +198,9 @@ pub struct StaticCell {
     pub boxes: Vec<StaticBox>,
     /// The boxes by mesh, ordered by mesh.
     pub batches: Vec<StaticBatch>,
+    /// What is scattered over it, by model, size and reach, in the order
+    /// first scattered.
+    pub scatter: Vec<ScatterBatch>,
 }
 
 impl StaticCell {
@@ -172,6 +215,7 @@ impl StaticCell {
         let mut cell = StaticCell {
             boxes: self.boxes.clone(),
             batches: Vec::new(),
+            scatter: self.scatter.clone(),
         };
         let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = self
             .batches
@@ -198,11 +242,40 @@ impl StaticCell {
         cell
     }
 
-    /// The box holding every box.
+    /// It with `items` scattered after its own scatter: each a model at
+    /// its half extents, the reach it is drawn within, and the item.
+    pub fn with_scatter(
+        &self,
+        items: impl IntoIterator<Item = (Model, [f32; 3], f32, ScatterItem)>,
+    ) -> StaticCell {
+        let mut cell = self.clone();
+        for (model, half, reach, item) in items {
+            match cell
+                .scatter
+                .iter_mut()
+                .find(|b| b.draws_as(model, half, reach))
+            {
+                Some(batch) => batch.items.push(item),
+                None => cell.scatter.push(ScatterBatch {
+                    model,
+                    half,
+                    reach,
+                    items: alloc::vec![item],
+                }),
+            }
+        }
+        cell
+    }
+
+    /// The box holding every box and everything scattered.
     pub fn bounds(&self) -> Bounds {
-        self.boxes
+        let boxes = self
+            .boxes
             .iter()
-            .fold(Bounds::EMPTY, |acc, b| acc.union(b.bounds()))
+            .fold(Bounds::EMPTY, |acc, b| acc.union(b.bounds()));
+        self.scatter
+            .iter()
+            .fold(boxes, |acc, b| acc.union(b.bounds()))
     }
 
     /// The hash of its content: what a world's resident set names it by.
@@ -236,6 +309,18 @@ impl StaticCell {
                 .boxes
                 .iter()
                 .for_each(|&b| enc.write_varint(u64::from(b)));
+        }
+        enc.write_varint(self.scatter.len() as u64);
+        for batch in &self.scatter {
+            enc.write_varint(batch.model as u64);
+            batch.half.iter().for_each(|&v| enc.write_f32(v));
+            enc.write_f32(batch.reach);
+            enc.write_varint(batch.items.len() as u64);
+            for i in &batch.items {
+                i.at.iter()
+                    .chain([&i.yaw, &i.scale])
+                    .for_each(|&v| enc.write_f32(v));
+            }
         }
     }
 
@@ -281,7 +366,41 @@ impl StaticCell {
                 boxes: indices,
             });
         }
-        Ok(StaticCell { boxes, batches })
+        let n = dec.read_count(usize::MAX)?;
+        let mut scatter = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            let at = dec.position();
+            let index = i64::try_from(dec.read_varint()?).unwrap_or(-1);
+            let model = Model::from_index(index).ok_or(DecodeError::Malformed { offset: at })?;
+            let mut v = [0.0f32; 4];
+            for x in &mut v {
+                *x = dec.read_f32()?;
+            }
+            let k = dec.read_count(usize::MAX)?;
+            let mut items = Vec::with_capacity(k.min(1 << 16));
+            for _ in 0..k {
+                let mut i = [0.0f32; 5];
+                for x in &mut i {
+                    *x = dec.read_f32()?;
+                }
+                items.push(ScatterItem {
+                    at: [i[0], i[1], i[2]],
+                    yaw: i[3],
+                    scale: i[4],
+                });
+            }
+            scatter.push(ScatterBatch {
+                model,
+                half: [v[0], v[1], v[2]],
+                reach: v[3],
+                items,
+            });
+        }
+        Ok(StaticCell {
+            boxes,
+            batches,
+            scatter,
+        })
     }
 }
 

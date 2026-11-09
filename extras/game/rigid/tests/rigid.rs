@@ -195,6 +195,7 @@ fn a_character_stands_on_a_static_cell() {
             half: [2.0, 0.25, 2.0],
         }],
         batches: Vec::new(),
+        scatter: Vec::new(),
     });
     game.world().load_static(Some((0, 0)), cell);
     game.step(60);

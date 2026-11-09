@@ -55,7 +55,7 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SPOT_SHADOWS,
+    FADE_BAND, FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SPOT_SHADOWS,
     SceneInstance, SceneVertex, SkinnedVertex, TILE_LIGHTS, VertexExtra,
 };
 
