@@ -98,6 +98,11 @@ pub(crate) enum Incoming {
         id: u32,
         ask: InspectAsk,
     },
+    /// The sources a tool in the app asked for, for its question `id`.
+    Sources {
+        id: u32,
+        files: Vec<(FileId, String)>,
+    },
     /// The host starts a capture of the app's frames, the frame time drawn
     /// over its windows with `hud`, or ends one.
     Profile {
@@ -240,6 +245,7 @@ fn host_frame(body: &[u8], blobs: &mut Blobs) -> Frame {
         Ok(HostMessage::Inspect { id, ask }) => Incoming::Inspect { id, ask },
         Ok(HostMessage::Profile { id, hud, drive }) => Incoming::Profile { id, hud, drive },
         Ok(HostMessage::ProfileEnd { id }) => Incoming::ProfileEnd(id),
+        Ok(HostMessage::Sources { id, files }) => Incoming::Sources { id, files },
         Ok(HostMessage::Scenario {
             id,
             script,

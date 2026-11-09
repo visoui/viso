@@ -64,6 +64,8 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/view/src/session.rs", "DEVICES"),
     ("crates/view/src/session.rs", "FAULTS"),
     ("crates/view/src/session.rs", "HISTORY"),
+    ("crates/view/src/source_edit.rs", "ASKED"),
+    ("crates/view/src/source_edit.rs", "OPEN"),
     ("crates/view/src/tick_capture.rs", "CAPTURE"),
     ("crates/view/src/timers.rs", "INSTALLED"),
     ("crates/viso/src/dom.rs", "OFFERED"),

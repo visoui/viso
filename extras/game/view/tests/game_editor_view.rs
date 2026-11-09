@@ -120,6 +120,8 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
     world.extract(1.0, &mut bodies);
     let mut editor = Editor::default();
     let pivot = world.position(id).unwrap();
+    // A development session takes the scene's rewrites.
+    viso_view::source_edit::open(true);
 
     assert!(editor.pointer(&at(Press::Down, pivot), world, &view(), &bodies));
     assert_eq!(editor.selected(), Some(id), "the press picks the hero");
@@ -163,6 +165,17 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
     assert_eq!(edits[0].key, Some(SceneKey::new("hero").0));
     assert!((edits[0].transform.at - moved).length() < 1e-4);
     assert!(editor.take_edits().is_empty(), "taken once");
+    // The session was asked to rewrite the scene that places the hero.
+    let asked = viso_view::source_edit::take();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].containing, "SceneKey::new");
+    let rewritten = (asked[0].rewrite)(SOURCE).expect("the scene places the hero");
+    assert!(
+        rewritten.contains(".at(Vec3F32::new(2.0f32, 0.9f32, 1.0f32)), SceneKey::new(\"hero\"))"),
+        "{rewritten}"
+    );
+    assert_eq!((asked[0].rewrite)("const A: I64 = 1;"), None);
+    viso_view::source_edit::open(false);
 
     // The selection's twelve edges and the gizmo's lines.
     world.extract(1.0, &mut bodies);

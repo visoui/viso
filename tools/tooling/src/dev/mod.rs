@@ -76,7 +76,7 @@ use viso_dev_protocol::headless::Reported;
 use viso_dev_protocol::inspect::{InspectAsk, SourceTable};
 use viso_dev_protocol::wire::{
     BlobRef, Blobs, BuildId, CommitCounts, Domain, FileId, HostMessage, MAX_FRAME, MAX_REDACTED,
-    PatchAck, PatchBundle, PatchNack, PatchSection, Rebuild, Redaction, ResourceAsset,
+    MAX_SOURCES, PatchAck, PatchBundle, PatchNack, PatchSection, Rebuild, Redaction, ResourceAsset,
     ResourcePatch, RestoreBundle, RestoreReport, Revision, RuntimeDiagnostic, RuntimeHello,
     RuntimeLabel, RuntimeMessage, RuntimeSessionId, RuntimeTarget, SessionAnswer, SessionAsk,
     SessionQuery, SessionRefusal, SessionReply, ShaderLang, SourceAt, Stage, SystemPatch, UiPatch,
@@ -1116,6 +1116,10 @@ impl DevSession {
             RuntimeMessage::Session(answer) => self.answer(at, answer),
             RuntimeMessage::Inspect { id, answer } => self.inspected(at, id, answer),
             RuntimeMessage::Scenario { id, line } => self.played(at, id, line),
+            RuntimeMessage::Sources { id, containing } => self.sources_asked(at, id, &containing),
+            RuntimeMessage::WriteSource { file, base, text } => {
+                self.write_source(at, file, base, &text, out)
+            }
             RuntimeMessage::Profile {
                 id,
                 frames,
@@ -1642,6 +1646,62 @@ impl DevSession {
 
     /// Keeps the report line `line` of the scenario `id` runtime `at` plays,
     /// and answers its caller with the report once it ends.
+    /// Answers runtime `at`'s question `id` for the sources of the files it
+    /// mounts that spell `containing`, as they are on disk now.
+    fn sources_asked(&mut self, at: usize, id: u32, containing: &str) {
+        let runtime = &self.runtimes[at];
+        let mut files = Vec::new();
+        let mut left = MAX_SOURCES;
+        for (&view, mount) in &runtime.mounts.views {
+            let Some(text) = std::fs::read_to_string(&self.sources.views[view].path).ok() else {
+                continue;
+            };
+            if text.contains(containing) && text.len() <= left {
+                left -= text.len();
+                files.push((mount.file, text));
+            }
+        }
+        let _ = runtime.writer.send(HostMessage::Sources { id, files });
+    }
+
+    /// Writes runtime `at`'s rewrite of `file` where the host read it,
+    /// unless the file is no longer the source the rewrite started from,
+    /// `base`; the watcher takes the write as any edit.
+    fn write_source(
+        &mut self,
+        at: usize,
+        file: FileId,
+        base: u64,
+        text: &str,
+        out: &mut dyn Reporter,
+    ) {
+        let runtime = &self.runtimes[at];
+        let Some(view) = runtime
+            .mounts
+            .views
+            .iter()
+            .find_map(|(&view, mount)| (mount.file == file).then_some(view))
+        else {
+            return out.log("warn", "tool", "the app rewrote a file it does not mount");
+        };
+        let path = self.sources.views[view].path.clone();
+        let shown = Source::new(&path, &self.root, "").name().to_owned();
+        match std::fs::read_to_string(&path) {
+            Ok(now) if source_hash(&now) == base => {}
+            _ => {
+                return out.log(
+                    "warn",
+                    "tool",
+                    &format!("`{shown}` changed before the app's edit arrived: not written"),
+                );
+            }
+        }
+        match std::fs::write(&path, text) {
+            Ok(()) => out.log("info", "tool", &format!("the app's editor wrote `{shown}`")),
+            Err(e) => out.log("warn", "tool", &format!("cannot write `{shown}`: {e}")),
+        }
+    }
+
     fn played(&mut self, at: usize, id: u32, line: String) {
         let runtime = &mut self.runtimes[at];
         let Some(index) = runtime.playing.iter().position(|(asked, ..)| *asked == id) else {
@@ -2609,6 +2669,58 @@ mod tests {
                 timings: PatchTimings::default(),
             }));
         }
+    }
+
+    /// The app asks for the sources it mounts that spell a text, and its
+    /// rewrite of one is written where the host read it, unless the file
+    /// changed since the source it rewrote.
+    #[test]
+    fn the_apps_rewrite_of_a_source_it_asked_for_is_written_unless_it_changed() {
+        let mut f = Fixture::new("source-edit");
+        std::fs::write(&f.path, VIEW).unwrap();
+        let _ = f.settle();
+        f.runtime(RuntimeMessage::Sources {
+            id: 7,
+            containing: "state count".into(),
+        });
+        f.runtime(RuntimeMessage::Sources {
+            id: 8,
+            containing: "no view spells this".into(),
+        });
+        let sent: Vec<_> = f.sent.try_iter().collect();
+        assert_eq!(
+            sent,
+            [
+                HostMessage::Sources {
+                    id: 7,
+                    files: vec![(FileId(0), VIEW.into())],
+                },
+                HostMessage::Sources {
+                    id: 8,
+                    files: Vec::new(),
+                },
+            ]
+        );
+        let edited = VIEW.replace("120dp", "160dp");
+        f.runtime(RuntimeMessage::WriteSource {
+            file: FileId(0),
+            base: source_hash(VIEW),
+            text: edited.clone(),
+        });
+        assert_eq!(std::fs::read_to_string(&f.path).unwrap(), edited);
+        // Rewritten from what the file no longer is: not written.
+        f.runtime(RuntimeMessage::WriteSource {
+            file: FileId(0),
+            base: source_hash(VIEW),
+            text: "component Other {}".into(),
+        });
+        // Nor a file the app does not mount.
+        f.runtime(RuntimeMessage::WriteSource {
+            file: FileId(5),
+            base: source_hash(&edited),
+            text: "component Other {}".into(),
+        });
+        assert_eq!(std::fs::read_to_string(&f.path).unwrap(), edited);
     }
 
     /// The hello of runtime `id` of `target`, applying `capabilities`.

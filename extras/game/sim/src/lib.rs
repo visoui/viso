@@ -97,7 +97,7 @@ pub mod reload;
 #[cfg(feature = "dsl")]
 pub mod scenario;
 pub mod scene;
-#[cfg(feature = "dsl")]
+#[cfg(feature = "scene-edit")]
 pub mod scene_edit;
 pub mod schedule;
 mod scheduler;

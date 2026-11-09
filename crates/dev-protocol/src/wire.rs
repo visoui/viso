@@ -50,7 +50,7 @@ use crate::resource::{read_chunk, read_resources, write_chunk, write_resources};
 pub use viso_schema::Rebuild;
 
 /// The dev channel protocol version.
-pub const DEV_PROTOCOL_VERSION: u16 = 26;
+pub const DEV_PROTOCOL_VERSION: u16 = 27;
 
 /// The environment variable `viso run` passes the dev channel's loopback
 /// address in.
@@ -908,7 +908,17 @@ pub enum HostMessage {
     ProfileEnd {
         id: u32,
     },
+    /// The answer to a [`RuntimeMessage::Sources`]: each file the runtime
+    /// mounts whose source spells what it asked for, and its text as the
+    /// host reads it now, up to [`MAX_SOURCES`] bytes of them in all.
+    Sources {
+        id: u32,
+        files: Vec<(FileId, String)>,
+    },
 }
+
+/// The most bytes of source a [`HostMessage::Sources`] carries.
+pub const MAX_SOURCES: usize = 3 << 20;
 
 /// A diagnostic the running app raised, pointing into the sources the host
 /// compiled: the host renders it as it renders a compiler's.
@@ -1006,6 +1016,21 @@ pub enum RuntimeMessage {
     },
     /// A diagnostic the app raised while it ran.
     Diagnostic(RuntimeDiagnostic),
+    /// Asks for the sources of the files the runtime mounts that spell
+    /// `containing`, for a tool in the app to rewrite; the answer
+    /// ([`HostMessage::Sources`]) repeats `id`.
+    Sources {
+        id: u32,
+        containing: String,
+    },
+    /// A tool in the app rewrote `file`'s source, the one whose
+    /// [`source_hash`] is `base`, into `text`: the host writes it where it
+    /// read it unless the file changed since.
+    WriteSource {
+        file: FileId,
+        base: u64,
+        text: String,
+    },
 }
 
 /// Why a frame or message was refused.
@@ -1286,6 +1311,7 @@ const HOST_INSPECT: u8 = 8;
 const HOST_SCENARIO: u8 = 9;
 const HOST_PROFILE: u8 = 10;
 const HOST_PROFILE_END: u8 = 11;
+const HOST_SOURCES: u8 = 12;
 
 const RUNTIME_HELLO: u8 = 0;
 const RUNTIME_ACK: u8 = 1;
@@ -1302,6 +1328,11 @@ const RUNTIME_INSPECT: u8 = 11;
 const RUNTIME_SCENARIO: u8 = 12;
 const RUNTIME_PROFILE: u8 = 13;
 const RUNTIME_DIAGNOSTIC: u8 = 14;
+const RUNTIME_SOURCES: u8 = 15;
+const RUNTIME_WRITE_SOURCE: u8 = 16;
+
+/// The most bytes of what a [`RuntimeMessage::Sources`] looks for.
+const MAX_NEEDLE: usize = 256;
 
 const REJECT_PROTOCOL: u8 = 0;
 const REJECT_BUILD: u8 = 1;
@@ -1776,6 +1807,15 @@ impl Message for HostMessage {
                 enc.write_u8(HOST_PROFILE_END);
                 enc.write_varint(u64::from(*id));
             }
+            HostMessage::Sources { id, files } => {
+                enc.write_u8(HOST_SOURCES);
+                enc.write_varint(u64::from(*id));
+                enc.write_varint(files.len() as u64);
+                for (file, text) in files {
+                    enc.write_varint(u64::from(file.0));
+                    write_string(enc, text);
+                }
+            }
         }
     }
 
@@ -1892,6 +1932,17 @@ impl Message for HostMessage {
                 drive: ProfileDrive::from_u8(dec.read_u8()?).ok_or_else(|| malformed(dec))?,
             }),
             HOST_PROFILE_END => Ok(HostMessage::ProfileEnd { id: read_u32(dec)? }),
+            HOST_SOURCES => {
+                let id = read_u32(dec)?;
+                let mut left = MAX_SOURCES;
+                let files = read_list(dec, MAX_FRAME, "sources", |dec| {
+                    let file = read_file(dec)?;
+                    let text = read_string(dec, left, "sources")?;
+                    left -= text.len();
+                    Ok((file, text))
+                })?;
+                Ok(HostMessage::Sources { id, files })
+            }
             _ => Err(malformed(dec)),
         }
     }
@@ -2054,6 +2105,17 @@ impl Message for RuntimeMessage {
             RuntimeMessage::Diagnostic(diagnostic) => {
                 enc.write_u8(RUNTIME_DIAGNOSTIC);
                 write_diagnostic(enc, diagnostic);
+            }
+            RuntimeMessage::Sources { id, containing } => {
+                enc.write_u8(RUNTIME_SOURCES);
+                enc.write_varint(u64::from(*id));
+                write_string(enc, containing);
+            }
+            RuntimeMessage::WriteSource { file, base, text } => {
+                enc.write_u8(RUNTIME_WRITE_SOURCE);
+                enc.write_varint(u64::from(file.0));
+                enc.write_u64(*base);
+                write_string(enc, text);
             }
         }
     }
@@ -2232,6 +2294,15 @@ impl Message for RuntimeMessage {
                 },
             }),
             RUNTIME_DIAGNOSTIC => Ok(RuntimeMessage::Diagnostic(read_diagnostic(dec)?)),
+            RUNTIME_SOURCES => Ok(RuntimeMessage::Sources {
+                id: read_u32(dec)?,
+                containing: read_string(dec, MAX_NEEDLE, "what sources spell")?,
+            }),
+            RUNTIME_WRITE_SOURCE => Ok(RuntimeMessage::WriteSource {
+                file: read_file(dec)?,
+                base: dec.read_u64()?,
+                text: read_string(dec, MAX_SOURCES, "a rewritten source")?,
+            }),
             _ => Err(malformed(dec)),
         }
     }
@@ -2363,6 +2434,14 @@ mod tests {
                 drive: Some(ProfileDrive::Rescale),
             },
             HostMessage::ProfileEnd { id: 6 },
+            HostMessage::Sources {
+                id: 2,
+                files: vec![(FileId(1), "const A: Scene = Scene::new();".into())],
+            },
+            HostMessage::Sources {
+                id: 3,
+                files: Vec::new(),
+            },
             HostMessage::Scenario {
                 id: 4,
                 script: BlobRef::of(b"tap \"Save\""),
@@ -2783,6 +2862,15 @@ mod tests {
                     dropped: 0,
                 },
                 done: true,
+            },
+            RuntimeMessage::Sources {
+                id: 2,
+                containing: "SceneKey::new".into(),
+            },
+            RuntimeMessage::WriteSource {
+                file: FileId(1),
+                base: 0xfeed,
+                text: "const A: Scene = Scene::new();".into(),
             },
             RuntimeMessage::Diagnostic(RuntimeDiagnostic {
                 code: "E4202".into(),

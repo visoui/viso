@@ -2,8 +2,11 @@
 //! the viewport picks the body under it; a press on the selection's gizmo
 //! drags it, moving, turning or scaling the body (Alt turns, Ctrl scales,
 //! Shift drags unsnapped), the World placed as it goes. Each finished drag
-//! of a keyed entity is kept as an edit for the dev tools to write into its
-//! scene's source. The selection's box and gizmo draw over the scene.
+//! of a keyed entity is kept as an edit, and in a development session is
+//! written into its scene's source: the host's mounted sources that spell
+//! the key are rewritten where the scene places it (`place_keyed_hash`),
+//! and the watcher hot-reloads the scene as any edit. The selection's box
+//! and gizmo draw over the scene.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,8 +15,12 @@ use viso_game::editor::{
     Drag, GizmoMode, Snap, StaticHit, gizmo_lines, handle_at, pick, pick_static, ray_through,
 };
 use viso_game::kit::CameraView;
+#[cfg(feature = "editor")]
+use viso_game::scene_edit::place_keyed_hash;
 use viso_game::{EntityId, Extracted, GameWorld, Keyed, Transform};
 use viso_ui::scene3d::{LinearStraight, SceneFrame, Shape, Vec3, affine};
+#[cfg(feature = "editor")]
+use viso_view::source_edit::SourceEdit;
 
 /// What a pointer did over the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,19 @@ pub struct PlacedEdit {
     pub entity: EntityId,
     pub key: Option<u64>,
     pub transform: Transform,
+}
+
+#[cfg(feature = "editor")]
+impl PlacedEdit {
+    /// The rewrite of the scene source that places it, for a keyed entity.
+    pub fn source_edit(&self) -> Option<SourceEdit> {
+        let key = self.key?;
+        let (at, rot) = (self.transform.at, self.transform.rot);
+        Some(SourceEdit {
+            containing: "SceneKey::new".into(),
+            rewrite: Box::new(move |text| place_keyed_hash(text, key, at, rot).ok()),
+        })
+    }
 }
 
 /// The selection's box color, linear RGB.
@@ -160,11 +180,16 @@ impl Editor {
                 if p.press == Press::Up {
                     self.drag = None;
                     let key = world.store().get::<Keyed>(id).map(|k| k.key);
-                    self.edits.push(PlacedEdit {
+                    let edit = PlacedEdit {
                         entity: id,
                         key,
                         transform: t,
-                    });
+                    };
+                    #[cfg(feature = "editor")]
+                    if let Some(rewrite) = edit.source_edit() {
+                        viso_view::source_edit::request(rewrite);
+                    }
+                    self.edits.push(edit);
                 }
                 true
             }

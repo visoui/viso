@@ -25,7 +25,9 @@ std = ["viso-behavior/std"]
 # What a tool runs games with: the headless scenario runner and the swap of
 # a reloaded build, on the compiler's Behavior IR, and the editor's writes
 # into a scene's source.
-dsl = ["std", "dep:viso-dsl", "dep:viso-lexer"]
+dsl = ["std", "dep:viso-dsl", "scene-edit"]
+# The editor's writes into a scene's source, on the tokenizer alone.
+scene-edit = ["dep:viso-lexer"]
 
 # What a package compiling `.vs` against the game sees of it without
 # building Rust.

@@ -21,6 +21,13 @@ viso-schema = { workspace = true }
 viso-ui = { workspace = true }
 viso-view = { workspace = true }
 
+[features]
+default = ["editor"]
+# The editor's finished drags written into their scene's source in a
+# development session. A shipping build may leave it out
+# (`default-features = false`), and the tokenizer it rewrites with.
+editor = ["viso-game/scene-edit"]
+
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }
 viso-dsl = { workspace = true }

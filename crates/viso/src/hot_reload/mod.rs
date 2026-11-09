@@ -218,6 +218,10 @@ pub(crate) struct HotReloadSession {
     launched: bool,
     /// Where each window is on the desktop, read for the snapshot asked for.
     positions: Vec<(WindowId, Option<(f64, f64)>)>,
+    /// The rewrites a tool in the app asked for, by the question that asked
+    /// the host for their sources, and the next question's id.
+    source_edits: Vec<(u32, viso_view::source_edit::SourceEdit)>,
+    next_source_ask: u32,
     /// The fonts the build packages.
     packaged: PackagedFonts,
     /// The packaged font files patches replaced, served to every window,
@@ -383,6 +387,7 @@ impl HotReloadSession {
             // replay a logic reload offers.
             if self.link.is_some() {
                 viso_view::keep_session_history(Some(DEV_HISTORY_SECONDS));
+                viso_view::source_edit::open(true);
             }
         }
         let Some(link) = &mut self.link else {
@@ -1100,6 +1105,24 @@ impl HotReloadSession {
                     self.inspects.push((id, ask));
                     changed = true;
                 }
+                Incoming::Sources { id, files } => {
+                    let Some(at) = self.source_edits.iter().position(|(asked, _)| *asked == id)
+                    else {
+                        continue;
+                    };
+                    let (_, edit) = self.source_edits.remove(at);
+                    for (file, text) in files {
+                        if let Some(rewritten) = (edit.rewrite)(&text)
+                            && rewritten != text
+                        {
+                            link.send(RuntimeMessage::WriteSource {
+                                file,
+                                base: viso_view::dev::wire::source_hash(&text),
+                                text: rewritten,
+                            });
+                        }
+                    }
+                }
                 Incoming::Profile { id, hud, drive } => {
                     self.profiles.push(ProfileAsk::Start { id, hud, drive })
                 }
@@ -1241,6 +1264,17 @@ impl HotReloadSession {
         }
         if std::mem::take(&mut self.failures_changed) {
             show_failures(&self.files, &self.views, windows, &mut self.scratch);
+        }
+        if let Some(link) = &mut self.link {
+            for edit in viso_view::source_edit::take() {
+                let id = self.next_source_ask;
+                self.next_source_ask = self.next_source_ask.wrapping_add(1);
+                link.send(RuntimeMessage::Sources {
+                    id,
+                    containing: edit.containing.clone(),
+                });
+                self.source_edits.push((id, edit));
+            }
         }
         for query in std::mem::take(&mut self.queries) {
             if let Some(answer) = self.ask(query, windows)
