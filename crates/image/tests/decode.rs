@@ -69,7 +69,7 @@ fn an_icon_shows_its_image_with_its_alpha() {
     assert_eq!(at(&image.texels, 12, 2)[3], 0);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
 #[test]
 fn avif_decodes_at_eight_and_ten_bits() {
     red_over_blue(&decode_raster(fixture!("two.avif")).unwrap(), 40);
@@ -148,7 +148,7 @@ fn an_animated_webp_plays_three_times() {
     assert_eq!(played[1].1, Duration::from_millis(100));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "avif", not(target_arch = "wasm32")))]
 #[test]
 fn an_avif_sequence_plays_its_samples() {
     let (_, played) = frames(fixture!("anim.avif"));

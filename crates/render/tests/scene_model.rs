@@ -546,7 +546,13 @@ fn a_converted_models_texture_draws_as_its_picture_does() {
     const S: [u32; 2] = [64, 64];
     // 8×8: red on the left half, green on the right.
     let bgra: Vec<u8> = (0..64)
-        .flat_map(|i| if i % 8 < 4 { [0, 0, 255, 255] } else { [0, 255, 0, 255] })
+        .flat_map(|i| {
+            if i % 8 < 4 {
+                [0, 0, 255, 255]
+            } else {
+                [0, 255, 0, 255]
+            }
+        })
         .collect();
     let png = viso_image::snapshot::Image::from_bgra8(8, 8, &bgra).to_png();
     let bytes = square([1.0; 4], None, Some((&png, 1)), false);
@@ -573,7 +579,10 @@ fn a_converted_models_texture_draws_as_its_picture_does() {
         assert!(near(left, [255, 0, 0]), "{name}: {left:?}");
         assert!(near(right, [0, 255, 0]), "{name}: {right:?}");
         // Converted again, it is the same file.
-        assert_eq!(viso_image::glb::convert_glb(&bytes, &plan).unwrap().0, converted);
+        assert_eq!(
+            viso_image::glb::convert_glb(&bytes, &plan).unwrap().0,
+            converted
+        );
     }
     // A lossless build leaves it as written.
     let lossless = Plan {
@@ -585,6 +594,55 @@ fn a_converted_models_texture_draws_as_its_picture_does() {
     };
     let (same, done) = viso_image::glb::convert_glb(&bytes, &lossless).unwrap();
     assert_eq!((same == bytes, done.images, done.kept), (true, 0, 1));
+}
+
+#[test]
+fn a_quantized_models_mesh_draws_as_its_floats_do() {
+    use viso_image::codec::Effort;
+    use viso_image::convert::{Plan, Quality, Sampler};
+    const S: [u32; 2] = [64, 64];
+    let plan = Plan {
+        sampler: Sampler::Bc,
+        quality: Quality::High,
+        format: None,
+        surface: None,
+        effort: Effort::Fast,
+    };
+    let colors = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+    ];
+    let bytes = square([1.0; 4], Some(colors), None, false);
+    let (converted, done) = viso_image::glb::convert_glb(&bytes, &plan).unwrap();
+    // Its positions and normals; the colors are bytes already.
+    assert_eq!((done.images, done.accessors), (0, 2));
+    // Its binary chunk: 12 bytes a vertex of positions and normals in
+    // place of 24.
+    let bin = |b: &[u8]| {
+        let json = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        u32::from_le_bytes(b[20 + json..24 + json].try_into().unwrap()) as usize
+    };
+    assert!(
+        bin(&converted) < bin(&bytes),
+        "{} of {}",
+        bin(&converted),
+        bin(&bytes)
+    );
+    let floats = ModelAsset::decode_embedded(&bytes).unwrap();
+    let asset = ModelAsset::decode_embedded(&converted).unwrap();
+    let before = front_views(&floats, S, Some(SQUARE), "model-floats");
+    let after = front_views(&asset, S, Some(SQUARE), "model-quantized");
+    assert!(differing(&before, &after, 2) == 0, "it draws as it did");
+    assert_eq!(
+        viso_image::glb::convert_glb(&bytes, &plan).unwrap().0,
+        converted
+    );
+    // A skinned mesh keeps its positions: its joints place them.
+    let skinned = square([1.0; 4], None, None, true);
+    let (_, done) = viso_image::glb::convert_glb(&skinned, &plan).unwrap();
+    assert_eq!(done.accessors, 1);
 }
 
 /// Draws every model in `VISO_GLTF_SAMPLES` from its front on the CPU
@@ -603,8 +661,26 @@ fn sample_models_draw_alike_on_every_device() {
         if path.extension().and_then(|e| e.to_str()) != Some("glb") {
             continue;
         }
-        let asset = ModelAsset::decode_embedded(&std::fs::read(&path).unwrap()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let asset = ModelAsset::decode_embedded(&bytes).unwrap();
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         front_views(&asset, [480, 360], None, &format!("front-{name}"));
+        // Converted as a BC target's build converts it: its textures
+        // encoded, its vertices quantized.
+        let plan = viso_image::convert::Plan {
+            sampler: viso_image::convert::Sampler::Bc,
+            quality: viso_image::convert::Quality::High,
+            format: None,
+            surface: None,
+            effort: viso_image::codec::Effort::Fast,
+        };
+        let (converted, done) = viso_image::glb::convert_glb(&bytes, &plan).unwrap();
+        println!(
+            "{name}: {} bytes of {}, {done:?}",
+            converted.len(),
+            bytes.len()
+        );
+        let asset = ModelAsset::decode_embedded(&converted).unwrap();
+        front_views(&asset, [480, 360], None, &format!("front-{name}-converted"));
     }
 }

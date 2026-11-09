@@ -36,7 +36,7 @@ pub const CONVERTED_ENV: &str = "VISO_IMAGES_CONVERTED";
 
 /// Bumped whenever a converter's output changes for the same input, so a
 /// cached result of an older one is never reused.
-const CONVERTER_VERSION: u32 = 2;
+const CONVERTER_VERSION: u32 = 3;
 
 /// What a build's conversion did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

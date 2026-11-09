@@ -3,8 +3,8 @@
 //! space its texels mean something in, encoded level by level and stored
 //! as a mipped converted image ([`crate::texture::write_mipped`]) in place
 //! of the PNG or JPEG, so the device reads it where it lies and decodes
-//! nothing. Every other byte of the file keeps its meaning: the buffer
-//! views keep their indices, and only the images' are rewritten.
+//! nothing. Its vertex attributes are quantized ([`quantize`]): the views
+//! they no longer read are dropped, and the rest keep their order.
 
 use std::fmt;
 
@@ -15,6 +15,8 @@ use crate::codec;
 use crate::convert::{Alpha, Plan, Quality, Sampler};
 use crate::mips::{self, ImageKind};
 use crate::texture::{self, level_size};
+
+mod quantize;
 
 /// The media type of an image a conversion wrote.
 pub const TEXTURE_MIME: &str = "image/x-viso-texture";
@@ -49,6 +51,8 @@ pub struct GlbConverted {
     pub images: usize,
     /// Images left as written: unsampled, external, or that do not decode.
     pub kept: usize,
+    /// Vertex attribute accessors quantized.
+    pub accessors: usize,
 }
 
 /// The format a model's image of `kind` and `alpha` takes under `plan`;
@@ -143,6 +147,10 @@ pub fn convert_glb(bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, GlbConverted),
             if buffer == 0 { (offset, len) } else { (0, 0) }
         })
         .collect();
+    let strides: Vec<Option<usize>> = array(&root, "bufferViews")
+        .iter()
+        .map(|v| v.get("byteStride").and_then(as_index))
+        .collect();
     let bin = bin.unwrap_or(&[]);
     let view_bytes = |v: usize| {
         let (offset, len) = *views.get(v)?;
@@ -181,18 +189,50 @@ pub fn convert_glb(bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, GlbConverted),
         replaced[view] = Some(texture::write_mipped(format, w, h, &levels));
         done.images += 1;
     }
-    if done.images == 0 {
+    // A lossless build keeps its vertices as written too.
+    let before = view_refs(&root, views.len());
+    let quantized = if plan.quality == Quality::Lossless {
+        None
+    } else {
+        quantize::quantize(&mut root, views.len(), |v| {
+            Some((view_bytes(v)?, strides.get(v).copied().flatten()))
+        })
+    };
+    if done.images == 0 && quantized.is_none() {
         return Ok((bytes.to_vec(), done));
     }
+    let added = quantized.map_or_else(Vec::new, |(added, n)| {
+        done.accessors = n;
+        added
+    });
+    // A view something read before and nothing reads now is dropped; the
+    // rest keep their order, the new after them.
+    let after = view_refs(&root, views.len() + added.len());
+    let kept: Vec<bool> = (0..views.len() + added.len())
+        .map(|v| !(before.get(v).copied().unwrap_or(false) && !after[v]))
+        .collect();
+    let mut index = vec![usize::MAX; kept.len()];
+    let mut next = 0;
+    for (v, &k) in kept.iter().enumerate() {
+        if k {
+            index[v] = next;
+            next += 1;
+        }
+    }
+    renumber_views(&mut root, &index);
     // The binary chunk anew, each view at a multiple of eight.
     let mut out_bin = Vec::with_capacity(bin.len());
-    let mut placed = Vec::with_capacity(views.len());
-    for (v, replacement) in replaced.iter().enumerate() {
+    let mut placed = Vec::with_capacity(kept.len());
+    for (v, &k) in kept.iter().enumerate() {
         out_bin.resize(out_bin.len().next_multiple_of(8), 0);
         let at = out_bin.len();
-        match replacement {
-            Some(bytes) => out_bin.extend_from_slice(bytes),
-            None => out_bin.extend_from_slice(view_bytes(v).unwrap_or(&[])),
+        if k {
+            match (replaced.get(v), added.get(v.wrapping_sub(views.len()))) {
+                (Some(Some(bytes)), _) => out_bin.extend_from_slice(bytes),
+                (Some(None), _) => out_bin.extend_from_slice(view_bytes(v).unwrap_or(&[])),
+                (None, Some(new)) => out_bin.extend_from_slice(&new.bytes),
+                (None, None) => {}
+            }
         }
         placed.push((at, out_bin.len() - at));
     }
@@ -205,6 +245,23 @@ pub fn convert_glb(bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, GlbConverted),
             v.set("byteOffset", JsonValue::Number(*at as f64));
             v.set("byteLength", JsonValue::Number(*len as f64));
         }
+        for (new, (at, len)) in added.iter().zip(&placed[views.len()..]) {
+            all.push(JsonValue::Object(vec![
+                ("buffer".to_owned(), JsonValue::Number(0.0)),
+                ("byteOffset".to_owned(), JsonValue::Number(*at as f64)),
+                ("byteLength".to_owned(), JsonValue::Number(*len as f64)),
+                (
+                    "byteStride".to_owned(),
+                    JsonValue::Number(new.stride as f64),
+                ),
+                ("target".to_owned(), JsonValue::Number(34962.0)),
+            ]));
+        }
+        let mut v = 0;
+        all.retain(|_| {
+            v += 1;
+            kept[v - 1]
+        });
     }
     if let Some(JsonValue::Array(buffers)) = root.get_mut("buffers")
         && let Some(first) = buffers.first_mut()
@@ -222,14 +279,12 @@ pub fn convert_glb(bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, GlbConverted),
             }
         }
     }
-    let used = JsonValue::String(EXTENSION.to_owned());
-    match root.get_mut("extensionsUsed") {
-        Some(JsonValue::Array(list)) => {
-            if !list.contains(&used) {
-                list.push(used);
-            }
-        }
-        _ => root.set("extensionsUsed", JsonValue::Array(vec![used])),
+    if done.images > 0 {
+        name_extension(&mut root, "extensionsUsed", EXTENSION);
+    }
+    if done.accessors > 0 {
+        name_extension(&mut root, "extensionsUsed", quantize::EXTENSION);
+        name_extension(&mut root, "extensionsRequired", quantize::EXTENSION);
     }
     let mut text = root.to_json().into_bytes();
     text.resize(text.len().next_multiple_of(4), b' ');
@@ -245,6 +300,77 @@ pub fn convert_glb(bytes: &[u8], plan: &Plan) -> Result<(Vec<u8>, GlbConverted),
     out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
     out.extend_from_slice(&out_bin);
     Ok((out, done))
+}
+
+/// `name` in the list `key` of `root`, once.
+fn name_extension(root: &mut JsonValue, key: &str, name: &str) {
+    let name = JsonValue::String(name.to_owned());
+    match root.get_mut(key) {
+        Some(JsonValue::Array(list)) => {
+            if !list.contains(&name) {
+                list.push(name);
+            }
+        }
+        _ => root.set(key, JsonValue::Array(vec![name])),
+    }
+}
+
+/// Which of the first `n` buffer views anything in `root` reads: every
+/// `bufferView` member, wherever it is.
+fn view_refs(root: &JsonValue, n: usize) -> Vec<bool> {
+    fn walk(v: &JsonValue, out: &mut [bool]) {
+        match v {
+            JsonValue::Object(members) => {
+                for (k, m) in members {
+                    if k == "bufferView"
+                        && let Some(slot) = as_index(m).and_then(|i| out.get_mut(i))
+                    {
+                        *slot = true;
+                    }
+                    walk(m, out);
+                }
+            }
+            JsonValue::Array(all) => all.iter().for_each(|m| walk(m, out)),
+            _ => {}
+        }
+    }
+    let mut out = vec![false; n];
+    // The views' own list names none.
+    if let JsonValue::Object(members) = root {
+        for (k, m) in members {
+            if k != "bufferViews" {
+                walk(m, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Every `bufferView` member of `root` renumbered by `index`.
+fn renumber_views(root: &mut JsonValue, index: &[usize]) {
+    fn walk(v: &mut JsonValue, index: &[usize]) {
+        match v {
+            JsonValue::Object(members) => {
+                for (k, m) in members.iter_mut() {
+                    if k == "bufferView"
+                        && let Some(&to) = as_index(m).and_then(|i| index.get(i))
+                    {
+                        *m = JsonValue::Number(to as f64);
+                    }
+                    walk(m, index);
+                }
+            }
+            JsonValue::Array(all) => all.iter_mut().for_each(|m| walk(m, index)),
+            _ => {}
+        }
+    }
+    if let JsonValue::Object(members) = root {
+        for (k, m) in members.iter_mut() {
+            if k != "bufferViews" {
+                walk(m, index);
+            }
+        }
+    }
 }
 
 /// Each image's kind, by the first use its materials make of it, or `None`
