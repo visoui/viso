@@ -2,8 +2,9 @@
 //! while the game is paused. An entity's components by field, live; a ray
 //! through the view that picks the body under the pointer; the move, turn
 //! and scale gizmos' handles and drags, snapped; and the counters a
-//! profiler panel shows. The view draws and drives it; the scene's source
-//! takes its edits ([`scene_edit`](crate::scene_edit)).
+//! profiler panel shows; the placing tools, the palette of the Kit's
+//! prefabs, and where a press meets the ground. The view draws and drives
+//! it; the scene's source takes its edits ([`scene_edit`](crate::scene_edit)).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -13,9 +14,10 @@ use alloc::vec::Vec;
 pub use viso_math::Ray;
 use viso_math::{Quat, Vec3};
 
-use crate::kit::CameraView;
+use crate::kit::{CameraView, Prefab};
 use crate::storage::registry::EnumNames;
 use crate::storage::{FieldKind, Layout};
+use crate::world::BodyKind;
 use crate::{EntityId, Extracted, GameCounters, GameWorld, StaticCellKey, Transform};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -835,4 +837,167 @@ pub fn profile_text(rows: &[(&str, String)]) -> String {
         out.push_str(&format!("{name}  {value}"));
     }
     out
+}
+
+/// What a press on a paused viewport does: pick and drag bodies, or place
+/// the palette's prefab, strew it, or raise or lower the ground under it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Select,
+    Place,
+    Scatter,
+    Raise,
+    Lower,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 5] = [
+        Tool::Select,
+        Tool::Place,
+        Tool::Scatter,
+        Tool::Raise,
+        Tool::Lower,
+    ];
+
+    /// The tool after it, the last wrapping to the first.
+    pub fn next(self) -> Tool {
+        let k = Tool::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Tool::ALL[(k + 1) % Tool::ALL.len()]
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Select => "select",
+            Tool::Place => "place",
+            Tool::Scatter => "scatter",
+            Tool::Raise => "raise",
+            Tool::Lower => "lower",
+        }
+    }
+
+    /// Whether it takes a prefab from the palette.
+    pub fn uses_palette(self) -> bool {
+        matches!(self, Tool::Place | Tool::Scatter)
+    }
+}
+
+/// The palette: the Kit's prefabs and the one a placing tool takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Palette {
+    at: usize,
+}
+
+impl Palette {
+    /// The chosen prefab.
+    pub fn prefab(self) -> Prefab {
+        Prefab::from_index(self.at as i64).unwrap_or(Prefab::Hero)
+    }
+
+    /// The chosen prefab's name as a scene spells it.
+    pub fn name(self) -> &'static str {
+        Prefab::VARIANTS[self.at]
+    }
+
+    /// The palette `by` prefabs on, wrapping, those `tool` cannot take
+    /// passed over: scatter strews only static prefabs.
+    pub fn step(self, by: i32, tool: Tool) -> Palette {
+        let n = Prefab::VARIANTS.len() as i32;
+        let mut at = self.at as i32;
+        for _ in 0..by.unsigned_abs() {
+            loop {
+                at = (at + by.signum()).rem_euclid(n);
+                if Palette::takes(at, tool) {
+                    break;
+                }
+            }
+        }
+        Palette { at: at as usize }.fit(tool)
+    }
+
+    /// It, or the next prefab `tool` can take.
+    pub fn fit(self, tool: Tool) -> Palette {
+        if Palette::takes(self.at as i32, tool) {
+            self
+        } else {
+            self.step(1, tool)
+        }
+    }
+
+    fn takes(at: i32, tool: Tool) -> bool {
+        tool != Tool::Scatter
+            || Prefab::from_index(i64::from(at))
+                .is_some_and(|p| p.bundle().kind() == Some(BodyKind::Block))
+    }
+}
+
+/// A dab of the scatter brush: `count` copies of a prefab strewn by `seed`
+/// over a square `size` metres across about `centre`, drawn within `reach`
+/// metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScatterDab {
+    pub centre: Vec3,
+    pub size: f32,
+    pub count: u32,
+    pub seed: u32,
+    pub reach: f32,
+}
+
+/// The editor's tools panel's text: each tool, the chosen marked, and the
+/// palette's prefabs when the tool takes one, the chosen marked.
+pub fn tools_text(tool: Tool, palette: Palette) -> String {
+    let mark = |on: bool| if on { "> " } else { "  " };
+    let mut out = String::from("tools (Tab)");
+    for t in Tool::ALL {
+        out.push_str(&format!("\n{}{}", mark(t == tool), t.name()));
+    }
+    if tool.uses_palette() {
+        out.push_str("\nprefab ([ ])");
+        for (k, name) in Prefab::VARIANTS.iter().enumerate() {
+            if Palette::takes(k as i32, tool) {
+                out.push_str(&format!("\n{}{name}", mark(k == palette.at)));
+            }
+        }
+    }
+    out
+}
+
+/// Where `ray` meets the ground: the terrain of the resident static cells,
+/// else the plane `y = 0` ahead of it, within `far` metres.
+pub fn ground_hit(ray: &Ray, world: &GameWorld, far: f32) -> Option<Vec3> {
+    let cells: Vec<_> = world
+        .static_cells()
+        .into_iter()
+        .filter_map(|(_, _, data)| data)
+        .collect();
+    let height = |p: Vec3| {
+        cells
+            .iter()
+            .flat_map(|c| c.terrain.iter())
+            .find_map(|t| t.height_at(p.x, p.z))
+    };
+    let at = |t: f32| ray.origin + ray.direction * t;
+    let below = |t: f32| height(at(t)).is_some_and(|h| at(t).y <= h);
+    if !cells.iter().all(|c| c.terrain.is_empty()) && !below(0.0) {
+        // March out, each step a share of the way gone, then halve the
+        // step that crossed the surface.
+        let (mut t0, mut t) = (0.0f32, 0.25f32);
+        while t <= far {
+            if below(t) {
+                for _ in 0..24 {
+                    let mid = (t0 + t) * 0.5;
+                    if below(mid) {
+                        t = mid;
+                    } else {
+                        t0 = mid;
+                    }
+                }
+                return Some(at(t));
+            }
+            t0 = t;
+            t += (t * 0.01).max(0.25);
+        }
+    }
+    let t = -ray.origin.y / ray.direction.y;
+    (t.is_finite() && t >= 0.0 && t <= far).then(|| at(t))
 }

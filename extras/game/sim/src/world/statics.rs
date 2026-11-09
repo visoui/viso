@@ -19,7 +19,7 @@ use viso_behavior::native::NativeError;
 
 use super::{BodyKind, Bundle, EntityId, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
 use crate::kit::Model;
-use crate::kit::Terrain;
+use crate::kit::{Sculpt, Terrain};
 use crate::level::{HeightTile, ScatterItem, StaticBox, StaticCell, StaticMesh};
 use crate::scene::Scatter;
 use crate::storage::{RegionGrid, Resource};
@@ -454,9 +454,9 @@ impl GameWorld {
     }
 
     /// Adds the static items `items`, the copies `scatter` strews and the
-    /// tiles of `terrain` to the cells they stand in, after what a cell
-    /// already holds: by the module's cell size, everything in one cell
-    /// without it, as a bake places them. Only in a Simulation hook. The
+    /// tiles of `terrain`, `sculpts` applied, to the cells they stand in,
+    /// after what a cell already holds: by the module's cell size,
+    /// everything in one cell without it, as a bake places them. Only in a Simulation hook. The
     /// static items placed.
     ///
     /// # Errors
@@ -467,6 +467,7 @@ impl GameWorld {
         items: impl IntoIterator<Item = &'a Bundle>,
         scatter: impl IntoIterator<Item = &'a Scatter>,
         terrain: impl IntoIterator<Item = &'a Terrain>,
+        sculpts: &[Sculpt],
     ) -> Result<usize, NativeError> {
         self.writer()?;
         let size = self.cell_size.get();
@@ -490,7 +491,7 @@ impl GameWorld {
             }
         }
         for t in terrain {
-            for (cell, tile) in t.tiles(size)? {
+            for (cell, tile) in t.tiles_with(size, sculpts)? {
                 by_cell.entry(cell).or_default().2.push(tile);
             }
         }

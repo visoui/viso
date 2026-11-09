@@ -266,3 +266,83 @@ fn the_profiler_rows_name_the_counters() {
     assert!(rows.iter().any(|(n, _)| *n == "game.tick_ms"));
     assert!(rows.iter().any(|(n, v)| *n == "game.tables" && v != "0"));
 }
+
+const LAND: &str = r#"
+import viso::game::{Startup, GameStart};
+import viso::game::scene::Scene;
+import viso::game::kit::{Terrain, Prefab};
+import viso::math::Vec3F32;
+
+const LAND: Scene = Scene::new()
+    .terrain(Terrain::flat(40.0));
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {
+        cx.spawn_scene(LAND);
+    }
+}
+"#;
+
+/// A ray straight down onto `(x, z)` from high above.
+fn down_at(x: f32, z: f32) -> viso_game::editor::Ray {
+    viso_game::editor::Ray {
+        origin: vec3(x, 30.0, z),
+        direction: vec3(0.0, -1.0, 0.0),
+    }
+}
+
+#[test]
+fn a_brush_stroke_raises_the_ground_a_press_meets() {
+    use viso_game::editor::ground_hit;
+    let flat = game(LAND);
+    let hit = ground_hit(&down_at(4.0, -4.0), flat.world(), 500.0).expect("the ground");
+    assert!(hit.y.abs() < 1e-3, "{hit:?}");
+    assert_eq!(
+        viso_game::scene_edit::terrain_scene(LAND).as_deref(),
+        Some("LAND")
+    );
+    let mut source = LAND.to_owned();
+    for _ in 0..2 {
+        source =
+            viso_game::scene_edit::add_sculpt(&source, "LAND", hit, 3.0, 1.0).expect("a stroke");
+    }
+    let raised = game(&source);
+    let hit = ground_hit(&down_at(4.0, -4.0), raised.world(), 500.0).expect("the ground");
+    assert!((hit.y - 2.0).abs() < 1e-3, "{hit:?}");
+    let slant = viso_game::editor::Ray {
+        origin: vec3(-10.0, 10.0, -4.0),
+        direction: vec3(14.0, -9.0, 0.0).normalize(),
+    };
+    let met = ground_hit(&slant, raised.world(), 500.0).expect("the slope");
+    assert!(met.x < 4.0 && met.y > 0.0 && met.y < 2.0, "{met:?}");
+    // Off any terrain, the plane of the floor; looking up, nothing.
+    assert!(ground_hit(&down_at(400.0, 0.0), raised.world(), 500.0).is_some_and(|p| p.y == 0.0));
+    let up = viso_game::editor::Ray {
+        origin: vec3(0.0, 5.0, 0.0),
+        direction: vec3(0.0, 1.0, 0.0),
+    };
+    assert_eq!(ground_hit(&up, raised.world(), 500.0), None);
+}
+
+#[test]
+fn the_palette_steps_over_what_a_tool_cannot_take() {
+    use viso_game::editor::{Palette, Tool, tools_text};
+    use viso_game::kit::Prefab;
+    let p = Palette::default();
+    assert_eq!(p.prefab(), Prefab::Hero);
+    assert_eq!(p.step(1, Tool::Place).name(), "villager");
+    assert_eq!(p.step(-1, Tool::Place).name(), "goal");
+    // Scatter strews only static prefabs.
+    let s = p.fit(Tool::Scatter);
+    assert_eq!(s.name(), "wall");
+    assert_eq!(s.step(3, Tool::Scatter).name(), "rock");
+    assert_eq!(s.step(-1, Tool::Scatter).name(), "barrel");
+    assert_eq!(Tool::Lower.next(), Tool::Select);
+    let text = tools_text(Tool::Scatter, s);
+    assert!(
+        text.contains("> scatter") && text.contains("> wall"),
+        "{text}"
+    );
+    assert!(!text.contains("villager"), "{text}");
+    assert!(!tools_text(Tool::Raise, s).contains("wall"));
+}

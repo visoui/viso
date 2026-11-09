@@ -2,13 +2,18 @@
 //! and turned where the scene places it, its builder chain's `.at(..)`
 //! argument rewritten (or an `.at(..)` added) and its `.turn(..)` calls
 //! replaced by one, every other byte of the source kept, so a review sees
-//! only what moved.
+//! only what moved; and the palette's and brushes' additions to a scene, a
+//! prefab placed (`add_prefab`), a dab of scatter (`add_scatter`) or a
+//! stroke sculpting its terrain (`add_sculpt`), each a call on a line of
+//! its own at the end of the scene's chain.
 //!
 //! A keyed entity is the bundle of `.entity(bundle, SceneKey::new("name"))`
 //! or one whose chain carries `.key(SceneKey::new("name"))`.
 
 use viso_lexer::{SyntaxKind, Token, tokenize};
 use viso_math::{Quat, Vec3};
+
+pub use crate::editor::ScatterDab;
 
 /// Why a scene edit was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,25 +293,15 @@ pub fn place_keyed(source: &str, key: &str, at: Vec3, rot: Quat) -> Result<Strin
     Ok(out)
 }
 
-/// `source` with an instance of `prefab` (a `Prefab` variant's name) placed
-/// at `at` in the scene `const scene: Scene = ..;`: a `.prefab(..)` call on
-/// a line of its own at the chain's end, the rest of the source kept.
-pub fn add_prefab(
-    source: &str,
-    scene: &str,
-    prefab: &str,
-    at: Vec3,
-) -> Result<String, SceneEditError> {
-    let tokens = significant(source);
-    let no = || SceneEditError::NoScene(scene.into());
-    let declared = (0..tokens.len().saturating_sub(4))
-        .find(|&i| {
-            text(source, &tokens[i]) == "const"
-                && text(source, &tokens[i + 1]) == scene
-                && tokens[i + 2].kind == SyntaxKind::Colon
-                && text(source, &tokens[i + 3]) == "Scene"
-        })
-        .ok_or_else(no)?;
+/// Where the scene `const scene: Scene = ..;` ends: after its last token
+/// before the `;`.
+fn scene_end(source: &str, tokens: &[Token], scene: &str) -> Option<usize> {
+    let declared = (0..tokens.len().saturating_sub(4)).find(|&i| {
+        text(source, &tokens[i]) == "const"
+            && text(source, &tokens[i + 1]) == scene
+            && tokens[i + 2].kind == SyntaxKind::Colon
+            && text(source, &tokens[i + 3]) == "Scene"
+    })?;
     let mut depth = 0usize;
     let semi = tokens[declared..]
         .iter()
@@ -322,15 +317,110 @@ pub fn add_prefab(
             SyntaxKind::Semi => depth == 0,
             _ => false,
         })
-        .map(|k| declared + k)
-        .ok_or_else(no)?;
-    let after = end(&tokens[semi - 1]);
+        .map(|k| declared + k)?;
+    Some(end(&tokens[semi - 1]))
+}
+
+/// `source` with `call` (a builder call, `.prefab(..)` say) on a line of
+/// its own at the end of the scene `scene`'s chain, the rest kept.
+fn append(source: &str, scene: &str, call: &str) -> Result<String, SceneEditError> {
+    let tokens = significant(source);
+    let after =
+        scene_end(source, &tokens, scene).ok_or_else(|| SceneEditError::NoScene(scene.into()))?;
     let mut out = source.to_owned();
-    out.insert_str(
-        after,
-        &format!("\n    .prefab(Prefab::{prefab}, {})", vector(at)),
-    );
+    out.insert_str(after, &format!("\n    {call}"));
     Ok(out)
+}
+
+/// `source` with an instance of `prefab` (a `Prefab` variant's name) placed
+/// at `at` in the scene `const scene: Scene = ..;`: a `.prefab(..)` call on
+/// a line of its own at the chain's end, the rest of the source kept.
+pub fn add_prefab(
+    source: &str,
+    scene: &str,
+    prefab: &str,
+    at: Vec3,
+) -> Result<String, SceneEditError> {
+    append(
+        source,
+        scene,
+        &format!(".prefab(Prefab::{prefab}, {})", vector(at)),
+    )
+}
+
+/// `source` with a dab of `prefab` strewn in the scene `scene`: a
+/// `.scatter(..)` call at its chain's end.
+pub fn add_scatter(
+    source: &str,
+    scene: &str,
+    prefab: &str,
+    dab: &ScatterDab,
+) -> Result<String, SceneEditError> {
+    append(
+        source,
+        scene,
+        &format!(
+            ".scatter(Prefab::{prefab}, {}, {}, {}, {}, {})",
+            vector(dab.centre),
+            vector(Vec3::new(dab.size, 0.0, dab.size)),
+            dab.count,
+            dab.seed,
+            literal(dab.reach)
+        ),
+    )
+}
+
+/// `source` with a stroke of the sculpting brush over the terrains of the
+/// scene `scene`: a `.sculpt(..)` call at its chain's end raising the ground
+/// within `radius` of `at` by up to `height` (lowering it, below zero).
+pub fn add_sculpt(
+    source: &str,
+    scene: &str,
+    at: Vec3,
+    radius: f32,
+    height: f32,
+) -> Result<String, SceneEditError> {
+    append(
+        source,
+        scene,
+        &format!(
+            ".sculpt({}, {}, {})",
+            vector(Vec3::new(at.x, 0.0, at.z)),
+            literal(radius),
+            literal(height)
+        ),
+    )
+}
+
+/// The one scene of `source` that adds a terrain, the scene a brush over
+/// the ground writes to: `None` when no scene, or more than one, does.
+pub fn terrain_scene(source: &str) -> Option<String> {
+    let tokens = significant(source);
+    let mut found = None;
+    for i in 0..tokens.len().saturating_sub(4) {
+        if !(text(source, &tokens[i]) == "const"
+            && tokens[i + 2].kind == SyntaxKind::Colon
+            && text(source, &tokens[i + 3]) == "Scene")
+        {
+            continue;
+        }
+        let name = text(source, &tokens[i + 1]);
+        let Some(close) = scene_end(source, &tokens, name) else {
+            continue;
+        };
+        let body = &source[end(&tokens[i + 3])..close];
+        if significant(body).windows(3).any(|w| {
+            w[0].kind == SyntaxKind::Dot
+                && text(body, &w[1]) == "terrain"
+                && w[2].kind == SyntaxKind::LParen
+        }) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(name.to_owned());
+        }
+    }
+    found
 }
 
 /// The name of the key whose hash is `key`, among the `SceneKey::new(..)`
@@ -431,6 +521,47 @@ mod tests {
         assert_eq!(
             add_prefab(TOWN, "CITY", "villager", Vec3::ZERO),
             Err(SceneEditError::NoScene("CITY".into()))
+        );
+    }
+
+    const LAND: &str = r#"const LAND: Scene = Scene::new()
+    .terrain(Terrain::hills(96.0f32, 14.0f32).seed(11))
+    .prefab(Prefab::villager, Vec3F32::new(4.0f32, 0.85f32, 2.0f32));
+"#;
+
+    #[test]
+    fn a_brush_dabs_scatter_and_strokes_terrain_into_the_scene_with_the_ground() {
+        assert_eq!(terrain_scene(LAND).as_deref(), Some("LAND"));
+        assert_eq!(terrain_scene(TOWN), None, "no terrain");
+        assert_eq!(
+            terrain_scene(&format!("{LAND}{}", LAND.replace("LAND", "MORE"))),
+            None
+        );
+        assert_eq!(
+            terrain_scene(&format!("{TOWN}{LAND}")).as_deref(),
+            Some("LAND")
+        );
+        let dab = ScatterDab {
+            centre: Vec3::new(2.0, 0.0, -3.5),
+            size: 8.0,
+            count: 12,
+            seed: 7,
+            reach: 60.0,
+        };
+        let out = add_scatter(LAND, "LAND", "rock", &dab).unwrap();
+        assert!(
+            out.ends_with(
+                "2.0f32))\n    .scatter(Prefab::rock, Vec3F32::new(2.0f32, 0.0f32, -3.5f32), \
+             Vec3F32::new(8.0f32, 0.0f32, 8.0f32), 12, 7, 60.0f32);\n"
+            ),
+            "{out}"
+        );
+        let out = add_sculpt(LAND, "LAND", Vec3::new(1.0, 5.0, 2.0), 4.0, -0.5).unwrap();
+        assert!(
+            out.ends_with(
+                "2.0f32))\n    .sculpt(Vec3F32::new(1.0f32, 0.0f32, 2.0f32), 4.0f32, -0.5f32);\n"
+            ),
+            "{out}"
         );
     }
 

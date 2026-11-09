@@ -30,7 +30,7 @@ use viso_view::{SessionHost, WidgetImpl};
 pub use audio::{
     AudioError, AudioFault, AudioFormat, AudioLink, AudioOutput, AudioStatus, GameAudio,
 };
-pub use editor::{Editor, EditorPointer, PlacedEdit, Press};
+pub use editor::{Command, Editor, EditorPointer, PlacedEdit, Placement, Press};
 pub use scene::{CellBudget, WorldScene, camera_of, game_viewport, take_viewport_edits};
 pub use session::{
     GameAudioDevice, GameAudioStart, GameReloadError, GameSession, HOST, StartedAudio,

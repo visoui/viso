@@ -1,7 +1,8 @@
 //! A viewport's editor on a paused World: a press picks the body under it,
 //! a drag of its gizmo's handle moves it, snapped, and the finished drag
 //! is kept as an edit of its scene key; the selection draws over the scene;
-//! a press on a static cell's box selects the box.
+//! a press on a static cell's box selects the box; the placing tools add
+//! to the scene where a press meets the ground.
 
 use std::rc::Rc;
 
@@ -236,10 +237,15 @@ fn the_editor_outlines_the_cells_and_shows_the_selections_components() {
     editor.draw_overlays(&mut frame, &view(), world);
     assert!(frame.instance_count() >= 12, "{}", frame.instance_count());
     let panels = editor.panels(&game);
-    assert_eq!(panels.len(), 1, "the counters alone");
+    assert_eq!(panels.len(), 2, "the counters and the tools alone");
+    assert!(
+        panels[1].0.starts_with("tools (Tab)\n> select"),
+        "{}",
+        panels[1].0
+    );
     editor.select(Some(hero(&game)));
     let panels = editor.panels(&game);
-    assert_eq!(panels.len(), 2);
+    assert_eq!(panels.len(), 3);
     assert!(
         panels[0].0.contains("Transform\n  at: ("),
         "{}",
@@ -247,4 +253,73 @@ fn the_editor_outlines_the_cells_and_shows_the_selections_components() {
     );
     assert!(panels[0].1[0] < 0.0 && panels[1].1[0] > 0.0);
     assert!(panels[1].0.starts_with("game.tick_ms"), "{}", panels[1].0);
+}
+
+/// Tab picks the placing tools, `[` and `]` the palette's prefab; a press
+/// then adds to the scene where it meets the ground, a call written at the
+/// end of the scene's chain.
+#[test]
+fn a_placing_tool_adds_to_the_scene_where_a_press_meets_the_ground() {
+    use viso_game::editor::Tool;
+    use viso_game_view::{Command, Placement};
+    let game = game();
+    let world = game.world();
+    let mut bodies = Vec::new();
+    world.extract(1.0, &mut bodies);
+    let mut editor = Editor::default();
+    editor.set_scene(Some("TOWN".into()));
+    assert!(
+        !editor.command(Command::Palette(1)),
+        "select takes no prefab"
+    );
+    assert!(editor.command(Command::NextTool));
+    assert_eq!(editor.tool(), Tool::Place);
+    viso_view::source_edit::open(true);
+    let ground = vec3(4.0, 0.0, 2.0);
+    assert!(!editor.pointer(&at(Press::Down, ground), world, &view(), &bodies));
+    let placed = editor.take_placements();
+    let [Placement::Prefab { prefab: "hero", at: put }] = placed[..] else {
+        panic!("{placed:?}");
+    };
+    assert!((put - vec3(4.0, 0.9, 2.0)).length() < 1e-3, "{put:?}");
+    assert_eq!(editor.selected(), None, "a placing press picks nothing");
+    let asked = viso_view::source_edit::take();
+    assert_eq!(asked[0].containing, "TOWN");
+    let out = (asked[0].rewrite)(SOURCE).expect("the scene");
+    assert!(
+        out.contains("\n    .prefab(Prefab::hero, Vec3F32::new(4.0f32, 0.9f32, 2.0f32));"),
+        "{out}"
+    );
+
+    // Scatter strews the palette's static prefabs alone.
+    editor.command(Command::NextTool);
+    assert_eq!(editor.palette().name(), "wall");
+    editor.command(Command::Palette(1));
+    editor.pointer(&at(Press::Down, ground), world, &view(), &bodies);
+    let placed = editor.take_placements();
+    let [
+        Placement::Scatter {
+            prefab: "platform",
+            dab,
+        },
+    ] = placed[..]
+    else {
+        panic!("{placed:?}");
+    };
+    assert!((dab.centre - ground).length() < 1e-3 && dab.count > 0);
+    editor.command(Command::NextTool);
+    editor.pointer(&at(Press::Down, ground), world, &view(), &bodies);
+    let placed = editor.take_placements();
+    assert!(
+        matches!(placed[..], [Placement::Sculpt { height, .. }] if height > 0.0),
+        "{placed:?}"
+    );
+    let asked = viso_view::source_edit::take();
+    assert_eq!(asked.len(), 2, "the dab and the stroke");
+    let out = (asked[1].rewrite)(SOURCE).expect("the scene");
+    assert!(
+        out.contains("\n    .sculpt(Vec3F32::new(4.0f32, 0.0f32, 2.0f32), "),
+        "{out}"
+    );
+    viso_view::source_edit::open(false);
 }

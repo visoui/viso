@@ -32,6 +32,47 @@ const OCTAVES: u32 = 4;
 /// A height tile and the static cell it is in.
 pub type CellTile = ((i32, i32), HeightTile);
 
+/// A stroke of the editor's sculpting brush over a scene's terrain: the
+/// ground within `radius` metres of `at` (`x` and `z`) raised by up to
+/// `height` metres (lowered, below zero), fully at the centre and easing
+/// to nothing at the rim.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sculpt {
+    pub at: [f32; 2],
+    pub radius: f32,
+    pub height: f32,
+}
+
+impl Sculpt {
+    /// The stroke, or why it is not one: a centre and height that are not
+    /// finite, or a radius that is not finite and positive.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    pub fn new(at: [f32; 2], radius: f32, height: f32) -> Result<Sculpt, NativeError> {
+        if !(at[0].is_finite() && at[1].is_finite() && height.is_finite())
+            || !(radius.is_finite() && radius > 0.0)
+        {
+            return Err(NativeError::new(
+                "`sculpt` takes a finite place and height and a radius of more than 0 m",
+            ));
+        }
+        Ok(Sculpt { at, radius, height })
+    }
+
+    /// What it adds to the ground at `(x, z)`.
+    pub fn lift(&self, x: f32, z: f32) -> f32 {
+        let (dx, dz) = (x - self.at[0], z - self.at[1]);
+        let r = (dx * dx + dz * dz).sqrt() / self.radius;
+        if r >= 1.0 {
+            0.0
+        } else {
+            self.height * smooth(1.0 - r)
+        }
+    }
+}
+
 /// A terrain to build: a square of `size` metres centred on the origin, its
 /// ground at `y = 0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,6 +226,16 @@ impl Terrain {
     ///
     /// As [`blocks`](Self::blocks).
     pub fn field(&self) -> Result<(Vec<f32>, u32, f32), NativeError> {
+        self.field_with(&[])
+    }
+
+    /// Its smooth surface ([`field`](Self::field)) with the strokes
+    /// `sculpts` applied in order.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn field_with(&self, sculpts: &[Sculpt]) -> Result<(Vec<f32>, u32, f32), NativeError> {
         self.check()?;
         let (n, cell) = self.grid();
         let side = n + 1;
@@ -212,7 +263,8 @@ impl Terrain {
                 let (x, z) = (at(i), at(j));
                 let r = (x * x + z * z).sqrt();
                 let plaza = smooth(((r - inner) / (outer - inner)).clamp(0.0, 1.0));
-                raw[j * side + i] = h * h * plaza * self.height;
+                let lift: f32 = sculpts.iter().map(|s| s.lift(x, z)).sum();
+                raw[j * side + i] = h * h * plaza * self.height + lift;
             }
         }
         Ok((raw, side as u32, cell))
@@ -248,11 +300,30 @@ impl Terrain {
     ///
     /// As [`blocks`](Self::blocks).
     pub fn tiles(&self, cell_size: Option<f32>) -> Result<Vec<CellTile>, NativeError> {
-        let (heights, side, spacing) = self.field()?;
+        self.tiles_with(cell_size, &[])
+    }
+
+    /// Its [`tiles`](Self::tiles) with the strokes `sculpts` applied
+    /// ([`field_with`](Self::field_with)), painted against the highest
+    /// ground they leave.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn tiles_with(
+        &self,
+        cell_size: Option<f32>,
+        sculpts: &[Sculpt],
+    ) -> Result<Vec<CellTile>, NativeError> {
+        let (heights, side, spacing) = self.field_with(sculpts)?;
         let o = -self.size * 0.5;
-        let tile = |cols, rows| {
-            HeightTile::of_field(&heights, side, spacing, [o, o], cols, rows, self.height)
+        let relief = if sculpts.is_empty() {
+            self.height
+        } else {
+            heights.iter().copied().fold(self.height, f32::max)
         };
+        let tile =
+            |cols, rows| HeightTile::of_field(&heights, side, spacing, [o, o], cols, rows, relief);
         let Some(size) = cell_size else {
             return Ok(vec![((0, 0), tile(0..side, 0..side))]);
         };
@@ -487,6 +558,31 @@ mod tests {
         assert_eq!(terrain.height_at(40.0, 0.0), Ok(0.0), "off the terrain");
         assert_eq!(Terrain::flat(10.0).height_at(1.0, 1.0), Ok(0.0));
         assert!(Terrain::flat(0.0).height_at(0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn a_sculpt_raises_the_ground_under_it_and_eases_to_its_rim() {
+        let terrain = Terrain::flat(32.0);
+        let (flat, side, spacing) = terrain.field().expect("field");
+        let raise = Sculpt::new([4.0, -4.0], 3.0, 2.0).expect("stroke");
+        let dig = Sculpt::new([4.0, -4.0], 1.0, -0.5).expect("stroke");
+        let (raised, ..) = terrain.field_with(&[raise, dig]).expect("field");
+        let at = |x: f32, z: f32| {
+            let (i, j) = (((x + 16.0) / spacing) as u32, ((z + 16.0) / spacing) as u32);
+            (j * side + i) as usize
+        };
+        assert_eq!(raised[at(4.0, -4.0)], 1.5, "raised, then dug");
+        assert!(raised[at(6.0, -4.0)] > 0.0 && raised[at(6.0, -4.0)] < 2.0);
+        assert_eq!(raised[at(8.0, -4.0)], 0.0, "past the rim");
+        assert_eq!(flat[at(4.0, -4.0)], 0.0);
+        let tiles = terrain.tiles_with(Some(16.0), &[raise]).expect("tiles");
+        let top = tiles
+            .iter()
+            .filter_map(|(_, t)| t.height_at(4.0, -4.0))
+            .fold(f32::MIN, f32::max);
+        assert_eq!(top, 2.0);
+        assert!(Sculpt::new([0.0, 0.0], 0.0, 1.0).is_err());
+        assert!(Sculpt::new([f32::NAN, 0.0], 1.0, 1.0).is_err());
     }
 
     #[test]

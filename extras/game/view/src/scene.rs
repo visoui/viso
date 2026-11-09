@@ -1606,7 +1606,7 @@ pub(crate) fn fill_viewport(
     // The editor works on a paused World: its samples applied, the
     // scene drawn again when it changed, its overlay over the scene.
     let paused = scheduler.clock().paused();
-    let samples: Vec<_> = viewport
+    let (samples, commands) = viewport
         .inbox
         .as_ref()
         .map(|i| {
@@ -1614,11 +1614,20 @@ pub(crate) fn fill_viewport(
             if i.wake.is_none() {
                 i.wake = Some(wake.clone());
             }
-            core::mem::take(&mut i.taken)
+            i.editing = paused;
+            (
+                core::mem::take(&mut i.taken),
+                core::mem::take(&mut i.commands),
+            )
         })
         .unwrap_or_default();
     let shown = view.unwrap_or_else(|| scheduler.stage().view());
     let mut redraw = paused != viewport.editing;
+    if paused {
+        for c in commands {
+            redraw |= viewport.editor.command(c);
+        }
+    }
     if paused && !samples.is_empty() {
         let world = scheduler.world();
         world.extract(scheduler.frame_alpha(), &mut viewport.bodies);

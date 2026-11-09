@@ -4,7 +4,8 @@
 //! place, static boxes, static prefabs and static glTF models
 //! (`static_model`), scatter (`scatter`: copies of a static prefab strewn
 //! over an area, drawn only), terrain (`terrain`: a Kit terrain's smooth
-//! surface as height tiles), and other scenes it includes.
+//! surface as height tiles), the editor's sculpting of those terrains
+//! (`sculpt`), and other scenes it includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -28,7 +29,7 @@ use viso_behavior::native::{
 };
 use viso_math::Vec3;
 
-use crate::kit::{Model, Prefab, Terrain};
+use crate::kit::{Model, Prefab, Sculpt, Terrain};
 use crate::level::ScatterItem;
 use crate::world::{BodyKind, Bundle};
 
@@ -84,6 +85,10 @@ pub enum SceneItem {
     /// A terrain's smooth surface: a spawn and a bake put a tile of it into
     /// each static cell it covers.
     Terrain(Terrain),
+    /// A stroke of the editor's brush over the scene's terrains: each
+    /// terrain's surface under it, wherever in the scene the terrain is
+    /// added, is raised or lowered by it.
+    Sculpt(Sculpt),
 }
 
 impl SceneItem {
@@ -91,7 +96,7 @@ impl SceneItem {
     pub fn bundle(&self) -> Option<&Bundle> {
         match self {
             SceneItem::Entity(b) | SceneItem::Static(b) => Some(b),
-            SceneItem::Scatter(_) | SceneItem::Terrain(_) => None,
+            SceneItem::Scatter(_) | SceneItem::Terrain(_) | SceneItem::Sculpt(_) => None,
         }
     }
 }
@@ -290,7 +295,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
 
 // A scatter's native takes its place, area, count, seed and reach.
 #[allow(clippy::too_many_arguments)]
-static SCENE_METHODS: [NativeFunction; 9] = [
+static SCENE_METHODS: [NativeFunction; 10] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -320,6 +325,10 @@ static SCENE_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "terrain" |_cx, this: Obj<Scene>, terrain: Terrain| -> Obj<Scene> {
         terrain.field()?;
         this.with([SceneItem::Terrain(terrain)])
+    })
+    .constant(),
+    viso_behavior::native!(fn "sculpt" |_cx, this: Obj<Scene>, at: Vec3, radius: f32, height: f32| -> Obj<Scene> {
+        this.with([SceneItem::Sculpt(Sculpt::new([at.x, at.z], radius, height)?)])
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

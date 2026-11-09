@@ -15,6 +15,7 @@ use super::{
     StaticCell,
 };
 use crate::Keyed;
+use crate::kit::Sculpt;
 use crate::scene::{Scatter, Scene, SceneItem, SceneKey};
 use crate::storage::Hasher;
 use crate::world::{Bundle, GameWorld, static_key};
@@ -107,6 +108,13 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
     let layouts = world.layouts_hash();
 
     let all = scene.items();
+    let sculpts: Vec<Sculpt> = all
+        .iter()
+        .filter_map(|item| match item {
+            SceneItem::Sculpt(s) => Some(*s),
+            _ => None,
+        })
+        .collect();
     let mut cells: BTreeMap<Option<(i32, i32)>, CellItems<'_>> = BTreeMap::new();
     for item in all.iter() {
         let (b, entity) = match item {
@@ -120,11 +128,12 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
                 continue;
             }
             SceneItem::Terrain(t) => {
-                for (cell, tile) in t.tiles(cell_size).map_err(failed)? {
+                for (cell, tile) in t.tiles_with(cell_size, &sculpts).map_err(failed)? {
                     cells.entry(Some(cell)).or_default().terrain.push(tile);
                 }
                 continue;
             }
+            SceneItem::Sculpt(_) => continue,
         };
         let cell = match b.placed() {
             None if entity => None,

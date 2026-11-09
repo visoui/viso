@@ -2,17 +2,18 @@
 //! game its view's root runs, through the stage's camera or the rig its
 //! `camera` names. A press on it takes the keyboard focus, so the keys no UI
 //! node takes reach the game; while the game is paused, presses and drags
-//! on it go to its editor.
+//! on it go to its editor, and so do Tab (the next tool) and `[` and `]`
+//! (the palette's prefab).
 
 use viso_behavior::native::NativeValue;
 use viso_game::kit::CameraRig;
 use viso_ui::{
-    BoxStyle, BuildCx, DispatchPhase, LeafStyle, Length, NodeId, PointerPhase, Role, Semantics,
-    Sizing, StructureCx,
+    BoxStyle, BuildCx, DispatchPhase, Key, LeafStyle, Length, NodeId, PointerPhase, Role,
+    Semantics, Sizing, StructureCx,
 };
 use viso_view::{RustWidget, Value, WidgetEvents};
 
-use crate::editor::{EditorPointer, Inbox, Press};
+use crate::editor::{Command, EditorPointer, Inbox, Press};
 use viso_game::editor::GizmoMode;
 
 /// Its `camera`, the place of its one own property.
@@ -32,10 +33,31 @@ impl RustWidget for Viewport {
     fn build(&mut self, cx: &mut BuildCx<'_>, node: NodeId, _events: &WidgetEvents) {
         let inbox = Inbox::default();
         let attached = inbox.clone();
+        let keys = inbox.clone();
         cx.structure(|cx| {
             crate::scene::game_viewport(cx.store, node, None);
             crate::scene::attach_inbox(cx.store, node, attached);
             cx.store.set_semantics(node, Semantics::role(Role::Image));
+            cx.store.set_key_handler(
+                node,
+                Box::new(move |ev| {
+                    let Some(key) = ev.key() else { return };
+                    if !key.pressed || ev.phase() == DispatchPhase::Capture {
+                        return;
+                    }
+                    let command = match key.key {
+                        Key::Tab => Command::NextTool,
+                        Key::BracketLeft => Command::Palette(-1),
+                        Key::BracketRight => Command::Palette(1),
+                        _ => return,
+                    };
+                    let mut inbox = keys.borrow_mut();
+                    if inbox.editing {
+                        inbox.command(command);
+                        ev.stop_propagation();
+                    }
+                }),
+            );
         });
         // The press lands on a bare surface over the scene, whose handler is
         // the widget's own; the box's are its view's.
