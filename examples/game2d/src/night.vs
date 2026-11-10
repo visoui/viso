@@ -1,5 +1,6 @@
-// Moonmint: the game. Bramble Hollow seen side on — a floor, mossy ledges
-// and hedges at either side — where mints fall from the moon. Pip runs and
+// Moonmint: the game. Bramble Hollow seen side on, drawn from one sprite
+// sheet — a floor, mossy ledges and hedges at either side, lit by
+// lanterns — where mints fall from the moon. Pip runs and
 // jumps to catch them; a mint left too long sours into a Grumble that
 // roams the ledges, and from the third night wisps drift across the sky.
 // Landing on either pops it; touching one any other way costs a lantern.
@@ -11,8 +12,9 @@
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, CollisionListener, CollisionEvent}
 import viso::game::{EntityId, Bundle, GameWorld}
 import viso::input::{InputMap, Key, KeySet, PadButton, PadStick}
-import viso::game::kit::{CameraRig, Model, Particle, Prefab, Sfx, Wave}
-import viso::math::{Vec3F32, abs, clamp, min, sin}
+import viso::game::kit::{CameraRig, Model, Particle, Prefab, Sfx, Sprite, Wave}
+import viso::game::scene::Scene
+import viso::math::{Vec3F32, Vec4F32, abs, clamp, min, sin}
 
 @derive(Eq, Hash, InputAction)
 export enum Act {
@@ -90,6 +92,39 @@ const SHINE: I64 = 96
 const CHAIN: I64 = 150
 // Mints a night lasts.
 const NIGHT_MINTS: I64 = 6
+
+// Every picture of the hollow: eight cells across and four down, sixteen
+// pixels each. Pip standing, running and jumping; a mint and a souring
+// one; a Grumble's two steps; a wisp's two flickers; a bush, a rock, a
+// flag, a barrel, a lantern post and a sparkle; then the tiles: grass over
+// earth (`g`), earth (`h`), a ledge's left, middle and right (`i` `j`
+// `k`), a hedge (`l`) and its top (`m`), a tuft (`n`), and a tree's trunk
+// and crown.
+const SHEET: Sprite = Sprite::sheet(asset("sprites/moonmint.png"), 8, 4)
+const TRUNK: I64 = 24
+const CROWN: I64 = 25
+
+// The hollow as drawn: the floor, the ledges where `ledges()` puts them,
+// and the hedges, behind everything that moves. The bodies standing in
+// for them are spawned at start and drawn as nothing.
+const HOLLOW: Scene = Scene::new()
+    .tiles(SHEET.layer(-2), Vec3F32::new(-20.0f32, 0.0f32, 0.0f32), 1.0f32, [
+        "gggggggggggggggggggggggggggggggggggggggg",
+        "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+    ], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-4.5f32, 7.5f32, 0.0f32), 1.0f32, ["ijjjjjjjk"], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-3.0f32, 14.5f32, 0.0f32), 1.0f32, ["ijjjjk"], "")
+    .tiles(SHEET.layer(-1), Vec3F32::new(-20.0f32, 20.0f32, 0.0f32), 2.0f32, [
+        "mm", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll",
+    ], "")
+    .tiles(SHEET.layer(-1), Vec3F32::new(16.0f32, 20.0f32, 0.0f32), 2.0f32, [
+        "mm", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll",
+    ], "")
+    .tiles(SHEET.layer(-3), Vec3F32::new(-12.0f32, 1.0f32, 0.0f32), 1.0f32, ["n...n......n..........n...n"], "")
 
 // The floor and the ledges, lowest first.
 fn ledges() -> List<Ledge> {
@@ -185,6 +220,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     state buffer = 0
     state coyote = 0
     state airborne = false
+    state face_left = false
     // Ticks the current phase has lasted, and the banner and its ticks.
     state phase_ticks = 0
     state banner_text = ""
@@ -229,19 +265,24 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
 
     action startup(cx: GameStart) {
         let w = cx.world
-        // The floor and the hedges either side.
-        w.spawn(Bundle::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(Model::ground).tag(Tag::Ground))
-        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(Model::ground))
-        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(Model::ground))
+        cx.spawn_scene(HOLLOW)
+        // The floor and the hedges either side, as the tiles draw them.
+        w.spawn(Bundle::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(Model::hidden).tag(Tag::Ground))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(Model::hidden))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(Model::hidden))
         for l in ledges() {
             if l.top > 0.0 {
                 let size = Vec3F32::new((l.half * 2.0) as F32, 0.6f32, 4.0f32)
-                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::ground).tag(Tag::Ground))
+                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::hidden).tag(Tag::Ground))
             }
         }
         // Trees, rocks and a flag behind the playfield, touching nothing.
+        let decor = |x: F64, y: F64, cell: I64, wide: F64, high: F64| {
+            w.spawn(Bundle::empty().at(at(x, y + high * 0.5)).sprite(SHEET.frame(cell).size(wide, high).layer(-3)))
+        }
         let tree = |x: F64, y: F64, h: F64| {
-            w.spawn(Bundle::block(Vec3F32::new((h * 0.15) as F32, h as F32, 0.6f32)).at(behind(x, y + h * 0.5, -3.2)).model(Model::tree))
+            decor(x, y, TRUNK, h * 0.3, h * 0.6)
+            decor(x, y + h * 0.4, CROWN, h * 0.6, h * 0.6)
         }
         tree(-9.5, 0.0, 5.5)
         tree(-6.8, 0.0, 3.8)
@@ -249,13 +290,22 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         tree(10.2, 0.0, 4.2)
         tree(-13.5, 11.0, 3.6)
         tree(14.0, 4.0, 3.2)
-        w.spawn(Bundle::block(Vec3F32::new(1.6f32, 1.0f32, 1.0f32)).at(behind(-2.5, 0.4, -3.0)).model(Model::rock))
-        w.spawn(Bundle::block(Vec3F32::new(1.2f32, 0.8f32, 1.0f32)).at(behind(4.0, 7.8, -3.0)).model(Model::rock))
-        w.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.4f32, 1.0f32)).at(behind(1.6, 15.7, -3.0)).model(Model::flag))
-        w.spawn(Bundle::block(Vec3F32::new(0.8f32, 1.0f32, 0.8f32)).at(behind(13.0, 0.5, -2.8)).model(Model::barrel))
+        decor(-2.5, 0.0, 11, 1.6, 1.6)
+        decor(4.0, 7.5, 11, 1.2, 1.2)
+        decor(1.6, 14.5, 12, 2.4, 2.4)
+        decor(13.0, 0.0, 13, 1.2, 1.2)
+        decor(-14.5, 4.0, 14, 1.6, 1.6)
+        decor(14.5, 11.0, 14, 1.6, 1.6)
 
-        pip = Option::Some(w.spawn(Bundle::prefab(Prefab::hero).at(at(-2.0, 0.9)).tag(Tag::Pip)))
+        let hero = Bundle::prefab(Prefab::hero).at(at(-2.0, 0.9)).tag(Tag::Pip)
+        let id = w.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(Model::hidden))
+        pip = Option::Some(id)
         cx.kit.camera(CameraRig::fixed(behind(0.0, 9.0, 40.0), at(0.0, 9.0)).ortho(20.0).flat())
+        // The night is dark but for the lanterns: Pip's own, and the posts'.
+        cx.kit.ambient(Vec3F32::new(0.62f32, 0.62f32, 0.82f32))
+        cx.kit.light(id, Vec3F32::new(1.0f32, 0.8f32, 0.45f32), 0.6, 6.0)
+        cx.kit.light_at(at(-14.5, 5.3), Vec3F32::new(1.0f32, 0.75f32, 0.4f32), 0.5, 4.0)
+        cx.kit.light_at(at(14.5, 12.3), Vec3F32::new(1.0f32, 0.75f32, 0.4f32), 0.5, 4.0)
     }
 
     action fixed_update(frame: FixedFrame) {
@@ -423,6 +473,17 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         if input.released(Act::Jump) && vy > 2.5 {
             phys.jump(id, (-vy * 0.5) as F32)
         }
+        // Pip faces the way it runs, and steps while it runs.
+        if run < -0.1 { face_left = true }
+        if run > 0.1 { face_left = false }
+        let cell = if !grounded {
+            3
+        } else if abs(run) > 0.1 {
+            1 + (frame.tick() / 8) % 2
+        } else {
+            0
+        }
+        frame.kit.sprite_frame(id, cell, face_left)
     }
 
     // A mint falls every so often, and a mint left too long sours.
@@ -437,6 +498,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             }
             if age == shelf(night) - 120 {
                 frame.kit.emit(m.id, Particle::smoke)
+                frame.kit.sprite_frame(m.id, 5, false)
             }
             if age >= shelf(night) {
                 let p = w.position(m.id)
@@ -482,7 +544,9 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             y = 1.1
         }
         dropped += 1
-        let id = w.spawn(Bundle::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).model(Model::gem).tag(Tag::Mint))
+        let mint = SHEET.frame(4).size(1.2, 1.2).layer(1)
+        let id = w.spawn(Bundle::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).sprite(mint).tag(Tag::Mint))
+        frame.kit.light(id, Vec3F32::new(0.55f32, 0.95f32, 0.8f32), 0.4, 2.5)
         mints.push(Mint { id: id, born: frame.tick() })
         frame.kit.burst(Particle::spark, at(x, y), 12)
         frame.kit.beep(Wave::sine, 1320.0, 1760.0, 0.08)
@@ -491,7 +555,8 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     action spawn_grumble(frame: FixedFrame, x: F64, y: F64) {
         let w = frame.world
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
-        let id = w.spawn(Bundle::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).model(Model::monster).tag(Tag::Grumble))
+        let grumble = SHEET.animate(6, 2, 6.0).size(1.9, 1.9)
+        let id = w.spawn(Bundle::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).sprite(grumble).tag(Tag::Grumble))
         foes.push(Foe { id: id, dir: dir, wisp: false, home: y, born: frame.tick() })
     }
 
@@ -499,7 +564,9 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let w = frame.world
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
         let home = 5.5 + w.random() * 9.0
-        let id = w.spawn(Bundle::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).model(Model::sphere).tag(Tag::Wisp))
+        let wisp = SHEET.animate(8, 2, 8.0).size(1.4, 1.4).layer(1).tint(Vec4F32::new(1.0f32, 1.0f32, 1.0f32, 0.9f32))
+        let id = w.spawn(Bundle::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).sprite(wisp).tag(Tag::Wisp))
+        frame.kit.light(id, Vec3F32::new(0.6f32, 0.7f32, 1.0f32), 0.5, 3.0)
         foes.push(Foe { id: id, dir: dir, wisp: true, home: home, born: frame.tick() })
         frame.kit.emit(id, Particle::fire)
         frame.kit.sound(Sfx::zap)

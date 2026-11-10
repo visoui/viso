@@ -1,5 +1,6 @@
 // Moonmint: the screen. A night sky drawn by a brush of its own, the
-// hollow drawn flat through an orthographic rig over it, and the HUD and the
+// hollow's tiles and sprites over it through an orthographic rig, lit by
+// its lanterns, and the HUD and the
 // title, pause and game-over cards over both, every number read from the
 // game through its queries.
 
