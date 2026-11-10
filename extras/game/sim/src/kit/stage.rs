@@ -186,9 +186,23 @@ struct HeldLight {
     placed: bool,
 }
 
+/// A change to the player's own bindings a Presentation hook asked for,
+/// which the scheduler applies after the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebindCue {
+    Key(viso_behavior::input::Action, viso_behavior::input::Key),
+    Pad(
+        viso_behavior::input::Action,
+        viso_behavior::input::PadButton,
+    ),
+    /// Back to the package's bindings.
+    Reset,
+}
+
 /// What the Kit's Presentation commands produce.
 #[derive(Debug, Clone, Default)]
 pub struct Stage {
+    rebinds: Vec<RebindCue>,
     camera: Camera,
     particles: Particles,
     cues: Vec<Cue>,
@@ -222,6 +236,18 @@ impl Stage {
     /// The particle emitters running.
     pub fn emitters(&self) -> usize {
         self.particles.emitters()
+    }
+
+    /// Asks for a change to the player's bindings.
+    pub(crate) fn rebind(&mut self, cue: RebindCue) {
+        if self.rebinds.len() < 64 {
+            self.rebinds.push(cue);
+        }
+    }
+
+    /// The binding changes asked for since the last call.
+    pub(crate) fn take_rebinds(&mut self) -> Vec<RebindCue> {
+        core::mem::take(&mut self.rebinds)
     }
 
     /// The sound cues issued since the last drain.

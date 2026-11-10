@@ -63,6 +63,7 @@ mod cursor;
 mod fork;
 mod geometry;
 mod handle;
+pub(crate) mod nav;
 mod query;
 mod records;
 mod shape;
@@ -71,6 +72,7 @@ mod statics;
 mod stream;
 
 pub use activity::ActivityConfig;
+pub use nav::{NavAgent, NavAgentShape, NavState, NavStats, Paths};
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};
@@ -872,11 +874,23 @@ pub(crate) struct Ids {
     pub(crate) asset_model: ComponentId,
     pub(crate) keyed: ComponentId,
     pub(crate) joint: ComponentId,
+    pub(crate) nav: ComponentId,
     pub(crate) routes: ResourceId,
     pub(crate) static_cells: ResourceId,
 }
 
 impl Ids {
+    /// The components the nav server reads.
+    pub(crate) fn nav_ids(&self) -> nav::NavIds {
+        nav::NavIds {
+            nav: self.nav,
+            character: self.character,
+            transform: self.transform,
+            body: self.body,
+            collider: self.collider,
+        }
+    }
+
     /// The components that place an entity.
     pub(crate) fn placing(&self) -> components::Placing {
         components::Placing {
@@ -908,6 +922,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
         joint: ComponentId(0),
+        nav: ComponentId(0),
     };
     let ids = Ids {
         joint: c(s.register::<Joint>()),
@@ -928,6 +943,14 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     };
     s.register_resource::<Streamed>();
     s.register_resource::<crate::storage::Activities>();
+    // After the others, so their ids stay as they were.
+    let ids = Ids {
+        nav: c(s.register::<nav::NavAgent>()),
+        ..ids
+    };
+    // Registered, and held once a game sends an agent: a world without
+    // one saves no paths.
+    s.register_resource::<nav::Paths>();
     s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
@@ -1071,6 +1094,8 @@ pub struct GameWorld {
     update_sinces: RefCell<Vec<Option<crate::storage::Stamp>>>,
     /// How the default writer sets the regions' activity, if it does.
     activity: Cell<Option<ActivityConfig>>,
+    /// The nav server's tiles and scratch.
+    nav: RefCell<nav::NavCache>,
     /// The entities teleported this tick, which the frame does not
     /// interpolate, and by slot the entity last teleported there.
     breaks: RefCell<Vec<EntityId>>,
@@ -1211,6 +1236,7 @@ impl GameWorld {
             cursor_walks: RefCell::default(),
             update_sinces: RefCell::default(),
             activity: Cell::new(None),
+            nav: RefCell::default(),
             breaks: RefCell::default(),
             broken: RefCell::default(),
             tag_pages: RefCell::default(),
@@ -2353,6 +2379,7 @@ impl GameWorld {
         let mut store = self.store.borrow_mut();
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
+        self.nav_step(&mut store, &statics.resident, statics.epoch, dt);
         let mut physics = self.physics.borrow_mut();
         let geometry = self.geometry.borrow();
         physics.sync(&PhysicsSync {

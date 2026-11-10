@@ -561,6 +561,17 @@ impl Persistence {
         }
     }
 
+    /// The blob stored under `key`, outside the states: `None` when there is
+    /// none or it cannot be read.
+    pub fn load_blob(&mut self, key: &str) -> Option<Vec<u8>> {
+        self.store.load(key).ok().flatten()
+    }
+
+    /// Stores `blob` under `key`, outside the states, without blocking.
+    pub fn store_blob(&mut self, key: &str, blob: Vec<u8>) {
+        self.store.store(key, blob);
+    }
+
     /// The value stored for `slot`, converted into its type: `None` when
     /// nothing is stored; defaults and `@migrate` functions run on `vm`
     /// against `instance`.

@@ -276,6 +276,157 @@ impl Default for InputBindings {
     }
 }
 
+/// A player's own bindings over a package's: for each action it names, the
+/// keys and the pad buttons that take the place of the package's for it.
+/// Touch buttons and the move vector stay the package's. What a game's
+/// input records is actions, so tapes and netcode are the same under any.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rebind {
+    pub keys: Vec<(Action, Vec<Key>)>,
+    pub pads: Vec<(Action, Vec<PadButton>)>,
+}
+
+/// Sets `action`'s inputs in `over` to `inputs`.
+fn set_override<T: Clone>(over: &mut Vec<(Action, Vec<T>)>, action: Action, inputs: Vec<T>) {
+    match over.iter_mut().find(|o| o.0 == action) {
+        Some(o) => o.1 = inputs,
+        None => over.push((action, inputs)),
+    }
+}
+
+/// `base` with each action `over` names bound to its inputs alone.
+fn overlay<T: Copy>(base: &[(T, Action)], over: &[(Action, Vec<T>)]) -> Vec<(T, Action)> {
+    let mut out: Vec<(T, Action)> = base
+        .iter()
+        .copied()
+        .filter(|b| !over.iter().any(|o| o.0 == b.1))
+        .collect();
+    for (action, inputs) in over {
+        out.extend(inputs.iter().map(|&i| (i, *action)));
+    }
+    out
+}
+
+/// `action` alone on `input`: taken from every other action holding it.
+fn rebound<T: Copy + PartialEq>(
+    over: &mut Vec<(Action, Vec<T>)>,
+    current: &[(T, Action)],
+    action: Action,
+    input: T,
+) {
+    let mut others: Vec<Action> = current
+        .iter()
+        .filter(|b| b.0 == input && b.1 != action)
+        .map(|b| b.1)
+        .collect();
+    others.dedup();
+    for other in others {
+        let kept: Vec<T> = current
+            .iter()
+            .filter(|b| b.1 == other && b.0 != input)
+            .map(|b| b.0)
+            .collect();
+        set_override(over, other, kept);
+    }
+    set_override(over, action, vec![input]);
+}
+
+impl Rebind {
+    /// The bindings `base` becomes under it.
+    pub fn apply(&self, base: &InputBindings) -> InputBindings {
+        InputBindings {
+            keys: overlay(&base.keys, &self.keys),
+            pads: overlay(&base.pads, &self.pads),
+            ..base.clone()
+        }
+    }
+
+    /// Binds `action` to `key` alone over `base`; an action `key` was bound
+    /// to loses it.
+    pub fn key(&mut self, base: &InputBindings, action: Action, key: Key) {
+        let current = self.apply(base).keys;
+        rebound(&mut self.keys, &current, action, key);
+    }
+
+    /// Binds `action` to pad `button` alone over `base`, as [`key`](Self::key).
+    pub fn pad(&mut self, base: &InputBindings, action: Action, button: PadButton) {
+        let current = self.apply(base).pads;
+        rebound(&mut self.pads, &current, action, button);
+    }
+
+    /// Whether it changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.pads.is_empty()
+    }
+
+    /// It as text, a line an action and device: `key jump Space K`, by the
+    /// names of the actions in `actions`, so a build that reorders them
+    /// reads it the same.
+    pub fn to_text(&self, actions: &[Box<str>]) -> alloc::string::String {
+        let mut out = alloc::string::String::new();
+        let name = |a: Action| actions.get(a.0 as usize).map(|n| &**n);
+        for (action, keys) in &self.keys {
+            if let Some(n) = name(*action) {
+                out.push_str("key ");
+                out.push_str(n);
+                for k in keys {
+                    out.push(' ');
+                    out.push_str(Key::VARIANTS[*k as usize]);
+                }
+                out.push('\n');
+            }
+        }
+        for (action, pads) in &self.pads {
+            if let Some(n) = name(*action) {
+                out.push_str("pad ");
+                out.push_str(n);
+                for p in pads {
+                    out.push(' ');
+                    out.push_str(PadButton::VARIANTS[*p as usize]);
+                }
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// What [`to_text`](Self::to_text) wrote, its actions found by name in
+    /// `actions`: a line naming an action, a key or a button the build does
+    /// not have is skipped.
+    pub fn from_text(text: &str, actions: &[Box<str>]) -> Rebind {
+        let mut out = Rebind::default();
+        for line in text.lines() {
+            let mut words = line.split_ascii_whitespace();
+            let (Some(kind), Some(name)) = (words.next(), words.next()) else {
+                continue;
+            };
+            let Some(action) = actions.iter().position(|a| &**a == name) else {
+                continue;
+            };
+            let action = Action(action as u32);
+            let find = |names: &[&str], w: &str| names.iter().position(|n| *n == w);
+            match kind {
+                "key" => {
+                    let keys = words
+                        .filter_map(|w| find(Key::VARIANTS, w))
+                        .filter_map(|i| Key::from_index(i as i64))
+                        .collect();
+                    set_override(&mut out.keys, action, keys);
+                }
+                "pad" => {
+                    let pads = words
+                        .filter_map(|w| find(PadButton::VARIANTS, w))
+                        .filter_map(|i| PadButton::from_index(i as i64))
+                        .collect();
+                    set_override(&mut out.pads, action, pads);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
 /// The input schema of a module: its action names and their bindings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputSchema {
@@ -392,3 +543,45 @@ pub static INPUT: NativeLibrary = NativeLibrary {
     widgets: &[],
     session: None,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rebind_moves_a_key_between_actions_and_reads_back_by_name() {
+        let schema = InputSchema::standard();
+        let base = &schema.bindings;
+        let jump = Action(InputAction::Jump as u32);
+        let fire = Action(InputAction::Fire as u32);
+        let mut r = Rebind::default();
+        // Fire takes Space from jump; jump then takes K.
+        r.key(base, fire, Key::Space);
+        let b = r.apply(base);
+        assert!(b.keys.contains(&(Key::Space, fire)));
+        assert!(
+            !b.keys.iter().any(|k| k.1 == jump),
+            "jump lost its only key"
+        );
+        assert!(!b.keys.contains(&(Key::J, fire)), "fire is on Space alone");
+        r.key(base, jump, Key::K);
+        r.pad(base, jump, PadButton::East);
+        let b = r.apply(base);
+        assert!(b.keys.contains(&(Key::K, jump)) && b.pads.contains(&(PadButton::East, jump)));
+        assert!(!b.pads.contains(&(PadButton::South, jump)));
+        // The touches and the move vector stay.
+        assert_eq!(
+            (b.touches.clone(), b.move_axes),
+            (base.touches.clone(), base.move_axes)
+        );
+        let text = r.to_text(&schema.actions);
+        assert_eq!(Rebind::from_text(&text, &schema.actions).apply(base), b);
+        // Names the build lacks are skipped.
+        let text = format!(
+            "key glide Q\nkey {} Nope K\n",
+            schema.actions[jump.0 as usize]
+        );
+        let other = Rebind::from_text(&text, &schema.actions);
+        assert_eq!(other.keys, [(jump, vec![Key::K])]);
+    }
+}

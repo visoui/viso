@@ -82,6 +82,8 @@ pub mod delta;
 pub mod editor;
 mod entity;
 mod grid;
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod hint;
 mod history;
 pub mod input;
 pub mod kit;
@@ -171,6 +173,7 @@ pub use world::{
     StaticCellKey, StaticCells, StreamCell, StreamCells, StreamConfig, StreamError, StreamStats,
     Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
 };
+pub use world::{NavAgent, NavAgentShape, NavState, NavStats, Paths};
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
 pub const FIXED_UPDATE: NativeId = NativeId::of("viso::game::FixedUpdate::fixed_update");

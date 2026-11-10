@@ -53,8 +53,8 @@ pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
 pub use stage::{
     AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_LABELS,
-    MAX_STAGE_LIGHTS, RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLabel, StageLight,
-    StageSocket,
+    MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLabel,
+    StageLight, StageSocket,
 };
 pub use synth::{Cue, MAX_VOICES, Sound, Synth};
 pub use terrain::{Sculpt, Terrain};
@@ -228,7 +228,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 35] = [
+static KIT_METHODS: [NativeFunction; 41] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -280,7 +280,19 @@ static KIT_METHODS: [NativeFunction; 35] = [
         }),
     ),
     simulation(viso_behavior::native!(action "idle" |_cx, this: Obj<Kit>, id: EntityId| -> () {
-        this.world.control(id, Control::None)
+        this.world.control(id, Control::None)?;
+        this.world.nav_stop(id)
+    })),
+    simulation(
+        viso_behavior::native!(action "go_to" |_cx, this: Obj<Kit>, id: EntityId, goal: Vec3, speed: f64| -> () {
+            this.world.go_to(id, goal, amount("speed", speed)?)
+        }),
+    ),
+    simulation(viso_behavior::native!(fn "arrived" |_cx, this: Obj<Kit>, id: EntityId| -> bool {
+        Ok(this.world.nav_arrived(id))
+    })),
+    simulation(viso_behavior::native!(fn "path" |_cx, this: Obj<Kit>, from: Vec3, to: Vec3| -> Vec<Vec3> {
+        Ok(this.world.find_path(from, to))
     })),
     simulation(
         viso_behavior::native!(action "drive" |_cx, this: Obj<Kit>, id: EntityId, throttle: f64, steer: f64| -> () {
@@ -296,6 +308,21 @@ static KIT_METHODS: [NativeFunction; 35] = [
     })),
     viso_behavior::native!(action "camera" |_cx, this: Obj<Kit>, rig: CameraRig| -> () {
         this.stage().camera(rig);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "rebind" |_cx, this: Obj<Kit>, action: viso_behavior::input::Action, key: viso_behavior::input::Key| -> () {
+        this.stage().rebind(stage::RebindCue::Key(action, key));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "rebind_pad" |_cx, this: Obj<Kit>, action: viso_behavior::input::Action, button: viso_behavior::input::PadButton| -> () {
+        this.stage().rebind(stage::RebindCue::Pad(action, button));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "reset_bindings" |_cx, this: Obj<Kit>| -> () {
+        this.stage().rebind(stage::RebindCue::Reset);
         Ok(())
     })
     .presentation(),
@@ -613,7 +640,7 @@ pub fn plays_sound(module: &viso_behavior::Module) -> bool {
 
 /// The Kit methods of the Simulation layer; every other is Presentation.
 pub const SIMULATION_METHODS: &[&str] = &[
-    "terrain", "wander", "chase", "patrol", "idle", "drive", "facing",
+    "terrain", "wander", "chase", "patrol", "idle", "drive", "facing", "go_to", "arrived", "path",
 ];
 
 #[cfg(test)]

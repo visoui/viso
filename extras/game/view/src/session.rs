@@ -1130,7 +1130,10 @@ impl FrameClient for GameClient {
             Some(cells.stream_bytes),
             None,
         ));
+        out.push(row("entities", c.entities, None, None));
         out.push(row("tables", c.tables, None, None));
+        out.push(row("nav_walking", c.nav_walking as usize, None, None));
+        out.push(row("nav_tiles", c.nav_tiles, None, None));
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

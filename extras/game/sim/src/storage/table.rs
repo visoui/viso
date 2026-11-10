@@ -273,7 +273,9 @@ impl Clone for Table {
 
     /// Reuses `self`'s page tables, so a revision ring allocates nothing.
     fn clone_from(&mut self, other: &Table) {
-        self.meta.clone_from(&other.meta);
+        if !Arc::ptr_eq(&self.meta, &other.meta) {
+            self.meta = other.meta.clone();
+        }
         self.uid = other.uid;
         self.arrived = other.arrived;
         self.len = other.len;
@@ -287,7 +289,9 @@ impl Table {
     /// Takes `other`'s rows and only the columns `keep` names, the others
     /// left without pages: a revision of those columns alone.
     pub(crate) fn clone_columns_from(&mut self, other: &Table, keep: &[ComponentId]) {
-        self.meta.clone_from(&other.meta);
+        if !Arc::ptr_eq(&self.meta, &other.meta) {
+            self.meta = other.meta.clone();
+        }
         self.uid = other.uid;
         self.arrived = other.arrived;
         self.len = other.len;
@@ -297,24 +301,31 @@ impl Table {
         for (i, cell) in other.columns.iter().enumerate() {
             let from = cell.get();
             let kept = keep.contains(&other.meta.columns[i].0);
-            let column = Column {
-                pages: if kept {
-                    from.pages.clone()
-                } else {
-                    PageVec::new()
-                },
-                tracked: from.tracked,
-                stamps: if kept {
-                    from.stamps.clone()
-                } else {
-                    PageVec::new()
-                },
-                pending: Vec::new(),
-            };
             match self.columns.get_mut(i) {
                 Some(to) if kept => to.get_mut().clone_from(from),
-                Some(to) => *to.get_mut() = column,
-                None => self.columns.push(WriteCell::new(column)),
+                Some(to) => {
+                    let to = to.get_mut();
+                    to.pages = PageVec::new();
+                    to.stamps = PageVec::new();
+                    to.tracked = from.tracked;
+                }
+                None => {
+                    let column = Column {
+                        pages: if kept {
+                            from.pages.clone()
+                        } else {
+                            PageVec::new()
+                        },
+                        tracked: from.tracked,
+                        stamps: if kept {
+                            from.stamps.clone()
+                        } else {
+                            PageVec::new()
+                        },
+                        pending: Vec::new(),
+                    };
+                    self.columns.push(WriteCell::new(column));
+                }
             }
         }
     }

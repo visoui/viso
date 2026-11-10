@@ -504,6 +504,14 @@ impl Clone for PageVec {
     fn clone(&self) -> PageVec {
         PageVec(self.0.clone())
     }
+
+    /// Takes `other`'s pages; already sharing them, it touches no count, so
+    /// a copy of an unchanged store costs no atomic operation.
+    fn clone_from(&mut self, other: &PageVec) {
+        if !self.same(other) {
+            *self = other.clone();
+        }
+    }
 }
 
 impl Drop for PageVec {

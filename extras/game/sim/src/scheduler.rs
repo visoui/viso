@@ -40,10 +40,11 @@ use super::{
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
     RenderFrame, STARTUP, TickInput, WorldPhysics,
 };
+use crate::kit::RebindCue;
 use crate::schedule::SpanName;
 use viso_behavior::aot::build_hash;
 use viso_behavior::input::Action;
-use viso_behavior::input::{InputSchema, Key, PadButton, PadStick, TouchButton};
+use viso_behavior::input::{InputSchema, Key, PadButton, PadStick, Rebind, TouchButton};
 use viso_behavior::native::{NativeObject, NativeValue, Obj, Services};
 use viso_behavior::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence, carry};
 use viso_behavior::{Budget, Deferred, Fault, FaultKind, Instance, Module, Value, Vm};
@@ -298,6 +299,8 @@ pub struct Scheduler {
     /// The store `@persist` states load from and are written to.
     persist: Option<Persistence>,
     persist_reports: Vec<PersistReport>,
+    /// The player's own bindings over the package's.
+    rebind: Rebind,
     /// The players in the game, `frame.players()`.
     players: u32,
     /// What links a module a replayed tape swaps in, as the host links the
@@ -394,7 +397,7 @@ impl Scheduler {
             .services_mut()
             .remove::<Persist>()
             .map(|p| Persistence::new(p, u64::from(module.tick_rate())));
-        Ok(Scheduler {
+        let mut game = Scheduler {
             budget: vm.budget(),
             fuel: 0,
             last_fuel: 0,
@@ -431,6 +434,7 @@ impl Scheduler {
             history: None,
             persist,
             persist_reports: Vec::new(),
+            rebind: Rebind::default(),
             players: 1,
             linker: None,
             systems: Schedule::new(),
@@ -443,7 +447,9 @@ impl Scheduler {
             instances,
             epoch: 0,
             query_calls: 0,
-        })
+        };
+        game.load_rebind();
+        Ok(game)
     }
 
     /// Rebuilds the world, as a change to the start or the world's
@@ -570,7 +576,9 @@ impl Scheduler {
         }
         shadow.build = build_with(shadow.build, &shadow.systems);
         shadow.input = self.input.clone();
-        shadow.input.remap(&input_schema(&module));
+        shadow
+            .input
+            .remap(&rebound(&input_schema(&module), &self.rebind));
         match shadow.prove_start(&self.world.revision(), keep) {
             Ok(characters) => Ok(PreparedSwap(Prepared::Rebuild {
                 shadow: Box::new(shadow),
@@ -774,7 +782,7 @@ impl Scheduler {
             ),
         );
         self.set_players(self.players);
-        self.input.remap(&schema);
+        self.input.remap(&rebound(&schema, &self.rebind));
         let old = Box::new(OldBuild {
             hooks: mem::replace(&mut self.hooks, Hooks::of(&module)),
             build: mem::replace(
@@ -1149,6 +1157,7 @@ impl Scheduler {
     /// read.
     pub fn counters(&self) -> GameCounters {
         let cells = self.world.cell_counts();
+        let nav = self.world.nav_stats();
         let store = self.world.store();
         GameCounters {
             cells,
@@ -1163,7 +1172,10 @@ impl Scheduler {
             contacts_dropped: self.contacts_dropped,
             region_moves: self.region_moves,
             hooks_beside: self.hooks_beside,
+            entities: store.len(),
             tables: store.tables(),
+            nav_walking: nav.walked,
+            nav_tiles: nav.tiles,
             history_bytes: self.history_bytes(),
         }
     }
@@ -1658,6 +1670,54 @@ impl Scheduler {
             self.run_hook(self.hooks.frame[i], arg, Phase::Frame);
         }
         self.stage.borrow_mut().end_frame(dt, &self.world, alpha);
+        let rebinds = self.stage.borrow_mut().take_rebinds();
+        if !rebinds.is_empty() {
+            let schema = input_schema(self.vm.module()).into_owned();
+            let mut rebind = self.rebind.clone();
+            for cue in rebinds {
+                match cue {
+                    RebindCue::Key(action, key) => rebind.key(&schema.bindings, action, key),
+                    RebindCue::Pad(action, button) => rebind.pad(&schema.bindings, action, button),
+                    RebindCue::Reset => rebind = Rebind::default(),
+                }
+            }
+            self.set_rebind(rebind);
+        }
+    }
+
+    /// The player's own bindings over the package's.
+    pub fn rebind(&self) -> &Rebind {
+        &self.rebind
+    }
+
+    /// Plays on `rebind` over the package's bindings from now on, keeping it
+    /// where the game persists: the device state is held under the new map
+    /// without an edge. Ticks record actions, so tapes and sessions are the
+    /// same under any.
+    pub fn set_rebind(&mut self, rebind: Rebind) {
+        if rebind == self.rebind {
+            return;
+        }
+        self.rebind = rebind;
+        let schema = input_schema(self.vm.module()).into_owned();
+        self.input.remap(&rebound(&schema, &self.rebind));
+        if let Some(persist) = &mut self.persist {
+            let text = self.rebind.to_text(&schema.actions);
+            persist.store_blob(REBIND_KEY, text.into_bytes());
+        }
+    }
+
+    /// Takes the bindings the player kept, if the game persists.
+    fn load_rebind(&mut self) {
+        let Some(blob) = self.persist.as_mut().and_then(|p| p.load_blob(REBIND_KEY)) else {
+            return;
+        };
+        let Ok(text) = core::str::from_utf8(&blob) else {
+            return;
+        };
+        let schema = input_schema(self.vm.module()).into_owned();
+        self.rebind = Rebind::from_text(text, &schema.actions);
+        self.input.remap(&rebound(&schema, &self.rebind));
     }
 
     /// Lets the game's systems talk to the audio systems `link` reaches:
@@ -2519,8 +2579,14 @@ pub struct GameCounters {
     /// `game.hooks_beside`: the `.vs` hooks the last tick ran in batches on
     /// the workers.
     pub hooks_beside: u64,
+    /// `game.entities`: the world's live entities.
+    pub entities: usize,
     /// `game.tables`: the world's tables.
     pub tables: usize,
+    /// `game.nav_walking`: the agents the nav server walked the last tick;
+    /// `game.nav_tiles`, the walkable tiles it holds.
+    pub nav_walking: u32,
+    pub nav_tiles: usize,
     /// `game.history_bytes`: what the dev history holds beyond the world.
     pub history_bytes: usize,
     /// The cells and what streams them.
@@ -2827,6 +2893,20 @@ fn holds_closure(value: &Value) -> bool {
 }
 
 /// The module's input schema, or the default `InputAction` set's.
+/// Where the player's bindings persist.
+const REBIND_KEY: &str = "viso::input::rebind";
+
+/// `schema` with `rebind` over its bindings.
+fn rebound(schema: &InputSchema, rebind: &Rebind) -> InputSchema {
+    if rebind.is_empty() {
+        return schema.clone();
+    }
+    InputSchema {
+        bindings: rebind.apply(&schema.bindings),
+        ..schema.clone()
+    }
+}
+
 fn input_schema(module: &Module) -> Cow<'_, InputSchema> {
     module
         .input()

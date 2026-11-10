@@ -462,6 +462,10 @@ fn simulate(
     };
     let _ = outbox.send(FromSim::Started(Ok(())));
     let _ = outbox.send(FromSim::Tick(Box::new(game.publish())));
+    // Each tick's work reported against the tick's budget, where the OS
+    // takes it.
+    let budget = |game: &Scheduler| core::time::Duration::from_secs_f64(game.clock().fixed_dt());
+    let mut hint = crate::hint::PerformanceHint::open(budget(&game));
     // Ticks shown, to publish into: at most the ticks in flight and one.
     let mut spare: Vec<Box<Published>> = Vec::with_capacity(SPARE_PUBLISHED);
     while let Ok(message) = inbox.recv() {
@@ -470,6 +474,7 @@ fn simulate(
         }
         match message {
             ToSim::Tick(input) => {
+                let started = std::time::Instant::now();
                 game.step_with(&[input]);
                 // Ahead of the tick, so a frame that shows it has its profile.
                 if game.profiling() {
@@ -477,6 +482,9 @@ fn simulate(
                 }
                 let mut published = spare.pop().unwrap_or_else(|| Box::new(Published::empty()));
                 game.publish_into(&mut published);
+                if let Some(hint) = &mut hint {
+                    hint.report(started.elapsed());
+                }
                 if outbox.send(FromSim::Tick(published)).is_err() {
                     return;
                 }
@@ -490,6 +498,10 @@ fn simulate(
             ToSim::Reload(make) => {
                 let reloaded =
                     make().and_then(|vm| game.reload(vm).map(|_| ()).map_err(|e| e.to_string()));
+                // The tick rate may have changed with the build.
+                if let Some(hint) = &mut hint {
+                    hint.retarget(budget(&game));
+                }
                 let _ = outbox.send(FromSim::Reloaded(reloaded));
             }
             ToSim::Stop => return,

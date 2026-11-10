@@ -85,3 +85,7 @@ workspace = true
 [[bench]]
 name = "game_scene"
 harness = false
+
+[[bench]]
+name = "game_crowd"
+harness = false

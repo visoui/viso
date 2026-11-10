@@ -1,0 +1,277 @@
+//! The nav server: agents sent with `kit.go_to` find their way round walls
+//! and the blocks put down at run time, keep apart in a crowd, replay bit
+//! for bit, and follow the regions' activity; `kit.path` answers where a
+//! walk would go.
+
+use std::rc::Rc;
+
+use viso_behavior::{Budget, CellSize, Module, Vm};
+use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_game::{ActivityConfig, BodyKind, NavAgent, Scheduler};
+
+fn game(source: &str, cell: Option<f32>) -> Scheduler {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_in(source, &origin, viso_game::natives());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module: Module = compiled.behavior.bytecode().expect("bytecode");
+    let mut module = module.with_tick_rate(30).expect("a tick rate");
+    if let Some(cell) = cell {
+        module = module
+            .with_cell_size(CellSize::new(cell))
+            .with_reduced_every(4);
+    }
+    let budget = Budget {
+        native_calls: 1 << 20,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(Rc::new(module), budget);
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    Scheduler::new(vm).expect("a game")
+}
+
+/// The characters' positions, by entity.
+fn agents(game: &Scheduler) -> Vec<[f32; 3]> {
+    let world = game.world();
+    let mut out = Vec::new();
+    world.store().each::<NavAgent>(|id, _| {
+        let p = world.position(id).expect("alive");
+        out.push([p.x, p.y, p.z]);
+    });
+    out
+}
+
+const WALL: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
+import viso::math::Vec3F32;
+
+export system Walk implements Startup + FixedUpdate {
+    state agent: List<EntityId> = [];
+    state ticks = 0;
+    state straight = 0;
+    state round = 0;
+    state arrived_at = 0;
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        // A wall across x = 0 from z = -10 to 6.
+        cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.0f32, 16.0f32)).at(Vec3F32::new(0.0f32, 1.0f32, -2.0f32)));
+        let a = cx.spawn(Bundle::character(Vec3F32::new(0.8f32, 1.8f32, 0.8f32)).at(Vec3F32::new(-5.0f32, 0.9f32, 0.0f32)));
+        agent = [a];
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+        let a = agent[0];
+        if ticks == 1 {
+            // Past the wall's end and back: the straight line is no way.
+            straight = frame.kit.path(Vec3F32::new(-5.0f32, 0.0f32, 12.0f32), Vec3F32::new(5.0f32, 0.0f32, 12.0f32)).len();
+            round = frame.kit.path(Vec3F32::new(-5.0f32, 0.0f32, 0.0f32), Vec3F32::new(5.0f32, 0.0f32, 0.0f32)).len();
+            frame.kit.go_to(a, Vec3F32::new(5.0f32, 0.0f32, 0.0f32), 4.0);
+        }
+        if ticks > 2 && arrived_at == 0 && frame.kit.arrived(a) {
+            arrived_at = ticks;
+        }
+        if ticks == 200 {
+            // A block put down across the way back is walked round.
+            frame.world.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.0f32, 8.0f32)).at(Vec3F32::new(5.0f32, 1.0f32, 8.0f32)));
+        }
+        if ticks == 201 {
+            frame.kit.go_to(a, Vec3F32::new(5.0f32, 0.0f32, 14.0f32), 4.0);
+        }
+    }
+}
+"#;
+
+fn state(game: &Scheduler, name: &str) -> i64 {
+    let module = game.vm().module();
+    let component = module.component("Walk").expect("system");
+    let slot = module.layout(component).state(name).expect("state");
+    game.instance(0).states()[slot]
+        .as_int()
+        .expect("an integer")
+}
+
+#[test]
+fn an_agent_walks_round_a_wall_and_a_block_put_down_later() {
+    let mut game = game(WALL, None);
+    let mut track = Vec::new();
+    for _ in 0..200 {
+        game.step(1);
+        track.push(agents(&game)[0]);
+    }
+    assert!(game.take_faults().is_empty());
+    assert_eq!(
+        state(&game, "straight"),
+        1,
+        "a straight walk is one waypoint"
+    );
+    assert!(state(&game, "round") >= 2, "round the wall");
+    let arrived = state(&game, "arrived_at");
+    // Some 17 m round the wall at 4 m/s: about 4.3 s, 130 ticks.
+    assert!(arrived > 100 && arrived < 160, "arrived at tick {arrived}");
+    let end = track.last().unwrap();
+    assert!(
+        (end[0] - 5.0).abs() < 0.15 && end[2].abs() < 0.15,
+        "{end:?}"
+    );
+    for p in &track {
+        assert!(p[0].abs() > 0.8 || p[2] > 6.3, "through the wall at {p:?}");
+    }
+    // Back past the wall's end, round the new block (x 4.5..5.5, z 4..12)
+    // on the way to (5, 14).
+    for _ in 0..200 {
+        game.step(1);
+        let p = agents(&game)[0];
+        assert!(
+            !(p[0] > 4.1 && p[0] < 5.9 && p[2] > 3.6 && p[2] < 12.4),
+            "through the block at {p:?}"
+        );
+    }
+    let end = agents(&game)[0];
+    assert!(
+        (end[0] - 5.0).abs() < 0.15 && (end[2] - 14.0).abs() < 0.15,
+        "{end:?}"
+    );
+    let stats = game.world().nav_stats();
+    assert!(stats.searches >= 4 && stats.tiles >= 4, "{stats:?}");
+    assert_eq!(
+        game.world()
+            .store()
+            .resource::<viso_game::Paths>()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+const CROWD: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
+import viso::math::Vec3F32;
+
+export system Crowd implements Startup + FixedUpdate {
+    state ticks = 0;
+    state people: List<EntityId> = [];
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(80.0f32, 1.0f32, 80.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        // A gap 3 m wide in a wall at x = 0 they all go through.
+        cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.0f32, 30.0f32)).at(Vec3F32::new(0.0f32, 1.0f32, -16.5f32)));
+        cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 2.0f32, 30.0f32)).at(Vec3F32::new(0.0f32, 1.0f32, 16.5f32)));
+        let mut list: List<EntityId> = [];
+        for i in 0..6 {
+            for j in 0..6 {
+                let at = Vec3F32::new(-12.0f32 + (i as F32) * 1.5f32, 0.9f32, -4.0f32 + (j as F32) * 1.5f32);
+                list.push(cx.spawn(Bundle::character(Vec3F32::new(0.8f32, 1.8f32, 0.8f32)).at(at)));
+            }
+        }
+        people = list;
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+        if ticks == 1 {
+            for k in 0..people.len() {
+                let i = k / 6;
+                let j = k % 6;
+                let goal = Vec3F32::new(4.5f32 + (i as F32) * 1.5f32, 0.0f32, -4.0f32 + (j as F32) * 1.5f32);
+                frame.kit.go_to(people[k], goal, 3.0);
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_crowd_goes_through_a_gap_apart_and_replays_bit_for_bit() {
+    let mut game = game(CROWD, None);
+    game.step(30);
+    let saved = game.snapshot();
+    let mut closest = f32::INFINITY;
+    for _ in 0..570 {
+        game.step(1);
+        let at = agents(&game);
+        for (i, a) in at.iter().enumerate() {
+            for b in &at[i + 1..] {
+                let d = ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                closest = closest.min(d);
+            }
+        }
+    }
+    assert!(game.take_faults().is_empty());
+    let end = agents(&game);
+    let across = end.iter().filter(|p| p[0] > 3.0).count();
+    assert!(across >= 34, "{across} of 36 through the gap");
+    // Bodies 0.8 m wide, which pass through each other: the push and the
+    // queue keep them near apart, through the gap too.
+    assert!(closest > 0.45, "closest {closest}");
+    let hash = game.snapshot().hash();
+    game.restore(&saved);
+    game.step(570);
+    assert_eq!(game.snapshot().hash(), hash, "the same walk again");
+    let walked = game.world().nav_stats().walked;
+    assert!(walked <= 2, "{walked} still walking");
+}
+
+const SPREAD: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId, GameTag};
+import viso::math::Vec3F32;
+
+export system Spread implements Startup + FixedUpdate {
+    state ticks = 0;
+    state people: List<EntityId> = [];
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(400.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(180.0f32, -0.5f32, 0.0f32)));
+        cx.spawn(Bundle::player().at(Vec3F32::new(5.0f32, 0.9f32, 5.0f32)).tag(GameTag::player));
+        let mut list: List<EntityId> = [];
+        // One walker in each 32 m cell along x.
+        for i in 0..10 {
+            let at = Vec3F32::new((i as F32) * 32.0f32 + 10.0f32, 0.9f32, 10.0f32);
+            list.push(cx.spawn(Bundle::character(Vec3F32::new(0.8f32, 1.8f32, 0.8f32)).at(at)));
+        }
+        people = list;
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+        if ticks == 1 {
+            for k in 0..people.len() {
+                let goal = Vec3F32::new((k as F32) * 32.0f32 + 20.0f32, 0.0f32, 10.0f32);
+                frame.kit.go_to(people[k], goal, 2.0);
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn agents_follow_the_regions_activity() {
+    let mut game = game(SPREAD, Some(32.0));
+    game.step(1);
+    game.world()
+        .set_activity(Some(ActivityConfig::for_cells(32.0)));
+    let start = agents(&game);
+    game.step(90);
+    let end = agents(&game);
+    let moved: Vec<f32> = start.iter().zip(&end).map(|(a, b)| b[0] - a[0]).collect();
+    // Within 48 m active, within 96 m reduced, the rest dormant: the
+    // active and reduced walk 2 m/s for 3 s, the reduced in strides, and
+    // the dormant stand.
+    for (k, m) in moved.iter().enumerate() {
+        let x = start[k][0];
+        if x < 48.0 {
+            assert!((m - 6.0).abs() < 0.3, "active {k}: {m}");
+        } else if x < 96.0 {
+            assert!((m - 6.0).abs() < 1.0, "reduced {k}: {m}");
+        } else if x > 128.0 {
+            assert_eq!(*m, 0.0, "dormant {k}");
+        }
+    }
+    let _ = BodyKind::Character;
+}
