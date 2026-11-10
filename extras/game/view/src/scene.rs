@@ -273,6 +273,9 @@ fn single(model: Model) -> (Shape, [f32; 3]) {
         Model::Leaves => (Shape::Cube, [0.27, 0.52, 0.22]),
         Model::Floor => (Shape::Cube, [0.62, 0.48, 0.33]),
         Model::Brick => (Shape::Cube, [0.70, 0.45, 0.36]),
+        Model::Roof => (Shape::Cube, [0.52, 0.24, 0.2]),
+        Model::Road => (Shape::Cube, [0.33, 0.33, 0.35]),
+        Model::Water => (Shape::Cube, [0.24, 0.45, 0.72]),
         _ => (Shape::Cube, [0.74, 0.73, 0.7]),
     }
 }

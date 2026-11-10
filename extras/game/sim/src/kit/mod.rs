@@ -80,7 +80,7 @@ schema_enum! {
         Flag = "flag", Car = "car", Truck = "truck", Hero = "hero",
         Villager = "villager", Monster = "monster", Robot = "robot",
         Bark = "bark", Leaves = "leaves", Floor = "floor", Brick = "brick",
-        Hidden = "hidden",
+        Hidden = "hidden", Roof = "roof", Road = "road", Water = "water",
     }
 }
 

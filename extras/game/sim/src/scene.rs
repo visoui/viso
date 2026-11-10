@@ -305,7 +305,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
 
 // A scatter's native takes its place, area, count, seed and reach.
 #[allow(clippy::too_many_arguments)]
-static SCENE_METHODS: [NativeFunction; 14] = [
+static SCENE_METHODS: [NativeFunction; 17] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -347,6 +347,18 @@ static SCENE_METHODS: [NativeFunction; 14] = [
     .constant(),
     viso_behavior::native!(fn "interior" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3, rooms: i64, seed: i64| -> Obj<Scene> {
         this.with(crate::procgen::interior(at, size, rooms, seed.cast_unsigned())?.items)
+    })
+    .constant(),
+    viso_behavior::native!(fn "building" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3, storeys: i64, rooms: i64, seed: i64| -> Obj<Scene> {
+        this.with(crate::procgen::building(at, size, storeys, rooms, seed.cast_unsigned())?.items)
+    })
+    .constant(),
+    viso_behavior::native!(fn "roads" |_cx, this: Obj<Scene>, points: Vec<Vec3>, width: f32, seed: i64| -> Obj<Scene> {
+        this.with(crate::procgen::roads(&points, width, seed.cast_unsigned())?.items)
+    })
+    .constant(),
+    viso_behavior::native!(fn "river" |_cx, this: Obj<Scene>, terrain: Terrain, from: Vec3, to: Vec3, width: f32, depth: f32, seed: i64| -> Obj<Scene> {
+        this.with(crate::procgen::river(&terrain, from, to, width, depth, seed.cast_unsigned())?.items)
     })
     .constant(),
     viso_behavior::native!(fn "tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String, one_way: alloc::string::String| -> Obj<Scene> {

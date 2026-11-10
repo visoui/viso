@@ -278,9 +278,19 @@ impl Terrain {
     ///
     /// As [`blocks`](Self::blocks).
     pub fn smooth_at(&self, x: f32, z: f32) -> Result<f32, NativeError> {
+        Ok(self.surface()?.height_at(x, z).unwrap_or(0.0))
+    }
+
+    /// Its smooth surface ([`field`](Self::field)) as one tile, to read
+    /// many heights from.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub fn surface(&self) -> Result<HeightTile, NativeError> {
         let (heights, side, spacing) = self.field()?;
         let o = -self.size * 0.5;
-        let tile = HeightTile::of_field(
+        Ok(HeightTile::of_field(
             &heights,
             side,
             spacing,
@@ -288,8 +298,7 @@ impl Terrain {
             0..side,
             0..side,
             self.height,
-        );
-        Ok(tile.height_at(x, z).unwrap_or(0.0))
+        ))
     }
 
     /// The tiles of its smooth surface ([`field`](Self::field)) in the
