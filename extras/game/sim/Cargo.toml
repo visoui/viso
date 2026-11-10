@@ -44,6 +44,10 @@ name = "game_world"
 harness = false
 
 [[bench]]
+name = "game_audio"
+harness = false
+
+[[bench]]
 name = "game_native"
 harness = false
 

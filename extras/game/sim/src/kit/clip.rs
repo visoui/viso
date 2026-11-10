@@ -2,7 +2,13 @@
 //! decoded into [`Clip`]s of float samples, gathered into a [`ClipBank`]
 //! the synthesizer plays them from, and handed to the audio thread through
 //! a [`BankSlot`] without a lock or an allocation there.
+//!
+//! A WAV of IMA ADPCM (4 bits a sample, a quarter of 16-bit PCM) is kept
+//! as it is and decoded as it plays: each voice reads it forward through a
+//! [`Cursor`], a few integer steps a frame, so a long track streams from
+//! its compressed bytes instead of being decoded into memory whole.
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
@@ -11,14 +17,133 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 
 /// The longest clip decoded, in frames: ten minutes at 48 kHz.
 pub const MAX_CLIP_FRAMES: usize = 48_000 * 600;
+/// The longest clip kept compressed, in frames: an hour at 48 kHz.
+pub const MAX_STREAMED_FRAMES: usize = 48_000 * 3600;
 
-/// A decoded sound: frames of one or two channels at a sample rate.
+/// A sound: frames of one or two channels at a sample rate.
 #[derive(Clone, PartialEq)]
 pub struct Clip {
     rate: f32,
     channels: u8,
+    frames: usize,
+    samples: Samples,
+}
+
+/// A clip's frames: decoded, or compressed and decoded as they play.
+#[derive(Clone, PartialEq)]
+enum Samples {
     /// Interleaved, `channels` a frame, in `[-1, 1]`.
-    samples: Arc<[f32]>,
+    Pcm(Arc<[f32]>),
+    Ima(Arc<Ima>),
+}
+
+/// IMA ADPCM blocks: each starts, for every channel of the file, with its
+/// first sample and step index, then holds 4-bit codes in groups of eight
+/// a channel, the channels taking turns.
+#[derive(PartialEq)]
+struct Ima {
+    data: Box<[u8]>,
+    /// The file's channels, of which the first two are kept.
+    file_channels: usize,
+    block: usize,
+    per_block: usize,
+}
+
+/// The IMA ADPCM step sizes.
+const IMA_STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+/// How a code moves the step index.
+const IMA_INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// One channel's IMA ADPCM state after `code`: its sample and step index.
+fn ima_step(pred: &mut i32, index: &mut i32, code: u8) {
+    let step = IMA_STEPS[*index as usize];
+    let mut diff = step >> 3;
+    if code & 1 != 0 {
+        diff += step >> 2;
+    }
+    if code & 2 != 0 {
+        diff += step >> 1;
+    }
+    if code & 4 != 0 {
+        diff += step;
+    }
+    if code & 8 != 0 {
+        diff = -diff;
+    }
+    *pred = (*pred + diff).clamp(-32768, 32767);
+    *index = (*index + IMA_INDEX[usize::from(code & 7)]).clamp(0, 88);
+}
+
+/// Where a voice reads a clip: frame `at` and the one after it, and, for
+/// a compressed clip, the decoder's state for the frame after those.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cursor {
+    at: usize,
+    pair: ((f32, f32), (f32, f32)),
+    /// The frame the decoder gives next, where it is in its block, the
+    /// block's first byte, and each kept channel's sample and step index.
+    next: usize,
+    k: usize,
+    base: usize,
+    pred: [i32; 2],
+    index: [i32; 2],
+}
+
+impl Cursor {
+    /// At no frame yet.
+    pub(crate) const START: Cursor = Cursor {
+        at: usize::MAX,
+        pair: ((0.0, 0.0), (0.0, 0.0)),
+        next: 0,
+        k: 0,
+        base: 0,
+        pred: [0; 2],
+        index: [0; 2],
+    };
+}
+
+impl Ima {
+    /// The frame `c.next`, left and right, the decoder stepping past it.
+    fn decode(&self, c: &mut Cursor) -> (f32, f32) {
+        let (k, base) = (c.k, c.base);
+        let ch = self.file_channels;
+        let kept = ch.min(2);
+        let mut out = [0.0f32; 2];
+        for (n, o) in out.iter_mut().enumerate().take(kept) {
+            if k == 0 {
+                let h = base + 4 * n;
+                if let Some(head) = self.data.get(h..h + 3) {
+                    c.pred[n] = i32::from(i16::from_le_bytes([head[0], head[1]]));
+                    c.index[n] = i32::from(head[2]).min(88);
+                }
+            } else {
+                let j = k - 1;
+                let byte = base + 4 * ch + (j / 8) * 4 * ch + n * 4 + (j % 8) / 2;
+                if let Some(&b) = self.data.get(byte) {
+                    let code = (b >> (4 * (j % 2))) & 0xf;
+                    ima_step(&mut c.pred[n], &mut c.index[n], code);
+                }
+            }
+            *o = c.pred[n] as f32 / 32768.0;
+        }
+        c.next += 1;
+        c.k += 1;
+        if c.k == self.per_block {
+            c.k = 0;
+            c.base += self.block;
+        }
+        if kept == 1 {
+            (out[0], out[0])
+        } else {
+            (out[0], out[1])
+        }
+    }
 }
 
 impl Clip {
@@ -31,8 +156,22 @@ impl Clip {
         (whole && rate.is_finite() && rate > 0.0).then(|| Clip {
             rate,
             channels,
-            samples: samples.into(),
+            frames: samples.len() / usize::from(channels.max(1)),
+            samples: Samples::Pcm(samples.into()),
         })
+    }
+
+    /// Whether it is kept compressed and decoded as it plays.
+    pub fn is_streamed(&self) -> bool {
+        matches!(self.samples, Samples::Ima(_))
+    }
+
+    /// The bytes it holds its frames in.
+    pub fn bytes(&self) -> usize {
+        match &self.samples {
+            Samples::Pcm(s) => s.len() * 4,
+            Samples::Ima(ima) => ima.data.len(),
+        }
     }
 
     pub fn rate(&self) -> f32 {
@@ -44,7 +183,7 @@ impl Clip {
     }
 
     pub fn frames(&self) -> usize {
-        self.samples.len() / usize::from(self.channels)
+        self.frames
     }
 
     /// Seconds it lasts.
@@ -52,18 +191,101 @@ impl Clip {
         self.frames() as f32 / self.rate
     }
 
-    /// Frame `i`, left and right: a mono frame on both.
-    #[inline]
+    /// Frame `i`, left and right: a mono frame on both. A compressed clip
+    /// decodes its block up to it; a voice reads through
+    /// [`pair`](Self::pair).
     pub(crate) fn frame(&self, i: usize) -> (f32, f32) {
-        if self.channels == 1 {
-            let s = self.samples.get(i).copied().unwrap_or(0.0);
-            (s, s)
-        } else {
-            let at = 2 * i;
-            match self.samples.get(at..at + 2) {
-                Some(&[l, r]) => (l, r),
-                _ => (0.0, 0.0),
+        match &self.samples {
+            Samples::Pcm(samples) => pcm_frame(samples, self.channels, i),
+            Samples::Ima(ima) => {
+                if i >= self.frames {
+                    return (0.0, 0.0);
+                }
+                let block = i / ima.per_block;
+                let mut c = Cursor {
+                    next: block * ima.per_block,
+                    base: block * ima.block,
+                    ..Cursor::START
+                };
+                let mut f = ima.decode(&mut c);
+                while c.next <= i {
+                    f = ima.decode(&mut c);
+                }
+                f
             }
+        }
+    }
+
+    /// Frame `i` and the one after it (the first again when `looped`, else
+    /// `i` at the end), read forward through `cursor`: a compressed clip
+    /// decodes on from where the cursor was, from its start when `i` is
+    /// behind it.
+    #[inline]
+    pub(crate) fn pair(
+        &self,
+        cursor: &mut Cursor,
+        i: usize,
+        looped: bool,
+    ) -> ((f32, f32), (f32, f32)) {
+        let frames = self.frames;
+        let after = if i + 1 < frames {
+            i + 1
+        } else if looped {
+            0
+        } else {
+            i
+        };
+        let ima = match &self.samples {
+            Samples::Pcm(samples) => {
+                return (
+                    pcm_frame(samples, self.channels, i),
+                    pcm_frame(samples, self.channels, after),
+                );
+            }
+            Samples::Ima(ima) => ima,
+        };
+        if cursor.at == i {
+            return cursor.pair;
+        }
+        if cursor.at == usize::MAX || i < cursor.at {
+            *cursor = Cursor {
+                at: 0,
+                ..Cursor::START
+            };
+            let a = ima.decode(cursor);
+            let b = if frames > 1 { ima.decode(cursor) } else { a };
+            cursor.pair = (a, b);
+        }
+        while cursor.at < i {
+            cursor.at += 1;
+            let b = if cursor.next < frames {
+                ima.decode(cursor)
+            } else {
+                cursor.pair.1
+            };
+            cursor.pair = (cursor.pair.1, b);
+        }
+        let (a, b) = cursor.pair;
+        if after != i + 1 {
+            // At the end: the first frame again, or this one held.
+            let first = after == 0 && i != 0;
+            return (a, if first { self.frame(0) } else { a });
+        }
+        (a, b)
+    }
+}
+
+/// Frame `i` of interleaved `samples` of `channels`.
+#[inline]
+fn pcm_frame(samples: &[f32], channels: u8, i: usize) -> (f32, f32) {
+    if channels == 1 {
+        let s = samples.get(i).copied().unwrap_or(0.0);
+        (s, s)
+    } else {
+        let at = 2 * i;
+        match samples.get(at..at + 2) {
+            Some(&[l, r]) => (l, r),
+            _ => (0.0, 0.0),
         }
     }
 }
@@ -85,12 +307,13 @@ pub enum WavError {
     NotWav,
     /// No `fmt ` chunk before the `data` one, or none at all.
     NoFormat,
-    /// An encoding other than integer PCM of 8, 16, 24 or 32 bits or float
-    /// of 32 or 64.
+    /// An encoding other than integer PCM of 8, 16, 24 or 32 bits, float
+    /// of 32 or 64, or 4-bit IMA ADPCM.
     Encoding { tag: u16, bits: u16 },
     /// No channel, or a rate of 0.
     Shape,
-    /// Longer than [`MAX_CLIP_FRAMES`].
+    /// Longer than [`MAX_CLIP_FRAMES`], or [`MAX_STREAMED_FRAMES`] kept
+    /// compressed.
     TooLong,
 }
 
@@ -102,10 +325,12 @@ impl fmt::Display for WavError {
             WavError::Encoding { tag, bits } => write!(
                 f,
                 "a WAVE encoding the game does not play (format {tag}, {bits} bits): \
-                 use integer PCM or 32-bit float"
+                 use integer PCM, 32-bit float or IMA ADPCM"
             ),
             WavError::Shape => f.write_str("a WAVE file without channels or rate"),
-            WavError::TooLong => f.write_str("a sound longer than ten minutes"),
+            WavError::TooLong => {
+                f.write_str("a sound longer than ten minutes, or an hour as IMA ADPCM")
+            }
         }
     }
 }
@@ -117,6 +342,8 @@ struct Format {
     channels: u16,
     rate: u32,
     bits: u16,
+    /// For IMA ADPCM, the bytes of a block and the frames it holds.
+    ima: Option<(usize, usize)>,
 }
 
 /// Decodes the WAV file `bytes` into a clip: its first two channels, more
@@ -132,6 +359,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Clip, WavError> {
     let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
     let u32_at = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let mut format: Option<Format> = None;
+    let mut counted: Option<usize> = None;
     let mut at = 12;
     while at + 8 <= bytes.len() {
         let id = &bytes[at..at + 4];
@@ -152,20 +380,36 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Clip, WavError> {
                 if tag == 0xfffe && chunk.len() >= 26 {
                     tag = u16_at(chunk, 24);
                 }
-                let float = match (tag, bits) {
-                    (1, 8 | 16 | 24 | 32) => false,
-                    (3, 32 | 64) => true,
+                let channels = u16_at(chunk, 2);
+                let (float, ima) = match (tag, bits) {
+                    (1, 8 | 16 | 24 | 32) => (false, None),
+                    (3, 32 | 64) => (true, None),
+                    (0x11, 4) => {
+                        // The block's bytes, and the frames a block of
+                        // them holds: its header's, then two a byte.
+                        let block = usize::from(u16_at(chunk, 12));
+                        let ch = usize::from(channels);
+                        if ch == 0 || block <= 4 * ch || !block.is_multiple_of(4 * ch) {
+                            return Err(WavError::Shape);
+                        }
+                        (false, Some((block, (block - 4 * ch) * 2 / ch + 1)))
+                    }
                     _ => return Err(WavError::Encoding { tag, bits }),
                 };
                 format = Some(Format {
                     float,
-                    channels: u16_at(chunk, 2),
+                    channels,
                     rate: u32_at(chunk, 4),
                     bits,
+                    ima,
                 });
             }
+            b"fact" if chunk.len() >= 4 => counted = Some(u32_at(chunk, 0) as usize),
             b"data" => {
                 let format = format.ok_or(WavError::NoFormat)?;
+                if let Some((block, per_block)) = format.ima {
+                    return ima_clip(chunk, format, block, per_block, counted);
+                }
                 return samples(chunk, format);
             }
             _ => {}
@@ -177,6 +421,47 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Clip, WavError> {
         WavError::NotWav
     } else {
         WavError::NoFormat
+    })
+}
+
+/// The clip of IMA ADPCM blocks `data`, kept compressed: as many frames as
+/// the `fact` chunk counted (`counted`), else as its blocks hold.
+fn ima_clip(
+    data: &[u8],
+    format: Format,
+    block: usize,
+    per_block: usize,
+    counted: Option<usize>,
+) -> Result<Clip, WavError> {
+    let ch = usize::from(format.channels);
+    if format.rate == 0 {
+        return Err(WavError::Shape);
+    }
+    let whole = data.len() / block * per_block;
+    let rest = data.len() % block;
+    let held = whole
+        + if rest > 4 * ch {
+            (rest - 4 * ch) * 2 / ch + 1
+        } else {
+            0
+        };
+    let frames = counted.map_or(held, |c| c.min(held));
+    if frames > MAX_STREAMED_FRAMES {
+        return Err(WavError::TooLong);
+    }
+    if frames == 0 {
+        return Err(WavError::Shape);
+    }
+    Ok(Clip {
+        rate: format.rate as f32,
+        channels: ch.min(2) as u8,
+        frames,
+        samples: Samples::Ima(Arc::new(Ima {
+            data: data.into(),
+            file_channels: ch,
+            block,
+            per_block,
+        })),
     })
 }
 
@@ -341,10 +626,152 @@ pub fn encode_wav16(rate: u32, channels: u16, samples: &[f32]) -> Vec<u8> {
     out
 }
 
+/// A WAV file of `samples`, IMA ADPCM of `channels` (1 or 2) at `rate` in
+/// blocks of `block` bytes a channel (a multiple of 4 past the header's
+/// 4): for tests and tools.
+pub fn encode_wav_ima(rate: u32, channels: u16, samples: &[f32], block: usize) -> Vec<u8> {
+    let ch = usize::from(channels.clamp(1, 2));
+    let block = block.max(8) / 4 * 4 * ch;
+    let per_block = (block - 4 * ch) * 2 / ch + 1;
+    let frames = samples.len() / ch;
+    let pcm = |f: usize, c: usize| (samples[f * ch + c].clamp(-1.0, 1.0) * 32767.0) as i32;
+    // The first block's step fits its first change, so it does not take
+    // samples to catch up.
+    let mut index = [0i32; 2];
+    if frames > 1 {
+        for (c, i) in index.iter_mut().enumerate().take(ch) {
+            let d = (pcm(1, c) - pcm(0, c)).abs();
+            *i = IMA_STEPS.iter().position(|&s| s >= d).unwrap_or(88) as i32;
+        }
+    }
+    let mut data = Vec::new();
+    let mut f0 = 0;
+    while f0 < frames {
+        let n = per_block.min(frames - f0);
+        let mut pred = [0i32; 2];
+        for c in 0..ch {
+            pred[c] = pcm(f0, c);
+            data.extend_from_slice(&(pred[c] as i16).to_le_bytes());
+            data.push(index[c] as u8);
+            data.push(0);
+        }
+        // Each channel's codes for the block's frames after the first.
+        let mut codes: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+        for f in f0 + 1..f0 + n {
+            for c in 0..ch {
+                let mut step = IMA_STEPS[index[c] as usize];
+                let mut diff = pcm(f, c) - pred[c];
+                let mut code = 0u8;
+                if diff < 0 {
+                    code = 8;
+                    diff = -diff;
+                }
+                for bit in [4u8, 2, 1] {
+                    if diff >= step {
+                        code |= bit;
+                        diff -= step;
+                    }
+                    step >>= 1;
+                }
+                ima_step(&mut pred[c], &mut index[c], code);
+                codes[c].push(code);
+            }
+        }
+        let groups = (per_block - 1).div_ceil(8);
+        for g in 0..groups {
+            for code in codes.iter().take(ch) {
+                for pair in 0..4 {
+                    let at = g * 8 + pair * 2;
+                    let lo = code.get(at).copied().unwrap_or(0);
+                    let hi = code.get(at + 1).copied().unwrap_or(0);
+                    data.push(lo | hi << 4);
+                }
+            }
+        }
+        f0 += n;
+    }
+    let mut out = Vec::with_capacity(60 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(52 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&20u32.to_le_bytes());
+    out.extend_from_slice(&0x11u16.to_le_bytes());
+    out.extend_from_slice(&(ch as u16).to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&((rate as usize * block / per_block) as u32).to_le_bytes());
+    out.extend_from_slice(&(block as u16).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&(per_block as u16).to_le_bytes());
+    out.extend_from_slice(b"fact");
+    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(&(frames as u32).to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
+
+    fn sine(frames: usize, channels: usize) -> Vec<f32> {
+        (0..frames * channels)
+            .map(|k| {
+                let (f, c) = (k / channels, k % channels);
+                (f as f32 * (0.031 + 0.017 * c as f32)).sin() * 0.6
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_ima_file_is_kept_compressed_and_decodes_near_its_samples() {
+        for channels in [1usize, 2] {
+            let samples = sine(5000, channels);
+            let bytes = encode_wav_ima(22050, channels as u16, &samples, 256);
+            let clip = decode_wav(&bytes).expect("an ADPCM clip");
+            assert!(clip.is_streamed());
+            assert_eq!(
+                (clip.frames(), usize::from(clip.channels())),
+                (5000, channels)
+            );
+            assert!(
+                clip.bytes() * 7 < samples.len() * 4,
+                "{} bytes",
+                clip.bytes()
+            );
+            let mut worst = 0.0f32;
+            for f in 0..5000 {
+                let (l, r) = clip.frame(f);
+                let want = (samples[f * channels], samples[f * channels + channels - 1]);
+                worst = worst.max((l - want.0).abs()).max((r - want.1).abs());
+            }
+            assert!(worst < 0.02, "{channels} channels: off by {worst}");
+            // Read forward, as a voice does, it gives what `frame` does,
+            // across blocks and back from the start.
+            let mut cursor = Cursor::START;
+            for i in (0..5000).step_by(3).chain(0..40) {
+                let (a, b) = clip.pair(&mut cursor, i, true);
+                assert_eq!(a, clip.frame(i), "{i}");
+                let after = if i + 1 < 5000 { i + 1 } else { 0 };
+                assert_eq!(b, clip.frame(after), "{i}");
+            }
+            assert_eq!(clip.pair(&mut cursor, 4999, true).1, clip.frame(0));
+            assert_eq!(clip.pair(&mut cursor, 4999, false).1, clip.frame(4999));
+        }
+        // Cut anywhere, it decodes or refuses, and never panics.
+        let good = encode_wav_ima(8000, 2, &sine(600, 2), 64);
+        for cut in 0..good.len() {
+            if let Ok(clip) = decode_wav(&good[..cut]) {
+                let mut cursor = Cursor::START;
+                for i in 0..clip.frames() {
+                    clip.pair(&mut cursor, i, false);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_pcm_file_decodes_to_its_samples() {

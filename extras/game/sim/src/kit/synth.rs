@@ -22,7 +22,7 @@
 
 use alloc::sync::Arc;
 
-use super::clip::ClipBank;
+use super::clip::{ClipBank, Cursor};
 use super::{Bus, Sfx, Wave};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -267,6 +267,8 @@ struct Voice {
     to_pitch: f32,
     send: f32,
     to_send: f32,
+    /// Where it reads its clip.
+    cursor: Cursor,
     active: bool,
 }
 
@@ -300,6 +302,7 @@ const SILENT: Voice = Voice {
     to_pitch: 1.0,
     send: 0.0,
     to_send: 0.0,
+    cursor: Cursor::START,
     active: false,
 };
 
@@ -757,16 +760,7 @@ impl Synth {
                 }
                 let i = v.at as usize;
                 let u = (v.at - i as f64) as f32;
-                let (a, b) = (
-                    clip.frame(i),
-                    clip.frame(if i + 1 < frames {
-                        i + 1
-                    } else if v.looped {
-                        0
-                    } else {
-                        i
-                    }),
-                );
+                let (a, b) = clip.pair(&mut v.cursor, i, v.looped);
                 v.at += v.step * f64::from(v.pitch);
                 let rise = if v.fade_in > 0.0 {
                     (v.t / v.fade_in).min(1.0)
@@ -1224,5 +1218,39 @@ mod tests {
         let mut out = vec![0.0; 48000 * 2];
         synth.render(&mut out, 2);
         assert!(synth.silent());
+    }
+
+    #[test]
+    fn a_streamed_clip_sounds_as_its_decoded_one_does() {
+        use super::super::clip::{decode_wav, encode_wav_ima, encode_wav16};
+        let hum: Vec<f32> = (0..11025)
+            .map(|i| (i as f32 * 220.0 / 22050.0 * core::f32::consts::TAU).sin() * 0.5)
+            .collect();
+        let play = |bytes: &[u8]| {
+            let clip = decode_wav(bytes).expect("a clip");
+            let mut synth = Synth::new(48000.0);
+            synth.set_bank(Arc::new(ClipBank::new([(5, clip)])));
+            synth.play(&Cue::new(
+                Sound::Clip {
+                    id: 5,
+                    looped: true,
+                    fade: 0.0,
+                },
+                Bus::Sfx,
+            ));
+            // A second and a half: past its end and round again.
+            let mut out = vec![0.0; 72000 * 2];
+            synth.render(&mut out, 2);
+            out
+        };
+        let streamed = play(&encode_wav_ima(22050, 1, &hum, 512));
+        let decoded = play(&encode_wav16(22050, 1, &hum));
+        let worst = streamed
+            .iter()
+            .zip(&decoded)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 0.03, "off by {worst}");
+        assert!(energy(streamed.iter().copied()) > 1000.0);
     }
 }
