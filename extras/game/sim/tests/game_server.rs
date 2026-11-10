@@ -1,0 +1,357 @@
+//! Server-authoritative netcode: a server running the game on its clients'
+//! inputs, clients running ahead on their own and reconciling with each
+//! state, over lossy, delayed, reordering links; states sent as deltas;
+//! the world as it was at a past tick; and shots registered as their
+//! shooters saw them under 100 and 200 ms of latency.
+
+use std::rc::Rc;
+
+use viso_behavior::input::Key;
+use viso_behavior::native::NativeValue;
+use viso_behavior::{Budget, Module, NetModel, Value, Vm};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hir::{Determinism, TargetProfile};
+use viso_game::{
+    ClientConfig, ClientSession, EntityId, Scheduler, ServerConfig, ServerSession, SessionError,
+};
+
+const DUEL: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame};
+import viso::game::{EntityId, Bundle};
+import viso::input::{InputAction, InputAxis};
+import viso::math::Vec3F32;
+
+export system Duel implements Startup + FixedUpdate {
+    state heroes: List<EntityId> = [];
+    state hits = 0;
+    state shots = 0;
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(60.0f32, 1.0f32, 60.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        let a = cx.spawn(Bundle::player().at(Vec3F32::new(0.0f32, 0.9f32, -6.0f32)));
+        let b = cx.spawn(Bundle::player().at(Vec3F32::new(-4.0f32, 0.9f32, 6.0f32)));
+        heroes = [a, b];
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        for p in 0..frame.players() {
+            let input = frame.input_of(p);
+            frame.physics.walk(heroes[p], input.axis(InputAxis::move_x) * 4.0, input.axis(InputAxis::move_z) * 4.0);
+        }
+        // Player 0 shoots along +z from where it stands: a hit when the
+        // other is within half a metre across the line.
+        if frame.input_of(0).pressed(InputAction::jump) {
+            shots += 1;
+            let dx = frame.world.position(heroes[1]).x - frame.world.position(heroes[0]).x;
+            if dx < 0.5f32 && dx > -0.5f32 {
+                hits += 1;
+            }
+        }
+    }
+}
+"#;
+
+fn module(net: NetModel) -> Rc<Module> {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let profile = TargetProfile {
+        determinism: Determinism::CrossPlatform,
+        net,
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(DUEL, &origin, viso_game::natives(), profile);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
+}
+
+fn game(module: &Rc<Module>) -> Scheduler {
+    let mut vm = Vm::new(module.clone(), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    Scheduler::with_seed(vm, 9).expect("a started game")
+}
+
+fn state(game: &Scheduler, name: &str) -> Value {
+    let module = game.vm().module();
+    let component = module.component("Duel").expect("system");
+    let slot = module.layout(component).state(name).expect("state");
+    game.instance(0).states()[slot].clone()
+}
+
+fn int(game: &Scheduler, name: &str) -> i64 {
+    state(game, name).as_int().expect("an integer")
+}
+
+fn heroes(game: &Scheduler) -> Vec<EntityId> {
+    match state(game, "heroes") {
+        Value::List(items) => items
+            .iter()
+            .map(|v| EntityId::from_value(v).expect("an entity"))
+            .collect(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+fn x_of(game: &Scheduler, id: EntityId) -> f32 {
+    game.world().position(id).expect("alive").x
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// A link that loses a packet in `loss`, and delays each by `delay` ticks
+/// and up to `jitter` more, reordering them.
+struct Link {
+    rng: Lcg,
+    delay: u64,
+    jitter: u64,
+    loss: u64,
+    queue: Vec<(u64, Vec<u8>)>,
+}
+
+impl Link {
+    fn new(seed: u64, delay: u64, jitter: u64, loss: u64) -> Link {
+        Link {
+            rng: Lcg(seed),
+            delay,
+            jitter,
+            loss,
+            queue: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, now: u64, packet: Vec<u8>) {
+        if self.loss == 0 || self.rng.next(self.loss) != 0 {
+            let due = now + self.delay + self.rng.next(self.jitter + 1);
+            self.queue.push((due, packet));
+        }
+    }
+
+    fn due(&mut self, now: u64) -> Vec<Vec<u8>> {
+        let (due, rest): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|p| p.0 <= now);
+        self.queue = rest;
+        due.into_iter().map(|p| p.1).collect()
+    }
+}
+
+/// A server and two clients over links each way.
+struct Net {
+    server: ServerSession,
+    clients: Vec<ClientSession>,
+    up: Vec<Link>,
+    down: Vec<Link>,
+    now: u64,
+}
+
+impl Net {
+    fn new(delay: u64, jitter: u64, loss: u64) -> Net {
+        let module = module(NetModel::Server);
+        let server = ServerSession::new(game(&module), ServerConfig::new(2)).expect("a server");
+        let clients = (0..2)
+            .map(|p| ClientSession::new(game(&module), ClientConfig::new(2, p)).expect("a client"))
+            .collect();
+        Net {
+            server,
+            clients,
+            up: (0..2)
+                .map(|p| Link::new(7 + p, delay, jitter, loss))
+                .collect(),
+            down: (0..2)
+                .map(|p| Link::new(31 + p, delay, jitter, loss))
+                .collect(),
+            now: 0,
+        }
+    }
+
+    /// One wall tick: each side runs a tick and sends, then takes what
+    /// arrived.
+    fn step(&mut self) {
+        self.server.advance(1);
+        for p in 0..2 {
+            self.clients[p].advance(1);
+            let packet = self.clients[p].packet();
+            self.up[p].send(self.now, packet);
+            if self.server.tick().is_multiple_of(2) {
+                let packet = self.server.packet_for(p as u32);
+                self.down[p].send(self.now, packet);
+            }
+        }
+        for p in 0..2 {
+            for packet in self.up[p].due(self.now) {
+                self.server
+                    .receive(p as u32, &packet)
+                    .expect("a client packet");
+            }
+            for packet in self.down[p].due(self.now) {
+                self.clients[p].receive(&packet).expect("a server packet");
+            }
+        }
+        self.now += 1;
+    }
+}
+
+/// Holds `keys` down on `client`'s device, the rest up.
+fn hold(client: &mut ClientSession, keys: &[Key]) {
+    for key in [Key::A, Key::D, Key::W, Key::S] {
+        client.game_mut().key(key, keys.contains(&key));
+    }
+}
+
+#[test]
+fn a_session_needs_a_server_build() {
+    let rollback = module(NetModel::Rollback);
+    assert!(matches!(
+        ServerSession::new(game(&rollback), ServerConfig::new(2)),
+        Err(SessionError::Net(NetModel::Rollback))
+    ));
+    assert!(matches!(
+        ClientSession::new(game(&rollback), ClientConfig::new(2, 0)),
+        Err(SessionError::Net(NetModel::Rollback))
+    ));
+    let server = module(NetModel::Server);
+    assert!(ClientSession::new(game(&server), ClientConfig::new(2, 2)).is_err());
+}
+
+#[test]
+fn clients_predict_their_own_moves_and_settle_on_the_servers_world() {
+    let mut net = Net::new(6, 2, 8);
+    let mut seen: Vec<(u64, f32)> = Vec::new();
+    let mut joined = 0;
+    for step in 0..360u64 {
+        let keys0: &[Key] = match step {
+            20..120 => &[Key::D],
+            150..220 => &[Key::A, Key::W],
+            _ => &[],
+        };
+        let keys1: &[Key] = match step {
+            40..200 => &[Key::D],
+            _ => &[],
+        };
+        hold(&mut net.clients[0], keys0);
+        hold(&mut net.clients[1], keys1);
+        net.step();
+        if step == 60 {
+            joined = net.server.stats().late;
+        }
+        // Where client 0 shows its own hero at each of its ticks.
+        let c = &net.clients[0];
+        let hero = heroes(c.game())[0];
+        seen.push((c.tick(), x_of(c.game(), hero)));
+    }
+    let server = net.server.game();
+    let hero = heroes(server)[0];
+    // Every side came to rest on the server's world.
+    for c in &net.clients {
+        for (a, b) in heroes(c.game()).into_iter().zip(heroes(server)) {
+            let (p, q) = (
+                c.game().world().position(a).unwrap(),
+                server.world().position(b).unwrap(),
+            );
+            assert!((p - q).length() < 1e-3, "{p:?} {q:?}");
+        }
+        let stats = c.stats();
+        assert!(stats.states > 20 && stats.replayed > 0, "{stats:?}");
+        assert!(c.tick() > net.server.tick(), "a client runs ahead");
+    }
+    let stats = net.server.stats();
+    // Inputs come late until the clients learn how far ahead to run, and
+    // in time from then on.
+    assert!(stats.late < 60 && stats.late - joined < 8, "{stats:?}");
+    assert!(
+        stats.delta_bytes * 4 < stats.state_bytes,
+        "deltas: {} of {} bytes",
+        stats.delta_bytes,
+        stats.state_bytes
+    );
+    let final_x = x_of(server, hero);
+    assert!(final_x.abs() > 1.0, "it moved: {final_x}");
+    let last = seen.last().unwrap().1;
+    assert!((last - final_x).abs() < 1e-3);
+}
+
+#[test]
+fn the_world_as_it_was_reads_a_past_tick_and_leaves_the_present() {
+    let mut net = Net::new(1, 0, 0);
+    for _ in 0..80 {
+        hold(&mut net.clients[1], &[Key::D]);
+        net.step();
+    }
+    let target = heroes(net.server.game())[1];
+    let now = net.server.tick();
+    let x_now = x_of(net.server.game(), target);
+    let x_then = net
+        .server
+        .rewound(now - 20, |g| x_of(g, target))
+        .expect("kept");
+    assert!(x_then < x_now - 1.0, "{x_then} {x_now}");
+    assert_eq!(x_of(net.server.game(), target), x_now, "the present kept");
+    assert!(net.server.rewound(now - 70, |_| ()).is_none());
+}
+
+/// Client 0 fires whenever its world shows the other player crossing its
+/// line; the server registers the shots it hits.
+fn shots_registered(delay: u64) -> (i64, i64, u32) {
+    let mut net = Net::new(delay, 1, 0);
+    let mut fired = 0u32;
+    let mut cooldown = 0u32;
+    for step in 0..1320u64 {
+        // The target strafes back and forth across the shooter's line,
+        // eight metres a way.
+        let keys1: &[Key] = if (step / 120) % 2 == 0 {
+            &[Key::D]
+        } else {
+            &[Key::A]
+        };
+        hold(&mut net.clients[1], keys1);
+        let c = &net.clients[0];
+        let ids = heroes(c.game());
+        let dx = x_of(c.game(), ids[1]) - x_of(c.game(), ids[0]);
+        let shoot = cooldown == 0 && dx.abs() < 0.2 && step > 30;
+        let game = net.clients[0].game_mut();
+        if shoot {
+            game.key(Key::Space, true);
+            game.key(Key::Space, false);
+            fired += 1;
+            cooldown = 20;
+        }
+        cooldown = cooldown.saturating_sub(1);
+        net.step();
+    }
+    // Let the last shots reach the server.
+    for _ in 0..2 * delay + 10 {
+        net.step();
+    }
+    let server = net.server.game();
+    (int(server, "shots"), int(server, "hits"), fired)
+}
+
+#[test]
+fn shots_land_as_the_shooter_saw_them_at_100_and_200_ms() {
+    // 6 and 12 ticks each way at 60 Hz.
+    for delay in [6, 12] {
+        let (shots, hits, fired) = shots_registered(delay);
+        assert_eq!(
+            shots,
+            i64::from(fired),
+            "every shot arrived ({delay} ticks)"
+        );
+        assert!(fired >= 8, "{fired} shots");
+        assert!(
+            hits * 10 >= shots * 9,
+            "{hits} of {shots} shots hit at {delay} ticks of latency"
+        );
+    }
+}

@@ -78,6 +78,7 @@ extern crate alloc;
 mod audio;
 mod clock;
 mod control;
+pub mod delta;
 pub mod editor;
 mod entity;
 mod grid;
@@ -101,6 +102,7 @@ pub mod scene;
 pub mod scene_edit;
 pub mod schedule;
 mod scheduler;
+mod server;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod sim_thread;
 mod snapshot;
@@ -151,6 +153,9 @@ pub use scene::{MAX_SCATTER, Scatter, Scene, SceneKey};
 pub use scheduler::{
     CellCounts, CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker,
     MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
+};
+pub use server::{
+    ClientConfig, ClientSession, ClientStats, ServerConfig, ServerSession, ServerStats,
 };
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};
