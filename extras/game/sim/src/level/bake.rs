@@ -12,7 +12,7 @@ use viso_ende::Encoder;
 
 use super::{
     BAKE_VERSION, BakeCache, Baked, Bounds, HeightTile, Level, LevelCell, PageImage, ScatterItem,
-    StaticCell,
+    StaticCell, TileLayer,
 };
 use crate::Keyed;
 use crate::kit::Sculpt;
@@ -92,6 +92,7 @@ struct CellItems<'s> {
     statics: Vec<&'s Bundle>,
     scatter: Vec<(&'s Scatter, ScatterItem)>,
     terrain: Vec<HeightTile>,
+    tiles: Vec<TileLayer>,
 }
 
 /// Bakes `scene` for `module`: each cell from `cache` when it holds the
@@ -130,6 +131,12 @@ pub fn bake(module: &Module, scene: &Scene, cache: &mut dyn BakeCache) -> Result
             SceneItem::Terrain(t) => {
                 for (cell, tile) in t.tiles_with(cell_size, &sculpts).map_err(failed)? {
                     cells.entry(Some(cell)).or_default().terrain.push(tile);
+                }
+                continue;
+            }
+            SceneItem::Tiles(layer) => {
+                for (cell, part) in layer.split(cell_size) {
+                    cells.entry(Some(cell)).or_default().tiles.push(part);
                 }
                 continue;
             }
@@ -210,6 +217,10 @@ fn input_hash(
     for t in &items.terrain {
         t.write(&mut enc);
     }
+    enc.write_varint(items.tiles.len() as u64);
+    for t in &items.tiles {
+        t.write(&mut enc);
+    }
     let mut h = Hasher::new(BAKE_VERSION);
     // The engine's release: a cell baked by another bakes again.
     h.bytes(env!("CARGO_PKG_VERSION").as_bytes());
@@ -260,6 +271,7 @@ fn bake_cell(
 
     let statics = StaticCell::of(items.statics.iter().copied())
         .with_terrain(items.terrain.iter().cloned())
+        .with_tiles(items.tiles.iter().cloned())
         .with_scatter(
             items
                 .scatter

@@ -16,8 +16,8 @@
 use std::sync::Arc;
 
 use viso_game::kit::{
-    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, Sprite, StageAnimator, StageBar,
-    StageLabel, StageLight, StageSocket,
+    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite, StageAnimator,
+    StageBar, StageLabel, StageLight, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -331,6 +331,9 @@ fn material(flat: bool) -> MaterialId {
 /// Each shape of `e`'s model and its instance, in the order they draw.
 fn instances(e: &Extracted, mut put: impl FnMut(Shape, SceneInstance)) {
     let model = e.model.resolve(e.kind);
+    if model == Model::Hidden {
+        return;
+    }
     let turn = turn(e.facing);
     let at = e.position.to_array();
     let half = e.half_extents.to_array();
@@ -536,7 +539,7 @@ pub struct WorldScene {
     slots: viso_game::RenderSlots,
     /// By render slot: each body as last drawn; a free slot's is stale.
     bodies: Vec<Option<Extracted>>,
-    sprites: Vec<Sprite>,
+    sprites: Vec<ParticleSprite>,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
@@ -1478,6 +1481,7 @@ struct Viewport {
     inbox: Option<crate::editor::Inbox>,
     editing: bool,
     bodies: Vec<Extracted>,
+    flat: crate::flat::Flat,
 }
 
 /// Makes `node` a game viewport: it shows the World of the game its view
@@ -1656,6 +1660,14 @@ pub(crate) fn fill_viewport(
     let filled = viewport
         .scene
         .fill_with(scheduler, view, target.frame, Some(models));
+    viewport.flat.fill(
+        &shown,
+        scheduler,
+        &mut target.models,
+        asset,
+        target.overlay,
+        filled,
+    );
     let cues = viewport.scene.take_anim_cues();
     if !cues.is_empty() {
         let mut stage = scheduler.stage_cues();
@@ -1935,6 +1947,7 @@ system Idle implements FixedUpdate {
                 }],
                 scatter: Vec::new(),
                 terrain: Vec::new(),
+                tiles: Vec::new(),
             })
         };
         // Every instance drawn, the frame's and its groups', by material and
@@ -2014,6 +2027,7 @@ system Idle implements FixedUpdate {
                 batches,
                 scatter: Vec::new(),
                 terrain: Vec::new(),
+                tiles: Vec::new(),
             })
         };
         game.world().load_static(Some((2, 0)), mixed(64.0));
@@ -2121,6 +2135,7 @@ system Idle implements FixedUpdate {
                 }],
                 scatter: vec![rocks.clone()],
                 terrain: Vec::new(),
+                tiles: Vec::new(),
             }),
         );
         game.world().load_static(

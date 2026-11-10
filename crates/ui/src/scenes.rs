@@ -29,6 +29,12 @@
 //! there by a translate after the fill, so a label follows what it names in
 //! the frame it is drawn and shapes again only when its text, size or color
 //! changes. A label behind the camera or off the scene hides.
+//!
+//! And it writes the flat drawing over its scene ([`SceneOverlay`]):
+//! sprites, tiles, a light map, in a space centred on the node's box and
+//! scaled with its height, so an orthographic camera's world maps onto it
+//! the same way at every size. Its images sample textures the slot's node
+//! holds as it holds models ([`SceneModels::texture`]).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -39,8 +45,8 @@ pub use viso_render::scene3d::{SceneFrame, SceneModel};
 use crate::NodeId;
 use crate::asset::{Asset, AssetTable};
 use crate::node::NodeArena;
-use viso_render::Rgba;
 use viso_render::asset::ResourceId;
+use viso_render::{Primitive, Rect, Rgba, TextureId};
 
 struct Entry {
     node: NodeId,
@@ -63,6 +69,53 @@ struct Entry {
     /// with what each shows.
     labels: Vec<SceneLabel>,
     label_nodes: Vec<(NodeId, Option<SceneLabel>)>,
+    overlay: SceneOverlay,
+}
+
+/// The flat drawing a fill shows over its scene, under its labels: its
+/// primitives in a space whose origin is the centre of the node's box, `x`
+/// right and `y` down, `height` units spanning the box's height and as
+/// many to the unit across, clipped to the box. Quads, images, gradients and
+/// paths are mapped; layers too, so a run of them may blend as one (a light
+/// map multiplied over what it lights). A height of 0, or no primitive,
+/// draws nothing. A fill that rewrites it [`touch`](Self::touch)es it: the
+/// node repaints with it, with or without a new frame.
+#[derive(Debug, Default)]
+pub struct SceneOverlay {
+    pub primitives: Vec<Primitive>,
+    pub height: f32,
+    touched: bool,
+}
+
+impl SceneOverlay {
+    /// Empties it, keeping its storage.
+    pub fn clear(&mut self) {
+        self.primitives.clear();
+        self.height = 0.0;
+    }
+
+    /// Records that the fill rewrote it, for its node to repaint.
+    pub fn touch(&mut self) {
+        self.touched = true;
+    }
+
+    /// Emits it mapped into the box `rect`, clipped to it.
+    pub(crate) fn paint(&self, rect: Rect, out: &mut Vec<Primitive>) {
+        if self.primitives.is_empty() || self.height <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        let s = rect.h / self.height;
+        let map = crate::drawing::Map::new(s, s, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        out.push(Primitive::Layer(viso_render::LayerClip {
+            clip: rect,
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }));
+        out.reserve(self.primitives.len() + 1);
+        out.extend(self.primitives.iter().filter_map(|p| map.layered(p)));
+        out.push(Primitive::LayerEnd);
+    }
 }
 
 /// A label a fill shows over its scene: `text` centred where the frame's
@@ -128,15 +181,28 @@ impl SceneModels<'_> {
     /// A fill that reports a change asks for every model it draws: the
     /// node lets go of the ones it did not ask for.
     pub fn model(&mut self, asset: &Asset) -> Option<Arc<SceneModel>> {
+        // Only an app asking for a model links its decoder.
+        viso_render::scene3d::model::ModelAsset::link();
+        self.ask(asset);
+        self.assets.model(asset.id).cloned()
+    }
+
+    /// The texture of raster image `asset` in the window, to draw an
+    /// overlay's images with: held, offered and reset for as
+    /// [`model`](Self::model) is; `None` until it is resident, and for an
+    /// image that does not decode.
+    pub fn texture(&mut self, asset: &Asset) -> Option<TextureId> {
+        self.ask(asset);
+        self.assets.texture(asset.id).map(|(_, t)| t)
+    }
+
+    fn ask(&mut self, asset: &Asset) {
         if !self.used.contains(&asset.id) {
             self.used.push(asset.id);
             if !self.held.contains(&asset.id) && !self.asked.iter().any(|a| a.id == asset.id) {
-                // Only an app asking for a model links its decoder.
-                viso_render::scene3d::model::ModelAsset::link();
                 self.asked.push(asset.clone());
             }
         }
-        self.assets.model(asset.id).cloned()
     }
 }
 
@@ -179,6 +245,9 @@ pub struct SceneTarget<'a> {
     /// fill that reports a change writes them all. Past the nodes lent, a
     /// label is not shown.
     pub labels: &'a mut Vec<SceneLabel>,
+    /// The flat drawing over it: a fill that reports a change writes it
+    /// whole.
+    pub overlay: &'a mut SceneOverlay,
 }
 
 impl SceneSlots {
@@ -197,6 +266,7 @@ impl SceneSlots {
             dropped: Vec::new(),
             labels: Vec::new(),
             label_nodes: Vec::new(),
+            overlay: SceneOverlay::default(),
         };
         let at = match self.entries.iter().position(Option::is_none) {
             Some(at) => at,
@@ -247,6 +317,17 @@ impl SceneSlots {
     /// The frame of `slot`, to refill.
     pub fn frame_mut(&mut self, slot: SceneSlot) -> Option<&mut SceneFrame> {
         Some(&mut self.entry_mut(slot)?.frame)
+    }
+
+    /// The flat drawing over the scene of `slot`.
+    pub fn overlay(&self, slot: SceneSlot) -> Option<&SceneOverlay> {
+        Some(&self.entry(slot)?.overlay)
+    }
+
+    /// The flat drawing over the scene of `slot`, to rewrite before a
+    /// commit.
+    pub fn overlay_mut(&mut self, slot: SceneSlot) -> Option<&mut SceneOverlay> {
+        Some(&mut self.entry_mut(slot)?.overlay)
     }
 
     /// The state the filler of `slot` keeps beside it.
@@ -319,8 +400,15 @@ impl SceneSlots {
                     used: &mut entry.used,
                 },
                 labels: &mut entry.labels,
+                overlay: &mut entry.overlay,
             };
-            if fill(target) {
+            let drew = fill(target);
+            if !drew && std::mem::take(&mut entry.overlay.touched) {
+                // The frame stands; only the drawing over it repaints.
+                self.committed.push((entry.node, entry.revision));
+            }
+            if drew {
+                entry.overlay.touched = false;
                 // The fill drew what it asked for, and nothing else.
                 let Entry {
                     models,

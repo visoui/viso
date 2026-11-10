@@ -6,13 +6,15 @@
 //! Every hook context reaches it as `.kit`. Each of its methods belongs to
 //! one layer:
 //!
-//! - Simulation: `terrain`, `wander`, `chase`, `patrol`, `idle`, `drive` are
-//!   `action`s that buffer ordinary world commands under the calling system
-//!   (spawns, and the steering the step lowers to `walk`), committed and
+//! - Simulation: `terrain`, `sprite`, `sprite_frame`, `wander`, `chase`,
+//!   `patrol`, `idle`, `drive` are `action`s that buffer ordinary world
+//!   commands under the calling system (spawns, a sprite's cell, and the
+//!   steering the step lowers to `walk`), committed and
 //!   discarded like hand-written ones; `facing` reads the committed world.
 //!   All reproduce on every target.
 //! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
-//!   lights `light`, `cone`, `light_at`, `unlight` and `clear_lights`, the
+//!   lights `light`, `cone`, `light_at`, `unlight`, `clear_lights` and a flat
+//!   view's `ambient`, the
 //!   bars `bar` and `unbar`, the labels `label` and `unlabel`, the animation `animate`, `anim_param`,
 //!   `unanimate`, the aims `look_at`, `reach` and `unaim`, the sockets
 //!   `attach` and `detach`,
@@ -29,6 +31,7 @@ pub mod anim;
 pub mod camera;
 pub mod clip;
 mod particles;
+pub mod sprite;
 mod stage;
 pub(crate) mod steer;
 mod synth;
@@ -52,7 +55,8 @@ pub use anim::{
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
-pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
+pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
+pub use sprite::Sprite;
 pub use stage::{
     AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
     MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
@@ -67,7 +71,8 @@ use steer::{Chase, Control, Patrol, Wander};
 pub const MAX_ROUTE: usize = 256;
 
 schema_enum! {
-    /// What a body is drawn as; `auto` draws it by its kind.
+    /// What a body is drawn as; `auto` draws it by its kind, `hidden` not
+    /// at all (a sprite, a collider no one sees).
     Model = "viso::game::kit::Model" {
         Auto = "auto", Cube = "cube", Capsule = "capsule", Sphere = "sphere",
         Cylinder = "cylinder", Cone = "cone", Wedge = "wedge", Ground = "ground",
@@ -75,6 +80,7 @@ schema_enum! {
         Flag = "flag", Car = "car", Truck = "truck", Hero = "hero",
         Villager = "villager", Monster = "monster", Robot = "robot",
         Bark = "bark", Leaves = "leaves", Floor = "floor", Brick = "brick",
+        Hidden = "hidden",
     }
 }
 
@@ -238,11 +244,26 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 50] = [
+static KIT_METHODS: [NativeFunction; 53] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
-            Ok(this.world.place_statics(&blocks, [], [], &[])? as i64)
+            Ok(this.world.place_statics(&blocks, [], [], &[], [])? as i64)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "sprite" |_cx, this: Obj<Kit>, id: EntityId, sprite: Sprite| -> () {
+            this.world.set_sprite(id, |_| Some(sprite))
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "sprite_frame" |_cx, this: Obj<Kit>, id: EntityId, cell: i64, flip: bool| -> () {
+            this.world.set_sprite(id, |s| {
+                let s = s?;
+                let most = i64::from(s.cols) * i64::from(s.rows);
+                let frame = u16::try_from(cell).ok().filter(|&f| i64::from(f) < most)?;
+                Some(Sprite { frame, frames: 1, fps: 0.0, flip, ..s })
+            })
         }),
     ),
     simulation(
@@ -365,6 +386,11 @@ static KIT_METHODS: [NativeFunction; 50] = [
     viso_behavior::native!(action "cone" |_cx, this: Obj<Kit>, id: EntityId, direction: Vec3, inner_deg: f64, outer_deg: f64| -> () {
         let cone = light_cone(direction, inner_deg, outer_deg)?;
         this.stage().cone(id, cone);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "ambient" |_cx, this: Obj<Kit>, color: Vec3| -> () {
+        this.stage().set_ambient(color.to_array());
         Ok(())
     })
     .presentation(),
@@ -664,6 +690,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::new("Kit", &KIT_METHODS).borrowed(),
         NativeType::value("CameraRig", &CAMERA_RIG_METHODS),
         NativeType::value("Terrain", &TERRAIN_METHODS),
+        NativeType::value("Sprite", &sprite::SPRITE_METHODS),
         NativeType::new("AnimGraph", &anim::ANIM_GRAPH_METHODS),
         NativeType::enumeration("Model", Model::VARIANTS),
         NativeType::enumeration("Prefab", Prefab::VARIANTS),
@@ -702,7 +729,18 @@ pub fn plays_sound(module: &viso_behavior::Module) -> bool {
 
 /// The Kit methods of the Simulation layer; every other is Presentation.
 pub const SIMULATION_METHODS: &[&str] = &[
-    "terrain", "wander", "chase", "patrol", "idle", "drive", "facing", "go_to", "arrived", "path",
+    "terrain",
+    "sprite",
+    "sprite_frame",
+    "wander",
+    "chase",
+    "patrol",
+    "idle",
+    "drive",
+    "facing",
+    "go_to",
+    "arrived",
+    "path",
 ];
 
 #[cfg(test)]

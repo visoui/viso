@@ -77,6 +77,7 @@ fn floor() -> Arc<StaticCell> {
         batches: Vec::new(),
         scatter: Vec::new(),
         terrain: Vec::new(),
+        tiles: Vec::new(),
     })
 }
 

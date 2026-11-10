@@ -652,6 +652,11 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
                 if !shadows.is_empty() {
                     crate::text_shadow::paint_text_shadows(content, inner, shadows, true, out);
                 }
+                if let Content::Scene { slot, .. } = content
+                    && let Some(overlay) = store.scenes().overlay(*slot)
+                {
+                    overlay.paint(inner, out);
+                }
             }
             false
         };

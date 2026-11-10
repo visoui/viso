@@ -20,7 +20,7 @@ use viso_behavior::native::NativeError;
 use super::{BodyKind, Bundle, EntityId, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
 use crate::kit::Model;
 use crate::kit::{Sculpt, Terrain};
-use crate::level::{HeightTile, ScatterItem, StaticBox, StaticCell, StaticMesh};
+use crate::level::{HeightTile, ScatterItem, StaticBox, StaticCell, StaticMesh, TileLayer};
 use crate::scene::Scatter;
 use crate::storage::{RegionGrid, Resource};
 
@@ -453,8 +453,9 @@ impl GameWorld {
         }
     }
 
-    /// Adds the static items `items`, the copies `scatter` strews and the
-    /// tiles of `terrain`, `sculpts` applied, to the cells they stand in,
+    /// Adds the static items `items`, the copies `scatter` strews, the
+    /// tiles of `terrain`, `sculpts` applied, and the tilemap tiles `tiles`
+    /// to the cells they stand in,
     /// after what a cell already holds: by the module's cell size,
     /// everything in one cell without it, as a bake places them. Only in a Simulation hook. The
     /// static items placed.
@@ -468,11 +469,17 @@ impl GameWorld {
         scatter: impl IntoIterator<Item = &'a Scatter>,
         terrain: impl IntoIterator<Item = &'a Terrain>,
         sculpts: &[Sculpt],
+        tiles: impl IntoIterator<Item = &'a TileLayer>,
     ) -> Result<usize, NativeError> {
         self.writer()?;
         let size = self.cell_size.get();
         type Strewn = (Model, [f32; 3], f32, ScatterItem);
-        type Placed<'b> = (Vec<&'b Bundle>, Vec<Strewn>, Vec<HeightTile>);
+        type Placed<'b> = (
+            Vec<&'b Bundle>,
+            Vec<Strewn>,
+            Vec<HeightTile>,
+            Vec<TileLayer>,
+        );
         let mut by_cell: BTreeMap<(i32, i32), Placed<'_>> = BTreeMap::new();
         let mut n = 0;
         for item in items {
@@ -495,7 +502,12 @@ impl GameWorld {
                 by_cell.entry(cell).or_default().2.push(tile);
             }
         }
-        for (cell, (items, strewn, tiles)) in by_cell {
+        for layer in tiles {
+            for (cell, part) in layer.split(size) {
+                by_cell.entry(cell).or_default().3.push(part);
+            }
+        }
+        for (cell, (items, strewn, tiles, layers)) in by_cell {
             let key = Some(cell);
             let held = self.static_cells().into_iter().find(|c| c.0 == key);
             let data = match held.and_then(|c| c.2) {
@@ -503,7 +515,8 @@ impl GameWorld {
                 None => StaticCell::of(items),
             }
             .with_terrain(tiles)
-            .with_scatter(strewn);
+            .with_scatter(strewn)
+            .with_tiles(layers);
             // The boxes it held keep their places, so what was removed of
             // them stays removed.
             let removed = self.removed_of(key);

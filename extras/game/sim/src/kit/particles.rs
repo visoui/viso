@@ -117,7 +117,7 @@ const CONFETTI: [[f32; 4]; 6] = [
 
 /// A particle as the frame draws it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sprite {
+pub struct ParticleSprite {
     pub position: Vec3,
     /// Its diameter, in metres.
     pub size: f32,
@@ -238,12 +238,12 @@ impl Particles {
     }
 
     /// The particles as the frame draws them.
-    pub(super) fn sprites(&self) -> impl Iterator<Item = Sprite> + '_ {
+    pub(super) fn sprites(&self) -> impl Iterator<Item = ParticleSprite> + '_ {
         self.points.iter().map(|p| {
             let look = look(p.kind);
             let t = p.age / look.life;
             let [r, g, b, a] = p.color;
-            Sprite {
+            ParticleSprite {
                 position: Vec3::from_array(p.pos),
                 size: look.size[0] + (look.size[1] - look.size[0]) * t,
                 color: [r, g, b, a * (1.0 - t)],

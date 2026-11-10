@@ -3910,6 +3910,8 @@ impl NodeStore {
         match self.assets.attach(resource, revision, texture) {
             Ok(old) => {
                 self.refresh_asset(resource);
+                // A scene's overlay may sample it.
+                self.reset_scenes_holding(resource);
                 old
             }
             Err(unused) => Some(unused),
@@ -4361,6 +4363,13 @@ impl NodeStore {
         model: SceneModel,
     ) -> Result<(), SceneModel> {
         self.assets.attach_model(resource, revision, model)?;
+        self.reset_scenes_holding(resource);
+        Ok(())
+    }
+
+    /// Resets the scenes whose nodes hold `resource`, for their fillers to
+    /// draw it now that it is resident.
+    fn reset_scenes_holding(&mut self, resource: ResourceId) {
         for i in 0..self.assets.nodes(resource).len() {
             let node = self.assets.nodes(resource)[i];
             if let Some(Content::Scene { slot, .. }) = self.content_payload(node) {
@@ -4369,7 +4378,6 @@ impl NodeStore {
                 self.mark_dirty(node, DirtyClass::PAINT);
             }
         }
-        Ok(())
     }
 
     /// Offers `asset`'s bytes to the asset table, or where to read them from,

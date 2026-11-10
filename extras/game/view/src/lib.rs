@@ -19,6 +19,7 @@ mod audio;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
 mod editor;
+mod flat;
 mod scene;
 mod session;
 mod sheet;

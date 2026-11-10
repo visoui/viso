@@ -45,8 +45,8 @@ use viso_ende::{Decoder, Encoder};
 use viso_math::{Quat, Vec2};
 
 pub use super::entity::EntityId;
-use super::kit::Model;
 use super::kit::steer::{Control, Routes, Steer};
+use super::kit::{Model, Sprite};
 use super::physics::{Arcade, Physics, PhysicsError, PhysicsStep, PhysicsSync, PhysicsWrite};
 use super::scene::SceneKey;
 use super::snapshot::EngineState;
@@ -257,6 +257,8 @@ pub struct Bundle {
     parts: Vec<(i64, Value)>,
     /// A joint bundle's joint.
     joint: Option<JointSpec>,
+    /// What it is drawn as in a flat view.
+    sprite: Option<Sprite>,
 }
 
 /// Whether `a` and `b` are the same value bit for bit: floats by their
@@ -341,6 +343,7 @@ impl Bundle {
             && self.asset == other.asset
             && self.key == other.key
             && self.joint.map(|j| j.bits()) == other.joint.map(|j| j.bits())
+            && self.sprite.map(|s| s.bits()) == other.sprite.map(|s| s.bits())
             && (self.joint.is_none()
                 || self.at.map(|a| a.map(f32::to_bits)) == other.at.map(|a| a.map(f32::to_bits)))
             && self.parts.len() == other.parts.len()
@@ -377,6 +380,7 @@ impl Bundle {
             key: 0,
             parts: Vec::new(),
             joint: None,
+            sprite: None,
         }
     }
 
@@ -574,6 +578,24 @@ impl Bundle {
         self.asset
     }
 
+    /// Drawn as `sprite` in a flat view, and as nothing in the scene but
+    /// for a model it is given.
+    pub fn sprite(self, sprite: Sprite) -> Bundle {
+        Bundle {
+            sprite: Some(sprite),
+            model: match self.model {
+                Model::Auto => Model::Hidden,
+                model => model,
+            },
+            ..self
+        }
+    }
+
+    /// What it is drawn as in a flat view.
+    pub fn sprite_of(&self) -> Option<&Sprite> {
+        self.sprite.as_ref()
+    }
+
     /// Writes what it spawns, canonically: the same bytes on every platform
     /// for bundles that spawn the same rows.
     pub(crate) fn write_canonical(&self, enc: &mut Encoder) {
@@ -606,12 +628,14 @@ impl Bundle {
         let turned = self.turn.map(f32::to_bits) != IDENTITY.map(f32::to_bits);
         let joint = self.joint.is_some();
         let special = self.surface.special();
-        if surface || turned || joint || special {
+        let sprite = self.sprite.is_some();
+        if surface || turned || joint || special || sprite {
             enc.write_u8(
                 u8::from(surface)
                     | u8::from(turned) << 1
                     | u8::from(joint) << 2
-                    | u8::from(special) << 3,
+                    | u8::from(special) << 3
+                    | u8::from(sprite) << 4,
             );
         }
         if surface {
@@ -636,6 +660,9 @@ impl Bundle {
                 .chain(&j.motor)
                 .chain(&j.spring)
                 .for_each(|&v| enc.write_f32(v));
+        }
+        if let Some(s) = &self.sprite {
+            s.write(enc);
         }
     }
 }
@@ -672,6 +699,7 @@ impl NativeValue for Bundle {
             joint,
             shape_asset,
             bullet,
+            sprite,
         ] = &agg.fields[..]
         else {
             return None;
@@ -745,6 +773,10 @@ impl NativeValue for Bundle {
                 }
                 _ => return None,
             },
+            sprite: match sprite {
+                Value::Nil => None,
+                s => Some(Sprite::from_value(s)?),
+            },
         })
     }
 
@@ -809,6 +841,7 @@ impl NativeValue for Bundle {
                 },
                 Value::Int(self.surface.asset.cast_signed()),
                 Value::Int(i64::from(self.surface.bullet)),
+                self.sprite.map_or(Value::Nil, Sprite::into_value),
             ]),
         ))
     }
@@ -875,6 +908,7 @@ pub(crate) struct Ids {
     pub(crate) keyed: ComponentId,
     pub(crate) joint: ComponentId,
     pub(crate) nav: ComponentId,
+    pub(crate) sprite: ComponentId,
     pub(crate) routes: ResourceId,
     pub(crate) static_cells: ResourceId,
 }
@@ -923,6 +957,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         keyed: ComponentId(0),
         joint: ComponentId(0),
         nav: ComponentId(0),
+        sprite: ComponentId(0),
     };
     let ids = Ids {
         joint: c(s.register::<Joint>()),
@@ -946,6 +981,10 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     // After the others, so their ids stay as they were.
     let ids = Ids {
         nav: c(s.register::<nav::NavAgent>()),
+        ..ids
+    };
+    let ids = Ids {
+        sprite: c(s.register::<Sprite>()),
         ..ids
     };
     // Registered, and held once a game sends an agent: a world without
@@ -1565,47 +1604,18 @@ impl GameWorld {
     /// bodies up by entity.
     pub fn extract(&self, alpha: f32, out: &mut Vec<Extracted>) {
         out.clear();
-        let store = self.store.borrow();
-        let prev = self.prev.borrow();
-        let any_breaks = !self.breaks.borrow().is_empty();
         let ids = self.ids;
-        for t in store.matching(&[ids.transform, ids.body, ids.collider], &[]) {
-            let table = store.table(t);
-            let before = ((t.0 as usize) < prev.tables()).then(|| prev.table(t));
-            for p in 0..table.pages() {
-                let transform = table.column::<Transform>(p).unwrap_or_default();
+        self.poses(
+            &[ids.transform, ids.body, ids.collider],
+            alpha,
+            |table, p, rows| {
                 let body = table.column::<Body>(p).unwrap_or_default();
                 let collider = table.column::<Collider>(p).unwrap_or_default();
                 let tags = table.column::<Tags>(p);
                 let appearance = table.column::<Appearance>(p);
                 let asset = table.column::<AssetModel>(p);
                 let facing = table.column::<Facing>(p);
-                // A child draws at its global pose.
-                let child = table.has(ids.parent) && table.has(ids.global);
-                let pose = if child { ids.global } else { ids.transform };
-                let global = table.column::<GlobalTransform>(p).filter(|_| child);
-                let same_rows = before.as_ref().is_some_and(|b| table.same_rows(b, p));
-                let still = same_rows
-                    && before
-                        .as_ref()
-                        .is_some_and(|b| table.same_column(b, pose, p));
-                let from_page = match (same_rows, &before, child) {
-                    (true, Some(b), false) => b.column::<Transform>(p).map(Poses::Local),
-                    (true, Some(b), true) => b.column::<GlobalTransform>(p).map(Poses::Global),
-                    _ => None,
-                };
-                for (r, &id) in table.entities(p).iter().enumerate() {
-                    let to = global.map_or(transform[r].at, |g| g[r].at);
-                    let position = if still || (any_breaks && self.is_broken(id)) {
-                        to
-                    } else {
-                        let from = match &from_page {
-                            Some(f) => f.at(r),
-                            None if child => prev.get::<GlobalTransform>(id).map_or(to, |t| t.at),
-                            None => prev.get::<Transform>(id).map_or(to, |t| t.at),
-                        };
-                        from.lerp(to, alpha)
-                    };
+                for (r, (id, position)) in rows.enumerate() {
                     let kind =
                         BodyKind::from_index(i64::from(body[r].kind)).unwrap_or(BodyKind::Block);
                     out.push(Extracted {
@@ -1621,6 +1631,73 @@ impl GameWorld {
                         facing: facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]),
                     });
                 }
+            },
+        );
+    }
+
+    /// Every live sprite, in query order, at its place as drawn `alpha` of
+    /// the way through the tick, as [`extract`](Self::extract) places
+    /// bodies, into `out`, which it clears.
+    pub fn extract_sprites(&self, alpha: f32, out: &mut Vec<(EntityId, Vec3, Sprite)>) {
+        out.clear();
+        let ids = self.ids;
+        self.poses(&[ids.transform, ids.sprite], alpha, |table, p, rows| {
+            let sprites = table.column::<Sprite>(p).unwrap_or_default();
+            out.extend(rows.zip(sprites).map(|((id, at), s)| (id, at, *s)));
+        });
+    }
+
+    /// Calls `each` with every page of the tables holding `with` (the
+    /// `Transform` first), and its rows' entities and places as drawn
+    /// `alpha` of the way through the tick: a child at its global pose.
+    fn poses(
+        &self,
+        with: &[ComponentId],
+        alpha: f32,
+        mut each: impl FnMut(
+            &crate::storage::TableView<'_>,
+            usize,
+            &mut dyn Iterator<Item = (EntityId, Vec3)>,
+        ),
+    ) {
+        let store = self.store.borrow();
+        let prev = self.prev.borrow();
+        let any_breaks = !self.breaks.borrow().is_empty();
+        let ids = self.ids;
+        for t in store.matching(with, &[]) {
+            let table = store.table(t);
+            let before = ((t.0 as usize) < prev.tables()).then(|| prev.table(t));
+            for p in 0..table.pages() {
+                let transform = table.column::<Transform>(p).unwrap_or_default();
+                // A child draws at its global pose.
+                let child = table.has(ids.parent) && table.has(ids.global);
+                let pose = if child { ids.global } else { ids.transform };
+                let global = table.column::<GlobalTransform>(p).filter(|_| child);
+                let same_rows = before.as_ref().is_some_and(|b| table.same_rows(b, p));
+                let still = same_rows
+                    && before
+                        .as_ref()
+                        .is_some_and(|b| table.same_column(b, pose, p));
+                let from_page = match (same_rows, &before, child) {
+                    (true, Some(b), false) => b.column::<Transform>(p).map(Poses::Local),
+                    (true, Some(b), true) => b.column::<GlobalTransform>(p).map(Poses::Global),
+                    _ => None,
+                };
+                let mut rows = table.entities(p).iter().enumerate().map(|(r, &id)| {
+                    let to = global.map_or(transform[r].at, |g| g[r].at);
+                    let position = if still || (any_breaks && self.is_broken(id)) {
+                        to
+                    } else {
+                        let from = match &from_page {
+                            Some(f) => f.at(r),
+                            None if child => prev.get::<GlobalTransform>(id).map_or(to, |t| t.at),
+                            None => prev.get::<Transform>(id).map_or(to, |t| t.at),
+                        };
+                        from.lerp(to, alpha)
+                    };
+                    (id, position)
+                });
+                each(&table, p, &mut rows);
             }
         }
     }
@@ -2159,6 +2236,9 @@ impl GameWorld {
             if bundle.key != 0 {
                 scratch.part(&store, ids.keyed, &Keyed { key: bundle.key });
             }
+            if let Some(sprite) = &bundle.sprite {
+                scratch.part(&store, ids.sprite, sprite);
+            }
         }
         let mut replaced = false;
         let extra = bundle.parts.iter().try_for_each(|(key, value)| {
@@ -2252,24 +2332,43 @@ impl GameWorld {
     /// `id`'s `Steer` as this hook left it: the store's, or the one its
     /// commands give it.
     fn steer_of(&self, writer: usize, id: EntityId) -> Option<Steer> {
-        let pending = self
-            .with_commands(writer, |c| Ok(c.pending_part::<Steer>(id)))
-            .ok()
-            .flatten();
-        pending.or_else(|| self.store.borrow().get::<Steer>(id).copied())
+        self.part_of::<Steer>(writer, id)
     }
 
     /// Sets `id`'s `Steer` to `steer`: in place if it holds one and no
     /// command of this hook gives it another, else at the commit.
     fn set_steer(&self, writer: usize, id: EntityId, steer: Steer) -> Result<(), NativeError> {
+        self.set_part(writer, id, self.ids.steer, steer)
+    }
+
+    /// `id`'s `T` as this hook left it: one a command of
+    /// it gives, else the stored one.
+    pub(crate) fn part_of<T: Component>(&self, writer: usize, id: EntityId) -> Option<T> {
         let pending = self
-            .with_commands(writer, |c| Ok(c.pending_part::<Steer>(id).is_some()))
+            .with_commands(writer, |c| Ok(c.pending_part::<T>(id)))
+            .ok()
+            .flatten();
+        pending.or_else(|| self.store.borrow().get::<T>(id).copied())
+    }
+
+    /// Sets `id`'s `T` (component `c`) to `value`: in place if it holds
+    /// one and no command of this hook gives it another, else at the
+    /// commit.
+    pub(crate) fn set_part<T: Component>(
+        &self,
+        writer: usize,
+        id: EntityId,
+        c: ComponentId,
+        value: T,
+    ) -> Result<(), NativeError> {
+        let pending = self
+            .with_commands(writer, |c| Ok(c.pending_part::<T>(id).is_some()))
             .unwrap_or(false);
-        if !pending && self.write(id, self.ids.steer, |s: &mut Steer| *s = steer) {
+        if !pending && self.write(id, c, |s: &mut T| *s = value) {
             return Ok(());
         }
         self.with_commands(writer, |c| {
-            c.insert(id, steer);
+            c.insert(id, value);
             Ok(())
         })
     }
@@ -2302,6 +2401,25 @@ impl GameWorld {
             };
         }
         self.set_steer(writer, id, control.to_steer())
+    }
+
+    /// Sets `id`'s sprite to what `f` makes of the one it has, if anything;
+    /// a sprite it does not take, or an entity not alive, is skipped.
+    pub(super) fn set_sprite(
+        &self,
+        id: EntityId,
+        f: impl FnOnce(Option<Sprite>) -> Option<Sprite>,
+    ) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        let Some(sprite) = f(self.part_of::<Sprite>(writer, id)) else {
+            self.skip();
+            return Ok(());
+        };
+        if self.placed(writer, id).is_none() {
+            self.skip();
+            return Ok(());
+        }
+        self.set_part(writer, id, self.ids.sprite, sprite)
     }
 
     /// Adds a vehicle's throttle and steer to `id`, making it one.
@@ -2905,8 +3023,9 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 26] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 28] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
+    viso_behavior::native!(fn "empty" |_cx| -> Bundle { Ok(Bundle::empty()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
         Ok(prefab.bundle())
     })
@@ -2995,6 +3114,10 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 26] = [
     .constant(),
     viso_behavior::native!(fn "asset" |_cx, this: Bundle, asset: ModelRef| -> Bundle {
         Ok(this.asset(asset))
+    })
+    .constant(),
+    viso_behavior::native!(fn "sprite" |_cx, this: Bundle, sprite: Sprite| -> Bundle {
+        Ok(this.sprite(sprite))
     })
     .constant(),
     viso_behavior::native!(fn "key" |_cx, this: Bundle, key: SceneKey| -> Bundle {

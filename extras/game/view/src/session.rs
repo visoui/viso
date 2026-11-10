@@ -518,13 +518,15 @@ impl GameSession {
         }
     }
 
-    /// The model asset of resource `id`, when the view ships its bytes.
-    pub(crate) fn model_asset(&self, id: ResourceId) -> Option<Asset> {
+    /// The asset of resource `id`, a model or an image by its bytes, when
+    /// the view ships them.
+    pub(crate) fn asset(&self, id: ResourceId) -> Option<Asset> {
         let at = self.assets.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+        let bytes = &self.assets[at].1;
         Some(Asset {
             id,
-            kind: AssetKind::Model,
-            source: AssetSource::Bytes(self.assets[at].1.clone()),
+            kind: AssetFormat::sniff(bytes).map_or(AssetKind::Model, AssetFormat::kind),
+            source: AssetSource::Bytes(bytes.clone()),
         })
     }
 
@@ -1088,7 +1090,7 @@ impl FrameClient for GameClient {
         wake.set(false);
         scenes.under(owner, |target| {
             crate::scene::fill_viewport(target, session.scheduler(), dt, wake, &|id| {
-                session.model_asset(id)
+                session.asset(id)
             })
         });
     }

@@ -6,7 +6,9 @@
 //! over an area, drawn only), terrain (`terrain`: a Kit terrain's smooth
 //! surface as height tiles), the editor's sculpting of those terrains
 //! (`sculpt`), generated trees and interiors (`tree`, `interior`, see
-//! [`procgen`](crate::procgen)), and other scenes it includes.
+//! [`procgen`](crate::procgen)), tilemaps standing or lying (`tiles`,
+//! `ground_tiles`, see [`tilemap`](crate::tilemap)), and other scenes it
+//! includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -30,8 +32,8 @@ use viso_behavior::native::{
 };
 use viso_math::Vec3;
 
-use crate::kit::{Model, Prefab, Sculpt, Terrain};
-use crate::level::ScatterItem;
+use crate::kit::{Model, Prefab, Sculpt, Sprite, Terrain};
+use crate::level::{ScatterItem, TileLayer};
 use crate::world::{BodyKind, Bundle};
 
 /// The stable key of a scene object: a 64-bit hash of its name, the same on
@@ -90,6 +92,10 @@ pub enum SceneItem {
     /// terrain's surface under it, wherever in the scene the terrain is
     /// added, is raised or lowered by it.
     Sculpt(Sculpt),
+    /// A tilemap's tiles: a spawn and a bake put each into the static cell
+    /// it stands in, drawn only; its solid tiles are static items beside
+    /// it ([`tilemap`](crate::tilemap)).
+    Tiles(TileLayer),
 }
 
 impl SceneItem {
@@ -97,7 +103,10 @@ impl SceneItem {
     pub fn bundle(&self) -> Option<&Bundle> {
         match self {
             SceneItem::Entity(b) | SceneItem::Static(b) => Some(b),
-            SceneItem::Scatter(_) | SceneItem::Terrain(_) | SceneItem::Sculpt(_) => None,
+            SceneItem::Scatter(_)
+            | SceneItem::Terrain(_)
+            | SceneItem::Sculpt(_)
+            | SceneItem::Tiles(_) => None,
         }
     }
 }
@@ -296,7 +305,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
 
 // A scatter's native takes its place, area, count, seed and reach.
 #[allow(clippy::too_many_arguments)]
-static SCENE_METHODS: [NativeFunction; 12] = [
+static SCENE_METHODS: [NativeFunction; 14] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -338,6 +347,14 @@ static SCENE_METHODS: [NativeFunction; 12] = [
     .constant(),
     viso_behavior::native!(fn "interior" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3, rooms: i64, seed: i64| -> Obj<Scene> {
         this.with(crate::procgen::interior(at, size, rooms, seed.cast_unsigned())?.items)
+    })
+    .constant(),
+    viso_behavior::native!(fn "tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String| -> Obj<Scene> {
+        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, false)?)
+    })
+    .constant(),
+    viso_behavior::native!(fn "ground_tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String| -> Obj<Scene> {
+        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, true)?)
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

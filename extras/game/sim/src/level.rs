@@ -26,7 +26,7 @@ use viso_behavior::native::ModelRef;
 use viso_ende::{DecodeError, Decoder, Encoder};
 
 use crate::EntityId;
-use crate::kit::Model;
+use crate::kit::{Model, Sprite};
 use crate::scene::SceneKey;
 use crate::storage::Hasher;
 use crate::world::Bundle;
@@ -45,7 +45,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 6;
+pub(crate) const BAKE_VERSION: u64 = 7;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,6 +214,109 @@ pub struct StaticCell {
     pub scatter: Vec<ScatterBatch>,
     /// Its pieces of terrain: drawn, collided with and stood on.
     pub terrain: Vec<HeightTile>,
+    /// The tiles of tilemaps laid over it, drawn in a flat view; the solid
+    /// ones are boxes too, drawn as nothing.
+    pub tiles: Vec<TileLayer>,
+}
+
+/// The most columns or rows a tilemap has.
+pub const MAX_TILEMAP: usize = 4096;
+
+/// Tiles of a tilemap: cells of a sheet, each a square `size` metres
+/// across, drawn in a flat view in the sheet's layer. Standing, columns run
+/// along `+x` and rows down `-y` from the top left corner `corner`; lying,
+/// rows run along `+z`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileLayer {
+    /// Its image, grid, layer and tint, as a sprite's; the cell is each
+    /// tile's.
+    pub sheet: Sprite,
+    pub corner: [f32; 3],
+    pub size: f32,
+    pub lying: bool,
+    /// Each tile: its column, row and cell of the sheet.
+    pub tiles: Vec<[u16; 3]>,
+}
+
+impl TileLayer {
+    /// The centre of the tile at column `col` and row `row`.
+    pub fn centre(&self, col: u16, row: u16) -> [f32; 3] {
+        let [x, y, z] = self.corner;
+        let (c, r) = (
+            (f32::from(col) + 0.5) * self.size,
+            (f32::from(row) + 0.5) * self.size,
+        );
+        if self.lying {
+            [x + c, y, z + r]
+        } else {
+            [x + c, y - r, z]
+        }
+    }
+
+    /// Its tiles, split by the static cell each stands in.
+    pub(crate) fn split(&self, cell_size: Option<f32>) -> BTreeMap<(i32, i32), TileLayer> {
+        let mut out: BTreeMap<(i32, i32), TileLayer> = BTreeMap::new();
+        for &t in &self.tiles {
+            let key = crate::world::static_key(cell_size, self.centre(t[0], t[1]));
+            out.entry(key)
+                .or_insert_with(|| TileLayer {
+                    tiles: Vec::new(),
+                    ..self.clone()
+                })
+                .tiles
+                .push(t);
+        }
+        out
+    }
+
+    /// The box holding its tiles, flat across their plane.
+    pub fn bounds(&self) -> Bounds {
+        let h = self.size * 0.5;
+        let half = if self.lying { [h, 0.0, h] } else { [h, h, 0.0] };
+        self.tiles.iter().fold(Bounds::EMPTY, |acc, t| {
+            acc.union(Bounds::around(self.centre(t[0], t[1]), half))
+        })
+    }
+
+    pub(crate) fn write(&self, enc: &mut Encoder) {
+        self.sheet.write(enc);
+        self.corner
+            .iter()
+            .chain([&self.size])
+            .for_each(|&v| enc.write_f32(v));
+        enc.write_bool(self.lying);
+        enc.write_varint(self.tiles.len() as u64);
+        for t in &self.tiles {
+            t.iter().for_each(|&v| enc.write_varint(u64::from(v)));
+        }
+    }
+
+    fn read(dec: &mut Decoder<'_>) -> Result<TileLayer, DecodeError> {
+        let sheet = Sprite::read(dec)?;
+        let mut v = [0.0f32; 4];
+        for x in &mut v {
+            *x = dec.read_f32()?;
+        }
+        let lying = dec.read_bool()?;
+        let n = dec.read_count(usize::MAX)?;
+        let mut tiles = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let mut t = [0u16; 3];
+            for x in &mut t {
+                let at = dec.position();
+                *x = u16::try_from(dec.read_varint()?)
+                    .map_err(|_| DecodeError::Malformed { offset: at })?;
+            }
+            tiles.push(t);
+        }
+        Ok(TileLayer {
+            sheet,
+            corner: [v[0], v[1], v[2]],
+            size: v[3],
+            lying,
+            tiles,
+        })
+    }
 }
 
 impl StaticCell {
@@ -230,6 +333,7 @@ impl StaticCell {
             batches: Vec::new(),
             scatter: self.scatter.clone(),
             terrain: self.terrain.clone(),
+            tiles: self.tiles.clone(),
         };
         let mut by_mesh: BTreeMap<StaticMesh, Vec<u32>> = self
             .batches
@@ -286,9 +390,19 @@ impl StaticCell {
         cell
     }
 
-    /// Whether it holds nothing: no box, scatter or terrain.
+    /// Whether it holds nothing: no box, scatter, terrain or tile.
     pub fn is_empty(&self) -> bool {
-        self.boxes.is_empty() && self.scatter.is_empty() && self.terrain.is_empty()
+        self.boxes.is_empty()
+            && self.scatter.is_empty()
+            && self.terrain.is_empty()
+            && self.tiles.is_empty()
+    }
+
+    /// It with `layers` after its own tiles.
+    pub fn with_tiles(&self, layers: impl IntoIterator<Item = TileLayer>) -> StaticCell {
+        let mut cell = self.clone();
+        cell.tiles.extend(layers);
+        cell
     }
 
     /// It with `tiles` after its own terrain.
@@ -327,19 +441,23 @@ impl StaticCell {
             .scatter
             .iter()
             .fold(boxes, |acc, b| acc.union(b.bounds()));
-        self.terrain
+        let ground = self
+            .terrain
             .iter()
-            .fold(strewn, |acc, t| acc.union(t.bounds()))
+            .fold(strewn, |acc, t| acc.union(t.bounds()));
+        self.tiles
+            .iter()
+            .fold(ground, |acc, t| acc.union(t.bounds()))
     }
 
     /// The hash of its content: what a world's resident set names it by.
     ///
-    /// A cell without scatter or terrain hashes by its boxes and batches
-    /// alone.
+    /// A cell without scatter, terrain or tiles hashes by its boxes and
+    /// batches alone.
     pub fn hash(&self) -> u64 {
         let mut enc = Encoder::new();
         self.write_boxes(&mut enc);
-        if !(self.scatter.is_empty() && self.terrain.is_empty()) {
+        if !(self.scatter.is_empty() && self.terrain.is_empty() && self.tiles.is_empty()) {
             self.write_rest(&mut enc);
         }
         let mut h = Hasher::new(0x7374_6174_6963_7331);
@@ -378,7 +496,7 @@ impl StaticCell {
         }
     }
 
-    /// Its scatter and terrain.
+    /// Its scatter, terrain and tiles.
     fn write_rest(&self, enc: &mut Encoder) {
         enc.write_varint(self.scatter.len() as u64);
         for batch in &self.scatter {
@@ -394,6 +512,10 @@ impl StaticCell {
         }
         enc.write_varint(self.terrain.len() as u64);
         for t in &self.terrain {
+            t.write(enc);
+        }
+        enc.write_varint(self.tiles.len() as u64);
+        for t in &self.tiles {
             t.write(enc);
         }
     }
@@ -475,11 +597,17 @@ impl StaticCell {
         for _ in 0..n {
             terrain.push(HeightTile::read(dec)?);
         }
+        let n = dec.read_count(usize::MAX)?;
+        let mut tiles = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            tiles.push(TileLayer::read(dec)?);
+        }
         Ok(StaticCell {
             boxes,
             batches,
             scatter,
             terrain,
+            tiles,
         })
     }
 }

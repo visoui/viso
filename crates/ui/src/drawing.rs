@@ -18,11 +18,14 @@
 //! zoom.
 //!
 //! The primitives a drawing maps are the geometric ones: quads, images,
-//! paths and meshes. Anything else it holds is skipped.
+//! gradients, paths and meshes. Anything else it holds is skipped.
 
 use std::sync::Arc;
 
-use viso_render::{ImageDraw, MeshPlace, Path, PathCmd, Point, Primitive, Quad, Rect, Stroke};
+use viso_render::{
+    Gradient, GradientKind, ImageDraw, LayerClip, MeshPlace, Path, PathCmd, Point, Primitive, Quad,
+    Rect, Stroke,
+};
 
 use crate::component::{BuildCx, Handle, LeafStyle, NodeStore};
 use crate::content::Content;
@@ -101,7 +104,7 @@ impl Drawing {
 
 /// Drawing space to world: a scale on each axis, then a shift.
 #[derive(Clone, Copy)]
-struct Map {
+pub(crate) struct Map {
     sx: f32,
     sy: f32,
     ox: f32,
@@ -111,6 +114,33 @@ struct Map {
 }
 
 impl Map {
+    /// Scaling by `sx` and `sy`, then shifting by `ox` and `oy`; strokes
+    /// keep their widths.
+    pub(crate) fn new(sx: f32, sy: f32, ox: f32, oy: f32) -> Map {
+        Map {
+            sx,
+            sy,
+            ox,
+            oy,
+            stroke: 1.0,
+        }
+    }
+
+    /// [`primitive`](Self::primitive), and a layer's markers: its clip
+    /// mapped, its end, blend and effects as they are.
+    pub(crate) fn layered(self, p: &Primitive) -> Option<Primitive> {
+        match p {
+            Primitive::Layer(layer) => Some(Primitive::Layer(LayerClip {
+                clip: self.rect(layer.clip),
+                ..*layer
+            })),
+            Primitive::LayerEnd | Primitive::Blend(_) | Primitive::ColorEffect(_) => {
+                Some(p.clone())
+            }
+            _ => self.primitive(p),
+        }
+    }
+
     #[inline]
     fn x(self, x: f32) -> f32 {
         x * self.sx + self.ox
@@ -167,6 +197,22 @@ impl Map {
                 mask: None,
                 ..*image
             }),
+            Primitive::Gradient(g) => {
+                // A radial ramp's radius and a sweep's angle are lengths and
+                // turns, not points.
+                let p1 = match g.kind {
+                    GradientKind::Linear => self.point(g.p1),
+                    GradientKind::Radial => Point::new(g.p1.x * self.sx.abs(), g.p1.y),
+                    GradientKind::Sweep => g.p1,
+                };
+                Primitive::Gradient(Gradient {
+                    rect: self.rect(g.rect),
+                    p0: self.point(g.p0),
+                    p1,
+                    mask: None,
+                    ..g.clone()
+                })
+            }
             Primitive::Path(path) => Primitive::Path(Box::new(Path {
                 cmds: path.cmds.iter().map(|&c| self.cmd(c)).collect(),
                 stroke: path.stroke.map(|s| self.stroke(s)),

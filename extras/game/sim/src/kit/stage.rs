@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 
 use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
-use super::particles::{Particles, Sprite};
+use super::particles::{ParticleSprite, Particles};
 use super::synth::{Cue, MixCue, Sound, sfx_seconds};
 use super::{Bus, Particle, Sfx, Wave};
 use crate::world::{EntityId, GameWorld};
@@ -250,6 +250,9 @@ pub struct Stage {
     clip_seconds: Vec<(u64, f32)>,
     rumble: Option<RumbleCue>,
     lights: Vec<HeldLight>,
+    /// The light of a flat view where no stage light reaches, linear RGB;
+    /// `None` for full light.
+    ambient: Option<[f32; 3]>,
     bars: Vec<HeldBar>,
     labels: Vec<HeldLabel>,
     animators: Vec<StageAnimator>,
@@ -266,7 +269,7 @@ impl Stage {
     }
 
     /// The particles as the frame draws them.
-    pub fn sprites(&self) -> impl Iterator<Item = Sprite> + '_ {
+    pub fn sprites(&self) -> impl Iterator<Item = ParticleSprite> + '_ {
         self.particles.sprites()
     }
 
@@ -571,6 +574,19 @@ impl Stage {
     /// Puts out every light.
     pub(super) fn clear_lights(&mut self) {
         self.lights.clear();
+    }
+
+    /// The light of a flat view where none of its lights reaches, linear
+    /// RGB: `None` for full light, so a flat view draws no light map.
+    pub fn ambient(&self) -> Option<[f32; 3]> {
+        self.ambient
+    }
+
+    /// Lights a flat view to `color` where no light reaches; white or
+    /// brighter is full light.
+    pub(super) fn set_ambient(&mut self, color: [f32; 3]) {
+        let color = color.map(|c| if c.is_finite() { c.max(0.0) } else { 1.0 });
+        self.ambient = color.iter().any(|&c| c < 1.0).then_some(color);
     }
 
     /// Cues `sfx`, placed at `at` when given: panned and quieted by where

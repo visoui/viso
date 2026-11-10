@@ -78,8 +78,8 @@ pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
 pub use value::{
-    Applied, Generic, KernelFn, ModelRef, NativeData, NativeHandle, NativeObject, NativeValue, Obj,
-    SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
+    Applied, Generic, ImageRef, KernelFn, ModelRef, NativeData, NativeHandle, NativeObject,
+    NativeValue, Obj, SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
 };
 pub use vector::{
     QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
@@ -263,6 +263,9 @@ pub enum SchemaTy {
     /// A glTF model asset: the prelude `ModelAsset` that `asset("….glb")`
     /// makes, an aggregate of its resource id ([`ModelRef`]).
     ModelAsset,
+    /// A raster image asset: the prelude `ImageAsset` that `asset("….png")`
+    /// makes, an aggregate of its resource id ([`ImageRef`]).
+    ImageAsset,
     /// A sound asset: the prelude `SoundAsset` that `asset("….wav")` makes,
     /// an aggregate of its resource id ([`SoundRef`]).
     SoundAsset,
@@ -324,6 +327,7 @@ impl fmt::Display for SchemaTy {
             SchemaTy::UnitEnum => f.write_str("a payload-free enum"),
             SchemaTy::ModelAsset => f.write_str("ModelAsset"),
             SchemaTy::SoundAsset => f.write_str("SoundAsset"),
+            SchemaTy::ImageAsset => f.write_str("ImageAsset"),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }
