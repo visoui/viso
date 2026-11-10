@@ -331,9 +331,12 @@ impl GameSession {
         let game = match session_executor() {
             SessionExecutor::Inline => {
                 let vm = link(&module, &natives, native).map_err(GameReloadError::Link)?;
-                let mut scheduler = Scheduler::new(vm)
-                    .map_err(|fault| GameReloadError::Game(GameError::Fault(fault)))?;
-                crate::plugins::add_installed(&mut scheduler).map_err(GameReloadError::Game)?;
+                let mut scheduler = Scheduler::with_plugins(
+                    vm,
+                    viso_game::DEFAULT_SEED,
+                    crate::plugins::installed(),
+                )
+                .map_err(GameReloadError::Game)?;
                 // A replayed tape's patches link as the game's own build did.
                 let linking = Arc::clone(&natives);
                 scheduler.set_linker(Rc::new(move |module: Rc<Module>| {

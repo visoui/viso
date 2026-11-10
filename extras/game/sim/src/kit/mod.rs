@@ -58,8 +58,8 @@ pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sprite::Sprite;
 pub use stage::{
-    AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
-    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
+    AimKind, Atmosphere, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS,
+    MAX_CUES, MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
     StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 pub use synth::{AudioCue, Cue, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
@@ -97,7 +97,7 @@ schema_enum! {
     /// A kind of particle.
     Particle = "viso::game::kit::Particle" {
         Spark = "spark", Smoke = "smoke", Dust = "dust", Trail = "trail",
-        Fire = "fire", Confetti = "confetti",
+        Fire = "fire", Confetti = "confetti", Rain = "rain", Snow = "snow",
     }
 }
 

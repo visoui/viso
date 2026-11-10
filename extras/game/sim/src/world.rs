@@ -1096,6 +1096,8 @@ struct Propagation {
 
 /// A game world, behind a `viso::game::GameWorld` handle.
 pub struct GameWorld {
+    /// The seconds of a tick, as the scheduler steps it.
+    tick_seconds: Cell<f32>,
     store: RefCell<Store>,
     /// The revision the tick started from: what the frame interpolates
     /// from.
@@ -1267,6 +1269,7 @@ impl GameWorld {
         let mut prev = Store::new();
         store.columns_into(&[ids.transform, ids.global], &mut prev);
         GameWorld {
+            tick_seconds: Cell::new(1.0 / 60.0),
             prev: RefCell::new(prev),
             store: RefCell::new(store),
             log: RefCell::default(),
@@ -1447,6 +1450,32 @@ impl GameWorld {
     /// `id`'s `T`, as the world holds it now.
     pub fn get<T: Component>(&self, id: EntityId) -> Option<T> {
         self.store.borrow().get::<T>(id).copied()
+    }
+
+    /// Runs `f` on resource `R` in the running Simulation hook, undone with
+    /// the hook if it fails; false when the world holds no `R`.
+    ///
+    /// # Errors
+    ///
+    /// Outside a Simulation hook.
+    pub fn update_resource<R: Resource>(
+        &self,
+        f: impl FnOnce(&mut R),
+    ) -> Result<bool, NativeError> {
+        self.writer()?;
+        let Some(id) = self.store.borrow().registry.resource::<R>() else {
+            return Ok(false);
+        };
+        Ok(self.with_txn(|txn| txn.resource_mut::<R>(id).map(f).is_some()))
+    }
+
+    /// The seconds a tick steps.
+    pub fn tick_seconds(&self) -> f32 {
+        self.tick_seconds.get()
+    }
+
+    pub(crate) fn set_tick_seconds(&self, seconds: f32) {
+        self.tick_seconds.set(seconds);
     }
 
     /// Whether `id` names a live entity.

@@ -16,8 +16,8 @@
 use std::sync::Arc;
 
 use viso_game::kit::{
-    Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite, StageAnimator,
-    StageBar, StageLabel, StageLight, StageSocket,
+    Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite,
+    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -516,9 +516,10 @@ pub fn camera_of(view: &CameraView) -> Camera {
     }
 }
 
-/// The look of a game's scene: a sky that the fog fades into, or, `flat`,
-/// no fog over a clear background.
-fn lighting(flat: bool) -> (Lighting, LinearStraight) {
+/// The look of a game's scene: a sky that the fog fades into, as the
+/// weather has the air when it has any, or, `flat`, no fog over a clear
+/// background.
+fn lighting(flat: bool, air: Option<Atmosphere>) -> (Lighting, LinearStraight) {
     if flat {
         let clear = Lighting {
             fog_density: 0.0,
@@ -526,12 +527,13 @@ fn lighting(flat: bool) -> (Lighting, LinearStraight) {
         };
         return (clear, LinearStraight::new(0.0, 0.0, 0.0, 0.0));
     }
-    let sky = [0.55, 0.68, 0.85];
+    let air = air.unwrap_or(Atmosphere::CLEAR);
     let lighting = Lighting {
-        fog: sky,
-        fog_density: 0.008,
+        fog: air.fog,
+        fog_density: air.density,
         ..Lighting::default()
     };
+    let sky = air.sky;
     (lighting, LinearStraight::new(sky[0], sky[1], sky[2], 1.0))
 }
 
@@ -1183,7 +1185,7 @@ impl WorldScene {
         frame.camera = camera;
         frame.lag = lag;
         frame.push_bodies(&mut self.rows);
-        (frame.lighting, frame.background) = lighting(view.flat);
+        (frame.lighting, frame.background) = lighting(view.flat, stage.atmosphere());
         frame.post = post_of(view.flat);
         for drawn in &mut self.models {
             drawn.seen = false;
@@ -1730,7 +1732,7 @@ mod tests {
         };
         let camera = camera_of(&view);
         assert_eq!(camera.projection, Projection::Orthographic { height: 20.0 });
-        let (lighting, background) = lighting(true);
+        let (lighting, background) = lighting(true, None);
         assert_eq!(lighting.fog_density, 0.0);
         assert_eq!(background.a, 0.0, "the UI behind shows through");
 

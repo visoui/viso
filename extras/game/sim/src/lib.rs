@@ -98,6 +98,7 @@ mod pool;
 mod pool;
 pub mod procgen;
 pub mod race;
+pub mod weather;
 pub mod profile;
 pub mod quick;
 #[cfg(feature = "dsl")]

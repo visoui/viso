@@ -13,7 +13,7 @@ use viso_behavior::aot::NativeCode;
 use viso_behavior::native::Natives;
 use viso_behavior::persist::{Persist, PersistReport, PersistStore, SharedStore};
 use viso_behavior::{Budget, Module, Vm};
-use viso_game::{MakeVm, Scheduler, SimThread};
+use viso_game::{GameError, MakeVm, Scheduler, SimThread};
 
 use crate::session::describe_fault;
 
@@ -156,9 +156,11 @@ impl Threaded {
         let make = make_vm(module, natives, native, persisted.as_ref());
         let sim = SimThread::spawn(make, |vm| {
             let module = Rc::clone(vm.module());
-            let mut game = Scheduler::new(vm).map_err(|fault| describe_fault(&module, &fault))?;
-            crate::plugins::add_installed(&mut game).map_err(|e| e.to_string())?;
-            Ok(game)
+            Scheduler::with_plugins(vm, viso_game::DEFAULT_SEED, crate::plugins::installed())
+                .map_err(|e| match e {
+                    GameError::Fault(fault) => describe_fault(&module, &fault),
+                    other => other.to_string(),
+                })
         })?;
         Ok(Threaded {
             sim,

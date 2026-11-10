@@ -102,8 +102,41 @@ const fn look(kind: Particle) -> Look {
             rate: 30.0,
             lift: 0.6,
         },
+        // Rain and snow fall at the speed they are given, steadily.
+        Particle::Rain => Look {
+            life: 1.1,
+            size: [0.03, 0.03],
+            speed: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            color: [0.72, 0.8, 0.95, 0.55],
+            rate: 60.0,
+            lift: 0.0,
+        },
+        Particle::Snow => Look {
+            life: 6.0,
+            size: [0.07, 0.07],
+            speed: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            color: [1.0, 1.0, 1.0, 0.9],
+            rate: 20.0,
+            lift: 0.0,
+        },
     }
 }
+
+/// Drops a second the heaviest rain sends round the camera, and flakes the
+/// heaviest snow does.
+const RAIN_RATE: f32 = 900.0;
+const SNOW_RATE: f32 = 300.0;
+/// How far round the camera rain and snow fall, and how high above it they
+/// start, in metres.
+const FALL_REACH: f32 = 14.0;
+const FALL_HEIGHT: f32 = 9.0;
+/// How fast rain and snow fall, in m/s.
+const RAIN_SPEED: f32 = 14.0;
+const SNOW_SPEED: f32 = 1.4;
 
 /// The colours confetti picks from.
 const CONFETTI: [[f32; 4]; 6] = [
@@ -150,6 +183,8 @@ pub(super) struct Particles {
     oldest: usize,
     emitters: Vec<Emitter>,
     random: u32,
+    /// Raindrops and flakes owed but not yet spawned.
+    owed: [f32; 2],
 }
 
 impl Default for Particles {
@@ -159,6 +194,7 @@ impl Default for Particles {
             oldest: 0,
             emitters: Vec::with_capacity(MAX_EMITTERS),
             random: 0x9e37_79b9,
+            owed: [0.0; 2],
         }
     }
 }
@@ -237,6 +273,55 @@ impl Particles {
         self.emitters = emitters;
     }
 
+    /// Lets `rain` and `snow` (each from 0 to 1) fall `dt` seconds round
+    /// `eye`, blown by `wind`: drops from above it within reach of it.
+    pub(super) fn precipitate(&mut self, dt: f32, eye: Vec3, rain: f32, snow: f32, wind: [f32; 3]) {
+        if !(dt.is_finite() && dt > 0.0) || !eye.x.is_finite() {
+            return;
+        }
+        let dt = dt.min(0.1);
+        for (k, (kind, amount, rate, fall, blown)) in [
+            (Particle::Rain, rain, RAIN_RATE, RAIN_SPEED, 1.0),
+            (Particle::Snow, snow, SNOW_RATE, SNOW_SPEED, 0.6),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let amount = if amount.is_finite() {
+                amount.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if amount <= 0.0 {
+                self.owed[k] = 0.0;
+                continue;
+            }
+            self.owed[k] += amount * rate * dt;
+            while self.owed[k] >= 1.0 {
+                self.owed[k] -= 1.0;
+                let at = [
+                    eye.x + self.unit() * FALL_REACH,
+                    eye.y + FALL_HEIGHT * (0.6 + 0.4 * self.unit().abs()),
+                    eye.z + self.unit() * FALL_REACH,
+                ];
+                // Snow drifts a little of its own beside the wind.
+                let drift = if kind == Particle::Snow { 0.3 } else { 0.0 };
+                let vel = [
+                    wind[0] * blown + self.unit() * drift,
+                    -fall,
+                    wind[2] * blown + self.unit() * drift,
+                ];
+                self.push(Point {
+                    pos: at,
+                    vel,
+                    age: 0.0,
+                    kind,
+                    color: look(kind).color,
+                });
+            }
+        }
+    }
+
     /// The particles as the frame draws them.
     pub(super) fn sprites(&self) -> impl Iterator<Item = ParticleSprite> + '_ {
         self.points.iter().map(|p| {
@@ -289,13 +374,17 @@ impl Particles {
             Particle::Confetti => CONFETTI[(self.next() % CONFETTI.len() as u32) as usize],
             _ => look.color,
         };
-        let point = Point {
+        self.push(Point {
             pos: at,
             vel,
             age: 0.0,
             kind,
             color,
-        };
+        });
+    }
+
+    /// Adds `point`, in place of the oldest when the pool is full.
+    fn push(&mut self, point: Point) {
         if self.points.len() < MAX_PARTICLES {
             self.points.push(point);
         } else {

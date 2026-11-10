@@ -367,8 +367,34 @@ impl Scheduler {
         Ok(Scheduler::start(vm, seed, physics)?)
     }
 
+    /// [`Scheduler::with_seed`] with `plugins` added before the start, so
+    /// its `Startup` systems and hooks find what they register: their
+    /// components, resources, systems and physics engine.
+    ///
+    /// # Errors
+    ///
+    /// As [`add_plugin`](Self::add_plugin), or [`GameError::Fault`] as
+    /// [`Scheduler::new`].
+    pub fn with_plugins(
+        vm: Vm,
+        seed: u64,
+        plugins: impl IntoIterator<Item = Box<dyn Plugin>>,
+    ) -> Result<Scheduler, GameError> {
+        let mut scheduler = Scheduler::assemble(vm, seed, Box::new(Arcade::default()))?;
+        for plugin in plugins {
+            scheduler.add_plugin(plugin)?;
+        }
+        Ok(scheduler.begin()?)
+    }
+
     fn start(vm: Vm, seed: u64, physics: Box<dyn Physics>) -> Result<Scheduler, SystemFault> {
-        let mut scheduler = Scheduler::assemble(vm, seed, physics)?;
+        Scheduler::assemble(vm, seed, physics)?.begin()
+    }
+
+    /// Starts an assembled scheduler: loads what it persisted and runs the
+    /// start.
+    fn begin(self) -> Result<Scheduler, SystemFault> {
+        let mut scheduler = self;
         scheduler.load_persisted();
         if let Err(fault) = scheduler.run_start() {
             // A game that never started stores nothing.
@@ -2739,6 +2765,7 @@ impl Contexts {
         actions: usize,
         fixed_dt: f64,
     ) -> Contexts {
+        world.set_tick_seconds(fixed_dt as f32);
         let kit = Kit::new(world, stage);
         let physics = WorldPhysics::new(world);
         let game_start = Obj::new(GameStart {

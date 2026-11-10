@@ -346,7 +346,7 @@
         ]},
         {"name":"Model","variants":["auto","cube","capsule","sphere","cylinder","cone","wedge","ground","tree","rock","barrel","coin","gem","flag","car","truck","hero","villager","monster","robot","bark","leaves","floor","brick","hidden","roof","road","water"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
         {"name":"Prefab","variants":["hero","villager","monster","car","truck","wall","platform","tree","rock","barrel","coin","gem","goal"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
-        {"name":"Particle","variants":["spark","smoke","dust","trail","fire","confetti"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
+        {"name":"Particle","variants":["spark","smoke","dust","trail","fire","confetti","rain","snow"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
         {"name":"Sfx","variants":["jump","shoot","zap","grab","angry","calm","rescue","shove","board","coin","hurt","win","lose","powerup","explode","click","step","squeak","roar","bark","moo","clank","whip"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
         {"name":"Wave","variants":["sine","square","saw","triangle","noise"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []},
         {"name":"Bus","variants":["master","sfx","music","ui","voice"],"ownership":"shared","thread":"any","value":false,"fields":[], "methods": []}

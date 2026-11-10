@@ -256,6 +256,49 @@ struct Heard {
     send: f32,
 }
 
+/// How the air looks: the colour the fog fades to and its density per
+/// metre, and the sky's colour behind everything.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Atmosphere {
+    pub fog: [f32; 3],
+    pub density: f32,
+    pub sky: [f32; 3],
+}
+
+impl Atmosphere {
+    /// A clear day.
+    pub const CLEAR: Atmosphere = Atmosphere {
+        fog: [0.55, 0.68, 0.85],
+        density: 0.008,
+        sky: [0.55, 0.68, 0.85],
+    };
+
+    /// The air under `sky`: greyer and thicker the wetter and foggier it is,
+    /// paler under snow.
+    pub fn of(sky: &crate::weather::Sky) -> Atmosphere {
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let (rain, snow, fog) = (unit(sky.rain), unit(sky.snow), unit(sky.fog));
+        let wet = rain.max(snow);
+        let grey = [0.46, 0.49, 0.53];
+        let pale = [0.78, 0.8, 0.84];
+        let toward = if snow > rain { pale } else { grey };
+        let mix =
+            |a: [f32; 3], b: [f32; 3], t: f32| core::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        let colour = mix(Self::CLEAR.sky, toward, (0.8 * wet + 0.5 * fog).min(1.0));
+        Atmosphere {
+            fog: colour,
+            density: Self::CLEAR.density + 0.06 * fog + 0.012 * rain + 0.025 * snow,
+            sky: colour,
+        }
+    }
+}
+
 /// What the Kit's Presentation commands produce.
 #[derive(Debug, Clone, Default)]
 pub struct Stage {
@@ -287,12 +330,20 @@ pub struct Stage {
     tick_shapes: Vec<DebugShape>,
     frame_shapes: Vec<DebugShape>,
     in_frame: bool,
+    /// The air as the last frame drew it, `None` without weather.
+    atmosphere: Option<Atmosphere>,
 }
 
 impl Stage {
     /// The camera's view.
     pub fn view(&self) -> CameraView {
         self.camera.view()
+    }
+
+    /// How the air looks, from the world's weather; `None` without the
+    /// weather kit.
+    pub fn atmosphere(&self) -> Option<Atmosphere> {
+        self.atmosphere
     }
 
     /// The particles as the frame draws them.
@@ -846,6 +897,17 @@ impl Stage {
         self.in_frame = false;
         self.camera.advance(dt, world, alpha);
         self.particles.advance(dt, world, alpha);
+        // The weather falls round the camera and greys the air.
+        let weather = world
+            .store()
+            .resource::<crate::weather::Weather>()
+            .map(|w| w.now);
+        self.atmosphere = weather.as_ref().map(Atmosphere::of);
+        if let Some(sky) = weather {
+            let eye = self.camera.view().eye;
+            self.particles
+                .precipitate(dt, eye, sky.rain, sky.snow, sky.wind);
+        }
         // An entity's light goes where the entity is drawn, and out with it.
         self.lights.retain_mut(|l| {
             let Some(e) = l.on else { return true };

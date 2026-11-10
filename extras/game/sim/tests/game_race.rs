@@ -82,9 +82,12 @@ fn game() -> Scheduler {
         .expect("a tick rate");
     let mut vm = Vm::new(Rc::new(module), Budget::default());
     vm.link(&natives, &[]).expect("link");
-    let mut game = Scheduler::new(vm).expect("a game");
-    game.add_plugin(Race).expect("the race kit");
-    game
+    Scheduler::with_plugins(
+        vm,
+        viso_game::DEFAULT_SEED,
+        [Box::new(Race) as Box<dyn viso_game::Plugin>],
+    )
+    .expect("a game with the kit")
 }
 
 fn state(game: &Scheduler, name: &str) -> Value {

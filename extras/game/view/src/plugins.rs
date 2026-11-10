@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-use viso_game::{GameError, Plugin, Scheduler};
+use viso_game::Plugin;
 
 /// What makes a plugin.
 type MakePlugin = fn() -> Box<dyn Plugin>;
@@ -26,15 +26,8 @@ pub fn install_plugin(make: MakePlugin) {
     }
 }
 
-/// Adds the installed plugins to `game`.
-///
-/// # Errors
-///
-/// The first a game's determinism tier refuses (`E9104`).
-pub(crate) fn add_installed(game: &mut Scheduler) -> Result<(), GameError> {
+/// A fresh plugin of each installed, in the order installed.
+pub(crate) fn installed() -> Vec<Box<dyn Plugin>> {
     let plugins = PLUGINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for make in plugins {
-        game.add_plugin(make())?;
-    }
-    Ok(())
+    plugins.into_iter().map(|make| make()).collect()
 }
