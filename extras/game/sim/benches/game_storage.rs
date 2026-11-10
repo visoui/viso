@@ -58,6 +58,16 @@ fn movement_par(mut q: Query<(&mut Pos, &Vel)>) {
     });
 }
 
+/// Borrows every position mutably and changes none: a clamp no row is
+/// past.
+fn clamp_none(mut q: Query<&mut Pos>) {
+    for mut p in q.iter_mut() {
+        if p.at.y > 1.0e9 {
+            p.at.y = 1.0e9;
+        }
+    }
+}
+
 fn movement_each(mut q: Query<(&mut Pos, &Vel)>) {
     q.for_each(|(p, v)| p.at += v.v * (1.0 / 60.0));
 }
@@ -236,6 +246,27 @@ fn bench(c: &mut Criterion) {
             })
         });
     }
+    // The cost of a page taken for a write when a revision shares it: the
+    // same system, with and without a revision held across the tick, as a
+    // rollback ring holds one.
+    for held in [false, true] {
+        let mut sched = Schedule::new();
+        sched.add_systems(FixedUpdate, clamp_none);
+        let mut tick = 1;
+        let name = match held {
+            false => "schedule/borrow_all_change_none",
+            true => "schedule/borrow_all_change_none_held",
+        };
+        c.bench_function(name, |b| {
+            b.iter(|| {
+                tick += 1;
+                let revision = held.then(|| s.clone());
+                sched.run::<FixedUpdate>(&mut s, tick).unwrap();
+                drop(revision);
+            })
+        });
+    }
+    c.bench_function("storage/revision_dropped", |b| b.iter(|| drop(s.clone())));
     s.insert_resource(Out(0.0));
     {
         let mut sched = Schedule::new();
