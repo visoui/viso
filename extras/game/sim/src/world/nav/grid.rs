@@ -72,6 +72,11 @@ impl Tile {
         &self.heights[k][..usize::from(self.count[k])]
     }
 
+    /// The surfaces of the sample at index `k`, row by row.
+    pub(crate) fn at_index(&self, k: usize) -> &[f32] {
+        &self.heights[k][..usize::from(self.count[k])]
+    }
+
     /// The tile at `(tx, tz)` over `solids` and `ground`, for `shape`:
     /// `solids` are those that may reach it, others are skipped.
     pub(crate) fn build(

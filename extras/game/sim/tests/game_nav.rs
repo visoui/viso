@@ -275,3 +275,79 @@ fn agents_follow_the_regions_activity() {
     }
     let _ = BodyKind::Character;
 }
+
+const STILL: &str = r#"
+import viso::game::{Startup, GameStart};
+
+export system Still implements Startup {
+    action startup(cx: GameStart) {}
+}
+"#;
+
+const BLOCKED: &str = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::math::Vec3F32;
+
+export system Blocked implements Startup {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(2.0f32, 2.0f32, 2.0f32)).at(Vec3F32::new(4.0f32, 1.0f32, 4.0f32)));
+    }
+}
+"#;
+
+/// A floor 48 m square and a wall across it, as one static cell.
+fn walled() -> std::sync::Arc<viso_game::StaticCell> {
+    use viso_game::Bundle;
+    use viso_math::Vec3;
+    let floor =
+        Bundle::new(BodyKind::Block, Vec3::new(48.0, 1.0, 48.0)).at(Vec3::new(0.0, -0.5, 0.0));
+    let wall =
+        Bundle::new(BodyKind::Block, Vec3::new(1.0, 2.0, 30.0)).at(Vec3::new(0.0, 1.0, -6.0));
+    std::sync::Arc::new(viso_game::StaticCell::of([&floor, &wall]))
+}
+
+#[test]
+fn baked_tiles_stand_in_for_built_ones_until_something_else_reaches_them() {
+    use viso_math::Vec3;
+    let cell = walled();
+    let baked = cell.bake_nav();
+    assert!(!baked.is_empty());
+    let (from, to) = (Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0));
+    let path = |source: &str, offer: bool| {
+        let mut game = game(source, None);
+        game.step(1);
+        let world = game.world();
+        world.load_static(Some((0, 0)), cell.clone());
+        if offer {
+            world.offer_nav(Some((0, 0)), &baked);
+        }
+        let path = world.find_path(from, to);
+        (path, world.nav_stats())
+    };
+    let (built, by_hand) = path(STILL, false);
+    assert!(built.len() > 1, "round the wall: {built:?}");
+    assert!(by_hand.tiles_built > 0 && by_hand.tiles_baked == 0);
+
+    // Offered, the cell's tiles are taken, the same path found.
+    let (taken, stats) = path(STILL, true);
+    assert_eq!(taken, built);
+    assert_eq!(stats.tiles_built, 0, "{stats:?}");
+    assert_eq!(stats.tiles_baked, by_hand.tiles_built);
+    assert_eq!(stats.offered, baked.len());
+
+    // A block put down reaches a tile: that one is built, the path the
+    // one built by hand.
+    let (around, stats) = path(BLOCKED, true);
+    let (by_hand_around, _) = path(BLOCKED, false);
+    assert_eq!(around, by_hand_around);
+    assert!(
+        stats.tiles_built >= 1 && stats.tiles_baked >= 1,
+        "{stats:?}"
+    );
+
+    // Withdrawn, none is offered.
+    let game = game(STILL, None);
+    game.world().offer_nav(Some((0, 0)), &baked);
+    game.world().withdraw_nav(Some((0, 0)));
+    assert_eq!(game.world().nav_stats().offered, 0);
+}

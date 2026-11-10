@@ -1285,6 +1285,7 @@ impl GameWorld {
         if !st.statics[i].is_empty() {
             let key = Some(cell);
             self.load_static(key, st.statics[i].clone());
+            self.offer_nav(key, &st.level.cells[i].nav);
             if !removed.is_empty() {
                 self.write_static_cells(|cells| {
                     if let Ok(c) = cells.at(key) {
@@ -1319,6 +1320,7 @@ impl GameWorld {
         let key = Some(cell);
         let removed = self.removed_of(key);
         self.unload_static(key);
+        self.withdraw_nav(key);
         let hash = image.hash();
         let baked = cells.get(&cell).map(|&i| level.cells[i].image.hash);
         let rows = (Some(hash) != baked).then(|| (hash, Rows::image(image)));

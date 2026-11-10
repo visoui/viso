@@ -125,7 +125,12 @@ fn a_scene_bakes_into_its_cells_entities_as_rows_and_statics_as_batches() {
     );
     assert_eq!(home.hlod.len(), 2, "a proxy box a batch");
     assert_eq!(home.bounds.min[0], -15.0, "the ground's edge");
-    assert!(home.nav.is_empty());
+    assert_eq!(
+        home.nav,
+        home.statics.bake_nav(),
+        "its nav tiles, baked from its statics"
+    );
+    assert!(!home.nav.is_empty());
 
     let east = cell(&level, (1, 0));
     assert_eq!((east.image.entities, east.statics.boxes.len()), (0, 1));

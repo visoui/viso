@@ -382,7 +382,7 @@ impl HeightTile {
         }
     }
 
-    pub(super) fn write(&self, enc: &mut Encoder) {
+    pub(crate) fn write(&self, enc: &mut Encoder) {
         enc.write_f32(self.origin[0]);
         enc.write_f32(self.origin[1]);
         enc.write_f32(self.spacing);

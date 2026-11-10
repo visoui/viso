@@ -19,6 +19,7 @@
 //! reduced region's are walked on the ticks its rows run, that many ticks'
 //! worth at once, so a crowd costs the agents that are active.
 
+mod baked;
 mod grid;
 mod search;
 
@@ -33,11 +34,13 @@ use viso_behavior::native::NativeError;
 use viso_ende::{Decoder, Encoder};
 use viso_math::Vec3;
 
+pub(crate) use baked::{Pool as NavPool, bake as bake_nav};
 pub use grid::NavAgentShape;
 use grid::{Ground, Solid, TILE, Tile, split};
 use search::{Node, Surfaces, smooth, snap};
 
 use super::{Body, BodyKind, Character, Collider, EntityId, GameWorld, ResidentStatic, Transform};
+use crate::level::Bounds;
 use crate::level::{HeightTile, StaticCell};
 use crate::storage::{Activities, Activity, ComponentId, Store, TableId};
 
@@ -198,6 +201,11 @@ impl crate::storage::Resource for Paths {
 pub struct NavStats {
     /// Tiles built, since the world was made.
     pub tiles_built: u64,
+    /// Tiles taken from those the resident cells baked, since the world
+    /// was made.
+    pub tiles_baked: u64,
+    /// Baked tiles the resident cells offer now.
+    pub offered: usize,
     /// Tiles held now.
     pub tiles: usize,
     pub searches: u64,
@@ -232,9 +240,12 @@ pub(crate) struct NavCache {
     /// What the solids were read from: the static cells' epoch, the
     /// world's restores, and each block page's place and stamps.
     key: Option<SolidsKey>,
-    /// The static cells with terrain, and the hash of them all.
+    /// The static cells with terrain, and each of their height tiles' xz
+    /// reach and content hash, in order.
     terrain: Vec<Arc<StaticCell>>,
-    terrain_hash: u64,
+    grounds: Vec<(Bounds, u64)>,
+    /// The tiles the resident cells baked.
+    pub(crate) pool: NavPool,
     tiles: BTreeMap<(i32, i32), (u64, Tile)>,
     stats: NavStats,
     /// Scratch of the step.
@@ -254,15 +265,28 @@ struct StepAgent {
     walk: [f32; 2],
 }
 
-/// The hash of `solids`, by bits.
-fn hash_solids<'a>(solids: impl Iterator<Item = &'a Solid>) -> u64 {
+/// The content hash of a height tile.
+fn hash_height_tile(t: &HeightTile) -> u64 {
+    let mut enc = Encoder::new();
+    t.write(&mut enc);
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for s in solids {
-        for v in s.min.iter().chain(&s.max) {
-            h = (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3);
-        }
+    for &b in enc.as_bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+/// The hashes of the height tiles of `grounds` (each its reach and hash)
+/// whose reach meets tile `t`, sorted: the ground the tile stands on.
+fn hash_tile_ground(t: (i32, i32), grounds: impl Iterator<Item = (Bounds, u64)>) -> Vec<u64> {
+    let (x0, z0) = (t.0 as f32 * TILE, t.1 as f32 * TILE);
+    let (x1, z1) = (x0 + TILE, z0 + TILE);
+    let mut out: Vec<u64> = grounds
+        .filter(|(b, _)| b.max[0] >= x0 && b.min[0] <= x1 && b.max[2] >= z0 && b.min[2] <= z1)
+        .map(|(_, h)| h)
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// The tiles the box `min..max` reaches, grown by `r`.
@@ -289,8 +313,21 @@ impl NavCache {
     pub(crate) fn stats(&self) -> NavStats {
         NavStats {
             tiles: self.tiles.len(),
+            offered: self.pool.len(),
             ..self.stats
         }
+    }
+
+    /// The key of tile `t` over the solids and ground it now reaches.
+    fn key_of(&self, t: (i32, i32)) -> u64 {
+        let ids = self.by_tile.get(&t).map_or(&[][..], |v| &v[..]);
+        let ground = hash_tile_ground(t, self.grounds.iter().copied());
+        baked::tile_key(
+            t,
+            self.shape,
+            ids.iter().map(|&i| &self.solids[i as usize]),
+            &ground,
+        )
     }
 
     /// Reads the solids again when what they come from changed, and drops
@@ -326,31 +363,28 @@ impl NavCache {
         self.key = Some((epoch, restores, pages));
         let r = self.shape.radius;
         self.solids.clear();
-        self.terrain.clear();
-        self.terrain_hash = 0;
+        let mut terrain = Vec::new();
         for cell in statics {
-            for (i, b) in cell.data.boxes.iter().enumerate() {
-                if !cell.removed.contains(i) {
-                    let bounds = b.bounds();
-                    self.solids.push(Solid {
-                        min: bounds.min,
-                        max: bounds.max,
-                    });
-                }
-            }
-            for batch in &cell.data.scatter {
-                for item in &batch.items {
-                    let bounds = batch.item_bounds(item);
-                    self.solids.push(Solid {
-                        min: bounds.min,
-                        max: bounds.max,
-                    });
-                }
-            }
+            self.solids
+                .extend(baked::solids_of(&cell.data, |i| cell.removed.contains(i)));
             if !cell.data.terrain.is_empty() {
-                self.terrain.push(cell.data.clone());
-                self.terrain_hash = self.terrain_hash.rotate_left(7) ^ cell.hash;
+                terrain.push(cell.data.clone());
             }
+        }
+        // The height tiles hashed again only when the cells holding them
+        // change.
+        let same = terrain.len() == self.terrain.len()
+            && terrain
+                .iter()
+                .zip(&self.terrain)
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        if !same {
+            self.grounds = terrain
+                .iter()
+                .flat_map(|c| &c.terrain)
+                .map(|t| (t.bounds(), hash_height_tile(t)))
+                .collect();
+            self.terrain = terrain;
         }
         for t in store.matching(&[ids.body, ids.collider, ids.transform], &[ids.character]) {
             let table = store.table(t);
@@ -381,11 +415,9 @@ impl NavCache {
                 self.by_tile.entry(t).or_default().push(i as u32);
             }
         }
-        let (solids, by_tile, terrain_hash) = (&self.solids, &self.by_tile, self.terrain_hash);
-        self.tiles.retain(|t, (hash, _)| {
-            let ids = by_tile.get(t).map_or(&[][..], |v| &v[..]);
-            *hash == hash_solids(ids.iter().map(|&i| &solids[i as usize])) ^ terrain_hash
-        });
+        let mut tiles = core::mem::take(&mut self.tiles);
+        tiles.retain(|&t, (key, _)| *key == self.key_of(t));
+        self.tiles = tiles;
     }
 
     /// The path from `from` to `to`: its waypoints after `from`, and
@@ -450,14 +482,23 @@ impl Surfaces for TileMap<'_> {
         let (t, i, j) = split(g);
         let c = &mut *self.cache;
         if !c.tiles.contains_key(&t) {
-            let ids = c.by_tile.get(&t).map_or(&[][..], |v| &v[..]);
-            let solids: Vec<Solid> = ids.iter().map(|&i| c.solids[i as usize]).collect();
-            let terrain: Vec<&HeightTile> =
-                c.terrain.iter().flat_map(|cell| &cell.terrain).collect();
-            let tile = Tile::build(t, &solids, &Terrain(&terrain), c.shape);
-            c.stats.tiles_built += 1;
-            c.tiles
-                .insert(t, (hash_solids(solids.iter()) ^ c.terrain_hash, tile));
+            let key = c.key_of(t);
+            // Baked with a cell from what reaches it now, or built.
+            let tile = match c.pool.take(t, key) {
+                Some(tile) => {
+                    c.stats.tiles_baked += 1;
+                    tile
+                }
+                None => {
+                    let ids = c.by_tile.get(&t).map_or(&[][..], |v| &v[..]);
+                    let solids: Vec<Solid> = ids.iter().map(|&i| c.solids[i as usize]).collect();
+                    let terrain: Vec<&HeightTile> =
+                        c.terrain.iter().flat_map(|cell| &cell.terrain).collect();
+                    c.stats.tiles_built += 1;
+                    Tile::build(t, &solids, &Terrain(&terrain), c.shape)
+                }
+            };
+            c.tiles.insert(t, (key, tile));
         }
         c.tiles[&t].1.at(i, j)
     }
@@ -536,6 +577,18 @@ impl GameWorld {
     /// What the nav server counted.
     pub fn nav_stats(&self) -> NavStats {
         self.nav.borrow().stats()
+    }
+
+    /// Has `cell` offer the nav tiles baked with it, in place of what it
+    /// offered before: a tile the server needs is taken from them when it
+    /// was built from what reaches it now.
+    pub fn offer_nav(&self, cell: super::StaticCellKey, tiles: &[crate::level::NavTile]) {
+        self.nav.borrow_mut().pool.offer(cell, tiles);
+    }
+
+    /// Has `cell` offer no nav tiles any more.
+    pub fn withdraw_nav(&self, cell: super::StaticCellKey) {
+        self.nav.borrow_mut().pool.withdraw(cell);
     }
 
     /// Finds the paths asked for and walks the agents of the regions that

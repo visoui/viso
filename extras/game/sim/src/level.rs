@@ -322,6 +322,13 @@ impl TileLayer {
 }
 
 impl StaticCell {
+    /// The nav tiles of this cell alone, for the default agent: what a bake
+    /// keeps with it, for a world it is resident in to take
+    /// ([`GameWorld::offer_nav`](crate::GameWorld::offer_nav)).
+    pub fn bake_nav(&self) -> Vec<NavTile> {
+        crate::world::nav::bake_nav(self, crate::world::NavAgentShape::default())
+    }
+
     /// The static cell of `items`, in order: each a box of its place and
     /// half extents, batched by the mesh it draws.
     pub fn of<'a>(items: impl IntoIterator<Item = &'a Bundle>) -> StaticCell {
