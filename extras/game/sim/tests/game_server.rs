@@ -355,3 +355,50 @@ fn shots_land_as_the_shooter_saw_them_at_100_and_200_ms() {
         );
     }
 }
+
+#[test]
+fn a_client_joining_late_takes_up_the_servers_world_and_plays_in_it() {
+    let mut net = Net::new(3, 1, 0);
+    // Client 1 is not there for the first two seconds.
+    let module = module(NetModel::Server);
+    let mut late = None;
+    for step in 0..360u64 {
+        if step == 120 {
+            late = Some(std::mem::replace(
+                &mut net.clients[1],
+                ClientSession::new(game(&module), ClientConfig::new(2, 1)).expect("a client"),
+            ));
+            net.server.rejoin(1);
+            // A new connection: nothing of the old one's in flight.
+            net.up[1].queue.clear();
+            net.down[1].queue.clear();
+        }
+        hold(
+            &mut net.clients[0],
+            if step < 100 { &[Key::D] } else { &[] },
+        );
+        hold(
+            &mut net.clients[1],
+            if (150..250).contains(&step) {
+                &[Key::W]
+            } else {
+                &[]
+            },
+        );
+        net.step();
+    }
+    drop(late);
+    let server = net.server.game();
+    let c = &net.clients[1];
+    assert!(c.tick() > net.server.tick(), "it runs ahead");
+    for (a, b) in heroes(c.game()).into_iter().zip(heroes(server)) {
+        let (p, q) = (
+            c.game().world().position(a).unwrap(),
+            server.world().position(b).unwrap(),
+        );
+        assert!((p - q).length() < 1e-3, "{p:?} {q:?}");
+    }
+    // It moved its hero once it was in.
+    let hero = heroes(server)[1];
+    assert!(server.world().position(hero).unwrap().z > 7.0);
+}

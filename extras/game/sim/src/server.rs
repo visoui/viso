@@ -174,6 +174,10 @@ impl ServerSession {
         &self.game
     }
 
+    pub fn config(&self) -> ServerConfig {
+        self.config
+    }
+
     pub fn stats(&self) -> ServerStats {
         self.stats
     }
@@ -301,9 +305,8 @@ impl ServerSession {
             .seats
             .get_mut(player as usize)
             .ok_or(PacketError::Peer(player))?;
-        if let Some(a) = acked {
-            seat.acked = Some(seat.acked.map_or(a, |s| s.max(a)));
-        }
+        // The state it has: a client that joined again has none.
+        seat.acked = acked;
         seat.heard = seat.heard.max(first + count as u64);
         let known = seat.end();
         if seat.inputs.is_empty() && first > known {
@@ -317,6 +320,22 @@ impl ServerSession {
             seat.inputs.extend(new.take(room as usize));
         }
         Ok(())
+    }
+
+    /// Seats a new client as `player`: what the server knew of the last one
+    /// there is dropped, its next state sent whole, and the player held on
+    /// its last input until the new one's inputs arrive.
+    ///
+    /// # Panics
+    ///
+    /// If `player` is no player of the game.
+    pub fn rejoin(&mut self, player: u32) {
+        let tick = self.tick();
+        let seat = &mut self.seats[player as usize];
+        seat.start = tick;
+        seat.inputs.clear();
+        seat.acked = None;
+        seat.heard = tick;
     }
 
     /// `look` at the game as it was at the boundary of `tick`, one of the
@@ -595,6 +614,14 @@ impl ClientSession {
         // The server's world, carried forward by the inputs kept.
         let now = self.tick();
         self.game.restore(&snapshot);
+        if now <= tick {
+            // A client joining late, or one that fell behind: the inputs it
+            // kept were for ticks the server has run; its own start here.
+            self.inputs.clear();
+            self.start = tick;
+            self.acked = self.acked.max(tick);
+            self.adjusted.clear();
+        }
         for _ in tick..now {
             self.run_tick();
             self.stats.replayed += 1;
