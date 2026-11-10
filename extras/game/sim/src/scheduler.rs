@@ -448,7 +448,7 @@ impl Scheduler {
             epoch: 0,
             query_calls: 0,
         };
-        game.load_rebind();
+        game.load_settings();
         Ok(game)
     }
 
@@ -1683,6 +1683,10 @@ impl Scheduler {
             }
             self.set_rebind(rebind);
         }
+        let volumes = self.stage.borrow_mut().take_volume_change();
+        if let (Some(volumes), Some(persist)) = (volumes, &mut self.persist) {
+            persist.store_blob(VOLUME_KEY, volumes_to_text(volumes).into_bytes());
+        }
     }
 
     /// The player's own bindings over the package's.
@@ -1705,6 +1709,21 @@ impl Scheduler {
             let text = self.rebind.to_text(&schema.actions);
             persist.store_blob(REBIND_KEY, text.into_bytes());
         }
+    }
+
+    /// Takes the player's settings the game kept, if it persists: the
+    /// bindings and the volumes.
+    fn load_settings(&mut self) {
+        let volumes = self
+            .persist
+            .as_mut()
+            .and_then(|p| p.load_blob(VOLUME_KEY))
+            .and_then(|blob| String::from_utf8(blob).ok())
+            .map(|text| volumes_from_text(&text));
+        if let Some(volumes) = volumes {
+            self.stage.borrow_mut().load_volumes(volumes);
+        }
+        self.load_rebind();
     }
 
     /// Takes the bindings the player kept, if the game persists.
@@ -1990,6 +2009,7 @@ impl Scheduler {
 
     /// [`take_profile`](Self::take_profile) carrying only the names added
     /// since the last take, for a profile handed on tick by tick.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn take_profile_new(&mut self) -> TickProfile {
         self.profiler
             .as_mut()
@@ -2892,9 +2912,46 @@ fn holds_closure(value: &Value) -> bool {
     }
 }
 
-/// The module's input schema, or the default `InputAction` set's.
 /// Where the player's bindings persist.
 const REBIND_KEY: &str = "viso::input::rebind";
+/// Where the buses' volumes are kept.
+const VOLUME_KEY: &str = "viso::audio::volume";
+
+/// The keys a game keeps the player's settings under, beside its
+/// `@persist` states: a host that loads keys ahead loads these too.
+pub const SETTINGS_KEYS: [&str; 2] = [REBIND_KEY, VOLUME_KEY];
+
+/// The volumes as text, a line a bus set below full: `music 0.5`.
+fn volumes_to_text(volumes: [f32; 5]) -> String {
+    let mut out = String::new();
+    for (i, gain) in volumes.iter().enumerate() {
+        if *gain != 1.0 {
+            out.push_str(crate::kit::Bus::VARIANTS[i]);
+            out.push(' ');
+            out.push_str(&format!("{gain}"));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The volumes `text` keeps, full where it names none or no bus.
+fn volumes_from_text(text: &str) -> [f32; 5] {
+    let mut volumes = crate::kit::DEFAULT_VOLUMES;
+    for line in text.lines() {
+        let mut words = line.split_ascii_whitespace();
+        let (Some(name), Some(gain)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let bus = crate::kit::Bus::VARIANTS.iter().position(|b| *b == name);
+        if let (Some(bus), Ok(gain)) = (bus, gain.parse::<f32>())
+            && gain.is_finite()
+        {
+            volumes[bus] = gain.clamp(0.0, 1.0);
+        }
+    }
+    volumes
+}
 
 /// `schema` with `rebind` over its bindings.
 fn rebound(schema: &InputSchema, rebind: &Rebind) -> InputSchema {
@@ -2907,6 +2964,7 @@ fn rebound(schema: &InputSchema, rebind: &Rebind) -> InputSchema {
     }
 }
 
+/// The module's input schema, or the default `InputAction` set's.
 fn input_schema(module: &Module) -> Cow<'_, InputSchema> {
     module
         .input()

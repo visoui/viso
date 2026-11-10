@@ -73,6 +73,8 @@ pub enum AssetFormat {
     Mkv,
     /// A glTF 2.0 model: a binary `.glb`, or a `.gltf` document.
     Gltf,
+    /// A RIFF WAVE sound: integer PCM or float samples.
+    Wav,
 }
 
 /// How an asset draws.
@@ -87,6 +89,8 @@ pub enum AssetKind {
     /// A 3D model a scene draws: meshes, materials, a node hierarchy and its
     /// animations.
     Model,
+    /// Sound samples a player mixes; it draws nothing.
+    Audio,
 }
 
 impl AssetFormat {
@@ -106,6 +110,9 @@ impl AssetFormat {
         }
         if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
             return Some(AssetFormat::WebP);
+        }
+        if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+            return Some(AssetFormat::Wav);
         }
         if is_avif(bytes) {
             return Some(AssetFormat::Avif);
@@ -158,6 +165,7 @@ impl AssetFormat {
                 AssetKind::Video
             }
             AssetFormat::Gltf => AssetKind::Model,
+            AssetFormat::Wav => AssetKind::Audio,
             _ => AssetKind::Raster,
         }
     }
@@ -179,6 +187,7 @@ impl AssetFormat {
             AssetFormat::WebM => "WebM",
             AssetFormat::Mkv => "Matroska",
             AssetFormat::Gltf => "glTF",
+            AssetFormat::Wav => "WAV",
         }
     }
 }
@@ -278,7 +287,7 @@ mod tests {
         assert_eq!(sniff(b"GIF89a\x01\x00"), Some(AssetFormat::Gif));
         assert_eq!(sniff(b"GIF87a"), Some(AssetFormat::Gif));
         assert_eq!(sniff(b"RIFF\x10\0\0\0WEBPVP8L"), Some(AssetFormat::WebP));
-        assert_eq!(sniff(b"RIFF\x10\0\0\0WAVEfmt "), None);
+        assert_eq!(sniff(b"RIFF\x10\0\0\0WAVEfmt "), Some(AssetFormat::Wav));
         assert_eq!(
             sniff(b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf"),
             Some(AssetFormat::Avif)
@@ -344,5 +353,7 @@ mod tests {
         );
         assert_eq!(sniff(b"{\"name\":\"not a model\"}"), None);
         assert_eq!(AssetFormat::Gltf.kind(), AssetKind::Model);
+        assert_eq!(sniff(b"RIFF\x24\0\0\0WAVEfmt "), Some(AssetFormat::Wav));
+        assert_eq!(AssetFormat::Wav.kind(), AssetKind::Audio);
     }
 }

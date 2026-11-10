@@ -10,7 +10,7 @@ use crate::assets::{AssetIssue, AssetUse};
 use crate::ast::{AstNode, Expr};
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::Ty;
-use crate::resolve::prelude::{image_record, model_record, svg_record, video_record};
+use crate::resolve::prelude::{image_record, model_record, sound_record, svg_record, video_record};
 use crate::syntax::SyntaxNode;
 use viso_schema::resource::{AssetFormat, AssetKind, ResourceId, normalize_path};
 
@@ -35,11 +35,12 @@ pub(crate) fn asset_record(format: AssetFormat) -> crate::resolve::SymbolId {
         AssetKind::Vector => svg_record(),
         AssetKind::Video => video_record(),
         AssetKind::Model => model_record(),
+        AssetKind::Audio => sound_record(),
     }
 }
 
 impl InferCx<'_> {
-    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset`, `VideoAsset` or `ModelAsset` by the
+    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset`, `VideoAsset`, `ModelAsset` or `SoundAsset` by the
     /// format of the file `path` names, which must be a string literal under `assets/`.
     pub(super) fn check_asset(&mut self, args: &[Expr], node: &SyntaxNode) -> Ty {
         let [arg] = args else {

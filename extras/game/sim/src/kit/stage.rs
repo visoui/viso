@@ -16,8 +16,8 @@ use alloc::vec::Vec;
 use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
 use super::particles::{Particles, Sprite};
-use super::synth::{Cue, Sound};
-use super::{Particle, Sfx, Wave};
+use super::synth::{Cue, MixCue, Sound, sfx_seconds};
+use super::{Bus, Particle, Sfx, Wave};
 use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -25,6 +25,17 @@ use viso_behavior::native::Vec3;
 
 /// The most cues waiting; more are dropped until the host drains them.
 pub const MAX_CUES: usize = 64;
+/// The most sounds following entities at once; more play where they start.
+pub const MAX_FOLLOWS: usize = 64;
+/// The distance past [`HEARING`] at which a positioned sound is fully
+/// muffled, in metres.
+const MUFFLE_FAR: f32 = 64.0;
+/// Seconds a music track takes to come in and to go.
+const MUSIC_FADE: f32 = 1.0;
+/// Seconds a sound stopped with its entity takes to go.
+const GONE_FADE: f32 = 0.05;
+/// The buses' volumes before the player sets any.
+pub const DEFAULT_VOLUMES: [f32; 5] = [1.0; 5];
 /// The distance within which a positioned sound plays at full gain, in
 /// metres; past it the gain falls off with distance.
 const HEARING: f32 = 8.0;
@@ -199,6 +210,28 @@ pub enum RebindCue {
     Reset,
 }
 
+/// The buses' volumes, full until set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Volumes([f32; 5]);
+
+impl Default for Volumes {
+    fn default() -> Volumes {
+        Volumes(DEFAULT_VOLUMES)
+    }
+}
+
+/// A sound following an entity: started where the entity is drawn at the
+/// end of the frame it was cued in, then moved with it each frame.
+#[derive(Debug, Clone, Copy)]
+struct Follow {
+    key: u32,
+    on: EntityId,
+    sound: Sound,
+    /// Seconds it has left to sound; infinite while looped.
+    left: f32,
+    started: bool,
+}
+
 /// What the Kit's Presentation commands produce.
 #[derive(Debug, Clone, Default)]
 pub struct Stage {
@@ -206,6 +239,15 @@ pub struct Stage {
     camera: Camera,
     particles: Particles,
     cues: Vec<Cue>,
+    mixes: Vec<MixCue>,
+    follows: Vec<Follow>,
+    next_key: u32,
+    /// The key of the music playing, 0 for none.
+    music: u32,
+    volumes: Volumes,
+    volumes_changed: bool,
+    /// The seconds each bank clip lasts, by resource id, sorted.
+    clip_seconds: Vec<(u64, f32)>,
     rumble: Option<RumbleCue>,
     lights: Vec<HeldLight>,
     bars: Vec<HeldBar>,
@@ -537,25 +579,191 @@ impl Stage {
     /// what `kit.sound` and `kit.sound_at` do, and what the presentation
     /// does for a sound an animation cues.
     pub fn sound(&mut self, sfx: Sfx, at: Option<Vec3>) {
-        let (gain, pan) = at.map_or((1.0, 0.0), |at| self.placed(at));
-        self.cue(Cue {
-            sound: Sound::Sfx(sfx),
-            gain,
-            pan,
-        });
+        self.place_cue(Sound::Sfx(sfx), Bus::Sfx, at);
     }
 
     pub(super) fn tone(&mut self, wave: Wave, from: f32, to: f32, seconds: f32) {
-        self.cue(Cue {
-            sound: Sound::Tone {
+        self.cue(Cue::new(
+            Sound::Tone {
                 wave,
                 from,
                 to,
                 seconds,
             },
-            gain: 1.0,
-            pan: 0.0,
+            Bus::Sfx,
+        ));
+    }
+
+    /// Cues the bank clip of resource `clip` on the effects bus, placed at
+    /// `at` when given.
+    pub fn play(&mut self, clip: u64, at: Option<Vec3>) {
+        let sound = Sound::Clip {
+            id: clip,
+            looped: false,
+            fade: 0.0,
+        };
+        self.place_cue(sound, Bus::Sfx, at);
+    }
+
+    /// Plays `sound` where entity `on` is drawn, following it until it ends
+    /// — a looped one until [`silence`](Self::silence) or the entity goes.
+    pub fn play_on(&mut self, on: EntityId, sound: Sound) {
+        let seconds = match sound {
+            Sound::Sfx(sfx) => sfx_seconds(sfx),
+            Sound::Tone { seconds, .. } => seconds,
+            Sound::Clip { looped: true, .. } => f32::INFINITY,
+            Sound::Clip { id, .. } => self.clip_seconds(id),
+        };
+        if self.follows.len() >= MAX_FOLLOWS {
+            return;
+        }
+        let key = self.key();
+        self.follows.push(Follow {
+            key,
+            on,
+            sound,
+            left: seconds,
+            started: false,
         });
+    }
+
+    /// Stops the sounds following entity `on`.
+    pub fn silence(&mut self, on: EntityId) {
+        let mut stops = Vec::new();
+        self.follows.retain(|f| {
+            if f.on != on {
+                return true;
+            }
+            if f.started {
+                stops.push(f.key);
+            }
+            false
+        });
+        for key in stops {
+            self.mix(MixCue::Stop {
+                key,
+                seconds: GONE_FADE,
+            });
+        }
+    }
+
+    /// Plays the bank clip of resource `clip` looped on the music bus,
+    /// fading the music playing out as it fades in.
+    pub fn music(&mut self, clip: u64) {
+        self.stop_music();
+        let key = self.key();
+        self.music = key;
+        self.cue(Cue {
+            key,
+            ..Cue::new(
+                Sound::Clip {
+                    id: clip,
+                    looped: true,
+                    fade: MUSIC_FADE,
+                },
+                Bus::Music,
+            )
+        });
+    }
+
+    /// Fades the music playing out.
+    pub fn stop_music(&mut self) {
+        if self.music != 0 {
+            let key = core::mem::take(&mut self.music);
+            self.mix(MixCue::Stop {
+                key,
+                seconds: MUSIC_FADE,
+            });
+        }
+    }
+
+    /// Plays `bus` at `gain` of its sounds' own level, kept where the game
+    /// persists.
+    pub fn set_volume(&mut self, bus: Bus, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if self.volumes.0[bus as usize] == gain {
+            return;
+        }
+        self.volumes.0[bus as usize] = gain;
+        self.volumes_changed = true;
+        self.mix(MixCue::Volume { bus, gain });
+    }
+
+    /// Each bus's volume, the master first, as [`Bus`] orders them.
+    pub fn volumes(&self) -> [f32; 5] {
+        self.volumes.0
+    }
+
+    /// Sets every bus's volume, as a game's stored ones are: the audio
+    /// thread is told, and nothing is to be stored.
+    pub fn load_volumes(&mut self, volumes: [f32; 5]) {
+        for (i, &gain) in volumes.iter().enumerate() {
+            if let Some(bus) = Bus::from_index(i as i64) {
+                self.set_volume(bus, gain);
+            }
+        }
+        self.volumes_changed = false;
+    }
+
+    /// The volumes, once after each change a hook made.
+    pub fn take_volume_change(&mut self) -> Option<[f32; 5]> {
+        core::mem::take(&mut self.volumes_changed).then_some(self.volumes.0)
+    }
+
+    /// Tells the stage how long each bank clip lasts, by resource id, so a
+    /// clip following an entity follows it to its end.
+    pub fn set_clip_seconds(&mut self, mut seconds: Vec<(u64, f32)>) {
+        seconds.sort_unstable_by_key(|&(id, _)| id);
+        self.clip_seconds = seconds;
+    }
+
+    fn clip_seconds(&self, id: u64) -> f32 {
+        self.clip_seconds
+            .binary_search_by_key(&id, |&(k, _)| k)
+            .map_or(0.0, |at| self.clip_seconds[at].1)
+    }
+
+    /// The changes to what sounds since the last drain, applied after the
+    /// cues of the same drain.
+    pub fn mixes(&self) -> &[MixCue] {
+        &self.mixes
+    }
+
+    /// Takes the changes, in issue order.
+    pub fn drain_mixes(&mut self) -> alloc::vec::Drain<'_, MixCue> {
+        self.mixes.drain(..)
+    }
+
+    /// The sounds following entities.
+    pub fn following(&self) -> usize {
+        self.follows.len()
+    }
+
+    /// Cues `sound` on `bus`, placed at `at` when given.
+    fn place_cue(&mut self, sound: Sound, bus: Bus, at: Option<Vec3>) {
+        let (gain, pan, muffle) = at.map_or((1.0, 0.0, 0.0), |at| self.placed(at));
+        self.cue(Cue {
+            gain,
+            pan,
+            muffle,
+            ..Cue::new(sound, bus)
+        });
+    }
+
+    /// A fresh voice key, never 0.
+    fn key(&mut self) -> u32 {
+        self.next_key = self.next_key.wrapping_add(1).max(1);
+        self.next_key
+    }
+
+    fn mix(&mut self, mix: MixCue) {
+        if self.mixes.len() < MAX_CUES {
+            self.mixes.push(mix);
+        }
     }
 
     /// Asks for a rumble, replacing one not yet taken.
@@ -639,6 +847,41 @@ impl Stage {
         self.sockets.retain(|s| {
             world.interpolated(s.on, alpha).is_some() && world.interpolated(s.to, alpha).is_some()
         });
+        // A sound on an entity starts where the entity is drawn and moves
+        // with it; it stops when the entity goes.
+        let mut follows = core::mem::take(&mut self.follows);
+        follows.retain_mut(|f| {
+            let Some(at) = world.interpolated(f.on, alpha) else {
+                if f.started {
+                    self.mix(MixCue::Stop {
+                        key: f.key,
+                        seconds: GONE_FADE,
+                    });
+                }
+                return false;
+            };
+            let (gain, pan, muffle) = self.placed(at);
+            if f.started {
+                self.mix(MixCue::Place {
+                    key: f.key,
+                    gain,
+                    pan,
+                    muffle,
+                });
+                f.left -= dt;
+            } else {
+                f.started = true;
+                self.cue(Cue {
+                    gain,
+                    pan,
+                    muffle,
+                    key: f.key,
+                    ..Cue::new(f.sound, Bus::Sfx)
+                });
+            }
+            f.left > 0.0
+        });
+        self.follows = follows;
     }
 
     /// Starts over, as a rebuilt world does: no rig, particle, cue, rumble,
@@ -647,6 +890,21 @@ impl Stage {
         self.camera.reset();
         self.particles.clear();
         self.cues.clear();
+        // The sounds on entities go with them; the music plays on.
+        let started: Vec<u32> = self
+            .follows
+            .iter()
+            .filter(|f| f.started)
+            .map(|f| f.key)
+            .collect();
+        self.follows.clear();
+        self.mixes.retain(|m| matches!(m, MixCue::Volume { .. }));
+        for key in started {
+            self.mix(MixCue::Stop {
+                key,
+                seconds: GONE_FADE,
+            });
+        }
         self.rumble = None;
         self.lights.clear();
         self.bars.clear();
@@ -664,13 +922,14 @@ impl Stage {
     }
 
     /// The gain and pan of a sound at `at` heard from the camera.
-    fn placed(&self, at: Vec3) -> (f32, f32) {
+    /// The gain, pan and muffling of a sound at `at` against the camera.
+    fn placed(&self, at: Vec3) -> (f32, f32, f32) {
         let view = self.camera.view();
         let sub = |a: Vec3, b: Vec3| [a.x - b.x, a.y - b.y, a.z - b.z];
         let to = sub(at, view.eye);
         let distance = to.iter().map(|c| c * c).sum::<f32>().sqrt();
         if !distance.is_finite() || distance <= f32::EPSILON {
-            return (1.0, 0.0);
+            return (1.0, 0.0, 0.0);
         }
         let forward = sub(view.target, view.eye);
         let up = view.up.to_array();
@@ -685,6 +944,10 @@ impl Stage {
         } else {
             0.0
         };
-        ((HEARING / distance).min(1.0), (pan * PAN).clamp(-1.0, 1.0))
+        (
+            (HEARING / distance).min(1.0),
+            (pan * PAN).clamp(-1.0, 1.0),
+            ((distance - HEARING) / MUFFLE_FAR).clamp(0.0, 1.0),
+        )
     }
 }

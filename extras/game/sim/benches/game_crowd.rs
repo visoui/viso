@@ -146,7 +146,7 @@ fn bench(c: &mut Criterion) {
                 }
             }
         }
-        by.sort_by(|a, b| b.1.cmp(&a.1));
+        by.sort_by_key(|entry| core::cmp::Reverse(entry.1));
         let count = profile.ticks.len().max(1) as u64;
         let total = profile.ticks.iter().map(|t| t.nanos).sum::<u64>() / count;
         let spans: Vec<String> = by

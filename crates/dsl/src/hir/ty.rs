@@ -520,6 +520,7 @@ impl Ty {
             // A class of types, not one: derive checks match it by kind.
             SchemaTy::UnitEnum => Ty::Unknown,
             SchemaTy::ModelAsset => Ty::named(crate::resolve::prelude::model_record()),
+            SchemaTy::SoundAsset => Ty::named(crate::resolve::prelude::sound_record()),
         }
     }
 

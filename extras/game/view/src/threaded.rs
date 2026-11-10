@@ -100,12 +100,15 @@ impl PersistStore for Mailbox {
 }
 
 impl Mailbox {
-    /// Loads the `@persist` keys of `module` not loaded yet from `store`.
+    /// Loads the `@persist` keys of `module`, and the player's settings,
+    /// not loaded yet from `store`.
     fn preload(&self, module: &Module, store: &mut SharedStore) {
         let mut loaded = self.loaded.lock().unwrap_or_else(|p| p.into_inner());
-        for slot in module.systems().iter().flat_map(|s| s.persist.iter()) {
-            if !loaded.contains_key(&*slot.key) {
-                loaded.insert(slot.key.to_string(), store.load(&slot.key));
+        let keys = module.systems().iter().flat_map(|s| s.persist.iter());
+        let keys = keys.map(|slot| &*slot.key).chain(viso_game::SETTINGS_KEYS);
+        for key in keys {
+            if !loaded.contains_key(key) {
+                loaded.insert(key.to_owned(), store.load(key));
             }
         }
     }

@@ -474,6 +474,7 @@ pub fn asset(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             AssetKind::Vector => quote! { Vector },
             AssetKind::Video => quote! { Video },
             AssetKind::Model => quote! { Model },
+            AssetKind::Audio => quote! { Audio },
         };
         Ok(quote! {{
             #overlay

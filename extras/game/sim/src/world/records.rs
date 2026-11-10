@@ -54,6 +54,7 @@ pub(crate) const FIELD_TYPES: &[SchemaTy] = &[
     SchemaTy::U64,
     SchemaTy::UnitEnum,
     SchemaTy::ModelAsset,
+    SchemaTy::SoundAsset,
 ];
 
 /// The field kind of the field type at `index` of [`FIELD_TYPES`].
@@ -74,7 +75,7 @@ fn kind_of(index: u8) -> Option<FieldKind> {
         // A payload-free enum: its variant's index.
         12 => FieldKind::U32,
         // An asset handle: its resource id.
-        13 => FieldKind::Asset,
+        13 | 14 => FieldKind::Asset,
         _ => return None,
     })
 }

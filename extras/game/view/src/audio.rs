@@ -12,10 +12,12 @@ pub use viso_game::{AudioFault, AudioLink, AudioStatus};
 pub use viso_platform::audio::{AudioError, AudioFormat, AudioOutput};
 
 use crate::session::{GameAudioDevice, StartedAudio};
+use std::sync::Arc;
 use viso_behavior::Module;
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::Natives;
-use viso_game::kit::{Cue, Synth, plays_sound};
+
+use viso_game::kit::{AudioCue, BankSlot, ClipBank, Cue, MixCue, Synth, plays_sound};
 use viso_game::{AudioHost, AudioSwap, RealtimeSender, has_audio_systems, realtime_queue};
 
 /// The sound cues waiting for the audio thread at most; more are dropped.
@@ -29,7 +31,11 @@ pub struct GameAudio {
     /// What swaps the audio systems the device runs; `None` when it runs
     /// none and only plays the Kit's sounds.
     swap: Option<AudioSwap>,
-    cues: RealtimeSender<Cue>,
+    cues: RealtimeSender<AudioCue>,
+    /// Where a bank of clips waits for the device, and every bank handed
+    /// to it the device may still hold: they are let go of here.
+    slot: Arc<BankSlot>,
+    banks: Vec<Arc<ClipBank>>,
 }
 
 impl GameAudio {
@@ -73,7 +79,9 @@ impl GameAudio {
             None => (None, None),
         };
         let swap = host.as_ref().map(AudioHost::swapper);
-        let (cues, queued) = realtime_queue::<Cue>(CUE_CAPACITY);
+        let (cues, queued) = realtime_queue::<AudioCue>(CUE_CAPACITY);
+        let slot = Arc::new(BankSlot::default());
+        let taken = Arc::clone(&slot);
         let mut synth = Synth::new(format.sample_rate as f32);
         let channels = format.channels;
         output.start(move |block| {
@@ -81,12 +89,22 @@ impl GameAudio {
                 Some(host) => host.render(block),
                 None => block.fill(0.0),
             }
+            if let Some(bank) = taken.take() {
+                synth.set_bank(bank);
+            }
             while let Some(cue) = queued.pop() {
-                synth.play(&cue);
+                synth.apply(&cue);
             }
             synth.render_planar(block, channels);
         })?;
-        Ok(Some((GameAudio { output, swap, cues }, link)))
+        let audio = GameAudio {
+            output,
+            swap,
+            cues,
+            slot,
+            banks: Vec::new(),
+        };
+        Ok(Some((audio, link)))
     }
 
     /// What the device renders.
@@ -119,10 +137,26 @@ impl GameAudioDevice for GameAudio {
         if let Some(swap) = &self.swap {
             swap.collect();
         }
+        // A bank only this side holds, but the newest, the device let go of.
+        let last = self.banks.len().saturating_sub(1);
+        let mut i = 0;
+        self.banks.retain(|bank| {
+            i += 1;
+            i - 1 == last || Arc::strong_count(bank) > 1
+        });
     }
 
     fn play(&mut self, cue: Cue) {
-        self.cues.push(cue);
+        self.cues.push(AudioCue::Play(cue));
+    }
+
+    fn mix(&mut self, cue: MixCue) {
+        self.cues.push(AudioCue::Mix(cue));
+    }
+
+    fn set_bank(&mut self, bank: Arc<ClipBank>) {
+        self.slot.publish(&bank);
+        self.banks.push(bank);
     }
 
     fn pause(&mut self) -> bool {

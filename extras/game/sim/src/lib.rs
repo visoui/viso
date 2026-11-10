@@ -93,6 +93,9 @@ mod physics;
 mod plugin;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 mod pool;
+#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+#[path = "pool_inline.rs"]
+mod pool;
 pub mod profile;
 pub mod quick;
 #[cfg(feature = "dsl")]
@@ -106,6 +109,9 @@ pub mod schedule;
 mod scheduler;
 mod server;
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod sim_thread;
+#[cfg(all(feature = "std", target_arch = "wasm32"))]
+#[path = "sim_thread_none.rs"]
 mod sim_thread;
 mod snapshot;
 pub mod storage;
@@ -154,12 +160,13 @@ pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
 pub use scene::{MAX_SCATTER, Scatter, Scene, SceneKey};
 pub use scheduler::{
     CellCounts, CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker,
-    MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, Scheduler, SystemFault,
+    MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, SETTINGS_KEYS, Scheduler,
+    SystemFault,
 };
 pub use server::{
     ClientConfig, ClientSession, ClientStats, ServerConfig, ServerSession, ServerStats,
 };
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(feature = "std")]
 pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};
 pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};

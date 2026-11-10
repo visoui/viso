@@ -115,6 +115,16 @@ pub(crate) fn model_record() -> SymbolId {
     })
 }
 
+/// The prelude record of a sound asset, which only `asset("…")` makes.
+pub(crate) fn sound_record() -> SymbolId {
+    fingerprint(SymbolIdentity {
+        package: PRELUDE_MODULE,
+        module_path: PRELUDE_MODULE,
+        kind: SymbolKind::Record,
+        decl_path: "SoundAsset",
+    })
+}
+
 /// The prelude record of a video asset, which only `asset("…")` makes.
 pub(crate) fn video_record() -> SymbolId {
     fingerprint(SymbolIdentity {
@@ -221,6 +231,7 @@ mod tests {
             "SvgAsset",
             "VideoAsset",
             "ModelAsset",
+            "SoundAsset",
             "ImageFit",
         ] {
             assert!(names.contains(&expected), "missing {expected}");
@@ -231,5 +242,6 @@ mod tests {
         assert!(types.contains(&("SvgAsset", svg_record())));
         assert!(types.contains(&("VideoAsset", video_record())));
         assert!(types.contains(&("ModelAsset", model_record())));
+        assert!(types.contains(&("SoundAsset", sound_record())));
     }
 }

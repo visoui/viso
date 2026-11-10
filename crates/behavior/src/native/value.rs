@@ -134,6 +134,32 @@ impl NativeValue for ModelRef {
     }
 }
 
+/// A sound asset a native takes or returns ([`SchemaTy::SoundAsset`]): the
+/// resource id of the file `asset("….wav")` named, its path's hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SoundRef(pub u64);
+
+impl NativeValue for SoundRef {
+    const TY: SchemaTy = SchemaTy::SoundAsset;
+
+    fn from_value(value: &Value) -> Option<SoundRef> {
+        let Value::Agg(asset) = value else {
+            return None;
+        };
+        match &asset.fields[..] {
+            [Value::Int(id)] => Some(SoundRef(id.cast_unsigned())),
+            _ => None,
+        }
+    }
+
+    fn into_value(self) -> Value {
+        Value::Agg(crate::Agg::new(
+            0,
+            alloc::vec![Value::Int(self.0.cast_signed())].into(),
+        ))
+    }
+}
+
 /// A value of a generic native's type parameter `I` ([`SchemaTy::Generic`]),
 /// untyped: the compiler checked it against the call's type argument.
 #[derive(Debug, Clone)]

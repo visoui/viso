@@ -301,6 +301,7 @@ impl Profiler {
     /// since: what a profile handed on tick by tick carries, to
     /// [`append`](TickProfile::append) to the ones before. No name is copied
     /// twice.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn take_new(&mut self) -> TickProfile {
         let first = self.sent;
         self.sent = self.names.len();

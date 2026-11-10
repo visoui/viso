@@ -279,6 +279,7 @@ impl Scheduler {
 
     /// Forgets what was shown, so the next [`show`](Self::show) sets every
     /// system's states: after the instances were replaced.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn forget_shown(&mut self) {
         if let Some(shown) = &mut self.shown {
             shown.states.clear();

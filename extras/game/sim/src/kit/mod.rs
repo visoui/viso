@@ -27,6 +27,7 @@
 
 pub mod anim;
 pub mod camera;
+pub mod clip;
 mod particles;
 mod stage;
 pub(crate) mod steer;
@@ -40,8 +41,8 @@ use core::cell::RefCell;
 
 use super::world::{BodyKind, Bundle, EntityId, GameWorld, Tag};
 use viso_behavior::native::{
-    Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj, Ticks,
-    Vec3,
+    Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj,
+    SoundRef, Ticks, Vec3,
 };
 use viso_behavior::schema_enum;
 
@@ -50,13 +51,14 @@ pub use anim::{
     When,
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
+pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, Sprite};
 pub use stage::{
-    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_LABELS,
-    MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim, StageAnimator, StageBar, StageLabel,
-    StageLight, StageSocket,
+    AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
+    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
+    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
-pub use synth::{Cue, MAX_VOICES, Sound, Synth};
+pub use synth::{AudioCue, Cue, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
 pub use terrain::{Sculpt, Terrain};
 
 use steer::{Chase, Control, Patrol, Wander};
@@ -101,6 +103,13 @@ schema_enum! {
         Powerup = "powerup", Explode = "explode", Click = "click", Step = "step",
         Squeak = "squeak", Roar = "roar", Bark = "bark", Moo = "moo",
         Clank = "clank", Whip = "whip",
+    }
+}
+
+schema_enum! {
+    /// A mixer bus: a sound plays on one, at its volume and the master's.
+    Bus = "viso::game::kit::Bus" {
+        Master = "master", Sfx = "sfx", Music = "music", Ui = "ui", Voice = "voice",
     }
 }
 
@@ -228,7 +237,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 41] = [
+static KIT_METHODS: [NativeFunction; 50] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -479,6 +488,51 @@ static KIT_METHODS: [NativeFunction; 41] = [
         Ok(())
     })
     .presentation(),
+    viso_behavior::native!(action "sound_on" |_cx, this: Obj<Kit>, id: EntityId, sfx: Sfx| -> () {
+        this.stage().play_on(id, Sound::Sfx(sfx));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "play" |_cx, this: Obj<Kit>, sound: SoundRef| -> () {
+        this.stage().play(sound.0, None);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "play_at" |_cx, this: Obj<Kit>, sound: SoundRef, at: Vec3| -> () {
+        this.stage().play(sound.0, Some(at));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "play_on" |_cx, this: Obj<Kit>, id: EntityId, sound: SoundRef| -> () {
+        this.stage().play_on(id, Sound::Clip { id: sound.0, looped: false, fade: 0.0 });
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "loop_on" |_cx, this: Obj<Kit>, id: EntityId, sound: SoundRef| -> () {
+        this.stage().play_on(id, Sound::Clip { id: sound.0, looped: true, fade: 0.05 });
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "silence" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().silence(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "music" |_cx, this: Obj<Kit>, sound: SoundRef| -> () {
+        this.stage().music(sound.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "stop_music" |_cx, this: Obj<Kit>| -> () {
+        this.stage().stop_music();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "volume" |_cx, this: Obj<Kit>, bus: Bus, gain: f64| -> () {
+        this.stage().set_volume(bus, amount("volume", gain)?.min(1.0));
+        Ok(())
+    })
+    .presentation(),
     viso_behavior::native!(action "beep" |_cx, this: Obj<Kit>, wave: Wave, from_hz: f64, to_hz: f64, seconds: f64| -> () {
         this.stage().tone(wave, from_hz as f32, to_hz as f32, seconds as f32);
         Ok(())
@@ -615,6 +669,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Particle", Particle::VARIANTS),
         NativeType::enumeration("Sfx", Sfx::VARIANTS),
         NativeType::enumeration("Wave", Wave::VARIANTS),
+        NativeType::enumeration("Bus", Bus::VARIANTS),
     ],
     traits: &[],
     derives: &[],
@@ -623,10 +678,16 @@ pub static KIT: NativeLibrary = NativeLibrary {
 };
 
 /// The Kit methods that cue a sound.
-const SOUND_METHODS: [&str; 3] = [
+const SOUND_METHODS: [&str; 9] = [
     "viso::game::kit::Kit::sound",
     "viso::game::kit::Kit::sound_at",
+    "viso::game::kit::Kit::sound_on",
     "viso::game::kit::Kit::beep",
+    "viso::game::kit::Kit::play",
+    "viso::game::kit::Kit::play_at",
+    "viso::game::kit::Kit::play_on",
+    "viso::game::kit::Kit::loop_on",
+    "viso::game::kit::Kit::music",
 ];
 
 /// Whether `module` calls a Kit method that cues a sound, so a host opens

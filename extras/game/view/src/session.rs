@@ -34,7 +34,7 @@ use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Module, Value, Vm};
 use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
-use viso_game::kit::Cue;
+use viso_game::kit::{ClipBank, Cue, MixCue, decode_wav};
 use viso_game::{
     AudioLink, Clock, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap,
     Rebuild, Scheduler, SystemFault, has_audio_systems,
@@ -42,7 +42,7 @@ use viso_game::{
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
 use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
-use viso_ui::resource::{AssetKind, ResourceId};
+use viso_ui::resource::{AssetFormat, AssetKind, ResourceId};
 use viso_ui::{
     Asset, AssetBytes, AssetSource, FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue,
 };
@@ -89,6 +89,17 @@ pub trait GameAudioDevice {
     /// block on. Default: nothing plays.
     fn play(&mut self, cue: Cue) {
         let _ = cue;
+    }
+
+    /// Applies `cue`, a change to what sounds, after the cues handed on
+    /// with it. Default: nothing plays.
+    fn mix(&mut self, cue: MixCue) {
+        let _ = cue;
+    }
+
+    /// Plays clips from `bank` from now on. Default: nothing plays.
+    fn set_bank(&mut self, bank: Arc<ClipBank>) {
+        let _ = bank;
     }
 }
 
@@ -478,6 +489,33 @@ impl GameSession {
                 Err(at) => self.assets.insert(at, (id, bytes)),
             }
         }
+        self.give_sounds();
+    }
+
+    /// Decodes the WAV assets the view ships into the clips the game plays,
+    /// handing them to the device and their lengths to the stage.
+    fn give_sounds(&mut self) {
+        let mut clips = Vec::new();
+        for (id, bytes) in &self.assets {
+            if AssetFormat::sniff(bytes) != Some(AssetFormat::Wav) {
+                continue;
+            }
+            match decode_wav(bytes) {
+                Ok(clip) => clips.push((id.0, clip)),
+                Err(why) => queue_fault(format!(
+                    "a sound asset ({:016x}) does not play: {why}",
+                    id.0
+                )),
+            }
+        }
+        if clips.is_empty() {
+            return;
+        }
+        let seconds = clips.iter().map(|(id, c)| (*id, c.seconds())).collect();
+        self.shown_mut().stage_mut().set_clip_seconds(seconds);
+        if let Some(audio) = &mut self.audio {
+            audio.set_bank(Arc::new(ClipBank::new(clips)));
+        }
     }
 
     /// The model asset of resource `id`, when the view ships its bytes.
@@ -715,6 +753,7 @@ impl GameSession {
             self.shown_mut().attach_audio(link);
         }
         self.audio = Some(device);
+        self.give_sounds();
     }
 
     /// Hands the sounds the game cued since the last frame to the device,
@@ -725,10 +764,15 @@ impl GameSession {
             Game::Thread(threaded) => threaded.sim.presenter_mut(),
         };
         let mut stage = shown.stage_mut();
-        let cues = stage.drain_cues();
         match &mut self.audio {
-            Some(audio) => cues.for_each(|cue| audio.play(cue)),
-            None => cues.for_each(drop),
+            Some(audio) => {
+                stage.drain_cues().for_each(|cue| audio.play(cue));
+                stage.drain_mixes().for_each(|cue| audio.mix(cue));
+            }
+            None => {
+                stage.drain_cues().for_each(drop);
+                stage.drain_mixes().for_each(drop);
+            }
         }
     }
 

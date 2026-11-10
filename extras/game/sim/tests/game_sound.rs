@@ -1,0 +1,268 @@
+//! Sampled sound end to end: a game names WAV files with `asset("….wav")`,
+//! plays them once, on an entity and as looped music, and sets a bus's
+//! volume; the stage cues them, follows the entity as it moves and goes,
+//! keeps the volume where the game persists, and a synthesizer playing
+//! the decoded clips sounds them.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use viso_behavior::persist::{MemoryStore, Persist};
+use viso_behavior::{Budget, Module, Vm};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hir::TargetProfile;
+use viso_game::Scheduler;
+use viso_game::kit::{
+    AudioCue, Bus, ClipBank, MixCue, Sound, Synth, clip::encode_wav16, decode_wav,
+};
+
+const GAME: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FrameUpdate, FixedFrame, RenderFrame};
+import viso::game::{Bundle, EntityId};
+import viso::game::kit::Bus;
+import viso::math::Vec3F32;
+
+export system Sounds implements Startup + FixedUpdate + FrameUpdate {
+    state car: List<EntityId> = [];
+    state ticks = 0;
+    @local state started = false;
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(80.0f32, 1.0f32, 80.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        let size = Vec3F32::new(0.8f32, 1.8f32, 0.8f32);
+        car = [cx.spawn(Bundle::character(size).at(Vec3F32::new(0.0f32, 0.9f32, 6.0f32)))];
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+        if ticks < 120 {
+            frame.physics.walk(car[0], 6.0f32, 0.0f32);
+        }
+        if ticks == 150 {
+            frame.world.despawn(car[0]);
+        }
+    }
+
+    action frame_update(frame: RenderFrame) {
+        if !started {
+            started = true;
+            frame.kit.music(asset("sounds/hum.wav"));
+            frame.kit.play(asset("sounds/hit.wav"));
+            frame.kit.loop_on(car[0], asset("sounds/hum.wav"));
+            frame.kit.volume(Bus::music, 0.5);
+        }
+    }
+}
+"#;
+
+fn module() -> Rc<Module> {
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [
+            ("sounds/hum.wav".to_owned(), AssetFormat::Wav),
+            ("sounds/hit.wav".to_owned(), AssetFormat::Wav),
+        ],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(GAME, &origin, viso_game::natives(), profile);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = compiled.behavior.bytecode().expect("bytecode");
+    Rc::new(module.with_tick_rate(60).expect("a tick rate"))
+}
+
+fn game(module: &Rc<Module>, store: &MemoryStore) -> Scheduler {
+    let mut vm = Vm::new(module.clone(), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    vm.services_mut().insert(Persist::new(store.clone()));
+    Scheduler::new(vm).expect("a game")
+}
+
+fn id(path: &str) -> u64 {
+    viso_dsl::assets::ResourceId::of(path).0
+}
+
+/// The clips the view would decode from its assets: a 220 Hz hum of a
+/// second and a tenth of a second of noise.
+fn bank() -> Arc<ClipBank> {
+    let hum: Vec<f32> = (0..22050)
+        .map(|i| (i as f32 * 220.0 / 22050.0 * std::f32::consts::TAU).sin() * 0.5)
+        .collect();
+    let hit: Vec<f32> = (0..2205)
+        .map(|i| if i % 7 < 3 { 0.4 } else { -0.4 })
+        .collect();
+    let clip = |samples: &[f32]| decode_wav(&encode_wav16(22050, 1, samples)).expect("a clip");
+    Arc::new(ClipBank::new([
+        (id("sounds/hum.wav"), clip(&hum)),
+        (id("sounds/hit.wav"), clip(&hit)),
+    ]))
+}
+
+/// Drains the stage into `synth`, as the device does a frame, and renders
+/// the frame's sixtieth of a second.
+fn drain(game: &mut Scheduler, synth: &mut Synth) -> (Vec<Sound>, Vec<MixCue>) {
+    let mut stage = game.stage_mut();
+    let cues: Vec<_> = stage.drain_cues().collect();
+    let mixes: Vec<_> = stage.drain_mixes().collect();
+    for cue in &cues {
+        synth.apply(&AudioCue::Play(*cue));
+    }
+    for mix in &mixes {
+        synth.apply(&AudioCue::Mix(*mix));
+    }
+    let mut block = vec![0.0; 800 * 2];
+    synth.render(&mut block, 2);
+    (cues.iter().map(|c| c.sound).collect(), mixes)
+}
+
+fn energy(synth: &mut Synth) -> f32 {
+    let mut out = vec![0.0; 800 * 2];
+    synth.render(&mut out, 2);
+    out.iter().map(|s| s * s).sum()
+}
+
+#[test]
+fn clips_play_follow_their_entity_and_keep_the_volume() {
+    let module = module();
+    let store = MemoryStore::default();
+    let mut game = game(&module, &store);
+    let lengths = bank()
+        .get(id("sounds/hit.wav"))
+        .map(|c| vec![(id("sounds/hit.wav"), c.seconds())])
+        .unwrap();
+    game.stage_mut().set_clip_seconds(lengths);
+    let mut synth = Synth::new(48000.0);
+    synth.set_bank(bank());
+
+    // The first frame cues the music, the hit and the loop on the car, and
+    // sets the music bus.
+    game.frame(1.0 / 60.0);
+    let (sounds, mixes) = drain(&mut game, &mut synth);
+    let hum = id("sounds/hum.wav");
+    assert!(sounds.contains(&Sound::Clip {
+        id: hum,
+        looped: true,
+        fade: 1.0
+    }));
+    assert!(sounds.contains(&Sound::Clip {
+        id: id("sounds/hit.wav"),
+        looped: false,
+        fade: 0.0
+    }));
+    assert_eq!(
+        sounds
+            .iter()
+            .filter(|s| matches!(s, Sound::Clip { id, looped: true, .. } if *id == hum))
+            .count(),
+        2,
+        "the music and the loop on the car"
+    );
+    assert!(mixes.contains(&MixCue::Volume {
+        bus: Bus::Music,
+        gain: 0.5
+    }));
+    assert_eq!(game.stage().following(), 1);
+    assert_eq!(synth.voices(), 3);
+    assert!(energy(&mut synth) > 1.0, "the clips sound");
+    assert_eq!(
+        store.get("viso::audio::volume").map(String::from_utf8),
+        Some(Ok("music 0.5\n".to_owned()))
+    );
+
+    // As the car drives off the loop on it is moved: quieter and more
+    // muffled the farther it gets.
+    let mut placed = Vec::new();
+    for _ in 0..110 {
+        game.frame(1.0 / 60.0);
+        let (_, mixes) = drain(&mut game, &mut synth);
+        placed.extend(mixes.into_iter().filter_map(|m| match m {
+            MixCue::Place { gain, muffle, .. } => Some((gain, muffle)),
+            _ => None,
+        }));
+    }
+    assert!(placed.len() > 100, "{} moves", placed.len());
+    let (first, last) = (placed[0], placed[placed.len() - 1]);
+    assert!(
+        last.0 < first.0,
+        "it fades with distance: {first:?} {last:?}"
+    );
+    assert!(last.1 >= first.1);
+
+    // The car goes; the loop on it stops, the music plays on.
+    for _ in 0..60 {
+        game.frame(1.0 / 60.0);
+        let (_, mixes) = drain(&mut game, &mut synth);
+        if mixes.iter().any(|m| matches!(m, MixCue::Stop { .. })) {
+            break;
+        }
+    }
+    assert_eq!(game.stage().following(), 0);
+    for _ in 0..4 {
+        energy(&mut synth);
+    }
+    assert_eq!(synth.voices(), 1, "only the music");
+
+    // The next run starts at the volume kept, and tells the audio thread.
+    let mut next = game_again(&module, &store);
+    assert_eq!(next.stage().volumes()[Bus::Music as usize], 0.5);
+    let mut fresh = Synth::new(48000.0);
+    let (_, mixes) = drain(&mut next, &mut fresh);
+    assert!(mixes.contains(&MixCue::Volume {
+        bus: Bus::Music,
+        gain: 0.5
+    }));
+}
+
+fn game_again(module: &Rc<Module>, store: &MemoryStore) -> Scheduler {
+    game(module, store)
+}
+
+#[test]
+fn a_wav_asset_is_a_sound_asset_and_plays_only_as_one() {
+    // A WAV is typed `SoundAsset`; a model's place does not take it.
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let catalog = Rc::new(AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("sounds/hum.wav".to_owned(), AssetFormat::Wav)],
+    ));
+    let compile = |body: &str| {
+        let source = format!(
+            "import viso::game::{{FrameUpdate, RenderFrame}};\n\
+             export system S implements FrameUpdate {{\n\
+                 action frame_update(frame: RenderFrame) {{ {body} }}\n\
+             }}\n"
+        );
+        let profile = TargetProfile {
+            assets: Some(catalog.clone()),
+            ..TargetProfile::default()
+        };
+        compile_file_for(&source, &origin, viso_game::natives(), profile)
+            .errors()
+            .count()
+    };
+    assert_eq!(
+        compile("let s: SoundAsset = asset(\"sounds/hum.wav\"); frame.kit.play(s);"),
+        0
+    );
+    assert!(compile("let m: ModelAsset = asset(\"sounds/hum.wav\");") > 0);
+    assert!(
+        compile("let s = SoundAsset { resource: 1 };") > 0,
+        "only `asset` makes one"
+    );
+}
