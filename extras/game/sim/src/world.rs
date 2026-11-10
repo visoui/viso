@@ -1416,6 +1416,39 @@ impl GameWorld {
         f(&mut self.store.borrow_mut())
     }
 
+    /// Spawns `bundle` when the running Simulation hook commits: what a
+    /// plugin's natives do to make the entities of the components it owns.
+    ///
+    /// # Errors
+    ///
+    /// Outside a Simulation hook.
+    pub fn spawn_parts<B: crate::storage::Bundle>(
+        &self,
+        bundle: B,
+    ) -> Result<EntityId, NativeError> {
+        let writer = self.writer()?;
+        self.with_commands(writer, |c| Ok(c.spawn(bundle)))
+    }
+
+    /// Gives `id` a `T` of `value`, in place of its own, when the running
+    /// Simulation hook commits.
+    ///
+    /// # Errors
+    ///
+    /// Outside a Simulation hook.
+    pub fn insert<T: Component>(&self, id: EntityId, value: T) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        self.with_commands(writer, |c| {
+            c.insert(id, value);
+            Ok(())
+        })
+    }
+
+    /// `id`'s `T`, as the world holds it now.
+    pub fn get<T: Component>(&self, id: EntityId) -> Option<T> {
+        self.store.borrow().get::<T>(id).copied()
+    }
+
     /// Whether `id` names a live entity.
     pub fn is_alive(&self, id: EntityId) -> bool {
         self.store.borrow().contains(id)

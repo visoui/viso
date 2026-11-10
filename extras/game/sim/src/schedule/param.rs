@@ -104,6 +104,18 @@ pub unsafe trait SystemParam {
 /// The item a parameter type gives a run.
 pub type ParamItem<'w, 's, P> = <P as SystemParam>::Item<'w, 's>;
 
+// SAFETY: it reads nothing of the store: the run itself, its tick.
+unsafe impl SystemParam for Run {
+    type State = ();
+    type Item<'w, 's> = Run;
+
+    fn init(_: &mut Store, _: &mut Access) {}
+
+    unsafe fn fetch<'w, 's>(_: &'s mut (), _: &'w Store, run: &Run) -> Run {
+        *run
+    }
+}
+
 // SAFETY: the query's access is its data's and filter's.
 unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Query<'_, '_, D, F> {
     type State = QueryState<D, F>;

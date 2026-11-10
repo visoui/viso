@@ -97,6 +97,7 @@ mod pool;
 #[path = "pool_inline.rs"]
 mod pool;
 pub mod procgen;
+pub mod race;
 pub mod profile;
 pub mod quick;
 #[cfg(feature = "dsl")]
