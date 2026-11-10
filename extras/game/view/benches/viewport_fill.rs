@@ -105,6 +105,7 @@ fn cell(cx: i32, cz: i32) -> Arc<StaticCell> {
         .map(|i| {
             let (u, v) = ((i % 45) as f32 * 0.7, (i / 45) as f32 * 0.7);
             StaticBox {
+                one_way: false,
                 at: [cx as f32 * CELL + 0.5 + u, 0.5, cz as f32 * CELL + 0.5 + v],
                 half: [0.3, 0.5, 0.3],
             }

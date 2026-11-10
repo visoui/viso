@@ -1,7 +1,7 @@
 // Moonmint: the game. Bramble Hollow seen side on, drawn from one sprite
 // sheet — a floor, mossy ledges and hedges at either side, lit by
-// lanterns — where mints fall from the moon. Pip runs and
-// jumps to catch them; a mint left too long sours into a Grumble that
+// lanterns — where mints fall from the moon. Pip runs and jumps to catch
+// them, up through the ledges from below and onto their tops; a mint left too long sours into a Grumble that
 // roams the ledges, and from the third night wisps drift across the sky.
 // Landing on either pops it; touching one any other way costs a lantern.
 // Three lanterns, then dawn.
@@ -111,20 +111,20 @@ const HOLLOW: Scene = Scene::new()
     .tiles(SHEET.layer(-2), Vec3F32::new(-20.0f32, 0.0f32, 0.0f32), 1.0f32, [
         "gggggggggggggggggggggggggggggggggggggggg",
         "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
-    ], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(-4.5f32, 7.5f32, 0.0f32), 1.0f32, ["ijjjjjjjk"], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "")
-    .tiles(SHEET.layer(-2), Vec3F32::new(-3.0f32, 14.5f32, 0.0f32), 1.0f32, ["ijjjjk"], "")
+    ], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 4.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-4.5f32, 7.5f32, 0.0f32), 1.0f32, ["ijjjjjjjk"], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-16.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(9.0f32, 11.0f32, 0.0f32), 1.0f32, ["ijjjjjk"], "", "")
+    .tiles(SHEET.layer(-2), Vec3F32::new(-3.0f32, 14.5f32, 0.0f32), 1.0f32, ["ijjjjk"], "", "")
     .tiles(SHEET.layer(-1), Vec3F32::new(-20.0f32, 20.0f32, 0.0f32), 2.0f32, [
         "mm", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll",
-    ], "")
+    ], "", "")
     .tiles(SHEET.layer(-1), Vec3F32::new(16.0f32, 20.0f32, 0.0f32), 2.0f32, [
         "mm", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll", "ll",
-    ], "")
-    .tiles(SHEET.layer(-3), Vec3F32::new(-12.0f32, 1.0f32, 0.0f32), 1.0f32, ["n...n......n..........n...n"], "")
+    ], "", "")
+    .tiles(SHEET.layer(-3), Vec3F32::new(-12.0f32, 1.0f32, 0.0f32), 1.0f32, ["n...n......n..........n...n"], "", "")
 
 // The floor and the ledges, lowest first.
 fn ledges() -> List<Ledge> {
@@ -273,7 +273,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         for l in ledges() {
             if l.top > 0.0 {
                 let size = Vec3F32::new((l.half * 2.0) as F32, 0.6f32, 4.0f32)
-                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::hidden).tag(Tag::Ground))
+                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::hidden).one_way().tag(Tag::Ground))
             }
         }
         // Trees, rocks and a flag behind the playfield, touching nothing.
@@ -356,6 +356,12 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         match phase {
             Phase::Playing => {}
             _ => { return }
+        }
+        // Two Grumbles that bump into each other turn back.
+        let (a, b) = (event.first, event.second)
+        if event.world.has_tag(a, Tag::Grumble) && event.world.has_tag(b, Tag::Grumble) {
+            turn_back(a, b)
+            return
         }
         let id = match pip {
             Option::Some(id) => id
@@ -570,6 +576,16 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         foes.push(Foe { id: id, dir: dir, wisp: true, home: home, born: frame.tick() })
         frame.kit.emit(id, Particle::fire)
         frame.kit.sound(Sfx::zap)
+    }
+
+    // Foes `a` and `b` turn to walk the other way.
+    action turn_back(a: EntityId, b: EntityId) {
+        let mut kept: List<Foe> = []
+        for f in foes {
+            let dir = if f.id == a || f.id == b { -f.dir } else { f.dir }
+            kept.push(Foe { id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
+        }
+        foes = kept
     }
 
     // The Grumbles walk their ledges, turning at the hedges and hopping now

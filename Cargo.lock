@@ -3210,6 +3210,7 @@ name = "viso-example-game2d"
 version = "0.0.0"
 dependencies = [
  "viso",
+ "viso-game-rigid",
  "viso-game-view",
  "viso-image",
 ]

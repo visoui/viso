@@ -52,6 +52,8 @@ pub(crate) struct Bodies {
     pub(crate) vel: Vec<[f32; 3]>,
     /// Each body's collider friction.
     pub(crate) friction: Vec<f32>,
+    /// Whether its collider is one-way.
+    pub(crate) one_way: Vec<bool>,
     /// The `walk` (x, z) and `jump` (y) the step consumes.
     pub(crate) push: Vec<[f32; 3]>,
     pub(crate) floor: Vec<bool>,
@@ -172,6 +174,7 @@ impl Bodies {
                 self.pos.push([0.0; 3]);
                 self.vel.push([0.0; 3]);
                 self.friction.push(0.0);
+                self.one_way.push(false);
                 self.push.push([0.0; 3]);
                 self.floor.push(false);
                 self.facing.push(FORWARD);
@@ -506,7 +509,13 @@ impl Bodies {
             };
             let (pos, half) = (at.to_array(), collider[r].half.to_array());
             let block = kind == BodyKind::Block || self.kind[s] == BodyKind::Block;
-            if block && (kind != self.kind[s] || pos != self.pos[s] || half != self.half[s]) {
+            let one_way = collider[r].one_way;
+            if block
+                && (kind != self.kind[s]
+                    || pos != self.pos[s]
+                    || half != self.half[s]
+                    || one_way != self.one_way[s])
+            {
                 self.statics_changed = true;
                 self.changed_blocks.push(s as u32);
             }
@@ -518,6 +527,7 @@ impl Bodies {
             self.tags[s] = tags.map_or(0, |t| t[r].bits);
             self.vel[s] = velocity.map_or([0.0; 3], |v| v[r].linear.to_array());
             self.friction[s] = collider[r].friction;
+            self.one_way[s] = one_way;
             let (push, floor) = character.map_or(([0.0; 3], false), |c| {
                 let c = &c[r];
                 ([c.walk.x, c.jump, c.walk.z], c.on_floor)

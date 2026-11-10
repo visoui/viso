@@ -5,7 +5,8 @@
 //! Each character of a row names one tile: `0`–`9`, then `a`–`z`, then
 //! `A`–`Z` are the sheet's cells 0 to 61, read along its rows from the top
 //! left; `.` and a space are no tile. The characters of `solid` are the
-//! tiles that collide: a run of them along a row is one box.
+//! tiles that collide, those of `one_way` the tiles that stop only what
+//! comes down onto them: a run of either along a row is one box.
 
 use alloc::format;
 use alloc::string::String;
@@ -38,7 +39,8 @@ fn cell_of(c: char) -> Result<Option<u16>, NativeError> {
 /// The tilemap of `rows`, cells of `sheet` `size` metres across, its top
 /// left corner at `corner`, standing in the `x`–`y` plane or `lying` in
 /// the `x`–`z` one: its tile layer, then a box for each run of `solid`
-/// tiles along a row, as deep as a tile across (high, lying).
+/// tiles along a row and a one-way box for each run of `one_way` ones, as
+/// deep as a tile across (high, lying).
 ///
 /// # Errors
 ///
@@ -51,6 +53,7 @@ pub fn tilemap(
     size: f32,
     rows: &[String],
     solid: &str,
+    one_way: &str,
     lying: bool,
 ) -> Result<Vec<SceneItem>, NativeError> {
     if !(size.is_finite() && size > 0.0) || !corner.to_array().iter().all(|v| v.is_finite()) {
@@ -66,6 +69,15 @@ pub fn tilemap(
     }
     let cells = u32::from(sheet.cols) * u32::from(sheet.rows);
     let solid: Vec<char> = solid.chars().collect();
+    let one_way: Vec<char> = one_way.chars().collect();
+    // What a tile is to a body: nothing (0), solid (1) or one-way (2).
+    let stops = |ch: char| -> Result<u8, NativeError> {
+        Ok(match cell_of(ch)? {
+            None => 0,
+            Some(_) if one_way.contains(&ch) => 2,
+            Some(_) => u8::from(solid.contains(&ch)),
+        })
+    };
     let mut layer = TileLayer {
         sheet,
         corner: corner.to_array(),
@@ -75,8 +87,9 @@ pub fn tilemap(
     };
     let mut boxes = Vec::new();
     for (r, row) in rows.iter().enumerate() {
-        // The run of solid tiles open along the row: its first column.
-        let mut run: Option<usize> = None;
+        // The run of tiles that stop open along the row: its first column
+        // and what they are.
+        let mut run: Option<(usize, u8)> = None;
         for (c, ch) in row.chars().chain([' ']).enumerate() {
             if let Some(cell) = cell_of(ch)? {
                 if u32::from(cell) >= cells {
@@ -86,14 +99,15 @@ pub fn tilemap(
                 }
                 layer.tiles.push([c as u16, r as u16, cell]);
             }
-            let hard = solid.contains(&ch) && cell_of(ch)?.is_some();
-            match (hard, run) {
-                (true, None) => run = Some(c),
-                (false, Some(first)) => {
-                    boxes.push(solid_run(&layer, first, c, r));
-                    run = None;
-                }
-                _ => {}
+            let stop = stops(ch)?;
+            if let Some((first, kind)) = run
+                && kind != stop
+            {
+                boxes.push(solid_run(&layer, first, c, r, kind == 2));
+                run = None;
+            }
+            if run.is_none() && stop != 0 {
+                run = Some((c, stop));
             }
         }
     }
@@ -104,8 +118,8 @@ pub fn tilemap(
 }
 
 /// The box of the solid tiles from column `first` to before `end` of row
-/// `row`, drawn as nothing.
-fn solid_run(layer: &TileLayer, first: usize, end: usize, row: usize) -> Bundle {
+/// `row`, drawn as nothing; `one_way`, stopping only what comes down on it.
+fn solid_run(layer: &TileLayer, first: usize, end: usize, row: usize, one_way: bool) -> Bundle {
     let s = layer.size;
     let along = (end - first) as f32 * s;
     let [x, y, z] = layer.corner;
@@ -116,9 +130,10 @@ fn solid_run(layer: &TileLayer, first: usize, end: usize, row: usize) -> Bundle 
     } else {
         ([cx, y - r, z], [along, s, s])
     };
-    Bundle::new(BodyKind::Block, Vec3::from_array(size))
+    let b = Bundle::new(BodyKind::Block, Vec3::from_array(size))
         .at(Vec3::from_array(at))
-        .model(Model::Hidden)
+        .model(Model::Hidden);
+    if one_way { b.one_way() } else { b }
 }
 
 #[cfg(test)]
@@ -137,34 +152,43 @@ mod tests {
             sheet,
             Vec3::new(-2.0, 3.0, 0.0),
             1.0,
-            &rows(&["..a.", "0011", "1.f1"]),
-            "01",
+            &rows(&["..a.", "0011", "1.f1", "2233"]),
+            "012",
+            "3",
             false,
         )
         .unwrap();
         let SceneItem::Tiles(layer) = &items[0] else {
             panic!("the layer first");
         };
-        assert_eq!(layer.tiles.len(), 8);
+        assert_eq!(layer.tiles.len(), 12);
         assert_eq!(layer.tiles[0], [2, 0, 10]);
         assert_eq!(layer.centre(2, 0), [0.5, 2.5, 0.0]);
         let boxes: Vec<_> = items[1..]
             .iter()
             .map(|i| {
                 let b = i.bundle().unwrap();
-                (b.placed().unwrap(), b.half_extents().unwrap(), b.drawn_as())
+                (
+                    b.placed().unwrap(),
+                    b.half_extents().unwrap(),
+                    b.drawn_as(),
+                    b.is_one_way(),
+                )
             })
             .collect();
-        // Row 1 is one run of four; row 2 two runs of one, the `f` not solid.
+        // Row 1 is one run of four; row 2 two runs of one, the `f` not
+        // solid; row 3 a solid run of two, then a one-way one.
         assert_eq!(
             boxes,
             [
-                ([0.0, 1.5, 0.0], [2.0, 0.5, 0.5], Model::Hidden),
-                ([-1.5, 0.5, 0.0], [0.5, 0.5, 0.5], Model::Hidden),
-                ([1.5, 0.5, 0.0], [0.5, 0.5, 0.5], Model::Hidden),
+                ([0.0, 1.5, 0.0], [2.0, 0.5, 0.5], Model::Hidden, false),
+                ([-1.5, 0.5, 0.0], [0.5, 0.5, 0.5], Model::Hidden, false),
+                ([1.5, 0.5, 0.0], [0.5, 0.5, 0.5], Model::Hidden, false),
+                ([-1.0, -0.5, 0.0], [1.0, 0.5, 0.5], Model::Hidden, false),
+                ([1.0, -0.5, 0.0], [1.0, 0.5, 0.5], Model::Hidden, true),
             ]
         );
-        let lying = tilemap(sheet, Vec3::ZERO, 2.0, &rows(&["11"]), "1", true).unwrap();
+        let lying = tilemap(sheet, Vec3::ZERO, 2.0, &rows(&["11"]), "1", "", true).unwrap();
         let b = lying[1].bundle().unwrap();
         assert_eq!(b.placed(), Some([2.0, 1.0, 1.0]));
     }
@@ -172,7 +196,7 @@ mod tests {
     #[test]
     fn a_bad_map_is_refused() {
         let sheet = Sprite::sheet(9, 2, 2);
-        let bad = |r: &[&str], size| tilemap(sheet, Vec3::ZERO, size, &rows(r), "", false);
+        let bad = |r: &[&str], size| tilemap(sheet, Vec3::ZERO, size, &rows(r), "", "", false);
         assert!(bad(&["0!"], 1.0).is_err(), "no such tile");
         assert!(bad(&["4"], 1.0).is_err(), "past the sheet's four cells");
         assert!(bad(&["0"], 0.0).is_err());

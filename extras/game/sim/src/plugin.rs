@@ -74,6 +74,33 @@ pub trait Plugin: 'static {
     fn fork(&self) -> Box<dyn Plugin>;
 }
 
+/// A boxed plugin is the plugin it holds: what a host keeps a list of.
+impl Plugin for Box<dyn Plugin> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn determinism(&self) -> Determinism {
+        (**self).determinism()
+    }
+
+    fn saves(&self) -> Saves {
+        (**self).saves()
+    }
+
+    fn natives(&self) -> &'static [&'static NativeLibrary] {
+        (**self).natives()
+    }
+
+    fn build(&self, game: &mut PluginBuild<'_>) {
+        (**self).build(game);
+    }
+
+    fn fork(&self) -> Box<dyn Plugin> {
+        (**self).fork()
+    }
+}
+
 /// What a world-starting step adds to each fresh store.
 pub(crate) type WorldInit = Rc<dyn Fn(&mut Store)>;
 

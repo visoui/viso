@@ -80,11 +80,11 @@ fn static_cells(cell: f32) -> Vec<((i32, i32), Arc<StaticCell>)> {
     for i in 0..100_000 {
         let at = [(i % 317) as f32, 0.0, (i / 317) as f32];
         let key = ((at[0] / cell).floor() as i32, (at[2] / cell).floor() as i32);
-        cells
-            .entry(key)
-            .or_default()
-            .boxes
-            .push(StaticBox { at, half: [0.5; 3] });
+        cells.entry(key).or_default().boxes.push(StaticBox {
+            one_way: false,
+            at,
+            half: [0.5; 3],
+        });
     }
     cells.into_iter().map(|(k, c)| (k, Arc::new(c))).collect()
 }

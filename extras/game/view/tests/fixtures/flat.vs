@@ -11,7 +11,7 @@ const ROOM: Scene = Scene::new()
         "........",
         "3......3",
         "00000000",
-    ], "0")
+    ], "0", "")
 
 system Stand implements Startup + FixedUpdate {
     action startup(cx: GameStart) {

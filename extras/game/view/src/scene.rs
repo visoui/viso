@@ -1935,6 +1935,7 @@ system Idle implements FixedUpdate {
         let cell = |n: usize| {
             let boxes = (0..n)
                 .map(|i| StaticBox {
+                    one_way: false,
                     at: [i as f32 * 2.0, 0.5, 0.0],
                     half: [0.5; 3],
                 })
@@ -2012,6 +2013,7 @@ system Idle implements FixedUpdate {
             let models = [Model::Tree, Model::Cube, Model::Rock];
             let boxes: Vec<StaticBox> = (0..12)
                 .map(|i| StaticBox {
+                    one_way: false,
                     at: [x + i as f32, 0.5, 3.0],
                     half: [0.4, 0.5, 0.4],
                 })
@@ -2126,6 +2128,7 @@ system Idle implements FixedUpdate {
             Some((0, 0)),
             Arc::new(StaticCell {
                 boxes: vec![StaticBox {
+                    one_way: false,
                     at: [0.0, -0.5, 0.0],
                     half: [8.0, 0.5, 8.0],
                 }],

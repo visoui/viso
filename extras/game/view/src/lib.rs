@@ -20,6 +20,7 @@ mod audio;
 mod capture;
 mod editor;
 mod flat;
+mod plugins;
 mod scene;
 mod session;
 mod sheet;
@@ -32,6 +33,7 @@ pub use audio::{
     AudioError, AudioFault, AudioFormat, AudioLink, AudioOutput, AudioStatus, GameAudio,
 };
 pub use editor::{Command, Editor, EditorPointer, PlacedEdit, Placement, Press};
+pub use plugins::install_plugin;
 pub use scene::{CellBudget, WorldScene, camera_of, game_viewport, take_viewport_edits};
 pub use session::{
     GameAudioDevice, GameAudioStart, GameReloadError, GameSession, HOST, StartedAudio,

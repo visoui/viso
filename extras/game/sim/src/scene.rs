@@ -349,12 +349,12 @@ static SCENE_METHODS: [NativeFunction; 14] = [
         this.with(crate::procgen::interior(at, size, rooms, seed.cast_unsigned())?.items)
     })
     .constant(),
-    viso_behavior::native!(fn "tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String| -> Obj<Scene> {
-        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, false)?)
+    viso_behavior::native!(fn "tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String, one_way: alloc::string::String| -> Obj<Scene> {
+        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, &one_way, false)?)
     })
     .constant(),
     viso_behavior::native!(fn "ground_tiles" |_cx, this: Obj<Scene>, sheet: Sprite, corner: Vec3, size: f32, rows: Vec<alloc::string::String>, solid: alloc::string::String| -> Obj<Scene> {
-        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, true)?)
+        this.with(crate::tilemap::tilemap(sheet, corner, size, &rows, &solid, "", true)?)
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

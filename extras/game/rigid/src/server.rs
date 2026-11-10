@@ -1,13 +1,16 @@
 //! [`Rigid`]: the Box3D world and what it knows of the game's entities.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::fmt;
+use std::rc::Rc;
 
 use viso_behavior::native::Determinism;
 use viso_box3d::body::{
-    body_get_angular_velocity, body_get_linear_velocity, body_get_transform, body_get_user_data,
-    body_get_world_point_velocity, body_set_angular_velocity, body_set_linear_velocity,
-    body_set_target_transform, body_set_transform, create_body, destroy_body,
+    body_get_angular_velocity, body_get_linear_velocity, body_get_shape_count, body_get_shapes,
+    body_get_transform, body_get_user_data, body_get_world_point_velocity,
+    body_set_angular_velocity, body_set_linear_velocity, body_set_target_transform,
+    body_set_transform, create_body, destroy_body,
 };
 use viso_box3d::hull::make_offset_box_hull;
 use viso_box3d::id::{BodyId, ShapeId};
@@ -15,14 +18,17 @@ use viso_box3d::math_functions::{self as b3, WorldTransform};
 use viso_box3d::mesh::create_mesh;
 use viso_box3d::mover::{clip_vector, solve_planes};
 use viso_box3d::physics_world::{
-    World, body_is_valid, create_world, world_cast_mover, world_cast_ray, world_cast_shape,
-    world_collide_mover, world_get_body_events, world_get_contact_events, world_get_sensor_events,
-    world_overlap_shape, world_step,
+    World, body_is_valid, create_world, shape_is_valid, world_cast_mover, world_cast_ray,
+    world_cast_shape, world_collide_mover, world_get_body_events, world_get_contact_events,
+    world_get_sensor_events, world_overlap_shape, world_set_pre_solve_callback, world_step,
 };
-use viso_box3d::shape::{create_hull_shape, create_mesh_shape, shape_get_body, shape_is_sensor};
+use viso_box3d::shape::{
+    create_hull_shape, create_mesh_shape, shape_are_pre_solve_events_enabled, shape_get_aabb,
+    shape_get_body, shape_is_sensor,
+};
 use viso_box3d::types::{
-    BodyType, Capsule, CollisionPlane, MeshDef, ShapeProxy, default_body_def, default_query_filter,
-    default_shape_def, default_world_def,
+    BodyType, Capsule, CollisionPlane, MeshDef, MotionLocks, ShapeProxy, default_body_def,
+    default_query_filter, default_shape_def, default_world_def,
 };
 use viso_box3d::world_fork::{world_load_state, world_save_state};
 use viso_game::storage::{ComponentId, Stamp, Store, TableView};
@@ -52,6 +58,66 @@ const MOVER_TOLERANCE: f32 = 0.01;
 /// How far below its feet a standing character looks for its floor besides
 /// the slope it walks, in metres.
 const MOVER_SNAP: f32 = 0.05;
+
+/// How far below a one-way shape's top what meets it may be and still be
+/// stopped by it, in metres: a character's feet at the start of a step, a
+/// rigid body's contact point.
+const ONE_WAY_SLACK: f32 = 0.05;
+
+/// How nearly straight up a contact with a one-way shape must push what
+/// stands on it, as the push's `y`.
+const ONE_WAY_UP: f32 = 0.7;
+
+/// The one-way shapes, by shape index, with the height of each one's top
+/// and whether its body moves (its top is found again every step). The
+/// world's pre-solve callback reads it to let through what does not come
+/// down onto a top; the mover reads it to walk through the same.
+#[derive(Debug, Default)]
+pub(crate) struct OneWays {
+    shapes: Vec<(ShapeId, f32, bool)>,
+}
+
+impl OneWays {
+    /// The top of `shape`, when it is one-way.
+    fn top(&self, shape: ShapeId) -> Option<f32> {
+        let i = self
+            .shapes
+            .binary_search_by_key(&shape.index1, |s| s.0.index1)
+            .ok()?;
+        let (id, top, _) = self.shapes[i];
+        (id == shape).then_some(top)
+    }
+
+    /// Notes `shape`, of a body that moves or not, its top at `top`.
+    fn add(&mut self, shape: ShapeId, top: f32, moving: bool) {
+        match self
+            .shapes
+            .binary_search_by_key(&shape.index1, |s| s.0.index1)
+        {
+            Ok(i) => self.shapes[i] = (shape, top, moving),
+            Err(i) => self.shapes.insert(i, (shape, top, moving)),
+        }
+    }
+}
+
+/// Has `world` let a contact with a one-way shape of `ways` through unless
+/// it pushes what meets the shape up off its top.
+fn let_through(world: &mut World, ways: &Rc<RefCell<OneWays>>) {
+    let ways = Rc::clone(ways);
+    world_set_pre_solve_callback(
+        world,
+        Some(Box::new(move |a, b, point, normal| {
+            let ways = ways.borrow();
+            // The normal points from `a` to `b`.
+            let (top, up) = match (ways.top(a), ways.top(b)) {
+                (Some(top), _) => (top, normal.y),
+                (None, Some(top)) => (top, -normal.y),
+                (None, None) => return true,
+            };
+            up >= ONE_WAY_UP && arr(point)[1] >= top - ONE_WAY_SLACK
+        })),
+    );
+}
 
 /// What a slide of the mover found: where it ended, the floor it stands on
 /// (the body and the point), and whether it met a wall.
@@ -186,8 +252,10 @@ pub struct Rigid {
     /// The characters touching each other after the last step, ascending.
     touching: Vec<(EntityId, EntityId)>,
     began: Vec<(EntityId, EntityId)>,
-    /// Scratch.
+    /// Scratch: the planes the mover meets, and those of them that are
+    /// floors (the plane, how upright, the body and the point).
     planes: Vec<CollisionPlane>,
+    floors: Vec<(usize, f32, BodyId, [f32; 3])>,
     now: Vec<(EntityId, EntityId)>,
     /// The child colliders, by their bodies' entity index, then in query
     /// order.
@@ -196,6 +264,10 @@ pub struct Rigid {
     geometry: Geometry,
     /// Where the children's bodies go this step.
     targets: Vec<(BodyId, WorldTransform)>,
+    /// Whether it steps a flat world in the `x`–`y` plane.
+    planar: bool,
+    /// The one-way shapes, shared with the world's pre-solve callback.
+    one_ways: Rc<RefCell<OneWays>>,
 }
 
 impl fmt::Debug for Rigid {
@@ -223,8 +295,11 @@ pub(crate) fn new_world() -> World {
 impl Rigid {
     /// A server with no body yet.
     pub fn new() -> Rigid {
+        let one_ways = Rc::default();
+        let mut world = new_world();
+        let_through(&mut world, &one_ways);
         Rigid {
-            world: new_world(),
+            world,
             entries: Vec::new(),
             live: Vec::new(),
             cells: Vec::new(),
@@ -243,12 +318,86 @@ impl Rigid {
             touching: Vec::new(),
             began: Vec::new(),
             planes: Vec::new(),
+            floors: Vec::new(),
             now: Vec::new(),
             parts: Vec::new(),
             part_rows: 0,
             geometry: Geometry::default(),
             targets: Vec::new(),
+            planar: false,
+            one_ways,
         }
+    }
+
+    /// A server for a flat world: every body moves in the `x`–`y` plane it
+    /// starts in and turns about `z` alone, as a side view's, and a
+    /// character walks along `x`.
+    pub fn planar() -> Rigid {
+        Rigid {
+            planar: true,
+            ..Rigid::new()
+        }
+    }
+
+    /// Whether it steps a flat world.
+    pub fn is_planar(&self) -> bool {
+        self.planar
+    }
+
+    /// Notes the one-way shapes of `body`, those its pre-solve events are
+    /// enabled for.
+    fn note_one_way(&mut self, body: BodyId, moving: bool) {
+        let n = body_get_shape_count(&self.world, body).max(0) as usize;
+        let mut shapes = vec![ShapeId::default(); n];
+        body_get_shapes(&self.world, body, &mut shapes);
+        let mut ways = self.one_ways.borrow_mut();
+        for shape in shapes {
+            if shape_are_pre_solve_events_enabled(&self.world, shape) {
+                ways.add(
+                    shape,
+                    shape_get_aabb(&self.world, shape).upper_bound.y,
+                    moving,
+                );
+            }
+        }
+    }
+
+    /// Finds the one-way shapes again after its world was replaced, and
+    /// has the world let through what they let through.
+    fn find_one_ways(&mut self) {
+        self.one_ways.borrow_mut().shapes.clear();
+        let_through(&mut self.world, &self.one_ways);
+        let bodies: Vec<(BodyId, bool)> = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|e| (e.body, e.kind != BodyKind::Block))
+            .chain(self.cells.iter().map(|c| (c.body, false)))
+            .collect();
+        for (body, moving) in bodies {
+            if body_is_valid(&self.world, body) {
+                self.note_one_way(body, moving);
+            }
+        }
+    }
+
+    /// Before a step: the tops of the moving one-way shapes where their
+    /// bodies are, and those gone forgotten.
+    fn move_one_ways(&mut self) {
+        let mut ways = self.one_ways.borrow_mut();
+        if ways.shapes.is_empty() {
+            return;
+        }
+        let world = &self.world;
+        ways.shapes.retain_mut(|(shape, top, moving)| {
+            if !shape_is_valid(world, *shape) {
+                return false;
+            }
+            if *moving {
+                *top = shape_get_aabb(world, *shape).upper_bound.y;
+            }
+            true
+        });
     }
 
     /// What it knows of the entities and the cells, for a save.
@@ -266,6 +415,7 @@ impl Rigid {
 
     /// After a load: the next sync reads every page against what it loaded.
     fn loaded(&mut self) {
+        self.find_one_ways();
         self.began.clear();
         self.order.clear();
         self.characters.clear();
@@ -309,6 +459,8 @@ impl Rigid {
     /// Drops every body: the next sync reads the world whole.
     fn clear(&mut self) {
         self.world = new_world();
+        self.one_ways.borrow_mut().shapes.clear();
+        let_through(&mut self.world, &self.one_ways);
         self.entries.clear();
         self.live.clear();
         self.cells.clear();
@@ -362,7 +514,7 @@ impl Rigid {
         }
         let mut shape_bits = [0; 10];
         shape_bits[..9].copy_from_slice(&collider_bits(collider));
-        shape_bits[9] = u32::from(body.bullet);
+        shape_bits[9] = u32::from(body.bullet) | u32::from(collider.one_way) << 1;
         let parts = parts_hash(self.parts_of(id.index()));
         let at = transform.at.to_array();
         let turn = [
@@ -443,6 +595,14 @@ impl Rigid {
         }
         def.is_bullet = body.bullet;
         def.user_data = data(id);
+        if self.planar && !child && matches!(kind, BodyKind::Dynamic | BodyKind::Kinematic) {
+            def.motion_locks = MotionLocks {
+                linear_z: true,
+                angular_x: true,
+                angular_y: true,
+                ..MotionLocks::default()
+            };
+        }
         self.remade = true;
         self.joints_stale = true;
         let made = create_body(&mut self.world, &def);
@@ -451,10 +611,14 @@ impl Rigid {
         shape.enable_sensor_events = kind != BodyKind::Block;
         shape.enable_contact_events = matches!(kind, BodyKind::Character | BodyKind::Dynamic);
         shape.user_data = data(id);
-        let surface = |shape: &mut viso_box3d::types::ShapeDef, c: &Collider| {
+        let stops = !matches!(kind, BodyKind::Character | BodyKind::Sensor);
+        let mut one_way = false;
+        let mut surface = |shape: &mut viso_box3d::types::ShapeDef, c: &Collider| {
             shape.density = c.density;
             shape.base_material.friction = c.friction;
             shape.base_material.restitution = c.bounce;
+            shape.enable_pre_solve_events = stops && c.one_way;
+            one_way |= shape.enable_pre_solve_events;
         };
         surface(&mut shape, collider);
         add_shape(
@@ -490,6 +654,9 @@ impl Rigid {
                 &shape,
                 Some(place),
             );
+        }
+        if one_way {
+            self.note_one_way(made, kind != BodyKind::Block);
         }
         let (walk, jump, floor_cos, step, on_floor) =
             character.map_or(([0.0; 3], 0.0, 0.0, 0.0, false), |c| {
@@ -551,7 +718,13 @@ impl Rigid {
                 }
                 let [hx, hy, hz] = b.half;
                 let hull = make_offset_box_hull(hx, hy, hz, v3(b.at));
-                create_hull_shape(&mut self.world, body, &shape, &hull);
+                shape.enable_pre_solve_events = b.one_way;
+                let made = create_hull_shape(&mut self.world, body, &shape, &hull);
+                if b.one_way {
+                    self.one_ways
+                        .borrow_mut()
+                        .add(made, b.at[1] + b.half[1], false);
+                }
             }
             // Its terrain as triangles in the world, split as the tile
             // splits them.
@@ -612,7 +785,13 @@ impl Rigid {
         let filter = default_query_filter();
         for _ in 0..MOVER_ROUNDS {
             self.planes.clear();
-            let (world, planes, now) = (&self.world, &mut self.planes, &mut self.now);
+            self.floors.clear();
+            let (world, planes, now, floors) = (
+                &self.world,
+                &mut self.planes,
+                &mut self.now,
+                &mut self.floors,
+            );
             let entries = &self.entries;
             let character = |t: EntityId| {
                 entries
@@ -621,21 +800,27 @@ impl Rigid {
                     .is_some_and(|e| e.id == t && e.kind == BodyKind::Character)
             };
             let at = out.at;
-            let (mut floor, mut wall) = (None, false);
-            let mut steepest = f32::NEG_INFINITY;
+            let mut wall = false;
+            let ways = self.one_ways.borrow();
+            let feet = at[1] + mover.center1.y - mover.radius;
             world_collide_mover(world, v3(at), mover, filter, &mut |shape, results| {
                 let other = shape_get_body(world, shape);
                 if other == body || shape_is_sensor(world, shape) {
                     return true;
                 }
+                // A one-way shape holds only feet on its top.
+                let one_way = ways.top(shape);
+                if one_way.is_some_and(|top| feet < top - ONE_WAY_SLACK) {
+                    return true;
+                }
                 for r in results {
+                    if one_way.is_some() && r.plane.normal.y < ONE_WAY_UP {
+                        continue;
+                    }
                     let mut plane = r.plane;
                     let up = plane.normal.y;
                     if up >= floor_cos {
-                        if up > steepest {
-                            steepest = up;
-                            floor = Some((other, arr(r.point)));
-                        }
+                        floors.push((planes.len(), up, other, arr(r.point)));
                         plane = b3::Plane {
                             normal: v3([0.0, 1.0, 0.0]),
                             offset: plane.offset / up,
@@ -659,11 +844,23 @@ impl Rigid {
                 }
                 true
             });
-            out.floor = floor.or(out.floor);
+            drop(ways);
             out.wall |= wall;
             let delta: [f32; 3] = core::array::from_fn(|k| target[k] - at[k]);
-            let solved = solve_planes(v3(delta), &mut self.planes);
-            let moved = self.cast_mover(body, mover, at, arr(solved.delta));
+            let mut solved = arr(solve_planes(v3(delta), &mut self.planes).delta);
+            // It stands on the steepest floor that held it up; one it moves
+            // away from, as it jumps, holds nothing.
+            let mut steepest = f32::NEG_INFINITY;
+            for &(i, up, other, point) in &self.floors {
+                if self.planes[i].push > 0.0 && up > steepest {
+                    steepest = up;
+                    out.floor = Some((other, point));
+                }
+            }
+            if self.planar {
+                solved[2] = 0.0;
+            }
+            let moved = self.cast_mover(body, mover, at, solved);
             for (at, d) in out.at.iter_mut().zip(moved) {
                 *at += d;
             }
@@ -684,10 +881,16 @@ impl Rigid {
         delta: [f32; 3],
     ) -> [f32; 3] {
         let entries = &self.entries;
+        let ways = self.one_ways.borrow();
+        let feet = from[1] + mover.center1.y - mover.radius;
         let mut keep = |shape: ShapeId| {
             let other = shape_get_body(&self.world, shape);
             if other == body || shape_is_sensor(&self.world, shape) {
                 return false;
+            }
+            // A one-way shape stops only feet coming down onto its top.
+            if let Some(top) = ways.top(shape) {
+                return delta[1] < 0.0 && feet >= top - ONE_WAY_SLACK;
             }
             // Characters push each other softly, through the planes.
             let them = entity(body_get_user_data(&self.world, other));
@@ -732,20 +935,23 @@ impl Rigid {
             let e_ground = e.ground;
             let mut speed = e.speed;
             speed[0] = e.walk[0];
-            speed[2] = e.walk[2];
+            speed[2] = if self.planar { 0.0 } else { e.walk[2] };
             if standing {
                 speed[1] = 0.0;
             } else {
                 speed[1] += e.jump - GRAVITY * dt;
             }
             // What it stands on moves it along.
-            let carry = match e.ground {
+            let mut carry = match e.ground {
                 Some((ground, point)) if e.on_floor && body_is_valid(&self.world, ground) => {
                     let v = body_get_world_point_velocity(&self.world, ground, v3(point));
                     arr(v).map(|v| v * dt)
                 }
                 _ => [0.0; 3],
             };
+            if self.planar {
+                carry[2] = 0.0;
+            }
             let start = e.pos;
             let mover = capsule_of(half);
             let across: [f32; 3] = core::array::from_fn(|k| {
@@ -789,7 +995,12 @@ impl Rigid {
                     moved = Slide { floor, ..settled };
                 }
             }
-            let speed = arr(clip_vector(v3(speed), &self.planes));
+            let mut speed = arr(clip_vector(v3(speed), &self.planes));
+            if self.planar {
+                // Rounding of the planes it slid along stays off its plane.
+                moved.at[2] = start[2];
+                speed[2] = 0.0;
+            }
             let target = WorldTransform {
                 p: v3(moved.at),
                 q: b3::Quat::IDENTITY,
@@ -1124,7 +1335,7 @@ fn corners([x, y, z]: [f32; 3]) -> [b3::Vec3; 8] {
 
 impl Physics for Rigid {
     fn name(&self) -> &str {
-        "rigid"
+        if self.planar { "planar" } else { "rigid" }
     }
 
     fn determinism(&self) -> Determinism {
@@ -1151,6 +1362,7 @@ impl Physics for Rigid {
             }
         }
         self.walk(dt);
+        self.move_one_ways();
         world_step(&mut self.world, dt, SUBSTEPS);
         // The pairs that began: a sensor and a moving body, a character and
         // a rigid body, and two characters.
@@ -1445,6 +1657,10 @@ impl Physics for Rigid {
     }
 
     fn fork(&self) -> Box<dyn Physics> {
-        Box::new(Rigid::new())
+        Box::new(if self.planar {
+            Rigid::planar()
+        } else {
+            Rigid::new()
+        })
     }
 }

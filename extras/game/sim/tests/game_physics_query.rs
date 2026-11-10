@@ -71,6 +71,7 @@ fn game(source: &str) -> Scheduler {
 fn floor() -> Arc<StaticCell> {
     Arc::new(StaticCell {
         boxes: vec![StaticBox {
+            one_way: false,
             at: [0.0, -0.5, 0.0],
             half: [10.0, 0.5, 10.0],
         }],

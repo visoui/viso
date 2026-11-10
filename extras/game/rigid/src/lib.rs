@@ -11,7 +11,15 @@
 //!
 //! A host installs it with [`RigidPhysics`], or starts a game on it with
 //! `Scheduler::with_physics(vm, seed, Box::new(Rigid::new()))`; the `.vs`
-//! runs unchanged.
+//! runs unchanged. [`PlanarPhysics`] installs it for a flat world
+//! ([`Rigid::planar`]): the 2D server of a side view, its bodies moving in
+//! the `x`–`y` plane and turning about `z`.
+//!
+//! A one-way collider (`Collider.one_way`, `Bundle.one_way()`, a tilemap's
+//! one-way tiles) stops only what comes down onto its top: a contact with
+//! one is dropped before the solver unless it pushes the other body
+//! straight up from the top, and the mover walks through one unless its
+//! feet come down onto it.
 
 mod convert;
 mod save;
@@ -36,5 +44,23 @@ impl Plugin for RigidPhysics {
 
     fn fork(&self) -> Box<dyn Plugin> {
         Box::new(RigidPhysics)
+    }
+}
+
+/// The plugin that steps a game's flat world with [`Rigid::planar`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlanarPhysics;
+
+impl Plugin for PlanarPhysics {
+    fn name(&self) -> &str {
+        "planar"
+    }
+
+    fn build(&self, game: &mut PluginBuild<'_>) {
+        game.physics(Box::new(Rigid::planar()));
+    }
+
+    fn fork(&self) -> Box<dyn Plugin> {
+        Box::new(PlanarPhysics)
     }
 }

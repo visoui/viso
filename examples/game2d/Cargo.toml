@@ -9,6 +9,8 @@ publish = false
 viso = { workspace = true }
 # The game runtime its view runs: the session, the viewport, the audio.
 viso-game-view = { workspace = true }
+# The 2D server its hollow steps on: Box3D held to a plane.
+viso-game-rigid = { workspace = true }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }

@@ -1,8 +1,9 @@
 //! Moonmint: a small 2D platformer written in `.vs`. Pip hops the ledges
 //! of a moonlit hollow catching the mints the moon sheds; a mint left too
 //! long sours into a Grumble, which Pip pops by landing on it. The game is a
-//! fixed-step system drawn flat through an orthographic camera, its HUD
-//! ordinary components reading the game's queries.
+//! fixed-step system drawn flat through an orthographic camera, stepped by
+//! the planar rigid server, its ledges one-way; its HUD ordinary components
+//! reading the game's queries.
 
 use viso::prelude::*;
 
@@ -11,6 +12,7 @@ struct Game;
 impl Application for Game {
     fn new(cx: &mut AppCx) -> Self {
         cx.use_packaged_fonts(viso::packaged_fonts!());
+        planar();
         Game
     }
 
@@ -25,6 +27,11 @@ impl Application for Game {
     fn build(&mut self, cx: &mut BuildCx<'_>) {
         viso::view!("app.vs")(cx);
     }
+}
+
+/// Has the game step on the planar server, the 2D one.
+fn planar() {
+    viso_game_view::install_plugin(|| Box::new(viso_game_rigid::PlanarPhysics));
 }
 
 fn main() {
@@ -50,6 +57,7 @@ mod tests {
     /// so each frame shows what its input did, the same on every run.
     fn inline() {
         viso_game_view::set_session_executor(Some(viso_game_view::SessionExecutor::Inline));
+        super::planar();
     }
 
     /// The app driven through the frame loop, its game ticking inline.

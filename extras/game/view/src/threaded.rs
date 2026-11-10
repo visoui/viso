@@ -156,7 +156,9 @@ impl Threaded {
         let make = make_vm(module, natives, native, persisted.as_ref());
         let sim = SimThread::spawn(make, |vm| {
             let module = Rc::clone(vm.module());
-            Scheduler::new(vm).map_err(|fault| describe_fault(&module, &fault))
+            let mut game = Scheduler::new(vm).map_err(|fault| describe_fault(&module, &fault))?;
+            crate::plugins::add_installed(&mut game).map_err(|e| e.to_string())?;
+            Ok(game)
         })?;
         Ok(Threaded {
             sim,

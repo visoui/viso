@@ -139,14 +139,17 @@ crate::component! {
     "viso::game::physics::Collider",
     /// Its shape (a [`ShapeKind`](crate::ShapeKind) index; 0, a box of
     /// half extents `half`), the asset of a hull's, mesh's or height
-    /// field's geometry, and its surface.
+    /// field's geometry, and its surface; a `one_way` collider stops only
+    /// what comes down onto its top (`+y`), letting through what comes up
+    /// from below or in from a side.
     pub struct Collider {
         pub half: Vec3,
         pub shape: u16,
         pub asset: u64,
         pub density: f32,
         pub friction: f32,
-        pub bounce: f32
+        pub bounce: f32,
+        pub one_way: bool
     }
 }
 
@@ -160,6 +163,7 @@ impl Collider {
             density: 1.0,
             friction: 0.5,
             bounce: 0.0,
+            one_way: false,
         }
     }
 }

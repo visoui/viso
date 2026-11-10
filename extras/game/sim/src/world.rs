@@ -288,7 +288,8 @@ fn same_bits(a: &Value, b: &Value) -> bool {
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// What a collider is but for its bounding box: its shape, the asset of
-/// its geometry, its material, and whether its body is a bullet.
+/// its geometry, its material, whether its body is a bullet and whether
+/// it is one-way.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Surface {
     pub(crate) shape: ShapeKind,
@@ -297,6 +298,7 @@ pub(crate) struct Surface {
     pub(crate) bounce: f32,
     pub(crate) asset: u64,
     pub(crate) bullet: bool,
+    pub(crate) one_way: bool,
 }
 
 impl Surface {
@@ -308,6 +310,7 @@ impl Surface {
         bounce: 0.0,
         asset: 0,
         bullet: false,
+        one_way: false,
     };
 
     /// Its shape and material.
@@ -320,9 +323,14 @@ impl Surface {
         ]
     }
 
-    /// Whether it has an asset's geometry or is a bullet.
+    /// Whether it has an asset's geometry, is a bullet or one-way.
     fn special(&self) -> bool {
-        self.asset != 0 || self.bullet
+        self.asset != 0 || self.bullet || self.one_way
+    }
+
+    /// Whether it is a bullet (1) and one-way (2).
+    fn flags(&self) -> u8 {
+        u8::from(self.bullet) | u8::from(self.one_way) << 1
     }
 }
 
@@ -336,7 +344,7 @@ impl Bundle {
             && bits(&self.body) == bits(&other.body)
             && self.surface.bits() == other.surface.bits()
             && self.surface.asset == other.surface.asset
-            && self.surface.bullet == other.surface.bullet
+            && self.surface.flags() == other.surface.flags()
             && self.turn.map(f32::to_bits) == other.turn.map(f32::to_bits)
             && self.tags == other.tags
             && self.model == other.model
@@ -455,6 +463,19 @@ impl Bundle {
     pub fn bullet(mut self) -> Bundle {
         self.surface.bullet = true;
         self
+    }
+
+    /// Solid from above only: what comes down onto its top stands on it,
+    /// what comes up from below or in from a side passes through. A
+    /// platform to jump up through.
+    pub fn one_way(mut self) -> Bundle {
+        self.surface.one_way = true;
+        self
+    }
+
+    /// Whether it is [`one_way`](Self::one_way).
+    pub fn is_one_way(&self) -> bool {
+        self.surface.one_way
     }
 
     /// With its collider's density, in kilograms per cubic metre.
@@ -643,7 +664,7 @@ impl Bundle {
         }
         if special {
             enc.write_u64(self.surface.asset);
-            enc.write_bool(self.surface.bullet);
+            enc.write_u8(self.surface.flags());
         }
         if turned {
             self.turn.iter().for_each(|&v| enc.write_f32(v));
@@ -737,7 +758,8 @@ impl NativeValue for Bundle {
                 friction: f(friction)?,
                 bounce: f(bounce)?,
                 asset: shape_asset.as_int()?.cast_unsigned(),
-                bullet: bullet.as_int()? != 0,
+                bullet: bullet.as_int()? & 1 != 0,
+                one_way: bullet.as_int()? & 2 != 0,
             },
             turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
             joint: match joint {
@@ -840,7 +862,7 @@ impl NativeValue for Bundle {
                     }
                 },
                 Value::Int(self.surface.asset.cast_signed()),
-                Value::Int(i64::from(self.surface.bullet)),
+                Value::Int(i64::from(self.surface.flags())),
                 self.sprite.map_or(Value::Nil, Sprite::into_value),
             ]),
         ))
@@ -2174,6 +2196,7 @@ impl GameWorld {
                     density: surface.density,
                     friction: surface.friction,
                     bounce: surface.bounce,
+                    one_way: surface.one_way,
                 };
                 scratch.part(&store, ids.collider, &collider);
                 if matches!(kind, BodyKind::Dynamic | BodyKind::Kinematic) {
@@ -3023,7 +3046,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 28] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 29] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "empty" |_cx| -> Bundle { Ok(Bundle::empty()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
@@ -3055,6 +3078,8 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 28] = [
     })
     .constant(),
     viso_behavior::native!(fn "bullet" |_cx, this: Bundle| -> Bundle { Ok(this.bullet()) })
+        .constant(),
+    viso_behavior::native!(fn "one_way" |_cx, this: Bundle| -> Bundle { Ok(this.one_way()) })
         .constant(),
     viso_behavior::native!(fn "joint" |_cx, kind: JointKind, a: EntityId, b: EntityId| -> Bundle {
         Ok(Bundle::joint(kind, a, b))

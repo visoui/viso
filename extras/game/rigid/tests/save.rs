@@ -76,10 +76,12 @@ fn cell() -> Arc<StaticCell> {
     Arc::new(StaticCell {
         boxes: vec![
             StaticBox {
+                one_way: false,
                 at: [0.0, 0.25, -6.0],
                 half: [2.0, 0.25, 2.0],
             },
             StaticBox {
+                one_way: false,
                 at: [6.0, 0.25, 6.0],
                 half: [1.0, 0.25, 1.0],
             },
@@ -87,6 +89,7 @@ fn cell() -> Arc<StaticCell> {
         batches: Vec::new(),
         scatter: Vec::new(),
         terrain: Vec::new(),
+        tiles: Vec::new(),
     })
 }
 

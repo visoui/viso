@@ -306,11 +306,16 @@ impl fmt::Display for PhysicsTier {
 
 impl core::error::Error for PhysicsTier {}
 
+/// How far below a one-way block's top a body's bottom may start a step
+/// and still land on it, in metres.
+const ONE_WAY_SLACK: f32 = 0.01;
+
 /// The built-in engine: characters fall at [`GRAVITY`] and blocks stop them
 /// axis by axis, vertical first, each against the blocks in allocation order;
 /// a block below sets `on_floor`. A character on the floor walking into a
 /// ledge no higher than [`STEP_UP`](super::world::STEP_UP) steps up onto it when nothing blocks it
-/// there. Every operation is single-precision IEEE
+/// there. A one-way block stops a body only falling onto its top from
+/// above it. Every operation is single-precision IEEE
 /// without fused operations, so it reproduces on every Tier-1 target.
 ///
 /// A uniform grid finds each body's neighbours: the blocks a character's
@@ -535,6 +540,16 @@ impl Arcade {
                 static_count: *static_count,
                 order,
             };
+            // A one-way block stops only what comes down onto its top from
+            // above it.
+            let through = |b: &Bodies, rank: u32, axis: usize, speed: f32| {
+                all.one_way(b, rank) && {
+                    let (at, top) = all.at(b, rank);
+                    !(axis == 1
+                        && speed < 0.0
+                        && from[1] - half[1] >= at[1] + top[1] - ONE_WAY_SLACK)
+                }
+            };
             let mut swept = true;
             for axis in [1, 0, 2] {
                 let speed = vel[axis];
@@ -547,7 +562,7 @@ impl Arcade {
                 if swept {
                     rest = total;
                     for &rank in found.iter() {
-                        if all.overlaps(b, slot, rank, axis) {
+                        if all.overlaps(b, slot, rank, axis) && !through(b, rank, axis, speed) {
                             let other = all.at(b, rank);
                             if walks
                                 && axis != 1
@@ -578,7 +593,7 @@ impl Arcade {
                     all.near(b, around, scratch, near);
                     let from = near.partition_point(|&r| (r as usize) < cursor);
                     for &rank in &near[from..] {
-                        if all.overlaps(b, slot, rank, axis) {
+                        if all.overlaps(b, slot, rank, axis) && !through(b, rank, axis, speed) {
                             let other = all.at(b, rank);
                             if walks
                                 && axis != 1
@@ -951,6 +966,17 @@ impl<const STATICS: bool> Blocks<'_, STATICS> {
             return (b.pos[slot], b.half[slot]);
         }
         self.flat[rank as usize]
+    }
+
+    /// Whether the block at `rank` is one-way.
+    fn one_way(&self, b: &Bodies, rank: u32) -> bool {
+        let s = self.static_count;
+        if !STATICS || rank >= s {
+            return b.one_way[self.order[(rank - s) as usize] as usize];
+        }
+        // The last cell starting at or before it holds it.
+        let g = &self.statics[self.statics.partition_point(|g| g.base <= rank) - 1];
+        g.data.boxes[(rank - g.base) as usize].one_way
     }
 
     /// Whether `slot`, moving along `axis`, overlaps the block at `rank`.
