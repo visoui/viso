@@ -266,3 +266,131 @@ fn a_wav_asset_is_a_sound_asset_and_plays_only_as_one() {
         "only `asset` makes one"
     );
 }
+
+const HEARD: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FrameUpdate, FixedFrame, RenderFrame};
+import viso::game::{Bundle, EntityId};
+import viso::game::kit::{CameraRig, Sfx};
+import viso::math::Vec3F32;
+
+export system Heard implements Startup + FixedUpdate + FrameUpdate {
+    state cars: List<EntityId> = [];
+    @local state started = false;
+
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(120.0f32, 1.0f32, 120.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        // A wall between the camera and the second car.
+        cx.spawn(Bundle::block(Vec3F32::new(4.0f32, 4.0f32, 0.5f32)).at(Vec3F32::new(-3.0f32, 2.0f32, -6.0f32)));
+        let size = Vec3F32::new(0.8f32, 1.8f32, 0.8f32);
+        cars = [
+            cx.spawn(Bundle::character(size).at(Vec3F32::new(4.0f32, 0.9f32, -40.0f32))),
+            cx.spawn(Bundle::character(size).at(Vec3F32::new(-6.0f32, 0.9f32, -12.0f32))),
+        ];
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        frame.physics.walk(cars[0], 0.0f32, 12.0f32);
+    }
+
+    action frame_update(frame: RenderFrame) {
+        if !started {
+            started = true;
+            frame.kit.camera(CameraRig::fixed(Vec3F32::new(0.0f32, 1.5f32, 0.0f32), Vec3F32::new(0.0f32, 1.5f32, -10.0f32)));
+            frame.kit.reverb(0.4, 2.0);
+            frame.kit.loop_on(cars[0], asset("sounds/hum.wav"));
+            frame.kit.loop_on(cars[1], asset("sounds/hum.wav"));
+            frame.kit.sound_at(Sfx::coin, Vec3F32::new(-6.0f32, 0.9f32, -12.0f32));
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("sounds/hum.wav".to_owned(), AssetFormat::Wav)],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(HEARD, &origin, viso_game::natives(), profile);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(
+        compiled
+            .behavior
+            .bytecode()
+            .expect("bytecode")
+            .with_tick_rate(60)
+            .expect("a tick rate"),
+    );
+    let mut game = game(&module, &MemoryStore::default());
+    game.frame(1.0 / 60.0);
+    let (cues, mixes) = {
+        let mut stage = game.stage_mut();
+        let cues: Vec<_> = stage.drain_cues().collect();
+        (cues, stage.drain_mixes().collect::<Vec<_>>())
+    };
+    assert!(mixes.contains(&MixCue::Reverb {
+        wet: 0.4,
+        seconds: 2.0
+    }));
+    // The coin is heard behind the wall as the car there is.
+    let coin = cues
+        .iter()
+        .find(|c| c.sound == Sound::Sfx(viso_game::kit::Sfx::Coin))
+        .expect("the coin");
+    assert!(coin.muffle >= 0.6 && coin.gain < 0.3, "{coin:?}");
+    let keys: Vec<u32> = cues.iter().filter(|c| c.key != 0).map(|c| c.key).collect();
+    assert_eq!(keys.len(), 2);
+    let behind = cues.iter().find(|c| c.key == keys[1]).unwrap();
+    assert_eq!(
+        (behind.gain, behind.muffle, behind.send),
+        (coin.gain, coin.muffle, coin.send)
+    );
+    let open = cues.iter().find(|c| c.key == keys[0]).unwrap();
+    assert!(open.muffle < 0.6 && open.send < behind.send, "{open:?}");
+    // The first car comes on at 12 m/s: higher by 343 / (343 - 12), less
+    // as it passes the camera's side; the one behind the wall stands.
+    let mut pitches = Vec::new();
+    for _ in 0..90 {
+        game.frame(1.0 / 60.0);
+        let mixes: Vec<_> = game.stage_mut().drain_mixes().collect();
+        for m in mixes {
+            if let MixCue::Place { key, pitch, .. } = m {
+                pitches.push((key, pitch));
+            }
+        }
+    }
+    let near: Vec<f32> = pitches
+        .iter()
+        .filter(|p| p.0 == keys[0])
+        .map(|p| p.1)
+        .collect();
+    let still: Vec<f32> = pitches
+        .iter()
+        .filter(|p| p.0 == keys[1])
+        .map(|p| p.1)
+        .collect();
+    assert!(near[10] > 1.02 && near[10] < 1.05, "{near:?}");
+    assert!(still.iter().all(|&p| (p - 1.0).abs() < 1e-4), "{still:?}");
+    // Past the camera it goes away, and falls below its own pitch.
+    let mut away = Vec::new();
+    for _ in 0..200 {
+        game.frame(1.0 / 60.0);
+        away.extend(game.stage_mut().drain_mixes().filter_map(|m| match m {
+            MixCue::Place { key, pitch, .. } if key == keys[0] => Some(pitch),
+            _ => None,
+        }));
+    }
+    assert!(away.last().is_some_and(|&p| p < 0.98), "{away:?}");
+}

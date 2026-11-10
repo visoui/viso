@@ -244,7 +244,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 53] = [
+static KIT_METHODS: [NativeFunction; 54] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -557,6 +557,11 @@ static KIT_METHODS: [NativeFunction; 53] = [
     .presentation(),
     viso_behavior::native!(action "volume" |_cx, this: Obj<Kit>, bus: Bus, gain: f64| -> () {
         this.stage().set_volume(bus, amount("volume", gain)?.min(1.0));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "reverb" |_cx, this: Obj<Kit>, wet: f64, seconds: f64| -> () {
+        this.stage().set_reverb(amount("reverb", wet)?.min(1.0), seconds as f32);
         Ok(())
     })
     .presentation(),

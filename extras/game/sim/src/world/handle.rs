@@ -97,6 +97,11 @@ impl GameWorld {
         Ok(hits)
     }
 
+    /// Whether `id` is a character.
+    pub(crate) fn is_character(&self, id: EntityId) -> bool {
+        self.store.borrow().has_component(id, self.ids.character)
+    }
+
     /// The nearest hit of a box of half extents `half` moved from `from` to
     /// `to`, a ray when it has none; none when they are the same point.
     fn cast(&self, half: Vec3, from: Vec3, to: Vec3) -> Result<Option<PhysicsHit>, NativeError> {

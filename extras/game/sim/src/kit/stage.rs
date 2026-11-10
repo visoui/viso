@@ -41,6 +41,16 @@ pub const DEFAULT_VOLUMES: [f32; 5] = [1.0; 5];
 const HEARING: f32 = 8.0;
 /// How far a positioned sound pans at most.
 const PAN: f32 = 0.8;
+/// The speed of sound, in metres a second: how much a sound coming nearer
+/// rises in pitch, and one going away falls.
+const SOUND_SPEED: f32 = 343.0;
+/// The gain left to a sound a static solid stands between the camera and,
+/// and the muffling it has at least.
+const OCCLUDED: (f32, f32) = (0.45, 0.6);
+/// The reverb send of a positioned sound near the camera, and how much
+/// more it sends at the distance it is fully muffled at; an occluded one
+/// sends the most.
+const SEND: (f32, f32) = (0.15, 0.45);
 /// The most lights the stage holds; more are dropped. The renderer draws
 /// the brightest of those the camera sees.
 pub const MAX_STAGE_LIGHTS: usize = 256;
@@ -230,6 +240,20 @@ struct Follow {
     /// Seconds it has left to sound; infinite while looped.
     left: f32,
     started: bool,
+    /// Its distance from the camera the frame before, for its Doppler
+    /// shift; `None` before its first.
+    last: Option<f32>,
+}
+
+/// Where a positioned sound is heard: its gain, pan, muffling, pitch and
+/// reverb send.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Heard {
+    gain: f32,
+    pan: f32,
+    muffle: f32,
+    pitch: f32,
+    send: f32,
 }
 
 /// What the Kit's Presentation commands produce.
@@ -241,6 +265,9 @@ pub struct Stage {
     cues: Vec<Cue>,
     mixes: Vec<MixCue>,
     follows: Vec<Follow>,
+    /// The positioned sounds cued since the last frame, placed when it
+    /// ends: where the camera then is, and what stands between.
+    points: Vec<(Cue, Vec3)>,
     next_key: u32,
     /// The key of the music playing, 0 for none.
     music: u32,
@@ -640,6 +667,7 @@ impl Stage {
             sound,
             left: seconds,
             started: false,
+            last: None,
         });
     }
 
@@ -761,13 +789,19 @@ impl Stage {
 
     /// Cues `sound` on `bus`, placed at `at` when given.
     fn place_cue(&mut self, sound: Sound, bus: Bus, at: Option<Vec3>) {
-        let (gain, pan, muffle) = at.map_or((1.0, 0.0, 0.0), |at| self.placed(at));
-        self.cue(Cue {
-            gain,
-            pan,
-            muffle,
-            ..Cue::new(sound, bus)
-        });
+        let cue = Cue::new(sound, bus);
+        match at {
+            Some(at) if self.points.len() < MAX_CUES => self.points.push((cue, at)),
+            Some(_) => {}
+            None => self.cue(cue),
+        }
+    }
+
+    /// The room the sounds ring in: its reverb's return at `wet` (0 for
+    /// none), dying away over `seconds`.
+    pub(super) fn set_reverb(&mut self, wet: f32, seconds: f32) {
+        self.mixes.retain(|m| !matches!(m, MixCue::Reverb { .. }));
+        self.mix(MixCue::Reverb { wet, seconds });
     }
 
     /// A fresh voice key, never 0.
@@ -863,8 +897,25 @@ impl Stage {
         self.sockets.retain(|s| {
             world.interpolated(s.on, alpha).is_some() && world.interpolated(s.to, alpha).is_some()
         });
+        // A sound cued at a place starts there, heard from where the camera
+        // is now.
+        let points = core::mem::take(&mut self.points);
+        for (cue, at) in &points {
+            let h = self.heard(*at, world, None, None, dt);
+            self.cue(Cue {
+                gain: h.gain,
+                pan: h.pan,
+                muffle: h.muffle,
+                pitch: h.pitch,
+                send: h.send,
+                ..*cue
+            });
+        }
+        self.points = points;
+        self.points.clear();
         // A sound on an entity starts where the entity is drawn and moves
-        // with it; it stops when the entity goes.
+        // with it, shifting in pitch as it nears or leaves the camera; it
+        // stops when the entity goes.
         let mut follows = core::mem::take(&mut self.follows);
         follows.retain_mut(|f| {
             let Some(at) = world.interpolated(f.on, alpha) else {
@@ -876,21 +927,26 @@ impl Stage {
                 }
                 return false;
             };
-            let (gain, pan, muffle) = self.placed(at);
+            let h = self.heard(at, world, Some(f.on), f.last, dt);
+            f.last = Some(self.distance(at));
             if f.started {
                 self.mix(MixCue::Place {
                     key: f.key,
-                    gain,
-                    pan,
-                    muffle,
+                    gain: h.gain,
+                    pan: h.pan,
+                    muffle: h.muffle,
+                    pitch: h.pitch,
+                    send: h.send,
                 });
                 f.left -= dt;
             } else {
                 f.started = true;
                 self.cue(Cue {
-                    gain,
-                    pan,
-                    muffle,
+                    gain: h.gain,
+                    pan: h.pan,
+                    muffle: h.muffle,
+                    pitch: h.pitch,
+                    send: h.send,
                     key: f.key,
                     ..Cue::new(f.sound, Bus::Sfx)
                 });
@@ -914,7 +970,9 @@ impl Stage {
             .map(|f| f.key)
             .collect();
         self.follows.clear();
-        self.mixes.retain(|m| matches!(m, MixCue::Volume { .. }));
+        self.points.clear();
+        self.mixes
+            .retain(|m| matches!(m, MixCue::Volume { .. } | MixCue::Reverb { .. }));
         for key in started {
             self.mix(MixCue::Stop {
                 key,
@@ -937,7 +995,79 @@ impl Stage {
         }
     }
 
-    /// The gain and pan of a sound at `at` heard from the camera.
+    /// The distance of `at` from the camera.
+    fn distance(&self, at: Vec3) -> f32 {
+        let eye = self.camera.view().eye;
+        let d = [at.x - eye.x, at.y - eye.y, at.z - eye.z];
+        d.iter().map(|c| c * c).sum::<f32>().sqrt()
+    }
+
+    /// How a sound at `at`, on entity `on` if it is, is heard from the
+    /// camera: placed by [`placed`](Self::placed), quieter and muffled when
+    /// a solid stands between ([`occluded`](Self::occluded)), and shifted
+    /// in pitch by how fast its distance changed from `last` over `dt`
+    /// seconds.
+    fn heard(
+        &self,
+        at: Vec3,
+        world: &GameWorld,
+        on: Option<EntityId>,
+        last: Option<f32>,
+        dt: f32,
+    ) -> Heard {
+        let (gain, pan, muffle) = self.placed(at);
+        let distance = self.distance(at);
+        let far = ((distance - HEARING) / MUFFLE_FAR).clamp(0.0, 1.0);
+        let mut h = Heard {
+            gain,
+            pan,
+            muffle,
+            pitch: 1.0,
+            send: SEND.0 + SEND.1 * far,
+        };
+        if self.occluded(at, distance, world, on) {
+            h.gain *= OCCLUDED.0;
+            h.muffle = h.muffle.max(OCCLUDED.1);
+            h.send = SEND.0 + SEND.1;
+        }
+        if let Some(last) = last.filter(|_| dt > 0.0) {
+            // Moving away (the distance growing) lowers it.
+            let away = (distance - last) / dt;
+            if away.is_finite() {
+                h.pitch =
+                    (SOUND_SPEED / (SOUND_SPEED + away.max(-0.9 * SOUND_SPEED))).clamp(0.5, 2.0);
+            }
+        }
+        h
+    }
+
+    /// Whether a solid stands between the camera and `at`, `distance` from
+    /// it: a static box or a body other than `on` (the one sounding) and
+    /// not a character.
+    fn occluded(&self, at: Vec3, distance: f32, world: &GameWorld, on: Option<EntityId>) -> bool {
+        if !(distance > 0.5 && distance.is_finite()) {
+            return false;
+        }
+        let eye = self.camera.view().eye;
+        let dir = [
+            (at.x - eye.x) / distance,
+            (at.y - eye.y) / distance,
+            (at.z - eye.z) / distance,
+        ];
+        let ray = crate::physics::QueryShape::Ray {
+            from: eye.to_array(),
+            dir,
+            max: distance - 0.25,
+        };
+        world.physics_query(ray).is_ok_and(|hits| {
+            hits.iter().any(|h| {
+                h.distance < distance - 0.25
+                    && h.entity
+                        .is_none_or(|e| Some(e) != on && !world.is_character(e))
+            })
+        })
+    }
+
     /// The gain, pan and muffling of a sound at `at` against the camera.
     fn placed(&self, at: Vec3) -> (f32, f32, f32) {
         let view = self.camera.view();

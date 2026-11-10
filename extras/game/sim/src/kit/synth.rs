@@ -12,7 +12,11 @@
 //! master's, scale it; a voice started with a key can be moved — its gain,
 //! pan and muffling glide to the new ones over a few milliseconds — and
 //! stopped with a fade. A muffled voice passes a one-pole low-pass, as a far
-//! sound loses its highs. The mix is soft-clipped.
+//! sound loses its highs; a voice's pitch scales its rate, as a sound
+//! coming nearer or going away shifts (Doppler). Each voice sends a share
+//! of itself to a room's reverb, combs and all-passes over buffers set
+//! aside when the mixer is made, off until a room is set. The mix is
+//! soft-clipped.
 //!
 //! [`Stage`]: super::Stage
 
@@ -48,6 +52,10 @@ pub struct Cue {
     pub key: u32,
     /// How much of its highs distance takes, in `[0, 1]`.
     pub muffle: f32,
+    /// What its rate is scaled by, in `[0.25, 4]`: 1 as it was made.
+    pub pitch: f32,
+    /// The share of it sent to the reverb, in `[0, 1]`.
+    pub send: f32,
 }
 
 impl Cue {
@@ -60,6 +68,8 @@ impl Cue {
             bus,
             key: 0,
             muffle: 0.0,
+            pitch: 1.0,
+            send: 0.0,
         }
     }
 }
@@ -93,11 +103,16 @@ pub enum MixCue {
         gain: f32,
         pan: f32,
         muffle: f32,
+        pitch: f32,
+        send: f32,
     },
     /// The voices of `key` fade out over `seconds`.
     Stop { key: u32, seconds: f32 },
     /// `bus` plays at `gain` of its sounds' own, in `[0, 1]`.
     Volume { bus: Bus, gain: f32 },
+    /// The room the sends ring in: its return at `wet`, in `[0, 1]` (0 for
+    /// none), dying away by 60 dB over `seconds`, in `[0.1, 10]`.
+    Reverb { wet: f32, seconds: f32 },
 }
 
 /// What crosses to the audio thread: a sound to start or a change.
@@ -246,6 +261,12 @@ struct Voice {
     pass: f32,
     to_pass: f32,
     low: (f32, f32),
+    /// What its rate is scaled by, and its reverb send, and what they glide
+    /// to.
+    pitch: f32,
+    to_pitch: f32,
+    send: f32,
+    to_send: f32,
     active: bool,
 }
 
@@ -275,8 +296,151 @@ const SILENT: Voice = Voice {
     pass: 1.0,
     to_pass: 1.0,
     low: (0.0, 0.0),
+    pitch: 1.0,
+    to_pitch: 1.0,
+    send: 0.0,
+    to_send: 0.0,
     active: false,
 };
+
+/// `v` in `[0, 1]`, 0 when it is no number.
+fn unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// A pitch in `[0.25, 4]`, 1 when it is no number.
+fn pitch_of(p: f32) -> f32 {
+    if p.is_finite() {
+        p.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// The comb delays of the reverb at 44.1 kHz, in samples, and how much
+/// longer the right channel's are.
+const COMBS: [usize; 4] = [1116, 1188, 1277, 1356];
+const ALLPASSES: [usize; 2] = [556, 441];
+const SPREAD: usize = 23;
+/// How much a comb's feedback is low-passed: the room's walls taking highs.
+const DAMP: f32 = 0.3;
+/// The level the sends go into the combs at.
+const REVERB_IN: f32 = 0.06;
+
+/// A delay line: a comb's or an all-pass's.
+#[derive(Debug, Clone)]
+struct Line {
+    buf: alloc::vec::Vec<f32>,
+    at: usize,
+    low: f32,
+}
+
+impl Line {
+    fn new(len: usize) -> Line {
+        Line {
+            buf: alloc::vec![0.0; len.max(1)],
+            at: 0,
+            low: 0.0,
+        }
+    }
+
+    /// A feedback comb whose feedback is low-passed.
+    fn comb(&mut self, input: f32, feedback: f32) -> f32 {
+        let out = self.buf[self.at];
+        self.low = out * (1.0 - DAMP) + self.low * DAMP;
+        self.buf[self.at] = input + self.low * feedback;
+        self.at = (self.at + 1) % self.buf.len();
+        out
+    }
+
+    /// A Schroeder all-pass.
+    fn allpass(&mut self, input: f32) -> f32 {
+        let held = self.buf[self.at];
+        self.buf[self.at] = input + held * 0.5;
+        self.at = (self.at + 1) % self.buf.len();
+        held - input
+    }
+}
+
+/// A room's reverb: parallel combs into all-passes, each channel's lines a
+/// little longer on the right, so the tail is wide.
+#[derive(Debug, Clone)]
+struct Reverb {
+    combs: [[Line; 4]; 2],
+    allpasses: [[Line; 2]; 2],
+    feedback: [f32; 4],
+    wet: f32,
+    /// Samples of tail left after the last send.
+    ringing: u32,
+    tail: u32,
+}
+
+impl Reverb {
+    fn new(rate: f32) -> Reverb {
+        let scale =
+            |len: usize, side: usize| ((len + side * SPREAD) as f32 * rate / 44_100.0) as usize;
+        let combs = |side| COMBS.map(|len| Line::new(scale(len, side)));
+        let allpasses = |side| ALLPASSES.map(|len| Line::new(scale(len, side)));
+        let mut reverb = Reverb {
+            combs: [combs(0), combs(1)],
+            allpasses: [allpasses(0), allpasses(1)],
+            feedback: [0.0; 4],
+            wet: 0.0,
+            ringing: 0,
+            tail: 0,
+        };
+        reverb.set(0.0, 1.5, rate);
+        reverb
+    }
+
+    /// The return at `wet`, dying away by 60 dB over `seconds`.
+    fn set(&mut self, wet: f32, seconds: f32, rate: f32) {
+        let seconds = if seconds.is_finite() {
+            seconds.clamp(0.1, 10.0)
+        } else {
+            1.5
+        };
+        for (f, line) in self.feedback.iter_mut().zip(&self.combs[0]) {
+            *f = 10.0f32.powf(-3.0 * line.buf.len() as f32 / (seconds * rate));
+        }
+        self.wet = wet;
+        self.tail = (seconds * rate) as u32;
+        if wet <= 0.0 {
+            self.ringing = 0;
+        }
+    }
+
+    /// The return of a frame that sends `input`.
+    fn next(&mut self, input: f32) -> (f32, f32) {
+        if self.wet <= 0.0 {
+            return (0.0, 0.0);
+        }
+        if input != 0.0 {
+            self.ringing = self.tail;
+        } else if self.ringing == 0 {
+            return (0.0, 0.0);
+        } else {
+            self.ringing -= 1;
+        }
+        let input = input * REVERB_IN;
+        let mut out = [0.0f32; 2];
+        for (side, o) in out.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for (line, &f) in self.combs[side].iter_mut().zip(&self.feedback) {
+                sum += line.comb(input, f);
+            }
+            for line in &mut self.allpasses[side] {
+                sum = line.allpass(sum);
+            }
+            *o = sum * self.wet;
+        }
+        (out[0], out[1])
+    }
+}
 
 /// The low-pass coefficient muffling `muffle` stands for at `rate`: a
 /// cutoff from 20 kHz unmuffled down to 1 kHz fully, exponentially between.
@@ -323,6 +487,7 @@ pub struct Synth {
     mix: [f32; BUSES],
     /// The per-sample step of a glide.
     glide: f32,
+    reverb: Reverb,
 }
 
 impl Synth {
@@ -340,6 +505,7 @@ impl Synth {
             volumes: [1.0; BUSES],
             mix: [1.0; BUSES],
             glide: 1.0 - (-1.0 / (GLIDE * rate)).exp(),
+            reverb: Reverb::new(rate),
         }
     }
 
@@ -370,16 +536,21 @@ impl Synth {
                 gain,
                 pan,
                 muffle,
+                pitch,
+                send,
             } => {
                 if key == 0 {
                     return;
                 }
                 let (l, r) = gains(gain, pan);
                 let pass = pass_of(muffle, self.rate);
+                let (pitch, send) = (pitch_of(pitch), unit(send));
                 for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
                     v.to_left = l * v.level;
                     v.to_right = r * v.level;
                     v.to_pass = pass;
+                    v.to_pitch = pitch;
+                    v.to_send = send;
                 }
             }
             MixCue::Stop { key, seconds } => {
@@ -408,6 +579,7 @@ impl Synth {
                     1.0
                 };
             }
+            MixCue::Reverb { wet, seconds } => self.reverb.set(unit(wet), seconds, self.rate),
         }
     }
 
@@ -415,6 +587,7 @@ impl Synth {
     pub fn play(&mut self, cue: &Cue) {
         let (left, right) = gains(cue.gain, cue.pan);
         let pass = pass_of(cue.muffle, self.rate);
+        let (pitch, send) = (pitch_of(cue.pitch), unit(cue.send));
         let (bus, key) = (cue.bus as u8, cue.key);
         let finite = |v: f32, low: f32, high: f32| {
             if v.is_finite() {
@@ -446,6 +619,10 @@ impl Synth {
                 key,
                 pass,
                 to_pass: pass,
+                pitch,
+                to_pitch: pitch,
+                send,
+                to_send: send,
                 active: true,
                 ..SILENT
             };
@@ -470,6 +647,10 @@ impl Synth {
                 level,
                 pass,
                 to_pass: pass,
+                pitch,
+                to_pitch: pitch,
+                send,
+                to_send: send,
                 active: true,
                 ..SILENT
             };
@@ -490,7 +671,7 @@ impl Synth {
     /// samples: left then right, and the mono mix when `channels` is 1;
     /// channels past the second are left alone.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
-        if channels == 0 || !self.voices.iter().any(|v| v.active) {
+        if channels == 0 || self.silent() {
             self.mix = self.volumes;
             return;
         }
@@ -508,7 +689,7 @@ impl Synth {
     /// [`render`](Self::render) into `out` laid out channel-major, as an
     /// audio device's block is: each of `channels` channels' frames in turn.
     pub fn render_planar(&mut self, out: &mut [f32], channels: usize) {
-        if channels == 0 || !self.voices.iter().any(|v| v.active) {
+        if channels == 0 || self.silent() {
             self.mix = self.volumes;
             return;
         }
@@ -524,8 +705,13 @@ impl Synth {
         }
     }
 
-    /// The next frame of every sounding voice, left and right, before the
-    /// clip.
+    /// Whether nothing sounds: no voice, and no reverb ringing on.
+    fn silent(&self) -> bool {
+        self.reverb.ringing == 0 && !self.voices.iter().any(|v| v.active)
+    }
+
+    /// The next frame of every sounding voice and the reverb, left and
+    /// right, before the clip.
     fn next_frame(&mut self) -> (f32, f32) {
         let dt = 1.0 / self.rate;
         let k = self.glide;
@@ -535,6 +721,7 @@ impl Synth {
         let mix = self.mix;
         let bank = &*self.bank;
         let (mut l, mut r) = (0.0f32, 0.0f32);
+        let mut sent = 0.0f32;
         for v in self.voices.iter_mut().filter(|v| v.active) {
             if v.delay > 0.0 {
                 v.delay -= dt;
@@ -543,6 +730,8 @@ impl Synth {
             v.left += (v.to_left - v.left) * k;
             v.right += (v.to_right - v.right) * k;
             v.pass += (v.to_pass - v.pass) * k;
+            v.pitch += (v.to_pitch - v.pitch) * k;
+            v.send += (v.to_send - v.send) * k;
             let mut level = mix[0] * mix[usize::from(v.bus).min(BUSES - 1)];
             if v.fade_left > 0.0 {
                 level *= v.fade_left / v.fade_len;
@@ -578,7 +767,7 @@ impl Synth {
                         i
                     }),
                 );
-                v.at += v.step;
+                v.at += v.step * f64::from(v.pitch);
                 let rise = if v.fade_in > 0.0 {
                     (v.t / v.fade_in).min(1.0)
                 } else {
@@ -596,7 +785,7 @@ impl Synth {
                     continue;
                 }
                 let u = v.t / v.length;
-                let hz = v.from + (v.to - v.from) * u;
+                let hz = (v.from + (v.to - v.from) * u) * v.pitch;
                 let step = (hz * dt).min(0.5);
                 let raw = wave(v, step);
                 v.phase = (v.phase + step).fract();
@@ -605,18 +794,20 @@ impl Synth {
                 (s, s)
             };
             let (sl, sr) = (sl * v.left, sr * v.right);
-            if v.pass < 1.0 {
+            let (ol, or) = if v.pass < 1.0 {
                 v.low.0 += (sl - v.low.0) * v.pass;
                 v.low.1 += (sr - v.low.1) * v.pass;
-                l += v.low.0;
-                r += v.low.1;
+                v.low
             } else {
                 v.low = (sl, sr);
-                l += sl;
-                r += sr;
-            }
+                (sl, sr)
+            };
+            l += ol;
+            r += or;
+            sent += (ol + or) * v.send;
         }
-        (l, r)
+        let (rl, rr) = self.reverb.next(sent * 0.5);
+        (l + rl, r + rr)
     }
 
     /// The voices sounding or waiting to.
@@ -907,6 +1098,8 @@ mod tests {
             gain: 1.0,
             pan: -1.0,
             muffle: 0.0,
+            pitch: 1.0,
+            send: 0.0,
         });
         let (l2, r2) = level(&mut synth);
         assert!(l2 > 0.1 && r2 < 1e-3, "{l2} {r2}");
@@ -955,5 +1148,81 @@ mod tests {
             synth.play(&cue);
         }
         assert_eq!(synth.voices(), MAX_VOICES);
+    }
+
+    fn rises(out: &[f32]) -> usize {
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        left.windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count()
+    }
+
+    #[test]
+    fn a_voice_pitched_up_sounds_higher_and_glides_when_moved() {
+        let tone = Sound::Tone {
+            wave: Wave::Sine,
+            from: 440.0,
+            to: 440.0,
+            seconds: 1.0,
+        };
+        let (_, out) = render(
+            Cue {
+                pitch: 1.5,
+                ..Cue::new(tone, Bus::Sfx)
+            },
+            0.5,
+        );
+        assert!((329..=331).contains(&rises(&out)), "{}", rises(&out));
+        // A clip moved to a lower pitch plays slower.
+        let mut synth = Synth::new(48000.0);
+        synth.play(&Cue {
+            key: 7,
+            ..Cue::new(tone, Bus::Sfx)
+        });
+        synth.mix(&MixCue::Place {
+            key: 7,
+            gain: 1.0,
+            pan: 0.0,
+            muffle: 0.0,
+            pitch: 0.5,
+            send: 0.0,
+        });
+        let mut out = vec![0.0; 24000 * 2];
+        synth.render(&mut out, 2);
+        let n = rises(&out[4800 * 2..]);
+        assert!((87..=89).contains(&n), "{n} cycles in 0.4 s at 220 Hz");
+    }
+
+    #[test]
+    fn a_room_rings_on_after_what_sent_to_it_ends() {
+        let click = Cue {
+            send: 1.0,
+            ..Cue::new(Sound::Sfx(Sfx::Click), Bus::Sfx)
+        };
+        let tail = |wet: f32| {
+            let mut synth = Synth::new(48000.0);
+            synth.mix(&MixCue::Reverb { wet, seconds: 1.5 });
+            synth.play(&click);
+            let mut out = vec![0.0; 4800 * 2];
+            synth.render(&mut out, 2);
+            assert_eq!(synth.voices(), 0, "the click is over");
+            // A quarter of a second after it.
+            let mut later = vec![0.0; 12000 * 2];
+            synth.render(&mut later, 2);
+            energy(later.iter().copied())
+        };
+        assert_eq!(tail(0.0), 0.0, "no room, no tail");
+        let ring = tail(0.5);
+        assert!(ring > 1e-4, "the room rings: {ring}");
+        // Long after, the tail has died and the mixer is idle again.
+        let mut synth = Synth::new(48000.0);
+        synth.mix(&MixCue::Reverb {
+            wet: 0.5,
+            seconds: 0.2,
+        });
+        synth.play(&click);
+        let mut out = vec![0.0; 48000 * 2];
+        synth.render(&mut out, 2);
+        assert!(synth.silent());
     }
 }
