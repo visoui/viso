@@ -398,7 +398,10 @@ impl NavCache {
         let a = snap(&mut map, from, climb)?;
         let b = snap(&mut map, to, climb)?;
         let raw = search::search(&mut map, a, b, climb);
-        let short = raw.last().is_none_or(|n| n.g != b.g);
+        // A goal in a solid snaps to the walkable sample nearest it: a path
+        // there stops short of the goal.
+        let moved = b.g != grid::sample_of(to[0], to[2]);
+        let short = moved || raw.last().is_none_or(|n| n.g != b.g);
         let taut = smooth(&mut map, &raw, climb);
         let mut out: Vec<[f32; 3]> = taut
             .iter()

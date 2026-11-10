@@ -74,6 +74,7 @@ schema_enum! {
         Tree = "tree", Rock = "rock", Barrel = "barrel", Coin = "coin", Gem = "gem",
         Flag = "flag", Car = "car", Truck = "truck", Hero = "hero",
         Villager = "villager", Monster = "monster", Robot = "robot",
+        Bark = "bark", Leaves = "leaves", Floor = "floor", Brick = "brick",
     }
 }
 

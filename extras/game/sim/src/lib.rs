@@ -96,6 +96,7 @@ mod pool;
 #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
 #[path = "pool_inline.rs"]
 mod pool;
+pub mod procgen;
 pub mod profile;
 pub mod quick;
 #[cfg(feature = "dsl")]

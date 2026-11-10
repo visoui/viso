@@ -5,7 +5,8 @@
 //! (`static_model`), scatter (`scatter`: copies of a static prefab strewn
 //! over an area, drawn only), terrain (`terrain`: a Kit terrain's smooth
 //! surface as height tiles), the editor's sculpting of those terrains
-//! (`sculpt`), and other scenes it includes.
+//! (`sculpt`), generated trees and interiors (`tree`, `interior`, see
+//! [`procgen`](crate::procgen)), and other scenes it includes.
 //! Its builders are `@const`, so a constant scene is evaluated while
 //! compiling where the game's natives are linked, and a scene naming one key
 //! twice is an error there.
@@ -295,7 +296,7 @@ static SCENE_KEY_METHODS: [NativeFunction; 1] = [
 
 // A scatter's native takes its place, area, count, seed and reach.
 #[allow(clippy::too_many_arguments)]
-static SCENE_METHODS: [NativeFunction; 10] = [
+static SCENE_METHODS: [NativeFunction; 12] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Scene> { Ok(Obj::new(Scene::default())) })
         .constant(),
     viso_behavior::native!(fn "entity" |_cx, this: Obj<Scene>, bundle: Bundle, key: SceneKey| -> Obj<Scene> {
@@ -329,6 +330,14 @@ static SCENE_METHODS: [NativeFunction; 10] = [
     .constant(),
     viso_behavior::native!(fn "sculpt" |_cx, this: Obj<Scene>, at: Vec3, radius: f32, height: f32| -> Obj<Scene> {
         this.with([SceneItem::Sculpt(Sculpt::new([at.x, at.z], radius, height)?)])
+    })
+    .constant(),
+    viso_behavior::native!(fn "tree" |_cx, this: Obj<Scene>, at: Vec3, height: f32, seed: i64| -> Obj<Scene> {
+        this.with(crate::procgen::tree(at, height, seed.cast_unsigned())?)
+    })
+    .constant(),
+    viso_behavior::native!(fn "interior" |_cx, this: Obj<Scene>, at: Vec3, size: Vec3, rooms: i64, seed: i64| -> Obj<Scene> {
+        this.with(crate::procgen::interior(at, size, rooms, seed.cast_unsigned())?.items)
     })
     .constant(),
     viso_behavior::native!(fn "include" |_cx, this: Obj<Scene>, other: Obj<Scene>| -> Obj<Scene> {

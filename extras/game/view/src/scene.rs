@@ -269,6 +269,10 @@ fn single(model: Model) -> (Shape, [f32; 3]) {
         Model::Cone => (Shape::Cone, [0.95, 0.75, 0.3]),
         Model::Wedge => (Shape::Wedge, [0.7, 0.55, 0.4]),
         Model::Ground => (Shape::Cube, [0.36, 0.55, 0.32]),
+        Model::Bark => (Shape::Cube, [0.40, 0.27, 0.16]),
+        Model::Leaves => (Shape::Cube, [0.27, 0.52, 0.22]),
+        Model::Floor => (Shape::Cube, [0.62, 0.48, 0.33]),
+        Model::Brick => (Shape::Cube, [0.70, 0.45, 0.36]),
         _ => (Shape::Cube, [0.74, 0.73, 0.7]),
     }
 }
