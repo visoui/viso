@@ -1,0 +1,19 @@
+[package]
+name = "viso-game-race"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A race kit for a game: a track of gates in order, laps and the standings,
+# all in the world. A gameplay rule set, not an engine capability.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[lints]
+workspace = true

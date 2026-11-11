@@ -35,6 +35,7 @@ members = [
     "extras/code-editor",
     "extras/game/sim",
     "extras/game/view",
+    "extras/game/race",
     "extras/game/rigid",
     "extras/game/weather",
     "vendor/box3d",
@@ -119,6 +120,7 @@ viso-map = { path = "extras/map", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
 viso-game = { path = "extras/game/sim", version = "0.0.0" }
 viso-game-view = { path = "extras/game/view", version = "0.0.0" }
+viso-game-race = { path = "extras/game/race", version = "0.0.0" }
 viso-game-rigid = { path = "extras/game/rigid", version = "0.0.0" }
 viso-game-weather = { path = "extras/game/weather", version = "0.0.0" }
 viso-box3d = { path = "vendor/box3d", version = "0.1.0" }

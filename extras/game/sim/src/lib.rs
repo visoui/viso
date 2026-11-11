@@ -99,7 +99,6 @@ mod pool;
 pub mod procgen;
 pub mod profile;
 pub mod quick;
-pub mod race;
 #[cfg(feature = "dsl")]
 pub mod reload;
 #[cfg(feature = "dsl")]

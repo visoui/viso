@@ -1,7 +1,7 @@
-//! The race kit, a plugin: a track of gates in order, racers that pass
-//! them lap after lap, and the standings. A game adds [`Race`] and
-//! compiles against [`natives_with`](crate::natives_with) of it; `.vs`
-//! lays the track and enters racers through `viso::game::race`:
+//! A race kit for a game, a plugin: a track of gates in order, racers that
+//! pass them lap after lap, and the standings. A game adds [`Race`] and
+//! compiles against `viso_game::natives_with` of it; `.vs` lays the track
+//! and enters racers through `viso::game::race`:
 //!
 //! ```text
 //! import viso::game::race::{track, join, place, lap, finished, standings};
@@ -17,28 +17,25 @@
 //! standings rank the finished by the tick they finished, then the rest
 //! by how far round they are: gates passed and the share of the way to
 //! the next. Everything is in the world (gates are entities, racers carry
-//! a [`Racer`]), so the race saves with it every tick and rolls back.
-
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+//! a [`Racer`]), so the race saves with it every tick and rolls back. It is
+//! one set of rules, not the engine's: a game with others writes its own.
 
 use viso_behavior::native::{Determinism, NativeFunction, NativeLibrary, Obj, Vec3};
 
-use crate::plugin::{Plugin, PluginBuild};
-use crate::schedule::{FixedUpdate, Query, Run};
-use crate::world::{EntityId, GameWorld, Transform};
+use viso_game::schedule::{FixedUpdate, Query, Run};
+use viso_game::{EntityId, GameWorld, Plugin, PluginBuild, Transform};
 
 /// The most gates a track has.
 pub const MAX_GATES: usize = 256;
 
-crate::component! {
+viso_game::component! {
     "viso::game::race::Gate",
     /// A gate of a track: a box centred at `at`, `half` across each way,
     /// the `order`th of `gates`, on a track of `laps` laps.
     pub struct Gate { pub at: Vec3, pub half: Vec3, pub order: u32, pub gates: u32, pub laps: u32 }
 }
 
-crate::component! {
+viso_game::component! {
     "viso::game::race::Racer",
     /// A racer: the gates it has passed since the start, whether it has
     /// finished and the tick it did, and how far round it is.

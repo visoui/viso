@@ -3352,6 +3352,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-race"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-dsl",
+ "viso-game",
+]
+
+[[package]]
 name = "viso-game-rigid"
 version = "0.0.0"
 dependencies = [

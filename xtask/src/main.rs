@@ -583,6 +583,15 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-dsl", "viso-game"],
             },
         ),
+        // A race kit: gameplay rules as a plugin.
+        (
+            "viso-game-race",
+            Allowed {
+                dir: "extras/game/race",
+                deps: &["viso-behavior", "viso-game"],
+                dev: &["viso-dsl", "viso-game"],
+            },
+        ),
         // A weather kit: a plugin that writes the stage's generic air
         // inputs; the engine names none of it.
         (

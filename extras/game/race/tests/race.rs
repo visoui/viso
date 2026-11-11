@@ -8,8 +8,8 @@ use std::rc::Rc;
 use viso_behavior::native::NativeValue;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
-use viso_game::race::{Race, Racer};
 use viso_game::{EntityId, Scheduler};
+use viso_game_race::{Race, Racer};
 
 const GAME: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
