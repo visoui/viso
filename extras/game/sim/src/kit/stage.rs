@@ -848,7 +848,6 @@ impl Stage {
     /// The room the sounds ring in: its reverb's return at `wet` (0 for
     /// none), dying away over `seconds`.
     pub(super) fn set_reverb(&mut self, wet: f32, seconds: f32) {
-        self.mixes.retain(|m| !matches!(m, MixCue::Reverb { .. }));
         self.mix(MixCue::Reverb { wet, seconds });
     }
 
@@ -858,8 +857,22 @@ impl Stage {
         self.next_key
     }
 
+    /// Queues `mix`, replacing a waiting change of the same voice or bus: a
+    /// voice followed every frame queues one glide however long the host
+    /// waits to drain. A glide past [`MAX_CUES`] is dropped (the next frame
+    /// sends another); a stop, a volume or the reverb never is, so a looped
+    /// sound always stops.
     fn mix(&mut self, mix: MixCue) {
-        if self.mixes.len() < MAX_CUES {
+        let same = |m: &MixCue| match (m, &mix) {
+            (MixCue::Place { key: a, .. }, MixCue::Place { key: b, .. })
+            | (MixCue::Stop { key: a, .. }, MixCue::Stop { key: b, .. }) => a == b,
+            (MixCue::Volume { bus: a, .. }, MixCue::Volume { bus: b, .. }) => a == b,
+            (MixCue::Reverb { .. }, MixCue::Reverb { .. }) => true,
+            _ => false,
+        };
+        if let Some(waiting) = self.mixes.iter_mut().find(|m| same(m)) {
+            *waiting = mix;
+        } else if self.mixes.len() < MAX_CUES || !matches!(mix, MixCue::Place { .. }) {
             self.mixes.push(mix);
         }
     }
@@ -991,7 +1004,8 @@ impl Stage {
                 });
                 f.left -= dt;
             } else {
-                f.started = true;
+                // A start the full queue drops is tried again next frame.
+                f.started = self.cues.len() < MAX_CUES;
                 self.cue(Cue {
                     gain: h.gain,
                     pan: h.pan,

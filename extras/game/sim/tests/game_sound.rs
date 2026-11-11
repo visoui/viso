@@ -394,3 +394,79 @@ fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
     }
     assert!(away.last().is_some_and(|&p| p < 0.98), "{away:?}");
 }
+
+const CROWD: &str = r#"
+import viso::game::{Startup, GameStart, FrameUpdate, RenderFrame};
+import viso::game::{Bundle, EntityId};
+import viso::math::Vec3F32;
+
+export system Crowd implements Startup + FrameUpdate {
+    state ids: List<EntityId> = [];
+    @local state frames = 0;
+
+    action startup(cx: GameStart) {
+        let size = Vec3F32::new(0.8f32, 1.8f32, 0.8f32);
+        for i in 0..64 {
+            ids.push(cx.spawn(Bundle::character(size).at(Vec3F32::new(i as F32, 0.9f32, 6.0f32))));
+        }
+    }
+
+    action frame_update(frame: RenderFrame) {
+        frames += 1;
+        if frames == 1 {
+            for id in ids {
+                frame.kit.loop_on(id, asset("sounds/hum.wav"));
+            }
+        }
+        if frames == 4 {
+            frame.kit.silence(ids[0]);
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_stop_is_never_dropped_however_many_sounds_follow() {
+    let module = {
+        let source = CROWD;
+        use viso_dsl::assets::{AssetCatalog, AssetFormat};
+        let origin = Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let catalog = AssetCatalog::of(
+            "/nonexistent/assets".into(),
+            [("sounds/hum.wav".to_owned(), AssetFormat::Wav)],
+        );
+        let profile = TargetProfile {
+            assets: Some(Rc::new(catalog)),
+            ..TargetProfile::default()
+        };
+        let compiled = compile_file_for(source, &origin, viso_game::natives(), profile);
+        let errors: Vec<_> = compiled.errors().collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        Rc::new(module.with_tick_rate(60).expect("a tick rate"))
+    };
+    let store = MemoryStore::default();
+    let mut game = game(&module, &store);
+    // Sixty-four loops started and glided for frames the host has not
+    // drained, then one silenced.
+    for _ in 0..6 {
+        game.frame(1.0 / 60.0);
+    }
+    assert_eq!(game.stage().following(), 63);
+    let mut stage = game.stage_mut();
+    let cues = stage.drain_cues().count();
+    let mixes: Vec<_> = stage.drain_mixes().collect();
+    assert_eq!(cues, 64, "every loop starts");
+    let stops = mixes
+        .iter()
+        .filter(|m| matches!(m, MixCue::Stop { .. }))
+        .count();
+    assert_eq!(stops, 1, "{mixes:?}");
+    // One glide a voice, however many frames waited.
+    assert!(mixes.len() <= 65, "{}", mixes.len());
+}
