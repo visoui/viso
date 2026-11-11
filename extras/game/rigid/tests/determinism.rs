@@ -1,7 +1,8 @@
 //! A rigid world steps to the same bits on every target: crates stacked and
 //! knocked over, a ball rolling down a turned ramp, a hero walking up it and
-//! shoving a crate, hashed at a few ticks against one golden list. The same
-//! list holds under NEON (aarch64), SSE2 (x86_64) and the scalar fallback
+//! shoving a crate, hashed at a few ticks against a golden list, and the
+//! same scene on the flat server (its bodies locked to the `xy` plane)
+//! against another. The same lists hold under NEON (aarch64), SSE2 (x86_64) and the scalar fallback
 //! (`--features viso-box3d/disable-simd`), in a debug build and a release
 //! one; the server steps on one thread, so no thread count changes it.
 //!
@@ -52,15 +53,21 @@ system Setup implements Startup + FixedUpdate {
 
 /// The snapshot hashes at [`TICKS`].
 const GOLDEN: [u64; 4] = [
-    8225667203996927438,
-    9705407759232972565,
-    15127252189542975573,
-    17338299036986194198,
+    1927231469215200500,
+    10047559626760004655,
+    14506343084785670914,
+    18417365633332483603,
+];
+/// The same on the flat server.
+const PLANAR: [u64; 4] = [
+    10238235775672705388,
+    3044430055934177797,
+    14601945565989354981,
+    11974764486451007794,
 ];
 const TICKS: [u64; 4] = [30, 90, 180, 300];
 
-#[test]
-fn a_rigid_world_hashes_alike_on_every_target() {
+fn hashes(engine: Rigid) -> [u64; 4] {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -74,16 +81,23 @@ fn a_rigid_world_hashes_alike_on_every_target() {
     let module = Rc::new(module.with_tick_rate(60).expect("a tick rate"));
     let mut vm = Vm::new(module, Budget::default());
     vm.link(&viso_game::natives(), &[]).expect("link");
-    let mut game = Scheduler::with_physics(vm, 9, Box::new(Rigid::new())).expect("a game");
+    let mut game = Scheduler::with_physics(vm, 9, Box::new(engine)).expect("a game");
     let mut hashes = [0; 4];
     for (hash, &tick) in hashes.iter_mut().zip(&TICKS) {
         game.step((tick - game.clock().tick()) as u32);
         *hash = game.snapshot().hash();
     }
     assert!(game.faults().is_empty(), "{:#?}", game.faults());
+    hashes
+}
+
+#[test]
+fn a_rigid_world_hashes_alike_on_every_target() {
+    let got = [hashes(Rigid::new()), hashes(Rigid::planar())];
     if std::env::var_os("VISO_BLESS").is_some() {
-        println!("const GOLDEN: [u64; 4] = {hashes:?};");
+        println!("const GOLDEN: [u64; 4] = {:?};", got[0]);
+        println!("const PLANAR: [u64; 4] = {:?};", got[1]);
         return;
     }
-    assert_eq!(hashes, GOLDEN);
+    assert_eq!(got, [GOLDEN, PLANAR]);
 }

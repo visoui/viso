@@ -1647,10 +1647,11 @@ fn gather_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDTH
     simd_body
 }
 
-// This writes only the velocities back to the solver bodies.
-// SSE2/NEON scatter: applies the per-axis lock flags (the C scalar path does
-// not — upstream quirk preserved in the variant below).
-#[cfg(all(any(target_arch = "aarch64", target_arch = "x86_64"), not(feature = "disable-simd")))]
+// This writes only the velocities back to the solver bodies, with the
+// per-axis lock flags applied. Every build applies them: the scalar C path
+// upstream skips them here, so a locked body (a planar world) moved
+// differently on a target without SIMD (wasm32, armv7) and a cross-platform
+// session desynced.
 fn scatter_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDTH], simd_body: &BodyStateW) {
     use crate::body::{
         ALL_LOCKS, LOCK_ANGULAR_X, LOCK_ANGULAR_Y, LOCK_ANGULAR_Z, LOCK_LINEAR_X, LOCK_LINEAR_Y, LOCK_LINEAR_Z,
@@ -1693,31 +1694,6 @@ fn scatter_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDT
             state.linear_velocity = v;
             state.angular_velocity = w;
             states.set((indices[lane] - 1) as usize, state);
-        }
-    }
-}
-
-// This writes only the velocities back to the solver bodies.
-// B3_SIMD_NONE scatter: note the scalar C path does not apply the lock flags
-// here (the SSE2/NEON path does); locks are enforced during integration.
-#[cfg(any(feature = "disable-simd", not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
-fn scatter_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDTH], simd_body: &BodyStateW) {
-    // Copy-modify-set per lane: only the velocities change, matching the C
-    // in-place writes. (C manually unrolls; the loop body is identical.)
-    for lane in 0..SIMD_WIDTH {
-        let index = indices[lane] - 1;
-        if index != -1 {
-            let mut state = states.get(index as usize);
-            if (state.flags & DYNAMIC_FLAG) == 0 {
-                continue;
-            }
-            state.linear_velocity.x = simd_body.v.x.get(lane);
-            state.linear_velocity.y = simd_body.v.y.get(lane);
-            state.linear_velocity.z = simd_body.v.z.get(lane);
-            state.angular_velocity.x = simd_body.w.x.get(lane);
-            state.angular_velocity.y = simd_body.w.y.get(lane);
-            state.angular_velocity.z = simd_body.w.z.get(lane);
-            states.set(index as usize, state);
         }
     }
 }
