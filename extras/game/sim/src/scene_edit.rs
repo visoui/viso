@@ -173,6 +173,19 @@ fn expression_start(tokens: &[Token], last: usize) -> usize {
     }
 }
 
+/// The last token of the chain of calls `.name(..)` that goes on after
+/// `tokens[last]`: a `.at(..)` after the key is the bundle's too.
+fn chain_end(tokens: &[Token], mut last: usize) -> usize {
+    while last + 3 < tokens.len()
+        && tokens[last + 1].kind == SyntaxKind::Dot
+        && tokens[last + 3].kind == SyntaxKind::LParen
+        && let Some(close) = closing(tokens, last + 3)
+    {
+        last = close;
+    }
+    last
+}
+
 /// The tokens `first..=last` of the bundle keyed `key`.
 fn keyed_bundle(
     source: &str,
@@ -202,7 +215,7 @@ fn keyed_bundle(
     match (text(source, &tokens[call]), dotted) {
         ("key", true) => {
             let close = closing(tokens, open).ok_or_else(not)?;
-            Ok((expression_start(tokens, call - 1), close))
+            Ok((expression_start(tokens, call - 1), chain_end(tokens, close)))
         }
         ("entity", true) => {
             // Its first argument: up to the comma at its own depth.
@@ -496,6 +509,15 @@ mod tests {
             out,
             "const S: Scene = Scene::new().entity(Bundle::player().key(SceneKey::new(\"p\"))\
              .at(Vec3F32::new(1.0f32, 2.0f32, 3.0f32)));"
+        );
+        // A place after the key is the one rewritten, not shadowed by one
+        // added before it.
+        let after = "const S: Scene = Scene::new().entity(Bundle::player().key(SceneKey::new(\"p\"))\
+                     .at(Vec3F32::new(0.0f32, 0.0f32, 0.0f32)).tag(Tag::new(\"t\")));";
+        let out = place_keyed(after, "p", Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY).unwrap();
+        assert_eq!(
+            out,
+            after.replace("0.0f32, 0.0f32, 0.0f32", "1.0f32, 2.0f32, 3.0f32"),
         );
         assert_eq!(
             place_keyed(TOWN, "nobody", Vec3::ZERO, Quat::IDENTITY),

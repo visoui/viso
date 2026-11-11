@@ -1693,7 +1693,7 @@ pub(crate) fn fill_viewport(
     let mut redraw = paused != viewport.editing;
     if paused {
         for c in commands {
-            redraw |= viewport.editor.command(c);
+            redraw |= viewport.editor.command(c, scheduler.world());
         }
     }
     if paused && !samples.is_empty() {
@@ -1702,6 +1702,9 @@ pub(crate) fn fill_viewport(
         for p in &samples {
             redraw |= viewport.editor.pointer(p, world, &shown, &viewport.bodies);
         }
+    }
+    for (id, t) in viewport.editor.take_noted() {
+        scheduler.note_edit(id, t);
     }
     viewport.editing = paused;
     if redraw {

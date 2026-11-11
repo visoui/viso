@@ -12,7 +12,7 @@ use viso_dsl::hir::TargetProfile;
 use viso_game::editor::GizmoMode;
 use viso_game::kit::CameraView;
 use viso_game::{EntityId, Keyed, SceneKey, Scheduler};
-use viso_game_view::{Editor, EditorPointer, Press};
+use viso_game_view::{Command, Editor, EditorPointer, Press};
 use viso_render::scene3d::{SceneFrame, Vec3};
 
 fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
@@ -176,6 +176,20 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
         "{rewritten}"
     );
     assert_eq!((asked[0].rewrite)("const A: I64 = 1;"), None);
+
+    // Undo puts it back where the drag found it, and its source too.
+    assert!(editor.command(Command::Undo, world));
+    assert!((world.position(id).unwrap() - pivot).length() < 1e-4);
+    let undone = editor.take_edits();
+    assert_eq!(undone.len(), 1);
+    assert!((undone[0].transform.at - pivot).length() < 1e-4);
+    let asked = viso_view::source_edit::take();
+    let rewritten = (asked[0].rewrite)(SOURCE).expect("the scene places the hero");
+    assert!(
+        rewritten.contains(".at(Vec3F32::new(1.0f32, 0.9f32, 1.0f32)), SceneKey::new(\"hero\"))"),
+        "{rewritten}"
+    );
+    assert!(!editor.command(Command::Undo, world), "nothing more to undo");
     viso_view::source_edit::open(false);
 
     // The selection's twelve edges and the gizmo's lines.
@@ -269,10 +283,10 @@ fn a_placing_tool_adds_to_the_scene_where_a_press_meets_the_ground() {
     let mut editor = Editor::default();
     editor.set_scene(Some("TOWN".into()));
     assert!(
-        !editor.command(Command::Palette(1)),
+        !editor.command(Command::Palette(1), game.world()),
         "select takes no prefab"
     );
-    assert!(editor.command(Command::NextTool));
+    assert!(editor.command(Command::NextTool, game.world()));
     assert_eq!(editor.tool(), Tool::Place);
     viso_view::source_edit::open(true);
     let ground = vec3(4.0, 0.0, 2.0);
@@ -292,9 +306,9 @@ fn a_placing_tool_adds_to_the_scene_where_a_press_meets_the_ground() {
     );
 
     // Scatter strews the palette's static prefabs alone.
-    editor.command(Command::NextTool);
+    editor.command(Command::NextTool, game.world());
     assert_eq!(editor.palette().name(), "wall");
-    editor.command(Command::Palette(1));
+    editor.command(Command::Palette(1), game.world());
     editor.pointer(&at(Press::Down, ground), world, &view(), &bodies);
     let placed = editor.take_placements();
     let [
@@ -307,7 +321,7 @@ fn a_placing_tool_adds_to_the_scene_where_a_press_meets_the_ground() {
         panic!("{placed:?}");
     };
     assert!((dab.centre - ground).length() < 1e-3 && dab.count > 0);
-    editor.command(Command::NextTool);
+    editor.command(Command::NextTool, game.world());
     editor.pointer(&at(Press::Down, ground), world, &view(), &bodies);
     let placed = editor.take_placements();
     assert!(

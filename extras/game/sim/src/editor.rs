@@ -596,6 +596,11 @@ pub struct Drag {
 }
 
 impl Drag {
+    /// Where what it drags was placed when it began.
+    pub fn start(&self) -> Transform {
+        self.start
+    }
+
     /// A drag of `axis`'s handle beginning where `ray` meets it, of what is
     /// placed at `start`.
     pub fn begin(mode: GizmoMode, axis: Axis, start: Transform, ray: &Ray) -> Option<Drag> {

@@ -10,6 +10,10 @@
 //! and regions, and panels of the selection's components and the game's
 //! counters pinned to the scene's top corners.
 //!
+//! Ctrl (Cmd) with Z puts back what the last drag moved, in the World and
+//! the source; every finished drag and every undo is noted in the game's
+//! dev history, so a reload that replays the past keeps it.
+//!
 //! Tab picks a placing tool instead, `[` and `]` the palette's prefab: a
 //! press then adds to the scene where it meets the ground, the prefab
 //! placed, a dab of it strewn, or the ground raised or lowered by a
@@ -93,7 +97,12 @@ pub enum Command {
     NextTool,
     /// The palette's prefab this many on (`[` back, `]` on).
     Palette(i32),
+    /// Puts back what the last drag moved (Ctrl or Cmd with Z).
+    Undo,
 }
+
+/// The most drags the editor can put back.
+const UNDOS: usize = 64;
 
 pub(crate) type Inbox = Rc<RefCell<Samples>>;
 
@@ -185,6 +194,12 @@ pub struct Editor {
     /// adds a terrain.
     scene: Option<String>,
     placements: Vec<Placement>,
+    /// Each finished drag's entity, scene key and place before it, the
+    /// latest last.
+    undo: Vec<(EntityId, Option<u64>, Transform)>,
+    /// The places it gave entities since the frame took them, for the
+    /// game's history.
+    noted: Vec<(EntityId, Transform)>,
 }
 
 impl Editor {
@@ -208,6 +223,41 @@ impl Editor {
     /// Takes the finished drags, in order.
     pub fn take_edits(&mut self) -> Vec<PlacedEdit> {
         core::mem::take(&mut self.edits)
+    }
+
+    /// Takes the places it gave entities since the last take: the frame
+    /// notes them in the game's history, so a reload's replay keeps them.
+    pub(crate) fn take_noted(&mut self) -> Vec<(EntityId, Transform)> {
+        core::mem::take(&mut self.noted)
+    }
+
+    /// Finishes putting `entity` (keyed `key` by its scene) at `transform`:
+    /// an edit, noted for the history and written into its scene's source.
+    fn finish(&mut self, entity: EntityId, key: Option<u64>, transform: Transform) {
+        let edit = PlacedEdit {
+            entity,
+            key,
+            transform,
+        };
+        #[cfg(feature = "editor")]
+        if let Some(rewrite) = edit.source_edit() {
+            viso_view::source_edit::request(rewrite);
+        }
+        self.noted.push((entity, transform));
+        self.edits.push(edit);
+    }
+
+    /// Puts back what the last drag moved, in the World and in its scene's
+    /// source; whether there was one to.
+    pub fn undo(&mut self, world: &GameWorld) -> bool {
+        let Some((id, key, before)) = self.undo.pop() else {
+            return false;
+        };
+        if world.place(id, before).is_err() {
+            return false;
+        }
+        self.finish(id, key, before);
+        true
     }
 
     /// What a press on the viewport does.
@@ -236,9 +286,11 @@ impl Editor {
         core::mem::take(&mut self.placements)
     }
 
-    /// Applies a key's command; whether what the editor shows changed.
-    pub fn command(&mut self, c: Command) -> bool {
+    /// Applies a key's command to `world`; whether what the editor shows
+    /// changed.
+    pub fn command(&mut self, c: Command, world: &GameWorld) -> bool {
         match c {
+            Command::Undo => return self.undo(world),
             Command::NextTool => self.set_tool(self.tool.next()),
             Command::Palette(by) => {
                 if !self.tool.uses_palette() {
@@ -358,16 +410,11 @@ impl Editor {
                 if p.press == Press::Up {
                     self.drag = None;
                     let key = world.store().get::<Keyed>(id).map(|k| k.key);
-                    let edit = PlacedEdit {
-                        entity: id,
-                        key,
-                        transform: t,
-                    };
-                    #[cfg(feature = "editor")]
-                    if let Some(rewrite) = edit.source_edit() {
-                        viso_view::source_edit::request(rewrite);
+                    if self.undo.len() == UNDOS {
+                        self.undo.remove(0);
                     }
-                    self.edits.push(edit);
+                    self.undo.push((id, key, drag.start()));
+                    self.finish(id, key, t);
                 }
                 true
             }

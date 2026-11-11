@@ -45,7 +45,9 @@ impl RustWidget for Viewport {
                     if !key.pressed || ev.phase() == DispatchPhase::Capture {
                         return;
                     }
+                    let shortcut = key.modifiers.control || key.modifiers.logo;
                     let command = match key.key {
+                        Key::Z if shortcut => Command::Undo,
                         Key::Tab => Command::NextTool,
                         Key::BracketLeft => Command::Palette(-1),
                         Key::BracketRight => Command::Palette(1),

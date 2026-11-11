@@ -149,6 +149,39 @@ const APPLIES: Domains = Domains::NONE
 
 /// The hot reload session of an app: its mounted views and their files, and
 /// the dev channel to `viso run`, opened with the launch window.
+/// How many of a file's replaced texts a session knows by hash.
+const WRITTEN_KEPT: usize = 16;
+
+/// `rewrite` of file `file` as the host answered it, `text`: on the text
+/// last written to it when `text` is one that write replaced (the answer
+/// left before the write landed). The write's base hash and text, when it
+/// changes anything; `written` then holds it.
+fn rewrite_on(
+    written: &mut Vec<(FileId, String, Vec<u64>)>,
+    file: FileId,
+    text: String,
+    rewrite: &dyn Fn(&str) -> Option<String>,
+) -> Option<(u64, String)> {
+    let hash = viso_view::dev::wire::source_hash;
+    let held = written.iter().position(|(f, ..)| *f == file);
+    let text = match held {
+        Some(k) if written[k].2.contains(&hash(&text)) => written[k].1.clone(),
+        _ => text,
+    };
+    let rewritten = rewrite(&text).filter(|r| *r != text)?;
+    let k = held.unwrap_or_else(|| {
+        written.push((file, String::new(), Vec::new()));
+        written.len() - 1
+    });
+    let (_, last, replaced) = &mut written[k];
+    if replaced.len() == WRITTEN_KEPT {
+        replaced.remove(0);
+    }
+    replaced.push(hash(&text));
+    last.clone_from(&rewritten);
+    Some((hash(&text), rewritten))
+}
+
 #[derive(Default)]
 pub(crate) struct HotReloadSession {
     /// Whether the environment was read for a dev channel.
@@ -222,6 +255,11 @@ pub(crate) struct HotReloadSession {
     /// the host for their sources, and the next question's id.
     source_edits: Vec<(u32, viso_view::source_edit::SourceEdit)>,
     next_source_ask: u32,
+    /// By file, the text last written to it and the hashes of the texts it
+    /// replaced: a source answered before the write landed is one of
+    /// those, and the next rewrite goes on from the written text, so two
+    /// edits in a row both land rather than the second undoing the first.
+    written: Vec<(FileId, String, Vec<u64>)>,
     /// The fonts the build packages.
     packaged: PackagedFonts,
     /// The packaged font files patches replaced, served to every window,
@@ -1112,14 +1150,10 @@ impl HotReloadSession {
                     };
                     let (_, edit) = self.source_edits.remove(at);
                     for (file, text) in files {
-                        if let Some(rewritten) = (edit.rewrite)(&text)
-                            && rewritten != text
+                        if let Some((base, text)) =
+                            rewrite_on(&mut self.written, file, text, &*edit.rewrite)
                         {
-                            link.send(RuntimeMessage::WriteSource {
-                                file,
-                                base: viso_view::dev::wire::source_hash(&text),
-                                text: rewritten,
-                            });
+                            link.send(RuntimeMessage::WriteSource { file, base, text });
                         }
                     }
                 }
@@ -2154,6 +2188,29 @@ fn scenario(
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    /// Two edits whose sources the host answered before the first write
+    /// landed both land: the second goes on from the first's text.
+    #[test]
+    fn a_second_rewrite_goes_on_from_the_first_ones_write() {
+        let mut written = Vec::new();
+        let file = super::FileId(3);
+        let hash = viso_view::dev::wire::source_hash;
+        let first = |t: &str| Some(t.replace("a = 1", "a = 2"));
+        let second = |t: &str| Some(t.replace("b = 1", "b = 2"));
+        let text = "a = 1; b = 1;".to_owned();
+        let (base, one) = super::rewrite_on(&mut written, file, text.clone(), &first).unwrap();
+        assert_eq!((base, one.as_str()), (hash(&text), "a = 2; b = 1;"));
+        // Answered with the text from before the first write.
+        let (base, two) = super::rewrite_on(&mut written, file, text.clone(), &second).unwrap();
+        assert_eq!((base, two.as_str()), (hash(&one), "a = 2; b = 2;"));
+        // A text the session never wrote over is taken as it is.
+        let theirs = "a = 1; b = 1; c = 1;".to_owned();
+        let (base, _) = super::rewrite_on(&mut written, file, theirs.clone(), &first).unwrap();
+        assert_eq!(base, hash(&theirs));
+        // One that changes nothing writes nothing.
+        assert!(super::rewrite_on(&mut written, file, "x".into(), &first).is_none());
+    }
 
     use viso_dsl::frontend::Origin;
     use viso_dsl::hir::{CapabilitySet, TargetProfile};

@@ -4,7 +4,10 @@
 //! code ([`Scheduler::replay_from`](super::Scheduler::replay_from)).
 
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use core::fmt;
+
+use crate::{EntityId, Transform};
 
 use super::snapshot::{GameSnapshot, Restored};
 use super::tape::{InputTape, Recorder};
@@ -38,6 +41,10 @@ pub(super) struct History {
     input: Recorder,
     /// The last snapshot let go of, which the next one is taken into.
     spare: Option<GameSnapshot>,
+    /// What an editor placed while the game stood still, by the tick it
+    /// stood at, oldest first: a replay places each again when it reaches
+    /// its tick, so a reload does not undo it.
+    edits: Vec<(u64, EntityId, Transform)>,
 }
 
 impl History {
@@ -51,6 +58,7 @@ impl History {
             own: VecDeque::new(),
             cap: DEFAULT_HISTORY_BYTES,
             input,
+            edits: Vec::new(),
             spare: None,
         }
     }
@@ -96,7 +104,22 @@ impl History {
         self.fit();
         if let Some(oldest) = self.snapshots.front() {
             self.input.forget_before(oldest.tick);
+            let oldest = oldest.tick;
+            self.edits.retain(|&(tick, ..)| tick >= oldest);
         }
+    }
+
+    /// Keeps that an editor placed `id` at `transform` at tick `tick`.
+    pub(super) fn record_edit(&mut self, tick: u64, id: EntityId, transform: Transform) {
+        self.edits.push((tick, id, transform));
+    }
+
+    /// What an editor placed at tick `tick`, in order.
+    pub(super) fn edits_at(&self, tick: u64) -> impl Iterator<Item = (EntityId, Transform)> + '_ {
+        self.edits
+            .iter()
+            .filter(move |&&(at, ..)| at == tick)
+            .map(|&(_, id, t)| (id, t))
     }
 
     /// Brings the snapshots under the cap: first thins them, dropping the
@@ -152,6 +175,7 @@ impl History {
     pub(super) fn restart(&mut self, input: Recorder) {
         self.snapshots.clear();
         self.own.clear();
+        self.edits.clear();
         self.input = input;
     }
 

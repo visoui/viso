@@ -229,3 +229,40 @@ fn the_history_counts_the_pages_it_holds_and_thins_under_its_cap() {
     game.replay_from(later).expect("replays");
     assert_eq!(game.snapshot().hash(), before);
 }
+
+const CRATE: &str = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::math::Vec3F32;
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(Vec3F32::new(0.0f32, 0.5f32, 0.0f32)))
+    }
+}
+"#;
+
+/// What an editor places while the game stands still is noted in the
+/// history: a replay from before it places it again at its tick, where one
+/// not noted is undone by the replay.
+#[test]
+fn a_noted_edit_outlives_a_replay_from_before_it() {
+    let mut game = game(CRATE);
+    game.keep_history(10);
+    game.step(30);
+    let world = game.world();
+    let id = world.entities()[0];
+    let moved = viso_game::Transform::at(viso_math::Vec3::new(4.0, 0.5, -2.0));
+    let x = |game: &Scheduler| game.world().position(id).unwrap().x;
+
+    world.place(id, moved).unwrap();
+    game.replay_from(5).expect("replays");
+    assert_eq!(x(&game), 0.0, "not noted: the replay undoes it");
+
+    game.world().place(id, moved).unwrap();
+    game.note_edit(id, moved);
+    game.replay_from(5).expect("replays");
+    assert_eq!(x(&game), 4.0, "noted: placed again at its tick");
+    game.step(10);
+    game.replay_from(20).expect("replays");
+    assert_eq!(x(&game), 4.0, "and on through the ticks after it");
+}

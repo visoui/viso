@@ -38,7 +38,7 @@ use super::world::{COLLISION_PHASE, PHYSICS_PHASE, POST_PHASE, PRE_PHASE};
 use super::{
     COLLISION, Clock, CollisionDelivery, CollisionEvent, EntityId, FIXED_UPDATE, FRAME_UPDATE,
     FixedFrame, GameStart, GameWorld, InputSnapshot, MAX_PLAYERS, POST_PHYSICS, PRE_PHYSICS,
-    RenderFrame, STARTUP, TickInput, WorldPhysics,
+    RenderFrame, STARTUP, TickInput, Transform, WorldPhysics,
 };
 use crate::kit::RebindCue;
 use crate::schedule::SpanName;
@@ -298,6 +298,8 @@ pub struct Scheduler {
     /// Whether the kit's behavior systems are in the schedule.
     behaviors: bool,
     history: Option<History>,
+    /// What an editor placed since the last tick, for the history.
+    noted: RefCell<Vec<(EntityId, Transform)>>,
     /// The store `@persist` states load from and are written to.
     persist: Option<Persistence>,
     persist_reports: Vec<PersistReport>,
@@ -460,6 +462,7 @@ impl Scheduler {
             playback: None,
             recorder: None,
             history: None,
+            noted: RefCell::new(Vec::new()),
             persist,
             persist_reports: Vec::new(),
             rebind: Rebind::default(),
@@ -1424,6 +1427,7 @@ impl Scheduler {
     /// Without a history, for a tick before its oldest snapshot, or for a
     /// tick not run yet: the game is left as it was.
     pub fn replay_from(&mut self, tick: u64) -> Result<Replayed, ReplayError> {
+        self.file_edits();
         let now = self.clock.tick();
         let history = self.history.as_ref().ok_or(ReplayError::NoHistory)?;
         if tick > now {
@@ -1445,8 +1449,10 @@ impl Scheduler {
         let restored = self.restore(&snapshot);
         let ticks = now - snapshot.tick;
         for _ in 0..ticks {
+            self.place_edits();
             self.run_tick();
         }
+        self.place_edits();
         if fed {
             self.playback = None;
             self.input = devices;
@@ -1456,6 +1462,37 @@ impl Scheduler {
             ticks,
             restored,
         })
+    }
+
+    /// Keeps that an editor placed `id` at `transform` while the game stood
+    /// still: a dev history places it again when a replay reaches this
+    /// tick, so a reload does not quietly undo the edit.
+    pub fn note_edit(&self, id: EntityId, transform: Transform) {
+        self.noted.borrow_mut().push((id, transform));
+    }
+
+    /// Files the edits noted since the last tick under the tick now.
+    fn file_edits(&mut self) {
+        let noted = core::mem::take(self.noted.get_mut());
+        if let Some(history) = &mut self.history {
+            let tick = self.clock.tick();
+            for (id, t) in noted {
+                history.record_edit(tick, id, t);
+            }
+        }
+    }
+
+    /// Places again what an editor placed at the tick now.
+    fn place_edits(&mut self) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        let tick = self.clock.tick();
+        let edits: Vec<_> = history.edits_at(tick).collect();
+        for (id, t) in edits {
+            // Gone on the new code: nothing to place.
+            let _ = self.world.place(id, t);
+        }
     }
 
     /// `look` at the game as `past` holds it, then the game as it is again:
@@ -1907,6 +1944,9 @@ impl Scheduler {
     }
 
     fn run_tick_inner(&mut self, inputs: Option<&[TickInput]>) {
+        if !self.noted.get_mut().is_empty() {
+            self.file_edits();
+        }
         self.epoch += 1;
         let tick = self.clock.tick();
         if self.playback.is_some() {
