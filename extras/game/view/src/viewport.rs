@@ -1,7 +1,7 @@
 //! `GameViewport`, the package's Rust widget: its box shows the World of the
 //! game its view's root runs, through the stage's camera or the rig its
 //! `camera` names. A press on it takes the keyboard focus, so the keys no UI
-//! node takes reach the game; while the game is paused, presses and drags
+//! node takes reach the game; while the game is paused in a dev run, presses and drags
 //! on it go to its editor, and so do Tab (the next tool) and `[` and `]`
 //! (the palette's prefab).
 

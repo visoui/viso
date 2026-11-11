@@ -1,7 +1,8 @@
 //! A `GameViewport` draws the World of the game its view runs: the frame
 //! loop fills its scene after the game's frame, commits a new revision only
 //! when what it draws moved, and hands each committed frame to the renderer
-//! once; freeing the viewport lets its slot go.
+//! once; freeing the viewport lets its slot go. A paused game's editor
+//! opens in a dev run alone.
 
 use viso::ui::AssetPayload;
 use viso::ui::content::Content;
@@ -166,4 +167,52 @@ fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
     let mut effects = EffectStore::new();
     store.free_tree(root, &mut effects, &mut Vec::new());
     assert!(store.assets().nodes(crate_glb).is_empty(), "let go with it");
+}
+
+#[test]
+fn a_paused_game_opens_its_editor_in_a_dev_run_alone() {
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/viewport.vs")(&mut cx).id()
+    };
+    let viewport = store.arena().children(root).next().expect("the viewport");
+    let session = viso_game_view::game_session(&store, root).expect("the view runs its game");
+    store.run_frame_clients(TICK);
+    session
+        .borrow_mut()
+        .inline_mut()
+        .expect("inline")
+        .clock_mut()
+        .set_paused(true);
+    // The label nodes the editor's panels are written into, shown.
+    let shown = |store: &NodeStore| {
+        store
+            .arena()
+            .children(viewport)
+            .filter(|&n| !store.hidden(n) && !store.hittable(n))
+            .count()
+    };
+    store.run_frame_clients(TICK);
+    assert_eq!(shown(&store), 0, "a shipped game paused is just paused");
+    viso_view::keep_session_history(Some(1));
+    store.run_frame_clients(TICK);
+    viso_view::keep_session_history(None);
+    assert!(
+        shown(&store) > 0,
+        "a dev run's paused game shows its panels"
+    );
 }

@@ -42,12 +42,19 @@ pub fn set_session_executor(executor: Option<SessionExecutor>) {
 /// Where a session starting now runs its ticks.
 pub(crate) fn session_executor() -> SessionExecutor {
     EXECUTOR.with(Cell::get).unwrap_or({
-        if cfg!(target_family = "wasm") || viso_view::session_history().is_some() {
+        if cfg!(target_family = "wasm") || dev_run() {
             SessionExecutor::Inline
         } else {
             SessionExecutor::Thread
         }
     })
+}
+
+/// Whether this thread runs under a dev session (`viso run`), whose tools —
+/// the editor, the inspector, the profiler panels — reach into its games. A
+/// release build never does.
+pub(crate) fn dev_run() -> bool {
+    viso_view::session_history().is_some()
 }
 
 /// A VM over `module` linked against `natives` with the package's

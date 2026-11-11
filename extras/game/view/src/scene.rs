@@ -1623,9 +1623,10 @@ pub(crate) fn fill_viewport(
         viewport.camera.advance(dt, scheduler.world(), alpha);
         viewport.camera.view()
     });
-    // The editor works on a paused World: its samples applied, the
-    // scene drawn again when it changed, its overlay over the scene.
-    let paused = scheduler.clock().paused();
+    // The editor works on a paused World in a dev run: its samples
+    // applied, the scene drawn again when it changed, its overlay and
+    // panels over the scene. A shipped game paused is just paused.
+    let paused = scheduler.clock().paused() && crate::threaded::dev_run();
     let (samples, commands) = viewport
         .inbox
         .as_ref()
