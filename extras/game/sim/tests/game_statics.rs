@@ -42,11 +42,13 @@ fn new_game() -> Scheduler {
 fn floor(n: usize) -> Arc<StaticCell> {
     let mut boxes = vec![StaticBox {
         one_way: false,
+        decor: false,
         at: [0.0, -0.5, 0.0],
         half: [10.0, 0.5, 10.0],
     }];
     boxes.extend((1..n).map(|i| StaticBox {
         one_way: false,
+        decor: false,
         at: [100.0 + (i % 300) as f32 * 2.0, 1.0, (i / 300) as f32 * 2.0],
         half: [0.5, 1.0, 0.5],
     }));
@@ -134,6 +136,7 @@ fn replacing_a_cell_changes_the_hash_and_the_blocks() {
     let raised = Arc::new(StaticCell {
         boxes: vec![StaticBox {
             one_way: false,
+            decor: false,
             at: [0.0, 0.5, 0.0],
             half: [10.0, 0.5, 10.0],
         }],

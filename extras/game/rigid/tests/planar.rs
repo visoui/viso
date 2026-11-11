@@ -67,11 +67,13 @@ fn ledge() -> Arc<StaticCell> {
                 at: [0.0, -0.5, 0.0],
                 half: [20.0, 0.5, 2.0],
                 one_way: false,
+                decor: false,
             },
             StaticBox {
                 at: [0.0, 1.75, 0.0],
                 half: [2.0, 0.25, 2.0],
                 one_way: true,
+                decor: false,
             },
         ],
         batches: Vec::new(),

@@ -622,6 +622,7 @@ fn random_statics(rng: &mut Lcg, n: usize) -> Arc<crate::level::StaticCell> {
             let desc = random_desc(rng);
             crate::level::StaticBox {
                 one_way: false,
+                decor: false,
                 at: desc.placed().unwrap_or_default(),
                 half: desc.half_extents().unwrap_or([0.5; 3]),
             }
@@ -648,6 +649,7 @@ fn the_grid_step_equals_testing_every_pair() {
 fn resting_characters_see_every_block_change_around_them() {
     let pedestal = |x: f32, z: f32| crate::level::StaticBox {
         one_way: false,
+        decor: false,
         at: [x, 0.5, z],
         half: [0.5; 3],
     };
@@ -659,6 +661,7 @@ fn resting_characters_see_every_block_change_around_them() {
         let floor = Arc::new(crate::level::StaticCell {
             boxes: alloc::vec![crate::level::StaticBox {
                 one_way: false,
+                decor: false,
                 at: [0.0, -2.5, 0.0],
                 half: [40.0, 0.5, 40.0],
             }],

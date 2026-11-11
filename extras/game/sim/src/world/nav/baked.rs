@@ -47,7 +47,7 @@ pub(super) fn tile_key<'a>(
 pub(super) fn solids_of(cell: &StaticCell, removed: impl Fn(usize) -> bool) -> Vec<Solid> {
     let mut out = Vec::new();
     for (i, b) in cell.boxes.iter().enumerate() {
-        if !removed(i) {
+        if !removed(i) && !b.decor {
             let bounds = b.bounds();
             out.push(Solid {
                 min: bounds.min,

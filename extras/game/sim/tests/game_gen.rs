@@ -193,12 +193,15 @@ fn a_river_is_waded_across_down_its_banks() {
         (end.x - to.x).abs() < 0.6 && (end.z - to.z).abs() < 0.6,
         "not across: ends at {end:?}"
     );
-    // Its water is stood on, down the bank.
-    let into = world.find_path(from, Vec3::new(mid[0], mid[1] + 0.9, mid[2]));
+    // Its water is drawn only: down the bank under the water's top,
+    // towards its bed 0.6 of its depth under it.
+    let bed = mid[1] - 0.6 * 1.5;
+    let into = world.find_path(from, Vec3::new(mid[0], bed + 0.9, mid[2]));
     let end = *into.last().expect("a path");
+    let off = ((end.x - mid[0]).powi(2) + (end.z - mid[2]).powi(2)).sqrt();
     assert!(
-        (end.y - mid[1]).abs() < 0.05 && (end.z - mid[2]).abs() < 0.6,
-        "into the water: ends at {end:?}, the water at {}",
+        end.y < mid[1] - 0.2 && end.y >= bed - 0.05 && off < 2.0,
+        "into the water: ends at {end:?}, {off} off its middle, the water at {} and the bed at {bed}",
         mid[1]
     );
     // The roads lie on the bank, a road's top just above it.

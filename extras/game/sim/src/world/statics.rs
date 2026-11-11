@@ -388,7 +388,9 @@ impl GameWorld {
     /// Outside a hook.
     pub fn promote_static_at(&self, point: [f32; 3]) -> Result<Option<EntityId>, NativeError> {
         self.writer()?;
-        let holds = |b: &StaticBox| (0..3).all(|k| (point[k] - b.at[k]).abs() <= b.half[k]);
+        // Decor is drawn only: there is nothing there to pick up.
+        let holds =
+            |b: &StaticBox| !b.decor && (0..3).all(|k| (point[k] - b.at[k]).abs() <= b.half[k]);
         let found = self.static_cells().into_iter().find_map(|(cell, _, data)| {
             let data = data?;
             let removed = self.removed_of(cell);

@@ -298,6 +298,8 @@ pub(crate) struct Surface {
     pub(crate) asset: u64,
     pub(crate) bullet: bool,
     pub(crate) one_way: bool,
+    /// Drawn only: a static item nothing collides with.
+    pub(crate) decor: bool,
 }
 
 impl Surface {
@@ -310,6 +312,7 @@ impl Surface {
         asset: 0,
         bullet: false,
         one_way: false,
+        decor: false,
     };
 
     /// Its shape and material.
@@ -322,14 +325,14 @@ impl Surface {
         ]
     }
 
-    /// Whether it has an asset's geometry, is a bullet or one-way.
+    /// Whether it has an asset's geometry, is a bullet, one-way or decor.
     fn special(&self) -> bool {
-        self.asset != 0 || self.bullet || self.one_way
+        self.asset != 0 || self.bullet || self.one_way || self.decor
     }
 
-    /// Whether it is a bullet (1) and one-way (2).
+    /// Whether it is a bullet (1), one-way (2) and decor (4).
     fn flags(&self) -> u8 {
-        u8::from(self.bullet) | u8::from(self.one_way) << 1
+        u8::from(self.bullet) | u8::from(self.one_way) << 1 | u8::from(self.decor) << 2
     }
 }
 
@@ -475,6 +478,19 @@ impl Bundle {
     /// Whether it is [`one_way`](Self::one_way).
     pub fn is_one_way(&self) -> bool {
         self.surface.one_way
+    }
+
+    /// Drawn only, as a static item: nothing collides with it, walks on it
+    /// or paths round it. A tree's leaves and twigs, a bush, a decal. An
+    /// entity's body collides whatever it is.
+    pub fn decor(mut self) -> Bundle {
+        self.surface.decor = true;
+        self
+    }
+
+    /// Whether it is [`decor`](Self::decor).
+    pub fn is_decor(&self) -> bool {
+        self.surface.decor
     }
 
     /// With its collider's density, in kilograms per cubic metre.
@@ -759,6 +775,7 @@ impl NativeValue for Bundle {
                 asset: shape_asset.as_int()?.cast_unsigned(),
                 bullet: bullet.as_int()? & 1 != 0,
                 one_way: bullet.as_int()? & 2 != 0,
+                decor: bullet.as_int()? & 4 != 0,
             },
             turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
             joint: match joint {
@@ -3047,7 +3064,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 29] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 30] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "empty" |_cx| -> Bundle { Ok(Bundle::empty()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
@@ -3081,6 +3098,8 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 29] = [
     viso_behavior::native!(fn "bullet" |_cx, this: Bundle| -> Bundle { Ok(this.bullet()) })
         .constant(),
     viso_behavior::native!(fn "one_way" |_cx, this: Bundle| -> Bundle { Ok(this.one_way()) })
+        .constant(),
+    viso_behavior::native!(fn "decor" |_cx, this: Bundle| -> Bundle { Ok(this.decor()) })
         .constant(),
     viso_behavior::native!(fn "joint" |_cx, kind: JointKind, a: EntityId, b: EntityId| -> Bundle {
         Ok(Bundle::joint(kind, a, b))

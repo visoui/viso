@@ -72,6 +72,7 @@ fn floor() -> Arc<StaticCell> {
     Arc::new(StaticCell {
         boxes: vec![StaticBox {
             one_way: false,
+            decor: false,
             at: [0.0, -0.5, 0.0],
             half: [10.0, 0.5, 10.0],
         }],
@@ -221,4 +222,30 @@ fn a_world_without_bodies_still_answers_over_its_static_cells() {
     assert!(game.world().unload_static(Some((0, 0))));
     game.step(1);
     assert_eq!(ray(&game, [1.0, 3.0, 1.0], [0.0, -1.0, 0.0], 10.0), None);
+}
+
+#[test]
+fn a_ray_and_a_body_pass_through_decor() {
+    let mut game = game(SCENE);
+    let leaves = viso_game::Bundle::new(
+        viso_game::BodyKind::Block,
+        viso_math::Vec3::new(2.0, 2.0, 2.0),
+    )
+    .at(viso_math::Vec3::new(8.0, 2.0, 8.0));
+    let solid = StaticCell::of([&leaves]);
+    let decor = StaticCell::of([&leaves.clone().decor()]);
+    assert!(decor.boxes[0].decor && !solid.boxes[0].decor);
+    assert_ne!(
+        decor.hash(),
+        solid.hash(),
+        "decor is part of what a cell is"
+    );
+    let mut cell = (*floor()).clone();
+    cell.boxes.extend(decor.boxes);
+    game.world().load_static(Some((0, 0)), Arc::new(cell));
+    game.step(1);
+    let hit = ray(&game, [8.0, 5.0, 8.0], [0.0, -1.0, 0.0], 10.0).expect("the floor");
+    assert_eq!((hit.entity, hit.distance), (None, 5.0), "down to the floor");
+    let hits = overlap(&game, [8.0, 2.0, 8.0], [0.5; 3]);
+    assert!(hits.is_empty(), "{hits:?}");
 }

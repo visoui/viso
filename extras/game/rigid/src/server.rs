@@ -713,7 +713,7 @@ impl Rigid {
             let mut shape = default_shape_def();
             shape.user_data = STATIC;
             for (i, b) in r.data.boxes.iter().enumerate() {
-                if r.removed.contains(i) {
+                if r.removed.contains(i) || b.decor {
                     continue;
                 }
                 let [hx, hy, hz] = b.half;

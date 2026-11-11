@@ -7,8 +7,9 @@
 //! while compiling or a start did while running.
 //!
 //! Static items are boxes along the axes, so a branch is laid as a run of
-//! boxes its thickness wide along its path, and a tree stands as blocks
-//! do: walked round and stood on.
+//! boxes its thickness wide along its path. A tree's trunk stands as a
+//! block does, walked round; its branches and leaves, like a river's
+//! water, are [`decor`](Bundle::decor), drawn only.
 
 use alloc::vec::Vec;
 
@@ -113,7 +114,8 @@ fn lean(dir: [f32; 3], (cy, sy): (f32, f32), (cp, sp): (f32, f32)) -> [f32; 3] {
 
 /// The items of a tree `height` metres tall standing at `at`, grown from
 /// `seed`: a trunk forking three or four times into branches that lean
-/// out and shorten, each tip in a crown of leaves.
+/// out and shorten, each tip in a crown of leaves. Only the trunk
+/// collides: the branches and leaves are [`decor`](Bundle::decor).
 ///
 /// # Errors
 ///
@@ -149,7 +151,9 @@ pub fn tree(at: Vec3, height: f32, seed: u64) -> Result<Vec<SceneItem>, NativeEr
             bud.from[1] + bud.dir[1] * bud.length,
             bud.from[2] + bud.dir[2] * bud.length,
         ];
-        // The branch as boxes its thickness wide, a box a thickness along.
+        // The branch as boxes its thickness wide, a box a thickness along;
+        // only the root's, the trunk's, collide.
+        let decor = bud.forks != forks;
         let steps = ((bud.length / bud.thick).ceil() as usize).clamp(1, 64);
         for k in 0..steps {
             if boxes >= MAX_TREE_BOXES {
@@ -161,14 +165,14 @@ pub fn tree(at: Vec3, height: f32, seed: u64) -> Result<Vec<SceneItem>, NativeEr
                 bud.from[1] + (to[1] - bud.from[1]) * t,
                 bud.from[2] + (to[2] - bud.from[2]) * t,
             ];
-            items.push(piece(Model::Bark, c, [bud.thick; 3]));
+            items.push(piece(Model::Bark, c, [bud.thick; 3], decor));
             boxes += 1;
         }
         if bud.forks == 0 {
             // A crown of leaves at the tip.
             let r = (height * 0.12).clamp(0.4, 3.0) * (0.8 + 0.4 * draw.unit());
             if boxes < MAX_TREE_BOXES {
-                items.push(piece(Model::Leaves, to, [r * 2.0, r * 1.6, r * 2.0]));
+                items.push(piece(Model::Leaves, to, [r * 2.0, r * 1.6, r * 2.0], true));
                 boxes += 1;
             }
             continue;
@@ -192,12 +196,13 @@ pub fn tree(at: Vec3, height: f32, seed: u64) -> Result<Vec<SceneItem>, NativeEr
     Ok(items)
 }
 
-/// A static box of `model`, `size` across, centred at `c`.
-fn piece(model: Model, c: [f32; 3], size: [f32; 3]) -> SceneItem {
+/// A static box of `model`, `size` across, centred at `c`; drawn only when
+/// `decor`.
+fn piece(model: Model, c: [f32; 3], size: [f32; 3], decor: bool) -> SceneItem {
     let bundle = Bundle::new(BodyKind::Block, Vec3::new(size[0], size[1], size[2]))
         .at(Vec3::new(c[0], c[1], c[2]))
         .model(model);
-    SceneItem::Static(bundle)
+    SceneItem::Static(if decor { bundle.decor() } else { bundle })
 }
 
 /// A room of an interior: its floor's corners along `x` and `z`.
@@ -272,6 +277,7 @@ pub fn interior(at: Vec3, size: Vec3, rooms: i64, seed: u64) -> Result<Interior,
         Model::Floor,
         [at.x, at.y - 0.1, at.z],
         [size.x, 0.2, size.z],
+        false,
     ));
     outer_walls(&mut items, whole, at.y, size.y, None);
     let rooms = split(
@@ -310,6 +316,7 @@ fn outer_walls(items: &mut Vec<SceneItem>, whole: Room, y: f32, h: f32, door: Op
                 Model::Brick,
                 [(a + b) * 0.5, wall_y, z],
                 [b - a, h, WALL],
+                false,
             ));
         }
     };
@@ -327,7 +334,7 @@ fn outer_walls(items: &mut Vec<SceneItem>, whole: Room, y: f32, h: f32, door: Op
         whole.max[1] - whole.min[1],
     );
     for x in [whole.min[0] - WALL * 0.5, whole.max[0] + WALL * 0.5] {
-        items.push(piece(Model::Brick, [x, wall_y, cz], [WALL, h, dz]));
+        items.push(piece(Model::Brick, [x, wall_y, cz], [WALL, h, dz], false));
     }
 }
 
@@ -416,7 +423,12 @@ fn split(
             } else {
                 ([mid, cut], [b - a, WALL])
             };
-            items.push(piece(Model::Brick, [c[0], wall_y, c[1]], [s[0], h, s[1]]));
+            items.push(piece(
+                Model::Brick,
+                [c[0], wall_y, c[1]],
+                [s[0], h, s[1]],
+                false,
+            ));
         }
         let (a, b) = if along_x {
             (
@@ -560,6 +572,7 @@ pub fn building(
                 Model::Floor,
                 [(a + b) * 0.5, top - SLAB * 0.5, (c + d) * 0.5],
                 [b - a, SLAB, d - c],
+                false,
             ));
         }
     };
@@ -600,6 +613,7 @@ pub fn building(
                     Model::Brick,
                     [wx, y + h * 0.5, (from + to) * 0.5],
                     [WALL, h, to - from],
+                    false,
                 ));
             }
             from = d + DOOR * 0.5;
@@ -628,6 +642,7 @@ pub fn building(
                     Model::Floor,
                     [cx, (y + top) * 0.5, (a + b) * 0.5],
                     [LANE, top - y, b - a],
+                    false,
                 ));
             }
             let (foot, head) = match up {
@@ -649,6 +664,7 @@ pub fn building(
         Model::Roof,
         [at.x, top + SLAB * 0.5, at.z],
         [eaves.1 - eaves.0, SLAB, d - c],
+        false,
     ));
     let mut y = top + SLAB;
     while d - c > 2.0 * ROOF_STEP.1 {
@@ -656,6 +672,7 @@ pub fn building(
             Model::Roof,
             [at.x, y + ROOF_STEP.0 * 0.5, (c + d) * 0.5],
             [eaves.1 - eaves.0, ROOF_STEP.0, d - c],
+            false,
         ));
         y += ROOF_STEP.0;
         c += ROOF_STEP.1;
@@ -756,6 +773,7 @@ pub fn roads(points: &[Vec3], width: f32, seed: u64) -> Result<Roads, NativeErro
                     (lo[1] + hi[1]) * 0.5,
                 ],
                 [hi[0] - lo[0], ROAD, hi[1] - lo[1]],
+                false,
             ));
             if !any {
                 break;
@@ -780,7 +798,8 @@ pub struct River {
 /// lower of the last one's and `0.4 · depth` under the bank, the terrain's
 /// height there as generated. The channel is carved by sculpt strokes to
 /// `0.6 · depth` under the water, however high the bank, and filled with
-/// water a character wades across: its surface is stood on.
+/// [`decor`](Bundle::decor) water: a character wades across on its bed,
+/// and what the water does to it (slows, floats, drowns) is the game's.
 ///
 /// # Errors
 ///
@@ -860,6 +879,7 @@ pub fn river(
             Model::Water,
             [p[0], (bottom + p[1]) * 0.5, p[2]],
             [side, p[1] - bottom, side],
+            true,
         ));
     }
     Ok(River { course, items })
@@ -914,6 +934,18 @@ mod tests {
             .fold(f32::MIN, f32::max);
         assert!(low > -0.5 && low < 0.5, "{low}");
         assert!(top > 5.0 && top < 12.0, "{top}");
+        // Only the trunk collides.
+        let solid: Vec<_> = a
+            .iter()
+            .filter_map(|i| i.bundle())
+            .filter(|b| !b.is_decor())
+            .collect();
+        assert!(
+            !solid.is_empty() && solid.len() * 4 < parts.len(),
+            "{}",
+            solid.len()
+        );
+        assert!(solid.iter().all(|b| b.drawn_as() == Model::Bark));
         let root = parts.iter().find(|p| p.2 == Model::Bark).unwrap();
         assert!((root.0[0] - 4.0).abs() < 1e-4 && (root.0[2] + 2.0).abs() < 1e-4);
         assert!(tree(at, 0.0, 1).is_err() && tree(at, 41.0, 1).is_err());
@@ -1055,6 +1087,14 @@ mod tests {
             .filter(|i| matches!(i, SceneItem::Sculpt(_)))
             .count();
         assert_eq!(sculpts, a.course.len());
+        // Its water is drawn only: what stands is the bed.
+        let water: Vec<_> = a.items.iter().filter_map(SceneItem::bundle).collect();
+        assert_eq!(water.len(), a.course.len());
+        assert!(
+            water
+                .iter()
+                .all(|b| b.is_decor() && b.drawn_as() == Model::Water)
+        );
         assert_eq!(a.items, river(&hills, from, to, 4.0, 1.5, 7).unwrap().items);
         assert_ne!(a.items, river(&hills, from, to, 4.0, 1.5, 8).unwrap().items);
         assert!(river(&hills, from, from, 4.0, 1.5, 1).is_err());

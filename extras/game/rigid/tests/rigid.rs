@@ -192,6 +192,7 @@ fn a_character_stands_on_a_static_cell() {
     let cell = Arc::new(StaticCell {
         boxes: vec![StaticBox {
             one_way: false,
+            decor: false,
             at: [0.0, 0.25, -6.0],
             half: [2.0, 0.25, 2.0],
         }],

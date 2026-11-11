@@ -45,7 +45,7 @@ const CELL_MAGIC: [u8; 4] = *b"VLC1";
 
 /// The bake's own version: a change to what a cell holds bakes every cell
 /// again.
-pub(crate) const BAKE_VERSION: u64 = 8;
+pub(crate) const BAKE_VERSION: u64 = 9;
 
 /// An axis-aligned box, by its corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,12 +141,14 @@ pub struct StaticBatch {
 
 /// A static item's box: its centre and half extents, its placement and its
 /// collider, as a block body's; `one_way`, it stops only what comes down
-/// onto its top.
+/// onto its top; `decor`, it is drawn and nothing collides with it (a
+/// tree's leaves and twigs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StaticBox {
     pub at: [f32; 3],
     pub half: [f32; 3],
     pub one_way: bool,
+    pub decor: bool,
 }
 
 impl StaticBox {
@@ -356,6 +358,7 @@ impl StaticCell {
                 at: bundle.placed().unwrap_or_default(),
                 half: bundle.half_extents().unwrap_or([0.5; 3]),
                 one_way: bundle.is_one_way(),
+                decor: bundle.is_decor(),
             });
             let mesh = match bundle.asset_id() {
                 0 => StaticMesh::Kit(bundle.drawn_as()),
@@ -462,18 +465,24 @@ impl StaticCell {
 
     /// The hash of its content: what a world's resident set names it by.
     ///
-    /// A cell without scatter, terrain, tiles or one-way boxes hashes by
-    /// its boxes and batches alone.
+    /// A cell without scatter, terrain, tiles, one-way or decor boxes
+    /// hashes by its boxes and batches alone.
     pub fn hash(&self) -> u64 {
         let mut enc = Encoder::new();
         self.write_boxes(&mut enc);
         let one_way = self.boxes.iter().any(|b| b.one_way);
-        if one_way || !(self.scatter.is_empty() && self.terrain.is_empty() && self.tiles.is_empty())
+        let decor = self.boxes.iter().any(|b| b.decor);
+        if one_way
+            || decor
+            || !(self.scatter.is_empty() && self.terrain.is_empty() && self.tiles.is_empty())
         {
             self.write_rest(&mut enc);
         }
-        if one_way {
+        if one_way || decor {
             self.write_one_way(&mut enc);
+        }
+        if decor {
+            self.write_decor(&mut enc);
         }
         let mut h = Hasher::new(0x7374_6174_6963_7331);
         h.bytes(enc.as_bytes());
@@ -484,6 +493,16 @@ impl StaticCell {
         self.write_boxes(enc);
         self.write_rest(enc);
         self.write_one_way(enc);
+        self.write_decor(enc);
+    }
+
+    /// Which of its boxes are decor, ascending.
+    fn write_decor(&self, enc: &mut Encoder) {
+        let n = self.boxes.iter().filter(|b| b.decor).count();
+        enc.write_varint(n as u64);
+        for (i, _) in self.boxes.iter().enumerate().filter(|(_, b)| b.decor) {
+            enc.write_varint(i as u64);
+        }
     }
 
     /// Which of its boxes are one-way, ascending.
@@ -557,6 +576,7 @@ impl StaticCell {
                 at: [v[0], v[1], v[2]],
                 half: [v[3], v[4], v[5]],
                 one_way: false,
+                decor: false,
             });
         }
         let n = dec.read_count(usize::MAX)?;
@@ -636,6 +656,15 @@ impl StaticCell {
                 .get_mut(i)
                 .ok_or(DecodeError::Malformed { offset: at })?
                 .one_way = true;
+        }
+        let n = dec.read_count(boxes.len())?;
+        for _ in 0..n {
+            let at = dec.position();
+            let i = usize::try_from(dec.read_varint()?).unwrap_or(usize::MAX);
+            boxes
+                .get_mut(i)
+                .ok_or(DecodeError::Malformed { offset: at })?
+                .decor = true;
         }
         Ok(StaticCell {
             boxes,

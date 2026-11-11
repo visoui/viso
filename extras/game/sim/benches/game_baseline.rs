@@ -82,6 +82,7 @@ fn static_cells(cell: f32) -> Vec<((i32, i32), Arc<StaticCell>)> {
         let key = ((at[0] / cell).floor() as i32, (at[2] / cell).floor() as i32);
         cells.entry(key).or_default().boxes.push(StaticBox {
             one_way: false,
+            decor: false,
             at,
             half: [0.5; 3],
         });

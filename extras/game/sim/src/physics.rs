@@ -891,7 +891,8 @@ impl StaticGrid {
         let mut grid = Grid::default();
         grid.clear(cell);
         let mut all: Bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for (i, b) in data.boxes.iter().enumerate() {
+        // Decor is drawn only: it is never in the grid and stands removed.
+        for (i, b) in data.boxes.iter().enumerate().filter(|(_, b)| !b.decor) {
             let (lo, hi) = bounds(b.at, b.half);
             grid.insert(i as u32, (lo, hi));
             all = (
@@ -900,7 +901,11 @@ impl StaticGrid {
             );
         }
         grid.finish();
-        let flat = data.boxes.iter().map(|b| (b.at, b.half)).collect();
+        let flat = data
+            .boxes
+            .iter()
+            .map(|b| if b.decor { REMOVED } else { (b.at, b.half) })
+            .collect();
         StaticGrid {
             data,
             removed: Removed::default(),
@@ -914,7 +919,7 @@ impl StaticGrid {
     /// Removes the boxes in `removed`, and puts back the others.
     fn set_removed(&mut self, removed: &Removed) {
         for (i, (to, b)) in self.flat.iter_mut().zip(&self.data.boxes).enumerate() {
-            *to = if removed.contains(i) {
+            *to = if removed.contains(i) || b.decor {
                 REMOVED
             } else {
                 (b.at, b.half)

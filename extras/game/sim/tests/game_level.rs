@@ -258,6 +258,7 @@ const CLIFF: Scene = Scene::new()
         level.cells[0].statics.boxes[0],
         viso_game::StaticBox {
             one_way: false,
+            decor: false,
             at: [2.0, 1.0, 2.0],
             half: [2.0, 1.0, 2.0]
         }
