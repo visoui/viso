@@ -29,7 +29,13 @@
 //!   The heaps are set once per command list, never switched.
 //! - **Buffers are persistently mapped**: in the GPU-upload heap (device-local,
 //!   CPU-visible through resizable BAR) where the device supports it, otherwise
-//!   the upload heap — `write_buffer` is a memcpy exactly as on Metal.
+//!   the upload heap — `write_buffer` is a memcpy. A write into a buffer a
+//!   submission not yet finished reads (or the open recording does) moves
+//!   the buffer to a fresh mapping — a spare whose readers finished, or a
+//!   new one — brought up to date from a CPU copy of its bytes, so the GPU
+//!   never reads a half-written range and earlier draws keep the bytes they
+//!   were recorded with. A buffer keeps that copy, and its spares, only once
+//!   it has been so written.
 //! - **Textures are default-heap committed resources** that rest in
 //!   `ALL_SHADER_RESOURCE` between commands; every operation needing another
 //!   state (upload, render, read-back) transitions away and back inside the
@@ -143,15 +149,37 @@ const FRAME_WAIT_MS: u32 = 1000;
 /// How many shared textures stay open: a few players' slots.
 const OPENED_SHARED: usize = 16;
 
-/// A buffer: a CPU-visible resource mapped for its lifetime.
+/// A buffer: a CPU-visible resource mapped for its lifetime, the one draws
+/// bind now.
 struct D3D12Buffer {
-    /// Owns the memory `ptr` maps; never read, released on drop.
-    _resource: ID3D12Resource,
+    /// Owns the memory `ptr` maps, released on drop.
+    resource: ID3D12Resource,
     /// The persistent mapping, `len` bytes.
     ptr: *mut u8,
     len: usize,
     gpu_va: u64,
+    /// The fence value of the last submission reading `resource`: the open
+    /// recording's when it does.
+    read_at: Cell<u64>,
+    /// The mappings it was moved off, each with the bytes written since.
+    spares: Vec<Spare>,
+    /// The buffer's bytes, kept once it has been moved (empty before).
+    shadow: Vec<u8>,
 }
+
+/// A mapping a buffer was moved off.
+struct Spare {
+    resource: ID3D12Resource,
+    ptr: *mut u8,
+    gpu_va: u64,
+    /// As [`D3D12Buffer::read_at`].
+    read_at: u64,
+    /// The bytes written since it was left, `start >= end` for none.
+    stale: core::ops::Range<usize>,
+}
+
+/// How many spares whose readers finished a buffer keeps.
+const SPARES: usize = 2;
 
 /// A texture: a default-heap resource and, for render targets, its view: a
 /// render-target view, or for a depth target a depth-stencil view.
@@ -866,6 +894,13 @@ impl D3D12Backend {
             .expect("buffer handle does not resolve")
     }
 
+    /// [`buffer`](Self::buffer) for a draw the open recording records.
+    fn bound(&self, id: BufferId) -> &D3D12Buffer {
+        let buffer = self.buffer(id);
+        buffer.read_at.set(self.fence_value + 1);
+        buffer
+    }
+
     fn texture(&self, id: TextureId) -> &D3D12Texture {
         self.textures
             .get(id.into())
@@ -935,11 +970,12 @@ impl D3D12Backend {
         };
         let resource = self.create_buffer_resource(heap, state, size);
         let mut ptr: *mut c_void = core::ptr::null_mut();
-        // SAFETY: the resource is a CPU-visible buffer; the CPU never reads it,
-        // so the read range is empty. It stays mapped until released.
+        // SAFETY: the resource is a CPU-visible buffer; a buffer's bytes are
+        // read back once, when it is first moved, so no read range is given.
+        // It stays mapped until released.
         unsafe {
             resource
-                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
+                .Map(0, None, Some(&mut ptr))
                 .expect("failed to map a Direct3D 12 buffer");
         }
         (resource, ptr.cast())
@@ -1207,6 +1243,81 @@ impl D3D12Backend {
                 }
             }
         }
+    }
+
+    /// The heap buffers live in.
+    fn buffer_heap(&self) -> D3D12_HEAP_TYPE {
+        if self.gpu_upload_heap {
+            D3D12_HEAP_TYPE_GPU_UPLOAD
+        } else {
+            D3D12_HEAP_TYPE_UPLOAD
+        }
+    }
+
+    /// Move buffer `id`, which work not finished by fence value `done`
+    /// reads, to a mapping none does, holding its bytes.
+    fn move_buffer(&mut self, id: BufferId, done: u64) {
+        let (len, free) = {
+            let buf = self.buffer(id);
+            (buf.len, buf.spares.iter().position(|s| s.read_at <= done))
+        };
+        let fresh = match free {
+            Some(_) => None,
+            None => Some(self.create_mapped(self.buffer_heap(), len as u64)),
+        };
+        let buf = self
+            .buffers
+            .get_mut(id.into())
+            .expect("buffer handle does not resolve");
+        if buf.shadow.is_empty() {
+            let mut shadow = vec![0; len];
+            // SAFETY: the mapping covers `len` bytes; the CPU-visible heaps
+            // are coherent, and no submission writes a buffer.
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf.ptr, shadow.as_mut_ptr(), len);
+            }
+            buf.shadow = shadow;
+        }
+        let next = match (free, fresh) {
+            (Some(i), _) => buf.spares.swap_remove(i),
+            (None, Some((resource, ptr))) => Spare {
+                // SAFETY: `resource` is a live buffer.
+                gpu_va: unsafe { resource.GetGPUVirtualAddress() },
+                resource,
+                ptr,
+                read_at: 0,
+                stale: 0..len,
+            },
+            (None, None) => unreachable!("a mapping is made when no spare is free"),
+        };
+        if next.stale.start < next.stale.end {
+            let stale = next.stale.clone();
+            // SAFETY: the stale range lies within both the shadow and the
+            // mapping, `len` bytes each; the spare's readers have finished.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    buf.shadow.as_ptr().add(stale.start),
+                    next.ptr.add(stale.start),
+                    stale.len(),
+                );
+            }
+        }
+        let left = Spare {
+            resource: core::mem::replace(&mut buf.resource, next.resource),
+            ptr: core::mem::replace(&mut buf.ptr, next.ptr),
+            gpu_va: core::mem::replace(&mut buf.gpu_va, next.gpu_va),
+            read_at: buf.read_at.replace(next.read_at),
+            stale: 0..0,
+        };
+        buf.spares.push(left);
+        // Spares past a few whose readers finished go: a burst of writes
+        // leaves no lasting mappings.
+        let mut free = buf.spares.iter().filter(|s| s.read_at <= done).count();
+        buf.spares.retain(|s| {
+            let drop = free > SPARES && s.read_at <= done;
+            free -= drop as usize;
+            !drop
+        });
     }
 
     /// Copy `rows` rows of `row` bytes from `bytes` into the current slot's
@@ -1742,7 +1853,7 @@ impl D3D12Backend {
                     .expect("a scene draw binds a scene group");
                 for (k, u) in g.uniforms.iter().enumerate() {
                     if let Some(u) = u {
-                        cmd.SetGraphicsRootConstantBufferView(k as u32, self.buffer(*u).gpu_va);
+                        cmd.SetGraphicsRootConstantBufferView(k as u32, self.bound(*u).gpu_va);
                     }
                 }
                 let bg = c.bind_group.expect("checked above");
@@ -1781,7 +1892,7 @@ impl D3D12Backend {
                 let buffer = group
                     .and_then(|g| g.uniform)
                     .expect("a uniform-buffer pipeline draws with a group binding one");
-                cmd.SetGraphicsRootConstantBufferView(ROOT_UNIFORMS, self.buffer(buffer).gpu_va);
+                cmd.SetGraphicsRootConstantBufferView(ROOT_UNIFORMS, self.bound(buffer).gpu_va);
             } else if !uniforms.is_empty() {
                 let mut words = [0u32; InlineUniforms::MAX / 4];
                 core::ptr::copy_nonoverlapping(
@@ -1798,7 +1909,7 @@ impl D3D12Backend {
             }
             match c.geometry {
                 Geometry::Generated { count } if p.program.is_some() => {
-                    let inst = self.buffer(c.instance_buffer);
+                    let inst = self.bound(c.instance_buffer);
                     cmd.SetGraphicsRootShaderResourceView(
                         ROOT_INSTANCES,
                         inst.gpu_va + c.instance_offset as u64,
@@ -1806,7 +1917,7 @@ impl D3D12Backend {
                     cmd.DrawInstanced(6, count, 0, 0);
                 }
                 Geometry::Generated { count } => {
-                    let inst = self.buffer(c.instance_buffer);
+                    let inst = self.bound(c.instance_buffer);
                     if stride > 0 {
                         cmd.IASetVertexBuffers(
                             0,
@@ -1822,8 +1933,8 @@ impl D3D12Backend {
                     index_offset,
                     index_count,
                 } => {
-                    let vtx = self.buffer(vertex_buffer);
-                    let idx = self.buffer(index_buffer);
+                    let vtx = self.bound(vertex_buffer);
+                    let idx = self.bound(index_buffer);
                     let start = index_offset as usize * index_format.size();
                     cmd.IASetVertexBuffers(0, Some(&[vertex_view(vtx, 0, stride)]));
                     cmd.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
@@ -1844,9 +1955,9 @@ impl D3D12Backend {
                     index_count,
                     count,
                 } => {
-                    let vtx = self.buffer(vertex_buffer);
-                    let inst = self.buffer(c.instance_buffer);
-                    let idx = self.buffer(index_buffer);
+                    let vtx = self.bound(vertex_buffer);
+                    let inst = self.bound(c.instance_buffer);
+                    let idx = self.bound(index_buffer);
                     let start = index_offset as usize * index_format.size();
                     cmd.IASetVertexBuffers(
                         0,
@@ -1928,20 +2039,19 @@ impl GpuBackend for D3D12Backend {
 
     fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId {
         let len = desc.size.max(1);
-        let heap = if self.gpu_upload_heap {
-            D3D12_HEAP_TYPE_GPU_UPLOAD
-        } else {
-            D3D12_HEAP_TYPE_UPLOAD
-        };
+        let heap = self.buffer_heap();
         let (resource, ptr) = self.create_mapped(heap, len as u64);
         // SAFETY: `resource` is a live buffer.
         let gpu_va = unsafe { resource.GetGPUVirtualAddress() };
         self.buffers
             .insert(D3D12Buffer {
-                _resource: resource,
+                resource,
                 ptr,
                 len,
                 gpu_va,
+                read_at: Cell::new(0),
+                spares: Vec::new(),
+                shadow: Vec::new(),
             })
             .into()
     }
@@ -2406,10 +2516,34 @@ impl GpuBackend for D3D12Backend {
             bytes.len(),
             buf.len
         );
-        // SAFETY: the mapping covers `len` bytes and the range was checked; the
-        // heap is write-combined and coherent, so no flush is needed.
+        if bytes.is_empty() {
+            return;
+        }
+        // SAFETY: reading a live fence's value has no preconditions.
+        let done = unsafe { self.fence.GetCompletedValue() };
+        if buf.read_at.get() > done {
+            self.move_buffer(id, done);
+        }
+        let buf = self
+            .buffers
+            .get_mut(id.into())
+            .expect("buffer handle does not resolve");
+        let end = offset + bytes.len();
+        // SAFETY: the mapping covers `len` bytes and the range was checked; no
+        // submission that could read it is unfinished; the heap is
+        // write-combined and coherent, so no flush is needed.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.ptr.add(offset), bytes.len());
+        }
+        if !buf.shadow.is_empty() {
+            buf.shadow[offset..end].copy_from_slice(bytes);
+            for spare in &mut buf.spares {
+                spare.stale = if spare.stale.start >= spare.stale.end {
+                    offset..end
+                } else {
+                    spare.stale.start.min(offset)..spare.stale.end.max(end)
+                };
+            }
         }
     }
 
