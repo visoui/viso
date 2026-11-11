@@ -389,6 +389,56 @@ fn a_loop_setting_its_rows_writes_what_update_does() {
     }
 }
 
+/// A `continue` nested in an `if` skips what follows that `if` too: the
+/// first loop, where something does, stays a loop; the second, where the
+/// nested `if` ends the body, lowers.
+const NESTED: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            if p.x > 100.0f32 {
+                if v.y < 0.3f32 { continue }
+                frame.world.set(id, Vel { x: v.x + 1.0f32, y: v.y })
+            }
+            frame.world.set(id, Pos { x: p.x + v.x, y: p.y })
+        }
+        for (id, (p, v)) in frame.world.query::<(Pos, Vel)>() {
+            frame.world.set(id, Pos { x: p.x, y: p.y + 1.0f32 })
+            if p.x > 50.0f32 {
+                if v.y < 0.2f32 { continue }
+                frame.world.set(id, Vel { x: v.x, y: v.y + 1.0f32 })
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_nested_continue_skips_the_rest_of_the_body() {
+    // Reading the id past its `set`s keeps both loops loops.
+    let looped = NESTED.replace("frame.world.set(id,", "let me = id\n frame.world.set(me,");
+    assert_eq!(module(NESTED).kernels().len(), 1);
+    assert_eq!(module(&looped).kernels().len(), 0);
+    let mut games = [game(NESTED), game(&looped)];
+    for _ in 0..3 {
+        for g in &mut games {
+            g.step(1);
+            faults(g);
+        }
+        for name in ["main::Pos", "main::Vel"] {
+            let a = records(&games[0].world().store(), name);
+            assert_eq!(a, records(&games[1].world().store(), name), "{name}");
+        }
+    }
+    // An entity past 100 with a slow `y` kept its place.
+    let pos = records(&games[0].world().store(), "main::Pos");
+    let at = |i: u32| pos.iter().find(|(id, _)| id.index() == i).unwrap().1[0];
+    assert_eq!(f32::from_bits(at(102) as u32), 102.0);
+    assert_eq!(f32::from_bits(at(400) as u32), 406.0);
+}
+
 #[test]
 fn a_query_compiles_its_update_closures_to_kernels() {
     let module = module(BY_QUERY);

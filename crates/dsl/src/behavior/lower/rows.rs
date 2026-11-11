@@ -302,7 +302,7 @@ impl<'a> Lowerer<'_, 'a> {
                 keys: &mut keys,
                 count: &mut sets,
             };
-            self.row_block(&block, &mut cx)?.0
+            self.row_block(&block, false, &mut cx)?.0
         };
         if outputs.is_empty() {
             return None;
@@ -332,30 +332,41 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The steps of `block` and the outputs they set, each once.
-    fn row_block(&self, block: &SyntaxNode, cx: &mut Sets<'_>) -> Option<(Vec<Step>, Vec<usize>)> {
-        self.row_stmts(&block.children(), cx)
+    fn row_block(
+        &self,
+        block: &SyntaxNode,
+        after: bool,
+        cx: &mut Sets<'_>,
+    ) -> Option<(Vec<Step>, Vec<usize>)> {
+        self.row_stmts(&block.children(), after, cx)
     }
 
-    /// The steps of the statements `stmts` and the outputs they set.
+    /// The steps of the statements `stmts` and the outputs they set; `after`
+    /// when more of the row's body runs once they end.
     fn row_stmts(
         &self,
         stmts: &[SyntaxNode],
+        after: bool,
         cx: &mut Sets<'_>,
     ) -> Option<(Vec<Step>, Vec<usize>)> {
         let mut body = Vec::new();
         let mut set: Vec<usize> = Vec::new();
         for (i, s) in stmts.iter().enumerate() {
+            let follows = after || i + 1 < stmts.len();
             let (step, sets) = match s.kind() {
-                SyntaxKind::LetStmt => (Step::Let(s.clone()), Vec::new()),
+                SyntaxKind::LetStmt if !jumps(s) => (Step::Let(s.clone()), Vec::new()),
                 // `if c { .. continue }`: the rest is its `else`.
                 SyntaxKind::IfStmt if continues(s) => {
-                    let (step, sets) = self.row_if(s, Some(&stmts[i + 1..]), cx)?;
+                    let (step, sets) = self.row_if(s, Some(&stmts[i + 1..]), after, cx)?;
                     merge(&mut set, sets)?;
                     body.push(step);
                     return Some((body, set));
                 }
-                SyntaxKind::IfStmt => self.row_if(s, None, cx)?,
-                SyntaxKind::ExprStmt => {
+                // A `continue` nested in an arm skips what follows the
+                // `if` too, which its arm's steps cannot.
+                SyntaxKind::IfStmt if follows && jumps(s) => return None,
+                SyntaxKind::IfStmt => self.row_if(s, None, follows, cx)?,
+                SyntaxKind::ExprStmt if !jumps(s) => {
                     let (o, value) = self.row_set(s, cx)?;
                     (Step::Set(o, value), vec![o])
                 }
@@ -373,6 +384,7 @@ impl<'a> Lowerer<'_, 'a> {
         &self,
         node: &SyntaxNode,
         rest: Option<&[SyntaxNode]>,
+        after: bool,
         cx: &mut Sets<'_>,
     ) -> Option<(Step, Vec<usize>)> {
         let cond = first_child_expr(node)?;
@@ -388,19 +400,19 @@ impl<'a> Lowerer<'_, 'a> {
         let then = match rest {
             Some(_) => {
                 let stmts = then.children();
-                self.row_stmts(&stmts[..stmts.len() - 1], cx)?
+                self.row_stmts(&stmts[..stmts.len() - 1], false, cx)?
             }
-            None => self.row_block(&then, cx)?,
+            None => self.row_block(&then, after, cx)?,
         };
         let other = match (rest, other) {
-            (Some(rest), None) => self.row_stmts(rest, cx)?,
+            (Some(rest), None) => self.row_stmts(rest, after, cx)?,
             (Some(_), Some(_)) => return None,
             (None, None) => (Vec::new(), Vec::new()),
             (None, Some(other)) if other.kind() == SyntaxKind::Block => {
-                self.row_block(&other, cx)?
+                self.row_block(&other, after, cx)?
             }
             (None, Some(other)) => {
-                let (step, sets) = self.row_if(&other, None, cx)?;
+                let (step, sets) = self.row_if(&other, None, after, cx)?;
                 (vec![step], sets)
             }
         };
@@ -496,6 +508,16 @@ fn merge(set: &mut Vec<usize>, sets: Vec<usize>) -> Option<()> {
         set.push(o);
     }
     Some(())
+}
+
+/// Whether `node` holds a `continue`, `break` or `return`.
+fn jumps(node: &SyntaxNode) -> bool {
+    node.descendants().iter().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::ContinueStmt | SyntaxKind::BreakStmt | SyntaxKind::ReturnStmt
+        )
+    })
 }
 
 /// Whether the `if` `node` has no `else` and its block ends in `continue`.
