@@ -592,6 +592,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-dsl", "viso-game"],
             },
         ),
+        // UDP transports, the dedicated server and the relay for game
+        // sessions.
+        (
+            "viso-game-server",
+            Allowed {
+                dir: "extras/game/server",
+                deps: &["viso-game"],
+                dev: &["viso-behavior", "viso-dsl", "viso-game"],
+            },
+        ),
         // A weather kit: a plugin that writes the stage's generic air
         // inputs; the engine names none of it.
         (

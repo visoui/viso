@@ -3373,6 +3373,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-server"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-dsl",
+ "viso-game",
+]
+
+[[package]]
 name = "viso-game-view"
 version = "0.0.0"
 dependencies = [

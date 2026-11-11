@@ -1,0 +1,24 @@
+[package]
+name = "viso-game-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# UDP transports for game sessions, a dedicated server and a relay: what
+# carries a session's packets, which `viso-game` makes and takes without
+# caring how they travel.
+[dependencies]
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-behavior = { workspace = true }
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[[bin]]
+name = "viso-game-relay"
+path = "src/bin/relay.rs"
+
+[lints]
+workspace = true
