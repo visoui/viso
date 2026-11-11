@@ -402,3 +402,66 @@ fn a_client_joining_late_takes_up_the_servers_world_and_plays_in_it() {
     let hero = heroes(server)[1];
     assert!(server.world().position(hero).unwrap().z > 7.0);
 }
+
+/// A client packet carrying `count` empty inputs from tick `first`, built
+/// for `server`'s game.
+fn inputs_from(client: &ClientSession, first: u64, count: u64) -> Vec<u8> {
+    use viso_ende::{Decode, Decoder, Encoder, ProtocolTag};
+    let real = client.packet();
+    let mut dec = Decoder::new(&real);
+    ProtocolTag::decode(&mut dec).expect("a tag");
+    dec.read_raw(4).expect("the magic");
+    dec.read_u64().expect("the build");
+    dec.read_u64().expect("the content");
+    let prefix = dec.position();
+    let mut enc = Encoder::new();
+    enc.write_raw(&real[..prefix]);
+    enc.write_varint(0);
+    enc.write_varint(first);
+    enc.write_varint(count);
+    for _ in 0..count * 5 {
+        enc.write_u64(0);
+    }
+    enc.into_bytes()
+}
+
+#[test]
+fn inputs_from_past_the_horizon_are_refused_and_hold_no_seat() {
+    let mut net = Net::new(0, 0, 0);
+    for _ in 0..10 {
+        net.step();
+    }
+    // A seat with no inputs kept, then inputs from the end of time, and so
+    // far ahead the seat would wait for them forever.
+    net.server.rejoin(1);
+    for first in [u64::MAX, u64::MAX - 1, 1 << 40] {
+        let packet = inputs_from(&net.clients[1], first, 2);
+        assert!(net.server.receive(1, &packet).is_err(), "{first}");
+    }
+    let late = net.server.stats().late;
+    for _ in 0..30 {
+        net.step();
+    }
+    // The client's own inputs still run.
+    assert!(
+        net.server.stats().late - late < 4,
+        "{:?}",
+        net.server.stats()
+    );
+}
+
+#[test]
+fn looking_back_keeps_the_recording_and_the_history() {
+    let module = module(NetModel::Server);
+    let mut played = game(&module);
+    played.record();
+    played.keep_history(2);
+    let mut server = ServerSession::new(played, ServerConfig::new(2)).expect("a server");
+    server.advance(90);
+    let kept = server.game().history();
+    assert!(kept.is_some());
+    let now = server.tick();
+    server.rewound(now - 30, |_| ()).expect("kept");
+    assert_eq!(server.game().history(), kept, "the history kept");
+    assert!(server.game().recording());
+}

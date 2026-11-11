@@ -1,5 +1,6 @@
 //! Sessions over real UDP sockets on the loopback: a dedicated server with
-//! two clients, refusals, and a rollback session through a relay.
+//! two clients, refusals, an ask from a forged address seating nothing, and
+//! a rollback session through a relay.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -261,4 +262,51 @@ fn rollback_peers_play_through_a_relay() {
     assert_eq!(bodies(peers[0].game()), bodies(peers[1].game()));
     assert!(relay.stats().forwarded > 400);
     assert_eq!(relay.rooms(), 1);
+}
+
+#[test]
+fn a_join_seats_only_an_address_that_answers_its_cookie() {
+    let module = module(NetModel::Server);
+    let session = ServerSession::new(game(&module), ServerConfig::new(2)).expect("a server");
+    let mut server = GameServer::bind("127.0.0.1:0", session).expect("a socket");
+    let probe = game(&module);
+    let (build, content) = (probe.build(), probe.content());
+    let addr = server.local_addr().unwrap();
+    // A bare ask, as one from a forged address would come: answered with a
+    // cookie no larger than the ask, and no seat.
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut ask = b"VGS1".to_vec();
+    ask.push(1);
+    for v in [7u64, build, content] {
+        ask.extend_from_slice(&v.to_le_bytes());
+    }
+    raw.send_to(&ask, addr).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    server.receive(Instant::now()).unwrap();
+    raw.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut buf = [0u8; 64];
+    let (n, _) = raw.recv_from(&mut buf).unwrap();
+    assert_eq!(buf[4], 6, "a challenge");
+    assert!(n <= ask.len(), "{n} bytes back for {}", ask.len());
+    assert_eq!(server.seated().count(), 0);
+    // A wrong cookie seats nothing either.
+    let mut forged = ask.clone();
+    forged.extend_from_slice(&0xdead_beef_u64.to_le_bytes());
+    raw.send_to(&forged, addr).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    server.receive(Instant::now()).unwrap();
+    assert_eq!(server.seated().count(), 0);
+    // The cookie it was given does.
+    let mut answered = ask.clone();
+    answered.extend_from_slice(&buf[13..21]);
+    raw.send_to(&answered, addr).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    server.receive(Instant::now()).unwrap();
+    assert_eq!(server.seated().count(), 1);
+    // A client gone without a word: its states go nowhere, the server
+    // serves on.
+    drop(raw);
+    for _ in 0..10 {
+        server.step(Instant::now()).unwrap();
+    }
 }

@@ -1,11 +1,18 @@
 //! The dedicated server and its clients over UDP.
 //!
 //! A client joins by sending its build and content hashes; the server
-//! seats it at the first free player, or at its own seat again when it
-//! joined before, and from then on carries the session's packets between
-//! them, cut into fragments a datagram each. A client not heard from for
-//! the timeout loses its seat.
+//! answers a first ask with a cookie of the address it came from, and
+//! seats a client asking again with that cookie at the first free player,
+//! or at its own seat again when it joined before: an ask from a forged
+//! address seats nothing, so no state is sent to an address that did not
+//! ask, and no answer outweighs its ask. From then on the server carries
+//! the session's packets between them, cut into fragments a datagram each.
+//! A client not heard from for the timeout loses its seat; a packet that
+//! cannot go to one client (too large, or its address unreachable) is
+//! counted and skipped, never stopping the server.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -21,6 +28,10 @@ const SEAT: u8 = 2;
 const REFUSE: u8 = 3;
 const DATA: u8 = 4;
 const LEAVE: u8 = 5;
+const CHALLENGE: u8 = 6;
+
+/// How long a join cookie holds: from its window to the end of the next.
+const COOKIE_WINDOW: Duration = Duration::from_secs(30);
 
 /// Why a server refused a client.
 const FULL: u8 = 1;
@@ -35,6 +46,8 @@ pub struct TransportStats {
     pub bytes_out: u64,
     /// Datagrams or packets dropped as not this game's or malformed.
     pub dropped: u64,
+    /// Packets that could not go to a client, skipped.
+    pub unsent: u64,
 }
 
 /// A seated client.
@@ -56,6 +69,9 @@ pub struct GameServer {
     owed: Duration,
     stats: TransportStats,
     buf: Vec<u8>,
+    /// The key the join cookies are made with, and when they began.
+    secret: RandomState,
+    opened: Instant,
 }
 
 impl GameServer {
@@ -77,7 +93,16 @@ impl GameServer {
             owed: Duration::ZERO,
             stats: TransportStats::default(),
             buf: vec![0; 2048],
+            secret: RandomState::new(),
+            opened: Instant::now(),
         })
+    }
+
+    /// The cookie of an ask from `from` with `nonce`, `back` windows ago.
+    fn cookie(&self, from: SocketAddr, nonce: u64, now: Instant, back: u64) -> u64 {
+        let window = now.saturating_duration_since(self.opened).as_secs() / COOKIE_WINDOW.as_secs();
+        self.secret
+            .hash_one((from, nonce, window.saturating_sub(back)))
     }
 
     /// A client not heard from for `timeout` loses its seat; 10 s unless set.
@@ -163,6 +188,14 @@ impl GameServer {
                 if build != game.build() || content != game.content() {
                     return self.reply(from, REFUSE, nonce, &[OTHER_BUILD]);
                 }
+                // Seated only once the address proves it hears the server.
+                let cookie = u64_at(body, 24);
+                if !cookie
+                    .is_some_and(|c| (0..2).any(|back| self.cookie(from, nonce, now, back) == c))
+                {
+                    let cookie = self.cookie(from, nonce, now, 0);
+                    return self.reply(from, CHALLENGE, nonce, &cookie.to_le_bytes());
+                }
                 let player = match seat {
                     // The same client asking again, its answer lost.
                     Some(s) if self.peers[s].as_ref().is_some_and(|p| p.nonce == nonce) => s,
@@ -223,10 +256,11 @@ impl GameServer {
         d.extend_from_slice(&nonce.to_le_bytes());
         d.extend_from_slice(tail);
         self.count_out(d.len(), 1);
-        match self.socket.send_to(&d, to) {
-            Err(e) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
-            _ => Ok(()),
+        if self.socket.send_to(&d, to).is_err() {
+            // An answer to an address that cannot take it goes nowhere.
+            self.stats.unsent += 1;
         }
+        Ok(())
     }
 
     fn count_out(&mut self, bytes: usize, datagrams: usize) {
@@ -251,10 +285,20 @@ impl GameServer {
                     continue;
                 };
                 let packet = self.session.packet_for(s as u32);
-                let sent = peer
+                match peer
                     .channel
-                    .send(&self.socket, Some(peer.addr), &prefix, &packet)?;
-                self.count_out(packet.len() + sent * (prefix.len() + FRAGMENT_HEADER), sent);
+                    .send(&self.socket, Some(peer.addr), &prefix, &packet)
+                {
+                    Ok(sent) => {
+                        self.count_out(
+                            packet.len() + sent * (prefix.len() + FRAGMENT_HEADER),
+                            sent,
+                        );
+                    }
+                    // Too large, or the client's address unreachable: that
+                    // client misses this state, the rest get theirs.
+                    Err(_) => self.stats.unsent += 1,
+                }
             }
         }
         Ok(())
@@ -372,7 +416,7 @@ impl GameClient {
         let socket = UdpSocket::bind(any)?;
         socket.connect(server)?;
         let nonce = wire::nonce(&socket);
-        let mut ask = Vec::with_capacity(29);
+        let mut ask = Vec::with_capacity(37);
         ask.extend_from_slice(&MAGIC);
         ask.push(JOIN);
         for v in [nonce, build, content] {
@@ -412,6 +456,15 @@ impl GameClient {
                 continue;
             }
             match d[4] {
+                // The server's cookie: asked again with it.
+                CHALLENGE => {
+                    let Some(cookie) = u64_at(d, 13) else {
+                        continue;
+                    };
+                    ask.truncate(29);
+                    ask.extend_from_slice(&cookie.to_le_bytes());
+                    continue;
+                }
                 SEAT => {
                     let (Some(seat), Some(players)) = (u32_at(d, 13), u32_at(d, 17)) else {
                         continue;

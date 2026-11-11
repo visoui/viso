@@ -1458,6 +1458,27 @@ impl Scheduler {
         })
     }
 
+    /// `look` at the game as `past` holds it, then the game as it is again:
+    /// a recording, the dev history and a replayed tape are left where they
+    /// were, as if it never went back.
+    pub(crate) fn look_back<R>(
+        &mut self,
+        past: &GameSnapshot,
+        look: impl FnOnce(&Scheduler) -> R,
+    ) -> R {
+        let now = self.snapshot();
+        let tapes = (
+            self.recorder.take(),
+            self.history.take(),
+            self.playback.take(),
+        );
+        self.restore(past);
+        let seen = look(self);
+        self.restore(&now);
+        (self.recorder, self.history, self.playback) = tapes;
+        seen
+    }
+
     /// Rewinds the clock to `tick`, to replay or roll back from there; the
     /// caller restores the systems' state. Commands of ticks already
     /// delivered are not delivered again; a replayed tape resumes at `tick`

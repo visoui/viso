@@ -33,13 +33,29 @@ fn top() -> u32 {
     (1..BLOCK).fold(1u32, |p, _| p.wrapping_mul(BASE))
 }
 
+/// An earlier encoding's blocks by hash: what [`diff_with`] looks a window
+/// up in. Made once, it serves every delta against the same encoding.
+pub struct Blocks(Vec<(u32, u32)>);
+
+impl Blocks {
+    pub fn of(base: &[u8]) -> Blocks {
+        let mut blocks: Vec<(u32, u32)> = (0..base.len() / BLOCK)
+            .map(|k| (hash(&base[k * BLOCK..(k + 1) * BLOCK]), (k * BLOCK) as u32))
+            .collect();
+        blocks.sort_unstable();
+        Blocks(blocks)
+    }
+}
+
 /// Writes `new` as a delta against `base` after whatever `out` holds.
 pub fn diff(base: &[u8], new: &[u8], out: &mut Encoder) {
+    diff_with(base, &Blocks::of(base), new, out);
+}
+
+/// [`diff`] against `base`, whose blocks are `blocks`.
+pub fn diff_with(base: &[u8], blocks: &Blocks, new: &[u8], out: &mut Encoder) {
     out.write_varint(new.len() as u64);
-    let mut blocks: Vec<(u32, u32)> = (0..base.len() / BLOCK)
-        .map(|k| (hash(&base[k * BLOCK..(k + 1) * BLOCK]), (k * BLOCK) as u32))
-        .collect();
-    blocks.sort_unstable();
+    let blocks = &blocks.0;
     let literal = |out: &mut Encoder, bytes: &[u8]| {
         if !bytes.is_empty() {
             out.write_varint((bytes.len() as u64) << 1);

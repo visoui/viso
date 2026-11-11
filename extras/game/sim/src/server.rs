@@ -111,6 +111,13 @@ impl Seat {
     }
 }
 
+/// A state sent, and its blocks once a delta was made against it.
+struct Sent {
+    tick: u64,
+    bytes: Rc<[u8]>,
+    blocks: Option<Rc<delta::Blocks>>,
+}
+
 /// The authoritative side of a server session.
 pub struct ServerSession {
     game: Scheduler,
@@ -121,7 +128,11 @@ pub struct ServerSession {
     /// The snapshot at each recent tick boundary, oldest first.
     history: VecDeque<(u64, GameSnapshot)>,
     /// The states sent, by tick, oldest first: what deltas are against.
-    sent: VecDeque<(u64, Rc<[u8]>)>,
+    sent: VecDeque<Sent>,
+    /// The latest state's deltas made this send, by the tick of their base
+    /// (`u64::MAX` for none): clients that acknowledged the same state
+    /// share one.
+    deltas: Vec<(u64, Rc<[u8]>)>,
     /// The inputs the latest state was reached on.
     sent_inputs: Vec<TickInput>,
     stats: ServerStats,
@@ -161,6 +172,7 @@ impl ServerSession {
             seats: vec![seat; config.players as usize],
             history: VecDeque::new(),
             sent: VecDeque::new(),
+            deltas: Vec::new(),
             sent_inputs: vec![TickInput::default(); config.players as usize],
             stats: ServerStats::default(),
             game,
@@ -236,7 +248,12 @@ impl ServerSession {
     /// Encodes the state at the current boundary as the latest sent.
     fn keep_state(&mut self) {
         let bytes: Rc<[u8]> = self.game.snapshot().encode().into();
-        self.sent.push_back((self.tick(), bytes));
+        self.sent.push_back(Sent {
+            tick: self.tick(),
+            bytes,
+            blocks: None,
+        });
+        self.deltas.clear();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
         while self.sent.len() > keep {
             self.sent.pop_front();
@@ -251,11 +268,33 @@ impl ServerSession {
     /// If `player` is no player of the game.
     pub fn packet_for(&mut self, player: u32) -> Vec<u8> {
         let seat = &self.seats[player as usize];
-        let (tick, state) = self.sent.back().cloned().expect("a state is always kept");
+        let latest = self.sent.back().expect("a state is always kept");
+        let (tick, state) = (latest.tick, latest.bytes.clone());
         let base = seat
             .acked
-            .and_then(|a| self.sent.iter().find(|(t, _)| *t == a))
-            .map_or((u64::MAX, &[][..]), |(t, b)| (*t, &b[..]));
+            .and_then(|a| self.sent.iter().position(|s| s.tick == a));
+        let base_tick = base.map_or(u64::MAX, |b| self.sent[b].tick);
+        let delta = match self.deltas.iter().find(|(t, _)| *t == base_tick) {
+            Some((_, delta)) => delta.clone(),
+            None => {
+                let mut enc = Encoder::new();
+                match base {
+                    Some(b) => {
+                        let sent = &mut self.sent[b];
+                        let blocks = sent
+                            .blocks
+                            .get_or_insert_with(|| Rc::new(delta::Blocks::of(&sent.bytes)))
+                            .clone();
+                        delta::diff_with(&sent.bytes, &blocks, &state, &mut enc);
+                    }
+                    None => delta::diff(&[], &state, &mut enc),
+                }
+                let delta: Rc<[u8]> = enc.into_bytes().into();
+                self.deltas.push((base_tick, delta.clone()));
+                delta
+            }
+        };
+        let seat = &self.seats[player as usize];
         let mut enc = Encoder::new();
         ProtocolTag::current().encode(&mut enc);
         enc.write_raw(&SERVER_MAGIC);
@@ -269,11 +308,10 @@ impl ServerSession {
         for input in &self.sent_inputs {
             write_input(&mut enc, input);
         }
-        enc.write_varint(base.0.wrapping_add(1));
-        let before = enc.len();
-        delta::diff(base.1, &state, &mut enc);
+        enc.write_varint(base_tick.wrapping_add(1));
+        enc.write_raw(&delta);
         self.stats.states += 1;
-        self.stats.delta_bytes += (enc.len() - before) as u64;
+        self.stats.delta_bytes += delta.len() as u64;
         self.stats.state_bytes += state.len() as u64;
         enc.into_bytes()
     }
@@ -301,13 +339,20 @@ impl ServerSession {
             inputs.push(read_input(&mut dec)?);
         }
         dec.finish()?;
+        // Inputs past the horizon are no client's: they would move the
+        // seat's start past every tick it runs, holding the player for good.
+        let horizon = self.game.clock().tick() + HORIZON;
+        let end = first
+            .checked_add(count as u64)
+            .filter(|_| first <= horizon)
+            .ok_or(DecodeError::Malformed { offset })?;
         let seat = self
             .seats
             .get_mut(player as usize)
             .ok_or(PacketError::Peer(player))?;
         // The state it has: a client that joined again has none.
         seat.acked = acked;
-        seat.heard = seat.heard.max(first + count as u64);
+        seat.heard = seat.heard.max(end.min(horizon));
         let known = seat.end();
         if seat.inputs.is_empty() && first > known {
             // Nothing kept: the client's inputs start where it does.
@@ -315,9 +360,10 @@ impl ServerSession {
         }
         let known = seat.end();
         if let Some(skip) = known.checked_sub(first) {
-            let room = (self.game.clock().tick() + HORIZON).saturating_sub(known);
-            let new = inputs.into_iter().skip(skip as usize);
-            seat.inputs.extend(new.take(room as usize));
+            let room = horizon.saturating_sub(known);
+            let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+            let room = usize::try_from(room).unwrap_or(usize::MAX);
+            seat.inputs.extend(inputs.into_iter().skip(skip).take(room));
         }
         Ok(())
     }
@@ -347,11 +393,7 @@ impl ServerSession {
             return Some(look(&self.game));
         }
         let (_, past) = self.history.iter().find(|(t, _)| *t == tick)?;
-        let now = self.game.snapshot();
-        self.game.restore(past);
-        let seen = look(&self.game);
-        self.game.restore(&now);
-        Some(seen)
+        Some(self.game.look_back(past, look))
     }
 }
 
