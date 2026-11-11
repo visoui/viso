@@ -82,58 +82,61 @@ impl Motion {
     /// The clips it mixes under `params`, each with its weight, those of
     /// weight zero left out; the weights sum to one.
     pub fn mix(&self, params: &[f32]) -> Vec<(&str, f32)> {
+        let mut out = Vec::new();
+        self.mix_each(params, |c, w| out.push((c, w)));
+        out
+    }
+
+    /// [`mix`](Self::mix), each clip and its weight handed to `each` in
+    /// order, with nothing allocated.
+    pub fn mix_each<'m>(&'m self, params: &[f32], mut each: impl FnMut(&'m str, f32)) {
         let param = |p: u16| params.get(p as usize).copied().unwrap_or(0.0);
         match self {
-            Motion::Clip(c) => alloc::vec![(&**c, 1.0)],
-            Motion::Blend { param: p, points } => blend_weights(points, param(*p))
-                .into_iter()
-                .filter(|(_, w)| *w > 0.0)
-                .map(|(i, w)| (&*points[i].1, w))
-                .collect(),
+            Motion::Clip(c) => each(c, 1.0),
+            Motion::Blend { param: p, points } => {
+                for (i, w) in blend_weights(points, param(*p)) {
+                    if w > 0.0 {
+                        each(&points[i].1, w);
+                    }
+                }
+            }
             Motion::Blend2 {
                 params: [x, z],
                 points,
             } => {
                 let at = [param(*x), param(*z)];
-                band_weights(points, at)
-                    .into_iter()
-                    .zip(points)
-                    .filter(|(w, _)| *w > 0.0)
-                    .map(|(w, (_, c))| (&**c, w))
-                    .collect()
+                let sum: f32 = (0..points.len()).map(|i| band(points, i, at)).sum();
+                for (i, (_, c)) in points.iter().enumerate() {
+                    let w = if sum > 0.0 {
+                        band(points, i, at) / sum
+                    } else {
+                        f32::from(i == 0)
+                    };
+                    if w > 0.0 {
+                        each(c, w);
+                    }
+                }
             }
         }
     }
 }
 
-/// The gradient band weights of `points` at `at`: each point's, the least
-/// over the others of how far `at` is from it toward that other, clamped,
-/// then all scaled to sum to one.
-fn band_weights(points: &[([f32; 2], Box<str>)], at: [f32; 2]) -> Vec<f32> {
-    let mut w: Vec<f32> = points
+/// The gradient band weight of point `i` of `points` at `at`, before the
+/// weights are scaled to sum to one: the least over the other points of
+/// how far `at` is from it toward that other, clamped.
+fn band(points: &[([f32; 2], Box<str>)], i: usize, at: [f32; 2]) -> f32 {
+    let p = points[i].0;
+    let to = [at[0] - p[0], at[1] - p[1]];
+    points
         .iter()
         .enumerate()
-        .map(|(i, (p, _))| {
-            let to = [at[0] - p[0], at[1] - p[1]];
-            points
-                .iter()
-                .enumerate()
-                .filter(|&(j, _)| j != i)
-                .map(|(_, (q, _))| {
-                    let d = [q[0] - p[0], q[1] - p[1]];
-                    let len = d[0] * d[0] + d[1] * d[1];
-                    (1.0 - (to[0] * d[0] + to[1] * d[1]) / len).clamp(0.0, 1.0)
-                })
-                .fold(1.0f32, f32::min)
+        .filter(|&(j, _)| j != i)
+        .map(|(_, (q, _))| {
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let len = d[0] * d[0] + d[1] * d[1];
+            (1.0 - (to[0] * d[0] + to[1] * d[1]) / len).clamp(0.0, 1.0)
         })
-        .collect();
-    let sum: f32 = w.iter().sum();
-    if sum > 0.0 {
-        w.iter_mut().for_each(|v| *v /= sum);
-    } else if let Some(first) = w.first_mut() {
-        *first = 1.0;
-    }
-    w
+        .fold(1.0f32, f32::min)
 }
 
 /// A state of a graph.
@@ -539,12 +542,9 @@ impl Animator {
         let Some(state) = graph.states.get(s as usize) else {
             return 0.0;
         };
-        state
-            .motion
-            .mix(params)
-            .iter()
-            .map(|&(c, w)| length(c) * w)
-            .sum()
+        let mut whole = 0.0;
+        state.motion.mix_each(params, |c, w| whole += length(c) * w);
+        whole
     }
 
     /// Plays `dt` seconds of `graph` under `params`, its clips `length`
@@ -670,13 +670,13 @@ impl Animator {
         } else {
             (time / whole).clamp(0.0, 1.0)
         };
-        for (clip, w) in state.motion.mix(params) {
+        state.motion.mix_each(params, |clip, w| {
             each(ClipSample {
                 clip,
                 time: phase * length(clip),
                 weight: weight * w,
-            });
-        }
+            })
+        });
     }
 }
 

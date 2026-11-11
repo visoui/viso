@@ -1,7 +1,7 @@
 //! Inverse kinematics over a solved [`Pose`]: a node turned to look at a
 //! point, and a two-bone chain (an arm, a leg) bent so that its end reaches
 //! one. Targets are in the model's space; each solver turns the nodes'
-//! local rotations and solves the pose again.
+//! local rotations and solves again the nodes under them.
 
 use viso_math::{Quat, Vec3, vec3};
 
@@ -71,7 +71,7 @@ pub fn look_at(rig: &ModelRig, pose: &mut Pose, node: usize, target: Vec3, limit
         full
     };
     turn(pose, node, now, by);
-    pose.solve(rig);
+    pose.solve_under(rig, node);
     true
 }
 
@@ -133,7 +133,7 @@ pub fn two_bone(rig: &ModelRig, pose: &mut Pose, end: usize, target: Vec3) -> bo
     };
     turn(pose, upper, a_global, aim.mul(open));
     turn(pose, mid, b_global, fold);
-    pose.solve(rig);
+    pose.solve_under(rig, upper);
     true
 }
 

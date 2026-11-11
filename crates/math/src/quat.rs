@@ -165,6 +165,48 @@ impl Quat {
         )
     }
 
+    /// [`slerp`](Self::slerp) by a polynomial in the cosine of the angle,
+    /// adds and multiplies alone, so that every platform gives the same bits;
+    /// within `1e-6` of the exact arc. For what replays or is compared
+    /// across machines: animation sampled for a game, a recorded pose.
+    pub fn slerp_portable(self, rhs: Quat, t: f32) -> Quat {
+        // sin(tθ)/sin(θ) as nested terms in (cos θ - 1), the last scaled so
+        // the series cut there is closest to the whole over [0°, 90°].
+        const TERMS: usize = 12;
+        const LAST: f32 = 1.893_723_3;
+        fn arc(t: f32, x1: f32) -> f32 {
+            let tt = t * t;
+            let mut acc = 1.0;
+            let mut i = TERMS;
+            while i > 0 {
+                let n = i as f32;
+                let (mut u, mut v) = (1.0 / (n * (2.0 * n + 1.0)), n / (2.0 * n + 1.0));
+                if i == TERMS {
+                    u *= LAST;
+                    v *= LAST;
+                }
+                acc = 1.0 + (u * tt - v) * x1 * acc;
+                i -= 1;
+            }
+            t * acc
+        }
+        let mut x = self.dot(rhs);
+        let mut end = rhs;
+        if x < 0.0 {
+            end = Quat::new(-rhs.x, -rhs.y, -rhs.z, -rhs.w);
+            x = -x;
+        }
+        let x1 = x.min(1.0) - 1.0;
+        let (a, b) = (arc(1.0 - t, x1), arc(t, x1));
+        Quat::new(
+            a * self.x + b * end.x,
+            a * self.y + b * end.y,
+            a * self.z + b * end.z,
+            a * self.w + b * end.w,
+        )
+        .normalize()
+    }
+
     /// The equivalent rotation as a [`Mat4`] (upper-left 3×3 is the rotation,
     /// translation zero). Assumes a unit quaternion.
     pub fn to_mat4(self) -> Mat4 {
@@ -252,6 +294,23 @@ mod tests {
         let v = vec3(1.0, 2.0, 3.0);
         let round = q.conjugate().rotate(q.rotate(v));
         assert!(approx_vec3(round, v, 1e-5));
+    }
+
+    #[test]
+    fn the_portable_slerp_follows_the_exact_arc() {
+        let axis = vec3(0.3, -0.8, 0.5).normalize();
+        for deg in [0.0f32, 1e-3, 1.0, 30.0, 89.0, 120.0, 179.0, 200.0, 359.0] {
+            let a = Quat::from_axis_angle(vec3(1.0, 0.0, 0.0), 0.4);
+            let b = a.mul(Quat::from_axis_angle(axis, deg.to_radians()));
+            for k in 0..=10 {
+                let t = k as f32 / 10.0;
+                let (got, want) = (a.slerp_portable(b, t), a.slerp(b, t));
+                assert!(
+                    got.dot(want).abs() > 1.0 - 1e-6,
+                    "{deg}° at {t}: {got:?} {want:?}"
+                );
+            }
+        }
     }
 
     #[test]

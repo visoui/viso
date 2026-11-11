@@ -16,6 +16,8 @@ viso-math = { workspace = true, features = ["std"] }
 viso-text = { workspace = true }
 viso-shader = { workspace = true }
 viso-gpu = { workspace = true }
+# The rig its models carry, and their poses.
+viso-rig = { workspace = true }
 
 # Analytic path coverage for clip/mask R8 rasterization (§14.4). External crate,
 # already transitive via viso-text; not an internal DAG edge (`xtask check-deps`

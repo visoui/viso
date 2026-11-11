@@ -129,6 +129,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &[],
             },
         ),
+        // A model's rig and its poses: sampled by the renderer and by a
+        // game's server alike, so a leaf on the numeric base alone.
+        (
+            "viso-rig",
+            Allowed {
+                dir: "crates/rig",
+                deps: &["viso-math"],
+                dev: &[],
+            },
+        ),
         (
             "viso-ende",
             Allowed {
@@ -356,6 +366,7 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                     "viso-svg",
                     "viso-shader",
                     "viso-gpu",
+                    "viso-rig",
                 ],
                 // The CPU raster bench compiles a `.vs` shader and the Rust
                 // built from it.

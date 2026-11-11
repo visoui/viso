@@ -3612,12 +3612,20 @@ dependencies = [
  "viso-gpu",
  "viso-image",
  "viso-math",
+ "viso-rig",
  "viso-schema",
  "viso-shader",
  "viso-svg",
  "viso-text",
  "viso-ui-macros",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "viso-rig"
+version = "0.0.0"
+dependencies = [
+ "viso-math",
 ]
 
 [[package]]

@@ -1162,8 +1162,7 @@ impl WorldScene {
             self.bars.extend(stage.bars().copied());
         }
         if !same_animated {
-            self.animated.clear();
-            self.animated.extend_from_slice(stage.animators());
+            stage.animators().clone_into(&mut self.animated);
         }
         if !same_sockets {
             self.sockets.clear();
@@ -1290,7 +1289,14 @@ impl WorldScene {
                 b.as_ref().filter(|_| slot.live).map(|b| (b.id, s as u32))
             }));
             by_id.sort_unstable();
-            self.draw_sockets(frame, stage.sockets(), view.flat, &by_id);
+            let anim_index = core::mem::take(&mut self.anim_index);
+            let socketed = Socketed {
+                animators,
+                anim_index: &anim_index,
+                dt,
+            };
+            self.draw_sockets(frame, stage.sockets(), view.flat, &by_id, &mut models, &socketed);
+            self.anim_index = anim_index;
             self.by_id = by_id;
         }
         self.anim.end();
@@ -1316,53 +1322,66 @@ impl WorldScene {
     }
 
     /// Draws each entity attached to a socket at its node of the model
-    /// it is attached to; one whose holder draws no such node, where it
-    /// is.
+    /// it is attached to, in its own model and posed by its own graph as
+    /// any entity is; one whose holder draws no such node, where it is.
     /// `by_id` is the live bodies' slots by entity.
     fn draw_sockets(
-        &self,
+        &mut self,
         frame: &mut SceneFrame,
         sockets: &[StageSocket],
         flat: bool,
         by_id: &[(viso_game::EntityId, u32)],
+        models: &mut Option<Models<'_, '_>>,
+        socketed: &Socketed<'_>,
     ) {
-        let body = |id| {
-            by_id
-                .binary_search_by(|(e, _)| e.cmp(&id))
-                .ok()
-                .and_then(|k| self.bodies[by_id[k].1 as usize].as_ref())
-        };
-        let model = |b: &Extracted| {
-            self.models
-                .iter()
-                .find(|d| d.seen && d.resource == b.asset && b.asset != 0)
-                .and_then(|d| d.model.as_ref())
-        };
         for s in sockets {
-            let Some(child) = body(s.on) else {
+            let slot = |id| {
+                by_id
+                    .binary_search_by(|(e, _)| e.cmp(&id))
+                    .ok()
+                    .map(|k| by_id[k].1 as usize)
+            };
+            let Some(child) = slot(s.on).and_then(|k| self.bodies[k]) else {
                 continue;
             };
-            let at = body(s.to).and_then(|holder| {
-                let (m, rest) = model(holder)?;
+            let holder = slot(s.to).and_then(|k| self.bodies[k]);
+            // The holder was drawn this fill, its model resolved and posed.
+            let at = holder.and_then(|holder| {
+                let d = self
+                    .models
+                    .iter()
+                    .find(|d| d.seen && d.resource == holder.asset && holder.asset != 0)?;
+                let (m, rest) = d.model.as_ref()?;
                 let node = m.rig().node(&s.socket)?;
                 let pose = self.anim.posed(holder.id).unwrap_or(rest);
-                Some(model_transform(holder).mul(pose.world.get(node)?))
+                Some(model_transform(&holder).mul(pose.world.get(node)?))
             });
-            match (at, model(child)) {
-                (Some(at), Some((m, rest))) => {
-                    let pose = self.anim.posed(child.id).unwrap_or(rest);
-                    push_asset(frame, m, pose, &at);
+            let drawn = match (&mut *models, child.asset) {
+                (Some(m), resource) if resource != 0 => Some(resolve(&mut self.models, m, resource)),
+                _ => None,
+            };
+            let model = drawn.and_then(|d| self.models[d].model.as_ref());
+            match (at, model) {
+                (at, Some((m, rest))) => {
+                    let transform = at.unwrap_or_else(|| model_transform(&child));
+                    let pose = match socketed
+                        .anim_index
+                        .binary_search_by(|(e, _)| e.cmp(&child.id))
+                    {
+                        Ok(k) => {
+                            let a = &socketed.animators[socketed.anim_index[k].1 as usize];
+                            self.anim.pose(a, m.rig(), &transform, socketed.dt)
+                        }
+                        Err(_) => rest,
+                    };
+                    push_asset(frame, m, pose, &transform);
                 }
                 (Some(at), None) => {
-                    let mut moved = *child;
+                    let mut moved = child;
                     moved.position = vec3(at.v[12], at.v[13], at.v[14]);
                     push(frame, &moved, flat);
                 }
-                (None, Some((m, rest))) => {
-                    let pose = self.anim.posed(child.id).unwrap_or(rest);
-                    push_asset(frame, m, pose, &model_transform(child));
-                }
-                (None, None) => push(frame, child, flat),
+                (None, None) => push(frame, &child, flat),
             }
         }
     }
@@ -1438,6 +1457,14 @@ fn redraw_cells(set: &[ResidentCell], cells: &mut Vec<CellDraw>, world: &viso_ga
             cells.push(CellDraw::new(cell, data));
         }
     }
+}
+
+/// What the sockets' entities are animated by: the stage's animators, by
+/// entity, and the frame's time.
+struct Socketed<'a> {
+    animators: &'a [StageAnimator],
+    anim_index: &'a [(viso_game::EntityId, u32)],
+    dt: f32,
 }
 
 /// The place in `drawn` of `resource`, resolved once a fill: the model the

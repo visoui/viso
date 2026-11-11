@@ -1,4 +1,5 @@
 use super::*;
+use viso_math::vec3;
 
 /// A little-endian byte buffer of floats and integers.
 #[derive(Default)]
@@ -255,26 +256,6 @@ fn hostile_files_fail_without_reading_out_of_bounds() {
     let draco =
         r#"{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}"#;
     assert!(ModelAsset::decode_embedded(draco.as_bytes()).is_err());
-}
-
-#[test]
-fn cubic_spline_keys_pass_through_their_values() {
-    let channel = Channel {
-        node: 0,
-        path: ChannelPath::Translation,
-        interpolation: Interpolation::CubicSpline,
-        times: vec![0.0, 2.0],
-        // in, value, out per key.
-        values: vec![
-            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-            0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ],
-    };
-    assert_eq!(sample(&channel, 3, 0.0)[0], 1.0);
-    assert_eq!(sample(&channel, 3, 2.0)[0], 3.0);
-    // Flat tangents: the midpoint is the mean, eased.
-    assert!((sample(&channel, 3, 1.0)[0] - 2.0).abs() < 1e-6);
-    assert!(sample(&channel, 3, 0.5)[0] < 1.5);
 }
 
 /// Every `.glb` and `.gltf` in the directory `VISO_GLTF_SAMPLES` names

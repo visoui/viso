@@ -11,6 +11,7 @@
 //! drew, until the next frame.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::air::{Atmosphere, Precipitation};
@@ -136,14 +137,14 @@ pub enum AimKind {
 /// `target` after the graph posed it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageAim {
-    pub node: Box<str>,
+    pub node: Arc<str>,
     pub target: Vec3,
     pub kind: AimKind,
 }
 
 /// An entity its graph animates: the graph, its parameters (the first two
 /// the entity's own motion as drawn), and the aims over it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct StageAnimator {
     pub on: EntityId,
     pub graph: AnimGraph,
@@ -151,6 +152,30 @@ pub struct StageAnimator {
     pub aims: Vec<StageAim>,
     /// Where a frame last drew the entity.
     last: Option<Vec3>,
+}
+
+impl Clone for StageAnimator {
+    fn clone(&self) -> StageAnimator {
+        StageAnimator {
+            on: self.on,
+            graph: self.graph.clone(),
+            params: self.params.clone(),
+            aims: self.aims.clone(),
+            last: self.last,
+        }
+    }
+
+    /// Into `self`'s own storage: what a view copying the stage's animators
+    /// each frame allocates nothing for.
+    fn clone_from(&mut self, from: &StageAnimator) {
+        self.on = from.on;
+        if !self.graph.same(&from.graph) {
+            self.graph = from.graph.clone();
+        }
+        self.params.clone_from(&from.params);
+        self.aims.clone_from(&from.aims);
+        self.last = from.last;
+    }
 }
 
 impl StageAnimator {

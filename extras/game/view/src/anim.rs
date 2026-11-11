@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use viso_game::EntityId;
-use viso_game::kit::{AimKind, AnimGraph, Animator, Graph, Sfx, StageAnimator};
+use viso_game::kit::{AimKind, AnimGraph, Animator, Graph, Motion, Sfx, StageAnimator};
 use viso_ui::scene3d::model::{ModelRig, Pose, Trs, ik};
 use viso_ui::scene3d::{Mat4, Vec3};
 
@@ -31,6 +31,10 @@ struct Entry {
     animators: Vec<Animator>,
     /// Each further layer's nodes, by node, as its mask names them.
     masks: Vec<Vec<bool>>,
+    /// The rig's animation each clip the graph names plays, and how long.
+    clips: Clips,
+    /// The node each aim bends, by aim, and the name it was found by.
+    aims: Vec<(Arc<str>, Option<usize>)>,
     pose: Pose,
     /// The fill under way posed it.
     seen: bool,
@@ -44,6 +48,46 @@ pub(crate) struct AnimServer {
     scratch: Pose,
     /// The sounds the states cued, where their entities were drawn.
     cued: Vec<(Sfx, Vec3)>,
+}
+
+/// The rig's animations the clips of a graph name, by where the graph holds
+/// each name: found once, not by name each frame.
+#[derive(Debug, Default)]
+struct Clips(Vec<((usize, usize), Option<(usize, f32)>)>);
+
+impl Clips {
+    fn of(graph: &Graph, rig: &ModelRig) -> Clips {
+        let mut clips = Vec::new();
+        let mut name = |c: &str| {
+            let found = rig
+                .animation(c)
+                .map(|i| (i, rig.animations[i].duration));
+            clips.push(((c.as_ptr() as usize, c.len()), found));
+        };
+        for state in &graph.states {
+            match &state.motion {
+                Motion::Clip(c) => name(c),
+                Motion::Blend { points, .. } => points.iter().for_each(|(_, c)| name(c)),
+                Motion::Blend2 { points, .. } => points.iter().for_each(|(_, c)| name(c)),
+            }
+        }
+        clips.sort_unstable_by_key(|&(at, _)| at);
+        clips.dedup_by_key(|&mut (at, _)| at);
+        Clips(clips)
+    }
+
+    /// The animation `clip` plays and how long, `clip` one of the graph's.
+    fn get(&self, clip: &str) -> Option<(usize, f32)> {
+        let at = (clip.as_ptr() as usize, clip.len());
+        self.0
+            .binary_search_by_key(&at, |&(at, _)| at)
+            .ok()
+            .and_then(|i| self.0[i].1)
+    }
+
+    fn length(&self, clip: &str) -> f32 {
+        self.get(clip).map_or(0.0, |(_, d)| d)
+    }
 }
 
 /// The animators of `graph`, one a layer at its first state, and the
@@ -78,11 +122,11 @@ fn sample(
     animator: &Animator,
     params: &[f32],
     pose: &mut Pose,
-    length: &dyn Fn(&str) -> f32,
+    clips: &Clips,
 ) {
     let mut total = 0.0;
-    animator.samples(graph, params, length, |c| {
-        let Some(i) = rig.animation(c.clip) else {
+    animator.samples(graph, params, &|c| clips.length(c), |c| {
+        let Some((i, _)) = clips.get(c.clip) else {
             return;
         };
         total += c.weight;
@@ -96,7 +140,7 @@ fn sample(
 fn mix(a: &Trs, b: &Trs, w: f32) -> Trs {
     Trs {
         translation: a.translation + (b.translation - a.translation) * w,
-        rotation: a.rotation.slerp(b.rotation, w),
+        rotation: a.rotation.slerp_portable(b.rotation, w),
         scale: a.scale + (b.scale - a.scale) * w,
     }
 }
@@ -140,6 +184,8 @@ impl AnimServer {
                         graph: a.graph.clone(),
                         animators: Vec::new(),
                         masks: Vec::new(),
+                        clips: Clips::default(),
+                        aims: Vec::new(),
                         pose: Pose::default(),
                         seen: false,
                     },
@@ -153,6 +199,8 @@ impl AnimServer {
             e.rig = rig.clone();
             e.graph = a.graph.clone();
             (e.animators, e.masks) = start(e.graph.graph(), rig);
+            e.clips = Clips::of(e.graph.graph(), rig);
+            e.aims.clear();
         }
         if e.seen {
             return &e.pose;
@@ -164,12 +212,11 @@ impl AnimServer {
             animators,
             masks,
             pose,
+            clips,
+            aims,
             ..
         } = e;
-        let length = |clip: &str| {
-            rig.animation(clip)
-                .map_or(0.0, |i| rig.animations[i].duration)
-        };
+        let length = |clip: &str| clips.length(clip);
         let graph = graph.graph();
         let at = transform.transform_point(Vec3::ZERO);
         let cued = &mut self.cued;
@@ -181,7 +228,7 @@ impl AnimServer {
             });
         }
         rig.rest(pose);
-        sample(rig, graph, &animators[0], &a.params, pose, &length);
+        sample(rig, graph, &animators[0], &a.params, pose, clips);
         for (k, (layer, mask)) in graph.layers[1..].iter().zip(masks.iter()).enumerate() {
             let weight = layer.weight.map_or(1.0, |p| {
                 a.params
@@ -195,7 +242,7 @@ impl AnimServer {
             }
             let scratch = &mut self.scratch;
             scratch.locals.clone_from(&pose.locals);
-            sample(rig, graph, &animators[k + 1], &a.params, scratch, &length);
+            sample(rig, graph, &animators[k + 1], &a.params, scratch, clips);
             for (n, local) in pose.locals.iter_mut().enumerate() {
                 if mask[n] {
                     *local = mix(local, &scratch.locals[n], weight);
@@ -205,8 +252,16 @@ impl AnimServer {
         pose.solve(rig);
         if !a.aims.is_empty() {
             let into_model = transform.invert();
-            for aim in &a.aims {
-                let Some(node) = rig.node(&aim.node) else {
+            aims.truncate(a.aims.len());
+            for (k, aim) in a.aims.iter().enumerate() {
+                if aims.get(k).is_none_or(|(name, _)| *name != aim.node) {
+                    let found = (aim.node.clone(), rig.node(&aim.node));
+                    match aims.get_mut(k) {
+                        Some(held) => *held = found,
+                        None => aims.push(found),
+                    }
+                }
+                let Some(node) = aims[k].1 else {
                     continue;
                 };
                 let target = into_model.transform_point(aim.target);
@@ -389,5 +444,107 @@ mod tests {
         // The head's +z now points along +x, as far as the limit lets it.
         let facing = vec3(m[8], m[9], m[10]).normalize();
         assert!((facing.x - LOOK_LIMIT.sin()).abs() < 1e-3, "{facing:?}");
+    }
+
+    /// What posing costs an entity a frame: a 60-node chain, a plane blend
+    /// of four clips turning every node, a look and a reach. Timing only;
+    /// `cargo test --release -p viso-game-view --lib pose_cost -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn pose_cost() {
+        const NODES: u32 = 60;
+        let nodes = (0..NODES)
+            .map(|n| ModelNode {
+                name: format!("n{n}"),
+                parent: n.checked_sub(1),
+                children: if n + 1 < NODES { vec![n + 1] } else { Vec::new() },
+                rest: Trs {
+                    translation: vec3(0.0, 0.1, 0.0),
+                    ..Trs::default()
+                },
+                mesh: None,
+                skin: None,
+            })
+            .collect();
+        let clip = |name: &str, turn: f32| ModelAnimation {
+            name: name.into(),
+            channels: (0..NODES)
+                .map(|n| {
+                    let q = viso_ui::scene3d::Quat::from_axis_angle(vec3(0.0, 0.0, 1.0), turn);
+                    Channel {
+                        node: n,
+                        path: ChannelPath::Rotation,
+                        interpolation: Interpolation::Linear,
+                        times: (0..30).map(|k| k as f32 / 30.0).collect(),
+                        values: (0..30).flat_map(|_| [q.x, q.y, q.z, q.w]).collect(),
+                    }
+                })
+                .collect(),
+            duration: 1.0,
+        };
+        let rig = Arc::new(ModelRig {
+            nodes,
+            roots: vec![0],
+            order: (0..NODES).collect(),
+            animations: ["Idle", "Walk", "Left", "Right"]
+                .iter()
+                .enumerate()
+                .map(|(k, n)| clip(n, 0.1 * k as f32))
+                .collect(),
+            ..ModelRig::default()
+        });
+        let mut graph = Graph::default();
+        let points = vec![
+            ([0.0, 0.0], "Idle".into()),
+            ([0.0, 3.0], "Walk".into()),
+            ([-3.0, 0.0], "Left".into()),
+            ([3.0, 0.0], "Right".into()),
+        ];
+        graph.params.push("x".into());
+        graph.params.push("z".into());
+        graph.states.push(AnimState::new(
+            "move",
+            Motion::Blend2 {
+                params: [2, 3],
+                points,
+            },
+            true,
+        ));
+        let graph = AnimGraph::new(graph);
+        const ENTITIES: u32 = 400;
+        let animators: Vec<StageAnimator> = (0..ENTITIES)
+            .map(|k| {
+                let mut a = StageAnimator::new(EntityId::new(k, 0), graph.clone());
+                a.params[2] = 1.0;
+                a.params[3] = 1.5;
+                a.aims.push(StageAim {
+                    node: "n59".into(),
+                    target: vec3(1.0, 5.0, 1.0),
+                    kind: AimKind::Look,
+                });
+                a.aims.push(StageAim {
+                    node: "n30".into(),
+                    target: vec3(1.0, 2.0, 0.0),
+                    kind: AimKind::Reach,
+                });
+                a
+            })
+            .collect();
+        let mut server = AnimServer::default();
+        let frame = |server: &mut AnimServer| {
+            server.begin();
+            for a in &animators {
+                server.pose(a, &rig, &Mat4::IDENTITY, 1.0 / 60.0);
+            }
+            server.end();
+        };
+        frame(&mut server);
+        let t = std::time::Instant::now();
+        for _ in 0..60 {
+            frame(&mut server);
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / 60.0 / f64::from(ENTITIES);
+        eprintln!("pose: {us:.2} µs an entity a frame ({NODES} nodes, 4 clips, 2 aims)");
     }
 }
