@@ -325,6 +325,21 @@ impl Store {
     /// registration order: two stores of one hash read each other's rows as
     /// they are.
     pub fn layouts_hash(&self) -> u64 {
+        self.layouts_hash_upto(self.layout_counts())
+    }
+
+    /// The component and event layouts registered so far, in number.
+    pub fn layout_counts(&self) -> (usize, usize) {
+        (
+            self.registry.components.layouts.len(),
+            self.registry.events.layouts.len(),
+        )
+    }
+
+    /// [`layouts_hash`](Self::layouts_hash) of the first `components` and
+    /// `events` layouts only: of the rows written before the rest were
+    /// registered.
+    pub fn layouts_hash_upto(&self, (components, events): (usize, usize)) -> u64 {
         let mut enc = Encoder::new();
         let reg = &self.registry;
         // Each field with its width and place, so a change to how a kind
@@ -338,11 +353,13 @@ impl Store {
                 enc.write_varint(u64::from(f.offset));
             }
         };
-        for l in &reg.components.layouts {
+        let components = &reg.components.layouts[..components.min(reg.components.layouts.len())];
+        let events = &reg.events.layouts[..events.min(reg.events.layouts.len())];
+        for l in components {
             write(&mut enc, l);
         }
-        enc.write_varint(reg.events.layouts.len() as u64);
-        for l in &reg.events.layouts {
+        enc.write_varint(events.len() as u64);
+        for l in events {
             write(&mut enc, l);
         }
         let mut h = super::hash::Hasher::new(0x006c_6179_6f75_7473);

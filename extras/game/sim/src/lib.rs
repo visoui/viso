@@ -383,7 +383,14 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
                 scene::SceneItem::Tiles(t) => tiles.push(t),
             }
         }
-        this.world.place_statics(statics, scatter, terrain, &sculpts, tiles)?;
+        // The kit's terrain is one generator of height tiles; the static
+        // world takes the tiles.
+        let size = this.world.static_cell_size();
+        let mut heights = Vec::new();
+        for t in terrain {
+            heights.extend(t.tiles_with(size, &sculpts)?);
+        }
+        this.world.place_statics(statics, scatter, heights, tiles)?;
         Ok(items.len() as i64)
     })
     .reproducible(viso_behavior::native::Determinism::CrossPlatform)

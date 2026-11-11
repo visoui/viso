@@ -295,6 +295,8 @@ pub struct Scheduler {
     tick_pages: PageCounts,
     /// The plugins the host added, in order.
     plugins: Vec<Box<dyn Plugin>>,
+    /// Whether the kit's behavior systems are in the schedule.
+    behaviors: bool,
     history: Option<History>,
     /// The store `@persist` states load from and are written to.
     persist: Option<Persistence>,
@@ -465,6 +467,7 @@ impl Scheduler {
             linker: None,
             systems: Schedule::new(),
             plugins: Vec::new(),
+            behaviors: false,
             deliveries: 0,
             outbox: publishing.then(Box::default),
             shown: None,
@@ -474,17 +477,32 @@ impl Scheduler {
             epoch: 0,
             query_calls: 0,
         };
-        // The kit's behaviors: plain systems over `walk`, whatever engine
-        // steps the world.
-        let mut inits = Vec::new();
-        crate::kit::steer::install(&mut PluginBuild {
+        // Characters face their motion whatever engine moves them.
+        crate::kit::steer::install_facing(&mut PluginBuild {
             systems: &mut game.systems,
-            inits: &mut inits,
+            inits: &mut Vec::new(),
             physics: &mut None,
         });
-        game.world.add_inits(&inits);
+        game.build = build_with(build_hash(&module), &game.systems);
+        game.install_behaviors();
         game.load_settings();
         Ok(game)
+    }
+
+    /// Adds the kit's behavior systems, plain systems over `walk` whatever
+    /// engine steps the world, once the module steers anything; the build
+    /// counts them as it counts any system.
+    fn install_behaviors(&mut self) {
+        if self.behaviors || !crate::kit::steer::steers(self.vm.module()) {
+            return;
+        }
+        crate::kit::steer::install(&mut PluginBuild {
+            systems: &mut self.systems,
+            inits: &mut Vec::new(),
+            physics: &mut None,
+        });
+        self.behaviors = true;
+        self.build = build_with(build_hash(self.vm.module()), &self.systems);
     }
 
     /// Rebuilds the world, as a change to the start or the world's
@@ -604,12 +622,14 @@ impl Scheduler {
         shadow.set_players(self.players);
         shadow.linker = self.linker.clone();
         shadow.systems = self.systems.fork();
+        shadow.behaviors = self.behaviors;
+        shadow.install_behaviors();
         shadow.world.add_inits(&self.world.inits());
         shadow.plugins = self.plugins.iter().map(|p| p.fork()).collect();
         for plugin in &shadow.plugins {
             plugin_tier(&**plugin, shadow.vm.module().determinism())?;
         }
-        shadow.build = build_with(shadow.build, &shadow.systems);
+        shadow.build = build_with(build_hash(shadow.vm.module()), &shadow.systems);
         shadow.input = self.input.clone();
         shadow
             .input
@@ -798,6 +818,16 @@ impl Scheduler {
                 &mut self.persist_reports,
             );
         }
+        if !self.behaviors && crate::kit::steer::steers(&module) {
+            // Before the build is counted; an empty schedule's systems
+            // change nothing should the reload fail.
+            crate::kit::steer::install(&mut PluginBuild {
+                systems: &mut self.systems,
+                inits: &mut Vec::new(),
+                physics: &mut None,
+            });
+            self.behaviors = true;
+        }
         let schema = input_schema(&module);
         let rate_changed = module.tick_rate() != self.vm.module().tick_rate();
         // The candidate's logic takes this one's place for its smoke tick;
@@ -949,7 +979,8 @@ impl Scheduler {
             });
         }
         if let Some(start) = &tape.start
-            && Module::decode(start).map(|m| build_hash(&m)) != Ok(self.build)
+            && Module::decode(start).map(|m| build_with(build_hash(&m), &self.systems))
+                != Ok(self.build)
         {
             return Err(TapeError {
                 line: None,

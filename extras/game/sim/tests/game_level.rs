@@ -561,3 +561,60 @@ system Idle implements FixedUpdate {
             .all(|(_, _, d)| d.as_ref().is_some_and(|d| !d.terrain.is_empty()))
     );
 }
+
+viso_game::component! {
+    "test::Lap",
+    /// A plugin's own component.
+    pub struct Lap { pub n: u32 }
+}
+
+/// A system over the plugin's component: its query names the component as
+/// the plugin is added.
+fn count_laps(laps: viso_game::schedule::Query<&Lap>) {
+    let _ = laps.count();
+}
+
+/// A plugin registering a component of its own.
+struct Laps;
+
+impl viso_game::Plugin for Laps {
+    fn name(&self) -> &str {
+        "laps"
+    }
+
+    fn build(&self, game: &mut viso_game::PluginBuild<'_>) {
+        game.component::<Lap>()
+            .add_systems(viso_game::schedule::FixedUpdate, count_laps);
+    }
+
+    fn fork(&self) -> Box<dyn viso_game::Plugin> {
+        Box::new(Laps)
+    }
+}
+
+/// A level is baked without knowing the plugins a game adds, so a plugin's
+/// components come after the module's records and stay out of the layouts
+/// the level is checked against: a game with one streams it, its entities'
+/// rows read as baked.
+#[test]
+fn a_game_with_a_plugin_streams_a_level_baked_without_it() {
+    let module = module_of(SOURCE, Some(16.0));
+    let level = std::sync::Arc::new(baked(SOURCE, &mut BTreeMap::new()).level);
+    let plain = Scheduler::new(vm(&module)).expect("a game");
+    let game = Scheduler::with_plugins(vm(&module), viso_game::DEFAULT_SEED, [Box::new(Laps) as _])
+        .expect("a game with the plugin");
+    assert!(game.world().store().component::<Lap>().is_some());
+    assert_eq!(game.world().layouts_hash(), plain.world().layouts_hash());
+    game.world()
+        .stream_level(
+            level,
+            viso_game::StreamConfig::for_cells(16.0),
+            viso_math::Vec3::new(0.0, 0.0, 0.0),
+        )
+        .expect("the level streams");
+    assert!(!game.world().static_cells().is_empty());
+    // A reload of the same records keeps the layouts the level reads.
+    let mut game = game;
+    game.reload(vm(&module)).expect("a reload");
+    assert_eq!(game.world().layouts_hash(), plain.world().layouts_hash());
+}

@@ -105,9 +105,12 @@ fn a_profiled_tick_records_its_phases_hooks_systems_and_batches() {
         assert!(phases.contains(&phase), "{phases:?}");
     }
     assert_eq!(names(&profile, SpanKind::System), ["Count"]);
+    // The game's two, and the kit's that turns characters to face their
+    // motion.
     let rust = names(&profile, SpanKind::Rust);
-    assert_eq!(rust.len(), 2, "{rust:?}");
+    assert_eq!(rust.len(), 3, "{rust:?}");
     assert!(rust.iter().any(|n| n.ends_with("walk")) && rust.iter().any(|n| n.ends_with("spin")));
+    assert!(rust.iter().any(|n| n.ends_with("steer::face")), "{rust:?}");
     assert_eq!(names(&profile, SpanKind::Batch).len(), 1);
     for tick in &profile.ticks {
         assert!(tick.nanos > 0);
@@ -125,7 +128,14 @@ fn a_profiled_tick_records_its_phases_hooks_systems_and_batches() {
             .iter()
             .find(|s| s.kind == SpanKind::Batch)
             .unwrap();
-        for span in tick.spans.iter().filter(|s| s.kind == SpanKind::Rust) {
+        // The kit's facing runs after the step, apart from them.
+        let name = |s: &viso_game::TickSpan| {
+            profile.names[(s.name - profile.first_name) as usize].as_str()
+        };
+        let side_by_side = |s: &&viso_game::TickSpan| {
+            s.kind == SpanKind::Rust && !name(s).ends_with("steer::face")
+        };
+        for span in tick.spans.iter().filter(side_by_side) {
             assert!(
                 span.start >= batch.start && span.start + span.nanos <= batch.start + batch.nanos
             );
@@ -136,7 +146,7 @@ fn a_profiled_tick_records_its_phases_hooks_systems_and_batches() {
     assert!(game.take_profile().ticks.is_empty());
     game.step(1);
     let us = game.system_us();
-    assert_eq!(us.len(), 3, "{us:?}");
+    assert_eq!(us.len(), 4, "{us:?}");
     assert_eq!(us[0].0, "Count");
 }
 
@@ -175,5 +185,5 @@ fn on_one_thread_no_batch_is_side_by_side() {
             .iter()
             .all(|t| t.spans.iter().all(|s| s.thread == 0))
     );
-    assert_eq!(names(&profile, SpanKind::Rust).len(), 2);
+    assert_eq!(names(&profile, SpanKind::Rust).len(), 3);
 }

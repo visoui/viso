@@ -958,16 +958,27 @@ impl Ids {
 pub(crate) fn fresh_store() -> (Store, Ids) {
     let mut s = Store::new();
     let c = |r: Result<ComponentId, _>| r.expect("an empty store registers anything");
+    let transform = c(s.register::<Transform>());
+    let global = c(s.register::<GlobalTransform>());
+    let velocity = c(s.register::<Velocity>());
+    let body = c(s.register::<Body>());
+    let collider = c(s.register::<Collider>());
+    let character = c(s.register::<Character>());
+    let tags = c(s.register::<Tags>());
+    let appearance = c(s.register::<Appearance>());
+    let facing = c(s.register::<Facing>());
+    // The kit's behaviors, in the place their ids always had.
+    crate::kit::steer::register(&mut s);
     let ids = Ids {
-        transform: c(s.register::<Transform>()),
-        global: c(s.register::<GlobalTransform>()),
-        velocity: c(s.register::<Velocity>()),
-        body: c(s.register::<Body>()),
-        collider: c(s.register::<Collider>()),
-        character: c(s.register::<Character>()),
-        tags: c(s.register::<Tags>()),
-        appearance: c(s.register::<Appearance>()),
-        facing: c(s.register::<Facing>()),
+        transform,
+        global,
+        velocity,
+        body,
+        collider,
+        character,
+        tags,
+        appearance,
+        facing,
         parent: c(s.register::<Parent>()),
         static_cells: ResourceId(0),
         asset_model: ComponentId(0),
@@ -1167,6 +1178,10 @@ pub struct GameWorld {
     /// The store's registry the records were bound to last: while the
     /// store's is the same, binding them again changes nothing.
     bound: RefCell<Option<Arc<crate::storage::registry::Registry>>>,
+    /// The component and event layouts the records were bound over and
+    /// registered: what a page image of this world is written in, before
+    /// the plugins' own.
+    layout_prefix: Cell<Option<(usize, usize)>>,
     /// A record's bytes, kept between calls.
     scratch: RefCell<Vec<u8>>,
     /// The column kernels `update` ran, bound to their records.
@@ -1302,6 +1317,7 @@ impl GameWorld {
             ids,
             records: RefCell::default(),
             bound: RefCell::default(),
+            layout_prefix: Cell::new(None),
             scratch: RefCell::default(),
             kernels: RefCell::default(),
             kernel_scratches: RefCell::default(),
@@ -1323,9 +1339,11 @@ impl GameWorld {
     }
 
     /// Adds `inits` to what every fresh store gets, and applies them to
-    /// this one.
+    /// this one once its records are bound: what a plugin registers comes
+    /// after the module's records, so it shifts none of their ids, and a
+    /// level baked without the plugin lays out as this world.
     pub(super) fn add_inits(&self, inits: &[crate::plugin::WorldInit]) {
-        {
+        if self.bound.borrow().is_some() {
             let mut store = self.store.borrow_mut();
             for init in inits {
                 init(&mut store);
@@ -2019,12 +2037,12 @@ impl GameWorld {
     /// An empty world's store, the engine started afresh, `seed` drawn
     /// from: what a rebuilt world starts from.
     pub(super) fn reset(&self, seed: u64) {
-        let (mut store, _) = fresh_store();
-        for init in self.inits.borrow().iter() {
-            init(&mut store);
-        }
+        // The plugins' inits wait for the records to bind again.
+        let (store, _) = fresh_store();
         let _ = self.restore(store, seed, None);
         *self.records.borrow_mut() = Default::default();
+        *self.bound.borrow_mut() = None;
+        self.layout_prefix.set(None);
     }
 
     /// `store`, a revision of an earlier build, laid out as this world's

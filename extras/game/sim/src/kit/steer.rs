@@ -25,6 +25,7 @@ use viso_math::{Vec2, Vec3};
 use crate::plugin::PluginBuild;
 use crate::schedule::{PostPhysics, PrePhysics, Query, Res, Run, With};
 use crate::scheduler::FixedTime;
+use crate::storage::Store;
 use crate::world::{Character, EntityId, FORWARD, Facing, GameWorld, Tags, Transform, Velocity};
 
 /// How near its goal a steered character counts as there, in metres.
@@ -240,13 +241,41 @@ impl crate::storage::Resource for Routes {
     }
 }
 
-/// Registers the behaviors into every game: their component, the patrol
-/// routes, and the systems that steer and face.
+/// Registers the behaviors' component and the patrol routes in a fresh
+/// store, among the built-ins, so their ids are fixed and a level baked
+/// without a game lays out as the game's world.
+pub(crate) fn register(store: &mut Store) {
+    let _ = store.register::<Steer>();
+    store.register_resource::<Routes>();
+    store.insert_resource(Routes::default());
+}
+
+/// The Kit methods that steer: a module calling none runs no behavior
+/// system.
+const STEERING: [&str; 4] = [
+    "viso::game::kit::Kit::wander",
+    "viso::game::kit::Kit::chase",
+    "viso::game::kit::Kit::patrol",
+    "viso::game::kit::Kit::drive",
+];
+
+/// Whether `module` calls a Kit method that steers.
+pub(crate) fn steers(module: &viso_behavior::Module) -> bool {
+    module
+        .natives()
+        .iter()
+        .any(|n| STEERING.contains(&&*n.path))
+}
+
+/// Adds the system that turns characters to face their motion: every
+/// game's, whatever engine moves them.
+pub(crate) fn install_facing(game: &mut PluginBuild<'_>) {
+    game.add_systems(PostPhysics, face);
+}
+
+/// Adds the system that steers, to a game that steers.
 pub(crate) fn install(game: &mut PluginBuild<'_>) {
-    game.component::<Steer>()
-        .resource(Routes::default())
-        .add_systems(PrePhysics, steer)
-        .add_systems(PostPhysics, face);
+    game.add_systems(PrePhysics, steer);
 }
 
 /// Adds the steering of every controlled character to its committed

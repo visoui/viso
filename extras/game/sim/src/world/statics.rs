@@ -19,7 +19,6 @@ use viso_behavior::native::NativeError;
 
 use super::{BodyKind, Bundle, EntityId, Extracted, FORWARD, GameWorld, NOBODY, Vec3};
 use crate::kit::Model;
-use crate::kit::{Sculpt, Terrain};
 use crate::level::{HeightTile, ScatterItem, StaticBox, StaticCell, StaticMesh, TileLayer};
 use crate::scene::Scatter;
 use crate::storage::{RegionGrid, Resource};
@@ -454,21 +453,20 @@ impl GameWorld {
     }
 
     /// Adds the static items `items`, the copies `scatter` strews, the
-    /// tiles of `terrain`, `sculpts` applied, and the tilemap tiles `tiles`
-    /// to the cells they stand in,
-    /// after what a cell already holds: by the module's cell size,
-    /// everything in one cell without it, as a bake places them. Only in a Simulation hook. The
-    /// static items placed.
+    /// height tiles `heights` (each with the cell it stands in, by
+    /// [`static_cell_size`](Self::static_cell_size)) and the tilemap tiles
+    /// `tiles` to the cells they stand in, after what a cell already holds:
+    /// by the module's cell size, everything in one cell without it, as a
+    /// bake places them. Only in a Simulation hook. The static items placed.
     ///
     /// # Errors
     ///
-    /// Outside a hook, and a terrain that does not build.
+    /// Outside a hook.
     pub(crate) fn place_statics<'a>(
         &self,
         items: impl IntoIterator<Item = &'a Bundle>,
         scatter: impl IntoIterator<Item = &'a Scatter>,
-        terrain: impl IntoIterator<Item = &'a Terrain>,
-        sculpts: &[Sculpt],
+        heights: impl IntoIterator<Item = ((i32, i32), HeightTile)>,
         tiles: impl IntoIterator<Item = &'a TileLayer>,
     ) -> Result<usize, NativeError> {
         self.writer()?;
@@ -497,10 +495,8 @@ impl GameWorld {
                 cell.1.push((s.model, s.half, s.reach, item));
             }
         }
-        for t in terrain {
-            for (cell, tile) in t.tiles_with(size, sculpts)? {
-                by_cell.entry(cell).or_default().2.push(tile);
-            }
+        for (cell, tile) in heights {
+            by_cell.entry(cell).or_default().2.push(tile);
         }
         for layer in tiles {
             for (cell, part) in layer.split(size) {
@@ -530,6 +526,12 @@ impl GameWorld {
             }
         }
         Ok(n)
+    }
+
+    /// The side of a static cell, in metres, by the module's setting;
+    /// `None` puts everything in one cell.
+    pub fn static_cell_size(&self) -> Option<f32> {
+        self.cell_size.get()
     }
 
     /// The static cells' data the world holds: resident, or held elsewhere

@@ -343,12 +343,15 @@ impl Records {
 
 impl GameWorld {
     /// The hash of the layouts a page image of this world is written in:
-    /// the store's component and event layouts, field by field with their
-    /// widths and places, and what the bound records' enum fields' indices
-    /// mean.
+    /// the store's built-in component and event layouts and the module's
+    /// records (not the plugins', registered after them), field by field
+    /// with their widths and places, and what the bound records' enum
+    /// fields' indices mean.
     pub fn layouts_hash(&self) -> u64 {
         let mut h = crate::storage::Hasher::new(0x6c61_796f_7574_7332);
-        h.word(self.store.borrow().layouts_hash());
+        let store = self.store.borrow();
+        let prefix = self.layout_prefix.get().unwrap_or(store.layout_counts());
+        h.word(store.layouts_hash_upto(prefix));
         h.word(self.records.borrow().variants);
         h.finish()
     }
@@ -362,8 +365,23 @@ impl GameWorld {
     /// A record field of a type a component cannot hold, or a name a Rust
     /// component holds with another layout.
     pub(crate) fn bind_records(&self, module: &Module) -> Result<(), String> {
+        let before = self.store.borrow().layout_counts();
         let records = Records::bind(module, &mut self.store.borrow_mut())?;
         records.remap_variants(&mut self.store.borrow_mut());
+        {
+            // The plugins' components and resources after the records. A
+            // rebind that registers no record keeps the records' prefix;
+            // one that does registers them after the plugins', so its page
+            // images are written in all of them.
+            let mut store = self.store.borrow_mut();
+            let after = store.layout_counts();
+            if after != before || self.layout_prefix.get().is_none() {
+                self.layout_prefix.set(Some(after));
+            }
+            for init in self.inits.borrow().iter() {
+                init(&mut store);
+            }
+        }
         *self.records.borrow_mut() = records;
         *self.bound.borrow_mut() = Some(self.store.borrow().registry.clone());
         self.kernels.borrow_mut().clear();

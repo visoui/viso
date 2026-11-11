@@ -170,6 +170,7 @@ fn a_plugin_below_the_games_tier_is_e9104_and_adds_nothing() {
         ..TargetProfile::default()
     };
     let mut game = Scheduler::new(vm(module_for(strict))).expect("start");
+    let built_in = game.systems().names();
     let loose = Weather {
         tier: Determinism::SameBinary,
         saves: Saves::Confirmed,
@@ -181,7 +182,7 @@ fn a_plugin_below_the_games_tier_is_e9104_and_adds_nothing() {
     assert!(tier.to_string().contains("weather"), "{tier}");
     assert_eq!(game.plugins().len(), 4);
     assert!(game.world().store().resource::<Wind>().is_none());
-    assert!(game.systems().is_empty());
+    assert_eq!(game.systems().names(), built_in);
 }
 
 #[test]
