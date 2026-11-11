@@ -142,6 +142,14 @@ impl Renderer {
         self.scene3d.take_stats()
     }
 
+    /// Bounds the bytes of retained groups new to the device a frame
+    /// uploads ([`UPLOAD_BUDGET`](crate::scene3d::UPLOAD_BUDGET) unless
+    /// set); the first group of a frame is uploaded whatever its size. One
+    /// held back draws its stand-in until a later frame uploads it.
+    pub fn set_scene_upload_budget(&mut self, bytes: usize) {
+        self.scene3d.set_upload_budget(bytes);
+    }
+
     /// Sizing and fill the scene of every scene draw among `primitives`.
     pub(super) fn place_scenes<B: GpuBackend>(
         &mut self,
@@ -164,8 +172,8 @@ impl Renderer {
     pub(super) fn leaf_instance(&self, prim: &Primitive, fold: f32) -> Option<(Instance, Bounds)> {
         match prim {
             Primitive::Scene(draw) => {
-                let image = self.scene3d.image(draw)?;
-                Some(Instance::image(&image, draw.revision, fold))
+                let (image, key) = self.scene3d.image(draw)?;
+                Some(Instance::image(&image, key, fold))
             }
             _ => Instance::of(prim, fold),
         }

@@ -136,6 +136,8 @@ pub struct SceneStats {
     /// Retained groups drawn, and those culled whole.
     pub groups: u32,
     pub groups_culled: u32,
+    /// New groups the upload budget held back to a later frame.
+    pub groups_waiting: u32,
     /// Rows of body sets drawn, and those culled by their page's box.
     pub bodies: u32,
     pub bodies_culled: u32,
@@ -543,6 +545,12 @@ struct Slot {
     filled: Option<(u64, [u32; 2])>,
     /// The fill is not yet rendered.
     pending: bool,
+    /// The fill drew a group's stand-in, or nothing, for a group the upload
+    /// budget held back: the next placing fills it again.
+    waiting: bool,
+    /// The fills made again for what the budget held back: part of what
+    /// its image is keyed by, so the picture they change is drawn again.
+    refills: u64,
     instances: Option<(BufferId, usize)>,
     /// The frame's uniform block.
     uniforms: Option<BufferId>,
@@ -658,9 +666,32 @@ pub(crate) struct SceneLane {
     /// A fill's lights by how much they light.
     lit: Vec<(f32, u32)>,
     pub(crate) stats: SceneStats,
+    /// The bytes of new groups a frame uploads, past the first, and those
+    /// it has uploaded.
+    upload_budget: Budget,
+    spent: usize,
 }
 
+/// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
+#[derive(Debug, Clone, Copy)]
+struct Budget(usize);
+
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget(UPLOAD_BUDGET)
+    }
+}
+
+/// The bytes of new groups a frame uploads by default: a device made anew,
+/// or a second view onto a world, takes its groups over frames.
+pub const UPLOAD_BUDGET: usize = 4 << 20;
+
 impl SceneLane {
+    /// Bounds the bytes of new groups a frame uploads, the first always.
+    pub(crate) fn set_upload_budget(&mut self, bytes: usize) {
+        self.upload_budget = Budget(bytes);
+    }
+
     /// Hand `frame` to `slot`, taking back the slot's previous frame in its
     /// place.
     pub(crate) fn swap(&mut self, slot: SceneSlot, frame: &mut SceneFrame) {
@@ -833,25 +864,41 @@ impl SceneLane {
         }
     }
 
-    /// Holds the groups `frame` names for slot `i`, uploading the new ones,
-    /// and lets go of the slot's hold on the others; their places in
-    /// `retained`, in the frame's order, go to `held`.
+    /// Holds the groups `frame` names for slot `i`, uploading the new ones
+    /// within the upload budget, and lets go of the slot's hold on the
+    /// others; their places in `retained`, in the frame's order, go to
+    /// `held`. A new group past the budget is held back, its stand-in held
+    /// in its place; whether one was.
     fn hold_groups<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         i: u32,
         frame: &SceneFrame,
         held: &mut Vec<u32>,
-    ) {
+    ) -> bool {
         for h in &mut self.retained {
             h.slots.retain(|&s| s != i);
         }
         held.clear();
+        let mut waiting = false;
         for group in frame.groups() {
-            let key = group.key;
-            let at = match self.retained_at.get(&key) {
+            let group = if self.retained_at.contains_key(&group.key)
+                || self.spent == 0
+                || self.spent + group.bytes() <= self.upload_budget.0
+            {
+                group
+            } else {
+                waiting = true;
+                self.stats.groups_waiting += 1;
+                match &group.stand_in {
+                    Some(stand_in) => stand_in,
+                    None => continue,
+                }
+            };
+            let at = match self.retained_at.get(&group.key) {
                 Some(&at) => at,
                 None => {
+                    self.spent += group.bytes();
                     let gpu = self.upload_group(backend, group);
                     self.retained.push(Held {
                         group: group.clone(),
@@ -859,7 +906,7 @@ impl SceneLane {
                         slots: Vec::new(),
                     });
                     let at = self.retained.len() as u32 - 1;
-                    self.retained_at.insert(key, at);
+                    self.retained_at.insert(group.key, at);
                     at
                 }
             };
@@ -867,8 +914,11 @@ impl SceneLane {
             if !h.slots.contains(&i) {
                 h.slots.push(i);
             }
-            held.push(at);
+            if !held.contains(&at) {
+                held.push(at);
+            }
         }
+        waiting
     }
 
     /// Frees the groups no slot's latest fill drew.
@@ -957,7 +1007,10 @@ impl SceneLane {
             gpu.pages.resize(pages, GpuPage::default());
             gpu.version = bucket.version;
             let need = pages * BODY_PAGE * SceneInstance::SIZE;
-            if need > gpu.buffer.map_or(0, |(_, capacity)| capacity) {
+            let capacity = gpu.buffer.map_or(0, |(_, capacity)| capacity);
+            // Grown to hold its rows, and shrunk once they take a quarter
+            // of it, so a bucket that held a crowd once does not keep it.
+            if need > capacity || (need > 0 && need * 4 <= capacity) {
                 if let Some((buffer, _)) = gpu.buffer {
                     backend.destroy_buffer(buffer);
                 }
@@ -1614,7 +1667,10 @@ impl SceneLane {
             self.stats.allocations += 1;
         }
         slot.used = used;
-        if slot.filled != Some((slot.revision, used)) {
+        if slot.filled != Some((slot.revision, used)) || slot.waiting {
+            if slot.filled == Some((slot.revision, used)) {
+                slot.refills += 1;
+            }
             slot.filled = Some((slot.revision, used));
             slot.pending = true;
             self.fill(backend, i, size, max_size);
@@ -1622,9 +1678,9 @@ impl SceneLane {
         retired
     }
 
-    /// The image that composites `draw`'s slot as last placed, or `None`
-    /// when it was not.
-    pub(crate) fn image(&self, draw: &SceneDraw) -> Option<ImageDraw> {
+    /// The image that composites `draw`'s slot as last placed, and the key
+    /// of what it shows, or `None` when it was not.
+    pub(crate) fn image(&self, draw: &SceneDraw) -> Option<(ImageDraw, u64)> {
         let slot = self.slots.get(draw.slot.0 as usize)?.as_ref()?;
         let targets = slot.targets?;
         let (used, size) = (slot.used, targets.size);
@@ -1636,7 +1692,9 @@ impl SceneLane {
             used[1] as f32 / size[1] as f32,
         );
         image.mask = draw.mask;
-        Some(image)
+        // A refill shows what the draw's revision alone does not.
+        let key = draw.revision ^ slot.refills.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        Some((image, key))
     }
 
     /// Cull slot `i`'s frame into its instance buffer, write its uniforms,
@@ -1927,7 +1985,7 @@ impl SceneLane {
         let mut group_casters = core::mem::take(&mut self.group_casters);
         group_casters.clear();
         let mut held = core::mem::take(&mut self.held);
-        self.hold_groups(backend, i as u32, &slot.frame, &mut held);
+        slot.waiting = self.hold_groups(backend, i as u32, &slot.frame, &mut held);
         // How far a box's nearest point is from the eye.
         let e = [eye.x, eye.y, eye.z];
         let away = |centre: [f32; 3], half: [f32; 3]| {
@@ -2807,6 +2865,8 @@ impl SceneLane {
     /// Append the passes of every slot filled since it last rendered: its
     /// shadow casters, then its scene.
     pub(crate) fn encode(&mut self, commands: &mut Vec<DrawCommand>, passes: &mut Vec<RenderPass>) {
+        // A new frame's uploads start the budget over.
+        self.spent = 0;
         for slot in self.slots.iter_mut().flatten() {
             let Some(targets) = slot.targets.filter(|_| slot.pending) else {
                 continue;

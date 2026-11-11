@@ -61,8 +61,8 @@ pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sprite::Sprite;
 pub use stage::{
     AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
-    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
-    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
+    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion,
+    Stage, StageAim, StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 pub use synth::{AudioCue, Cue, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
 pub use terrain::{Sculpt, Terrain};
@@ -246,7 +246,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 58] = [
+static KIT_METHODS: [NativeFunction; 60] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -512,6 +512,26 @@ static KIT_METHODS: [NativeFunction; 58] = [
     .presentation(),
     viso_behavior::native!(action "unaim" |_cx, this: Obj<Kit>, id: EntityId| -> () {
         this.stage().unaim(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "post" |_cx, this: Obj<Kit>, level: alloc::string::String| -> () {
+        let level = PostLevel::named(&level).ok_or_else(|| {
+            NativeError::new(format!(
+                "a post level is `auto`, `off`, `smooth`, `glow` or `temporal`, not `{level}`"
+            ))
+        })?;
+        this.stage().set_post(level);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "sound_occlusion" |_cx, this: Obj<Kit>, occlusion: alloc::string::String| -> () {
+        let occlusion = SoundOcclusion::named(&occlusion).ok_or_else(|| {
+            NativeError::new(format!(
+                "a sound occlusion is `solids`, `off`, `statics` or `all`, not `{occlusion}`"
+            ))
+        })?;
+        this.stage().set_occlusion(occlusion);
         Ok(())
     })
     .presentation(),

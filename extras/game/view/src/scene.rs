@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use viso_game::kit::{
     Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite,
-    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
+    PostLevel, StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -550,6 +550,8 @@ pub struct WorldScene {
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
     camera: Option<CameraView>,
+    /// What the picture went through.
+    post: PostLevel,
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
     cells: Vec<CellDraw>,
@@ -670,12 +672,14 @@ struct CellDraw {
     group: Option<(Vec<Arc<SceneGroup>>, MaterialId)>,
     /// Its stand-in: a box a column of its plan ([`hlod`]).
     proxy: Vec<SceneInstance>,
-    /// Its terrain tiles' meshes, and coarser ones its stand-in draws with,
-    /// in a group made in the material it was made for.
+    /// Its terrain tiles' meshes, and coarser ones its stand-in draws with.
     terrain: Vec<Arc<SceneMesh>>,
     terrain_far: Vec<Arc<SceneMesh>>,
+    /// Its stand-in as a group, its proxy and coarse terrain, made in the
+    /// material it was made for: drawn from afar, and by the lane in place
+    /// of its group while the upload budget holds that back.
     far: Option<(Arc<SceneGroup>, MaterialId)>,
-    /// The bytes its far terrain takes.
+    /// The bytes its stand-in takes.
     far_bytes: usize,
     /// The bytes its group takes, and its centre, to rank it by distance.
     bytes: usize,
@@ -792,6 +796,7 @@ impl CellDraw {
                 (lo[2] + hi[2]) * 0.5,
             );
             draw.proxy = hlod(&boxes, lo, hi);
+            draw.far_bytes += draw.proxy.len() * SceneInstance::SIZE;
         } else if !data.scatter.is_empty() || !data.terrain.is_empty() {
             let b = data.bounds();
             draw.centre = vec3(
@@ -808,12 +813,16 @@ impl CellDraw {
         self.shapes.is_empty() && self.scatter.is_empty() && self.terrain.is_empty()
     }
 
-    /// Its groups, in `material`: its boxes' and terrain's, then each
-    /// scatter batch's.
+    /// Its groups, in `material`: its boxes' and terrain's, its stand-in
+    /// in their place while the lane holds them back, then each scatter
+    /// batch's.
     fn make_groups(&mut self, material: MaterialId) -> Vec<Arc<SceneGroup>> {
         let mut groups = Vec::with_capacity(1 + self.scatter.len());
         if !self.shapes.is_empty() || !self.terrain.is_empty() {
             let mut group = SceneGroup::new();
+            if let Some(stand_in) = self.stand_in(material) {
+                group.set_stand_in(stand_in);
+            }
             for (shape, all) in &self.shapes {
                 group.push_all(*shape, material, all);
             }
@@ -834,16 +843,18 @@ impl CellDraw {
         groups
     }
 
-    /// The group of its coarse terrain, in `material`; `None` without
-    /// terrain.
-    fn far_group(&mut self, material: MaterialId) -> Option<Arc<SceneGroup>> {
-        if self.terrain_far.is_empty() {
+    /// Its stand-in as a group, in `material`: its proxy's boxes and its
+    /// coarse terrain, uploaded once rather than pushed every fill; `None`
+    /// with neither.
+    fn stand_in(&mut self, material: MaterialId) -> Option<Arc<SceneGroup>> {
+        if self.terrain_far.is_empty() && self.proxy.is_empty() {
             return None;
         }
         match &self.far {
             Some((g, m)) if *m == material => Some(g.clone()),
             _ => {
                 let mut group = SceneGroup::new();
+                group.push_all(Shape::Cube, material, &self.proxy);
                 for mesh in &self.terrain_far {
                     group.push_mesh(mesh, ground(material), PLACED);
                 }
@@ -1140,6 +1151,7 @@ impl WorldScene {
             && !animating
             && same_sockets
             && same_statics
+            && self.post == stage.post()
             && !self.waiting
             && self.camera == Some(view)
         {
@@ -1186,7 +1198,8 @@ impl WorldScene {
         frame.lag = lag;
         frame.push_bodies(&mut self.rows);
         (frame.lighting, frame.background) = lighting(view.flat, stage.atmosphere());
-        frame.post = post_of(view.flat);
+        self.post = stage.post();
+        frame.post = post_of(view.flat, self.post);
         for drawn in &mut self.models {
             drawn.seen = false;
         }
@@ -1242,8 +1255,7 @@ impl WorldScene {
             let far = (cell.centre - eye).length() > self.budget.proxy_beyond as f32;
             if far || held + cell.bytes > self.budget.gpu_bytes {
                 cell.group = None;
-                frame.push_all(Shape::Cube, want, &cell.proxy);
-                if let Some(g) = cell.far_group(want) {
+                if let Some(g) = cell.stand_in(want) {
                     held += cell.far_bytes;
                     frame.push_group(&g);
                 }
@@ -1266,8 +1278,7 @@ impl WorldScene {
                 }
                 None => {
                     self.waiting = true;
-                    frame.push_all(Shape::Cube, want, &cell.proxy);
-                    if let Some(g) = cell.far_group(want) {
+                    if let Some(g) = cell.stand_in(want) {
                         held += cell.far_bytes;
                         frame.push_group(&g);
                     }
@@ -1419,17 +1430,26 @@ impl WorldScene {
     }
 }
 
-/// What a view's picture goes through: a lit view glows where it is near
-/// white and has its edges smoothed; a flat one only the smoothing.
-fn post_of(flat: bool) -> Post {
-    if flat {
-        Post {
-            fxaa: true,
-            ..Post::NONE
-        }
-    } else {
-        Post::GLOW
-    }
+/// Whether the target pays dearly for a picture's bandwidth: a phone, a
+/// browser.
+const LEAN: bool = cfg!(any(target_os = "android", target_os = "ios", target_arch = "wasm32"));
+
+/// What a view's picture goes through at `level`: [`PostLevel::Auto`] a
+/// glow where it is near white and smoothed edges, only the smoothing on a
+/// lean target. A flat view never glows.
+fn post_of(flat: bool, level: PostLevel) -> Post {
+    let smooth = Post {
+        fxaa: true,
+        ..Post::NONE
+    };
+    let post = match level {
+        PostLevel::Auto if LEAN => smooth,
+        PostLevel::Auto | PostLevel::Glow => Post::GLOW,
+        PostLevel::Off => Post::NONE,
+        PostLevel::Smooth => smooth,
+        PostLevel::Temporal => Post::TEMPORAL,
+    };
+    if flat { Post { bloom: 0.0, ..post } } else { post }
 }
 
 /// The scene light a stage light draws as.
@@ -2073,9 +2093,12 @@ system Idle implements FixedUpdate {
         assert!(scene.fill(&game, None, &mut frame));
         assert!(same(&frame, &as_bodies(&game)));
 
-        // Each cell draws as a group of its own; within an upload budget
-        // of nothing, a fill makes one group, the others drawing their
-        // proxies, and the fills go on until every cell holds its group.
+        // Each cell draws as a group of its own, its stand-in beside it for
+        // the lane; within an upload budget of nothing, a fill makes one
+        // group, the others drawing their stand-ins, and the fills go on
+        // until every cell holds its group.
+        let made = |frame: &SceneFrame| frame.groups().filter(|g| g.stand_in().is_some()).count();
+        assert_eq!(made(&frame), 3);
         assert_eq!(frame.groups().count(), 3);
         let mut scene = WorldScene::default();
         scene.set_budget(CellBudget {
@@ -2087,7 +2110,8 @@ system Idle implements FixedUpdate {
         let mut fills = 0;
         while scene.fill(&game, None, &mut frame) {
             fills += 1;
-            assert_eq!(frame.groups().count(), fills.min(3));
+            assert_eq!(made(&frame), fills.min(3));
+            assert_eq!(frame.groups().count(), 3, "the others' stand-ins");
             assert!(fills <= 3);
         }
         assert_eq!(fills, 3);
@@ -2098,7 +2122,8 @@ system Idle implements FixedUpdate {
         );
         let held = game.counters().gpu_bytes;
         assert_eq!(held as usize, drawn(&frame) * SceneInstance::SIZE);
-        // Holding nothing, every cell draws its proxy: a box a column.
+        // Holding nothing, every cell draws its stand-in: a box a column,
+        // a group uploaded once.
         let proxies: usize = scene.cells.iter().map(|c| c.proxy.len()).sum();
         assert!(proxies > 0);
         assert!(proxies <= scene.cells.len() * HLOD_SIDE * HLOD_SIDE);
@@ -2109,7 +2134,8 @@ system Idle implements FixedUpdate {
         });
         scene.invalidate();
         assert!(scene.fill(&game, None, &mut frame));
-        assert_eq!(frame.groups().count(), 0);
+        assert_eq!(made(&frame), 0);
+        assert!(frame.batches().next().is_none(), "none pushed a fill");
         assert_eq!(drawn(&frame), proxies);
         // Past the proxy distance too, held or not.
         scene.set_budget(CellBudget {
@@ -2118,7 +2144,7 @@ system Idle implements FixedUpdate {
         });
         scene.invalidate();
         assert!(scene.fill(&game, None, &mut frame));
-        assert_eq!(frame.groups().count(), 0);
+        assert_eq!(made(&frame), 0);
         assert_eq!(drawn(&frame), proxies);
     }
 
@@ -2338,6 +2364,22 @@ system Idle implements FixedUpdate {
 
     /// The stage's lights light a lit view, a spot with its cone, and a
     /// fill whose lights did not change draws nothing new.
+    /// A stage's post level picks the view's passes; a flat view never
+    /// glows, and on a desktop `auto` glows.
+    #[test]
+    fn the_post_level_picks_the_passes_and_a_flat_view_never_glows() {
+        assert_eq!(post_of(false, PostLevel::Auto), Post::GLOW);
+        assert_eq!(post_of(false, PostLevel::Off), Post::NONE);
+        assert_eq!(post_of(false, PostLevel::Temporal), Post::TEMPORAL);
+        let smooth = post_of(false, PostLevel::Smooth);
+        assert!(smooth.fxaa && !smooth.taa && smooth.bloom == 0.0);
+        for level in [PostLevel::Auto, PostLevel::Glow, PostLevel::Temporal] {
+            assert_eq!(post_of(true, level).bloom, 0.0, "{level:?}");
+        }
+        assert!(post_of(true, PostLevel::Temporal).taa);
+        assert!(!post_of(true, PostLevel::Off).on());
+    }
+
     #[test]
     fn the_stage_lights_light_a_lit_view() {
         let source = "

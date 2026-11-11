@@ -354,3 +354,30 @@ fn a_set_no_frame_holds_is_let_go_of_and_uploaded_whole_when_held_again() {
     assert!(background[2] > 200 && background[0] < 40, "{background:?}");
     k.r.release_scene(&mut k.gpu, SLOT);
 }
+
+/// A body walking from cluster to cluster leaves no bucket behind: the
+/// set holds the buckets its bodies are in, and draws the same.
+#[test]
+fn a_set_lets_go_of_the_buckets_its_bodies_left() {
+    let red = LinearStraight::new(0.9, 0.1, 0.1, 1.0);
+    let row = |x: f32| instance(vec3(x, 0.0, 0.0), Quat::IDENTITY, Vec3::splat(0.4), red);
+    let mut set = SceneBodies::new();
+    set.put(0, Shape::Sphere, MaterialId::LIT, 0, row(0.0));
+    set.put(1, Shape::Cube, MaterialId::LIT, 0, row(-1.5));
+    let mut k = Kit::new();
+    for cluster in 1..40u32 {
+        let x = (cluster % 4) as f32 * 0.5;
+        set.put(0, Shape::Sphere, MaterialId::LIT, cluster, row(x));
+        assert_eq!(set.set().buckets(), 2, "at cluster {cluster}");
+        drawn(&mut k, &mut set, Shadows::NONE, 0.0);
+        let px = k.present(u64::from(cluster));
+        let mut f = frame(Shadows::NONE);
+        f.push(Shape::Sphere, row(x));
+        f.push(Shape::Cube, row(-1.5));
+        let mut fresh = Kit::new();
+        fresh.r.swap_scene(SLOT, &mut f);
+        assert_eq!(px, fresh.present(1), "at cluster {cluster}");
+    }
+    set.remove(1);
+    assert_eq!(set.set().buckets(), 1);
+}

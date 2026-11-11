@@ -124,6 +124,66 @@ pub const MAX_ANIMATORS: usize = 4096;
 /// The most aims an animated entity holds.
 pub const MAX_AIMS: usize = 8;
 
+/// What a view's picture goes through once drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PostLevel {
+    /// The target's own: a glow and smoothed edges on a desktop, only the
+    /// smoothing where bandwidth is dear (a phone, a browser).
+    #[default]
+    Auto,
+    /// Nothing: the picture as drawn.
+    Off,
+    /// Edges smoothed in one pass.
+    Smooth,
+    /// A glow of what is near white, and edges smoothed in one pass.
+    Glow,
+    /// A glow, and edges smoothed over frames.
+    Temporal,
+}
+
+impl PostLevel {
+    /// The level `name` names: `auto`, `off`, `smooth`, `glow` or
+    /// `temporal`.
+    pub fn named(name: &str) -> Option<PostLevel> {
+        Some(match name {
+            "auto" => PostLevel::Auto,
+            "off" => PostLevel::Off,
+            "smooth" => PostLevel::Smooth,
+            "glow" => PostLevel::Glow,
+            "temporal" => PostLevel::Temporal,
+            _ => return None,
+        })
+    }
+}
+
+/// What stands between the camera and a sound to muffle it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoundOcclusion {
+    /// Static boxes and bodies, not characters: a wall or a crate muffles,
+    /// a crowd does not.
+    #[default]
+    Solids,
+    /// Nothing: every sound heard through everything.
+    Off,
+    /// Static boxes and terrain alone.
+    Statics,
+    /// Everything, characters too.
+    All,
+}
+
+impl SoundOcclusion {
+    /// The occlusion `name` names: `solids`, `off`, `statics` or `all`.
+    pub fn named(name: &str) -> Option<SoundOcclusion> {
+        Some(match name {
+            "solids" => SoundOcclusion::Solids,
+            "off" => SoundOcclusion::Off,
+            "statics" => SoundOcclusion::Statics,
+            "all" => SoundOcclusion::All,
+            _ => return None,
+        })
+    }
+}
+
 /// How an aim bends a model toward its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AimKind {
@@ -315,6 +375,10 @@ pub struct Stage {
     in_frame: bool,
     /// How the air looks, `None` for the viewport's own.
     atmosphere: Option<Atmosphere>,
+    /// What the picture goes through.
+    post: PostLevel,
+    /// What muffles a sound.
+    occlusion: SoundOcclusion,
     /// What falls round the camera.
     precipitation: Precipitation,
     /// The wind that blows it, in m/s.
@@ -325,6 +389,24 @@ impl Stage {
     /// The camera's view.
     pub fn view(&self) -> CameraView {
         self.camera.view()
+    }
+
+    /// What the picture goes through, held until set again.
+    pub fn post(&self) -> PostLevel {
+        self.post
+    }
+
+    pub fn set_post(&mut self, post: PostLevel) {
+        self.post = post;
+    }
+
+    /// What muffles a sound, held until set again.
+    pub fn occlusion(&self) -> SoundOcclusion {
+        self.occlusion
+    }
+
+    pub fn set_occlusion(&mut self, occlusion: SoundOcclusion) {
+        self.occlusion = occlusion;
     }
 
     /// How the air looks; `None` for the viewport's own.
@@ -1131,11 +1213,11 @@ impl Stage {
         h
     }
 
-    /// Whether a solid stands between the camera and `at`, `distance` from
-    /// it: a static box or a body other than `on` (the one sounding) and
-    /// not a character.
+    /// Whether what [`occlusion`](Self::occlusion) counts stands between
+    /// the camera and `at`, `distance` from it, other than `on` (the one
+    /// sounding).
     fn occluded(&self, at: Vec3, distance: f32, world: &GameWorld, on: Option<EntityId>) -> bool {
-        if !(distance > 0.5 && distance.is_finite()) {
+        if !(distance > 0.5 && distance.is_finite()) || self.occlusion == SoundOcclusion::Off {
             return false;
         }
         let eye = self.camera.view().eye;
@@ -1152,8 +1234,14 @@ impl Stage {
         world.physics_query(ray).is_ok_and(|hits| {
             hits.iter().any(|h| {
                 h.distance < distance - 0.25
-                    && h.entity
-                        .is_none_or(|e| Some(e) != on && !world.is_character(e))
+                    && h.entity.is_none_or(|e| {
+                        Some(e) != on
+                            && match self.occlusion {
+                                SoundOcclusion::Solids => !world.is_character(e),
+                                SoundOcclusion::All => true,
+                                SoundOcclusion::Statics | SoundOcclusion::Off => false,
+                            }
+                    })
             })
         })
     }

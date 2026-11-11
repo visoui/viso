@@ -393,6 +393,24 @@ fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
         }));
     }
     assert!(away.last().is_some_and(|&p| p < 0.98), "{away:?}");
+    // The wall a body: only statics muffling, the one behind it is heard
+    // clear; everything muffling, it is muffled again.
+    let muffle = |game: &mut Scheduler, occlusion| {
+        game.stage_mut().set_occlusion(occlusion);
+        game.frame(1.0 / 60.0);
+        let mixes: Vec<_> = game.stage_mut().drain_mixes().collect();
+        mixes
+            .into_iter()
+            .find_map(|m| match m {
+                MixCue::Place { key, muffle, .. } if key == keys[1] => Some(muffle),
+                _ => None,
+            })
+            .expect("placed")
+    };
+    let clear = muffle(&mut game, viso_game::kit::SoundOcclusion::Statics);
+    assert!(clear < 0.6, "{clear}");
+    let walled = muffle(&mut game, viso_game::kit::SoundOcclusion::All);
+    assert!(walled >= 0.6, "{walled}");
 }
 
 const CROWD: &str = r#"

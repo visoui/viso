@@ -169,6 +169,11 @@ impl SceneBodies {
                 continue;
             }
             let bucket = Arc::make_mut(&mut set.buckets[b]);
+            // An emptied bucket's place goes to the last: another mesh,
+            // material or winding.
+            bucket.material = w.key.material;
+            bucket.mesh = w.key.mesh;
+            bucket.mirrored = w.key.mirrored;
             bucket.version = w.version;
             bucket.len = w.rows.len() as u32;
             bucket.pages.truncate(w.pages.len());
@@ -301,6 +306,29 @@ impl SceneBodies {
         let p = last as usize / BODY_PAGE;
         w.pages[p] = self.version;
         w.pages.truncate(w.rows.len().div_ceil(BODY_PAGE));
+        if w.rows.is_empty() {
+            self.drop_bucket(b);
+        }
+    }
+
+    /// Lets emptied bucket `b` go, the last bucket moving into its place,
+    /// so the buckets are as many as the clusters bodies are in now, not
+    /// every cluster they have been in.
+    fn drop_bucket(&mut self, b: u32) {
+        let gone = self.buckets.swap_remove(b as usize);
+        self.keys.swap_remove(b as usize);
+        self.bucket_of.remove(&gone.key);
+        let Some(moved) = self.buckets.get_mut(b as usize) else {
+            return;
+        };
+        self.bucket_of.insert(moved.key, b);
+        for &key in &self.keys[b as usize] {
+            self.at[key as usize].0 = b;
+        }
+        // Every page of it is new where it is now.
+        self.version += 1;
+        moved.version = self.version;
+        moved.pages.fill(self.version);
     }
 
     fn write(&mut self, b: u32, row: u32, instance: SceneInstance) {
@@ -317,6 +345,12 @@ impl SceneBodies {
 }
 
 impl BodySet {
+    /// How many buckets it holds: one a mesh, material, winding and
+    /// cluster its bodies are in.
+    pub fn buckets(&self) -> usize {
+        self.buckets.len()
+    }
+
     /// How many rows its buckets hold.
     pub fn len(&self) -> usize {
         self.buckets.iter().map(|b| b.len as usize).sum()

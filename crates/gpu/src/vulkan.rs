@@ -14,9 +14,9 @@
 //!   visible to both stages — so a draw's uniforms are one `vkCmdPushConstants`.
 //! - **Buffers are persistently mapped host-coherent memory** (device-local
 //!   too where the heap allows it: UMA and resizable BAR), so `write_buffer` is a
-//!   memcpy while no submission is unfinished. While one is, the bytes are
-//!   staged and copied in by the next submission's upload buffer, after what
-//!   the GPU still reads, as on Metal.
+//!   memcpy while no unfinished submission draws from that buffer. While one
+//!   does, the bytes are staged and copied in by the next submission's upload
+//!   buffer, after what the GPU still reads, as on Metal.
 //! - **Textures are device-local optimal images** that rest in
 //!   `SHADER_READ_ONLY_OPTIMAL` between commands. Every operation that needs
 //!   another layout (upload, render, read-back) transitions away and back inside
@@ -102,6 +102,10 @@ struct VulkanBuffer {
     /// The persistent mapping of `memory`, `len` bytes.
     ptr: *mut u8,
     len: usize,
+    /// The epoch of the latest recording that draws from it: a write while
+    /// a submission of that epoch or later may still read it is staged,
+    /// any other lands in the mapping at once.
+    read_at: core::cell::Cell<u64>,
 }
 
 /// A texture: an optimal-tiling image, its view, and (for render targets) the
@@ -1705,6 +1709,24 @@ impl VulkanBackend {
             .expect("buffer handle does not resolve")
     }
 
+    /// [`buffer`](Self::buffer) for a draw the open recording records.
+    fn bound(&self, id: BufferId) -> &VulkanBuffer {
+        let buffer = self.buffer(id);
+        let epoch = self.recording.unwrap_or(self.current_epoch);
+        buffer.read_at.set(buffer.read_at.get().max(epoch.0));
+        buffer
+    }
+
+    /// Marks the uniform buffers of bind group `bindings` read by the open
+    /// recording.
+    fn bind_reads(&self, bindings: &[Binding]) {
+        for b in bindings {
+            if let Binding::Uniform(id) = b {
+                self.bound(*id);
+            }
+        }
+    }
+
     fn texture(&self, id: TextureId) -> &VulkanTexture {
         self.textures
             .get(id.into())
@@ -2045,19 +2067,6 @@ impl VulkanBackend {
         self.stage_aligned(bytes, 16)
     }
 
-    /// Whether a submission the GPU has not finished may still read a
-    /// buffer.
-    fn in_flight(&self) -> bool {
-        self.slots.iter().any(|slot| {
-            // SAFETY: the fence is the slot's own, alive with the device.
-            slot.submitted
-                && !matches!(
-                    unsafe { self.device.get_fence_status(slot.fence) },
-                    Ok(true)
-                )
-        })
-    }
-
     /// Write `bytes` at `offset` of buffer `id` through the staging arena:
     /// the open recording's upload buffer copies them in after everything
     /// submitted before, and before its own draws.
@@ -2283,7 +2292,7 @@ impl VulkanBackend {
         );
         let uniform_info = match uniform {
             Some(id) => Some([vk::DescriptorBufferInfo::default()
-                .buffer(self.buffer(id).buffer)
+                .buffer(self.bound(id).buffer)
                 .range(vk::WHOLE_SIZE)]),
             // An inline block, padded to the size the program declares.
             None if !c.uniforms.is_empty() => {
@@ -2299,7 +2308,7 @@ impl VulkanBackend {
             }
             None => None,
         };
-        let instance = self.buffer(c.instance_buffer);
+        let instance = self.bound(c.instance_buffer);
         let instance_info = [vk::DescriptorBufferInfo::default()
             .buffer(instance.buffer)
             .offset(c.instance_offset as u64)
@@ -2825,6 +2834,7 @@ impl VulkanBackend {
                     .bind_groups
                     .get(bg.into())
                     .expect("bind group handle does not resolve");
+                self.bind_reads(&g.bindings);
                 self.device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -2849,7 +2859,7 @@ impl VulkanBackend {
             }
             match c.geometry {
                 Geometry::Generated { count } => {
-                    let inst = self.buffer(c.instance_buffer);
+                    let inst = self.bound(c.instance_buffer);
                     self.device.cmd_bind_vertex_buffers(
                         cmd,
                         0,
@@ -2865,8 +2875,8 @@ impl VulkanBackend {
                     index_offset,
                     index_count,
                 } => {
-                    let vtx = self.buffer(vertex_buffer);
-                    let idx = self.buffer(index_buffer);
+                    let vtx = self.bound(vertex_buffer);
+                    let idx = self.bound(index_buffer);
                     let index_type = match index_format {
                         IndexFormat::U16 => vk::IndexType::UINT16,
                         IndexFormat::U32 => vk::IndexType::UINT32,
@@ -2889,9 +2899,9 @@ impl VulkanBackend {
                     index_count,
                     count,
                 } => {
-                    let vtx = self.buffer(vertex_buffer);
-                    let inst = self.buffer(c.instance_buffer);
-                    let idx = self.buffer(index_buffer);
+                    let vtx = self.bound(vertex_buffer);
+                    let inst = self.bound(c.instance_buffer);
+                    let idx = self.bound(index_buffer);
                     let index_type = match index_format {
                         IndexFormat::U16 => vk::IndexType::UINT16,
                         IndexFormat::U32 => vk::IndexType::UINT32,
@@ -2958,6 +2968,7 @@ impl GpuBackend for VulkanBackend {
                 memory,
                 ptr,
                 len,
+                read_at: core::cell::Cell::new(0),
             })
             .into()
     }
@@ -3279,12 +3290,12 @@ impl GpuBackend for VulkanBackend {
         if bytes.is_empty() {
             return;
         }
-        if self.staged.contains(&id) || self.in_flight() {
+        if self.staged.contains(&id) || buf.read_at.get() > self.completed_epoch().0 {
             return self.stage_write(id, offset, bytes);
         }
         // SAFETY: the mapping covers `len` bytes and the range was checked; the
-        // memory is host-coherent, so no flush is needed; no submission that
-        // could read it is unfinished.
+        // memory is host-coherent, so no flush is needed; no unfinished
+        // submission, nor the open recording, draws from it.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(offset), bytes.len());
         }

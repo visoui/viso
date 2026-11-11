@@ -460,3 +460,42 @@ fn baked_ground_darkens_where_its_vertices_see_little_sky() {
         "{lit_left:?} {lit_right:?}"
     );
 }
+
+/// Past the upload budget a new group waits for a later frame, its
+/// stand-in drawn in its place meanwhile; the first group of a frame is
+/// uploaded whatever its size, so every frame makes headway.
+#[test]
+fn a_group_past_the_upload_budget_draws_its_stand_in_until_a_later_frame() {
+    let mut k = Kit::new();
+    k.r.set_scene_upload_budget(1);
+    let red = LinearStraight::new(1.0, 0.0, 0.0, 1.0);
+    let cube = |x: f32| instance(vec3(x, 0.0, 0.0), Quat::IDENTITY, Vec3::splat(0.5), red);
+    let mut first = SceneGroup::new();
+    first.push(Shape::Cube, cube(-1.5));
+    let mut stand_in = SceneGroup::new();
+    stand_in.push(Shape::Cube, cube(1.5));
+    let mut second = SceneGroup::new();
+    for _ in 0..8 {
+        second.push(Shape::Sphere, cube(1.5));
+    }
+    second.set_stand_in(Arc::new(stand_in));
+    let (first, second) = (Arc::new(first), Arc::new(second));
+    let mut f = frame(Shadows::NONE);
+    f.push_group(&first);
+    f.push_group(&second);
+    k.r.swap_scene(SLOT, &mut f);
+    k.present(1);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(stats.groups_waiting, 1, "{stats:?}");
+    assert_eq!(stats.groups, 2, "the first and the stand-in");
+    assert_eq!(stats.uploaded, 3 * SceneInstance::SIZE as u64, "{stats:?}");
+    // The next frame uploads the second, though the scene did not change.
+    k.present(1);
+    let stats = k.r.take_scene_stats();
+    assert_eq!(stats.groups_waiting, 0, "{stats:?}");
+    assert_eq!((stats.passes, stats.groups), (1, 2), "{stats:?}");
+    assert_eq!(stats.uploaded, 9 * SceneInstance::SIZE as u64, "{stats:?}");
+    // And then nothing more.
+    k.present(1);
+    assert_eq!(k.r.take_scene_stats().passes, 0);
+}

@@ -39,6 +39,9 @@ pub struct SceneGroup {
     pub(crate) key: u64,
     /// How far from the camera its runs are drawn and cast.
     pub(crate) reach: f32,
+    /// What the lane draws in its place while the upload budget holds it
+    /// back: a coarser, smaller group.
+    pub(crate) stand_in: Option<Arc<SceneGroup>>,
 }
 
 /// A mesh a group owns and its instances in one material.
@@ -120,6 +123,7 @@ impl Default for SceneGroup {
             owned: Vec::new(),
             key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
             reach: f32::INFINITY,
+            stand_in: None,
         }
     }
 }
@@ -131,6 +135,7 @@ impl Clone for SceneGroup {
             batches: self.batches.clone(),
             owned: self.owned.clone(),
             reach: self.reach,
+            stand_in: self.stand_in.clone(),
             ..SceneGroup::default()
         }
     }
@@ -157,6 +162,24 @@ impl SceneGroup {
     /// How far from the camera its runs are drawn.
     pub fn reach(&self) -> f32 {
         self.reach
+    }
+
+    /// Draws `stand_in` in its place while the lane's upload budget holds
+    /// it back: when the device is new, or many groups arrive at once. The
+    /// stand-in itself is uploaded whatever the budget, so keep it small.
+    pub fn set_stand_in(&mut self, stand_in: Arc<SceneGroup>) {
+        self.stand_in = Some(stand_in);
+    }
+
+    /// What the lane draws in its place while it waits to be uploaded.
+    pub fn stand_in(&self) -> Option<&Arc<SceneGroup>> {
+        self.stand_in.as_ref()
+    }
+
+    /// The bytes its upload writes: its instances and the meshes it owns.
+    pub fn bytes(&self) -> usize {
+        self.instance_count() * SceneInstance::SIZE
+            + self.owned.iter().map(|o| o.mesh.bytes()).sum::<usize>()
     }
 
     /// Drop every instance and owned mesh, keeping the storage.

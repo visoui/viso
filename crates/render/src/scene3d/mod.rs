@@ -47,7 +47,7 @@ pub use environment::Environment;
 use group::GroupRef;
 pub use group::{SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
-pub use lane::SceneStats;
+pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use model::AlphaMode;
 pub use occlusion::AmbientOcclusion;
 pub use post::Post;
