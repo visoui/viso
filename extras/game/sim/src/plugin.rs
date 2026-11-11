@@ -15,9 +15,11 @@ use alloc::vec::Vec;
 
 use viso_behavior::native::{Determinism, NativeLibrary};
 
+use crate::kit::Stage;
 use crate::physics::Physics;
 use crate::schedule::{IntoConfig, PhaseLabel, Schedule};
 use crate::storage::{Component, Resource, Store};
+use crate::world::GameWorld;
 
 /// When a plugin saves the state it keeps beside the world.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,6 +74,13 @@ pub trait Plugin: 'static {
     /// A new plugin of the same kind and settings, keeping nothing: the one
     /// a rebuilt game's shadow runs with.
     fn fork(&self) -> Box<dyn Plugin>;
+
+    /// Writes the stage's inputs from `world` as the frame shows it, before
+    /// the game's `FrameUpdate` hooks, which may write over them: the air,
+    /// what falls through it, the wind. Nothing by default.
+    fn present(&self, world: &GameWorld, stage: &mut Stage) {
+        let _ = (world, stage);
+    }
 }
 
 /// A boxed plugin is the plugin it holds: what a host keeps a list of.
@@ -98,6 +107,10 @@ impl Plugin for Box<dyn Plugin> {
 
     fn fork(&self) -> Box<dyn Plugin> {
         (**self).fork()
+    }
+
+    fn present(&self, world: &GameWorld, stage: &mut Stage) {
+        (**self).present(world, stage);
     }
 }
 

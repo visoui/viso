@@ -3382,6 +3382,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-weather"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-dsl",
+ "viso-ende",
+ "viso-game",
+]
+
+[[package]]
 name = "viso-glyph-a8"
 version = "0.0.0"
 dependencies = [

@@ -27,6 +27,7 @@
 //! Models, prefabs, particles, sounds and waves are schema enums, never
 //! strings: `Bundle::prefab(Prefab::car)`, `kit.sound(Sfx::coin)`.
 
+mod air;
 pub mod anim;
 pub mod camera;
 pub mod clip;
@@ -44,11 +45,12 @@ use core::cell::RefCell;
 
 use super::world::{BodyKind, Bundle, EntityId, GameWorld, Tag};
 use viso_behavior::native::{
-    Determinism, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType, Obj,
-    SoundRef, Ticks, Vec3,
+    Determinism, NativeData, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType,
+    Obj, SoundRef, Ticks, Vec3,
 };
 use viso_behavior::schema_enum;
 
+pub use air::{Atmosphere, MAX_REACH, MAX_WIND, Precipitation};
 pub use anim::{
     AnimGraph, AnimState, Animator, ClipSample, Graph, Layer, MOTION_PARAMS, Motion, Transition,
     When,
@@ -58,8 +60,8 @@ pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sprite::Sprite;
 pub use stage::{
-    AimKind, Atmosphere, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS,
-    MAX_CUES, MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
+    AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
+    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, RebindCue, RumbleCue, Stage, StageAim,
     StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 pub use synth::{AudioCue, Cue, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
@@ -244,7 +246,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 54] = [
+static KIT_METHODS: [NativeFunction; 58] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -391,6 +393,27 @@ static KIT_METHODS: [NativeFunction; 54] = [
     .presentation(),
     viso_behavior::native!(action "ambient" |_cx, this: Obj<Kit>, color: Vec3| -> () {
         this.stage().set_ambient(color.to_array());
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "atmosphere" |_cx, this: Obj<Kit>, air: Atmosphere| -> () {
+        this.stage().set_atmosphere(Some(air.checked()?));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_atmosphere" |_cx, this: Obj<Kit>| -> () {
+        this.stage().set_atmosphere(None);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "precipitation" |_cx, this: Obj<Kit>, p: Precipitation| -> () {
+        this.stage().set_precipitation(p.checked()?);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "wind" |_cx, this: Obj<Kit>, wind: Vec3| -> () {
+        let wind = air::checked_wind(wind)?;
+        this.stage().set_wind(wind);
         Ok(())
     })
     .presentation(),
@@ -696,6 +719,8 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::value("CameraRig", &CAMERA_RIG_METHODS),
         NativeType::value("Terrain", &TERRAIN_METHODS),
         NativeType::value("Sprite", &sprite::SPRITE_METHODS),
+        <Atmosphere as NativeData>::TYPE,
+        <Precipitation as NativeData>::TYPE,
         NativeType::new("AnimGraph", &anim::ANIM_GRAPH_METHODS),
         NativeType::enumeration("Model", Model::VARIANTS),
         NativeType::enumeration("Prefab", Prefab::VARIANTS),

@@ -60,9 +60,12 @@ enum ToSim {
 }
 
 enum FromSim {
-    Started(Result<(), String>),
+    /// Started, with the build the simulation runs: its module's and its
+    /// plugins' systems', which the presentation side shows ticks of.
+    Started(Result<u64, String>),
     Tick(Box<Published>),
-    Reloaded(Result<(), String>),
+    /// Reloaded, with the build the simulation now runs.
+    Reloaded(Result<u64, String>),
     /// The tick about to be published, profiled.
     Profiled(TickProfile),
 }
@@ -105,7 +108,7 @@ impl SimThread {
         make: MakeVm,
         start: impl FnOnce(Vm) -> Result<Scheduler, String> + Send + 'static,
     ) -> Result<SimThread, String> {
-        let presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
+        let mut presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
         let clock = presenter.clock().clone();
         let (to_sim, inbox) = mpsc::channel::<ToSim>();
         let (outbox, from_sim) = mpsc::channel::<FromSim>();
@@ -116,11 +119,10 @@ impl SimThread {
             .spawn(move || simulate(&make, start, &inbox, &outbox, &stopped))
             .map_err(|e| e.to_string())?;
         match from_sim.recv() {
-            Ok(FromSim::Started(Ok(()))) => {}
+            Ok(FromSim::Started(Ok(build))) => presenter.adopt_build(build),
             Ok(FromSim::Started(Err(e))) => return Err(e),
             _ => return Err("the simulation thread stopped".into()),
         }
-        let mut presenter = presenter;
         // The start, shown before the first frame.
         let shown = match from_sim.recv() {
             Ok(FromSim::Tick(published)) => {
@@ -275,7 +277,7 @@ impl SimThread {
                     let Some(make) = self.reloads.pop_front() else {
                         continue;
                     };
-                    if let Err(e) = result.and_then(|()| self.reload_presenter(&make)) {
+                    if let Err(e) = result.and_then(|build| self.reload_presenter(&make, build)) {
                         self.reload_errors.push(e);
                     }
                 }
@@ -286,13 +288,14 @@ impl SimThread {
 
     /// Swaps the presentation side's build for `make`'s, keeping its
     /// `@local` states, once the simulation took it.
-    fn reload_presenter(&mut self, make: &MakeVm) -> Result<(), String> {
+    fn reload_presenter(&mut self, make: &MakeVm, build: u64) -> Result<(), String> {
         let restored: Result<Restored, String> =
             self.presenter.reload(make()?).map_err(|e| e.to_string());
         if restored.is_err() {
             // The presentation side's own smoke tick failed: start it afresh.
             self.presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
         }
+        self.presenter.adopt_build(build);
         self.presenter.forget_shown();
         Ok(())
     }
@@ -383,6 +386,14 @@ impl SimThread {
         &mut self.presenter
     }
 
+    /// Gives the presentation side `plugins`, whose
+    /// [`present`](crate::Plugin::present) writes its stage each frame: the
+    /// ones the simulation runs with, made again here, since a plugin stays
+    /// on the thread it was made on. They build nothing on this side.
+    pub fn present_with(&mut self, plugins: impl IntoIterator<Item = Box<dyn crate::Plugin>>) {
+        self.presenter.set_presenting(plugins.into_iter().collect());
+    }
+
     /// The tick last shown.
     pub fn shown_tick(&self) -> u64 {
         self.shown
@@ -460,7 +471,7 @@ fn simulate(
             return;
         }
     };
-    let _ = outbox.send(FromSim::Started(Ok(())));
+    let _ = outbox.send(FromSim::Started(Ok(game.build())));
     let _ = outbox.send(FromSim::Tick(Box::new(game.publish())));
     // Each tick's work reported against the tick's budget, where the OS
     // takes it.
@@ -496,8 +507,11 @@ fn simulate(
             }
             ToSim::Run(f) => f(&mut game),
             ToSim::Reload(make) => {
-                let reloaded =
-                    make().and_then(|vm| game.reload(vm).map(|_| ()).map_err(|e| e.to_string()));
+                let reloaded = make().and_then(|vm| {
+                    game.reload(vm)
+                        .map(|_| game.build())
+                        .map_err(|e| e.to_string())
+                });
                 // The tick rate may have changed with the build.
                 if let Some(hint) = &mut hint {
                     hint.retarget(budget(&game));

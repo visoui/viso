@@ -154,7 +154,7 @@ impl Threaded {
             }
         });
         let make = make_vm(module, natives, native, persisted.as_ref());
-        let sim = SimThread::spawn(make, |vm| {
+        let mut sim = SimThread::spawn(make, |vm| {
             let module = Rc::clone(vm.module());
             Scheduler::with_plugins(vm, viso_game::DEFAULT_SEED, crate::plugins::installed())
                 .map_err(|e| match e {
@@ -162,6 +162,7 @@ impl Threaded {
                     other => other.to_string(),
                 })
         })?;
+        sim.present_with(crate::plugins::installed());
         Ok(Threaded {
             sim,
             persisted,

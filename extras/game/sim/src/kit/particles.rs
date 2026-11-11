@@ -9,6 +9,7 @@
 use alloc::vec::Vec;
 
 use super::Particle;
+use super::air::Precipitation;
 use crate::world::{EntityId, GameWorld};
 use viso_behavior::native::Vec3;
 
@@ -130,9 +131,7 @@ const fn look(kind: Particle) -> Look {
 /// heaviest snow does.
 const RAIN_RATE: f32 = 900.0;
 const SNOW_RATE: f32 = 300.0;
-/// How far round the camera rain and snow fall, and how high above it they
-/// start, in metres.
-const FALL_REACH: f32 = 14.0;
+/// How high over the camera rain and snow start, in metres.
 const FALL_HEIGHT: f32 = 9.0;
 /// How fast rain and snow fall, in m/s.
 const RAIN_SPEED: f32 = 14.0;
@@ -273,9 +272,10 @@ impl Particles {
         self.emitters = emitters;
     }
 
-    /// Lets `rain` and `snow` (each from 0 to 1) fall `dt` seconds round
-    /// `eye`, blown by `wind`: drops from above it within reach of it.
-    pub(super) fn precipitate(&mut self, dt: f32, eye: Vec3, rain: f32, snow: f32, wind: [f32; 3]) {
+    /// Lets `p`'s rain and snow fall `dt` seconds round `eye`, blown by
+    /// `wind`: drops from above it within its reach.
+    pub(super) fn precipitate(&mut self, dt: f32, eye: Vec3, p: Precipitation, wind: [f32; 3]) {
+        let (rain, snow, reach) = (p.rain, p.snow, p.reach);
         if !(dt.is_finite() && dt > 0.0) || !eye.x.is_finite() {
             return;
         }
@@ -300,9 +300,9 @@ impl Particles {
             while self.owed[k] >= 1.0 {
                 self.owed[k] -= 1.0;
                 let at = [
-                    eye.x + self.unit() * FALL_REACH,
+                    eye.x + self.unit() * reach,
                     eye.y + FALL_HEIGHT * (0.6 + 0.4 * self.unit().abs()),
-                    eye.z + self.unit() * FALL_REACH,
+                    eye.z + self.unit() * reach,
                 ];
                 // Snow drifts a little of its own beside the wind.
                 let drift = if kind == Particle::Snow { 0.3 } else { 0.0 };

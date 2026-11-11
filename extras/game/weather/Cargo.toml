@@ -1,0 +1,20 @@
+[package]
+name = "viso-game-weather"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A weather kit for a game: rain, snow, fog and wind easing to what the game
+# sets, or drawn from a seed, written to the stage's generic air inputs.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-ende = { workspace = true }
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[lints]
+workspace = true

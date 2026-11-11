@@ -1689,7 +1689,13 @@ impl Scheduler {
         frame.time.set(time);
         frame.alpha.set(alpha);
         let (dt, alpha) = (frame.dt.get() as f32, frame.alpha.get());
-        self.stage.borrow_mut().begin_frame();
+        {
+            let mut stage = self.stage.borrow_mut();
+            stage.begin_frame();
+            for plugin in &self.plugins {
+                plugin.present(&self.world, &mut stage);
+            }
+        }
         self.deliver_audio_events();
         for i in 0..self.hooks.frame.len() {
             let arg = self.cx.render_frame.clone();

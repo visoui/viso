@@ -1,8 +1,8 @@
-//! The weather kit, a plugin: rain, snow, fog and wind in the world, each
-//! easing to what a game sets over the seconds it asks, or drawn from a
-//! seed every so often. A game adds [`WeatherKit`] and compiles against
-//! [`natives_with`](crate::natives_with) of it; `.vs` reaches it through
-//! `viso::game::weather`:
+//! A weather kit for a game, a plugin: rain, snow, fog and wind in the
+//! world, each easing to what a game sets over the seconds it asks, or
+//! drawn from a seed every so often. A game adds [`WeatherKit`] and
+//! compiles against `viso_game::natives_with` of it; `.vs` reaches it
+//! through `viso::game::weather`:
 //!
 //! ```text
 //! import viso::game::weather::{set_weather, set_wind, cycle, rain, wind};
@@ -13,20 +13,20 @@
 //! ```
 //!
 //! The weather is a resource of the world, saved with it every tick, so it
-//! rolls back and replays; it changes only in the Simulation. The stage
-//! draws it: rain and snow fall round the camera, blown by the wind, the
-//! fog thickens and the sky greys ([`Atmosphere`](crate::kit::Atmosphere)).
-
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+//! rolls back and replays; it changes only in the Simulation. The engine
+//! knows nothing of it: each frame the kit writes the stage's generic
+//! inputs from it ([`Plugin::present`]): the air ([`Atmosphere`]: the fog
+//! thickens and the sky greys), what falls round the camera
+//! ([`Precipitation`]) and the wind that blows it. A game that wants other
+//! weather writes those inputs itself, with or without this kit.
 
 use viso_behavior::native::{Determinism, NativeError, NativeFunction, NativeLibrary, Obj, Vec3};
 use viso_ende::{Decoder, Encoder};
 
-use crate::plugin::{Plugin, PluginBuild};
-use crate::schedule::{FixedUpdate, ResMut, Run};
-use crate::storage::Resource;
-use crate::world::GameWorld;
+use viso_game::kit::{Atmosphere, Precipitation, Stage};
+use viso_game::schedule::{FixedUpdate, ResMut, Run};
+use viso_game::storage::Resource;
+use viso_game::{GameWorld, Plugin, PluginBuild};
 
 /// The strongest wind, in m/s.
 pub const MAX_WIND: f32 = 40.0;
@@ -158,6 +158,47 @@ impl Plugin for WeatherKit {
     fn fork(&self) -> Box<dyn Plugin> {
         Box::new(WeatherKit)
     }
+
+    fn present(&self, world: &GameWorld, stage: &mut Stage) {
+        let Some(sky) = world.store().resource::<Weather>().map(|w| w.now) else {
+            return;
+        };
+        stage.set_atmosphere(Some(air(&sky)));
+        stage.set_precipitation(Precipitation {
+            rain: unit(sky.rain),
+            snow: unit(sky.snow),
+            ..Precipitation::NONE
+        });
+        stage.set_wind(sky.wind);
+    }
+}
+
+/// `v` in `[0, 1]`, 0 when not finite.
+fn unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The air under `sky`: greyer and thicker the wetter and foggier it is,
+/// paler under snow.
+pub fn air(sky: &Sky) -> Atmosphere {
+    let (rain, snow, fog) = (unit(sky.rain), unit(sky.snow), unit(sky.fog));
+    let wet = rain.max(snow);
+    let grey = [0.46, 0.49, 0.53];
+    let pale = [0.78, 0.8, 0.84];
+    let toward = if snow > rain { pale } else { grey };
+    let clear = Atmosphere::CLEAR;
+    let t = (0.8 * wet + 0.5 * fog).min(1.0);
+    let colour: [f32; 3] = core::array::from_fn(|i| clear.sky[i] + (toward[i] - clear.sky[i]) * t);
+    Atmosphere {
+        fog: colour,
+        density: clear.density + 0.06 * fog + 0.012 * rain + 0.025 * snow,
+        start: clear.start,
+        sky: colour,
+    }
 }
 
 /// A fraction in `[0, 1)` from `seed` and `n`: splitmix64.
@@ -225,9 +266,7 @@ fn amount(what: &str, v: f32) -> Result<f32, NativeError> {
     if v.is_finite() && (0.0..=1.0).contains(&v) {
         Ok(v)
     } else {
-        Err(NativeError::new(alloc::format!(
-            "{what} is from 0 to 1, not {v}"
-        )))
+        Err(NativeError::new(format!("{what} is from 0 to 1, not {v}")))
     }
 }
 

@@ -517,8 +517,8 @@ pub fn camera_of(view: &CameraView) -> Camera {
 }
 
 /// The look of a game's scene: a sky that the fog fades into, as the
-/// weather has the air when it has any, or, `flat`, no fog over a clear
-/// background.
+/// stage's atmosphere has the air when it sets one, or, `flat`, no fog over
+/// a clear background.
 fn lighting(flat: bool, air: Option<Atmosphere>) -> (Lighting, LinearStraight) {
     if flat {
         let clear = Lighting {
@@ -531,6 +531,7 @@ fn lighting(flat: bool, air: Option<Atmosphere>) -> (Lighting, LinearStraight) {
     let lighting = Lighting {
         fog: air.fog,
         fog_density: air.density,
+        fog_start: air.start,
         ..Lighting::default()
     };
     let sky = air.sky;

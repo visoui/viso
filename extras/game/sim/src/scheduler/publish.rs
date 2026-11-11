@@ -227,6 +227,18 @@ impl Scheduler {
         Ok(presenter)
     }
 
+    /// Takes the build a simulation side runs as this presentation side's,
+    /// so it shows that side's ticks: the build counts the plugins' systems,
+    /// which this side, building none, cannot.
+    pub(crate) fn adopt_build(&mut self, build: u64) {
+        self.build = build;
+    }
+
+    /// The plugins a presentation side presents with, built into nothing.
+    pub(crate) fn set_presenting(&mut self, plugins: Vec<Box<dyn crate::Plugin>>) {
+        self.plugins = plugins;
+    }
+
     /// Shows `published`, a tick of this build a simulation side ran: the
     /// clock goes to its tick, the world to its revision (the frame
     /// interpolating from the poses the tick started at), each system whose

@@ -583,6 +583,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-dsl", "viso-game"],
             },
         ),
+        // A weather kit: a plugin that writes the stage's generic air
+        // inputs; the engine names none of it.
+        (
+            "viso-game-weather",
+            Allowed {
+                dir: "extras/game/weather",
+                deps: &["viso-behavior", "viso-ende", "viso-game"],
+                dev: &["viso-dsl", "viso-game"],
+            },
+        ),
         // The game on a view: the session host, `GameViewport`, the World as
         // a scene, the audio device and the headless sheet. Its tests drive
         // the facade headless.

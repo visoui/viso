@@ -3,6 +3,7 @@
 //! refuses, so a host takes the inline executor and every other method is
 //! never reached.
 
+use std::boxed::Box;
 use std::string::String;
 use std::sync::Arc;
 use std::vec::Vec;
@@ -95,6 +96,10 @@ impl SimThread {
     }
 
     pub fn presenter_mut(&mut self) -> &mut Scheduler {
+        match *self {}
+    }
+
+    pub fn present_with(&mut self, _plugins: impl IntoIterator<Item = Box<dyn crate::Plugin>>) {
         match *self {}
     }
 
