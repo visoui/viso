@@ -19,12 +19,14 @@ pub struct SetItem {
 }
 
 /// Open-addressing hash set of non-zero u64 keys (b3HashSet).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct HashSet {
     /// The slots (len == capacity, always a power of 2).
     pub items: Vec<SetItem>,
     pub count: u32,
 }
+
+crate::reuse::reusing_clone!(HashSet { items, count });
 
 impl HashSet {
     #[inline]

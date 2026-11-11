@@ -33,10 +33,12 @@ pub type RestitutionCallback =
     fn(restitution_a: f32, user_material_id_a: u64, restitution_b: f32, user_material_id_b: u64) -> f32;
 
 /// Prototype for a contact filter callback. Return false to disable the collision.
-pub type CustomFilterFcn = dyn FnMut(ShapeId, ShapeId) -> bool;
+/// Called from every solver worker at once, as the C requires of it.
+pub type CustomFilterFcn = dyn Fn(ShapeId, ShapeId) -> bool + Send + Sync;
 
 /// Prototype for a pre-solve callback. Return false to disable the contact this step.
-pub type PreSolveFcn = dyn FnMut(ShapeId, ShapeId, Pos, Vec3) -> bool;
+/// Called from every solver worker at once, as the C requires of it.
+pub type PreSolveFcn = dyn Fn(ShapeId, ShapeId, Pos, Vec3) -> bool + Send + Sync;
 
 /// Optional world capacities that can be used to avoid run-time allocations.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1329,7 +1331,7 @@ pub struct TreeNode {
 pub const DYNAMIC_TREE_VERSION: u64 = 0x93EDAF889FD30B4A;
 
 /// The dynamic tree structure. This should be considered private data.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct DynamicTree {
     /// The tree nodes.
     pub nodes: Vec<TreeNode>,
@@ -1375,6 +1377,8 @@ pub struct DynamicTree {
     /// forces a rebuild this step.
     pub rebuild_countdown: i32,
 }
+
+crate::reuse::reusing_clone!(DynamicTree { nodes, root, node_count, node_capacity, proxy_count, free_list, leaf_indices, leaf_boxes, leaf_centers, bin_indices, rebuild_capacity, refit_stack, refit_order, rebuild_countdown });
 
 /// These are performance results returned by dynamic tree queries.
 #[derive(Clone, Copy, Debug, Default)]

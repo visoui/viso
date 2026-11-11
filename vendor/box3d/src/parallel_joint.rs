@@ -163,7 +163,7 @@ pub fn prepare_parallel_joint(base: &mut JointSim, world: &World, context: &Step
     }
 }
 
-pub fn warm_start_parallel_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
+pub(crate) fn warm_start_parallel_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Parallel);
 
     let i_a = base.inv_i_a;
@@ -198,7 +198,7 @@ pub fn warm_start_parallel_joint(base: &mut JointSim, states: &StateAccess, _con
     }
 }
 
-pub fn solve_parallel_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext) {
+pub(crate) fn solve_parallel_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext) {
     let i_a = base.inv_i_a;
     let i_b = base.inv_i_b;
     let fixed_rotation = base.fixed_rotation;

@@ -58,7 +58,7 @@ pub const FIXED_ROTATION: u32 = LOCK_ANGULAR_X | LOCK_ANGULAR_Y | LOCK_ANGULAR_Z
 pub const BODY_TRANSIENT_FLAGS: u32 = IS_FAST | IS_SPEED_CAPPED | HAD_TIME_OF_IMPACT;
 
 /// Body organizational details that are not used in the solver.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Body {
     pub user_data: u64,
 
@@ -112,6 +112,8 @@ pub struct Body {
 
     pub name: String,
 }
+
+crate::reuse::reusing_clone!(Body { user_data, set_index, local_index, head_contact_key, contact_count, head_shape_id, shape_count, head_chain_id, head_joint_key, joint_count, island_id, island_index, sleep_threshold, sleep_time, mass, inertia, body_move_index, id, flags, body_type, generation, name });
 
 /// Body State
 /// The body state is designed for the performance critical constraint solver.

@@ -2039,7 +2039,7 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
         for _ in 0..set_count {
             sets.push(des_solver_set(&mut r));
         }
-        world.solver_sets = sets;
+        world.solver_sets = sets.into();
     }
 
     if !r.ok {
@@ -2174,6 +2174,7 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
             des_tree(&mut r, &mut tree);
             world.broad_phase.trees[t] = tree;
         }
+        crate::broad_phase::restamp_static(&mut world.broad_phase);
         for t in 0..BODY_TYPE_COUNT {
             let mut set = std::mem::take(&mut world.broad_phase.moved_proxies[t]);
             des_bit_set(&mut r, &mut set);

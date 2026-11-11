@@ -284,13 +284,24 @@ pub fn make_soft(hertz: f32, zeta: f32, h: f32) -> Softness {
 ///
 /// The accessors copy whole BodyState values (the pattern the stage code
 /// already used), so no reference to shared memory outlives a call.
-pub struct StateAccess<'a> {
+///
+/// Its accessors are safe calls only because the type is the crate's own
+/// and is made by the unsafe [`StateAccess::new`] alone, whose caller —
+/// the solver's step — takes on the contract for every access made through
+/// it: an index in range, and no two threads at one index where either
+/// writes.
+pub(crate) struct StateAccess<'a> {
     slice: crate::sync::SyncSlice<'a, crate::body::BodyState>,
 }
 
 impl<'a> StateAccess<'a> {
+    /// # Safety
+    ///
+    /// Every access through it, for as long as it lives, takes an index
+    /// below `states.len()`, and no two threads access one index while
+    /// either writes it (the stage structure above).
     #[inline]
-    pub fn new(states: &'a mut [crate::body::BodyState]) -> StateAccess<'a> {
+    pub(crate) unsafe fn new(states: &'a mut [crate::body::BodyState]) -> StateAccess<'a> {
         StateAccess { slice: crate::sync::SyncSlice::new(states) }
     }
 
@@ -384,7 +395,7 @@ pub struct SolveProfile {
 /// - `world`/`context`: read-only during the stages (the taken Vecs are empty
 ///   in place; `context.sims` and the spans stay readable). The world's user
 ///   callback Options are parked (taken) for the duration.
-pub struct SolverShared<'a> {
+pub(crate) struct SolverShared<'a> {
     pub world: &'a crate::physics_world::World,
     pub context: &'a StepContext,
     pub states: StateAccess<'a>,
@@ -741,9 +752,9 @@ struct FinalizeCtx<'a> {
     task_contexts: crate::sync::SyncSlice<'a, crate::physics_world::TaskContext>,
     bullet_bodies: crate::sync::SyncSlice<'a, i32>,
     bullet_count: &'a crate::sync::AtomicIndex,
-    pre_solve: crate::sync::SyncPtr<Option<Box<crate::types::PreSolveFcn>>>,
-    custom_filter: crate::sync::SyncPtr<Option<Box<crate::types::CustomFilterFcn>>>,
-    use_callbacks: bool,
+    /// The user callbacks, Fn + Send + Sync, shared by every worker.
+    pre_solve: Option<&'a crate::types::PreSolveFcn>,
+    custom_filter: Option<&'a crate::types::CustomFilterFcn>,
     enable_sleep: bool,
     enable_continuous: bool,
     dt: f32,
@@ -850,15 +861,7 @@ fn solve_continuous(ctx: &FinalizeCtx, body_sim_index: i32, worker_index: i32) {
 
     let is_bullet = (fast_body_sim.flags & IS_BULLET) != 0;
 
-    // The user callbacks are Box<dyn FnMut> (not Sync). use_callbacks forces
-    // the pass to a single worker, so the SyncPtr access is exclusive; in the
-    // parallel case both slots are None and are never touched.
-    let (mut pre_solve_fcn, mut custom_filter_fcn) = if ctx.use_callbacks {
-        // SAFETY: single-worker fallback — exclusive access for the pass.
-        unsafe { ((*ctx.pre_solve.0).as_mut(), (*ctx.custom_filter.0).as_mut()) }
-    } else {
-        (None, None)
-    };
+    let (pre_solve_fcn, custom_filter_fcn) = (ctx.pre_solve, ctx.custom_filter);
 
     let mut shape_id = unsafe { ctx.bodies.get_ref(fast_body_id as usize) }.head_shape_id;
     while shape_id != NULL_INDEX {
@@ -950,7 +953,7 @@ fn solve_continuous(ctx: &FinalizeCtx, body_sim_index: i32, worker_index: i32) {
 
                 // Custom user filtering
                 if shape.enable_custom_filtering || fast_shape.enable_custom_filtering {
-                    if let Some(custom_filter) = custom_filter_fcn.as_mut() {
+                    if let Some(custom_filter) = custom_filter_fcn {
                         let id_a = ShapeId {
                             index1: shape.id + 1,
                             world0: ctx.world_id,
@@ -988,7 +991,7 @@ fn solve_continuous(ctx: &FinalizeCtx, body_sim_index: i32, worker_index: i32) {
                     let mut did_hit = true;
 
                     if did_hit && (shape.enable_pre_solve_events || fast_shape.enable_pre_solve_events) {
-                        if let Some(pre_solve) = pre_solve_fcn.as_mut() {
+                        if let Some(pre_solve) = pre_solve_fcn {
                             let shape_id_a = ShapeId {
                                 index1: shape.id + 1,
                                 world0: ctx.world_id,
@@ -2355,7 +2358,10 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
                 let shared = SolverShared {
                     world: world_ref,
                     context: context_ref,
-                    states: StateAccess::new(&mut states),
+                    // SAFETY: the stages index the awake states of this
+                    // step's sims and partition them by graph color and by
+                    // block, as documented on `StateAccess`.
+                    states: unsafe { StateAccess::new(&mut states) },
                     contacts: crate::sync::SyncSlice::new(&mut contacts),
                     joint_colors: joint_colors
                         .iter_mut()
@@ -2435,8 +2441,8 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
             let mut task_contexts = std::mem::take(&mut world.task_contexts);
             let mut sims = std::mem::take(&mut step_context.sims);
             let mut states = std::mem::take(&mut step_context.states);
-            let mut pre_solve = world.pre_solve_fcn.take();
-            let mut custom_filter = world.custom_filter_fcn.take();
+            let pre_solve = world.pre_solve_fcn.take();
+            let custom_filter = world.custom_filter_fcn.take();
 
             // C sizes the bullet array to the awake body count and fills it
             // through an atomic cursor (b3StackAlloc + b3AtomicFetchAddInt).
@@ -2445,8 +2451,7 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
             bullet_bodies.resize(awake_body_count as usize, 0);
             let bullet_count = crate::sync::AtomicIndex::new(0);
 
-            let use_callbacks = pre_solve.is_some() || custom_filter.is_some();
-            let effective_workers = if use_callbacks { 1 } else { world.worker_count };
+            let effective_workers = world.worker_count;
 
             {
                 let ctx = FinalizeCtx {
@@ -2459,9 +2464,8 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
                     task_contexts: crate::sync::SyncSlice::new(&mut task_contexts),
                     bullet_bodies: crate::sync::SyncSlice::new(&mut bullet_bodies),
                     bullet_count: &bullet_count,
-                    pre_solve: crate::sync::SyncPtr::new(&mut pre_solve),
-                    custom_filter: crate::sync::SyncPtr::new(&mut custom_filter),
-                    use_callbacks,
+                    pre_solve: pre_solve.as_deref(),
+                    custom_filter: custom_filter.as_deref(),
                     enable_sleep,
                     enable_continuous,
                     dt: step_context.dt,
@@ -2763,13 +2767,12 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
             let mut task_contexts = std::mem::take(&mut world.task_contexts);
             let mut sims = std::mem::take(&mut step_context.sims);
             let mut states = std::mem::take(&mut step_context.states);
-            let mut pre_solve = world.pre_solve_fcn.take();
-            let mut custom_filter = world.custom_filter_fcn.take();
+            let pre_solve = world.pre_solve_fcn.take();
+            let custom_filter = world.custom_filter_fcn.take();
             let mut bullet_bodies = std::mem::take(&mut step_context.bullet_bodies);
             let bullet_count = crate::sync::AtomicIndex::new(bullet_body_count);
 
-            let use_callbacks = pre_solve.is_some() || custom_filter.is_some();
-            let effective_workers = if use_callbacks { 1 } else { world.worker_count };
+            let effective_workers = world.worker_count;
 
             {
                 let ctx = FinalizeCtx {
@@ -2782,9 +2785,8 @@ pub fn solve(world: &mut World, step_context: &mut StepContext) {
                     task_contexts: crate::sync::SyncSlice::new(&mut task_contexts),
                     bullet_bodies: crate::sync::SyncSlice::new(&mut bullet_bodies),
                     bullet_count: &bullet_count,
-                    pre_solve: crate::sync::SyncPtr::new(&mut pre_solve),
-                    custom_filter: crate::sync::SyncPtr::new(&mut custom_filter),
-                    use_callbacks,
+                    pre_solve: pre_solve.as_deref(),
+                    custom_filter: custom_filter.as_deref(),
                     enable_sleep,
                     enable_continuous,
                     dt: step_context.dt,

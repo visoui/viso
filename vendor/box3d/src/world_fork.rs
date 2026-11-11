@@ -19,10 +19,10 @@ use crate::math_functions::Vec3;
 use crate::physics_world::World;
 use crate::sensor::Sensor;
 use crate::shape::Shape;
-use crate::solver_set::SolverSet;
+use crate::solver_set::SavedSets;
 use crate::table::HashSet;
 use crate::types::{
-    BODY_TYPE_COUNT, Capacity, ContactEndTouchEvent, DynamicTree, HullData,
+    BODY_TYPE_COUNT, BodyType, Capacity, ContactEndTouchEvent, DynamicTree, HullData,
     SensorEndTouchEvent,
 };
 
@@ -30,13 +30,15 @@ use crate::types::{
 #[derive(Clone, Debug, Default)]
 pub struct WorldState {
     trees: [DynamicTree; BODY_TYPE_COUNT],
+    /// The static tree's stamp as `trees` holds it.
+    static_stamp: u64,
     moved_proxies: [BitSet; BODY_TYPE_COUNT],
     move_array: Vec<i32>,
     pair_set: HashSet,
     colors: Vec<GraphColor>,
     pools: [IdPool; 6],
     bodies: Vec<crate::body::Body>,
-    solver_sets: Vec<SolverSet>,
+    solver_sets: SavedSets,
     joints: Vec<Joint>,
     contacts: Vec<Contact>,
     islands: Vec<Island>,
@@ -59,7 +61,9 @@ pub struct WorldState {
 /// Saves the simulation state of `world` into `into`, reusing what it holds.
 pub fn world_save_state(world: &World, into: &mut WorldState) {
     let bp = &world.broad_phase;
-    into.trees.clone_from(&bp.trees);
+    // The static tree, by far the largest in a big world and changed only
+    // when a static body is, is copied only when it changed since.
+    copy_trees(&mut into.trees, &mut into.static_stamp, &bp.trees, bp.static_stamp);
     into.moved_proxies.clone_from(&bp.moved_proxies);
     into.move_array.clone_from(&bp.move_array);
     into.pair_set.clone_from(&bp.pair_set);
@@ -76,7 +80,7 @@ pub fn world_save_state(world: &World, into: &mut WorldState) {
         into.clone_from(pool);
     }
     into.bodies.clone_from(&world.bodies);
-    into.solver_sets.clone_from(&world.solver_sets);
+    world.solver_sets.save(&mut into.solver_sets);
     into.joints.clone_from(&world.joints);
     into.contacts.clone_from(&world.contacts);
     into.islands.clone_from(&world.islands);
@@ -111,11 +115,28 @@ pub fn world_save_state(world: &World, into: &mut WorldState) {
     ];
 }
 
+/// Copies `from` into `into`, the static tree only when `into_stamp` is
+/// not `from_stamp`.
+fn copy_trees(
+    into: &mut [DynamicTree; BODY_TYPE_COUNT],
+    into_stamp: &mut u64,
+    from: &[DynamicTree; BODY_TYPE_COUNT],
+    from_stamp: u64,
+) {
+    let statics = BodyType::Static as usize;
+    for (t, (into, from)) in into.iter_mut().zip(from).enumerate() {
+        if t != statics || *into_stamp != from_stamp {
+            into.clone_from(from);
+        }
+    }
+    *into_stamp = from_stamp;
+}
+
 /// Makes `world`'s simulation state `state`'s.
 pub fn world_load_state(world: &mut World, state: &WorldState) {
     assert!(!world.locked, "a world loads between steps");
     let bp = &mut world.broad_phase;
-    bp.trees.clone_from(&state.trees);
+    copy_trees(&mut bp.trees, &mut bp.static_stamp, &state.trees, state.static_stamp);
     bp.moved_proxies.clone_from(&state.moved_proxies);
     bp.move_array.clone_from(&state.move_array);
     bp.pair_set.clone_from(&state.pair_set);
@@ -132,7 +153,7 @@ pub fn world_load_state(world: &mut World, state: &WorldState) {
         pool.clone_from(from);
     }
     world.bodies.clone_from(&state.bodies);
-    world.solver_sets.clone_from(&state.solver_sets);
+    world.solver_sets.load(&state.solver_sets);
     world.joints.clone_from(&state.joints);
     world.contacts.clone_from(&state.contacts);
     world.islands.clone_from(&state.islands);

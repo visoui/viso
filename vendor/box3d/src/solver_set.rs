@@ -1,5 +1,7 @@
 // Port of box3d/src/solver_set.h + solver_set.c
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use crate::b3_assert;
 use crate::bitset::clear_bit;
 use crate::body::{BodySim, BodyState, HAD_TIME_OF_IMPACT, IDENTITY_BODY_STATE, IS_FAST, IS_SPEED_CAPPED};
@@ -19,7 +21,7 @@ use crate::physics_world::{World, AWAKE_SET, DISABLED_SET, FIRST_SLEEPING_SET};
 /// - disabled set for disabled bodies and their joints
 /// - all further sets are sleeping island sets along with their contacts and joints
 /// The purpose of solver sets is to achieve high memory locality.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SolverSet {
     /// Body array. Empty for unused set.
     pub body_sims: Vec<BodySim>,
@@ -42,6 +44,136 @@ pub struct SolverSet {
     /// Aligns with World::solver_set_id_pool. Used to create a stable id for
     /// body/contact/joint/islands.
     pub set_index: i32,
+}
+
+crate::reuse::reusing_clone!(SolverSet {
+    body_sims,
+    body_states,
+    joint_sims,
+    contact_indices,
+    island_sims,
+    set_index,
+});
+
+/// The stamps of what a set held, one a version, unique in the process.
+static SET_STAMPS: AtomicU64 = AtomicU64::new(1);
+
+/// The world's solver sets, each knowing whether it changed: a mutable
+/// borrow of a set marks it, so a saved state copies only the sets changed
+/// since, and not the static set and the sleeping islands every tick.
+#[derive(Debug, Default)]
+pub struct SolverSets {
+    sets: Vec<SolverSet>,
+    /// Each set's stamp, renewed by a save that finds it changed.
+    stamps: Vec<AtomicU64>,
+    changed: Vec<AtomicBool>,
+}
+
+/// Solver sets as a saved state holds them, each with its stamp.
+#[derive(Clone, Debug, Default)]
+pub struct SavedSets {
+    sets: Vec<SolverSet>,
+    stamps: Vec<u64>,
+}
+
+impl SolverSets {
+    pub fn with_capacity(n: usize) -> SolverSets {
+        SolverSets {
+            sets: Vec::with_capacity(n),
+            stamps: Vec::with_capacity(n),
+            changed: Vec::with_capacity(n),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.sets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty()
+    }
+
+    pub fn push(&mut self, set: SolverSet) {
+        self.sets.push(set);
+        self.stamps.push(AtomicU64::new(0));
+        self.changed.push(AtomicBool::new(true));
+    }
+
+    pub fn iter(&self) -> core::slice::Iter<'_, SolverSet> {
+        self.sets.iter()
+    }
+
+    /// Saves the sets into `into`, copying those that changed since `into`
+    /// held them.
+    pub fn save(&self, into: &mut SavedSets) {
+        let n = self.sets.len();
+        into.sets.truncate(n);
+        into.stamps.truncate(n);
+        for (i, set) in self.sets.iter().enumerate() {
+            if self.changed[i].swap(false, Ordering::Relaxed) {
+                self.stamps[i].store(SET_STAMPS.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+            }
+            let stamp = self.stamps[i].load(Ordering::Relaxed);
+            if i == into.sets.len() {
+                into.sets.push(set.clone());
+                into.stamps.push(stamp);
+            } else if into.stamps[i] != stamp {
+                into.sets[i].clone_from(set);
+                into.stamps[i] = stamp;
+            }
+        }
+    }
+
+    /// Makes the sets `from`'s, copying those that differ.
+    pub fn load(&mut self, from: &SavedSets) {
+        let n = from.sets.len();
+        self.sets.truncate(n);
+        self.stamps.truncate(n);
+        self.changed.truncate(n);
+        for (i, set) in from.sets.iter().enumerate() {
+            let stamp = from.stamps[i];
+            if i == self.sets.len() {
+                self.sets.push(set.clone());
+                self.stamps.push(AtomicU64::new(stamp));
+                self.changed.push(AtomicBool::new(false));
+            } else if *self.changed[i].get_mut() || *self.stamps[i].get_mut() != stamp {
+                self.sets[i].clone_from(set);
+                *self.stamps[i].get_mut() = stamp;
+                *self.changed[i].get_mut() = false;
+            }
+        }
+    }
+}
+
+impl From<Vec<SolverSet>> for SolverSets {
+    fn from(sets: Vec<SolverSet>) -> SolverSets {
+        let mut all = SolverSets::with_capacity(sets.len());
+        sets.into_iter().for_each(|s| all.push(s));
+        all
+    }
+}
+
+impl core::ops::Index<usize> for SolverSets {
+    type Output = SolverSet;
+    fn index(&self, i: usize) -> &SolverSet {
+        &self.sets[i]
+    }
+}
+
+impl core::ops::IndexMut<usize> for SolverSets {
+    /// Marks set `i` changed: whoever borrows it mutably may change it.
+    fn index_mut(&mut self, i: usize) -> &mut SolverSet {
+        *self.changed[i].get_mut() = true;
+        &mut self.sets[i]
+    }
+}
+
+impl<'a> IntoIterator for &'a SolverSets {
+    type Item = &'a SolverSet;
+    type IntoIter = core::slice::Iter<'a, SolverSet>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.sets.iter()
+    }
 }
 
 // ---------------------------------------------------------------------------

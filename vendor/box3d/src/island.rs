@@ -27,7 +27,7 @@ pub struct JointLink {
 /// Persistent island for awake bodies, joints, and contacts.
 /// Contacts are touching. Contacts and joints may connect to static bodies,
 /// but static bodies are not in the island.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Island {
     /// index of solver set stored in World. May be NULL_INDEX.
     pub set_index: i32,
@@ -48,6 +48,8 @@ pub struct Island {
     pub contacts: Vec<ContactLink>,
     pub joints: Vec<JointLink>,
 }
+
+crate::reuse::reusing_clone!(Island { set_index, local_index, island_id, constraint_remove_count, bodies, contacts, joints });
 
 /// This is used to move islands across solver sets.
 #[derive(Clone, Copy, Debug, Default)]

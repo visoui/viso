@@ -16,10 +16,11 @@
 //! the `x`–`y` plane and turning about `z`.
 //!
 //! A one-way collider (`Collider.one_way`, `Bundle.one_way()`, a tilemap's
-//! one-way tiles) stops only what comes down onto its top: a contact with
-//! one is dropped before the solver unless it pushes the other body
-//! straight up from the top, and the mover walks through one unless its
-//! feet come down onto it.
+//! one-way tiles) stops only what comes down onto its top, its top and
+//! "down" along its body's own up (local `+y`, turned with the body): a
+//! contact with one is dropped before the solver unless it pushes the other
+//! body off the top along that up, and the mover walks through one unless
+//! its feet come down onto it.
 
 mod convert;
 mod save;

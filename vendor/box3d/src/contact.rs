@@ -906,7 +906,7 @@ fn update_convex_contact(
     world: &World,
     task_context: &mut crate::physics_world::TaskContext,
     contact: &mut Contact,
-    pre_solve: Option<&mut Option<Box<crate::types::PreSolveFcn>>>,
+    pre_solve: Option<&crate::types::PreSolveFcn>,
     shape_a: &Shape,
     xf_a: WorldTransform,
     shape_b: &Shape,
@@ -975,11 +975,9 @@ fn update_convex_contact(
     let tangent_velocity_b = rotate_vector(xf_b.q, material_b.tangent_velocity);
     contact.tangent_velocity = sub(tangent_velocity_a, tangent_velocity_b);
 
-    // The pre-solve slot is Some only on the serial collide path (the world
-    // callback is taken by the caller); when a callback is installed the
-    // collide pass falls back to a single worker, so this access is exclusive.
-    if let Some(pre_solve_slot) = pre_solve {
-        if pre_solve_slot.is_some() && (contact.flags & SIM_ENABLE_PRE_SOLVE_EVENTS) != 0 {
+    // The callback is shared by every collide worker (it is Fn + Sync).
+    if let Some(fcn) = pre_solve {
+        if (contact.flags & SIM_ENABLE_PRE_SOLVE_EVENTS) != 0 {
             let shape_id_a_pub = ShapeId { index1: shape_a.id + 1, world0: world.world_id, generation: shape_a.generation };
             let shape_id_b_pub = ShapeId { index1: shape_b.id + 1, world0: world.world_id, generation: shape_b.generation };
 
@@ -988,9 +986,7 @@ fn update_convex_contact(
                 let manifold = &contact.manifolds[0];
                 (offset_pos(xf_a.p, manifold.points[0].anchor_a), manifold.normal)
             };
-            let mut fcn = pre_solve_slot.take().unwrap();
             touching = fcn(shape_id_a_pub, shape_id_b_pub, point, normal);
-            *pre_solve_slot = Some(fcn);
             if !touching {
                 // disable contact
                 contact.manifolds = Manifolds::None;
@@ -1021,7 +1017,7 @@ pub fn update_contact(
     world: &World,
     task_context: &mut crate::physics_world::TaskContext,
     contact: &mut Contact,
-    pre_solve: Option<&mut Option<Box<crate::types::PreSolveFcn>>>,
+    pre_solve: Option<&crate::types::PreSolveFcn>,
     shape_id_a: i32,
     local_center_a: MVec3,
     xf_a: WorldTransform,

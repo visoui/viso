@@ -108,7 +108,7 @@ pub struct ContactConstraint {
 // s_base = s0 + dot(cB0 - cA0, normal)
 
 // Prepare mesh constraints
-pub fn prepare_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn prepare_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let ctx = shared.context;
 
@@ -335,7 +335,7 @@ pub fn prepare_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
     }
 }
 
-pub fn warm_start_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn warm_start_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let color = &world.constraint_graph.colors[block.color_index as usize];
     let cc_start = color.contact_constraint_start;
@@ -436,7 +436,7 @@ pub fn warm_start_contacts_mesh(block: SolverBlock, shared: &SolverShared) {
 }
 
 // Merged normal and friction loops. This is much more stable for the Jenga stack.
-pub fn solve_contacts_mesh(block: SolverBlock, shared: &SolverShared, use_bias: bool) {
+pub(crate) fn solve_contacts_mesh(block: SolverBlock, shared: &SolverShared, use_bias: bool) {
     let world = shared.world;
     let ctx = shared.context;
     let color = &world.constraint_graph.colors[block.color_index as usize];
@@ -638,7 +638,7 @@ pub fn solve_contacts_mesh(block: SolverBlock, shared: &SolverShared, use_bias: 
     }
 }
 
-pub fn apply_restitution_mesh(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn apply_restitution_mesh(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let color = &world.constraint_graph.colors[block.color_index as usize];
     let cc_start = color.contact_constraint_start;
@@ -739,7 +739,7 @@ pub fn apply_restitution_mesh(block: SolverBlock, shared: &SolverShared) {
 
 // Don't need to use spans for colors for this because the constraint to contact
 // association is already linked (by contact id in the port).
-pub fn store_impulses_mesh(block: SolverBlock, shared: &SolverShared, worker_index: i32) {
+pub(crate) fn store_impulses_mesh(block: SolverBlock, shared: &SolverShared, worker_index: i32) {
     let world = shared.world;
     let ctx = shared.context;
 
@@ -1705,7 +1705,7 @@ fn scatter_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDT
 // pay constant spill traffic. inline(never) restores per-function register
 // allocation and the C code layout.
 #[inline(never)]
-pub fn prepare_contacts_convex(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn prepare_contacts_convex(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let ctx = shared.context;
 
@@ -1988,7 +1988,7 @@ pub fn prepare_contacts_convex(block: SolverBlock, shared: &SolverShared) {
 
 // Standalone like C (see the note on update_contact / the convex stage fns).
 #[inline(never)]
-pub fn warm_start_contacts_convex(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn warm_start_contacts_convex(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let wide_start = world.constraint_graph.colors[block.color_index as usize].wide_constraint_start;
 
@@ -2052,7 +2052,7 @@ pub fn warm_start_contacts_convex(block: SolverBlock, shared: &SolverShared) {
     }
 }
 
-pub fn solve_contacts_convex(block: SolverBlock, shared: &SolverShared, use_bias: bool) {
+pub(crate) fn solve_contacts_convex(block: SolverBlock, shared: &SolverShared, use_bias: bool) {
     let world = shared.world;
     let ctx = shared.context;
     let wide_start = world.constraint_graph.colors[block.color_index as usize].wide_constraint_start;
@@ -2251,7 +2251,7 @@ pub fn solve_contacts_convex(block: SolverBlock, shared: &SolverShared, use_bias
 
 // Standalone like C (see the note on update_contact / the convex stage fns).
 #[inline(never)]
-pub fn apply_restitution_convex(block: SolverBlock, shared: &SolverShared) {
+pub(crate) fn apply_restitution_convex(block: SolverBlock, shared: &SolverShared) {
     let world = shared.world;
     let wide_start = world.constraint_graph.colors[block.color_index as usize].wide_constraint_start;
 
@@ -2321,7 +2321,7 @@ pub fn apply_restitution_convex(block: SolverBlock, shared: &SolverShared) {
 // Store impulses by contact constraint
 // Standalone like C (see the note on update_contact / the convex stage fns).
 #[inline(never)]
-pub fn store_impulses_convex(block: SolverBlock, shared: &SolverShared, worker_index: i32) {
+pub(crate) fn store_impulses_convex(block: SolverBlock, shared: &SolverShared, worker_index: i32) {
     let world = shared.world;
     let ctx = shared.context;
     let spans = &ctx.wide_prepare_spans;
@@ -2436,7 +2436,7 @@ pub fn store_impulses_convex(block: SolverBlock, shared: &SolverShared, worker_i
 // Overflow wrappers: run the scalar (mesh) stages over the whole overflow range.
 // ---------------------------------------------------------------------------
 
-pub fn prepare_contacts_overflow(shared: &SolverShared) {
+pub(crate) fn prepare_contacts_overflow(shared: &SolverShared) {
     let count = shared.world.constraint_graph.colors[OVERFLOW_INDEX as usize].contacts.len();
     if count == 0 {
         return;
@@ -2453,7 +2453,7 @@ pub fn prepare_contacts_overflow(shared: &SolverShared) {
     prepare_contacts_mesh(block, shared);
 }
 
-pub fn warm_start_contacts_overflow(shared: &SolverShared) {
+pub(crate) fn warm_start_contacts_overflow(shared: &SolverShared) {
     let count = shared.world.constraint_graph.colors[OVERFLOW_INDEX as usize].contacts.len();
     if count == 0 {
         return;
@@ -2470,7 +2470,7 @@ pub fn warm_start_contacts_overflow(shared: &SolverShared) {
     warm_start_contacts_mesh(block, shared);
 }
 
-pub fn solve_contacts_overflow(shared: &SolverShared, use_bias: bool) {
+pub(crate) fn solve_contacts_overflow(shared: &SolverShared, use_bias: bool) {
     let count = shared.world.constraint_graph.colors[OVERFLOW_INDEX as usize].contacts.len();
     if count == 0 {
         return;
@@ -2487,7 +2487,7 @@ pub fn solve_contacts_overflow(shared: &SolverShared, use_bias: bool) {
     solve_contacts_mesh(block, shared, use_bias);
 }
 
-pub fn apply_restitution_overflow(shared: &SolverShared) {
+pub(crate) fn apply_restitution_overflow(shared: &SolverShared) {
     let count = shared.world.constraint_graph.colors[OVERFLOW_INDEX as usize].contacts.len();
     if count == 0 {
         return;
@@ -2504,7 +2504,7 @@ pub fn apply_restitution_overflow(shared: &SolverShared) {
     apply_restitution_mesh(block, shared);
 }
 
-pub fn store_impulses_overflow(shared: &SolverShared) {
+pub(crate) fn store_impulses_overflow(shared: &SolverShared) {
     let count = shared.world.constraint_graph.colors[OVERFLOW_INDEX as usize].contacts.len();
     if count == 0 {
         return;

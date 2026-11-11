@@ -7,13 +7,15 @@
 use crate::b3_assert;
 use crate::ctz::pop_count64;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct BitSet {
     /// The allocated blocks (len == blockCapacity in C).
     pub bits: Vec<u64>,
     /// The number of active blocks.
     pub block_count: u32,
 }
+
+crate::reuse::reusing_clone!(BitSet { bits, block_count });
 
 impl BitSet {
     #[inline]

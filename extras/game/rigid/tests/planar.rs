@@ -181,3 +181,47 @@ fn the_planar_plugin_steps_with_the_planar_server() {
     assert_eq!(game.world().physics().0, "planar");
     assert_eq!(Rigid::planar().fork().name(), "planar");
 }
+
+const UPSIDE_DOWN: &str = r#"
+import viso::game::{Startup, GameStart, Bundle, FixedUpdate, FixedFrame, EntityId}
+import viso::game::physics::Shape
+import viso::math::Vec3F32
+
+system Setup implements Startup + FixedUpdate {
+    state ids: List<EntityId> = []
+
+    action startup(cx: GameStart) {
+        let unit = Vec3F32::new(1.0f32, 1.0f32, 1.0f32)
+        // A one-way ledge turned over: its top faces down.
+        cx.spawn(Bundle::block(Vec3F32::new(4.0f32, 0.5f32, 4.0f32)).one_way().turn(Vec3F32::new(0.0f32, 0.0f32, 1.0f32), 180.0f32).at(Vec3F32::new(10.0f32, 2.25f32, 0.0f32)))
+        // Falls through it from above.
+        ids.push(cx.spawn(Bundle::rigid(Shape::cuboid(unit)).at(Vec3F32::new(9.0f32, 5.0f32, 0.0f32))))
+        // Thrown up into it from below.
+        ids.push(cx.spawn(Bundle::rigid(Shape::cuboid(unit)).at(Vec3F32::new(11.0f32, 0.5f32, 0.0f32))))
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        if frame.tick() == 5 {
+            frame.physics.impulse(ids[1], Vec3F32::new(0.0f32, 9.0f32, 0.0f32))
+        }
+    }
+}
+"#;
+
+/// A one-way collider's top is along its body's own up: turned over, it
+/// lets what falls from above through and stops what rises into it.
+#[test]
+fn a_turned_over_one_way_ledge_stops_what_rises_and_lets_through_what_falls() {
+    let mut game = game(UPSIDE_DOWN);
+    let [falling, thrown] = ids(&game)[..] else {
+        panic!("two bodies")
+    };
+    let mut highest = f32::MIN;
+    for _ in 0..180 {
+        game.step(1);
+        highest = highest.max(transform(&game, thrown).at.y);
+    }
+    let y = transform(&game, falling).at.y;
+    assert!((y - 0.5).abs() < 0.05, "through it onto the floor: {y}");
+    assert!(highest < 1.6, "stopped under its face at 2: {highest}");
+}

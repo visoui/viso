@@ -267,7 +267,7 @@ pub fn prepare_motor_joint(base: &mut JointSim, world: &World, context: &StepCon
     }
 }
 
-pub fn warm_start_motor_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
+pub(crate) fn warm_start_motor_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Motor);
 
     let m_a = base.inv_mass_a;
@@ -310,7 +310,7 @@ pub fn warm_start_motor_joint(base: &mut JointSim, states: &StateAccess, _contex
     }
 }
 
-pub fn solve_motor_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext) {
+pub(crate) fn solve_motor_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Motor);
 
     let m_a = base.inv_mass_a;

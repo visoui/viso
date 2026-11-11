@@ -495,7 +495,7 @@ pub fn prepare_wheel_joint(base: &mut JointSim, world: &World, context: &StepCon
     }
 }
 
-pub fn warm_start_wheel_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
+pub(crate) fn warm_start_wheel_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Wheel);
 
     let m_a = base.inv_mass_a;
@@ -599,7 +599,7 @@ pub fn warm_start_wheel_joint(base: &mut JointSim, states: &StateAccess, _contex
     }
 }
 
-pub fn solve_wheel_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext, use_bias: bool) {
+pub(crate) fn solve_wheel_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext, use_bias: bool) {
     b3_assert!(base.joint_type == JointType::Wheel);
 
     let m_a = base.inv_mass_a;

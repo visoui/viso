@@ -158,7 +158,7 @@ pub fn prepare_weld_joint(base: &mut JointSim, world: &World, context: &StepCont
     }
 }
 
-pub fn warm_start_weld_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
+pub(crate) fn warm_start_weld_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Weld);
 
     let m_a = base.inv_mass_a;
@@ -201,7 +201,7 @@ pub fn warm_start_weld_joint(base: &mut JointSim, states: &StateAccess, _context
     }
 }
 
-pub fn solve_weld_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext, use_bias: bool) {
+pub(crate) fn solve_weld_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext, use_bias: bool) {
     let m_a = base.inv_mass_a;
     let m_b = base.inv_mass_b;
     let i_a = base.inv_i_a;

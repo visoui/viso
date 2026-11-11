@@ -1856,7 +1856,7 @@ pub fn prepare_joint(joint: &mut JointSim, world: &World, context: &StepContext)
     }
 }
 
-pub fn warm_start_joint(joint: &mut JointSim, states: &crate::solver::StateAccess, context: &StepContext) {
+pub(crate) fn warm_start_joint(joint: &mut JointSim, states: &crate::solver::StateAccess, context: &StepContext) {
     match joint.joint_type {
         JointType::Parallel => crate::parallel_joint::warm_start_parallel_joint(joint, states, context),
         JointType::Distance => crate::distance_joint::warm_start_distance_joint(joint, states, context),
@@ -1870,7 +1870,7 @@ pub fn warm_start_joint(joint: &mut JointSim, states: &crate::solver::StateAcces
     }
 }
 
-pub fn solve_joint(joint: &mut JointSim, states: &crate::solver::StateAccess, context: &StepContext, use_bias: bool) {
+pub(crate) fn solve_joint(joint: &mut JointSim, states: &crate::solver::StateAccess, context: &StepContext, use_bias: bool) {
     match joint.joint_type {
         JointType::Parallel => crate::parallel_joint::solve_parallel_joint(joint, states, context),
         JointType::Distance => crate::distance_joint::solve_distance_joint(joint, states, context, use_bias),
@@ -1888,7 +1888,7 @@ pub fn solve_joint(joint: &mut JointSim, states: &crate::solver::StateAccess, co
 // orchestrator only, between the parallel color stages (C: b3PrepareJoints_Overflow
 // and friends run inside the worker-0 task while the other workers spin), so
 // the overflow joint slice is accessed exclusively.
-pub fn prepare_joints_overflow(shared: &crate::solver::SolverShared) {
+pub(crate) fn prepare_joints_overflow(shared: &crate::solver::SolverShared) {
     let joints = &shared.joint_colors[OVERFLOW_INDEX as usize];
 
     for i in 0..joints.len() {
@@ -1898,7 +1898,7 @@ pub fn prepare_joints_overflow(shared: &crate::solver::SolverShared) {
     }
 }
 
-pub fn warm_start_joints_overflow(shared: &crate::solver::SolverShared) {
+pub(crate) fn warm_start_joints_overflow(shared: &crate::solver::SolverShared) {
     let joints = &shared.joint_colors[OVERFLOW_INDEX as usize];
 
     for i in 0..joints.len() {
@@ -1908,7 +1908,7 @@ pub fn warm_start_joints_overflow(shared: &crate::solver::SolverShared) {
     }
 }
 
-pub fn solve_joints_overflow(shared: &crate::solver::SolverShared, use_bias: bool) {
+pub(crate) fn solve_joints_overflow(shared: &crate::solver::SolverShared, use_bias: bool) {
     let joints = &shared.joint_colors[OVERFLOW_INDEX as usize];
 
     for i in 0..joints.len() {

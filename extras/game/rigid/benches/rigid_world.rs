@@ -3,6 +3,11 @@
 //! apart, asleep. The difference is the server's sync and write-back, and
 //! the scheduler's tick around them.
 //!
+//! Then what holding the world a tick costs (a snapshot into one kept, as a
+//! history or a rollback does, a tick stepped between): the pyramid with
+//! and without 200 000 entities that have no body beside it, and the
+//! crates asleep.
+//!
 //! `cargo bench -p viso-game-rigid --bench rigid_world` (release).
 
 use std::rc::Rc;
@@ -48,7 +53,7 @@ fn grid(side: i32) -> Vec<[f32; 3]> {
     out
 }
 
-fn game(crates: &[[f32; 3]]) -> Scheduler {
+fn game(crates: &[[f32; 3]], bare: u32) -> Scheduler {
     let mut source = String::from(
         r#"
 import viso::game::{Startup, GameStart, Bundle};
@@ -57,6 +62,9 @@ import viso::math::Vec3F32;
 
 system Setup implements Startup {
     action startup(cx: GameStart) {
+        for i in 0..BARE {
+            cx.world.create();
+        }
         cx.spawn(Bundle::block(Vec3F32::new(400.0f32, 1.0f32, 400.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
         let unit = Shape::cuboid(Vec3F32::new(1.0f32, 1.0f32, 1.0f32));
         let at: List<Vec3F32> = ["#,
@@ -82,6 +90,7 @@ system Setup implements Startup {
         language: None,
         ..Default::default()
     };
+    let source = source.replace("BARE", &bare.to_string());
     let compiled = compile_file_in(&source, &origin, viso_game::natives());
     assert!(compiled.errors().next().is_none());
     let module = compiled.behavior.bytecode().expect("bytecode");
@@ -127,7 +136,7 @@ fn bare(crates: &[[f32; 3]]) -> World {
 
 /// The mean µs of ticks `from..to` of each, and Box3D's awake bodies at the end.
 fn measure(crates: &[[f32; 3]], from: u32, to: u32) -> (f64, f64, i32) {
-    let mut game = game(crates);
+    let mut game = game(crates, 0);
     game.step(from);
     let t = Instant::now();
     game.step(to - from);
@@ -157,5 +166,24 @@ fn main() {
             "{name:24}  {server:9.1}   {raw:8.1}   {:11.2}x   {awake:5}",
             server / raw
         );
+    }
+    println!("held                      hold µs");
+    for (name, crates, bare, from) in [
+        ("pyramid 210", pyramid(20), 0, 30),
+        ("pyramid 210 + 200k bare", pyramid(20), 200_000, 30),
+        ("10k apart, asleep", grid(100), 0, 300),
+    ] {
+        let mut game = game(&crates, bare);
+        game.step(from);
+        let mut held = game.snapshot();
+        let mut spent = 0.0;
+        for _ in 0..60 {
+            game.step(1);
+            let t = Instant::now();
+            game.snapshot_into(&mut held);
+            spent += t.elapsed().as_secs_f64();
+        }
+        let us = spent * 1e6 / 60.0;
+        println!("{name:24}  {us:9.1}");
     }
 }

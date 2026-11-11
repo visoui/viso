@@ -25,7 +25,7 @@ impl Default for ShapeGeometry {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Shape {
     pub id: i32,
     pub body_id: i32,
@@ -59,6 +59,8 @@ pub struct Shape {
     /// The C union (tag: shape_type()).
     pub geom: ShapeGeometry,
 }
+
+crate::reuse::reusing_clone!(Shape { id, body_id, prev_shape_id, next_shape_id, sensor_index, proxy_key, density, explosion_scale, aabb_margin, aabb, fat_aabb, local_centroid, material, materials, filter, user_data, generation, enable_sensor_events, enable_contact_events, enable_custom_filtering, enable_hit_events, enable_pre_solve_events, enlarged_aabb, geom });
 
 impl Shape {
     /// Copy every field except `geom` from `src`, reusing this shape's
@@ -1972,6 +1974,12 @@ pub fn shape_get_sensor_data(world: &World, shape_id: ShapeId, visitor_ids: &mut
 pub fn shape_get_aabb(world: &World, shape_id: ShapeId) -> AABB {
     let shape_idx = get_shape_full_id(world, shape_id);
     world.shapes[shape_idx as usize].aabb
+}
+
+/// The shape's box in its body's frame.
+pub fn shape_get_local_aabb(world: &World, shape_id: ShapeId) -> AABB {
+    let shape_idx = get_shape_full_id(world, shape_id);
+    compute_shape_aabb(&world.shapes[shape_idx as usize], Transform::IDENTITY)
 }
 
 pub fn shape_compute_mass_data(world: &World, shape_id: ShapeId) -> MassData {

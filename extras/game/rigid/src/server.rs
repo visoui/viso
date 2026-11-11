@@ -1,9 +1,8 @@
 //! [`Rigid`]: the Box3D world and what it knows of the game's entities.
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::{Arc, RwLock};
 
 use viso_behavior::native::Determinism;
 use viso_box3d::body::{
@@ -23,8 +22,8 @@ use viso_box3d::physics_world::{
     world_get_sensor_events, world_overlap_shape, world_set_pre_solve_callback, world_step,
 };
 use viso_box3d::shape::{
-    create_hull_shape, create_mesh_shape, shape_are_pre_solve_events_enabled, shape_get_aabb,
-    shape_get_body, shape_is_sensor,
+    create_hull_shape, create_mesh_shape, shape_are_pre_solve_events_enabled, shape_get_body,
+    shape_get_local_aabb, shape_is_sensor,
 };
 use viso_box3d::types::{
     BodyType, Capsule, CollisionPlane, MeshDef, MotionLocks, ShapeProxy, default_body_def,
@@ -64,57 +63,94 @@ const MOVER_SNAP: f32 = 0.05;
 /// rigid body's contact point.
 const ONE_WAY_SLACK: f32 = 0.05;
 
-/// How nearly straight up a contact with a one-way shape must push what
-/// stands on it, as the push's `y`.
+/// How nearly along a one-way shape's up a contact with it must push what
+/// stands on it, as the push's share of that up.
 const ONE_WAY_UP: f32 = 0.7;
 
-/// The one-way shapes, by shape index, with the height of each one's top
-/// and whether its body moves (its top is found again every step). The
-/// world's pre-solve callback reads it to let through what does not come
-/// down onto a top; the mover reads it to walk through the same.
+/// A one-way shape's top: its body's up (its local `+y` as the body is
+/// turned), and how far along that up its top is, in the world and in its
+/// body's frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Way {
+    up: [f32; 3],
+    top: f32,
+    local: f32,
+    /// Its body moves: its top is found again every step.
+    moving: bool,
+}
+
+impl Way {
+    /// The way of a shape whose box in its body's frame reaches `local`
+    /// along the body's `+y`, the body placed by `xf`.
+    fn of(xf: &WorldTransform, local: f32, moving: bool) -> Way {
+        let up = arr(b3::rotate_vector(xf.q, b3::Vec3::AXIS_Y));
+        Way {
+            up,
+            top: along(arr(xf.p), up) + local,
+            local,
+            moving,
+        }
+    }
+
+    /// How far along its up `p` is.
+    fn height(&self, p: [f32; 3]) -> f32 {
+        along(p, self.up)
+    }
+}
+
+/// `p` along the unit `up`.
+fn along(p: [f32; 3], up: [f32; 3]) -> f32 {
+    p[0] * up[0] + p[1] * up[1] + p[2] * up[2]
+}
+
+/// The one-way shapes, by shape index, with their tops. The world's
+/// pre-solve callback reads it to let through what does not come down onto
+/// a top along its up; the mover reads it to walk through the same.
 #[derive(Debug, Default)]
 pub(crate) struct OneWays {
-    shapes: Vec<(ShapeId, f32, bool)>,
+    shapes: Vec<(ShapeId, Way)>,
 }
 
 impl OneWays {
     /// The top of `shape`, when it is one-way.
-    fn top(&self, shape: ShapeId) -> Option<f32> {
+    fn top(&self, shape: ShapeId) -> Option<Way> {
         let i = self
             .shapes
             .binary_search_by_key(&shape.index1, |s| s.0.index1)
             .ok()?;
-        let (id, top, _) = self.shapes[i];
-        (id == shape).then_some(top)
+        let (id, way) = self.shapes[i];
+        (id == shape).then_some(way)
     }
 
-    /// Notes `shape`, of a body that moves or not, its top at `top`.
-    fn add(&mut self, shape: ShapeId, top: f32, moving: bool) {
+    /// Notes `shape` and its top.
+    fn add(&mut self, shape: ShapeId, way: Way) {
         match self
             .shapes
             .binary_search_by_key(&shape.index1, |s| s.0.index1)
         {
-            Ok(i) => self.shapes[i] = (shape, top, moving),
-            Err(i) => self.shapes.insert(i, (shape, top, moving)),
+            Ok(i) => self.shapes[i] = (shape, way),
+            Err(i) => self.shapes.insert(i, (shape, way)),
         }
     }
 }
 
 /// Has `world` let a contact with a one-way shape of `ways` through unless
-/// it pushes what meets the shape up off its top.
-fn let_through(world: &mut World, ways: &Rc<RefCell<OneWays>>) {
-    let ways = Rc::clone(ways);
+/// it pushes what meets the shape off its top along its up.
+fn let_through(world: &mut World, ways: &Arc<RwLock<OneWays>>) {
+    let ways = Arc::clone(ways);
     world_set_pre_solve_callback(
         world,
         Some(Box::new(move |a, b, point, normal| {
-            let ways = ways.borrow();
+            // Read by every solver worker at once; written between steps.
+            let ways = ways.read().expect("one-way shapes");
             // The normal points from `a` to `b`.
-            let (top, up) = match (ways.top(a), ways.top(b)) {
-                (Some(top), _) => (top, normal.y),
-                (None, Some(top)) => (top, -normal.y),
+            let normal = arr(normal);
+            let (way, push) = match (ways.top(a), ways.top(b)) {
+                (Some(way), _) => (way, along(normal, way.up)),
+                (None, Some(way)) => (way, -along(normal, way.up)),
                 (None, None) => return true,
             };
-            up >= ONE_WAY_UP && arr(point)[1] >= top - ONE_WAY_SLACK
+            push >= ONE_WAY_UP && way.height(arr(point)) >= way.top - ONE_WAY_SLACK
         })),
     );
 }
@@ -267,7 +303,9 @@ pub struct Rigid {
     /// Whether it steps a flat world in the `x`–`y` plane.
     planar: bool,
     /// The one-way shapes, shared with the world's pre-solve callback.
-    one_ways: Rc<RefCell<OneWays>>,
+    one_ways: Arc<RwLock<OneWays>>,
+    /// The threads it steps on.
+    workers: u32,
 }
 
 impl fmt::Debug for Rigid {
@@ -286,16 +324,21 @@ impl Default for Rigid {
 }
 
 pub(crate) fn new_world() -> World {
+    world_on(1)
+}
+
+/// An empty world stepped on `workers` threads (the caller one of them).
+fn world_on(workers: u32) -> World {
     let mut def = default_world_def();
     def.gravity = v3([0.0, -GRAVITY, 0.0]);
-    def.worker_count = 0;
+    def.worker_count = if workers > 1 { workers } else { 0 };
     create_world(&def)
 }
 
 impl Rigid {
     /// A server with no body yet.
     pub fn new() -> Rigid {
-        let one_ways = Rc::default();
+        let one_ways = Arc::default();
         let mut world = new_world();
         let_through(&mut world, &one_ways);
         Rigid {
@@ -325,8 +368,26 @@ impl Rigid {
             geometry: Geometry::default(),
             targets: Vec::new(),
             planar: false,
+            workers: 1,
             one_ways,
         }
+    }
+
+    /// The server stepping on `workers` threads, the caller one of them:
+    /// Box3D's colouring and partitions make the result the same bits on
+    /// any number (`tests/determinism.rs`). One, the default, starts no
+    /// thread; a target without threads steps on one whatever it asks.
+    pub fn workers(mut self, workers: u32) -> Rigid {
+        let workers = if cfg!(target_family = "wasm") {
+            1
+        } else {
+            workers.max(1)
+        };
+        if workers != self.workers {
+            self.workers = workers;
+            self.clear();
+        }
+        self
     }
 
     /// A server for a flat world: every body moves in the `x`–`y` plane it
@@ -337,6 +398,11 @@ impl Rigid {
             planar: true,
             ..Rigid::new()
         }
+    }
+
+    /// The threads it steps on.
+    pub fn worker_count(&self) -> u32 {
+        self.workers
     }
 
     /// Whether it steps a flat world.
@@ -350,14 +416,12 @@ impl Rigid {
         let n = body_get_shape_count(&self.world, body).max(0) as usize;
         let mut shapes = vec![ShapeId::default(); n];
         body_get_shapes(&self.world, body, &mut shapes);
-        let mut ways = self.one_ways.borrow_mut();
+        let mut ways = self.one_ways.write().expect("one-way shapes");
+        let xf = body_get_transform(&self.world, body);
         for shape in shapes {
             if shape_are_pre_solve_events_enabled(&self.world, shape) {
-                ways.add(
-                    shape,
-                    shape_get_aabb(&self.world, shape).upper_bound.y,
-                    moving,
-                );
+                let local = shape_get_local_aabb(&self.world, shape).upper_bound.y;
+                ways.add(shape, Way::of(&xf, local, moving));
             }
         }
     }
@@ -365,7 +429,11 @@ impl Rigid {
     /// Finds the one-way shapes again after its world was replaced, and
     /// has the world let through what they let through.
     fn find_one_ways(&mut self) {
-        self.one_ways.borrow_mut().shapes.clear();
+        self.one_ways
+            .write()
+            .expect("one-way shapes")
+            .shapes
+            .clear();
         let_through(&mut self.world, &self.one_ways);
         let bodies: Vec<(BodyId, bool)> = self
             .entries
@@ -384,17 +452,18 @@ impl Rigid {
     /// Before a step: the tops of the moving one-way shapes where their
     /// bodies are, and those gone forgotten.
     fn move_one_ways(&mut self) {
-        let mut ways = self.one_ways.borrow_mut();
+        let mut ways = self.one_ways.write().expect("one-way shapes");
         if ways.shapes.is_empty() {
             return;
         }
         let world = &self.world;
-        ways.shapes.retain_mut(|(shape, top, moving)| {
+        ways.shapes.retain_mut(|(shape, way)| {
             if !shape_is_valid(world, *shape) {
                 return false;
             }
-            if *moving {
-                *top = shape_get_aabb(world, *shape).upper_bound.y;
+            if way.moving {
+                let xf = body_get_transform(world, shape_get_body(world, *shape));
+                *way = Way::of(&xf, way.local, true);
             }
             true
         });
@@ -403,11 +472,11 @@ impl Rigid {
     /// What it knows of the entities and the cells, for a save.
     fn parts(&self) -> crate::save::Parts<'_> {
         crate::save::Parts {
-            entries: &self.entries,
+            entries: crate::save::Live::Sparse(&self.entries),
             live: &self.live,
             cells: &self.cells,
             touching: &self.touching,
-            joints: &self.joints,
+            joints: crate::save::Live::Sparse(&self.joints),
             joint_live: &self.joint_live,
             anchor: self.anchor,
         }
@@ -458,8 +527,12 @@ impl Rigid {
 
     /// Drops every body: the next sync reads the world whole.
     fn clear(&mut self) {
-        self.world = new_world();
-        self.one_ways.borrow_mut().shapes.clear();
+        self.world = world_on(self.workers);
+        self.one_ways
+            .write()
+            .expect("one-way shapes")
+            .shapes
+            .clear();
         let_through(&mut self.world, &self.one_ways);
         self.entries.clear();
         self.live.clear();
@@ -721,9 +794,18 @@ impl Rigid {
                 shape.enable_pre_solve_events = b.one_way;
                 let made = create_hull_shape(&mut self.world, body, &shape, &hull);
                 if b.one_way {
+                    // The cell's body is unturned at the origin.
+                    let top = b.at[1] + b.half[1];
+                    let way = Way {
+                        up: [0.0, 1.0, 0.0],
+                        top,
+                        local: top,
+                        moving: false,
+                    };
                     self.one_ways
-                        .borrow_mut()
-                        .add(made, b.at[1] + b.half[1], false);
+                        .write()
+                        .expect("one-way shapes")
+                        .add(made, way);
                 }
             }
             // Its terrain as triangles in the world, split as the tile
@@ -801,20 +883,21 @@ impl Rigid {
             };
             let at = out.at;
             let mut wall = false;
-            let ways = self.one_ways.borrow();
-            let feet = at[1] + mover.center1.y - mover.radius;
+            let ways = self.one_ways.read().expect("one-way shapes");
+            let bottom = [at[0], at[1] + mover.center1.y, at[2]];
             world_collide_mover(world, v3(at), mover, filter, &mut |shape, results| {
                 let other = shape_get_body(world, shape);
                 if other == body || shape_is_sensor(world, shape) {
                     return true;
                 }
-                // A one-way shape holds only feet on its top.
+                // A one-way shape holds only feet on its top, along its up.
                 let one_way = ways.top(shape);
-                if one_way.is_some_and(|top| feet < top - ONE_WAY_SLACK) {
+                let feet = |w: &Way| w.height(bottom) - mover.radius;
+                if one_way.is_some_and(|w| feet(&w) < w.top - ONE_WAY_SLACK) {
                     return true;
                 }
                 for r in results {
-                    if one_way.is_some() && r.plane.normal.y < ONE_WAY_UP {
+                    if one_way.is_some_and(|w| along(arr(r.plane.normal), w.up) < ONE_WAY_UP) {
                         continue;
                     }
                     let mut plane = r.plane;
@@ -881,16 +964,18 @@ impl Rigid {
         delta: [f32; 3],
     ) -> [f32; 3] {
         let entries = &self.entries;
-        let ways = self.one_ways.borrow();
-        let feet = from[1] + mover.center1.y - mover.radius;
+        let ways = self.one_ways.read().expect("one-way shapes");
+        let bottom = [from[0], from[1] + mover.center1.y, from[2]];
         let mut keep = |shape: ShapeId| {
             let other = shape_get_body(&self.world, shape);
             if other == body || shape_is_sensor(&self.world, shape) {
                 return false;
             }
-            // A one-way shape stops only feet coming down onto its top.
-            if let Some(top) = ways.top(shape) {
-                return delta[1] < 0.0 && feet >= top - ONE_WAY_SLACK;
+            // A one-way shape stops only feet coming down onto its top,
+            // along its up.
+            if let Some(w) = ways.top(shape) {
+                let feet = w.height(bottom) - mover.radius;
+                return along(delta, w.up) < 0.0 && feet >= w.top - ONE_WAY_SLACK;
             }
             // Characters push each other softly, through the planes.
             let them = entity(body_get_user_data(&self.world, other));
@@ -1604,12 +1689,22 @@ impl Physics for Rigid {
         };
         world_save_state(&self.world, &mut held.world);
         let k = &mut held.known;
-        k.entries.clone_from(&self.entries);
         k.live.clone_from(&self.live);
+        k.entries.clear();
+        k.entries.extend(
+            self.live
+                .iter()
+                .map(|&i| self.entries[i as usize].clone().expect("a live entry")),
+        );
         k.cells.clone_from(&self.cells);
         k.touching.clone_from(&self.touching);
-        k.joints.clone_from(&self.joints);
         k.joint_live.clone_from(&self.joint_live);
+        k.joints.clear();
+        k.joints.extend(
+            self.joint_live
+                .iter()
+                .map(|&i| self.joints[i as usize].clone().expect("a live joint")),
+        );
         k.anchor = self.anchor;
         true
     }
@@ -1622,19 +1717,39 @@ impl Physics for Rigid {
         };
         world_load_state(&mut self.world, &held.world);
         let k = &held.known;
-        self.entries.clone_from(&k.entries);
+        // What is live now goes, then what was held comes back: the cost is
+        // the entries live, not the table's length.
+        for &i in &self.live {
+            self.entries[i as usize] = None;
+        }
+        for (&i, e) in k.live.iter().zip(&k.entries) {
+            let i = i as usize;
+            if i >= self.entries.len() {
+                self.entries.resize(i + 1, None);
+            }
+            self.entries[i] = Some(e.clone());
+        }
         self.live.clone_from(&k.live);
+        for &i in &self.joint_live {
+            self.joints[i as usize] = None;
+        }
+        for (&i, j) in k.joint_live.iter().zip(&k.joints) {
+            let i = i as usize;
+            if i >= self.joints.len() {
+                self.joints.resize(i + 1, None);
+            }
+            self.joints[i] = Some(j.clone());
+        }
+        self.joint_live.clone_from(&k.joint_live);
         self.cells.clone_from(&k.cells);
         self.touching.clone_from(&k.touching);
-        self.joints.clone_from(&k.joints);
-        self.joint_live.clone_from(&k.joint_live);
         self.anchor = k.anchor;
         self.loaded();
         Ok(())
     }
 
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
-        match crate::save::read(state, new_world()) {
+        match crate::save::read(state, world_on(self.workers)) {
             Some(saved) => {
                 let k = saved.known;
                 self.world = saved.world;
@@ -1657,10 +1772,11 @@ impl Physics for Rigid {
     }
 
     fn fork(&self) -> Box<dyn Physics> {
-        Box::new(if self.planar {
+        let fresh = if self.planar {
             Rigid::planar()
         } else {
             Rigid::new()
-        })
+        };
+        Box::new(fresh.workers(self.workers))
     }
 }

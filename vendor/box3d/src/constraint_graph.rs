@@ -18,7 +18,7 @@ pub const DYNAMIC_COLOR_COUNT: i32 = GRAPH_COLOR_COUNT as i32 - 4;
 /// (wideConstraints, manifoldConstraints, contactConstraints — slices of arena
 /// arrays owned by the step context) become (start, count) ranges into the
 /// StepContext-owned arrays.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct GraphColor {
     /// This bitset is indexed by bodyId so this is over-sized to encompass static
     /// bodies. This bitset is unused on the overflow color.
@@ -42,6 +42,8 @@ pub struct GraphColor {
     pub contact_constraint_start: i32,
     pub contact_constraint_count: i32,
 }
+
+crate::reuse::reusing_clone!(GraphColor { body_set, joint_sims, convex_contacts, contacts, wide_constraint_start, wide_constraint_count, manifold_constraint_start, manifold_constraint_count, contact_constraint_start, contact_constraint_count });
 
 #[derive(Debug, Default)]
 pub struct ConstraintGraph {

@@ -77,6 +77,19 @@ pub struct BroadPhase {
     /// update_broad_phase_pairs. Not serialized by snapshots.
     pub(crate) batch_stack: Vec<(i32, i32, bool)>,
     pub(crate) batch_candidates: Vec<MovePair>,
+
+    /// PORT EXTENSION: a number no other static tree ever had, renewed on
+    /// every change of this one, so a saved state that holds the same number
+    /// holds the same tree and need not copy it again (see world_fork).
+    pub static_stamp: u64,
+}
+
+/// The next static tree stamp, unique in the process.
+static STATIC_STAMPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+/// Marks `bp`'s static tree changed.
+pub(crate) fn restamp_static(bp: &mut BroadPhase) {
+    bp.static_stamp = STATIC_STAMPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Per-worker scratch for the pair query pass (compound inner-query hits only).
@@ -194,6 +207,7 @@ pub fn create_broad_phase(capacity: &Capacity) -> BroadPhase {
 
     let static_capacity = max_int(16, capacity.static_shape_count);
     bp.trees[BodyType::Static as usize] = dynamic_tree_create(static_capacity);
+    restamp_static(&mut bp);
 
     let kinematic_capacity = 16;
     bp.trees[BodyType::Kinematic as usize] = dynamic_tree_create(kinematic_capacity);
@@ -246,6 +260,9 @@ pub fn broad_phase_create_proxy(
     force_pair_creation: bool,
 ) -> i32 {
     let proxy_id = dynamic_tree_create_proxy(&mut bp.trees[proxy_type as usize], aabb, category_bits, shape_index as u64);
+    if proxy_type == BodyType::Static {
+        restamp_static(bp);
+    }
     let key = proxy_key(proxy_id, proxy_type);
     if proxy_type != BodyType::Static || force_pair_creation {
         buffer_move(bp, key);
@@ -260,6 +277,9 @@ pub fn broad_phase_destroy_proxy(bp: &mut BroadPhase, proxy_key: i32) {
     let pid = proxy_id(proxy_key);
 
     dynamic_tree_destroy_proxy(&mut bp.trees[ptype as usize], pid);
+    if ptype == BodyType::Static {
+        restamp_static(bp);
+    }
 }
 
 pub fn broad_phase_move_proxy(bp: &mut BroadPhase, proxy_key: i32, aabb: AABB) {
@@ -267,6 +287,9 @@ pub fn broad_phase_move_proxy(bp: &mut BroadPhase, proxy_key: i32, aabb: AABB) {
     let pid = proxy_id(proxy_key);
 
     dynamic_tree_move_proxy(&mut bp.trees[ptype as usize], pid, aabb);
+    if ptype == BodyType::Static {
+        restamp_static(bp);
+    }
     buffer_move(bp, proxy_key);
 }
 

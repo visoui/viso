@@ -152,7 +152,7 @@ pub struct World {
     pub solver_set_id_pool: IdPool,
 
     /// Solver sets allow sims to be stored in contiguous arrays.
-    pub solver_sets: Vec<SolverSet>,
+    pub solver_sets: crate::solver_set::SolverSets,
 
     /// Used to create stable ids for joints.
     pub joint_id_pool: IdPool,
@@ -418,7 +418,7 @@ pub fn create_world(def: &WorldDef) -> World {
 
     let body_capacity = max_int(16, def.capacity.static_body_count + def.capacity.dynamic_body_count);
     world.bodies = Vec::with_capacity(body_capacity as usize);
-    world.solver_sets = Vec::with_capacity(8);
+    world.solver_sets = crate::solver_set::SolverSets::with_capacity(8);
 
     // add empty static, active, and disabled body sets
     world.solver_set_id_pool = create_id_pool();
@@ -593,9 +593,8 @@ struct CollideCtx<'a> {
     indices: &'a [i32],
     contacts: &'a crate::sync::SyncSlice<'a, Contact>,
     task_contexts: &'a crate::sync::SyncSlice<'a, TaskContext>,
-    /// Some only when running single-worker (serial fallback); see use_pre_solve.
-    pre_solve: crate::sync::SyncPtr<Option<Box<crate::types::PreSolveFcn>>>,
-    use_pre_solve: bool,
+    /// The pre-solve callback, shared by every worker.
+    pre_solve: Option<&'a crate::types::PreSolveFcn>,
 }
 
 // C: b3CollideTask trampoline for the scheduler.
@@ -763,14 +762,7 @@ fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index
         contact.cached_relative_pose = inv_mul_world_transforms(transform_a, transform_b);
         contact.flags |= RELATIVE_TRANSFORM_VALID;
 
-        // The pre-solve slot is only used on the serial fallback path (a
-        // single worker), so the SyncPtr access is exclusive.
-        let pre_solve = if ctx.use_pre_solve {
-            // SAFETY: use_pre_solve forces a single worker; exclusive access.
-            Some(unsafe { ctx.pre_solve.get() })
-        } else {
-            None
-        };
+        let pre_solve = ctx.pre_solve;
 
         // This updates solid contacts
         let touching = update_contact(
@@ -885,16 +877,13 @@ fn collide(world: &mut World, context: &mut StepContext) {
     // The contacts, per-worker task contexts, and the pre-solve callback are
     // taken out of the world so the parallel workers share a read-only &World;
     // per-contact and per-worker mutation goes through SyncSlice (see
-    // CollideCtx invariants). A world with a pre-solve callback falls back to
-    // a single worker because Box<dyn FnMut> is not Sync (the C requires the
-    // callback to be thread-safe instead).
+    // CollideCtx invariants). The pre-solve callback is Fn + Send + Sync, so
+    // every worker calls it, as the C does.
     {
         let mut contacts = std::mem::take(&mut world.contacts);
         let mut task_contexts = std::mem::take(&mut world.task_contexts);
-        let mut pre_solve = world.pre_solve_fcn.take();
-
-        let use_pre_solve = pre_solve.is_some();
-        let effective_workers = if use_pre_solve { 1 } else { world.worker_count };
+        let pre_solve = world.pre_solve_fcn.take();
+        let effective_workers = world.worker_count;
 
         {
             let contacts_slice = crate::sync::SyncSlice::new(&mut contacts);
@@ -904,8 +893,7 @@ fn collide(world: &mut World, context: &mut StepContext) {
                 indices: &context.awake_contact_indices,
                 contacts: &contacts_slice,
                 task_contexts: &task_contexts_slice,
-                pre_solve: crate::sync::SyncPtr::new(&mut pre_solve),
-                use_pre_solve,
+                pre_solve: pre_solve.as_deref(),
             };
 
             // Task should take at least 40us on a 4GHz CPU (10K cycles)
@@ -1777,6 +1765,7 @@ pub fn world_rebuild_static_tree(world: &mut World) {
 
     let static_tree = &mut world.broad_phase.trees[BodyType::Static as usize];
     dynamic_tree_rebuild(static_tree, true);
+    crate::broad_phase::restamp_static(&mut world.broad_phase);
 }
 
 /// C: b3World_EnableSpeculative.

@@ -402,7 +402,7 @@ pub fn prepare_spherical_joint(base: &mut JointSim, world: &World, context: &Ste
     }
 }
 
-pub fn warm_start_spherical_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
+pub(crate) fn warm_start_spherical_joint(base: &mut JointSim, states: &StateAccess, _context: &StepContext) {
     b3_assert!(base.joint_type == JointType::Spherical);
 
     let m_a = base.inv_mass_a;
@@ -451,7 +451,7 @@ pub fn warm_start_spherical_joint(base: &mut JointSim, states: &StateAccess, _co
     }
 }
 
-pub fn solve_spherical_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext, use_bias: bool) {
+pub(crate) fn solve_spherical_joint(base: &mut JointSim, states: &StateAccess, context: &StepContext, use_bias: bool) {
     let m_a = base.inv_mass_a;
     let m_b = base.inv_mass_b;
     let i_a = base.inv_i_a;

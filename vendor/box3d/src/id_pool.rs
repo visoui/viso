@@ -4,11 +4,13 @@
 use crate::b3_assert;
 use crate::container::array_byte_count;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct IdPool {
     pub free_array: Vec<i32>,
     pub next_index: i32,
 }
+
+crate::reuse::reusing_clone!(IdPool { free_array, next_index });
 
 pub fn create_id_pool() -> IdPool {
     IdPool {

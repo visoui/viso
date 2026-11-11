@@ -32,16 +32,57 @@ pub(crate) struct Known {
     pub(crate) anchor: Option<BodyId>,
 }
 
-impl Known {
+/// What a server knows, held: the entries and joints of the live indices
+/// alone, in their order, so holding costs what is live, not the highest
+/// entity index there was.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldKnown {
+    pub(crate) live: Vec<u32>,
+    /// The entry of each of `live`.
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) touching: Vec<(EntityId, EntityId)>,
+    pub(crate) joint_live: Vec<u32>,
+    /// The joint of each of `joint_live`.
+    pub(crate) joints: Vec<JointEntry>,
+    pub(crate) anchor: Option<BodyId>,
+}
+
+impl HeldKnown {
     fn parts(&self) -> Parts<'_> {
         Parts {
-            entries: &self.entries,
+            entries: Live::Dense(&self.entries),
             live: &self.live,
             cells: &self.cells,
             touching: &self.touching,
-            joints: &self.joints,
+            joints: Live::Dense(&self.joints),
             joint_live: &self.joint_live,
             anchor: self.anchor,
+        }
+    }
+}
+
+/// The entries of the live indices: in a table by index, or one each in
+/// the live order.
+pub(crate) enum Live<'a, T> {
+    Sparse(&'a [Option<T>]),
+    Dense(&'a [T]),
+}
+
+impl<T> Clone for Live<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Live<'_, T> {}
+
+impl<'a, T> Live<'a, T> {
+    /// The entry of `index`, the `k`th live one.
+    fn get(self, k: usize, index: u32) -> &'a T {
+        match self {
+            Live::Sparse(all) => all[index as usize].as_ref().expect("a live entry"),
+            Live::Dense(live) => &live[k],
         }
     }
 }
@@ -57,7 +98,7 @@ pub(crate) struct Saved {
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     pub(crate) world: WorldState,
-    pub(crate) known: Known,
+    pub(crate) known: HeldKnown,
 }
 
 impl HeldPhysics for Held {
@@ -71,7 +112,7 @@ impl HeldPhysics for Held {
         // The world's arrays, roughly, by its bodies; and the entries.
         let k = &self.known;
         let bodies = k.live.len() + k.cells.len();
-        bodies * HELD_BODY + k.entries.len() * core::mem::size_of::<Option<Entry>>()
+        bodies * HELD_BODY + k.entries.len() * core::mem::size_of::<Entry>()
     }
 }
 
@@ -81,11 +122,11 @@ const HELD_BODY: usize = 2400;
 
 /// What a server knows, borrowed, for a save.
 pub(crate) struct Parts<'a> {
-    pub(crate) entries: &'a [Option<Entry>],
+    pub(crate) entries: Live<'a, Entry>,
     pub(crate) live: &'a [u32],
     pub(crate) cells: &'a [Cell],
     pub(crate) touching: &'a [(EntityId, EntityId)],
-    pub(crate) joints: &'a [Option<JointEntry>],
+    pub(crate) joints: Live<'a, JointEntry>,
     pub(crate) joint_live: &'a [u32],
     pub(crate) anchor: Option<BodyId>,
 }
@@ -119,9 +160,9 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         anchor,
     } = parts;
     w.u32(live.len() as u32);
-    for &index in live {
+    for (k, &index) in live.iter().enumerate() {
         w.u32(index);
-        let e = entries[index as usize].as_ref().expect("a live entry");
+        let e = entries.get(k, index);
         w.entity(e.id);
         w.body(e.body);
         w.u8(e.kind as u8);
@@ -163,8 +204,8 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         w.entity(b);
     }
     w.u32(joint_live.len() as u32);
-    for &index in joint_live {
-        let j = joints[index as usize].as_ref().expect("a live joint");
+    for (k, &index) in joint_live.iter().enumerate() {
+        let j = joints.get(k, index);
         w.entity(j.id);
         match j.joint {
             Some(id) => {

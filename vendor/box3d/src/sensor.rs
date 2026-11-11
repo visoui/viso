@@ -15,13 +15,15 @@ pub struct Visitor {
     pub generation: u16,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Sensor {
     pub hits: Vec<Visitor>,
     pub overlaps1: Vec<Visitor>,
     pub overlaps2: Vec<Visitor>,
     pub shape_id: i32,
 }
+
+crate::reuse::reusing_clone!(Sensor { hits, overlaps1, overlaps2, shape_id });
 
 #[derive(Clone, Debug, Default)]
 pub struct SensorTaskContext {
