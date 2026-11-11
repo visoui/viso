@@ -24,7 +24,6 @@ use super::grid::{Bounds, Grid, LiveGrid, bounds, cell_at};
 use super::level::StaticCell;
 use core::cell::Cell;
 
-use super::kit::steer;
 use super::storage::Store;
 use super::world::{
     BlockBox, Bodies, BodyKind, CollisionShape, ContactScratch, EntityId, GRAVITY, Ids, Removed,
@@ -358,16 +357,14 @@ impl Physics for Arcade {
         }
     }
 
-    /// Behaviors steer the characters first; then a character meets only
-    /// the blocks the grid finds near its sweep along an axis, in allocation
-    /// order (should a block push it out of that sweep, every later block is
-    /// tested, so the outcome is that of testing every block in allocation
-    /// order); then each mover faces its motion.
+    /// A character meets only the blocks the grid finds near its sweep
+    /// along an axis, in allocation order (should a block push it out of
+    /// that sweep, every later block is tested, so the outcome is that of
+    /// testing every block in allocation order).
     fn step(&mut self, step: &mut PhysicsStep<'_>) {
         let b = &mut self.bodies;
         let order = core::mem::take(&mut b.order);
         let movers = core::mem::take(&mut b.active);
-        let tagged = core::mem::take(&mut b.tagged);
         if order.is_empty() {
             b.contacts.clear();
             // With no body to step, the static cells are still there to query.
@@ -378,7 +375,6 @@ impl Physics for Arcade {
             bp.prepare_statics(step.statics, step.statics_epoch);
         } else {
             let dt = step.dt;
-            steer::steer(b, &movers, &tagged, dt, step.rng);
             self.pairs.pairs.clear();
             let epoch = b.order_epoch;
             let bp = &mut self.bp;
@@ -391,12 +387,10 @@ impl Physics for Arcade {
             } else {
                 Arcade::sweep::<true>(bp, b, &order, &movers, dt, contacts);
             }
-            steer::settle(b, &movers);
             self.pairs.began(b, &order, epoch, &mut self.began);
         }
         b.order = order;
         b.active = movers;
-        b.tagged = tagged;
     }
 
     fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {

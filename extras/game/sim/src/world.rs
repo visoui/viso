@@ -45,7 +45,6 @@ use viso_ende::{Decoder, Encoder};
 use viso_math::{Quat, Vec2};
 
 pub use super::entity::EntityId;
-use super::kit::steer::{Control, Routes, Steer};
 use super::kit::{Model, Sprite};
 use super::physics::{Arcade, Physics, PhysicsError, PhysicsStep, PhysicsSync, PhysicsWrite};
 use super::scene::SceneKey;
@@ -924,14 +923,12 @@ pub(crate) struct Ids {
     pub(crate) tags: ComponentId,
     pub(crate) appearance: ComponentId,
     pub(crate) facing: ComponentId,
-    pub(crate) steer: ComponentId,
     pub(crate) parent: ComponentId,
     pub(crate) asset_model: ComponentId,
     pub(crate) keyed: ComponentId,
     pub(crate) joint: ComponentId,
     pub(crate) nav: ComponentId,
     pub(crate) sprite: ComponentId,
-    pub(crate) routes: ResourceId,
     pub(crate) static_cells: ResourceId,
 }
 
@@ -971,9 +968,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         tags: c(s.register::<Tags>()),
         appearance: c(s.register::<Appearance>()),
         facing: c(s.register::<Facing>()),
-        steer: c(s.register::<Steer>()),
         parent: c(s.register::<Parent>()),
-        routes: s.register_resource::<Routes>(),
         static_cells: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
@@ -1012,7 +1007,6 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     // Registered, and held once a game sends an agent: a world without
     // one saves no paths.
     s.register_resource::<nav::Paths>();
-    s.insert_resource(Routes::default());
     s.insert_resource(Contacts::default());
     (s, ids)
 }
@@ -1792,7 +1786,7 @@ impl GameWorld {
         self.skipped.get()
     }
 
-    fn skip(&self) {
+    pub(crate) fn skip(&self) {
         self.skipped.set(self.skipped.get() + 1);
     }
 
@@ -2279,7 +2273,6 @@ impl GameWorld {
                         dir: Vec2::new(FORWARD[0], FORWARD[1]),
                     };
                     scratch.part(&store, ids.facing, &facing);
-                    scratch.part(&store, ids.steer, &Steer::NONE);
                 }
             } else if let Some(j) = &bundle.joint {
                 let [lower, upper] = j.limit.unwrap_or([0.0; 2]);
@@ -2394,36 +2387,19 @@ impl GameWorld {
             v.angular = Vec3::ZERO;
         });
         self.write(id, ids.character, |c: &mut Character| c.on_floor = false);
-        self.write(id, ids.steer, |s: &mut Steer| {
-            if s.mode == 4 {
-                s.drive = 0.0;
-            }
-        });
         self.break_at(id);
         Ok(())
     }
 
     /// Where `id` is, or, spawned by writer `writer`'s hook and placed at
     /// its commit, will be.
-    fn placed(&self, writer: usize, id: EntityId) -> Option<Vec3> {
+    pub(crate) fn placed(&self, writer: usize, id: EntityId) -> Option<Vec3> {
         self.position(id).or_else(|| {
             self.with_commands(writer, |c| Ok(c.pending_part::<Transform>(id)))
                 .ok()
                 .flatten()
                 .map(|t| t.at)
         })
-    }
-
-    /// `id`'s `Steer` as this hook left it: the store's, or the one its
-    /// commands give it.
-    fn steer_of(&self, writer: usize, id: EntityId) -> Option<Steer> {
-        self.part_of::<Steer>(writer, id)
-    }
-
-    /// Sets `id`'s `Steer` to `steer`: in place if it holds one and no
-    /// command of this hook gives it another, else at the commit.
-    fn set_steer(&self, writer: usize, id: EntityId, steer: Steer) -> Result<(), NativeError> {
-        self.set_part(writer, id, self.ids.steer, steer)
     }
 
     /// `id`'s `T` as this hook left it: one a command of
@@ -2458,36 +2434,6 @@ impl GameWorld {
         })
     }
 
-    /// Steers `id` by `control` from now on, or stops one steering it.
-    pub(super) fn control(&self, id: EntityId, control: Control) -> Result<(), NativeError> {
-        let writer = self.writer()?;
-        let Some(at) = self.placed(writer, id) else {
-            self.skip();
-            return Ok(());
-        };
-        let mut control = control.anchored(at.to_array());
-        if let Control::Patrol(p) = &mut control {
-            // A route already held is found without a write, so the routes
-            // are not copied out of the revisions sharing them.
-            let held = self
-                .store
-                .borrow()
-                .resource::<Routes>()
-                .and_then(|r| r.find(&p.route));
-            p.id = match held {
-                Some(id) => id,
-                None => {
-                    let routes = self.ids.routes;
-                    self.with_txn(|txn| {
-                        txn.resource_mut::<Routes>(routes)
-                            .map_or(0, |r| r.intern(&p.route))
-                    })
-                }
-            };
-        }
-        self.set_steer(writer, id, control.to_steer())
-    }
-
     /// Sets `id`'s sprite to what `f` makes of the one it has, if anything;
     /// a sprite it does not take, or an entity not alive, is skipped.
     pub(super) fn set_sprite(
@@ -2505,31 +2451,6 @@ impl GameWorld {
             return Ok(());
         }
         self.set_part(writer, id, self.ids.sprite, sprite)
-    }
-
-    /// Adds a vehicle's throttle and steer to `id`, making it one.
-    pub(super) fn drive(&self, id: EntityId, throttle: f32, steer: f32) -> Result<(), NativeError> {
-        let writer = self.writer()?;
-        if self.placed(writer, id).is_none() {
-            self.skip();
-            return Ok(());
-        }
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        let (throttle, turn) = (finite(throttle), finite(steer));
-        let s = match self.steer_of(writer, id) {
-            Some(s) if s.mode == 4 => Steer {
-                throttle: s.throttle + throttle,
-                turn: s.turn + turn,
-                ..s
-            },
-            _ => Steer {
-                mode: 4,
-                throttle,
-                turn,
-                ..Steer::NONE
-            },
-        };
-        self.set_steer(writer, id, s)
     }
 
     // Random numbers.

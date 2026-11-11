@@ -1,7 +1,6 @@
 //! The bodies as the physics step sees them: a mirror of the body
-//! components (`Transform`, `Body`, `Collider`, `Velocity`, `Character`,
-//! `Tags`, `Facing`, `Steer`), one slot per body, kept in sync with the
-//! store page by page. A page whose rows and columns kept their stamps since
+//! components (`Transform`, `Body`, `Collider`, `Velocity`, `Character`),
+//! one slot per body, kept in sync with the store page by page. A page whose rows and columns kept their stamps since
 //! the last step is not read again, so a world at rest costs its step
 //! little more than walking the bodies; after the step only the bodies the
 //! step may move (characters and sensors, and any slot an engine moved) are
@@ -10,19 +9,16 @@
 
 use alloc::vec::Vec;
 
-use viso_math::{Vec2, Vec3};
+use viso_math::Vec3;
 
-use super::components::{
-    Body, Character, Collider, Facing, GlobalTransform, Parent, Tags, Transform, Velocity,
-};
-use super::{BodyKind, EntityId, FORWARD, Ids, SKIN, STEP_UP};
-use crate::kit::steer::{Control, Routes, Steer};
+use super::components::{Body, Character, Collider, GlobalTransform, Parent, Transform, Velocity};
+use super::{BodyKind, EntityId, Ids, SKIN, STEP_UP};
 use crate::storage::{
     Activities, Activity, Component, ComponentId, Stamp, Store, TableId, TableView,
 };
 
 /// The columns a page's sync compares the stamps of, in this order.
-const COLUMNS: usize = 10;
+const COLUMNS: usize = 7;
 /// The stamp of a column a table lacks.
 const ABSENT: Stamp = Stamp(u64::MAX);
 /// No body: an entity slot without one.
@@ -46,7 +42,6 @@ pub(crate) struct Bodies {
     pub(crate) ids: Vec<EntityId>,
     pub(crate) alive: Vec<bool>,
     pub(crate) kind: Vec<BodyKind>,
-    pub(crate) tags: Vec<u64>,
     pub(crate) half: Vec<[f32; 3]>,
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) vel: Vec<[f32; 3]>,
@@ -57,13 +52,8 @@ pub(crate) struct Bodies {
     /// The `walk` (x, z) and `jump` (y) the step consumes.
     pub(crate) push: Vec<[f32; 3]>,
     pub(crate) floor: Vec<bool>,
-    pub(crate) facing: Vec<[f32; 2]>,
-    pub(crate) control: Vec<Control>,
-    /// Whether the body holds a `Character`, `Velocity`, `Facing`, `Steer`.
-    pub(crate) has: Vec<[bool; 4]>,
-    /// Whether the body's `Steer` may differ from its `control`: loaded as
-    /// another, or the control is one a step changes.
-    restless: Vec<bool>,
+    /// Whether the body holds a `Character`, a `Velocity`.
+    pub(crate) has: Vec<[bool; 2]>,
     /// Whether the body is a child, which follows its parent: it stands at
     /// its `GlobalTransform`, and no step moves it.
     pub(crate) follower: Vec<bool>,
@@ -82,8 +72,6 @@ pub(crate) struct Bodies {
     /// The bodies that are not blocks, followers too, in query order: what
     /// a step walks.
     pub(crate) active: Vec<u32>,
-    /// The bodies with a tag, in query order: what a chase looks among.
-    pub(crate) tagged: Vec<u32>,
     /// Bumped whenever `order` or a body's kind changes: an engine keeps
     /// what it derives from the order and the kinds (each body's rank, the
     /// movers' grid) until then.
@@ -129,9 +117,6 @@ fn stamps(table: &TableView<'_>, ids: Ids, p: usize) -> [Stamp; COLUMNS] {
         ids.collider,
         ids.velocity,
         ids.character,
-        ids.tags,
-        ids.facing,
-        ids.steer,
         ids.parent,
         ids.global,
     ];
@@ -169,7 +154,6 @@ impl Bodies {
                 self.ids.push(id);
                 self.alive.push(false);
                 self.kind.push(BodyKind::Character);
-                self.tags.push(0);
                 self.half.push([0.0; 3]);
                 self.pos.push([0.0; 3]);
                 self.vel.push([0.0; 3]);
@@ -177,10 +161,7 @@ impl Bodies {
                 self.one_way.push(false);
                 self.push.push([0.0; 3]);
                 self.floor.push(false);
-                self.facing.push(FORWARD);
-                self.control.push(Control::None);
-                self.has.push([false; 4]);
-                self.restless.push(false);
+                self.has.push([false; 2]);
                 self.follower.push(false);
                 self.place.push((0, 0));
                 self.seen.push(0);
@@ -193,7 +174,6 @@ impl Bodies {
         self.alive[s] = true;
         // A place no block holds, so a new block counts as a change.
         self.pos[s] = [f32::NAN; 3];
-        self.control[s] = Control::None;
         self.index[id.index() as usize] = b;
         b
     }
@@ -205,7 +185,6 @@ impl Bodies {
             self.changed_blocks.push(b);
         }
         self.alive[s] = false;
-        self.control[s] = Control::None;
         let e = self.ids[s].index() as usize;
         if self.index.get(e) == Some(&b) {
             self.index[e] = NONE;
@@ -246,7 +225,6 @@ impl Bodies {
         self.tables.clear();
         self.tables
             .extend(store.matching(&[ids.transform, ids.body, ids.collider], &[]));
-        let routes = store.resource::<Routes>();
         let old = core::mem::take(&mut self.pages);
         let tables = core::mem::take(&mut self.tables);
         self.next_order.clear();
@@ -378,9 +356,7 @@ impl Bodies {
                             }
                         }
                         if o.cols != cols {
-                            kinds |= self.load_page(&table, p, from, routes);
-                            // The tags column (index 5) moved: retag.
-                            kinds |= o.cols[5] != cols[5];
+                            kinds |= self.load_page(&table, p, from);
                         }
                     }
                     _ => {
@@ -399,7 +375,7 @@ impl Bodies {
                             self.place[b as usize] = (pk, r as u32);
                             self.next_order.push(b);
                         }
-                        self.load_page(&table, p, from, routes);
+                        self.load_page(&table, p, from);
                         // Read again, its blocks may stand elsewhere in
                         // the order.
                         for &b in &self.next_order[from as usize..] {
@@ -453,7 +429,6 @@ impl Bodies {
             self.order_epoch = self.order_epoch.wrapping_add(1);
             self.movers.clear();
             self.active.clear();
-            self.tagged.clear();
             for &b in &self.order {
                 let s = b as usize;
                 let dormant = activity.is_some_and(|a| {
@@ -466,9 +441,6 @@ impl Bodies {
                         self.movers.push(b);
                     }
                 }
-                if self.tags[s] != 0 {
-                    self.tagged.push(b);
-                }
             }
         }
         self.synced = true;
@@ -480,22 +452,13 @@ impl Bodies {
 
     /// Reads page `p`'s bodies, whose slots are `next_order[from..]`;
     /// whether a body's kind changed.
-    fn load_page(
-        &mut self,
-        table: &TableView<'_>,
-        p: usize,
-        from: u32,
-        routes: Option<&Routes>,
-    ) -> bool {
+    fn load_page(&mut self, table: &TableView<'_>, p: usize, from: u32) -> bool {
         let n = table.page_len(p);
         let transform = table.column::<Transform>(p).unwrap_or_default();
         let body = table.column::<Body>(p).unwrap_or_default();
         let collider = table.column::<Collider>(p).unwrap_or_default();
         let velocity = table.column::<Velocity>(p);
         let character = table.column::<Character>(p);
-        let tags = table.column::<Tags>(p);
-        let facing = table.column::<Facing>(p);
-        let steer = table.column::<Steer>(p);
         let parent = table.column::<Parent>(p);
         let global = table.column::<GlobalTransform>(p);
         let mut kinds = false;
@@ -524,7 +487,6 @@ impl Bodies {
             self.follower[s] = follower;
             self.pos[s] = pos;
             self.half[s] = half;
-            self.tags[s] = tags.map_or(0, |t| t[r].bits);
             self.vel[s] = velocity.map_or([0.0; 3], |v| v[r].linear.to_array());
             self.friction[s] = collider[r].friction;
             self.one_way[s] = one_way;
@@ -534,24 +496,14 @@ impl Bodies {
             });
             self.push[s] = push;
             self.floor[s] = floor;
-            self.facing[s] = facing.map_or(FORWARD, |f| [f[r].dir.x, f[r].dir.y]);
-            self.control[s] = steer
-                .and_then(|st| Control::from_steer(&st[r], routes))
-                .unwrap_or(Control::None);
-            self.restless[s] = steer.is_some_and(|st| st[r] != self.control[s].to_steer());
-            self.has[s] = [
-                character.is_some(),
-                velocity.is_some(),
-                facing.is_some(),
-                steer.is_some(),
-            ];
+            self.has[s] = [character.is_some(), velocity.is_some()];
         }
         kinds
     }
 
     /// Writes back what the step changed, in place: the moved bodies'
     /// `Transform` and `Velocity`, each character's floor contact and
-    /// consumed `walk` and `jump`, the facings and steering, and the
+    /// consumed `walk` and `jump`, and the
     /// contacts. Only the movers and the bodies the engine touched are
     /// compared; the pages written take their new stamps, so the next sync
     /// does not read them again.
@@ -568,7 +520,7 @@ impl Bodies {
             let page = self.pages[pk as usize];
             let (t, p, r) = (page.table, page.page as usize, r as usize);
             let id = self.ids[s];
-            let [has_character, has_velocity, has_facing, has_steer] = self.has[s];
+            let [has_character, has_velocity] = self.has[s];
             let mut wrote = false;
             let pos = Vec3::from_array(self.pos[s]);
             let placed = !self.follower[s];
@@ -599,25 +551,6 @@ impl Bodies {
                         c.jump = 0.0;
                         c.on_floor = floor;
                     });
-                    wrote = true;
-                }
-            }
-            if has_facing {
-                let dir = Vec2::new(self.facing[s][0], self.facing[s][1]);
-                if read::<Facing>(store, ids.facing, t, p, r).is_some_and(|c| c.dir != dir) {
-                    write(store, ids.facing, (t, p, r), id, |c: &mut Facing| {
-                        c.dir = dir
-                    });
-                    wrote = true;
-                }
-            }
-            // A step changes only a wanderer's, a patrol's or a vehicle's.
-            let changing = !matches!(self.control[s], Control::None | Control::Chase(_));
-            if has_steer && (changing || self.restless[s]) {
-                self.restless[s] = false;
-                let steer = self.control[s].to_steer();
-                if read::<Steer>(store, ids.steer, t, p, r).is_some_and(|c| c != steer) {
-                    write(store, ids.steer, (t, p, r), id, |c: &mut Steer| *c = steer);
                     wrote = true;
                 }
             }

@@ -528,7 +528,6 @@ fn reference_step(
             }
         }
     }
-    super::kit::steer::settle(b, &order);
     let mut now = Vec::new();
     for (i, &a) in order.iter().enumerate() {
         if b.kind[a as usize] != BodyKind::Character {

@@ -474,6 +474,15 @@ impl Scheduler {
             epoch: 0,
             query_calls: 0,
         };
+        // The kit's behaviors: plain systems over `walk`, whatever engine
+        // steps the world.
+        let mut inits = Vec::new();
+        crate::kit::steer::install(&mut PluginBuild {
+            systems: &mut game.systems,
+            inits: &mut inits,
+            physics: &mut None,
+        });
+        game.world.add_inits(&inits);
         game.load_settings();
         Ok(game)
     }

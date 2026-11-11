@@ -1,24 +1,31 @@
-//! What steers a character between ticks: a behavior (wander, chase,
-//! patrol) or a driver (a vehicle). Each lowers to an ordinary `walk`: the
-//! step adds the steering of every controlled character, computed from the
-//! committed positions before anything moves, in allocation order, to the
-//! `walk` its systems committed.
+//! The kit's behaviors: what steers a character besides its own systems
+//! (wander, chase, patrol) and a driver (a vehicle). Each lowers to an
+//! ordinary `walk`: a `PrePhysics` system adds the steering of every
+//! controlled character, computed from the committed positions, to the
+//! `walk` its systems committed, so any engine that walks characters steps
+//! them the same; a `PostPhysics` system turns each character to face where
+//! it moved, a vehicle along its heading. No engine knows them.
 //!
 //! All of it is single-precision IEEE arithmetic without fused operations and
 //! without host transcendentals (a vehicle turns through a polynomial), and a
-//! wandering character draws its goals from the world's seeded random
-//! source, so steering replays bit for bit on every target.
+//! wanderer draws its goals from a hash of its id and the tick, so steering
+//! replays bit for bit on every target and no character's draw depends on
+//! another's.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
-use super::super::world::{Bodies, BodyKind};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::codec::{read_list, write_list};
+use viso_behavior::native::NativeError;
 use viso_ende::{Decoder, Encoder};
-use viso_math::Vec3;
+use viso_math::{Vec2, Vec3};
+
+use crate::plugin::PluginBuild;
+use crate::schedule::{PostPhysics, PrePhysics, Query, Res, Run, With};
+use crate::scheduler::FixedTime;
+use crate::world::{Character, EntityId, FORWARD, Facing, GameWorld, Tags, Transform, Velocity};
 
 /// How near its goal a steered character counts as there, in metres.
 pub(crate) const ARRIVE: f32 = 0.1;
@@ -51,7 +58,6 @@ pub(crate) enum Control {
     Wander(Wander),
     Chase(Chase),
     Patrol(Patrol),
-    Vehicle(Vehicle),
 }
 
 /// Wandering around a home point: walk to a random point within `range`,
@@ -87,14 +93,12 @@ pub(crate) struct Patrol {
     pub(crate) next: u32,
 }
 
-/// A driven vehicle: its speed along its facing, and the throttle and steer
-/// committed for the next step, each summed and then clamped to `[-1, 1]`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) struct Vehicle {
-    pub(crate) speed: f32,
-    pub(crate) throttle: f32,
-    pub(crate) steer: f32,
-}
+/// The modes of a [`Steer`].
+const NONE: u32 = 0;
+const WANDER: u32 = 1;
+const CHASE: u32 = 2;
+const PATROL: u32 = 3;
+const VEHICLE: u32 = 4;
 
 impl Control {
     /// Takes it on at `at`, where the body stands when the command commits:
@@ -117,7 +121,7 @@ impl Control {
         match self {
             Control::None => {}
             Control::Wander(w) => {
-                s.mode = 1;
+                s.mode = WANDER;
                 s.home = Vec3::from_array(w.home);
                 s.goal = Vec3::from_array(w.goal);
                 s.range = w.range;
@@ -126,64 +130,19 @@ impl Control {
                 s.wait = w.wait;
             }
             Control::Chase(c) => {
-                s.mode = 2;
+                s.mode = CHASE;
                 s.tags = c.tags;
                 s.range = c.range;
                 s.speed = c.speed;
             }
             Control::Patrol(p) => {
-                s.mode = 3;
+                s.mode = PATROL;
                 s.route = p.id;
                 s.next = p.next;
                 s.speed = p.speed;
             }
-            Control::Vehicle(v) => {
-                s.mode = 4;
-                s.drive = v.speed;
-                s.throttle = v.throttle;
-                s.turn = v.steer;
-            }
         }
         s
-    }
-
-    /// What `s` holds, its patrol route in `routes`; `None` when it names
-    /// no mode or route there.
-    pub(crate) fn from_steer(s: &Steer, routes: Option<&Routes>) -> Option<Control> {
-        Some(match s.mode {
-            0 => Control::None,
-            1 => Control::Wander(Wander {
-                home: s.home.to_array(),
-                range: s.range,
-                speed: s.speed,
-                pause: s.pause,
-                goal: s.goal.to_array(),
-                wait: s.wait,
-            }),
-            2 => Control::Chase(Chase {
-                tags: s.tags,
-                range: s.range,
-                speed: s.speed,
-            }),
-            3 => {
-                let route = routes?.0.get(s.route as usize)?.clone();
-                if s.next as usize >= route.len().max(1) {
-                    return None;
-                }
-                Control::Patrol(Patrol {
-                    route,
-                    id: s.route,
-                    speed: s.speed,
-                    next: s.next,
-                })
-            }
-            4 => Control::Vehicle(Vehicle {
-                speed: s.drive,
-                throttle: s.throttle,
-                steer: s.turn,
-            }),
-            _ => return None,
-        })
     }
 }
 
@@ -191,7 +150,8 @@ crate::component! {
     "viso::game::kit::Steer",
     /// What steers a character besides its systems' `walk`: a mode (0
     /// none, 1 wander, 2 chase, 3 patrol, 4 vehicle) and its fields; a
-    /// patrol's route is the world's [`Routes`] entry `route`.
+    /// patrol's route is the world's [`Routes`] entry `route`, a vehicle
+    /// heads along `heading`.
     pub struct Steer {
         pub mode: u32,
         pub next: u32,
@@ -205,7 +165,7 @@ crate::component! {
         pub route: u32,
         pub throttle: f32,
         pub turn: f32,
-        pub drive: f32
+        pub heading: Vec2
     }
 }
 
@@ -224,7 +184,7 @@ impl Steer {
         route: 0,
         throttle: 0.0,
         turn: 0.0,
-        drive: 0.0,
+        heading: Vec2::new(FORWARD[0], FORWARD[1]),
     };
 }
 
@@ -280,120 +240,217 @@ impl crate::storage::Resource for Routes {
     }
 }
 
-/// Adds the steering of every controlled character among `movers` to its
-/// committed `walk`, for a step of `dt` seconds, drawing from `rng`; a chase
-/// looks among the `tagged` bodies only. Every steering reads the positions
-/// before the step moved anything.
-pub(crate) fn steer(b: &mut Bodies, movers: &[u32], tagged: &[u32], dt: f32, rng: &Cell<u64>) {
-    for &slot in movers {
-        let s = slot as usize;
-        if b.kind[s] != BodyKind::Character || b.control[s] == Control::None {
+/// Registers the behaviors into every game: their component, the patrol
+/// routes, and the systems that steer and face.
+pub(crate) fn install(game: &mut PluginBuild<'_>) {
+    game.component::<Steer>()
+        .resource(Routes::default())
+        .add_systems(PrePhysics, steer)
+        .add_systems(PostPhysics, face);
+}
+
+/// Adds the steering of every controlled character to its committed
+/// `walk`, for a step of the tick's seconds. Every steering reads the
+/// positions the tick's systems committed, before anything moves.
+fn steer(
+    mut movers: Query<(EntityId, &Transform, &Velocity, &mut Character, &mut Steer)>,
+    targets: Query<(EntityId, &Transform, &Tags)>,
+    routes: Res<Routes>,
+    time: Res<FixedTime>,
+    run: Run,
+) {
+    let dt = time.dt as f32;
+    for (id, t, v, mut c, mut s) in movers.iter_mut() {
+        if s.mode == NONE {
             continue;
         }
-        let mut control = core::mem::take(&mut b.control[s]);
-        let at = b.pos[s];
-        let walk = match &mut control {
-            Control::None => [0.0; 2],
-            Control::Wander(w) => {
-                if planar(at, w.goal) > ARRIVE {
-                    toward(at, w.goal, w.speed, dt)
-                } else if w.wait > 0 {
-                    w.wait -= 1;
+        let at = t.at.to_array();
+        let mut next = *s;
+        let walk = match next.mode {
+            WANDER => {
+                if planar(at, next.goal.to_array()) > ARRIVE {
+                    toward(at, next.goal.to_array(), next.speed, dt)
+                } else if next.wait > 0 {
+                    next.wait -= 1;
                     [0.0; 2]
                 } else {
-                    w.goal = pick(w.home, w.range, rng);
-                    w.wait = w.pause;
-                    toward(at, w.goal, w.speed, dt)
+                    let goal = pick(next.home.to_array(), next.range, id, run.tick);
+                    next.goal = Vec3::from_array(goal);
+                    next.wait = next.pause;
+                    toward(at, goal, next.speed, dt)
                 }
             }
-            Control::Chase(c) => {
-                let mut nearest: Option<(f32, [f32; 3])> = None;
-                for &other in tagged {
-                    let o = other as usize;
-                    if o == s || b.tags[o] & c.tags == 0 {
+            CHASE => {
+                // The nearest, the lower id on a tie, so the order the
+                // targets come in changes nothing.
+                let mut nearest: Option<(f32, EntityId, [f32; 3])> = None;
+                for (other, o, tags) in targets.iter() {
+                    if other == id || tags.bits & next.tags == 0 {
                         continue;
                     }
-                    let d = planar(at, b.pos[o]);
-                    if d <= c.range && nearest.is_none_or(|(best, _)| d < best) {
-                        nearest = Some((d, b.pos[o]));
+                    let to = o.at.to_array();
+                    let d = planar(at, to);
+                    let nearer =
+                        nearest.is_none_or(|(best, by, _)| d < best || (d == best && other < by));
+                    if d <= next.range && nearer {
+                        nearest = Some((d, other, to));
                     }
                 }
-                nearest.map_or([0.0; 2], |(_, to)| toward(at, to, c.speed, dt))
+                nearest.map_or([0.0; 2], |(_, _, to)| toward(at, to, next.speed, dt))
             }
-            Control::Patrol(p) => {
-                if p.route.is_empty() {
-                    [0.0; 2]
-                } else {
-                    if planar(at, p.route[p.next as usize]) <= ARRIVE {
-                        p.next = (p.next + 1) % p.route.len() as u32;
+            PATROL => match routes.0.get(next.route as usize) {
+                Some(route) if !route.is_empty() => {
+                    let mut k = next.next as usize % route.len();
+                    if planar(at, route[k]) <= ARRIVE {
+                        k = (k + 1) % route.len();
                     }
-                    toward(at, p.route[p.next as usize], p.speed, dt)
+                    next.next = k as u32;
+                    toward(at, route[k], next.speed, dt)
                 }
+                _ => [0.0; 2],
+            },
+            VEHICLE => {
+                let mut heading = [next.heading.x, next.heading.y];
+                let lin = v.linear.to_array();
+                let speed = lin[0] * heading[0] + lin[2] * heading[1];
+                let (throttle, turn) = (next.throttle, next.turn);
+                (next.throttle, next.turn) = (0.0, 0.0);
+                let walk = drive(speed, throttle, turn, &mut heading, dt);
+                next.heading = Vec2::new(heading[0], heading[1]);
+                walk
             }
-            Control::Vehicle(v) => drive(v, &mut b.facing[s], dt),
+            _ => [0.0; 2],
         };
-        b.control[s] = control;
-        b.push[s][0] += walk[0];
-        b.push[s][2] += walk[1];
+        if next != *s {
+            *s = next;
+        }
+        if walk != [0.0; 2] {
+            c.walk.x += walk[0];
+            c.walk.z += walk[1];
+        }
     }
 }
 
-/// After the step moved every character: a walking one faces where it
-/// moved, and a vehicle keeps the part of its speed along its facing that
-/// the blocks let through.
-pub(crate) fn settle(b: &mut Bodies, movers: &[u32]) {
-    for &slot in movers {
-        let s = slot as usize;
-        if b.kind[s] != BodyKind::Character {
-            continue;
-        }
-        let [x, _, z] = b.vel[s];
-        match &mut b.control[s] {
-            Control::Vehicle(v) => {
-                let [fx, fz] = b.facing[s];
-                v.speed = x * fx + z * fz;
-            }
+/// After the step moved every character: a vehicle faces its heading, and
+/// any other character that moved faces where it moved.
+fn face(
+    mut faces: Query<(EntityId, &Velocity, &mut Facing), With<Character>>,
+    steers: Query<&Steer>,
+) {
+    for (id, v, mut f) in faces.iter_mut() {
+        let dir = match steers.get(id) {
+            Some(s) if s.mode == VEHICLE => s.heading,
             _ => {
+                let [x, _, z] = v.linear.to_array();
                 let square = x * x + z * z;
-                if square > 1e-8 {
-                    let length = square.sqrt();
-                    b.facing[s] = [x / length, z / length];
+                if square <= 1e-8 {
+                    continue;
                 }
+                let length = square.sqrt();
+                Vec2::new(x / length, z / length)
             }
+        };
+        if f.dir != dir {
+            f.dir = dir;
         }
     }
 }
 
-/// Integrates a vehicle's throttle and steer over `dt`, turning `facing`;
-/// returns its `walk`.
-fn drive(v: &mut Vehicle, facing: &mut [f32; 2], dt: f32) -> [f32; 2] {
-    let throttle = clamp_unit(core::mem::take(&mut v.throttle));
-    let steer = clamp_unit(core::mem::take(&mut v.steer));
+/// A vehicle going `speed` along `heading`, its `throttle` and `steer`
+/// integrated over `dt`, turning `heading`: its `walk`.
+fn drive(speed: f32, throttle: f32, steer: f32, heading: &mut [f32; 2], dt: f32) -> [f32; 2] {
+    let throttle = clamp_unit(throttle);
+    let steer = clamp_unit(steer);
+    let mut speed = if speed.is_finite() { speed } else { 0.0 };
     if throttle != 0.0 {
-        let rate = if throttle * v.speed < 0.0 {
-            BRAKE
-        } else {
-            ACCEL
-        };
-        v.speed += throttle * rate * dt;
+        let rate = if throttle * speed < 0.0 { BRAKE } else { ACCEL };
+        speed += throttle * rate * dt;
     } else {
         let drop = COAST * dt;
-        v.speed = if v.speed > drop {
-            v.speed - drop
-        } else if v.speed < -drop {
-            v.speed + drop
+        speed = if speed > drop {
+            speed - drop
+        } else if speed < -drop {
+            speed + drop
         } else {
             0.0
         };
     }
-    v.speed = v.speed.clamp(-REVERSE_SPEED, TOP_SPEED);
-    if steer != 0.0 && v.speed != 0.0 {
-        let authority = (v.speed.abs() / STEER_PEAK).min(1.0);
+    speed = speed.clamp(-REVERSE_SPEED, TOP_SPEED);
+    if steer != 0.0 && speed != 0.0 {
+        let authority = (speed.abs() / STEER_PEAK).min(1.0);
         let turn = steer * STEER_RATE * authority * dt;
-        let turn = if v.speed < 0.0 { -turn } else { turn };
-        *facing = rotate(*facing, turn.clamp(-MAX_TURN, MAX_TURN));
+        let turn = if speed < 0.0 { -turn } else { turn };
+        *heading = rotate(*heading, turn.clamp(-MAX_TURN, MAX_TURN));
     }
-    [facing[0] * v.speed, facing[1] * v.speed]
+    [heading[0] * speed, heading[1] * speed]
+}
+
+impl GameWorld {
+    /// Steers `id` by `control` from now on, or stops one steering it: a
+    /// wanderer's home is where it stands as the hook commits.
+    pub(crate) fn control(&self, id: EntityId, control: Control) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        let Some(at) = self.placed(writer, id) else {
+            self.skip();
+            return Ok(());
+        };
+        let mut control = control.anchored(at.to_array());
+        if let Control::Patrol(p) = &mut control {
+            // A route already held is found without a write, so the routes
+            // are not copied out of the revisions sharing them.
+            let held = self
+                .store()
+                .resource::<Routes>()
+                .and_then(|r| r.find(&p.route));
+            p.id = match held {
+                Some(id) => id,
+                None => {
+                    let mut id = 0;
+                    self.update_resource::<Routes>(|r| id = r.intern(&p.route))?;
+                    id
+                }
+            };
+        }
+        self.set_steer(writer, id, control.to_steer())
+    }
+
+    /// Adds a vehicle's throttle and steer to `id`, making it one heading
+    /// the way it faces.
+    pub(crate) fn drive(&self, id: EntityId, throttle: f32, steer: f32) -> Result<(), NativeError> {
+        let writer = self.writer()?;
+        if self.placed(writer, id).is_none() {
+            self.skip();
+            return Ok(());
+        }
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (throttle, turn) = (finite(throttle), finite(steer));
+        let s = match self.part_of::<Steer>(writer, id) {
+            Some(s) if s.mode == VEHICLE => Steer {
+                throttle: s.throttle + throttle,
+                turn: s.turn + turn,
+                ..s
+            },
+            _ => Steer {
+                mode: VEHICLE,
+                throttle,
+                turn,
+                heading: self
+                    .part_of::<Facing>(writer, id)
+                    .map_or(Steer::NONE.heading, |f| f.dir),
+                ..Steer::NONE
+            },
+        };
+        self.set_steer(writer, id, s)
+    }
+
+    /// Sets `id`'s `Steer` to `steer`: in place if it holds one and no
+    /// command of this hook gives it another, else at the commit.
+    fn set_steer(&self, writer: usize, id: EntityId, steer: Steer) -> Result<(), NativeError> {
+        let Some(c) = self.store().component::<Steer>() else {
+            return Err(NativeError::new("the kit's behaviors are not installed"));
+        };
+        self.set_part(writer, id, c, steer)
+    }
 }
 
 /// `[-1, 1]`, a non-finite input counting as 0.
@@ -444,18 +501,28 @@ fn toward(at: [f32; 3], to: [f32; 3], speed: f32, dt: f32) -> [f32; 2] {
     [dx / distance * speed, dz / distance * speed]
 }
 
-/// A uniform point within `range` of `home` on the ground plane, by
-/// rejection: no transcendental, so every target draws the same point.
-fn pick(home: [f32; 3], range: f32, rng: &Cell<u64>) -> [f32; 3] {
-    let unit =
-        |rng: &Cell<u64>| (super::super::world::draw(rng) >> 40) as f32 / (1u32 << 24) as f32;
-    for _ in 0..16 {
-        let (x, z) = (unit(rng) * 2.0 - 1.0, unit(rng) * 2.0 - 1.0);
+/// A uniform point within `range` of `home` on the ground plane, drawn for
+/// `id` at `tick` by rejection: no transcendental, so every target draws
+/// the same point.
+fn pick(home: [f32; 3], range: f32, id: EntityId, tick: u64) -> [f32; 3] {
+    let seed = (u64::from(id.index()) << 32 | u64::from(id.generation()))
+        ^ tick.wrapping_mul(0xd6e8_feb8_6659_fd93);
+    let unit = |n: u64| (mix(seed, n) >> 40) as f32 / (1u32 << 24) as f32;
+    for k in 0..16 {
+        let (x, z) = (unit(2 * k) * 2.0 - 1.0, unit(2 * k + 1) * 2.0 - 1.0);
         if x * x + z * z <= 1.0 {
             return [home[0] + x * range, home[1], home[2] + z * range];
         }
     }
     home
+}
+
+/// 64 bits from `seed` and `n`: splitmix64.
+fn mix(seed: u64, n: u64) -> u64 {
+    let mut z = seed ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 #[cfg(test)]
@@ -482,70 +549,65 @@ mod tests {
 
     #[test]
     fn a_vehicle_accelerates_brakes_and_coasts_to_rest() {
-        let (mut v, mut facing) = (Vehicle::default(), [0.0, -1.0]);
+        let (mut speed, mut facing) = (0.0, [0.0, -1.0]);
+        let step = |throttle: f32, speed: &mut f32, facing: &mut [f32; 2]| {
+            let walk = drive(*speed, throttle, 0.0, facing, 1.0 / 60.0);
+            *speed = walk[0] * facing[0] + walk[1] * facing[1];
+        };
         for _ in 0..60 {
-            v.throttle = 1.0;
-            drive(&mut v, &mut facing, 1.0 / 60.0);
+            step(1.0, &mut speed, &mut facing);
         }
-        assert!((v.speed - 14.0).abs() < 1e-3, "{}", v.speed);
-        v.throttle = -1.0;
-        drive(&mut v, &mut facing, 1.0 / 60.0);
-        assert!(v.speed < 14.0 - 28.0 / 60.0 + 1e-3);
+        assert!((speed - 14.0).abs() < 1e-3, "{speed}");
+        step(-1.0, &mut speed, &mut facing);
+        assert!(speed < 14.0 - 28.0 / 60.0 + 1e-3);
         for _ in 0..240 {
-            drive(&mut v, &mut facing, 1.0 / 60.0);
+            step(0.0, &mut speed, &mut facing);
         }
-        assert_eq!(v.speed, 0.0);
+        assert_eq!(speed, 0.0);
         assert_eq!(facing, [0.0, -1.0]);
     }
 
     #[test]
-    fn every_control_round_trips_its_component() {
+    fn every_control_names_its_mode_and_the_routes_save() {
         let route: Arc<[[f32; 3]]> = vec![[0.0; 3], [4.0, 0.0, 0.0]].into();
         let mut routes = Routes::default();
         let id = routes.intern(&route);
         assert_eq!(routes.intern(&route.iter().copied().collect()), id);
-        let controls = [
-            Control::None,
-            Control::Wander(Wander {
-                home: [1.0, 2.0, 3.0],
-                range: 4.0,
-                speed: 2.0,
-                pause: 30,
-                goal: [0.5, 2.0, -1.0],
-                wait: 7,
-            }),
-            Control::Chase(Chase {
-                tags: 0b101,
-                range: 9.0,
-                speed: 3.5,
-            }),
-            Control::Patrol(Patrol {
-                route,
-                id,
-                speed: 2.0,
-                next: 1,
-            }),
-            Control::Vehicle(Vehicle {
-                speed: -2.0,
-                throttle: 0.5,
-                steer: -1.0,
-            }),
-        ];
-        for control in controls {
-            let steer = control.to_steer();
-            assert_eq!(Control::from_steer(&steer, Some(&routes)), Some(control));
-        }
+        let wander = Control::Wander(Wander {
+            home: [0.0; 3],
+            range: 4.0,
+            speed: 2.0,
+            pause: 30,
+            goal: [0.0; 3],
+            wait: 7,
+        })
+        .anchored([1.0, 2.0, 3.0])
+        .to_steer();
+        assert_eq!(
+            (wander.mode, wander.home, wander.wait),
+            (WANDER, Vec3::new(1.0, 2.0, 3.0), 0)
+        );
+        let chase = Control::Chase(Chase {
+            tags: 0b101,
+            range: 9.0,
+            speed: 3.5,
+        })
+        .to_steer();
+        assert_eq!((chase.mode, chase.tags), (CHASE, 0b101));
+        let patrol = Control::Patrol(Patrol {
+            route,
+            id,
+            speed: 2.0,
+            next: 1,
+        })
+        .to_steer();
+        assert_eq!((patrol.mode, patrol.route, patrol.next), (PATROL, id, 1));
+        assert_eq!(Control::None.to_steer(), Steer::NONE);
         let mut bytes = Vec::new();
         assert!(crate::storage::Resource::save(&routes, &mut bytes));
         assert_eq!(
             <Routes as crate::storage::Resource>::load(&bytes),
             Some(routes)
         );
-        let stray = Steer {
-            mode: 3,
-            route: 9,
-            ..Steer::NONE
-        };
-        assert_eq!(Control::from_steer(&stray, None), None);
     }
 }
