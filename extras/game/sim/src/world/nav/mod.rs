@@ -234,7 +234,10 @@ type SolidsKey = (u64, u64, Vec<(u32, u32, u64, u64)>);
 #[derive(Default)]
 pub(crate) struct NavCache {
     shape: NavAgentShape,
+    /// The static cells' solids, then the block bodies'.
     solids: Vec<Solid>,
+    /// How many of `solids` the static cells give.
+    static_solids: usize,
     /// The solids reaching each tile, by index.
     by_tile: BTreeMap<(i32, i32), Vec<u32>>,
     /// What the solids were read from: the static cells' epoch, the
@@ -360,16 +363,25 @@ impl NavCache {
         {
             return;
         }
+        // The static cells' solids are read again only when they change: a
+        // restore or a block moving reads the blocks alone.
+        let statics_same = self.key.as_ref().is_some_and(|k| k.0 == epoch);
         self.key = Some((epoch, restores, pages));
         let r = self.shape.radius;
-        self.solids.clear();
         let mut terrain = Vec::new();
-        for cell in statics {
-            self.solids
-                .extend(baked::solids_of(&cell.data, |i| cell.removed.contains(i)));
-            if !cell.data.terrain.is_empty() {
-                terrain.push(cell.data.clone());
+        if statics_same {
+            self.solids.truncate(self.static_solids);
+            terrain.clone_from(&self.terrain);
+        } else {
+            self.solids.clear();
+            for cell in statics {
+                self.solids
+                    .extend(baked::solids_of(&cell.data, |i| cell.removed.contains(i)));
+                if !cell.data.terrain.is_empty() {
+                    terrain.push(cell.data.clone());
+                }
             }
+            self.static_solids = self.solids.len();
         }
         // The height tiles hashed again only when the cells holding them
         // change.

@@ -211,9 +211,13 @@ fn a_crowd_goes_through_a_gap_apart_and_replays_bit_for_bit() {
     // queue keep them near apart, through the gap too.
     assert!(closest > 0.45, "closest {closest}");
     let hash = game.snapshot().hash();
+    let built = game.world().nav_stats().tiles_built;
     game.restore(&saved);
     game.step(570);
     assert_eq!(game.snapshot().hash(), hash, "the same walk again");
+    // The tiles outlive the restore: the same blocks stand where they did.
+    let again = game.world().nav_stats().tiles_built;
+    assert_eq!(again, built, "tiles built again after the restore");
     let walked = game.world().nav_stats().walked;
     assert!(walked <= 2, "{walked} still walking");
 }
