@@ -12,7 +12,8 @@ use viso_behavior::{Budget, Module, NetModel, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
 use viso_game::{
-    ClientConfig, ClientSession, EntityId, Scheduler, ServerConfig, ServerSession, SessionError,
+    ClientConfig, ClientSession, EntityId, Interest, Scheduler, ServerConfig, ServerSession,
+    SessionError,
 };
 
 const DUEL: &str = r#"
@@ -52,6 +53,10 @@ export system Duel implements Startup + FixedUpdate {
 "#;
 
 fn module(net: NetModel) -> Rc<Module> {
+    module_of(DUEL, net)
+}
+
+fn module_of(source: &str, net: NetModel) -> Rc<Module> {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -63,7 +68,7 @@ fn module(net: NetModel) -> Rc<Module> {
         net,
         ..TargetProfile::default()
     };
-    let compiled = compile_file_for(DUEL, &origin, viso_game::natives(), profile);
+    let compiled = compile_file_for(source, &origin, viso_game::natives(), profile);
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
@@ -158,10 +163,13 @@ struct Net {
 
 impl Net {
     fn new(delay: u64, jitter: u64, loss: u64) -> Net {
-        let module = module(NetModel::Server);
-        let server = ServerSession::new(game(&module), ServerConfig::new(2)).expect("a server");
+        Net::of(&module(NetModel::Server), delay, jitter, loss)
+    }
+
+    fn of(module: &Rc<Module>, delay: u64, jitter: u64, loss: u64) -> Net {
+        let server = ServerSession::new(game(module), ServerConfig::new(2)).expect("a server");
         let clients = (0..2)
-            .map(|p| ClientSession::new(game(&module), ClientConfig::new(2, p)).expect("a client"))
+            .map(|p| ClientSession::new(game(module), ClientConfig::new(2, p)).expect("a client"))
             .collect();
         Net {
             server,
@@ -468,4 +476,46 @@ fn looking_back_keeps_the_recording_and_the_history() {
     server.rewound(now - 30, |_| ()).expect("kept");
     assert_eq!(server.game().history(), kept, "the history kept");
     assert!(server.game().recording());
+}
+
+/// The duel among a hundred crates, one every 32 m over 320 m.
+const CROWD: &str = r#"        heroes = [a, b];
+        for i in 0..10 {
+            for j in 0..10 {
+                let at = Vec3F32::new(i as F32 * 32.0f32 - 160.0f32, 0.5f32, j as F32 * 32.0f32 - 160.0f32);
+                cx.spawn(Bundle::block(Vec3F32::new(1.0f32, 1.0f32, 1.0f32)).at(at));
+            }
+        }"#;
+
+#[test]
+fn a_client_with_an_interest_is_sent_only_the_regions_near_it() {
+    let source = DUEL.replace("        heroes = [a, b];", CROWD);
+    let module = (*module_of(&source, NetModel::Server)).clone();
+    let module = Rc::new(module.with_cell_size(viso_behavior::CellSize::new(32.0)));
+    let mut net = Net::of(&module, 2, 0, 0);
+    let radius = 40.0;
+    net.server
+        .set_interest(0, Some(Interest::around([0.0, 0.0, 0.0], radius)));
+    for _ in 0..60 {
+        net.step();
+    }
+    let all = net.server.game().world().entities().len();
+    let near = net.clients[0].game().world().entities();
+    let whole = net.clients[1].game().world().entities().len();
+    assert_eq!(whole, all);
+    assert!(
+        near.len() >= 3 && near.len() < all / 4,
+        "{} of {all}",
+        near.len()
+    );
+    // What it holds is near where it looks, its heroes among it.
+    let world = net.clients[0].game().world();
+    for id in &near {
+        let at = world.position(*id).unwrap();
+        // A crate's cell reaches within the radius and a margin.
+        assert!(at.x.abs().max(at.z.abs()) < radius * 1.25 + 32.0, "{at:?}");
+    }
+    for hero in heroes(net.clients[0].game()) {
+        assert!(world.is_alive(hero));
+    }
 }

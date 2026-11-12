@@ -23,11 +23,18 @@
 //! an extra tick when they arrive late and holds one when they arrive too
 //! early.
 //!
+//! A client may be given an [interest](ServerSession::set_interest): its
+//! states then hold only the regions near where it looks, and the global
+//! one, so a large world costs each client what is around it. A region
+//! stays in until it is `margin` farther than `radius`, so one at the edge
+//! does not come and go each send. The client's world lacks the rest, which
+//! its prediction treats as gone until it comes near again.
+//!
 //! Packets are transport-agnostic and survive loss and reordering: a
 //! client's packet repeats every input the server has not acknowledged,
 //! and a state names the state it is a delta against.
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::vec;
@@ -78,6 +85,37 @@ impl ServerConfig {
     }
 }
 
+/// Where a client looks: the regions (cells of `[world] cell_size`) whose
+/// ground reaches within `radius` metres of `at` along `x` and `z` are in
+/// its states, with the global region; one already in stays until it is
+/// more than `radius + margin` away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interest {
+    pub at: [f32; 3],
+    pub radius: f32,
+    pub margin: f32,
+}
+
+impl Interest {
+    /// Within `radius` of `at`, kept a quarter of it farther.
+    pub fn around(at: [f32; 3], radius: f32) -> Interest {
+        Interest {
+            at,
+            radius,
+            margin: radius / 4.0,
+        }
+    }
+
+    /// How far the cell `(x, z)` of `size` metres is from where it looks.
+    fn distance(&self, size: f32, (x, z): (i32, i32)) -> f32 {
+        let axis = |v: f32, c: i32| {
+            let low = c as f32 * size;
+            (low - v).max(v - (low + size)).max(0.0)
+        };
+        axis(self.at[0], x).hypot(axis(self.at[2], z))
+    }
+}
+
 /// What a server session counted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerStats {
@@ -103,6 +141,11 @@ struct Seat {
     /// The end of the inputs the client has sent: how far its inputs
     /// reach, whether or not they came in time to run.
     heard: u64,
+    /// Where it looks, the regions its states hold and those states, oldest
+    /// first; none, it is sent every state whole.
+    interest: Option<Interest>,
+    regions: BTreeSet<u32>,
+    own: VecDeque<Sent>,
 }
 
 impl Seat {
@@ -113,11 +156,18 @@ impl Seat {
 }
 
 /// A state sent, and its blocks once a delta was made against it.
+#[derive(Clone)]
 struct Sent {
     tick: u64,
     bytes: Rc<[u8]>,
     /// Its pages and the bytes about them, which deltas line up by.
     segments: Rc<[Segment]>,
+}
+
+impl core::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Sent({}, {} bytes)", self.tick, self.bytes.len())
+    }
 }
 
 /// The authoritative side of a server session.
@@ -167,6 +217,9 @@ impl ServerSession {
             last: TickInput::default(),
             acked: None,
             heard: start,
+            interest: None,
+            regions: BTreeSet::new(),
+            own: VecDeque::new(),
         };
         let mut session = ServerSession {
             build: game.build(),
@@ -247,19 +300,70 @@ impl ServerSession {
         }
     }
 
-    /// Encodes the state at the current boundary as the latest sent.
+    /// Encodes the state at the current boundary as the latest sent, and
+    /// each client with an interest its own.
     fn keep_state(&mut self) {
-        let (bytes, segments) = self.game.snapshot().encode_segments();
+        let snapshot = self.game.snapshot();
+        let (bytes, segments) = snapshot.encode_segments();
+        let tick = self.tick();
+        let keep = (self.config.history / self.config.send_every).max(2) as usize;
         self.sent.push_back(Sent {
-            tick: self.tick(),
+            tick,
             bytes: bytes.into(),
             segments: segments.into(),
         });
         self.deltas.clear();
-        let keep = (self.config.history / self.config.send_every).max(2) as usize;
         while self.sent.len() > keep {
             self.sent.pop_front();
         }
+        let size = self.game.vm().module().cell_size().map(|c| c.get());
+        for seat in &mut self.seats {
+            let Some(interest) = seat.interest else {
+                continue;
+            };
+            let mut near = snapshot.clone();
+            if let Some(size) = size {
+                let kept = &seat.regions;
+                let wanted = |region: u32| match crate::storage::RegionGrid::cell(region) {
+                    None => true,
+                    Some(cell) => {
+                        let d = interest.distance(size, cell);
+                        let reach = if kept.contains(&region) {
+                            interest.radius + interest.margin
+                        } else {
+                            interest.radius
+                        };
+                        d <= reach
+                    }
+                };
+                seat.regions = near.keep_regions(wanted);
+            }
+            let (bytes, segments) = near.encode_segments();
+            seat.own.push_back(Sent {
+                tick,
+                bytes: bytes.into(),
+                segments: segments.into(),
+            });
+            while seat.own.len() > keep {
+                seat.own.pop_front();
+            }
+        }
+    }
+
+    /// Has `player`'s client sent only the regions near where it looks from
+    /// the next state on, or every region (`None`). What it acknowledged
+    /// before stays a base its deltas are made against while kept.
+    ///
+    /// # Panics
+    ///
+    /// If `player` is no player of the game.
+    pub fn set_interest(&mut self, player: u32, interest: Option<Interest>) {
+        let seat = &mut self.seats[player as usize];
+        if interest.is_none() {
+            seat.own.clear();
+            seat.regions.clear();
+        }
+        seat.interest = interest;
     }
 
     /// The packet for `player`'s client: the latest state as a delta against
@@ -270,19 +374,25 @@ impl ServerSession {
     /// If `player` is no player of the game.
     pub fn packet_for(&mut self, player: u32) -> Vec<u8> {
         let seat = &self.seats[player as usize];
-        let latest = self.sent.back().expect("a state is always kept");
+        // A client with an interest has states of its own; the others share.
+        let own = seat.interest.is_some() && !seat.own.is_empty();
+        let states = if own { &seat.own } else { &self.sent };
+        let latest = states.back().expect("a state is always kept");
         let (tick, state, segments) = (latest.tick, latest.bytes.clone(), latest.segments.clone());
         let base = seat
             .acked
-            .and_then(|a| self.sent.iter().position(|s| s.tick == a));
-        let base_tick = base.map_or(u64::MAX, |b| self.sent[b].tick);
-        let delta = match self.deltas.iter().find(|(t, _)| *t == base_tick) {
+            .and_then(|a| states.iter().position(|s| s.tick == a));
+        let base_tick = base.map_or(u64::MAX, |b| states[b].tick);
+        let shared = (!own)
+            .then(|| self.deltas.iter().find(|(t, _)| *t == base_tick))
+            .flatten();
+        let delta = match shared {
             Some((_, delta)) => delta.clone(),
             None => {
                 let mut enc = Encoder::new();
                 match base {
                     Some(b) => {
-                        let sent = &self.sent[b];
+                        let sent = &states[b];
                         delta::diff_segments(
                             &sent.bytes,
                             &sent.segments,
@@ -294,7 +404,9 @@ impl ServerSession {
                     None => delta::diff(&[], &state, &mut enc),
                 }
                 let delta: Rc<[u8]> = enc.into_bytes().into();
-                self.deltas.push((base_tick, delta.clone()));
+                if !own {
+                    self.deltas.push((base_tick, delta.clone()));
+                }
                 delta
             }
         };

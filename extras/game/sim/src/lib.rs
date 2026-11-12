@@ -166,7 +166,7 @@ pub use scheduler::{
     SETTINGS_KEYS, Scheduler, SystemFault,
 };
 pub use server::{
-    ClientConfig, ClientSession, ClientStats, ServerConfig, ServerSession, ServerStats,
+    ClientConfig, ClientSession, ClientStats, Interest, ServerConfig, ServerSession, ServerStats,
 };
 #[cfg(feature = "std")]
 pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};

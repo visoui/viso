@@ -13,6 +13,7 @@
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
@@ -226,6 +227,22 @@ impl GameSnapshot {
     /// [`encode`](Self::encode), cut into the [`Segment`]s its world's
     /// pages and the bytes about them make: what a delta against an earlier
     /// one lines up by.
+    /// Keeps only the rows of the regions `keep` wants (region 0, of no
+    /// cell, among them as it says): the others' are taken out, their
+    /// entities gone. The regions kept that hold rows.
+    pub(crate) fn keep_regions(&mut self, keep: impl Fn(u32) -> bool) -> BTreeSet<u32> {
+        let regions: Vec<u32> = self.world.regions_with_rows().collect();
+        let mut kept = BTreeSet::new();
+        for region in regions {
+            if keep(region) {
+                kept.insert(region);
+            } else {
+                drop(self.world.take_rows(Some(region)));
+            }
+        }
+        kept
+    }
+
     pub fn encode_segments(&self) -> (Vec<u8>, Vec<Segment>) {
         let mut enc = Encoder::new();
         ProtocolTag::current().encode(&mut enc);
