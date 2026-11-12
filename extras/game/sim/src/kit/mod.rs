@@ -644,43 +644,43 @@ static CAMERA_RIG_METHODS: [NativeFunction; 12] = [
     viso_behavior::native!(fn "third_person" |_cx, target: EntityId| -> CameraRig {
         Ok(CameraRig::third_person(target))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "follow" |_cx, target: EntityId| -> CameraRig {
         Ok(CameraRig::follow(target))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "top_down" |_cx, target: EntityId| -> CameraRig {
         Ok(CameraRig::top_down(target))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "fixed" |_cx, eye: Vec3, look: Vec3| -> CameraRig {
         Ok(CameraRig::fixed(eye, look))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "distance" |_cx, this: CameraRig, metres: f64| -> CameraRig {
         Ok(CameraRig { distance: amount("camera distance", metres)?, ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "height" |_cx, this: CameraRig, metres: f64| -> CameraRig {
         Ok(CameraRig { height: metres as f32, ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "pitch" |_cx, this: CameraRig, degrees: f64| -> CameraRig {
         Ok(CameraRig { pitch: (degrees as f32).clamp(-90.0, 90.0), ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "yaw" |_cx, this: CameraRig, degrees: f64| -> CameraRig {
         Ok(CameraRig { yaw: degrees as f32, ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "fov" |_cx, this: CameraRig, degrees: f64| -> CameraRig {
         Ok(CameraRig { fov: (degrees as f32).clamp(20.0, 120.0), ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "lag" |_cx, this: CameraRig, seconds: f64| -> CameraRig {
         Ok(CameraRig { lag: amount("camera lag", seconds)?, ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "ortho" |_cx, this: CameraRig, metres: f64| -> CameraRig {
         let height = amount("orthographic view height", metres)?;
         if height == 0.0 {
@@ -690,11 +690,11 @@ static CAMERA_RIG_METHODS: [NativeFunction; 12] = [
         }
         Ok(CameraRig { ortho: height, ..this })
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "flat" |_cx, this: CameraRig| -> CameraRig {
         Ok(CameraRig { flat: true, ..this })
     })
-    .deterministic(),
+    .pure(),
 ];
 
 static TERRAIN_METHODS: [NativeFunction; 8] = [
@@ -707,26 +707,26 @@ static TERRAIN_METHODS: [NativeFunction; 8] = [
     viso_behavior::native!(fn "seed" |_cx, this: Terrain, seed: i64| -> Terrain {
         Ok(this.seed(seed as u64))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "cell" |_cx, this: Terrain, metres: f64| -> Terrain {
         Ok(this.cell(metres as f32))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "step" |_cx, this: Terrain, metres: f64| -> Terrain {
         Ok(this.step(metres as f32))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "feature" |_cx, this: Terrain, metres: f64| -> Terrain {
         Ok(this.feature(metres as f32))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "height_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
         this.height_at(x as f32, z as f32)
     })
-    .deterministic(),    viso_behavior::native!(fn "smooth_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
+    .pure(),    viso_behavior::native!(fn "smooth_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {
         this.smooth_at(x as f32, z as f32)
     })
-    .deterministic(),
+    .pure(),
 ];
 
 /// The Kit handle, its value types and its enums.

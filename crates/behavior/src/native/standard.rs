@@ -68,20 +68,18 @@ pub static TEXT: NativeLibrary = NativeLibrary {
     path: "viso::text",
     version: 1,
     functions: &[
-        crate::native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) })
-            .deterministic(),
-        crate::native!(fn "lower" |_cx, text: String| -> String { Ok(text.to_lowercase()) })
-            .deterministic(),
+        crate::native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) }).pure(),
+        crate::native!(fn "lower" |_cx, text: String| -> String { Ok(text.to_lowercase()) }).pure(),
         crate::native!(fn "trim" |_cx, text: String| -> String { Ok(text.trim().to_owned()) })
-            .deterministic(),
+            .pure(),
         crate::native!(fn "len" |_cx, text: String| -> i64 {
             Ok(text.chars().count() as i64)
         })
-        .deterministic(),
+        .pure(),
         crate::native!(fn "contains" |_cx, text: String, part: String| -> bool {
             Ok(text.contains(&part))
         })
-        .deterministic(),
+        .pure(),
     ],
     types: &[],
     traits: &[],
@@ -99,22 +97,22 @@ pub static MATH: NativeLibrary = NativeLibrary {
     version: 1,
     functions: &[
         crate::native!(fn "sqrt" |_cx, x: f64| -> f64 { Ok(x.sqrt()) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "abs" |_cx, x: f64| -> f64 { Ok(x.abs()) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "floor" |_cx, x: f64| -> f64 { Ok(x.floor()) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "round" |_cx, x: f64| -> f64 { Ok(x.round()) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "min" |_cx, a: f64, b: f64| -> f64 { Ok(a.min(b)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "max" |_cx, a: f64, b: f64| -> f64 { Ok(a.max(b)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "clamp" |_cx, x: f64, low: f64, high: f64| -> f64 {
             if low <= high {
@@ -123,34 +121,34 @@ pub static MATH: NativeLibrary = NativeLibrary {
                 Err(NativeError::new(format!("the range {low}..={high} is empty")))
             }
         })
-        .deterministic()
+        .pure()
         .realtime_safe(),
         crate::native!(fn "sin" |_cx, x: f64| -> f64 { Ok(libm::sin(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "cos" |_cx, x: f64| -> f64 { Ok(libm::cos(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "tan" |_cx, x: f64| -> f64 { Ok(libm::tan(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "atan" |_cx, x: f64| -> f64 { Ok(libm::atan(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "atan2" |_cx, y: f64, x: f64| -> f64 { Ok(libm::atan2(y, x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "exp" |_cx, x: f64| -> f64 { Ok(libm::exp(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "log" |_cx, x: f64| -> f64 { Ok(libm::log(x)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "pow" |_cx, x: f64, y: f64| -> f64 { Ok(libm::pow(x, y)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
         crate::native!(fn "hypot" |_cx, x: f64, y: f64| -> f64 { Ok(libm::hypot(x, y)) })
-            .deterministic()
+            .pure()
             .realtime_safe(),
     ],
     types: &[

@@ -298,47 +298,47 @@ fn input_of(frame: &FixedFrame, player: i64) -> Result<Obj<InputSnapshot>, Nativ
 
 static FIXED_FRAME_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<FixedFrame>| -> i64 { Ok(signed(this.tick.get())) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "dt" |_cx, this: Obj<FixedFrame>| -> f64 { Ok(this.dt) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "time" |_cx, this: Obj<FixedFrame>| -> f64 {
         Ok(this.tick.get() as f64 * this.dt)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "input" |_cx, this: Obj<FixedFrame>| -> Obj<InputSnapshot> {
         Ok(this.input.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "players" |_cx, this: Obj<FixedFrame>| -> i64 {
         Ok(i64::from(this.count.get()))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "input_of" |_cx, this: Obj<FixedFrame>, player: i64| -> Obj<InputSnapshot> {
         input_of(&this, player)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<FixedFrame>| -> Obj<GameWorld> {
         Ok(this.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<FixedFrame>| -> Obj<WorldPhysics> {
         Ok(this.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property()
     .reaches_all(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<FixedFrame>| -> Obj<Kit> { Ok(this.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property()
         .reaches_all(),
@@ -346,22 +346,22 @@ static FIXED_FRAME_METHODS: [NativeFunction; 9] = [
 
 static GAME_START_METHODS: [NativeFunction; 6] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<GameStart>| -> i64 { Ok(signed(this.tick.get())) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<GameStart>| -> Obj<GameWorld> {
         Ok(this.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<GameStart>| -> Obj<WorldPhysics> {
         Ok(this.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<GameStart>| -> Obj<Kit> { Ok(this.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     viso_behavior::native!(action "spawn" |_cx, this: Obj<GameStart>, bundle: Bundle| -> EntityId {
@@ -399,28 +399,28 @@ static GAME_START_METHODS: [NativeFunction; 6] = [
 
 static RENDER_FRAME_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "dt" |_cx, this: Obj<RenderFrame>| -> f64 { Ok(this.dt.get()) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "time" |_cx, this: Obj<RenderFrame>| -> f64 { Ok(this.time.get()) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "alpha" |_cx, this: Obj<RenderFrame>| -> f32 { Ok(this.alpha.get()) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<RenderFrame>| -> Obj<GameWorld> {
         Ok(this.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<RenderFrame>| -> Obj<WorldPhysics> {
         Ok(this.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<RenderFrame>| -> Obj<Kit> { Ok(this.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     viso_behavior::native!(fn "position" |_cx, this: Obj<RenderFrame>, id: EntityId| -> Vec3 {
@@ -435,18 +435,18 @@ static COLLISION_EVENT_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<CollisionEvent>| -> i64 {
         Ok(signed(this.tick.get()))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "first" |_cx, this: Obj<CollisionEvent>| -> EntityId {
         Ok(this.first.get())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "second" |_cx, this: Obj<CollisionEvent>| -> EntityId {
         Ok(this.second.get())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "other_of" |_cx, this: Obj<CollisionEvent>, id: EntityId| -> Option<EntityId> {
@@ -459,22 +459,22 @@ static COLLISION_EVENT_METHODS: [NativeFunction; 7] = [
             None
         })
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<CollisionEvent>| -> Obj<GameWorld> {
         Ok(this.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<CollisionEvent>| -> Obj<WorldPhysics> {
         Ok(this.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<CollisionEvent>| -> Obj<Kit> { Ok(this.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
 ];

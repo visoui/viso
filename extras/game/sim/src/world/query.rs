@@ -312,7 +312,12 @@ impl GameQuery {
         let tags = world.ids.tags;
         let placing = world.ids.placing();
         let within = self.within;
-        let cost = kernel.cost();
+        // What the rows run spent, by the arms each took, billed once the
+        // update is done: a run past the budget faults the hook, whose
+        // writes go with it.
+        for s in scratches.iter_mut() {
+            s.take_spent();
+        }
         // The kernel compiled to Rust when the build installed its code.
         let code = cx.kernel_code(closure.func);
         let (tag, changed) = (self.tag, self.changed);
@@ -343,9 +348,6 @@ impl GameQuery {
                                 .is_some_and(|b| components::meets(b, min, max))
                         })
                     });
-                    if kept {
-                        cx.spend(table.page_len(p) as u64 * cost)?;
-                    }
                     Ok(kept)
                 },
                 |pages| {
@@ -448,8 +450,9 @@ impl GameQuery {
         };
         *world.update_tables.borrow_mut() = tables;
         *world.update_sinces.borrow_mut() = sinces;
+        let spent: u64 = scratches.iter_mut().map(KernelScratch::take_spent).sum();
         match (done, fault) {
-            (Ok(()), _) => Ok(()),
+            (Ok(()), _) => cx.spend(spent),
             (Err(_), Some((id, e))) => Err(NativeError::new(format!(
                 "`update` faulted at entity {}v{}: {}",
                 id.index(),

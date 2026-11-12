@@ -137,37 +137,37 @@ pub(super) static VEC4_METHODS: [NativeFunction; 9] = [
     .constant()
     .realtime_safe(),
     crate::native!(fn "x" |_cx, this: Vec4| -> f32 { Ok(this.x) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "y" |_cx, this: Vec4| -> f32 { Ok(this.y) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "z" |_cx, this: Vec4| -> f32 { Ok(this.z) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "w" |_cx, this: Vec4| -> f32 { Ok(this.w) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "add" |_cx, this: Vec4, other: Vec4| -> Vec4 {
         Ok(Vec4::new(this.x + other.x, this.y + other.y, this.z + other.z, this.w + other.w))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "sub" |_cx, this: Vec4, other: Vec4| -> Vec4 {
         Ok(Vec4::new(this.x - other.x, this.y - other.y, this.z - other.z, this.w - other.w))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "scale" |_cx, this: Vec4, factor: f32| -> Vec4 {
         Ok(Vec4::new(this.x * factor, this.y * factor, this.z * factor, this.w * factor))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "dot" |_cx, this: Vec4, other: Vec4| -> f32 {
         Ok(this.x * other.x + this.y * other.y + this.z * other.z + this.w * other.w)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
 ];
 
@@ -178,36 +178,36 @@ pub(super) static QUAT_METHODS: [NativeFunction; 9] = [
     crate::native!(fn "axis_angle" |_cx, axis: Vec3, radians: f32| -> Quat {
         Ok(axis_angle(axis, radians))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     crate::native!(fn "x" |_cx, this: Quat| -> f32 { Ok(this.x) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "y" |_cx, this: Quat| -> f32 { Ok(this.y) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "z" |_cx, this: Quat| -> f32 { Ok(this.z) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "w" |_cx, this: Quat| -> f32 { Ok(this.w) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "mul" |_cx, this: Quat, other: Quat| -> Quat {
         Ok(compose(this, other))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     crate::native!(fn "rotate" |_cx, this: Quat, v: Vec3| -> Vec3 { Ok(rotate(this, v)) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     crate::native!(fn "inverse" |_cx, this: Quat| -> Quat {
         Ok(Quat::new(-this.x, -this.y, -this.z, this.w))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
 ];
 
@@ -216,27 +216,27 @@ pub(super) static VEC2_METHODS: [NativeFunction; 7] = [
         .constant()
         .realtime_safe(),
     crate::native!(fn "x" |_cx, this: Vec2| -> f32 { Ok(this.x) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "y" |_cx, this: Vec2| -> f32 { Ok(this.y) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "add" |_cx, this: Vec2, other: Vec2| -> Vec2 {
         Ok(Vec2::new(this.x + other.x, this.y + other.y))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "sub" |_cx, this: Vec2, other: Vec2| -> Vec2 {
         Ok(Vec2::new(this.x - other.x, this.y - other.y))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "scale" |_cx, this: Vec2, factor: f32| -> Vec2 {
         Ok(Vec2::new(this.x * factor, this.y * factor))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "length" |_cx, this: Vec2| -> f32 { Ok(this.length()) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
 ];
 
@@ -247,31 +247,31 @@ pub(super) static VEC3_METHODS: [NativeFunction; 8] = [
     .constant()
     .realtime_safe(),
     crate::native!(fn "x" |_cx, this: Vec3| -> f32 { Ok(this.x) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "y" |_cx, this: Vec3| -> f32 { Ok(this.y) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "z" |_cx, this: Vec3| -> f32 { Ok(this.z) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     crate::native!(fn "add" |_cx, this: Vec3, other: Vec3| -> Vec3 {
         Ok(Vec3::new(this.x + other.x, this.y + other.y, this.z + other.z))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "sub" |_cx, this: Vec3, other: Vec3| -> Vec3 {
         Ok(Vec3::new(this.x - other.x, this.y - other.y, this.z - other.z))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "scale" |_cx, this: Vec3, factor: f32| -> Vec3 {
         Ok(Vec3::new(this.x * factor, this.y * factor, this.z * factor))
     })
-    .deterministic(),
+    .pure(),
     crate::native!(fn "length" |_cx, this: Vec3| -> f32 { Ok(this.length()) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
 ];
 

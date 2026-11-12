@@ -14,14 +14,15 @@
 //! `&&`/`||` becomes a select of both arms, each computed on every row: an
 //! operation of an arm that may fault takes its operands under the arm's
 //! condition, harmless ones on the rows that do not take the arm, so only a
-//! row that takes it faults;
+//! row that takes it faults, and only a row that takes it pays for its
+//! instructions, one unit each as the bytecode's;
 //! a call of a function lowered before the kernel is its body, inlined;
 //! anything else (a closure call, a loop, a `match`, a list, a string, state,
 //! a write, an event) has none.
 
 use std::collections::HashMap;
 
-use viso_behavior::kernel::{CaptureLane, Kernel, KernelOp, LaneTy, MathFn};
+use viso_behavior::kernel::{Bill, CaptureLane, Kernel, KernelOp, LaneTy, MathFn};
 use viso_behavior::{Arith, ArithOp, Num as VmNum};
 
 use super::ir::{BinaryOp, Const, FuncId, Inst, Num, Program, Reg, UnaryOp};
@@ -107,6 +108,12 @@ struct Compiler<'p> {
     /// The `Bool` lane true on the rows that take the arm being compiled,
     /// when it may fault; `None` outside such an arm.
     guard: Option<u16>,
+    /// The `Bool` lane true on the rows that take the arm being compiled;
+    /// `None` outside every arm.
+    arm: Option<u16>,
+    /// The instructions each arm runs, by its lane: what a row taking it
+    /// pays.
+    bill: Vec<(Option<u16>, u32)>,
 }
 
 /// How deep calls inline.
@@ -142,6 +149,8 @@ pub(crate) fn compile(program: &Program, req: &KernelRequest) -> Result<Kernel, 
         pc: 0,
         depth: 0,
         guard: None,
+        arm: None,
+        bill: Vec::new(),
     };
     let mut env: HashMap<Reg, Sym> = HashMap::new();
     env.insert(
@@ -164,6 +173,12 @@ pub(crate) fn compile(program: &Program, req: &KernelRequest) -> Result<Kernel, 
     if c.ops.len() > u16::MAX as usize {
         return Err(refuse("it is too long"));
     }
+    let base = c.bill.iter().find(|b| b.0.is_none()).map_or(0, |b| b.1);
+    let arms = c
+        .bill
+        .iter()
+        .filter_map(|&(lane, units)| Some((lane?, units)))
+        .collect();
     Ok(Kernel {
         chunk: req.func.0,
         inputs: req.inputs.len() as u8,
@@ -171,6 +186,7 @@ pub(crate) fn compile(program: &Program, req: &KernelRequest) -> Result<Kernel, 
         captures: c.captures.into(),
         regs: c.regs,
         ops: c.ops.into(),
+        bill: Bill { base, arms },
     })
 }
 
@@ -232,6 +248,34 @@ impl Compiler<'_> {
         dst
     }
 
+    /// Bills `units` to the rows that take the arm being compiled.
+    fn bill(&mut self, units: u32) {
+        let arm = self.arm;
+        match self.bill.iter_mut().find(|b| b.0 == arm) {
+            Some(b) => b.1 += units,
+            None => self.bill.push((arm, units)),
+        }
+    }
+
+    /// The lane true where the `Bool` lane `c` is `when`, inside the arm
+    /// `outer`'s lane: an arm's.
+    fn arm_lane(&mut self, c: u16, when: bool, outer: Option<u16>) -> u16 {
+        let here = match when {
+            true => c,
+            false => self.op(|dst| KernelOp::Not { dst, src: c }),
+        };
+        match outer {
+            // `outer && here`.
+            Some(o) => self.op(|dst| KernelOp::Select {
+                dst,
+                cond: o,
+                a: here,
+                b: o,
+            }),
+            None => here,
+        }
+    }
+
     /// Runs `insts[from..to]`; `top` when it is the body, which ends in a
     /// return. The value returned, if it returns.
     fn block(
@@ -245,6 +289,8 @@ impl Compiler<'_> {
         let mut pc = from;
         while pc < to {
             self.pc = pc;
+            // The bytecode spends a unit an instruction run.
+            self.bill(1);
             match &insts[pc] {
                 Inst::Return { src } => {
                     if !top {
@@ -293,14 +339,26 @@ impl Compiler<'_> {
         };
         let c = self.lanes(env, cond, LaneTy::Bool, 1)?[0];
         let outer = self.guard;
-        // The fallthrough arm runs where `cond != when`.
+        let outer_arm = self.arm;
+        // The fallthrough arm runs where `cond != when`, with the jump past
+        // the other arm when there is one.
         let mut fall = env.clone();
         self.guard = self.arm_guard(&insts[pc + 1..fall_end], c, !when, outer);
-        self.block(insts, pc + 1, fall_end, &mut fall, false)?;
+        if fall_end > pc + 1 || join > target {
+            self.arm = Some(self.arm_lane(c, !when, outer_arm));
+            self.block(insts, pc + 1, fall_end, &mut fall, false)?;
+            if join > target {
+                self.bill(1);
+            }
+        }
         let mut jumped = env.clone();
         self.guard = self.arm_guard(&insts[target..join], c, when, outer);
-        self.block(insts, target, join, &mut jumped, false)?;
+        if join > target {
+            self.arm = Some(self.arm_lane(c, when, outer_arm));
+            self.block(insts, target, join, &mut jumped, false)?;
+        }
         self.guard = outer;
+        self.arm = outer_arm;
         // Where `cond == when`, the jumped-to arm's values.
         let (yes, no) = (jumped, fall);
         let mut keys: Vec<Reg> = yes.keys().chain(no.keys()).copied().collect();

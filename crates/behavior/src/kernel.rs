@@ -15,7 +15,8 @@
 //! first row's, in row order, the first operation's in that row), floats are
 //! IEEE 754 with an `F32` result rounded after every operation (which for the
 //! basic operations and `sqrt` equals computing in `f32`), casts follow Rust
-//! `as`. A kernel spends [`Kernel::cost`] fuel per row.
+//! `as`. A row spends the fuel of the path it takes ([`Bill`]): what the
+//! closure's bytecode would on that row, an arm not taken costing nothing.
 //!
 //! Registers hold one 64-bit pattern per row: an integer or `Bool` as its
 //! `i64` pattern, an `F32` as its `f32` bits, an `F64` as its `f64` bits.
@@ -243,6 +244,24 @@ impl KernelOp {
     }
 }
 
+/// What a row costs: `base` units on every row, and each arm's units on
+/// the rows its `Bool` lane is true on, the arms a row takes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Bill {
+    pub base: u32,
+    /// Each arm's lane register and units.
+    pub arms: Box<[(u16, u32)]>,
+}
+
+impl Bill {
+    /// What a row taking every arm costs.
+    pub fn most(&self) -> u64 {
+        self.arms
+            .iter()
+            .fold(u64::from(self.base), |a, &(_, u)| a + u64::from(u))
+    }
+}
+
 /// A closure compiled to lane operations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Kernel {
@@ -257,6 +276,8 @@ pub struct Kernel {
     /// The registers.
     pub regs: u16,
     pub ops: Box<[KernelOp]>,
+    /// What a row costs.
+    pub bill: Bill,
 }
 
 /// Where a bound kernel loads or stores a lane.
@@ -269,14 +290,10 @@ pub enum Side {
 }
 
 impl Kernel {
-    /// The fuel a row costs: one unit per operation.
-    pub fn cost(&self) -> u64 {
-        self.ops.len().max(1) as u64
-    }
-
     /// Checks the registers, records and capture slots the operations name,
-    /// that each register is written once before it is read, and that every
-    /// capture is one of the `captures` of the closure's chunk.
+    /// that each register is written once before it is read, that every
+    /// capture is one of the `captures` of the closure's chunk, and that
+    /// each arm of its bill is a register written.
     pub fn verify(&self, captures: usize) -> Result<(), String> {
         let mut written = vec![false; usize::from(self.regs)];
         for (i, op) in self.ops.iter().enumerate() {
@@ -310,6 +327,14 @@ impl Kernel {
             .find(|c| usize::from(c.capture) >= captures)
         {
             return Err(format!("capture {} of {captures}", c.capture));
+        }
+        if let Some(&(r, _)) = self
+            .bill
+            .arms
+            .iter()
+            .find(|&&(r, _)| !written.get(usize::from(r)).copied().unwrap_or(false))
+        {
+            return Err(format!("an arm's lane r{r} is not written"));
         }
         Ok(())
     }
@@ -374,7 +399,7 @@ impl Kernel {
             inputs: self.inputs,
             outputs: self.outputs,
             captures: self.captures.clone(),
-            cost: self.cost(),
+            bill: self.bill.clone(),
         })
     }
 
@@ -389,6 +414,11 @@ impl Kernel {
         });
         enc.write_u16(self.regs);
         write_list(enc, &self.ops, write_op);
+        enc.write_varint(u64::from(self.bill.base));
+        write_list(enc, &self.bill.arms, |enc, &(r, units)| {
+            enc.write_u16(r);
+            enc.write_varint(u64::from(units));
+        });
     }
 
     pub(crate) fn decode(dec: &mut Decoder<'_>) -> Result<Kernel, DecodeError> {
@@ -406,6 +436,8 @@ impl Kernel {
         })?;
         let regs = dec.read_u16()?;
         let ops = read_list(dec, read_op)?;
+        let base = read_u32_varint(dec)?;
+        let arms = read_list(dec, |dec| Ok((dec.read_u16()?, read_u32_varint(dec)?)))?;
         Ok(Kernel {
             chunk,
             inputs,
@@ -413,6 +445,10 @@ impl Kernel {
             captures: captures.into(),
             regs,
             ops: ops.into(),
+            bill: Bill {
+                base,
+                arms: arms.into(),
+            },
         })
     }
 }
@@ -658,13 +694,13 @@ pub struct BoundKernel {
     inputs: u8,
     outputs: u8,
     captures: Box<[CaptureLane]>,
-    cost: u64,
+    bill: Bill,
 }
 
 /// A kernel compiled to Rust by [`lower_systems`](crate::aot::lower_systems):
 /// it runs `rows` rows as [`BoundKernel::run`] does, given the inputs and
 /// outputs, the bound offset and storage kind of each load and store in the
-/// kernel's op order, and the capture lanes.
+/// kernel's op order, and the capture lanes; what the rows cost.
 ///
 /// # Safety
 ///
@@ -676,7 +712,7 @@ pub type KernelCode = unsafe fn(
     &[Rows<*mut u8>],
     &[(u32, Scalar)],
     &[u64],
-) -> Result<(), KernelFault>;
+) -> Result<u64, KernelFault>;
 
 /// A fault a kernel raised: in which row, of what kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -698,6 +734,8 @@ pub struct Rows<P> {
 pub struct KernelScratch {
     regs: Vec<u64>,
     captures: Vec<u64>,
+    /// The fuel the rows run since it was last taken cost.
+    spent: u64,
 }
 
 impl KernelScratch {
@@ -705,12 +743,18 @@ impl KernelScratch {
     pub fn share_captures(&mut self, from: &KernelScratch) {
         self.captures.clone_from(&from.captures);
     }
+
+    /// The fuel the rows run since the last take cost, by the arms each
+    /// took.
+    pub fn take_spent(&mut self) -> u64 {
+        core::mem::take(&mut self.spent)
+    }
 }
 
 impl BoundKernel {
-    /// The fuel a row costs.
-    pub fn cost(&self) -> u64 {
-        self.cost
+    /// What a row costs.
+    pub fn bill(&self) -> &Bill {
+        &self.bill
     }
 
     /// Whether every row run writes each of the first `size` bytes of its
@@ -774,8 +818,9 @@ impl BoundKernel {
 
     /// Runs over `rows` rows: row `r` of `inputs[i]` is the row's record
     /// `i`, its result's record `o` goes to row `r` of `outputs[o]`, which
-    /// keeps the bytes of every lane no store writes. On a fault, the rows
-    /// before the faulting one have been written, that one and the rest
+    /// keeps the bytes of every lane no store writes; what they cost goes to
+    /// `scratch`'s [`take_spent`](KernelScratch::take_spent). On a fault, the
+    /// rows before the faulting one have been written, that one and the rest
     /// maybe in part.
     ///
     /// # Safety
@@ -828,7 +873,7 @@ impl BoundKernel {
     pub unsafe fn run_code(
         &self,
         code: KernelCode,
-        scratch: &KernelScratch,
+        scratch: &mut KernelScratch,
         rows: usize,
         inputs: &[Rows<*const u8>],
         outputs: &[Rows<*mut u8>],
@@ -840,7 +885,9 @@ impl BoundKernel {
             "captures not read"
         );
         // SAFETY: the caller's.
-        unsafe { code(rows, inputs, outputs, &self.places, &scratch.captures) }
+        let spent = unsafe { code(rows, inputs, outputs, &self.places, &scratch.captures) }?;
+        scratch.spent += spent;
+        Ok(())
     }
 
     /// Runs rows `start..start + n`, `n` at most [`BATCH`].
@@ -897,6 +944,12 @@ impl BoundKernel {
                 Step::Op(op) => op_lanes(op, n, caps, &lanes, &out)?,
             }
         }
+        let mut spent = u64::from(self.bill.base) * n as u64;
+        for &(r, units) in self.bill.arms.iter() {
+            let taken = lanes(r).iter().filter(|&&v| v != 0).count();
+            spent += u64::from(units) * taken as u64;
+        }
+        scratch.spent += spent;
         Ok(())
     }
 }
@@ -1287,6 +1340,11 @@ mod tests {
                 },
             ]
             .into(),
+            // Five units a row, three more on a row whose `x` is negative.
+            bill: Bill {
+                base: 5,
+                arms: [(6, 3)].into(),
+            },
         }
     }
 
@@ -1360,7 +1418,12 @@ mod tests {
             assert_eq!(o.y, r.y, "a lane no store writes keeps its bytes");
             assert_eq!(o.flag, r.x < 0.0);
         }
-        assert_eq!(b.cost(), 9);
+        // A row pays for the arm it takes alone.
+        let negative = rows.iter().filter(|r| r.x < 0.0).count() as u64;
+        assert!(negative > 0 && negative < rows.len() as u64);
+        assert_eq!(scratch.take_spent(), 5 * rows.len() as u64 + 3 * negative);
+        assert_eq!(scratch.take_spent(), 0, "taken");
+        assert_eq!(b.bill().most(), 8);
     }
 
     #[test]
@@ -1402,6 +1465,7 @@ mod tests {
                 },
             ]
             .into(),
+            bill: Bill::default(),
         };
         k.verify(0).unwrap();
         let b = k

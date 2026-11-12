@@ -42,7 +42,7 @@ static FX: NativeLibrary = NativeLibrary {
         viso_behavior::native!(fn "camera" |_cx| -> f64 { Ok(1.0) }).presentation(),
         // The host `sin` reproduces on one build and target only.
         viso_behavior::native!(fn "wobble" |_cx, x: f64| -> f64 { Ok(x.sin()) })
-            .deterministic()
+            .pure()
             .reproducible(viso_behavior::native::Determinism::SameBinary),
     ],
     types: &[],

@@ -141,16 +141,16 @@ pub(super) static COOLDOWN_METHODS: [NativeFunction; 4] = [
         .constant()
         .realtime_safe(),
     viso_behavior::native!(fn "ready" |_cx, this: Cooldown, tick: i64| -> bool { Ok(this.ready(tick)) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "fire" |_cx, this: Cooldown, tick: i64| -> Cooldown {
         Ok(this.fire(tick))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "remaining" |_cx, this: Cooldown, tick: i64| -> i64 {
         Ok(this.remaining(tick))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
 ];
 
@@ -161,15 +161,15 @@ pub(super) static TICK_TIMER_METHODS: [NativeFunction; 4] = [
     .constant()
     .realtime_safe(),
     viso_behavior::native!(fn "due" |_cx, this: TickTimer, tick: i64| -> bool { Ok(this.due(tick)) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "rearm" |_cx, this: TickTimer, tick: i64| -> TickTimer {
         Ok(this.rearm(tick))
     })
-    .deterministic(),
+    .pure(),
     viso_behavior::native!(fn "remaining" |_cx, this: TickTimer, tick: i64| -> i64 {
         Ok(this.remaining(tick))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
 ];

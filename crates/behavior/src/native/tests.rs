@@ -11,8 +11,7 @@ use crate::{
 };
 
 static UPPER: NativeFunction =
-    crate::native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) })
-        .deterministic();
+    crate::native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) }).pure();
 
 static TEST: NativeLibrary = NativeLibrary {
     path: "test",
@@ -489,14 +488,16 @@ fn a_native_that_declares_no_access_reaches_all_unless_pure_or_presentation() {
         NativeAccess::All,
         "a side effect is unsafe beside others"
     );
-    assert_eq!(plain.deterministic().effective_access(), NativeAccess::None);
+    assert_eq!(plain.pure().effective_access(), NativeAccess::None);
+    assert_eq!(
+        plain.deterministic().effective_access(),
+        NativeAccess::All,
+        "deterministic alone says nothing of what it reads"
+    );
     assert_eq!(plain.presentation().effective_access(), NativeAccess::None);
     assert_eq!(plain.reaches_none().effective_access(), NativeAccess::None);
     // What a call reaches is part of what a module links to.
     assert_ne!(plain.signature(), plain.reaches_none().signature());
     assert_eq!(plain.signature(), plain.reaches_all().signature());
-    assert_eq!(
-        plain.deterministic().signature(),
-        plain.reaches_none().signature()
-    );
+    assert_eq!(plain.pure().signature(), plain.reaches_none().signature());
 }

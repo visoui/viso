@@ -49,22 +49,22 @@ static QUICK_START_METHODS: [NativeFunction; 5] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<QuickStart>| -> i64 {
         Ok(signed(this.start.tick.get()))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<QuickStart>| -> Obj<GameWorld> {
         Ok(this.start.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<QuickStart>| -> Obj<WorldPhysics> {
         Ok(this.start.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<QuickStart>| -> Obj<Kit> { Ok(this.start.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     viso_behavior::native!(action "spawn" |_cx, this: Obj<QuickStart>, bundle: Bundle| -> EntityId {
@@ -78,46 +78,46 @@ static QUICK_FRAME_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "tick" |_cx, this: Obj<QuickFrame>| -> i64 {
         Ok(signed(this.frame.tick.get()))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "dt" |_cx, this: Obj<QuickFrame>| -> f64 { Ok(this.frame.dt) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "time" |_cx, this: Obj<QuickFrame>| -> f64 {
         Ok(this.frame.tick.get() as f64 * this.frame.dt)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "input" |_cx, this: Obj<QuickFrame>| -> Obj<InputSnapshot> {
         Ok(this.frame.input.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "players" |_cx, this: Obj<QuickFrame>| -> i64 {
         Ok(i64::from(this.frame.count.get()))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "input_of" |_cx, this: Obj<QuickFrame>, player: i64| -> Obj<InputSnapshot> {
         super::input_of(&this.frame, player)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "world" |_cx, this: Obj<QuickFrame>| -> Obj<GameWorld> {
         Ok(this.frame.world.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "physics" |_cx, this: Obj<QuickFrame>| -> Obj<WorldPhysics> {
         Ok(this.frame.physics.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe()
     .property(),
     viso_behavior::native!(fn "kit" |_cx, this: Obj<QuickFrame>| -> Obj<Kit> { Ok(this.frame.kit.clone()) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
 ];

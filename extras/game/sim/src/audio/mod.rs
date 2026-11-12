@@ -235,26 +235,28 @@ fn count(n: usize) -> i64 {
 
 pub(super) static AUDIO_BLOCK_METHODS: [NativeFunction; 6] = [
     viso_behavior::native!(fn "channels" |_cx, this: Obj<AudioBlock>| -> i64 { Ok(count(this.channels)) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .realtime_bound(),
     viso_behavior::native!(fn "frames" |_cx, this: Obj<AudioBlock>| -> i64 { Ok(count(this.frames())) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .realtime_bound(),
     viso_behavior::native!(fn "sample_rate" |_cx, this: Obj<AudioBlock>| -> f64 { Ok(this.sample_rate) })
-        .deterministic()
+        .pure()
         .realtime_safe(),
     viso_behavior::native!(fn "input" |_cx, this: Obj<AudioBlock>, channel: i64, frame: i64| -> f32 {
         Ok(this.input[this.index(channel, frame)?].get())
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(action "write" |_cx, this: Obj<AudioBlock>, channel: i64, frame: i64, sample: f32| -> () {
         this.output[this.index(channel, frame)?].set(sample);
         Ok(())
     })
+    // The hook's own block: nothing the systems share.
     .deterministic()
+    .reaches_none()
     .realtime_safe(),
     // Sends an event to the `AudioListener`s; false when the queue is full
     // or the block has none.

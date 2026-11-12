@@ -419,17 +419,17 @@ pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
     viso_behavior::native!(fn "pressed" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
         Ok(this.pressed(action))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "released" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
         Ok(this.released(action))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "held" |_cx, this: Obj<InputSnapshot>, action: Action| -> bool {
         Ok(this.held(action))
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "axis" |_cx, this: Obj<InputSnapshot>, axis: InputAxis| -> f32 {
         let (x, z) = this.move_axes();
@@ -438,28 +438,28 @@ pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
             InputAxis::MoveZ => z,
         } as f32)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "move_axes" |_cx, this: Obj<InputSnapshot>| -> Obj<MoveAxes> {
         Ok(this.axes.clone())
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
 ];
 
 pub(super) static MOVE_AXES_METHODS: [NativeFunction; 4] = [
     viso_behavior::native!(fn "x" |_cx, this: Obj<MoveAxes>| -> f32 { Ok(this.x.get() as f32) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     viso_behavior::native!(fn "y" |_cx, this: Obj<MoveAxes>| -> f32 { Ok(this.y.get() as f32) })
-        .deterministic()
+        .pure()
         .realtime_safe()
         .property(),
     viso_behavior::native!(fn "length" |_cx, this: Obj<MoveAxes>| -> f32 {
         Ok(libm::hypot(this.x.get(), this.y.get()) as f32)
     })
-    .deterministic()
+    .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "relative_to" |_cx, this: Obj<MoveAxes>, yaw: f64| -> Obj<MoveAxes> {
         let (sin, cos) = libm::sincos(yaw);
@@ -469,5 +469,5 @@ pub(super) static MOVE_AXES_METHODS: [NativeFunction; 4] = [
             y: Cell::new(x * sin + y * cos),
         }))
     })
-    .deterministic(),
+    .pure(),
 ];

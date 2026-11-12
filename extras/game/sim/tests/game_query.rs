@@ -445,11 +445,50 @@ fn a_query_compiles_its_update_closures_to_kernels() {
     assert_eq!(module.kernels().len(), 2);
     let pos = &module.kernels()[0];
     assert_eq!((pos.inputs, pos.outputs), (2, 1));
-    // Two loads per record, two products, two sums, two stores, one capture
-    // read: no record is boxed, and each row costs these operations' fuel.
-    assert_eq!(pos.cost(), 11, "{:#?}", pos.ops);
+    // No branch: every row costs the closure's instructions alike; the
+    // spin's `if` bills each arm to the rows that take it.
+    assert!(
+        pos.bill.arms.is_empty() && pos.bill.base > 0,
+        "{:?}",
+        pos.bill
+    );
+    let spin = &module.kernels()[1];
+    assert_eq!(spin.bill.arms.len(), 2, "{:?}", spin.bill);
     let round = Module::decode(&module.encode()).expect("decodes");
     assert_eq!(round.kernels(), module.kernels());
+}
+
+/// A dear arm and a cheap one, each row taking one.
+const DEAR: &str = r#"
+export system Move implements Startup + FixedUpdate {
+    STARTUP
+
+    action fixed_update(frame: FixedFrame) {
+        frame.world.query::<Spin>().update(|s| Spin {
+            at: s.at,
+            rate: if s.on { s.rate * 1.5f32 * 1.5f32 * 1.5f32 * 1.5f32 * 1.5f32 * 1.5f32 } else { s.rate },
+            on: s.on,
+            n: s.n
+        })
+    }
+}
+"#;
+
+/// A row pays for the arm it takes, not both: the more rows take the dear
+/// arm, the more the tick costs.
+#[test]
+fn a_kernel_bills_a_row_the_arm_it_takes() {
+    let fuel = |on: &str| {
+        let mut g = game(&DEAR.replace("STARTUP", &STARTUP.replace("on: i % 2 == 0", on)));
+        g.step(1);
+        faults(&mut g);
+        g.counters().tick_fuel
+    };
+    let (none, half, all) = (fuel("on: false"), fuel("on: i % 2 == 0"), fuel("on: true"));
+    assert!(none < half && half < all, "{none} {half} {all}");
+    // The same rows, each arm's cost apart: half the dear rows, half the
+    // difference.
+    assert_eq!(all - half, half - none, "{none} {half} {all}");
 }
 
 const FILTERS: &str = r#"

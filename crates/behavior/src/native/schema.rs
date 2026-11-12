@@ -232,6 +232,11 @@ fn function(f: &NativeFunction) -> String {
     w.string(f.thread.name());
     w.name("deterministic");
     w.bool(f.deterministic);
+    // Written only when set, so a schema predating it reads the same.
+    if f.pure {
+        w.name("pure");
+        w.bool(true);
+    }
     w.name("realtime_safe");
     w.bool(f.realtime_safe);
     w.name("cost");
@@ -820,6 +825,7 @@ fn native_function(json: &JsonValue) -> Result<NativeFunction, String> {
         targets: Box::leak(targets.into_boxed_slice()),
         thread: thread(string(json, "thread")?)?,
         deterministic: flag(json, "deterministic")?,
+        pure: optional_flag(json, "pure")?,
         realtime_safe: flag(json, "realtime_safe")?,
         cost: number(json, "cost")?,
         constant: flag(json, "constant")?,
@@ -1188,7 +1194,7 @@ mod tests {
             crate::native!(fn "lines" |_cx, text: String| -> Vec<String> {
                 Ok(text.lines().map(str::to_owned).collect())
             })
-            .deterministic(),
+            .pure(),
             crate::native!(fn "parse" |_cx, text: String| -> Result<Option<i64>, Obj<Thing>> {
                 Ok(Ok(text.parse().ok()))
             }),

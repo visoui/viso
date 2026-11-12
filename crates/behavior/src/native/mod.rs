@@ -421,6 +421,11 @@ pub struct NativeFunction {
     /// Whether equal arguments always give an equal result with no observable
     /// effect.
     pub deterministic: bool,
+    /// Whether it is deterministic and reaches nothing the systems share: a
+    /// value in, a value out. Undeclared access is none only for a pure
+    /// native (or a Presentation command); a deterministic one may still
+    /// read the world.
+    pub pure: bool,
     /// Whether it never allocates, blocks or takes a non-realtime lock.
     pub realtime_safe: bool,
     /// The instruction-budget units a call spends.
@@ -471,6 +476,7 @@ impl NativeFunction {
             targets: &[],
             thread: ThreadDomain::Ui,
             deterministic: false,
+            pure: false,
             realtime_safe: false,
             cost: 1,
             constant: false,
@@ -533,6 +539,15 @@ impl NativeFunction {
         self
     }
 
+    /// Marks it pure: deterministic and reaching nothing the systems share
+    /// unless it declares otherwise, so a system calling it runs beside
+    /// others.
+    pub const fn pure(self) -> NativeFunction {
+        let mut f = self.deterministic();
+        f.pure = true;
+        f
+    }
+
     /// Declares how reproducible it is.
     pub const fn reproducible(mut self, determinism: Determinism) -> NativeFunction {
         self.determinism = determinism;
@@ -589,7 +604,7 @@ impl NativeFunction {
 
     /// Makes it reach nothing the systems share: a read of the caller's
     /// own state or a frame's fixed inputs, or a command delivered in system
-    /// order. Only a native that says so, is `deterministic` or is a
+    /// order. Only a native that says so, is [`pure`](Self::pure) or is a
     /// Presentation command runs beside other systems.
     pub const fn reaches_none(mut self) -> NativeFunction {
         self.access = NativeAccess::None;
@@ -602,9 +617,9 @@ impl NativeFunction {
         self
     }
 
-    /// Marks it `@const`, and so deterministic.
+    /// Marks it `@const`, and so pure.
     pub const fn constant(self) -> NativeFunction {
-        let mut f = self.deterministic();
+        let mut f = self.pure();
         f.constant = true;
         f
     }
@@ -622,13 +637,12 @@ impl NativeFunction {
     }
 
     /// What a call reaches, its declaration resolved: one that declares
-    /// nothing reaches nothing when it is `deterministic` or a Presentation
-    /// command, and anything otherwise.
+    /// nothing reaches nothing when it is [`pure`](Self::pure) or a
+    /// Presentation command, and anything otherwise: deterministic alone
+    /// says nothing of what it reads.
     pub const fn effective_access(&self) -> NativeAccess {
         match self.access {
-            NativeAccess::Undeclared if self.deterministic || self.presentation => {
-                NativeAccess::None
-            }
+            NativeAccess::Undeclared if self.pure || self.presentation => NativeAccess::None,
             NativeAccess::Undeclared => NativeAccess::All,
             access => access,
         }
@@ -1399,7 +1413,7 @@ impl<'a> NativeCx<'a> {
 ///
 /// ```ignore
 /// native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) })
-///     .deterministic()
+///     .pure()
 /// ```
 ///
 /// The kind is `fn`, `action` or `task`; the first closure parameter names the

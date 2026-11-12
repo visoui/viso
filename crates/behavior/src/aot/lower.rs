@@ -119,14 +119,15 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
 
 /// A column kernel as one Rust loop over its rows: the places, captures and
 /// constants read before it, each operation a local, the same lane
-/// functions the interpreter runs.
+/// functions the interpreter runs; the fuel its rows spend by the arms each
+/// takes.
 fn kernel(out: &mut String, module: &Module, k: &Kernel) {
     let c = k.chunk;
     let _ = write!(
         out,
         "\n/// The column kernel of {:?} (chunk {c}).\n\
          unsafe fn k{c}(rows: usize, i: &[rt::Rows<*const u8>], o: &[rt::Rows<*mut u8>], \
-         p: &[(u32, rt::Scalar)], c: &[u64]) -> Result<(), rt::KernelFault> {{\n    \
+         p: &[(u32, rt::Scalar)], c: &[u64]) -> Result<u64, rt::KernelFault> {{\n    \
          use rt::lane as l;\n",
         module.chunk(c).name
     );
@@ -168,7 +169,7 @@ fn kernel(out: &mut String, module: &Module, k: &Kernel) {
             _ => {}
         }
     }
-    out.push_str("    for row in 0..rows {\n");
+    out.push_str("    let mut spent: u64 = 0;\n    for row in 0..rows {\n");
     let mut place = 0usize;
     for op in k.ops.iter() {
         let line = match *op {
@@ -223,7 +224,11 @@ fn kernel(out: &mut String, module: &Module, k: &Kernel) {
         };
         let _ = writeln!(out, "        {line}");
     }
-    out.push_str("    }\n    Ok(())\n}\n");
+    let _ = writeln!(out, "        spent += {};", k.bill.base);
+    for &(r, units) in k.bill.arms.iter() {
+        let _ = writeln!(out, "        if r{r} != 0 {{ spent += {units}; }}");
+    }
+    out.push_str("    }\n    Ok(spent)\n}\n");
 }
 
 /// The chunks among `chunks` that can await work inside a task, so a task
