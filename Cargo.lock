@@ -3348,6 +3348,7 @@ dependencies = [
  "viso-game",
  "viso-lexer",
  "viso-math",
+ "viso-rig",
  "viso-schema",
 ]
 

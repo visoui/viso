@@ -556,6 +556,7 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 deps: &[
                     "viso-behavior",
                     "viso-math",
+                    "viso-rig",
                     "viso-schema",
                     "viso-ende",
                     "viso-dsl",

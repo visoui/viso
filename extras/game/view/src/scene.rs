@@ -1217,12 +1217,16 @@ impl WorldScene {
             match drawn.and_then(|d| self.models[d].model.as_ref()) {
                 Some((model, rest)) => {
                     let transform = model_transform(body);
+                    let play = world.played(body.id);
                     let pose = match anim_index.binary_search_by(|(e, _)| e.cmp(&body.id)) {
                         Ok(k) => {
                             let a = &animators[anim_index[k].1 as usize];
-                            anim.pose(a, model.rig(), &transform, dt)
+                            anim.pose(a, model.rig(), &transform, dt, play.as_ref())
                         }
-                        Err(_) => rest,
+                        Err(_) => match &play {
+                            Some(play) => anim.played_pose(body.id, model.rig(), play),
+                            None => rest,
+                        },
                     };
                     push_asset(frame, model, pose, &transform);
                 }
@@ -1306,7 +1310,14 @@ impl WorldScene {
                 anim_index: &anim_index,
                 dt,
             };
-            self.draw_sockets(frame, stage.sockets(), view.flat, &by_id, &mut models, &socketed);
+            self.draw_sockets(
+                frame,
+                stage.sockets(),
+                view.flat,
+                &by_id,
+                &mut models,
+                &socketed,
+            );
             self.anim_index = anim_index;
             self.by_id = by_id;
         }
@@ -1368,7 +1379,9 @@ impl WorldScene {
                 Some(model_transform(&holder).mul(pose.world.get(node)?))
             });
             let drawn = match (&mut *models, child.asset) {
-                (Some(m), resource) if resource != 0 => Some(resolve(&mut self.models, m, resource)),
+                (Some(m), resource) if resource != 0 => {
+                    Some(resolve(&mut self.models, m, resource))
+                }
                 _ => None,
             };
             let model = drawn.and_then(|d| self.models[d].model.as_ref());
@@ -1381,7 +1394,7 @@ impl WorldScene {
                     {
                         Ok(k) => {
                             let a = &socketed.animators[socketed.anim_index[k].1 as usize];
-                            self.anim.pose(a, m.rig(), &transform, socketed.dt)
+                            self.anim.pose(a, m.rig(), &transform, socketed.dt, None)
                         }
                         Err(_) => rest,
                     };
@@ -1432,7 +1445,11 @@ impl WorldScene {
 
 /// Whether the target pays dearly for a picture's bandwidth: a phone, a
 /// browser.
-const LEAN: bool = cfg!(any(target_os = "android", target_os = "ios", target_arch = "wasm32"));
+const LEAN: bool = cfg!(any(
+    target_os = "android",
+    target_os = "ios",
+    target_arch = "wasm32"
+));
 
 /// What a view's picture goes through at `level`: [`PostLevel::Auto`] a
 /// glow where it is near white and smoothed edges, only the smoothing on a
@@ -1449,7 +1466,11 @@ fn post_of(flat: bool, level: PostLevel) -> Post {
         PostLevel::Smooth => smooth,
         PostLevel::Temporal => Post::TEMPORAL,
     };
-    if flat { Post { bloom: 0.0, ..post } } else { post }
+    if flat {
+        Post { bloom: 0.0, ..post }
+    } else {
+        post
+    }
 }
 
 /// The scene light a stage light draws as.

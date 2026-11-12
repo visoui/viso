@@ -10,8 +10,8 @@
 
 use std::sync::Arc;
 
-use viso_game::EntityId;
 use viso_game::kit::{AimKind, AnimGraph, Animator, Graph, Motion, Sfx, StageAnimator};
+use viso_game::{EntityId, Play, keep_in_place};
 use viso_ui::scene3d::model::{ModelRig, Pose, Trs, ik};
 use viso_ui::scene3d::{Mat4, Vec3};
 
@@ -48,6 +48,9 @@ pub(crate) struct AnimServer {
     scratch: Pose,
     /// The sounds the states cued, where their entities were drawn.
     cued: Vec<(Sfx, Vec3)>,
+    /// The entities with no graph that play a clip the Simulation plays,
+    /// by entity: each one's pose and whether the fill posed it.
+    played: Vec<(EntityId, Pose, bool)>,
 }
 
 /// Where a graph holds a clip's name, and the rig's animation of that name
@@ -138,6 +141,15 @@ fn sample(
     });
 }
 
+/// The clip `play` the Simulation plays laid over `pose` whole: its root
+/// kept in place when the root moves the entity, which the world does.
+fn lay_play(rig: &ModelRig, pose: &mut Pose, play: &Play) {
+    rig.animate(pose, play.clip as usize, play.time, 1.0);
+    if play.root {
+        keep_in_place(rig, pose);
+    }
+}
+
 /// `a` moved `w` of the way to `b`.
 fn mix(a: &Trs, b: &Trs, w: f32) -> Trs {
     Trs {
@@ -153,11 +165,35 @@ impl AnimServer {
         for e in &mut self.entries {
             e.seen = false;
         }
+        for p in &mut self.played {
+            p.2 = false;
+        }
     }
 
     /// After a fill: an entity it did not pose is no longer animated.
     pub(crate) fn end(&mut self) {
         self.entries.retain(|e| e.seen);
+        self.played.retain(|p| p.2);
+    }
+
+    /// The pose `on`, which has no graph, is drawn in: `rig` at rest under
+    /// the clip `play` the Simulation plays on it.
+    pub(crate) fn played_pose(&mut self, on: EntityId, rig: &ModelRig, play: &Play) -> &Pose {
+        let at = match self.played.binary_search_by(|p| p.0.cmp(&on)) {
+            Ok(at) => at,
+            Err(at) => {
+                self.played.insert(at, (on, Pose::default(), false));
+                at
+            }
+        };
+        let (_, pose, seen) = &mut self.played[at];
+        if !*seen {
+            *seen = true;
+            rig.rest(pose);
+            lay_play(rig, pose, play);
+            pose.solve(rig);
+        }
+        pose
     }
 
     /// The entities it holds.
@@ -168,12 +204,15 @@ impl AnimServer {
     /// The pose `a`'s entity is drawn in as `rig` placed by `transform`,
     /// its graph played `dt` seconds on: the first call of a fill plays
     /// it, later ones return the same pose.
+    /// A clip the Simulation plays on it, `play`, is laid over the graph's
+    /// pose.
     pub(crate) fn pose(
         &mut self,
         a: &StageAnimator,
         rig: &Arc<ModelRig>,
         transform: &Mat4,
         dt: f32,
+        play: Option<&Play>,
     ) -> &Pose {
         let at = match self.entries.binary_search_by(|e| e.on.cmp(&a.on)) {
             Ok(at) => at,
@@ -250,6 +289,9 @@ impl AnimServer {
                     *local = mix(local, &scratch.locals[n], weight);
                 }
             }
+        }
+        if let Some(play) = play {
+            lay_play(rig, pose, play);
         }
         pose.solve(rig);
         if !a.aims.is_empty() {
@@ -344,17 +386,50 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_the_simulation_plays_is_drawn_its_root_kept_where_it_moves_the_entity() {
+        let rig = rig();
+        let mut server = AnimServer::default();
+        let play = |root| Play {
+            id: EntityId::default(),
+            asset: 0,
+            clip: 0,
+            time: 0.5,
+            speed: 1.0,
+            looped: true,
+            root,
+        };
+        let z = |p: &Pose| p.world[0].v[14];
+        server.begin();
+        let on = EntityId::new(1, 0);
+        assert_eq!(z(server.played_pose(on, &rig, &play(true))), 0.0);
+        let other = EntityId::new(2, 0);
+        assert!((z(server.played_pose(other, &rig, &play(false))) - 1.0).abs() < 1e-5);
+        server.end();
+        // Laid over a graph's pose, whole.
+        server.begin();
+        let a = walker();
+        let pose = server.pose(&a, &rig, &Mat4::IDENTITY, 0.25, Some(&play(false)));
+        assert!((z(pose) - 1.0).abs() < 1e-5);
+        server.end();
+        // A fill that poses neither lets them go.
+        server.begin();
+        server.end();
+        assert_eq!(server.len(), 0);
+        assert!(server.played.is_empty());
+    }
+
+    #[test]
     fn a_fill_plays_the_graph_once_and_samples_its_clips() {
         let (rig, a) = (rig(), walker());
         let mut server = AnimServer::default();
         server.begin();
         let z = |p: &Pose| p.world[0].v[14];
-        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25)) - 0.5).abs() < 1e-5);
+        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25, None)) - 0.5).abs() < 1e-5);
         // A second call in the fill does not play it on.
-        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25)) - 0.5).abs() < 1e-5);
+        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25, None)) - 0.5).abs() < 1e-5);
         server.end();
         server.begin();
-        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25)) - 1.0).abs() < 1e-5);
+        assert!((z(server.pose(&a, &rig, &Mat4::IDENTITY, 0.25, None)) - 1.0).abs() < 1e-5);
         server.end();
         assert_eq!(server.len(), 1);
         // A fill that does not pose it lets it go.
@@ -411,7 +486,7 @@ mod tests {
         let mut server = AnimServer::default();
         server.begin();
         let at = Mat4::from_translation(vec3(4.0, 0.0, -1.0));
-        let pose = server.pose(&a, &rig, &at, 0.75);
+        let pose = server.pose(&a, &rig, &at, 0.75, None);
         // The head's local rest 1.5, halfway to 2.5.
         assert!(
             (pose.locals[1].translation.y - 2.0).abs() < 1e-5,
@@ -441,7 +516,7 @@ mod tests {
         });
         let mut server = AnimServer::default();
         server.begin();
-        let pose = server.pose(&a, &rig, &Mat4::IDENTITY, 0.0);
+        let pose = server.pose(&a, &rig, &Mat4::IDENTITY, 0.0, None);
         let m = pose.world[1].v;
         // The head's +z now points along +x, as far as the limit lets it.
         let facing = vec3(m[8], m[9], m[10]).normalize();
@@ -541,7 +616,7 @@ mod tests {
         let frame = |server: &mut AnimServer| {
             server.begin();
             for a in &animators {
-                server.pose(a, &rig, &Mat4::IDENTITY, 1.0 / 60.0);
+                server.pose(a, &rig, &Mat4::IDENTITY, 1.0 / 60.0, None);
             }
             server.end();
         };

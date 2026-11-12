@@ -62,6 +62,7 @@ mod cursor;
 mod fork;
 mod geometry;
 mod handle;
+pub(crate) mod motion;
 pub(crate) mod nav;
 pub(crate) mod origin;
 mod query;
@@ -72,6 +73,7 @@ mod statics;
 mod stream;
 
 pub use activity::ActivityConfig;
+pub use motion::{Play, Playing};
 pub use nav::{NavAgent, NavAgentShape, NavState, NavStats, Paths};
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
@@ -983,6 +985,7 @@ pub(crate) struct Ids {
     pub(crate) sprite: ComponentId,
     pub(crate) static_cells: ResourceId,
     pub(crate) origin: ResourceId,
+    pub(crate) playing: ResourceId,
 }
 
 impl Ids {
@@ -1035,6 +1038,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         parent: c(s.register::<Parent>()),
         static_cells: ResourceId(0),
         origin: ResourceId(0),
+        playing: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
         joint: ComponentId(0),
@@ -1077,6 +1081,11 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     // while the origin never moved.
     let ids = Ids {
         origin: s.register_resource::<origin::Origin>(),
+        ..ids
+    };
+    // After the others; it saves nothing while no clip is played.
+    let ids = Ids {
+        playing: s.register_resource::<motion::Playing>(),
         ..ids
     };
     (s, ids)
@@ -1194,6 +1203,8 @@ pub struct GameWorld {
     /// The static cells' data, and the resident ones as the step reads them.
     statics: RefCell<statics::StaticLibrary>,
     geometry: RefCell<geometry::GeometryLibrary>,
+    /// The rigs of the models clips are played on.
+    rigs: RefCell<motion::RigLibrary>,
     /// The module's cell size, which places static items in their cells.
     cell_size: Cell<Option<f32>>,
     /// The entities after the last regroup.
@@ -1357,6 +1368,7 @@ impl GameWorld {
             templates: RefCell::default(),
             statics: RefCell::default(),
             geometry: RefCell::default(),
+            rigs: RefCell::default(),
             cell_size: Cell::new(None),
             grouped: Cell::new(0),
             stream: RefCell::new(None),
@@ -2592,6 +2604,7 @@ impl GameWorld {
         let at = Stamp::at(self.tick.get(), PHYSICS_PHASE, 0).max(store.stamp());
         store.set_stamp(at);
         self.nav_step(&mut store, &statics.resident, statics.epoch, dt);
+        self.motion_step(&mut store, dt);
         let mut physics = self.physics.borrow_mut();
         let geometry = self.geometry.borrow();
         physics.sync(&PhysicsSync {
@@ -3030,7 +3043,7 @@ const fn world_view(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_none()
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 26] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 29] = [
     query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
@@ -3135,6 +3148,21 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 26] = [
         viso_behavior::native!(action "recentre" |_cx, this: Obj<GameWorld>, at: Vec3, within: i64| -> bool {
             let within = u32::try_from(within.max(0)).unwrap_or(u32::MAX);
             this.recentre(at, within)
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "play" |_cx, this: Obj<GameWorld>, id: EntityId, clip: alloc::string::String, speed: f32, looped: bool, root: bool| -> () {
+            this.play(id, &clip, speed, looped, root)
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "stop_clip" |_cx, this: Obj<GameWorld>, id: EntityId| -> () {
+            this.stop_clip(id)
+        }),
+    ),
+    world(
+        viso_behavior::native!(fn "node_at" |_cx, this: Obj<GameWorld>, id: EntityId, node: alloc::string::String| -> Vec3 {
+            this.node_at(id, &node)
         }),
     ),
 ];

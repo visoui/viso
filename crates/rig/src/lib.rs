@@ -259,6 +259,26 @@ impl ModelRig {
         }
     }
 
+    /// Node `node`'s translation in animation `index` at `time` seconds
+    /// (clamped to its keys), relative to its parent; `None` when the
+    /// animation does not move it. What root motion reads, without
+    /// sampling the rest.
+    pub fn translation_at(&self, index: usize, node: usize, time: f32) -> Option<Vec3> {
+        let channel = self
+            .animations
+            .get(index)?
+            .channels
+            .iter()
+            .find(|c| c.node as usize == node && c.path == ChannelPath::Translation)?;
+        let v = sample(channel, 3, time);
+        Some(vec3(v[0], v[1], v[2]))
+    }
+
+    /// The node root motion follows: the first root the scene shows.
+    pub fn motion_root(&self) -> Option<usize> {
+        self.roots.first().map(|&r| r as usize)
+    }
+
     /// Skin `index`'s joint matrices in `pose` (solved): each joint's world
     /// transform times its inverse bind matrix, taking a vertex from bind
     /// space to where the pose puts it in the model's space. Reuses `out`.

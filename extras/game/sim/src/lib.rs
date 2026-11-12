@@ -175,6 +175,7 @@ pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;
+pub use world::motion::keep_in_place;
 pub use world::{
     ActivityConfig, Appearance, AssetModel, Body, BodyKind, Bundle, COMPONENT_DERIVE, Character,
     Collider, CollisionShape, EVENT_DERIVE, EntityId, Extracted, Facing, GAME_TAG_DERIVE, GRAVITY,
@@ -183,7 +184,7 @@ pub use world::{
     StaticCellKey, StaticCells, StreamCell, StreamCells, StreamConfig, StreamError, StreamStats,
     Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
 };
-pub use world::{NavAgent, NavAgentShape, NavState, NavStats, Paths};
+pub use world::{NavAgent, NavAgentShape, NavState, NavStats, Paths, Play, Playing};
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
 pub const FIXED_UPDATE: NativeId = NativeId::of("viso::game::FixedUpdate::fixed_update");
