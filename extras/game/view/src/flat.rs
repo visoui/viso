@@ -6,8 +6,10 @@
 //!
 //! Draws go in the sheets' layers, lowest first, tiles before sprites of
 //! the same layer and each in the order the World holds it; a flat view's
-//! light map is multiplied over all of them and the scene beneath. The drawing is rebuilt every frame the
-//! viewport fills and handed on only when it differs from the last.
+//! light map is multiplied over all of them and the scene beneath. A
+//! tilemap's tiles are looked at by the chunks of its grid in view. The
+//! drawing is rebuilt every frame the viewport fills and handed on only
+//! when it differs from the last.
 
 use viso_game::kit::{CameraView, Sprite, Stage};
 use viso_game::level::TileLayer;
@@ -76,12 +78,50 @@ impl Plane {
 /// and the order it came in.
 type Pending = (i32, u8, u32, Primitive);
 
+/// The tiles a side of a chunk spans.
+const CHUNK: u16 = 16;
+
+/// A tile layer's tiles by the chunk of the grid they stand in, so a fill
+/// looks at the chunks in view, not every tile.
+#[derive(Debug, Default)]
+struct Chunks {
+    /// Each chunk's centre and its range of `order`.
+    chunks: Vec<(Vec3, u32, u32)>,
+    /// The tiles' indices, chunk by chunk, in order within each.
+    order: Vec<u32>,
+}
+
+impl Chunks {
+    fn of(layer: &TileLayer) -> Chunks {
+        let key = |n: u32| {
+            let [col, row, _] = layer.tiles[n as usize];
+            (row / CHUNK, col / CHUNK)
+        };
+        let mut order: Vec<u32> = (0..layer.tiles.len() as u32).collect();
+        order.sort_by_key(|&n| (key(n), n));
+        let mut chunks = Vec::new();
+        let mut from = 0;
+        while from < order.len() {
+            let k = key(order[from]);
+            let to = from + order[from..].iter().take_while(|&&n| key(n) == k).count();
+            let (row, col) = (k.0 * CHUNK, k.1 * CHUNK);
+            let last = CHUNK - 1;
+            let a = Vec3::from_array(layer.centre(col, row));
+            let b = Vec3::from_array(layer.centre(col + last, row + last));
+            chunks.push(((a + b) * 0.5, from as u32, to as u32));
+            from = to;
+        }
+        Chunks { chunks, order }
+    }
+}
+
 /// What a viewport keeps to draw its flat overlay.
 #[derive(Debug, Default)]
 pub(crate) struct Flat {
     /// The resident set as last seen, and its cells that hold tiles.
     seen: Vec<ResidentCell>,
-    tiled: Vec<std::sync::Arc<StaticCell>>,
+    /// Each cell holding tiles, and each of its layers' chunks.
+    tiled: Vec<(std::sync::Arc<StaticCell>, Vec<Chunks>)>,
     sprites: Vec<(EntityId, Vec3, Sprite)>,
     pending: Vec<Pending>,
     /// The textures of the sheets this fill drew, by resource.
@@ -128,15 +168,19 @@ impl Flat {
                     world
                         .static_cells()
                         .into_iter()
-                        .filter_map(|(_, _, c)| c.filter(|c| !c.tiles.is_empty())),
+                        .filter_map(|(_, _, c)| c.filter(|c| !c.tiles.is_empty()))
+                        .map(|c| {
+                            let chunks = c.tiles.iter().map(Chunks::of).collect();
+                            (c, chunks)
+                        }),
                 );
             }
-            for cell in &self.tiled {
-                for layer in &cell.tiles {
+            for (cell, chunks) in &self.tiled {
+                for (layer, chunks) in cell.tiles.iter().zip(chunks) {
                     let Some(t) = texture(layer.sheet.image.0, &mut self.textures) else {
                         continue;
                     };
-                    tiles(layer, t, plane, reach, &mut self.pending);
+                    tiles(layer, chunks, t, plane, reach, &mut self.pending);
                 }
             }
             world.extract_sprites(alpha, &mut self.sprites);
@@ -183,8 +227,16 @@ impl Flat {
     }
 }
 
-/// The tiles of `layer` within `reach` of the view's centre, as draws.
-fn tiles(layer: &TileLayer, t: TextureId, plane: Plane, reach: (f32, f32), out: &mut Vec<Pending>) {
+/// The tiles of `layer` within `reach` of the view's centre, as draws: of
+/// the chunks in reach alone.
+fn tiles(
+    layer: &TileLayer,
+    chunks: &Chunks,
+    t: TextureId,
+    plane: Plane,
+    reach: (f32, f32),
+    out: &mut Vec<Pending>,
+) {
     let s = layer.size;
     let across = Vec3::new(s, 0.0, 0.0);
     let down = if layer.lying {
@@ -193,26 +245,44 @@ fn tiles(layer: &TileLayer, t: TextureId, plane: Plane, reach: (f32, f32), out: 
         Vec3::new(0.0, -s, 0.0)
     };
     let (w, h) = plane.extent(across, down);
-    for (n, &[col, row, cell]) in layer.tiles.iter().enumerate() {
-        let (x, y) = plane.at(Vec3::from_array(layer.centre(col, row)));
-        if x.abs() - w > reach.0 || y.abs() - h > reach.1 {
-            continue;
+    let span = f32::from(CHUNK);
+    let (cw, ch) = (w * span, h * span);
+    let near = chunks.chunks.iter().filter(|&&(c, _, _)| {
+        let (x, y) = plane.at(c);
+        x.abs() - cw <= reach.0 && y.abs() - ch <= reach.1
+    });
+    for &(_, from, to) in near {
+        for &n in &chunks.order[from as usize..to as usize] {
+            tile(layer, n, t, plane, reach, (w, h), out);
         }
-        let uv = rect(layer.sheet.uv(cell));
-        // A hair wider, so neighbouring tiles leave no seam between them.
-        let rect = Rect {
-            x: x - w * 0.5 - 0.001 * s,
-            y: y - h * 0.5 - 0.001 * s,
-            w: w * 1.002,
-            h: h * 1.002,
-        };
-        out.push((
-            layer.sheet.layer,
-            0,
-            n as u32,
-            image(rect, uv, &layer.sheet, t),
-        ));
     }
+}
+
+/// Tile `n` of `layer`, `w` by `h` across in view, when within `reach`.
+fn tile(
+    layer: &TileLayer,
+    n: u32,
+    t: TextureId,
+    plane: Plane,
+    reach: (f32, f32),
+    (w, h): (f32, f32),
+    out: &mut Vec<Pending>,
+) {
+    let s = layer.size;
+    let [col, row, cell] = layer.tiles[n as usize];
+    let (x, y) = plane.at(Vec3::from_array(layer.centre(col, row)));
+    if x.abs() - w > reach.0 || y.abs() - h > reach.1 {
+        return;
+    }
+    let uv = rect(layer.sheet.uv(cell));
+    // A hair wider, so neighbouring tiles leave no seam between them.
+    let rect = Rect {
+        x: x - w * 0.5 - 0.001 * s,
+        y: y - h * 0.5 - 0.001 * s,
+        w: w * 1.002,
+        h: h * 1.002,
+    };
+    out.push((layer.sheet.layer, 0, n, image(rect, uv, &layer.sheet, t)));
 }
 
 fn rect([x, y, w, h]: [f32; 4]) -> Rect {
@@ -294,4 +364,62 @@ fn light_map(stage: &Stage, plane: Plane, height: f32, out: &mut Vec<Primitive>)
         }));
     }
     out.push(Primitive::LayerEnd);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chunks in reach draw what testing every tile does, in the same
+    /// order once sorted, and look at a fraction of the tiles.
+    #[test]
+    fn a_tilemap_draws_the_tiles_in_view_by_its_chunks() {
+        let side = 300u16;
+        let layer = TileLayer {
+            sheet: Sprite::sheet(1, 4, 4),
+            corner: [-150.0, 150.0, 0.0],
+            size: 1.0,
+            lying: false,
+            tiles: (0..side)
+                .flat_map(|row| (0..side).map(move |col| [col, row, (col + row) % 16]))
+                .filter(|t| (t[0] * 7 + t[1]) % 5 != 0)
+                .collect(),
+        };
+        let chunks = Chunks::of(&layer);
+        assert_eq!(chunks.order.len(), layer.tiles.len());
+        let view = CameraView {
+            eye: Vec3::new(10.0, -20.0, 30.0),
+            target: Vec3::new(10.0, -20.0, 0.0),
+            up: Vec3::new(0.0, 1.0, 0.0),
+            fov: 0.0,
+            ortho: 12.0,
+            flat: true,
+            near: 0.1,
+            far: 100.0,
+        };
+        let plane = Plane::of(&view).expect("a plane");
+        let height = 12.0;
+        let reach = (height * REACH, height * 0.5);
+        let t = TextureId::new(1);
+        let mut by_chunks = Vec::new();
+        tiles(&layer, &chunks, t, plane, reach, &mut by_chunks);
+        let every = Chunks {
+            chunks: vec![(Vec3::new(0.0, 0.0, 0.0), 0, layer.tiles.len() as u32)],
+            order: (0..layer.tiles.len() as u32).collect(),
+        };
+        let mut all = Vec::new();
+        let (w, h) = plane.extent(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0));
+        for &n in &every.order {
+            tile(&layer, n, t, plane, reach, (w, h), &mut all);
+        }
+        let key = |p: &Pending| (p.0, p.1, p.2);
+        by_chunks.sort_unstable_by_key(key);
+        all.sort_unstable_by_key(key);
+        assert!(
+            !all.is_empty() && all.len() < layer.tiles.len() / 50,
+            "{}",
+            all.len()
+        );
+        assert_eq!(by_chunks, all);
+    }
 }
