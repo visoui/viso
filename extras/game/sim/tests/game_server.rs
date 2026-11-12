@@ -223,6 +223,10 @@ fn a_session_needs_a_server_build() {
     ));
     let server = module(NetModel::Server);
     assert!(ClientSession::new(game(&server), ClientConfig::new(2, 2)).is_err());
+    // Up to 64 players, each a client.
+    assert!(ServerSession::new(game(&server), ServerConfig::new(64)).is_ok());
+    assert!(ServerSession::new(game(&server), ServerConfig::new(65)).is_err());
+    assert!(ClientSession::new(game(&server), ClientConfig::new(64, 63)).is_ok());
 }
 
 #[test]

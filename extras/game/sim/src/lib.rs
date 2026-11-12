@@ -233,7 +233,8 @@ impl FixedFrame {
     pub(crate) fn copy_from(&self, other: &FixedFrame) {
         self.tick.set(other.tick.get());
         self.count.set(other.count.get());
-        for (to, from) in self.players.iter().zip(other.players.iter()) {
+        let count = other.count.get() as usize;
+        for (to, from) in self.players.iter().zip(other.players.iter()).take(count) {
             to.copy_from(from);
         }
     }
@@ -282,7 +283,7 @@ fn signed(tick: u64) -> i64 {
 }
 
 /// The most players a game takes.
-pub const MAX_PLAYERS: u32 = 8;
+pub const MAX_PLAYERS: u32 = 64;
 
 /// Player `player`'s input of the tick.
 fn input_of(frame: &FixedFrame, player: i64) -> Result<Obj<InputSnapshot>, NativeError> {
