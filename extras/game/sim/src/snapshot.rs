@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use super::physics::HeldPhysics;
-use super::storage::Store;
+use super::storage::{Segment, Store, segments};
 
 use viso_behavior::StableId;
 use viso_behavior::Value;
@@ -221,6 +221,32 @@ impl GameSnapshot {
         enc.write_bytes(&self.world_bytes());
         self.write_rest(&mut enc);
         enc.into_bytes()
+    }
+
+    /// [`encode`](Self::encode), cut into the [`Segment`]s its world's
+    /// pages and the bytes about them make: what a delta against an earlier
+    /// one lines up by.
+    pub fn encode_segments(&self) -> (Vec<u8>, Vec<Segment>) {
+        let mut enc = Encoder::new();
+        ProtocolTag::current().encode(&mut enc);
+        enc.write_raw(&MAGIC);
+        enc.write_u64(self.build);
+        enc.write_varint(self.tick);
+        enc.write_u64(self.rng);
+        let (world, mut pages) = match &self.blob {
+            Some(blob) => (blob.to_vec(), Vec::new()),
+            None => self.world.encode_pages(),
+        };
+        enc.write_varint(world.len() as u64);
+        let at = enc.len() as u32;
+        enc.write_raw(&world);
+        for p in &mut pages {
+            p.at += at;
+        }
+        self.write_rest(&mut enc);
+        let bytes = enc.into_bytes();
+        let cut = segments(&pages, bytes.len());
+        (bytes, cut)
     }
 
     /// Reads a blob [`GameSnapshot::encode`] wrote.

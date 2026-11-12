@@ -308,17 +308,76 @@ enum Map {
     Dropped,
 }
 
+/// A stretch of an encoding: the bytes of one table page (its entities,
+/// or one column's records), keyed by where the page is in the store, or
+/// the bytes before such a page, keyed by the page after them. Two
+/// encodings of revisions of one store line their stretches up by key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub key: u64,
+    pub at: u32,
+    pub len: u32,
+}
+
+/// The key of the bytes past the last page.
+pub const TAIL: u64 = u64::MAX;
+
+/// The key of page `p` of column `column` of table `t` (the entities'
+/// page for `u32::MAX`).
+fn page_key(t: usize, column: u32, p: usize) -> u64 {
+    let mut h = super::hash::Hasher::new(0x7061_6765);
+    h.word(t as u64);
+    h.word(u64::from(column));
+    h.word(p as u64);
+    // Odd: a page's key; the bytes before it take the even one.
+    h.finish() | 1
+}
+
+/// The segments of an encoding `len` long whose pages are `pages`, in
+/// order: each page and the bytes before it, then the bytes past the last.
+pub fn segments(pages: &[Segment], len: usize) -> Vec<Segment> {
+    let mut out = Vec::with_capacity(pages.len() * 2 + 1);
+    let mut at = 0u32;
+    for p in pages {
+        if p.at > at {
+            out.push(Segment {
+                key: p.key & !1,
+                at,
+                len: p.at - at,
+            });
+        }
+        out.push(*p);
+        at = p.at + p.len;
+    }
+    if (at as usize) < len {
+        out.push(Segment {
+            key: TAIL,
+            at,
+            len: len as u32 - at,
+        });
+    }
+    out
+}
+
 impl Store {
     /// The canonical encoding of this revision.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_with(true)
+        self.encode_with(true, None)
+    }
+
+    /// [`encode`](Self::encode), and where each table page's bytes lie in
+    /// it.
+    pub fn encode_pages(&self) -> (Vec<u8>, Vec<Segment>) {
+        let mut pages = Vec::new();
+        let bytes = self.encode_with(true, Some(&mut pages));
+        (bytes, pages)
     }
 
     /// The encoding of this revision's entities alone: its layouts, its
     /// directory and its tables, no resource and no event. A
     /// [`restore`](Store::restore) reads it as any other.
     pub fn encode_rows(&self) -> Vec<u8> {
-        self.encode_with(false)
+        self.encode_with(false, None)
     }
 
     /// A hash of the component and event layouts, by name and fields, in
@@ -367,7 +426,7 @@ impl Store {
         h.finish()
     }
 
-    fn encode_with(&self, state: bool) -> Vec<u8> {
+    fn encode_with(&self, state: bool, mut pages: Option<&mut Vec<Segment>>) -> Vec<u8> {
         let mut enc = Encoder::new();
         enc.write_raw(MAGIC);
         enc.write_varint(self.stamp.0);
@@ -401,7 +460,16 @@ impl Store {
         let mut bytes = Vec::new();
         // Tables holding no rows are no part of the content.
         enc.write_varint(self.tables.iter().filter(|t| t.len() > 0).count() as u64);
-        for table in self.tables.iter().filter(|t| t.len() > 0) {
+        let mut mark = |key: u64, from: usize, to: usize| {
+            if let Some(pages) = pages.as_deref_mut() {
+                pages.push(Segment {
+                    key,
+                    at: from as u32,
+                    len: (to - from) as u32,
+                });
+            }
+        };
+        for (t, table) in self.tables.iter().enumerate().filter(|(_, t)| t.len() > 0) {
             enc.write_varint(table.meta.components.len() as u64);
             for c in &table.meta.components {
                 enc.write_varint(u64::from(c.0));
@@ -417,6 +485,7 @@ impl Store {
             }
             enc.write_varint(u64::from(table.len()));
             for p in 0..table.pages() {
+                let from = enc.len();
                 enc.write_varint(table.entity_page(p).stamp().0);
                 bytes.clear();
                 for id in table.entities(p) {
@@ -424,8 +493,10 @@ impl Store {
                     bytes.extend_from_slice(&id.generation().to_le_bytes());
                 }
                 enc.write_raw(&bytes);
+                mark(page_key(t, u32::MAX, p), from, enc.len());
                 for (column, &(c, _)) in table.meta.columns.iter().enumerate() {
                     let page = table.column_page(column, p);
+                    let from = enc.len();
                     enc.write_varint(page.stamp().0);
                     bytes.clear();
                     // SAFETY: the page's first `page_len` records are written.
@@ -440,6 +511,7 @@ impl Store {
                         }
                         enc.write_raw(&bytes);
                     }
+                    mark(page_key(t, column as u32, p), from, enc.len());
                 }
             }
         }

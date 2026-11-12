@@ -8,8 +8,17 @@
 //! rolling hash of a block's width, and a window whose hash and bytes match
 //! a block starts a copy, grown forward past the block as far as the bytes
 //! agree. What lies between copies is sent as it is.
+//!
+//! Two encodings cut into [`Segment`]s, a store's pages and the bytes about
+//! them, are diffed segment by segment instead ([`diff_segments`]): a page
+//! as it was is one copy, a page changed is copied where its bytes agree
+//! with the same page before, and nothing is hashed, so a delta costs the
+//! pages, not the bytes.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+
+use crate::storage::Segment;
 
 use viso_ende::{DecodeError, Decoder, Encoder};
 
@@ -55,16 +64,32 @@ pub fn diff(base: &[u8], new: &[u8], out: &mut Encoder) {
 /// [`diff`] against `base`, whose blocks are `blocks`.
 pub fn diff_with(base: &[u8], blocks: &Blocks, new: &[u8], out: &mut Encoder) {
     out.write_varint(new.len() as u64);
-    let blocks = &blocks.0;
-    let literal = |out: &mut Encoder, bytes: &[u8]| {
-        if !bytes.is_empty() {
-            out.write_varint((bytes.len() as u64) << 1);
-            out.write_raw(bytes);
-        }
+    let mut runs = Runs {
+        out,
+        new,
+        pending: 0,
+        copy: None,
     };
-    let (mut at, mut pending) = (0usize, 0usize);
+    scan(&mut runs, base, 0, blocks, 0..new.len());
+    runs.literal_to(new.len());
+    runs.flush_copy();
+}
+
+/// Copies into `runs` the stretches of its new bytes `within` that agree
+/// with `base` (which starts `offset` into the encoding copies read),
+/// found by its `blocks`; the rest is left to be sent as it is.
+fn scan(
+    runs: &mut Runs<'_>,
+    base: &[u8],
+    offset: usize,
+    blocks: &Blocks,
+    within: core::ops::Range<usize>,
+) {
+    let new = &runs.new[..within.end];
+    let blocks = &blocks.0;
+    let mut at = within.start;
     let weight = top();
-    let mut h = new.get(..BLOCK).map_or(0, hash);
+    let mut h = new.get(at..at + BLOCK).map_or(0, hash);
     while at + BLOCK <= new.len() {
         let window = &new[at..at + BLOCK];
         let first = blocks.partition_point(|&(k, _)| k < h);
@@ -81,11 +106,8 @@ pub fn diff_with(base: &[u8], blocks: &Blocks, new: &[u8], out: &mut Encoder) {
             {
                 len += 1;
             }
-            literal(out, &new[pending..at]);
-            out.write_varint(((len as u64) << 1) | 1);
-            out.write_varint(from as u64);
+            runs.copy(at, offset + from, len);
             at += len;
-            pending = at;
             h = new.get(at..at + BLOCK).map_or(0, hash);
             continue;
         }
@@ -97,7 +119,113 @@ pub fn diff_with(base: &[u8], blocks: &Blocks, new: &[u8], out: &mut Encoder) {
         }
         at += 1;
     }
-    literal(out, &new[pending..]);
+}
+
+/// The shortest run of agreeing bytes inside a changed segment sent as a
+/// copy.
+const RUN: usize = 12;
+
+/// The runs a delta is written as, a copy following on from the last one
+/// joined to it.
+struct Runs<'a> {
+    out: &'a mut Encoder,
+    new: &'a [u8],
+    /// Where the bytes not yet written start.
+    pending: usize,
+    /// The copy not yet written: where it reads and how long.
+    copy: Option<(usize, usize)>,
+}
+
+impl Runs<'_> {
+    fn flush_copy(&mut self) {
+        if let Some((from, len)) = self.copy.take() {
+            self.out.write_varint(((len as u64) << 1) | 1);
+            self.out.write_varint(from as u64);
+        }
+    }
+
+    /// The new bytes up to `at` are sent as they are.
+    fn literal_to(&mut self, at: usize) {
+        if at > self.pending {
+            self.flush_copy();
+            self.out.write_varint(((at - self.pending) as u64) << 1);
+            self.out.write_raw(&self.new[self.pending..at]);
+            self.pending = at;
+        }
+    }
+
+    /// The `len` new bytes at `at` are the base's at `from`.
+    fn copy(&mut self, at: usize, from: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        self.literal_to(at);
+        match &mut self.copy {
+            Some((f, l)) if *f + *l == from => *l += len,
+            _ => {
+                self.flush_copy();
+                self.copy = Some((from, len));
+            }
+        }
+        self.pending = at + len;
+    }
+}
+
+/// Writes `new`, cut into `new_segments`, as a delta against `base`, cut
+/// into `base_segments`, after whatever `out` holds: each segment against
+/// the base's of its key, a copy where they agree, the rest as it is.
+pub fn diff_segments(
+    base: &[u8],
+    base_segments: &[Segment],
+    new: &[u8],
+    new_segments: &[Segment],
+    out: &mut Encoder,
+) {
+    out.write_varint(new.len() as u64);
+    let by_key: BTreeMap<u64, Segment> = base_segments.iter().map(|s| (s.key, *s)).collect();
+    let mut runs = Runs {
+        out,
+        new,
+        pending: 0,
+        copy: None,
+    };
+    for s in new_segments {
+        let (at, len) = (s.at as usize, s.len as usize);
+        let Some(b) = by_key.get(&s.key) else {
+            continue;
+        };
+        let (from, was) = (b.at as usize, b.len as usize);
+        let (Some(now), Some(then)) = (new.get(at..at + len), base.get(from..from + was)) else {
+            continue;
+        };
+        if now == then {
+            runs.copy(at, from, len);
+            continue;
+        }
+        if len != was {
+            // Grown or shrunk: what moved inside it found by its blocks.
+            scan(&mut runs, then, from, &Blocks::of(then), at..at + len);
+            continue;
+        }
+        // Changed in place: the stretches agreeing copied, the rest sent.
+        let common = len.min(was);
+        let mut i = 0;
+        while i < common {
+            if now[i] != then[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < common && now[i] == then[i] {
+                i += 1;
+            }
+            if i - start >= RUN {
+                runs.copy(at + start, from + start, i - start);
+            }
+        }
+    }
+    runs.literal_to(new.len());
+    runs.flush_copy();
 }
 
 /// The encoding the delta `dec` reads, against `base`.
@@ -174,6 +302,54 @@ mod tests {
         assert!(round(&base, &other) < 4096 + 16);
         assert!(round(&[], &other) < 4096 + 16);
         assert_eq!(round(&base, &[]), 1);
+    }
+
+    fn segment(key: u64, at: usize, len: usize) -> Segment {
+        Segment {
+            key,
+            at: at as u32,
+            len: len as u32,
+        }
+    }
+
+    #[test]
+    fn segments_diff_against_the_segments_of_their_key() {
+        let base = noise(4000, 4);
+        let cut = [
+            segment(2, 0, 1000),
+            segment(3, 1000, 2000),
+            segment(4, 3000, 1000),
+        ];
+        let round = |new: &[u8], segments: &[Segment]| {
+            let mut enc = Encoder::new();
+            diff_segments(&base, &cut, new, segments, &mut enc);
+            let bytes = enc.into_bytes();
+            let back = patch(&base, &mut Decoder::new(&bytes)).expect("a delta");
+            assert_eq!(back, new);
+            bytes.len()
+        };
+        assert!(round(&base, &cut) < 16, "the same, one copy");
+        // The middle page changed in a few places, the last page gone, a
+        // new one after: copies of what agrees, the new page sent.
+        let mut new = base[..3000].to_vec();
+        new[1500] ^= 1;
+        new[2200] ^= 1;
+        new.extend_from_slice(&noise(500, 5));
+        let segments = [
+            segment(2, 0, 1000),
+            segment(3, 1000, 2000),
+            segment(9, 3000, 500),
+        ];
+        let n = round(&new, &segments);
+        assert!(n > 500 && n < 560, "{n}");
+        // Moved: a page found by its key wherever it now is.
+        let moved = [&base[3000..], &base[..3000]].concat();
+        let segments = [
+            segment(4, 0, 1000),
+            segment(2, 1000, 1000),
+            segment(3, 2000, 2000),
+        ];
+        assert!(round(&moved, &segments) < 24);
     }
 
     #[test]

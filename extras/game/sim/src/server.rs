@@ -38,6 +38,7 @@ use viso_behavior::codec::malformed;
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use super::net::{PacketError, SessionError};
+use super::storage::Segment;
 use super::{GameSnapshot, MAX_PLAYERS, Scheduler, TickInput, delta};
 
 /// A server's packet's tag.
@@ -115,7 +116,8 @@ impl Seat {
 struct Sent {
     tick: u64,
     bytes: Rc<[u8]>,
-    blocks: Option<Rc<delta::Blocks>>,
+    /// Its pages and the bytes about them, which deltas line up by.
+    segments: Rc<[Segment]>,
 }
 
 /// The authoritative side of a server session.
@@ -247,11 +249,11 @@ impl ServerSession {
 
     /// Encodes the state at the current boundary as the latest sent.
     fn keep_state(&mut self) {
-        let bytes: Rc<[u8]> = self.game.snapshot().encode().into();
+        let (bytes, segments) = self.game.snapshot().encode_segments();
         self.sent.push_back(Sent {
             tick: self.tick(),
-            bytes,
-            blocks: None,
+            bytes: bytes.into(),
+            segments: segments.into(),
         });
         self.deltas.clear();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
@@ -269,7 +271,7 @@ impl ServerSession {
     pub fn packet_for(&mut self, player: u32) -> Vec<u8> {
         let seat = &self.seats[player as usize];
         let latest = self.sent.back().expect("a state is always kept");
-        let (tick, state) = (latest.tick, latest.bytes.clone());
+        let (tick, state, segments) = (latest.tick, latest.bytes.clone(), latest.segments.clone());
         let base = seat
             .acked
             .and_then(|a| self.sent.iter().position(|s| s.tick == a));
@@ -280,12 +282,14 @@ impl ServerSession {
                 let mut enc = Encoder::new();
                 match base {
                     Some(b) => {
-                        let sent = &mut self.sent[b];
-                        let blocks = sent
-                            .blocks
-                            .get_or_insert_with(|| Rc::new(delta::Blocks::of(&sent.bytes)))
-                            .clone();
-                        delta::diff_with(&sent.bytes, &blocks, &state, &mut enc);
+                        let sent = &self.sent[b];
+                        delta::diff_segments(
+                            &sent.bytes,
+                            &sent.segments,
+                            &state,
+                            &segments,
+                            &mut enc,
+                        );
                     }
                     None => delta::diff(&[], &state, &mut enc),
                 }
