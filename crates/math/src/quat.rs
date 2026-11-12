@@ -174,17 +174,30 @@ impl Quat {
         // the series cut there is closest to the whole over [0°, 90°].
         const TERMS: usize = 12;
         const LAST: f32 = 1.893_723_3;
-        fn arc(t: f32, x1: f32) -> f32 {
-            let tt = t * t;
-            let mut acc = 1.0;
-            let mut i = TERMS;
-            while i > 0 {
+        // Each term's `1 / (n (2n + 1))` and `n / (2n + 1)`, by `n - 1`,
+        // worked out while compiling: the same IEEE operations as at run
+        // time, none of them paid per call.
+        const COEFFS: [(f32, f32); TERMS] = {
+            let mut c = [(0.0, 0.0); TERMS];
+            let mut i = 1;
+            while i <= TERMS {
                 let n = i as f32;
                 let (mut u, mut v) = (1.0 / (n * (2.0 * n + 1.0)), n / (2.0 * n + 1.0));
                 if i == TERMS {
                     u *= LAST;
                     v *= LAST;
                 }
+                c[i - 1] = (u, v);
+                i += 1;
+            }
+            c
+        };
+        fn arc(t: f32, x1: f32) -> f32 {
+            let tt = t * t;
+            let mut acc = 1.0;
+            let mut i = TERMS;
+            while i > 0 {
+                let (u, v) = COEFFS[i - 1];
                 acc = 1.0 + (u * tt - v) * x1 * acc;
                 i -= 1;
             }
