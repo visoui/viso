@@ -260,6 +260,22 @@ pub(crate) fn register(store: &mut Store) {
     store.insert_resource(Routes::default());
 }
 
+/// Moves the steering homes and goals, and the patrol routes, `store`
+/// holds as the origin moves.
+pub(crate) const SHIFT: crate::world::origin::Shift = crate::world::origin::Shift {
+    rows: |store, by| {
+        store.each_mut::<Steer>(|_, s| {
+            s.home += by;
+            s.goal += by;
+        })
+    },
+    resources: |store, by| {
+        if let Some(routes) = store.resource_mut::<Routes>() {
+            routes.shift(by.to_array());
+        }
+    },
+};
+
 /// The Kit methods that steer: a module calling none runs no behavior
 /// system.
 const STEERING: [&str; 4] = [

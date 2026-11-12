@@ -8,7 +8,8 @@
 //! same one. It moves by whole cells along `x` and `z`, so a cell keeps its
 //! contents and only its number changes. What the engine holds moves with
 //! it: the roots' transforms and every global one, placed joints' anchors,
-//! nav goals and paths, the kit's steering homes, goals and routes, the
+//! nav goals and paths, what each part of the game registered a shift for
+//! (the kit's steering homes, goals and routes), the
 //! resident static cells (each its data moved and hashed anew), the physics
 //! engine's bodies and the stage's camera, particles and lights. A level
 //! streaming in stays in its own coordinates: a cell spliced is moved by the
@@ -79,11 +80,19 @@ pub(crate) fn metres(size: f32, cells: (i32, i32)) -> Vec3 {
     Vec3::new(cells.0 as f32 * size, 0.0, cells.1 as f32 * size)
 }
 
-/// Moves every position `store`'s rows hold by `by`: a root's transform
-/// (a child's is its parent's), every global transform, a placed joint's
-/// anchor, a nav goal and a steering home and goal. Every page of them is
-/// written.
-pub(crate) fn shift_rows(store: &mut Store, by: Vec3) {
+/// What moves the positions a part of the game holds, beside the engine's
+/// own, as the origin moves: those in a store's rows, and those in its
+/// resources.
+#[derive(Clone, Copy)]
+pub(crate) struct Shift {
+    pub rows: fn(&mut Store, Vec3),
+    pub resources: fn(&mut Store, Vec3),
+}
+
+/// Moves every position the engine's rows in `store` hold by `by`: a
+/// root's transform (a child's is its parent's), every global transform, a
+/// placed joint's anchor and a nav goal. Every page of them is written.
+fn shift_engine_rows(store: &mut Store, by: Vec3) {
     let mut children = BTreeSet::new();
     store.each::<Parent>(|id, _| {
         children.insert(id);
@@ -100,21 +109,6 @@ pub(crate) fn shift_rows(store: &mut Store, by: Vec3) {
         }
     });
     store.each_mut::<super::nav::NavAgent>(|_, n| n.goal += by);
-    store.each_mut::<crate::kit::steer::Steer>(|_, s| {
-        s.home += by;
-        s.goal += by;
-    });
-}
-
-/// Moves what `store`'s resources hold of positions by `by`: the nav paths
-/// and the patrol routes.
-pub(crate) fn shift_resources(store: &mut Store, by: Vec3) {
-    if let Some(paths) = store.resource_mut::<super::nav::Paths>() {
-        paths.shift(by.to_array());
-    }
-    if let Some(routes) = store.resource_mut::<crate::kit::steer::Routes>() {
-        routes.shift(by.to_array());
-    }
 }
 
 /// `p` moved by `by`.
@@ -132,6 +126,15 @@ pub(crate) fn region_after(region: u32, cells: (i32, i32)) -> u32 {
 }
 
 impl GameWorld {
+    /// Moves every position `store`'s rows hold by `by`: the engine's and
+    /// those of each part of the game that shifts its own.
+    pub(crate) fn shift_rows(&self, store: &mut Store, by: Vec3) {
+        shift_engine_rows(store, by);
+        for shift in &self.shifts {
+            (shift.rows)(store, by);
+        }
+    }
+
     /// The origin as the revision holds it.
     pub(crate) fn origin_state(&self) -> Origin {
         self.store
@@ -260,8 +263,13 @@ impl GameWorld {
             let mut store = self.store.borrow_mut();
             let at = crate::storage::Stamp::commit(self.tick.get(), 0).max(store.stamp());
             store.set_stamp(at);
-            shift_rows(&mut store, by);
-            shift_resources(&mut store, by);
+            self.shift_rows(&mut store, by);
+            if let Some(paths) = store.resource_mut::<super::nav::Paths>() {
+                paths.shift(by.to_array());
+            }
+            for shift in &self.shifts {
+                (shift.resources)(&mut store, by);
+            }
             // The cells keep their rows, renumbered: no row moves between
             // regions, so each stays in its place and order.
             let renumber = |r: u32| region_after(r, cells);

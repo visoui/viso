@@ -1265,7 +1265,7 @@ impl GameWorld {
             return;
         }
         let mut moved = image.clone();
-        super::origin::shift_rows(&mut moved, -self.origin());
+        self.shift_rows(&mut moved, -self.origin());
         self.store
             .borrow_mut()
             .splice_mapped(&moved, &|r| super::origin::region_after(r, o));
@@ -1347,7 +1347,7 @@ impl GameWorld {
         let mut image = self.store.borrow_mut().take_rows(Some(region));
         if o != (0, 0) {
             // Back in the level's coordinates, as its bake is.
-            super::origin::shift_rows(&mut image, self.origin());
+            self.shift_rows(&mut image, self.origin());
             image = image.relabelled(&|r| super::origin::region_after(r, (-o.0, -o.1)));
         }
         let key = Some((cell.0 - o.0, cell.1 - o.1));

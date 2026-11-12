@@ -1170,6 +1170,8 @@ struct Propagation {
 
 /// A game world, behind a `viso::game::GameWorld` handle.
 pub struct GameWorld {
+    /// What moves the positions the kit holds as the origin moves.
+    shifts: Vec<origin::Shift>,
     /// The seconds of a tick, as the scheduler steps it.
     tick_seconds: Cell<f32>,
     store: RefCell<Store>,
@@ -1395,6 +1397,7 @@ impl GameWorld {
             kernel_scratches: RefCell::default(),
             workers: core::cell::Cell::new(core::ptr::null()),
             spread: Cell::new(false),
+            shifts: alloc::vec![crate::kit::steer::SHIFT],
         }
     }
 
