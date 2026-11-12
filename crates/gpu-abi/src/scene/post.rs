@@ -6,7 +6,7 @@
 //! order.
 
 use super::screen::{unproject, view_depth};
-use super::{PostUniforms, SceneTextures, TaaUniforms, tonemap};
+use super::{PostUniforms, SceneTextures, TaaUniforms, read_motion, tonemap};
 
 /// The target coordinate of clip-space `ndc`, `y` down.
 #[inline]
@@ -156,13 +156,17 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
 }
 
 /// The temporal resolve at clip-space `ndc`: this frame's jittered picture
-/// (texture slot 7) blended into the history (slot 5) where the surface the
-/// view's depth (slot 6) holds was a frame ago, by the nearest depth of its
-/// 3×3 neighbourhood so an edge moves with what is in front of it; the
-/// history first held
-/// inside the picture's 3×3 neighbourhood so what moved or appeared does
-/// not linger. Past white each is weighed by `1 / (1 + luminance)`, so a
-/// lone bright texel does not flicker.
+/// (texture slot 7) blended into the history (slot 5) where the surface
+/// in front about the pixel was a frame ago. That surface is the nearest
+/// depth (slot 6) of its 3×3 neighbourhood, so an edge moves with what is
+/// in front of it; where the motion target (slot 4, [`read_motion`]) holds
+/// how far it moved there, the history is read that far back, else where
+/// the depth, unprojected, was in the view of the frame before. The history
+/// is first held inside the picture's 3×3 neighbourhood so what appeared
+/// does not linger. Past white each is weighed by `1 / (1 + luminance)`,
+/// so a lone bright texel does not flicker.
+///
+/// [`read_motion`]: super::read_motion
 pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let t = [taa.texel[0], taa.texel[1]];
@@ -171,6 +175,7 @@ pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [
     let (mut lo, mut hi) = (c, c);
     // The nearest depth about it, so an edge moves with what is in front.
     let mut z = view_depth(tex, uv);
+    let mut near = [0.0; 2];
     for (x, y) in [
         (-1.0, -1.0),
         (0.0, -1.0),
@@ -187,20 +192,30 @@ pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [
             lo[i] = lo[i].min(n[i]);
             hi[i] = hi[i].max(n[i]);
         }
-        z = z.max(view_depth(tex, at));
+        let d = view_depth(tex, at);
+        if d > z {
+            z = d;
+            near = [x, y];
+        }
     }
-    // Where nothing was drawn the sky is far: a point along the view ray.
-    let z = z.max(0.000001);
-    let p = unproject(&taa.inv_view_proj, ndc, z);
-    let m = &taa.prev_view_proj;
-    let q: [f32; 4] =
-        core::array::from_fn(|i| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
     let mut keep = taa.params[0];
     let mut was = uv;
-    if q[3] > 0.000001 {
-        was = uv_of([q[0] / q[3], q[1] / q[3]]);
+    let at = [uv[0] + near[0] * t[0], uv[1] + near[1] * t[1]];
+    let moved = read_motion(tex.sample(4, at, [0.0; 2], [0.0; 2]), taa.params[2] > 0.5);
+    if let Some(d) = moved {
+        was = [uv[0] - d[0], uv[1] - d[1]];
     } else {
-        keep = 1.0;
+        // Where nothing was drawn the sky is far: a point along the view ray.
+        let z = z.max(0.000001);
+        let p = unproject(&taa.inv_view_proj, ndc, z);
+        let m = &taa.prev_view_proj;
+        let q: [f32; 4] =
+            core::array::from_fn(|i| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
+        if q[3] > 0.000001 {
+            was = uv_of([q[0] / q[3], q[1] / q[3]]);
+        } else {
+            keep = 1.0;
+        }
     }
     if was[0] < 0.0 || was[1] < 0.0 || was[0] > b[0] + t[0] || was[1] > b[1] + t[1] {
         keep = 1.0;
@@ -260,6 +275,7 @@ mod tests {
                 7 if self.edge => Edge.sample(slot, uv, dx, dy),
                 7 => self.picture,
                 5 => self.history,
+                4 => [0.0; 4],
                 _ => crate::scene::pack_depth(0.5),
             }
         }
@@ -315,6 +331,55 @@ mod tests {
         };
         let out = shade_taa(&taa(3.0), [0.0, 0.0], &fresh);
         assert_eq!(out, fresh.picture);
+    }
+
+    /// A checkered picture, a history bright left of the middle and dark
+    /// right of it, the view's depth at half way and a motion target
+    /// holding `motion` everywhere.
+    struct Moving {
+        motion: [f32; 4],
+    }
+
+    impl SceneTextures for Moving {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            match slot {
+                7 => {
+                    let v = ((uv[0] * 64.0).floor() + (uv[1] * 64.0).floor()) % 2.0;
+                    [v, v, v, 1.0]
+                }
+                5 if uv[0] < 0.5 => [0.8, 0.8, 0.8, 1.0],
+                5 => [0.2, 0.2, 0.2, 1.0],
+                4 => self.motion,
+                _ => crate::scene::pack_depth(0.5),
+            }
+        }
+    }
+
+    #[test]
+    fn the_resolve_reads_the_history_where_the_motion_target_says_it_was() {
+        let mut u = taa(0.0);
+        // Right of the middle on a white square, its neighbourhood black
+        // and white, so any gray history is kept.
+        let at = [0.1, 0.0];
+        let red = |u: &TaaUniforms, t: &Moving| shade_taa(u, at, t)[0];
+        let still = Moving { motion: [0.0; 4] };
+        assert!((red(&u, &still) - (0.1 + 0.9 * 0.2)).abs() < 1e-5);
+        // Moved a tenth of the target right since: read from the bright
+        // half.
+        let moved = Moving {
+            motion: crate::scene::pack_motion([0.1, 0.0]),
+        };
+        assert!((red(&u, &moved) - (0.1 + 0.9 * 0.8)).abs() < 1e-5);
+        u.params[2] = 1.0;
+        let half = Moving {
+            motion: [0.1, 0.0, 0.0, 1.0],
+        };
+        assert!((red(&u, &half) - (0.1 + 0.9 * 0.8)).abs() < 1e-5);
+        // From off the target: this frame alone.
+        let gone = Moving {
+            motion: [1.0, 0.0, 0.0, 1.0],
+        };
+        assert_eq!(red(&u, &gone), 1.0);
     }
 
     fn post(params: [f32; 4]) -> PostUniforms {

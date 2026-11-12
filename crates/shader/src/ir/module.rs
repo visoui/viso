@@ -1614,8 +1614,9 @@ const SCENE_TAA: IrBlock = IrBlock {
 };
 
 /// The temporal resolve's resources past the frame's: its block, the
-/// history in texture slot 5 and the picture in slot 7 through the linear
-/// sampler, the view's depth in slot 6 through the nearest.
+/// motion target in texture slot 4 through the nearest sampler in sampler
+/// slot 0, the history in slot 5 and the picture in slot 7 through the
+/// linear sampler, the view's depth in slot 6 through the nearest.
 static SCENE_TAA_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_TAA],
     textures: &[
@@ -1623,7 +1624,10 @@ static SCENE_TAA_BINDINGS: SceneBindings = SceneBindings {
         unread("unread1"),
         unread("unread2"),
         unread("unread3"),
-        unread("unread4"),
+        IrTexture {
+            name: "motion_tex",
+            sampler: 0,
+        },
         IrTexture {
             name: "second_tex",
             sampler: 1,
@@ -1637,7 +1641,54 @@ static SCENE_TAA_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
     ],
-    samplers: &["unread_samp0", "linear_samp", "point_samp"],
+    samplers: &["motion_samp", "linear_samp", "point_samp"],
+};
+
+/// The motion pass's uniform block, `mvec`:
+/// `viso_gpu_abi::scene::MotionUniforms`, its matrix as four columns.
+const SCENE_MOTION: IrBlock = IrBlock {
+    name: "mvec",
+    struct_name: "MotionBlock",
+    fields: &[
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+    ],
+};
+
+/// The motion program's varyings: the depth program's, then where the
+/// vertex is in this fill's clip space and where it was in the one before.
+static SCENE_MOTION_VARYINGS: &[Varying] = &[
+    SCENE_DEPTH_VARYINGS[0],
+    SCENE_DEPTH_VARYINGS[1],
+    SCENE_DEPTH_VARYINGS[2],
+    SCENE_DEPTH_VARYINGS[3],
+    SCENE_DEPTH_VARYINGS[4],
+    Varying::new("clip_xy", IrType::F32X2, "", "its clip x and y"),
+    Varying::new(
+        "prev_clip",
+        IrType::F32X4,
+        "",
+        "where it was in the fill before's clip space",
+    ),
+];
+
+/// The motion program's resources past the frame's: its block, and the
+/// view's depth in texture slot 6 through the nearest sampler.
+static SCENE_MOTION_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_MOTION],
+    textures: SCENE_AO_BINDINGS.textures,
+    samplers: SCENE_AO_BINDINGS.samplers,
+};
+
+/// [`SCENE_MOTION_BINDINGS`] with the joint palette.
+static SCENE_SKINNED_MOTION_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_MOTION, SCENE_SKIN],
+    textures: SCENE_AO_BINDINGS.textures,
+    samplers: SCENE_AO_BINDINGS.samplers,
 };
 
 /// The post passes' resources past the frame's: their block, and what
@@ -1902,9 +1953,63 @@ pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
     )
 }
 
+/// A view's motion vectors (`viso_gpu_abi::scene::SceneProgram::Motion`):
+/// the depth program's vertex stage, then where the vertex was a fill ago;
+/// each fragment where it is the view's surface writes how far it moved,
+/// as `viso_gpu_abi::scene::shade_motion` computes it.
+pub fn scene_motion_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MOTION_VARYINGS,
+        &SCENE_MOTION_BINDINGS,
+        SCENE_MOTION_VERTEX_BODY,
+        "",
+        SCENE_MOTION_FRAGMENT_BODY,
+    )
+}
+
+/// The motion program over a skinned mesh
+/// (`viso_gpu_abi::scene::SceneProgram::SkinnedMotion`).
+pub fn scene_skinned_motion_ir() -> ShaderIr {
+    scene_program(
+        SCENE_SKINNED_ATTRS,
+        SCENE_MOTION_VARYINGS,
+        &SCENE_SKINNED_MOTION_BINDINGS,
+        SCENE_SKINNED_MOTION_VERTEX_BODY,
+        "",
+        SCENE_MOTION_FRAGMENT_BODY,
+    )
+}
+
+/// The motion program over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::ExtraMotion`).
+pub fn scene_extra_motion_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_MOTION_VARYINGS,
+        &SCENE_MOTION_BINDINGS,
+        SCENE_MOTION_VERTEX_BODY,
+        "",
+        SCENE_MOTION_FRAGMENT_BODY,
+    )
+}
+
+/// The skinned motion program over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::ExtraSkinnedMotion`).
+pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_SKINNED_ATTRS,
+        SCENE_MOTION_VARYINGS,
+        &SCENE_SKINNED_MOTION_BINDINGS,
+        SCENE_SKINNED_MOTION_VERTEX_BODY,
+        "",
+        SCENE_MOTION_FRAGMENT_BODY,
+    )
+}
+
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 14] {
+pub fn scene_program_irs() -> [ShaderIr; 18] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -1920,6 +2025,10 @@ pub fn scene_program_irs() -> [ShaderIr; 14] {
         scene_bloom_up_ir(),
         scene_post_ir(),
         scene_taa_ir(),
+        scene_motion_ir(),
+        scene_skinned_motion_ir(),
+        scene_extra_motion_ir(),
+        scene_extra_skinned_motion_ir(),
     ]
 }
 
@@ -3532,6 +3641,38 @@ const SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY: &str = concat!(
     "return out;"
 );
 
+/// The rest of the motion program's vertex body, after the depth
+/// program's: where the vertex was a fill ago, drawn back along its
+/// instance's motion by how much of it it moved since; an instance that did
+/// not move draws nothing.
+macro_rules! scene_motion_tail {
+    () => {
+        "\
+float3 moved = float4(inst.motion).xyz;
+float3 was = world - moved * float4(mvec.params).x;
+out.clip_xy = float2(clip.x, clip.y);
+out.prev_clip = float4(mvec.prev_view_proj0) * was.x + float4(mvec.prev_view_proj1) * was.y
+    + float4(mvec.prev_view_proj2) * was.z + float4(mvec.prev_view_proj3);
+if (moved.x == 0.0 && moved.y == 0.0 && moved.z == 0.0) {
+    out.position = float4(2.0, 2.0, 0.5, 1.0);
+}
+"
+    };
+}
+
+const SCENE_MOTION_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_depth_tail!(),
+    scene_motion_tail!(),
+    "return out;"
+);
+const SCENE_SKINNED_MOTION_VERTEX_BODY: &str = concat!(
+    scene_skinned_head!(),
+    scene_depth_tail!(),
+    scene_motion_tail!(),
+    "return out;"
+);
+
 /// A screen program's vertex body: the vertex's position is its clip-space
 /// `x` and `y`, at the far plane; its instance is unread.
 const SCENE_SCREEN_VERTEX_BODY: &str = "\
@@ -3823,63 +3964,113 @@ float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient
 float4 lo = c;
 float4 hi = c;
 float4 n = c;
-// The nearest depth about it, so an edge moves with what is in front.
+// The nearest depth about it, and where, so an edge moves with what is in
+// front.
 float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float2 nearest = float2(0.0);
+float dz = z;
 float2 at = uv;
 at = uv + t * float2(-1.0, -1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(-1.0, -1.0);
+}
 at = uv + t * float2(0.0, -1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(0.0, -1.0);
+}
 at = uv + t * float2(1.0, -1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(1.0, -1.0);
+}
 at = uv + t * float2(-1.0, 0.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(-1.0, 0.0);
+}
 at = uv + t * float2(1.0, 0.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(1.0, 0.0);
+}
 at = uv + t * float2(-1.0, 1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(-1.0, 1.0);
+}
 at = uv + t * float2(0.0, 1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(0.0, 1.0);
+}
 at = uv + t * float2(1.0, 1.0);
 n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 lo = min(lo, n);
 hi = max(hi, n);
-z = max(z, 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+if (dz > z) {
+    z = dz;
+    nearest = float2(1.0, 1.0);
+}
 
-// Where the surface was a frame ago; the sky, where nothing was drawn, far.
-z = max(z, 0.000001);
-float3 p = unproject(float4(taa.inv_view_proj0), float4(taa.inv_view_proj1),
-    float4(taa.inv_view_proj2), float4(taa.inv_view_proj3), ndc, z);
-float4 q = float4(taa.prev_view_proj0) * p.x + float4(taa.prev_view_proj1) * p.y
-    + float4(taa.prev_view_proj2) * p.z + float4(taa.prev_view_proj3);
+// Where the surface was a frame ago: as far back as the motion target
+// says it moved, where it holds that; else where its depth was in the view
+// before, the sky, where nothing was drawn, far.
 float keep = params.x;
 float2 was = uv;
-if (q.w > 0.000001) {
-    float2 qn = q.xy / q.w;
-    was = float2(qn.x * 0.5 + 0.5, 0.5 - qn.y * 0.5);
+float4 mt = motion_tex.sample(motion_samp, uv + t * nearest, gradient2d(float2(0.0), float2(0.0)));
+float2 moved = float2(mt.x, mt.y);
+float has = mt.w;
+if (params.z < 0.5) {
+    float4 mb = floor(mt * 255.0 + 0.5);
+    float2 mq = float2(mb.x * 256.0 + mb.y, mb.z * 256.0 + mb.w);
+    moved = ((mq - 1.0) / 65534.0 - 0.5) * 2.0;
+    has = mq.x > 0.5 ? 1.0 : 0.0;
+}
+if (has > 0.5) {
+    was = uv - moved;
 } else {
-    keep = 1.0;
+    z = max(z, 0.000001);
+    float3 p = unproject(float4(taa.inv_view_proj0), float4(taa.inv_view_proj1),
+        float4(taa.inv_view_proj2), float4(taa.inv_view_proj3), ndc, z);
+    float4 q = float4(taa.prev_view_proj0) * p.x + float4(taa.prev_view_proj1) * p.y
+        + float4(taa.prev_view_proj2) * p.z + float4(taa.prev_view_proj3);
+    if (q.w > 0.000001) {
+        float2 qn = q.xy / q.w;
+        was = float2(qn.x * 0.5 + 0.5, 0.5 - qn.y * 0.5);
+    } else {
+        keep = 1.0;
+    }
 }
 if (was.x < 0.0 || was.y < 0.0 || was.x > b.x + t.x || was.y > b.y + t.y) {
     keep = 1.0;
@@ -4561,6 +4752,38 @@ float vertex_alpha = (uint(mode.w) & 128u) != 0u ? 1.0 : in.vertex_alpha;
 ",
     scene_depth_fragment!()
 );
+
+/// The motion program's fragment: kept where it is the surface the view's
+/// depth holds at its pixel (the two passes place it alike, so only their
+/// rounding differs), it writes how far that surface moved on the target
+/// since the fill before, both ends without their jitter; from behind the
+/// camera, a whole target. In half floats as is, alpha one; else sixteen
+/// bits of `x` in red and green and of `y` in blue and alpha, code zero
+/// being no motion.
+const SCENE_MOTION_FRAGMENT_BODY: &str = "\
+float4 mv_params = float4(mvec.params);
+float own = floor(clamp(1.0 - in.light_zw.x / in.light_zw.y, 0.0, 1.0) * 16777215.0);
+float2 at = float2(in.position.x, in.position.y) * float4(mvec.texel).xy;
+float3 held_b = floor(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 255.0 + 0.5);
+float held = held_b.x * 65536.0 + held_b.y * 256.0 + held_b.z;
+if (abs(own - held) > 2.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float2 d = float2(1.0, 1.0);
+if (in.prev_clip.w > 0.000001) {
+    float2 now = in.clip_xy / in.light_zw.y - float2(mv_params.y, mv_params.z);
+    float2 prev = float2(in.prev_clip.x, in.prev_clip.y) / in.prev_clip.w;
+    d = float2(now.x - prev.x, prev.y - now.y) * 0.5;
+}
+if (mv_params.w > 0.5) {
+    return float4(d, 0.0, 1.0);
+}
+float2 e = clamp(d * 0.5 + 0.5, 0.0, 1.0);
+float2 q = floor(e * 65534.0 + 0.5) + 1.0;
+float2 hi = floor(q * (1.0 / 256.0));
+float2 lo = q - hi * 256.0;
+return float4(hi.x, lo.x, hi.y, lo.y) / 255.0;";
 
 const GRADIENT_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];

@@ -364,3 +364,124 @@ fn fxaa_over_a_clear_picture_leaves_what_is_behind_it_alone() {
         xs.iter().max()
     );
 }
+
+/// The turned white cube at `x`, moved by `motion` in the latest step,
+/// drawn `lag` behind it.
+fn moving(x: f32, motion: f32, lag: f32) -> SceneFrame {
+    let mut f = frame(Post {
+        taa: true,
+        ..Post::NONE
+    });
+    f.clear_instances();
+    let turn = Quat::from_axis_angle(vec3(0.0, 0.0, 1.0), 0.5);
+    let mut box_at = instance(
+        vec3(x, 0.0, 0.0),
+        turn,
+        Vec3::splat(1.2),
+        LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+    );
+    box_at.motion = [motion, 0.0, 0.0, 0.0];
+    f.push_with(Shape::Cube, MaterialId::UNLIT, box_at);
+    f.lag = lag;
+    f
+}
+
+/// The cube moving right by `v` a step for `steps` steps, two fills a
+/// step: half way, then where the step left it. With `vectors` each fill
+/// is drawn as the frame of a simulation draws it, at the step's place
+/// less its motion by the lag, so the motion pass sees it move; without,
+/// at the same place with no motion, so the resolve reprojects it by its
+/// depth alone. Returns the last fill and the cube's place.
+fn sweep(k: &mut Kit, v: f32, steps: u32, vectors: bool) -> (Vec<u8>, f32) {
+    let mut x = -1.5;
+    let mut last = Vec::new();
+    for _ in 0..steps {
+        x += v;
+        for lag in [0.5, 0.0] {
+            last = if vectors {
+                k.draw(moving(x, v, lag))
+            } else {
+                k.draw(moving(x - v * lag, 0.0, 0.0))
+            };
+        }
+    }
+    (last, x)
+}
+
+#[test]
+fn taa_moves_a_moving_cube_s_history_with_it_and_leaves_no_trail() {
+    let trail_of = |vectors: bool| {
+        let mut k = Kit::new();
+        let (last, x) = sweep(&mut k, 0.1, 20, vectors);
+        let motion_draws = k.r.take_scene_stats().motion_draws;
+        // The cube where it ended, drawn sharp.
+        let mut sharp = moving(x, 0.0, 0.0);
+        sharp.post = Post::NONE;
+        let sharp = Kit::new().draw(sharp);
+        // Off the cube and its edges, where it was a few fills ago and the
+        // background is black: what of it is left there.
+        let off = |x: u32, y: u32| {
+            (x.saturating_sub(1)..=(x + 1).min(W - 1))
+                .all(|x| (y.saturating_sub(1)..=(y + 1).min(H - 1)).all(|y| red(&sharp, x, y) == 0))
+        };
+        let trail: u32 = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| off(x, y))
+            .map(|(x, y)| u32::from(red(&last, x, y)))
+            .sum();
+        (trail, motion_draws)
+    };
+    let (depth_only, none) = trail_of(false);
+    let (vectors, drawn) = trail_of(true);
+    assert_eq!(none, 0, "nothing moves without motion");
+    assert!(drawn >= 39, "{drawn} motion draws over 40 fills");
+    assert!(
+        depth_only > 4000,
+        "reprojected by its depth it trails: {depth_only}"
+    );
+    assert!(
+        vectors * 4 < depth_only,
+        "a trail of {vectors} with motion vectors, {depth_only} without"
+    );
+}
+
+/// The FNV-1a hash of the twelve fills of the still scene below as the
+/// resolve drew them before the motion pass was added.
+const STILL_HASH: u64 = 0x8467_5cbe_73e9_ea86;
+
+#[test]
+fn a_still_scene_draws_no_motion_and_resolves_as_it_did() {
+    let mut k = Kit::new();
+    let still = || {
+        let mut f = frame(Post {
+            taa: true,
+            ..Post::NONE
+        });
+        f.push(
+            Shape::Sphere,
+            instance(
+                vec3(1.2, 0.5, -1.0),
+                Quat::from_axis_angle(vec3(0.0, 0.0, 1.0), 0.5),
+                Vec3::splat(1.0),
+                LinearStraight::new(0.2, 0.6, 0.9, 1.0),
+            ),
+        );
+        f
+    };
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut passes = Vec::new();
+    for _ in 0..12 {
+        for b in k.draw(still()) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        let stats = k.r.take_scene_stats();
+        assert_eq!(stats.motion_draws, 0);
+        passes.push(stats.passes);
+    }
+    // The motion target is cleared once, when it is made, and no more.
+    assert_eq!(passes[0], passes[1] + 1, "{passes:?}");
+    assert!(passes[1..].iter().all(|&p| p == passes[1]), "{passes:?}");
+    // Pixel for pixel the twelve fills the resolve made before it read
+    // motion vectors.
+    assert_eq!(hash, STILL_HASH, "{hash:#018x}");
+}

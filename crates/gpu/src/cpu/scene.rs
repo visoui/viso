@@ -17,11 +17,11 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, PostUniforms, SAMPLER_SLOTS,
-    SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex, SkyUniforms,
-    TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao,
-    shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_mesh, shade_post,
-    shade_sky, shade_taa, skin_vertex,
+    AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionUniforms, PostUniforms,
+    SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex,
+    SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra,
+    normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_mesh,
+    shade_motion, shade_post, shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -67,12 +67,13 @@ impl Varyings {
     }
 }
 
-/// What every fragment of an instance reads alike: its tint and how much
-/// of it is drawn.
+/// What every fragment of an instance reads alike: its tint, how much of
+/// it is drawn and how far it moved in the latest step.
 #[derive(Debug, Clone, Copy)]
 struct Flat {
     color: [f32; 4],
     fade: f32,
+    moved: [f32; 3],
 }
 
 /// A vertex in clip space with what the fragment interpolates.
@@ -178,6 +179,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= TaaUniforms::SIZE).then(|| TaaUniforms::read_from(bytes))
     }
 
+    /// The motion pass's block, uniform slot 1 of its draws.
+    fn motion(&self) -> Option<MotionUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= MotionUniforms::SIZE).then(|| MotionUniforms::read_from(bytes))
+    }
+
     /// The joint palette's rows, uniform slot 2.
     fn palette(&self) -> Vec<[f32; 4]> {
         let bytes = self.uniforms[2].unwrap_or(&[]);
@@ -260,11 +267,21 @@ pub(super) fn run<P: Px>(
         let Some(frame) = bound.frame() else {
             continue;
         };
-        // A screen program's slot 1 holds its own block, not a material.
+        // A screen or motion program's slot 1 holds its own block, not a
+        // material.
         let material = match bound.material() {
+            _ if program.moves() => MaterialUniforms::default(),
             Some(m) => m,
             None if program.screen() => MaterialUniforms::default(),
             None => continue,
+        };
+        let motion = if program.moves() {
+            let Some(motion) = bound.motion() else {
+                continue;
+            };
+            motion
+        } else {
+            MotionUniforms::default()
         };
         let sky = if program == SceneProgram::Sky {
             let Some(sky) = bound.sky() else { continue };
@@ -301,6 +318,7 @@ pub(super) fn run<P: Px>(
             ao: &ao,
             post: &post,
             taa: &taa,
+            motion: &motion,
             bound: &bound,
             program,
             scissor: scissor(cmd, target.width, target.height),
@@ -344,8 +362,14 @@ pub(super) fn run<P: Px>(
             let flat = Flat {
                 color: instance.color,
                 fade: instance.fade([frame.camera[0], frame.camera[1], frame.camera[2]]),
+                moved: [instance.motion[0], instance.motion[1], instance.motion[2]],
             };
             if flat.fade <= 0.0 {
+                continue;
+            }
+            // A motion program draws nothing of an instance that did not
+            // move.
+            if program.moves() && flat.moved == [0.0; 3] {
                 continue;
             }
             for t in 0..index_count / 3 {
@@ -397,6 +421,8 @@ struct Draw<'a> {
     post: &'a PostUniforms,
     /// The temporal resolve's block, for its.
     taa: &'a TaaUniforms,
+    /// The motion pass's block, for its.
+    motion: &'a MotionUniforms,
     bound: &'a Bound<'a>,
     program: SceneProgram,
     scissor: [u32; 4],
@@ -622,6 +648,7 @@ fn shade(
         SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
         SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),
         SceneProgram::Taa => Some(shade_taa(draw.taa, ndc, draw.bound)),
+        p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
         p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),
         _ => shade_mesh(draw.frame, draw.material, &fragment, draw.bound),
     }

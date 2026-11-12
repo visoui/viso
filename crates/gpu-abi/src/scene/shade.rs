@@ -5,7 +5,7 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
+    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms,
     SHADOW_CASCADES, SPOT_SHADOWS, Shading, TILE_LIGHTS, add, cross, dither_keeps, dot, length,
     light_tile, normalize, scale, sub, tile_light,
 };
@@ -491,6 +491,110 @@ pub fn shade_depth(
     Some(pack_depth(1.0 - clip[2] / clip[3]))
 }
 
+/// The largest displacement along either axis, in target coordinates, a
+/// [`pack_motion`]ed texel holds; a larger one is held to it.
+pub const MOTION_RANGE: f32 = 1.0;
+
+/// How many of [`pack_depth`]'s steps a motion fragment's depth may be off
+/// the view's and still be the surface it holds: the two passes place it
+/// alike, so only their rounding differs.
+const MOTION_DEPTH_SLACK: f32 = 2.0;
+
+/// Displacement `d`, in target coordinates (`y` down), as an RGBA8 texel:
+/// `x` in sixteen bits of red and green, `y` in blue and alpha, each the
+/// code `1 + round((d / MOTION_RANGE * 0.5 + 0.5) * 65534)` (`d` held to
+/// `±MOTION_RANGE`), its most significant byte first. Code zero, the
+/// target's clear `[0.0; 4]`, is no motion.
+#[inline]
+pub fn pack_motion(d: [f32; 2]) -> [f32; 4] {
+    let code = |v: f32| {
+        let e = (v / MOTION_RANGE * 0.5 + 0.5).clamp(0.0, 1.0);
+        let q = (e * 65534.0 + 0.5).floor() + 1.0;
+        let hi = (q * (1.0 / 256.0)).floor();
+        [hi / 255.0, (q - hi * 256.0) / 255.0]
+    };
+    let [x0, x1] = code(d[0]);
+    let [y0, y1] = code(d[1]);
+    [x0, x1, y0, y1]
+}
+
+/// The displacement a [`pack_motion`]ed texel holds, `None` for none.
+#[inline]
+pub fn unpack_motion(t: [f32; 4]) -> Option<[f32; 2]> {
+    let b = |c: f32| (c * 255.0 + 0.5).floor();
+    let qx = b(t[0]) * 256.0 + b(t[1]);
+    if qx < 0.5 {
+        return None;
+    }
+    let qy = b(t[2]) * 256.0 + b(t[3]);
+    let v = |q: f32| ((q - 1.0) / 65534.0 - 0.5) * 2.0 * MOTION_RANGE;
+    Some([v(qx), v(qy)])
+}
+
+/// Displacement `d` as a motion target's texel: as is, alpha one, in half
+/// floats (`half`, whose clear `[0.0; 4]` is no motion), else
+/// [`pack_motion`]ed.
+#[inline]
+pub fn motion_texel(d: [f32; 2], half: bool) -> [f32; 4] {
+    if half {
+        [d[0], d[1], 0.0, 1.0]
+    } else {
+        pack_motion(d)
+    }
+}
+
+/// The displacement a [`motion_texel`] holds, `None` for none.
+#[inline]
+pub fn read_motion(t: [f32; 4], half: bool) -> Option<[f32; 2]> {
+    if half {
+        (t[3] > 0.5).then_some([t[0], t[1]])
+    } else {
+        unpack_motion(t)
+    }
+}
+
+/// The motion target's texel of fragment `f` of an instance that moved
+/// `moved` in the latest step ([`SceneInstance::motion`]), under `frame`
+/// and `motion`: `None` but where it is the surface the view's depth
+/// (texture slot 6) holds at its pixel, else ([`motion_texel`]) how far it
+/// moved on the target since the fill before, from where it was (`moved`
+/// times `motion.params[0]` back, through `prev_view_proj`) to where it is,
+/// both without their jitter. Where it was behind the camera the
+/// displacement is a whole target, so the resolve keeps no history.
+///
+/// [`SceneInstance::motion`]: super::SceneInstance::motion
+pub fn shade_motion(
+    frame: &FrameUniforms,
+    motion: &MotionUniforms,
+    f: &MeshFragment,
+    moved: [f32; 3],
+    tex: &dyn SceneTextures,
+) -> Option<[f32; 4]> {
+    let clip = frame.clip(f.world);
+    let own = ((1.0 - clip[2] / clip[3]).clamp(0.0, 1.0) * DEPTH_STEPS).floor();
+    let at = [f.pixel[0] * motion.texel[0], f.pixel[1] * motion.texel[1]];
+    let held = unpack_depth(tex.sample(6, at, [0.0; 2], [0.0; 2])) * DEPTH_STEPS;
+    if (own - held).abs() > MOTION_DEPTH_SLACK {
+        return None;
+    }
+    let k = motion.params[0];
+    let was = sub(f.world, scale(moved, k));
+    let m = &motion.prev_view_proj;
+    let q: [f32; 4] =
+        core::array::from_fn(|i| m[i] * was[0] + m[4 + i] * was[1] + m[8 + i] * was[2] + m[12 + i]);
+    let half = motion.params[3] > 0.5;
+    if q[3] <= 0.000001 {
+        return Some(motion_texel([MOTION_RANGE; 2], half));
+    }
+    let now = [
+        clip[0] / clip[3] - motion.params[1],
+        clip[1] / clip[3] - motion.params[2],
+    ];
+    let then = [q[0] / q[3], q[1] / q[3]];
+    let d = [(now[0] - then[0]) * 0.5, (then[1] - now[1]) * 0.5];
+    Some(motion_texel(d, half))
+}
+
 /// The color of mesh fragment `f` in `material` under `frame`, premultiplied
 /// linear light in `[0, 1]`, or `None` where the fragment is discarded:
 ///
@@ -887,6 +991,79 @@ mod tests {
         m.mode[1] = Alpha::Mask as u8 as f32;
         m.base_color[3] = 0.25;
         assert!(shade_depth(&fr, &m, &f, &Plain).is_none());
+    }
+
+    #[test]
+    fn a_packed_motion_holds_its_displacement_and_the_clear_holds_none() {
+        assert_eq!(unpack_motion([0.0; 4]), None);
+        assert_eq!(read_motion([0.0; 4], true), None);
+        for d in [[0.0, 0.0], [0.01, -0.25], [-0.75, 0.5], [0.9999, -1.0]] {
+            let t = pack_motion(d);
+            // Whole bytes, so an 8-bit target stores it exactly.
+            for c in t {
+                assert_eq!((c * 255.0).round() / 255.0, c, "{t:?}");
+            }
+            let back = unpack_motion(t).unwrap();
+            for i in 0..2 {
+                assert!(
+                    (back[i] - d[i]).abs() <= MOTION_RANGE / 65534.0,
+                    "{d:?} {back:?}"
+                );
+            }
+            assert_eq!(read_motion(motion_texel(d, true), true), Some(d));
+        }
+        // Past the range it is held to it.
+        assert_eq!(unpack_motion(pack_motion([3.0, -3.0])), Some([1.0, -1.0]));
+    }
+
+    /// A view's depth of one texel everywhere in slot 6.
+    struct Held(f32);
+
+    impl SceneTextures for Held {
+        fn sample(&self, slot: usize, _: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            if slot == 6 {
+                pack_depth(self.0)
+            } else {
+                [1.0; 4]
+            }
+        }
+    }
+
+    #[test]
+    fn a_motion_fragment_writes_how_far_its_surface_moved_where_it_is_in_front() {
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let mut fr = frame();
+        // Clip z 0.75 at z 0 (view depth 0.25), jittered a step right.
+        fr.view_proj = identity;
+        fr.view_proj[12] = 0.01;
+        fr.view_proj[14] = 0.75;
+        let motion = MotionUniforms {
+            prev_view_proj: identity,
+            params: [0.5, 0.01, 0.0, 0.0],
+            texel: [1.0 / 64.0; 4],
+        };
+        let mut f = fragment([0.0, 0.0, 1.0], [0.5; 2]);
+        f.world = [0.2, 0.1, 0.0];
+        // Half its step of 0.4 right and 0.2 up: 0.1 and 0.05 of the target
+        // across and down.
+        let t = shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.25)).unwrap();
+        let d = unpack_motion(t).unwrap();
+        assert!(
+            (d[0] - 0.1).abs() < 1e-4 && (d[1] + 0.05).abs() < 1e-4,
+            "{d:?}"
+        );
+        // Behind the surface the view holds, nothing.
+        assert!(shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.2)).is_none());
+        assert!(shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.3)).is_none());
+        // In half floats, as is.
+        let half = MotionUniforms {
+            params: [0.5, 0.01, 0.0, 1.0],
+            ..motion
+        };
+        let t = shade_motion(&fr, &half, &f, [0.4, 0.2, 0.0], &Held(0.25)).unwrap();
+        assert!((t[0] - 0.1).abs() < 1e-6 && (t[1] + 0.05).abs() < 1e-6 && t[3] == 1.0);
     }
 
     /// Under the vertex occlusion flag the vertex color's alpha occludes

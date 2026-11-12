@@ -113,13 +113,34 @@ pub enum SceneProgram {
     /// The temporal resolve ([`shade_taa`]): the jittered picture (slot 7)
     /// blended into the history (slot 5), reprojected by the view's depth
     /// (slot 6, [`pack_depth`]ed `1 - z`) and held to the picture's
-    /// neighbourhood. Uniform slot 1 holds the [`TaaUniforms`].
+    /// neighbourhood; where the motion target (slot 4, through the nearest
+    /// sampler in sampler slot 0) holds how far the surface moved, read at
+    /// the nearest depth about the pixel, the history is looked up that far
+    /// back instead. Uniform slot 1 holds the [`TaaUniforms`].
     Taa = 14,
+    /// A view's motion vectors, which its temporal resolve reads
+    /// ([`shade_motion`]): the instances that moved (`motion.xyz` nonzero;
+    /// the others draw nothing), their vertices placed by
+    /// [`Depth`](Self::Depth)'s vertex stage, each fragment kept only where
+    /// it is the surface the view's depth (texture slot 6, [`pack_depth`]ed
+    /// `1 - z`) holds, writing how far that surface moved on the target
+    /// since the fill before. Uniform slot 1 holds the [`MotionUniforms`].
+    Motion = 15,
+    /// [`Motion`](Self::Motion) of a skinned mesh, posed as
+    /// [`SkinnedDepth`](Self::SkinnedDepth) poses it. It moves by its
+    /// instance's `motion` alone: how its joints moved is not drawn.
+    SkinnedMotion = 16,
+    /// [`Motion`](Self::Motion) of a mesh whose vertices carry
+    /// [`VertexExtra`]s.
+    ExtraMotion = 17,
+    /// [`SkinnedMotion`](Self::SkinnedMotion) of a skinned mesh whose
+    /// vertices carry [`VertexExtra`]s.
+    ExtraSkinnedMotion = 18,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 15] = [
+    pub const ALL: [SceneProgram; 19] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -135,16 +156,24 @@ impl SceneProgram {
         SceneProgram::BloomUp,
         SceneProgram::Post,
         SceneProgram::Taa,
+        SceneProgram::Motion,
+        SceneProgram::SkinnedMotion,
+        SceneProgram::ExtraMotion,
+        SceneProgram::ExtraSkinnedMotion,
     ];
 
     /// The vertex layout it reads.
     pub const fn vertex_schema(self) -> InstanceSchema {
         match self {
-            SceneProgram::SkinnedMesh | SceneProgram::SkinnedDepth => SKINNED_VERTEX_SCHEMA,
-            SceneProgram::ExtraMesh | SceneProgram::ExtraDepth => EXTRA_VERTEX_SCHEMA,
-            SceneProgram::ExtraSkinnedMesh | SceneProgram::ExtraSkinnedDepth => {
-                EXTRA_SKINNED_VERTEX_SCHEMA
+            SceneProgram::SkinnedMesh
+            | SceneProgram::SkinnedDepth
+            | SceneProgram::SkinnedMotion => SKINNED_VERTEX_SCHEMA,
+            SceneProgram::ExtraMesh | SceneProgram::ExtraDepth | SceneProgram::ExtraMotion => {
+                EXTRA_VERTEX_SCHEMA
             }
+            SceneProgram::ExtraSkinnedMesh
+            | SceneProgram::ExtraSkinnedDepth
+            | SceneProgram::ExtraSkinnedMotion => EXTRA_SKINNED_VERTEX_SCHEMA,
             _ => VERTEX_SCHEMA,
         }
     }
@@ -171,6 +200,8 @@ impl SceneProgram {
                 | SceneProgram::ExtraDepth
                 | SceneProgram::ExtraSkinnedMesh
                 | SceneProgram::ExtraSkinnedDepth
+                | SceneProgram::ExtraMotion
+                | SceneProgram::ExtraSkinnedMotion
         )
     }
 
@@ -182,6 +213,8 @@ impl SceneProgram {
             SceneProgram::Depth => SceneProgram::ExtraDepth,
             SceneProgram::SkinnedMesh => SceneProgram::ExtraSkinnedMesh,
             SceneProgram::SkinnedDepth => SceneProgram::ExtraSkinnedDepth,
+            SceneProgram::Motion => SceneProgram::ExtraMotion,
+            SceneProgram::SkinnedMotion => SceneProgram::ExtraSkinnedMotion,
             other => other,
         }
     }
@@ -210,6 +243,8 @@ impl SceneProgram {
                 | SceneProgram::SkinnedDepth
                 | SceneProgram::ExtraSkinnedMesh
                 | SceneProgram::ExtraSkinnedDepth
+                | SceneProgram::SkinnedMotion
+                | SceneProgram::ExtraSkinnedMotion
         )
     }
 
@@ -221,6 +256,17 @@ impl SceneProgram {
                 | SceneProgram::SkinnedDepth
                 | SceneProgram::ExtraDepth
                 | SceneProgram::ExtraSkinnedDepth
+        )
+    }
+
+    /// Whether it draws a view's motion vectors.
+    pub const fn moves(self) -> bool {
+        matches!(
+            self,
+            SceneProgram::Motion
+                | SceneProgram::SkinnedMotion
+                | SceneProgram::ExtraMotion
+                | SceneProgram::ExtraSkinnedMotion
         )
     }
 
@@ -798,8 +844,30 @@ pub struct TaaUniforms {
     pub texel: [f32; 4],
     /// How much of this frame's picture is kept, `1.0` where the history
     /// is new; `1.0` when the picture is past white, so the blend weighs
-    /// each by its brightness; then unused.
+    /// each by its brightness; `1.0` when the motion target (texture slot
+    /// 4) holds half floats, else `0.0`, [`pack_motion`]ed texels; then
+    /// unused.
     pub params: [f32; 4],
+}
+
+/// The motion pass's uniform block, uniform slot 1 of a
+/// [`SceneProgram::Motion`] draw (and of its skinned and extra kin), whose
+/// frame block is the one the view's depth was drawn with. 96 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct MotionUniforms {
+    /// World to clip space of the fill before, without its jitter,
+    /// column-major.
+    pub prev_view_proj: [f32; 16],
+    /// How much of its `motion` an instance moved since the fill before;
+    /// the jitter the frame's `view_proj` adds to clip-space `x` and `y`
+    /// over `w`, which the displacement leaves out; `1.0` when the target
+    /// holds half floats, the displacement as is, else `0.0`, packed by
+    /// [`pack_motion`].
+    pub params: [f32; 4],
+    /// One over the target's width and height in pixels, which take a
+    /// fragment's pixel to the view depth's coordinate; then unused.
+    pub texel: [f32; 4],
 }
 
 /// How a material colors its fragments: [`MaterialUniforms::mode`]`[0]`.
@@ -920,6 +988,7 @@ as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 112);
 as_bytes!(PostUniforms, 48);
 as_bytes!(TaaUniforms, 160);
+as_bytes!(MotionUniforms, 96);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -1067,9 +1136,10 @@ pub use post::{shade_bloom_down, shade_bloom_up, shade_post, shade_taa};
 pub use screen::{shade_ao, shade_ao_blur, shade_sky, sky_radiance};
 
 pub use shade::{
-    MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away,
-    pack_depth, sh_irradiance, shade_depth, shade_mesh, shadow_visibility, spot_visibility,
-    tonemap, unpack_depth,
+    MOTION_RANGE, MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv,
+    faces_away, motion_texel, pack_depth, pack_motion, read_motion, sh_irradiance, shade_depth,
+    shade_mesh, shade_motion, shadow_visibility, spot_visibility, tonemap, unpack_depth,
+    unpack_motion,
 };
 
 #[inline]

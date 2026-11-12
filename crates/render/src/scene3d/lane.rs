@@ -9,9 +9,9 @@ use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, Inl
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, PostUniforms, SHADOW_CASCADES,
-    SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms,
-    VertexExtra,
+    MATERIAL_NORMAL_MAP, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms, PostUniforms,
+    SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
+    TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -133,6 +133,9 @@ pub struct SceneStats {
     /// Post chains rendered, one per filled scene with bloom or FXAA: each
     /// its downsamples, upsamples and last pass.
     pub post_passes: u32,
+    /// Instanced draws of what moved into a view's motion target, which
+    /// its temporal resolve reads.
+    pub motion_draws: u32,
     /// Retained groups drawn, and those culled whole.
     pub groups: u32,
     pub groups_culled: u32,
@@ -293,6 +296,14 @@ struct Draw {
     skin: Option<u32>,
     /// A retained group's buffer the instances are in; the slot's without.
     buffer: Option<BufferId>,
+    /// Some of its instances moved in the latest step: a view with TAA
+    /// draws it into its motion target.
+    moves: bool,
+}
+
+/// Whether `instance` moved in the latest step.
+fn moved(instance: &SceneInstance) -> bool {
+    instance.motion[..3] != [0.0; 3]
 }
 
 /// A retained group on the device: its instances' buffer, its runs of one
@@ -318,6 +329,8 @@ struct GroupRun {
     count: u32,
     centre: [f32; 3],
     half: [f32; 3],
+    /// Some of its instances moved in the latest step.
+    moves: bool,
 }
 
 /// A retained group the lane holds: the frames' `Arc`, its device side,
@@ -349,6 +362,8 @@ struct GpuPage {
     uploaded: u64,
     centre: [f32; 3],
     half: [f32; 3],
+    /// Some of its rows moved in the latest step, as of `boxed`.
+    moves: bool,
 }
 
 /// How many pages a bucket casts as one run at most.
@@ -497,14 +512,25 @@ struct PostTargets {
     /// writes the other history.
     taa: Option<TaaTargets>,
     odd: Vec<BindGroupId>,
+    /// With TAA, the motion pass's group of each skinned draw, by its
+    /// palette.
+    motion_skins: Vec<Option<BindGroupId>>,
+    /// The motion target holds what a fill wrote, or nothing yet: the next
+    /// fill clears it even when nothing moves.
+    motion_stale: bool,
 }
 
 /// The temporal resolve's targets, the picture's size: the view's packed
-/// depth it reprojects by, and the two histories it writes in turn.
+/// depth it reprojects by, the motion target of how far what moved did,
+/// and the two histories it writes in turn; the motion pass's block and
+/// its group for draws that are not skinned.
 #[derive(Debug, Clone, Copy)]
 struct TaaTargets {
     view_depth: TextureId,
+    motion: TextureId,
     history: [TextureId; 2],
+    motion_block: BufferId,
+    motion_group: BindGroupId,
 }
 
 /// A caster of a fill.
@@ -606,6 +632,9 @@ struct Slot {
     /// histories hold, if they hold one.
     taa_view: [f32; 16],
     taa_prev: Option<[f32; 16]>,
+    /// The lag of the last fill, and of the fill the histories hold.
+    taa_lag: f32,
+    taa_prev_lag: f32,
 }
 
 #[derive(Debug, Default)]
@@ -625,6 +654,9 @@ pub(crate) struct SceneLane {
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 4]; 2],
+    /// The motion program's pipelines by [`depth_index`], into a packed
+    /// motion target and then into one of half floats.
+    motion_pipelines: [[Option<PipelineId>; 4]; 2],
     meshes: Vec<Option<GpuMesh>>,
     /// Uploaded mesh ids free for reuse.
     free: Vec<u32>,
@@ -830,9 +862,11 @@ impl SceneLane {
                         count: 0,
                         centre: placed.0,
                         half: placed.1,
+                        moves: false,
                     });
                     (r.centre, r.half) = union((r.centre, r.half), placed);
                     r.count += 1;
+                    r.moves |= moved(instance);
                     first += 1;
                 }
                 if let Some(r) = run {
@@ -1033,11 +1067,13 @@ impl SceneLane {
                 }
                 let rows = &bucket.pages[p].rows[..(len - p * BODY_PAGE).min(BODY_PAGE)];
                 let mut boxed: Option<([f32; 3], [f32; 3])> = None;
+                page.moves = false;
                 for instance in rows {
                     let (centre, half) = mesh.bounds.placed(instance);
                     let back = core::array::from_fn(|k| centre[k] - instance.motion[k]);
                     let both = union((centre, half), (back, half));
                     boxed = Some(boxed.map_or(both, |b| union(b, both)));
+                    page.moves |= moved(instance);
                 }
                 (page.centre, page.half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
                 page.boxed = version;
@@ -1812,6 +1848,7 @@ impl SceneLane {
                 return;
             }
             push(scratch, instance);
+            let moves = moved(instance);
             match draws.last_mut() {
                 Some(d)
                     if skin.is_none()
@@ -1823,6 +1860,7 @@ impl SceneLane {
                         && d.first + d.count == total =>
                 {
                     d.count += 1;
+                    d.moves |= moves;
                 }
                 _ => draws.push(Draw {
                     material,
@@ -1832,6 +1870,7 @@ impl SceneLane {
                     pipeline,
                     skin,
                     buffer: None,
+                    moves,
                 }),
             }
             total += 1;
@@ -2059,6 +2098,7 @@ impl SceneLane {
                     pipeline: gpu.pipeline(&mesh, run.winding),
                     skin: None,
                     buffer: Some(buffer),
+                    moves: run.moves,
                 });
             }
         }
@@ -2140,6 +2180,7 @@ impl SceneLane {
                             receivers.1.max(depth + reach),
                         );
                     }
+                    let pages_of = &self.bodies[at as usize].buckets[b].pages[p0..p];
                     draws.push(Draw {
                         material,
                         mesh: bucket.mesh,
@@ -2148,6 +2189,7 @@ impl SceneLane {
                         pipeline,
                         skin: None,
                         buffer: Some(buffer),
+                        moves: pages_of.iter().any(|g| g.moves),
                     });
                     body_pages.push(of(p0, p));
                 }
@@ -2234,6 +2276,7 @@ impl SceneLane {
                             && d.first + d.count == total =>
                     {
                         d.count += 1;
+                        d.moves |= moved(&b.instance);
                     }
                     _ => draws.push(Draw {
                         material: b.material,
@@ -2243,6 +2286,7 @@ impl SceneLane {
                         pipeline,
                         skin: b.skin,
                         buffer: None,
+                        moves: moved(&b.instance),
                     }),
                 }
                 total += 1;
@@ -2527,8 +2571,9 @@ impl SceneLane {
         }
         let fitted = fit_view(&view_proj, used, size);
         // With TAA the frame is drawn a sub-pixel step aside each fill.
+        let jitter = post::jitter(slot.taa_fills);
         let drawn = if post.taa {
-            jitter_view(&fitted, post::jitter(slot.taa_fills), size)
+            jitter_view(&fitted, jitter, size)
         } else {
             fitted
         };
@@ -2677,6 +2722,10 @@ impl SceneLane {
             let mut bytes = [0u8; PostUniforms::SIZE];
             let mut taa_bytes = [0u8; TaaUniforms::SIZE];
             slot.taa_view = fitted.v;
+            slot.taa_lag = uniforms.motion[0];
+            // With TAA the picture is past white, and the motion target
+            // holds half floats, where the device renders them.
+            let half = hdr;
             for (step, &block) in chain.steps.iter().zip(&chain.blocks) {
                 if step.kind == StepKind::Taa {
                     let bound = post::level_used(used, size, 0);
@@ -2696,7 +2745,7 @@ impl SceneLane {
                                 1.0
                             },
                             f32::from(u8::from(hdr)),
-                            0.0,
+                            f32::from(u8::from(half)),
                             0.0,
                         ],
                     };
@@ -2717,6 +2766,54 @@ impl SceneLane {
                     if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
                         let k = depth_index(mesh);
                         self.depth_pipelines[k].get_or_insert_with(|| depth_pipeline(backend, k));
+                    }
+                }
+            }
+            if let Some(taa) = chain.taa {
+                // How much of its motion an instance moved since the fill
+                // the history holds: as much as the lag fell, or one step
+                // less than it rose, a step having passed.
+                let k = match slot.taa_prev {
+                    Some(_) => {
+                        let fell = slot.taa_prev_lag - slot.taa_lag;
+                        fell - fell.floor()
+                    }
+                    None => 0.0,
+                };
+                let block = MotionUniforms {
+                    prev_view_proj: slot.taa_prev.unwrap_or(fitted.v),
+                    params: [
+                        k,
+                        2.0 * jitter[0] / size[0] as f32,
+                        -2.0 * jitter[1] / size[1] as f32,
+                        f32::from(u8::from(half)),
+                    ],
+                    texel: [1.0 / size[0] as f32, 1.0 / size[1] as f32, 0.0, 0.0],
+                };
+                let mut motion_bytes = [0u8; MotionUniforms::SIZE];
+                block.write_to(&mut motion_bytes);
+                backend.write_buffer(taa.motion_block, 0, &motion_bytes);
+                // The pipelines and the skinned draws' groups of what moved.
+                for d in draws[..opaque].iter().filter(|d| d.moves) {
+                    let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) else {
+                        continue;
+                    };
+                    let k = depth_index(mesh);
+                    self.motion_pipelines[usize::from(half)][k]
+                        .get_or_insert_with(|| motion_pipeline(backend, k, half));
+                    if let Some(p) = d.skin {
+                        let p = p as usize;
+                        if chain.motion_skins.len() <= p {
+                            chain.motion_skins.resize(p + 1, None);
+                        }
+                        chain.motion_skins[p].get_or_insert_with(|| {
+                            motion_group(
+                                backend,
+                                &shared,
+                                [frame_buffer, taa.motion_block, slot.palettes[p]],
+                                taa.view_depth,
+                            )
+                        });
                     }
                 }
             }
@@ -3075,6 +3172,56 @@ impl SceneLane {
                 });
                 self.stats.passes += 1;
             }
+            // With TAA, how far what moved did, where the view's depth holds
+            // it; cleared to no motion even when nothing moves, once after
+            // a fill something did.
+            if let Some(chain) = slot.post.as_mut()
+                && let Some(taa) = chain.taa
+            {
+                let half = usize::from(chain.hdr);
+                let first_command = commands.len() as u32;
+                let opaque = &slot.draws[..slot.opaque.min(slot.draws.len())];
+                for draw in opaque.iter().filter(|d| d.moves) {
+                    let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
+                        continue;
+                    };
+                    let group = match draw.skin {
+                        Some(k) => chain.motion_skins.get(k as usize).copied().flatten(),
+                        None => Some(taa.motion_group),
+                    };
+                    let (Some(group), Some(pipeline)) =
+                        (group, self.motion_pipelines[half][depth_index(mesh)])
+                    else {
+                        continue;
+                    };
+                    let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: draw.buffer.unwrap_or(instances),
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                    });
+                    self.stats.motion_draws += 1;
+                }
+                let count = commands.len() as u32 - first_command;
+                if count > 0 || chain.motion_stale {
+                    passes.push(RenderPass {
+                        target: RenderTarget::Texture(taa.motion),
+                        load: LoadOp::Clear([0.0; 4]),
+                        depth: Some(DepthAttachment {
+                            texture: targets.depth,
+                            clear: 0.0,
+                        }),
+                        first_command,
+                        command_count: count,
+                    });
+                    self.stats.passes += 1;
+                }
+                chain.motion_stale = count > 0;
+            }
             let first_command = commands.len() as u32;
             let hdr = slot.post.as_ref().is_some_and(|c| c.hdr);
             let sky = match (slot.sky, self.sky_pipeline[usize::from(hdr)], self.shared) {
@@ -3198,6 +3345,7 @@ impl SceneLane {
             if slot.post.as_ref().is_some_and(|c| c.taa.is_some()) {
                 slot.taa_fills = slot.taa_fills.wrapping_add(1);
                 slot.taa_prev = Some(slot.taa_view);
+                slot.taa_prev_lag = slot.taa_lag;
             }
         }
     }
@@ -3281,9 +3429,27 @@ fn make_post<B: GpuBackend>(
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let taa = taa.then(|| TaaTargets {
-        view_depth: texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"),
-        history: [0, 1].map(|_| texture(backend, 0, format, "scene-history")),
+    let taa = taa.then(|| {
+        let view_depth = texture(backend, 0, SHADOW_FORMAT, "scene-view-depth");
+        // Half floats where the picture is past white, else packed.
+        let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
+        let motion_block = backend.create_buffer(&BufferDesc {
+            size: MotionUniforms::SIZE,
+            usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+            label: "scene-motion",
+        });
+        TaaTargets {
+            view_depth,
+            motion: texture(backend, 0, motion_format, "scene-motion"),
+            history: [0, 1].map(|_| texture(backend, 0, format, "scene-history")),
+            motion_block,
+            motion_group: motion_group(
+                backend,
+                shared,
+                [frame, motion_block, shared.spare],
+                view_depth,
+            ),
+        }
     });
     // Texture `t` of the chain on a fill writing history `h`.
     let resolve = |t: usize, h: usize| match (t, taa) {
@@ -3293,21 +3459,24 @@ fn make_post<B: GpuBackend>(
     };
     let group = |backend: &mut B, step: &Step, block: BufferId, h: usize| {
         let second = step.second.map_or(shared.white, |t| resolve(t, h));
-        let depth = match (step.kind, taa) {
-            (StepKind::Taa, Some(taa)) => taa.view_depth,
-            _ => shared.white,
+        let (depth, motion) = match (step.kind, taa) {
+            (StepKind::Taa, Some(taa)) => (taa.view_depth, taa.motion),
+            _ => (shared.white, shared.white),
         };
         let mut bindings = vec![
             Binding::Uniform(frame),
             Binding::Uniform(block),
             Binding::Uniform(shared.spare),
         ];
-        bindings.extend([Binding::Texture(shared.white); 5]);
+        bindings.extend([Binding::Texture(shared.white); 4]);
+        // The motion target is read texel by texel, through the nearest
+        // sampler in slot 0.
         bindings.extend([
+            Binding::Texture(motion),
             Binding::Texture(second),
             Binding::Texture(depth),
             Binding::Texture(resolve(step.source, h)),
-            Binding::Sampler(shared.linear),
+            Binding::Sampler(shared.point),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.point),
         ]);
@@ -3346,21 +3515,58 @@ fn make_post<B: GpuBackend>(
         groups,
         taa,
         odd,
+        motion_skins: Vec::new(),
+        motion_stale: true,
     }
+}
+
+/// The motion pass's group over `blocks` (the frame's, the motion block
+/// and a palette, or the spare block for a draw that is not skinned),
+/// reading the view's depth `view_depth`.
+fn motion_group<B: GpuBackend>(
+    backend: &mut B,
+    shared: &Shared,
+    blocks: [BufferId; 3],
+    view_depth: TextureId,
+) -> BindGroupId {
+    let mut bindings: Vec<Binding> = blocks.map(Binding::Uniform).into();
+    bindings.extend([Binding::Texture(shared.white); 6]);
+    bindings.extend([
+        Binding::Texture(view_depth),
+        Binding::Texture(shared.white),
+        Binding::Sampler(shared.linear),
+        Binding::Sampler(shared.linear),
+        Binding::Sampler(shared.point),
+    ]);
+    backend.create_bind_group(&BindGroupDesc {
+        label: "scene-motion",
+        bindings,
+    })
 }
 
 /// Destroy a slot's post chain.
 fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
-    for group in chain.groups.into_iter().chain(chain.odd) {
+    let motion_groups = chain.taa.map(|t| t.motion_group);
+    for group in chain
+        .groups
+        .into_iter()
+        .chain(chain.odd)
+        .chain(chain.motion_skins.into_iter().flatten())
+        .chain(motion_groups)
+    {
         backend.destroy_bind_group(group);
     }
-    for buffer in chain.blocks {
+    for buffer in chain
+        .blocks
+        .into_iter()
+        .chain(chain.taa.map(|t| t.motion_block))
+    {
         backend.destroy_buffer(buffer);
     }
     let taa = chain
         .taa
         .into_iter()
-        .flat_map(|t| [t.view_depth, t.history[0], t.history[1]]);
+        .flat_map(|t| [t.view_depth, t.motion, t.history[0], t.history[1]]);
     for texture in chain.textures.into_iter().chain(chain.depths).chain(taa) {
         backend.destroy_texture(texture);
     }
@@ -3508,6 +3714,40 @@ fn depth_pipeline<B: GpuBackend>(backend: &mut B, index: usize) -> PipelineId {
             fragment_entry: "fragment_main",
             color_format: SHADOW_FORMAT,
             depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The motion program's pipeline by [`depth_index`]: the moving draws
+/// over the view, depth neither tested nor written (the program keeps the
+/// view's own surface), into a motion target of half floats or packed.
+fn motion_pipeline<B: GpuBackend>(backend: &mut B, index: usize, half: bool) -> PipelineId {
+    let mut program = if index % 2 == 1 {
+        SceneProgram::SkinnedMotion
+    } else {
+        SceneProgram::Motion
+    };
+    if index >= 2 {
+        program = program.with_extra();
+    }
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-motion",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(half) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if half { HDR_FORMAT } else { SHADOW_FORMAT },
+            depth: Some(DepthState {
+                format: TextureFormat::Depth32Float,
+                compare: CompareFunction::Always,
+                write: false,
+            }),
             cull: CullMode::None,
             blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),

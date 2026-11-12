@@ -13,10 +13,16 @@
 //!
 //! With TAA each fill draws the picture jittered by a sub-pixel step of a
 //! Halton (2, 3) sequence, and the resolve blends it into a history of the
-//! fills before: each pixel's surface, by the view's depth, is looked up
-//! where it was a fill ago, so the camera may move; what moved on its own
-//! or came into view is held to the picture's neighbourhood. The chain past
-//! it reads the resolved picture.
+//! fills before: each pixel's surface is looked up where it was a fill ago.
+//! An instance that moved in the latest step draws, after the view's depth,
+//! how far its visible surface moved on the target since the fill before
+//! into a motion target: its motion times how much of it the lag gave up
+//! since (the lag's fall, wrapped into `[0, 1)` where a step passed, so
+//! at most one step a fill), through the view of the fill before. Where
+//! the target holds none the surface is reprojected by its depth, so the
+//! camera may move. A skinned mesh moves by its instance's motion alone:
+//! how its joints moved is not drawn. What came into view is held to the
+//! picture's neighbourhood. The chain past it reads the resolved picture.
 
 use viso_gpu::scene::PostUniforms;
 

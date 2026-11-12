@@ -2,8 +2,8 @@
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a point
 //! and a casting spot light, through the bloom and FXAA, resolved over
-//! fills, with the cube and sphere half dithered out, and on ground of
-//! baked occlusion.
+//! fills, still and with the cube moving, with the cube and sphere half
+//! dithered out, and on ground of baked occlusion.
 
 #![allow(dead_code)]
 
@@ -40,10 +40,13 @@ pub struct LanePicture {
     /// The ground a mesh of vertex colors whose alpha is its baked
     /// occlusion, in `MaterialId::BAKED`.
     pub baked: bool,
+    /// The cube moving right, a step every other fill, drawn back along
+    /// its motion by the lag.
+    pub moving: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 8] {
+pub fn lane_pictures() -> [LanePicture; 9] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -60,6 +63,7 @@ pub fn lane_pictures() -> [LanePicture; 8] {
         fills: 1,
         fading: false,
         baked: false,
+        moving: false,
     };
     [
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
@@ -77,6 +81,12 @@ pub fn lane_pictures() -> [LanePicture; 8] {
             post: Post::TEMPORAL,
             fills: 3,
             ..picture("lane-taa", None, AmbientOcclusion::NONE, 4)
+        },
+        LanePicture {
+            post: Post::TEMPORAL,
+            fills: 4,
+            moving: true,
+            ..picture("lane-taa-moving", None, AmbientOcclusion::NONE, 4)
         },
         LanePicture {
             fading: true,
@@ -128,15 +138,24 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         }
         i
     };
-    frame.push(
-        Shape::Cube,
-        fading(instance(
+    // Where the cube is at fill `fill`: at a step of a quarter every other
+    // fill, drawn half of it back on the first fill of each.
+    let cube = |fill: u32| {
+        let mut i = fading(instance(
             vec3(-1.2, 0.0, 0.0),
             turn,
             one,
             color(0.9, 0.2, 0.1),
-        )),
-    );
+        ));
+        if picture.moving {
+            i.rows[0][3] += 0.25 * fill.div_ceil(2) as f32;
+            i.motion[0] = 0.25;
+        }
+        i
+    };
+    if !picture.moving {
+        frame.push(Shape::Cube, cube(0));
+    }
     frame.push(
         Shape::Sphere,
         fading(instance(
@@ -229,6 +248,10 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     });
     for fill in 1..=picture.fills.max(1) {
         let mut next = frame.clone();
+        if picture.moving {
+            next.push(Shape::Cube, cube(fill));
+            next.lag = if fill % 2 == 1 { 0.5 } else { 0.0 };
+        }
         r.swap_scene(slot, &mut next);
         r.upload(
             gpu,
