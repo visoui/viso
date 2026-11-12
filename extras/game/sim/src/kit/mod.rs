@@ -64,7 +64,7 @@ pub use stage::{
     MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion,
     Stage, StageAim, StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
-pub use synth::{AudioCue, Cue, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
+pub use synth::{AudioCue, Cue, DEFAULT_VOICES, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
 pub use terrain::{Sculpt, Terrain};
 
 use steer::{Chase, Control, Patrol, Wander};
@@ -246,7 +246,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 60] = [
+static KIT_METHODS: [NativeFunction; 61] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -605,6 +605,16 @@ static KIT_METHODS: [NativeFunction; 60] = [
     .presentation(),
     viso_behavior::native!(action "reverb" |_cx, this: Obj<Kit>, wet: f64, seconds: f64| -> () {
         this.stage().set_reverb(amount("reverb", wet)?.min(1.0), seconds as f32);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "voices" |_cx, this: Obj<Kit>, count: i64| -> () {
+        if !(1..=MAX_VOICES as i64).contains(&count) {
+            return Err(NativeError::new(format!(
+                "a mixer sounds from 1 to {MAX_VOICES} voices at once, not {count}"
+            )));
+        }
+        this.stage().set_voices(count as u16);
         Ok(())
     })
     .presentation(),

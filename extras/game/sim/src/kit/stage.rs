@@ -958,6 +958,11 @@ impl Stage {
         self.mix(MixCue::Reverb { wet, seconds });
     }
 
+    /// At most `count` voices sound at once from now on.
+    pub(super) fn set_voices(&mut self, count: u16) {
+        self.mix(MixCue::Voices { count });
+    }
+
     /// A fresh voice key, never 0.
     fn key(&mut self) -> u32 {
         self.next_key = self.next_key.wrapping_add(1).max(1);
@@ -974,7 +979,8 @@ impl Stage {
             (MixCue::Place { key: a, .. }, MixCue::Place { key: b, .. })
             | (MixCue::Stop { key: a, .. }, MixCue::Stop { key: b, .. }) => a == b,
             (MixCue::Volume { bus: a, .. }, MixCue::Volume { bus: b, .. }) => a == b,
-            (MixCue::Reverb { .. }, MixCue::Reverb { .. }) => true,
+            (MixCue::Reverb { .. }, MixCue::Reverb { .. })
+            | (MixCue::Voices { .. }, MixCue::Voices { .. }) => true,
             _ => false,
         };
         if let Some(waiting) = self.mixes.iter_mut().find(|m| same(m)) {
@@ -1143,8 +1149,12 @@ impl Stage {
             .collect();
         self.follows.clear();
         self.points.clear();
-        self.mixes
-            .retain(|m| matches!(m, MixCue::Volume { .. } | MixCue::Reverb { .. }));
+        self.mixes.retain(|m| {
+            matches!(
+                m,
+                MixCue::Volume { .. } | MixCue::Reverb { .. } | MixCue::Voices { .. }
+            )
+        });
         for key in started {
             self.mix(MixCue::Stop {
                 key,

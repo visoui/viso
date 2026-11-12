@@ -27,8 +27,15 @@ use super::{Bus, Sfx, Wave};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 
-/// The most voices sounding at once; another steals the one nearest its end.
-pub const MAX_VOICES: usize = 32;
+/// The most voices a mixer can be set to sound at once
+/// ([`MixCue::Voices`]).
+pub const MAX_VOICES: usize = 256;
+/// The voices sounding at once until set otherwise; another steals the one
+/// nearest its end.
+pub const DEFAULT_VOICES: usize = 32;
+/// The looped voices a full mixer keeps aside to resume: a looped sound
+/// another took the voice of sounds again once one is free.
+const PARKED: usize = 32;
 /// Seconds a voice takes to reach full level.
 const ATTACK: f32 = 0.004;
 /// Seconds a moved voice's gains take to glide most of the way.
@@ -113,6 +120,8 @@ pub enum MixCue {
     /// The room the sends ring in: its return at `wet`, in `[0, 1]` (0 for
     /// none), dying away by 60 dB over `seconds`, in `[0.1, 10]`.
     Reverb { wet: f32, seconds: f32 },
+    /// At most `count` voices sound at once, from 1 to [`MAX_VOICES`].
+    Voices { count: u16 },
 }
 
 /// What crosses to the audio thread: a sound to start or a change.
@@ -483,7 +492,15 @@ fn gains(gain: f32, pan: f32) -> (f32, f32) {
 #[derive(Debug, Clone)]
 pub struct Synth {
     rate: f32,
-    voices: [Voice; MAX_VOICES],
+    /// Room for the most voices, made once; the first `limit` sound.
+    voices: alloc::boxed::Box<[Voice; MAX_VOICES]>,
+    limit: usize,
+    /// The looped voices taken for others, oldest first, and the frames
+    /// since each was: it resumes where it would be.
+    parked: [(Voice, u64); PARKED],
+    parked_len: usize,
+    /// The frames rendered.
+    frames: u64,
     bank: Arc<ClipBank>,
     /// Each bus's volume, the master first, and where it glides from.
     volumes: [f32; BUSES],
@@ -503,7 +520,11 @@ impl Synth {
         };
         Synth {
             rate,
-            voices: [SILENT; MAX_VOICES],
+            voices: alloc::boxed::Box::new([SILENT; MAX_VOICES]),
+            limit: DEFAULT_VOICES,
+            parked: [(SILENT, 0); PARKED],
+            parked_len: 0,
+            frames: 0,
             bank: Arc::new(ClipBank::default()),
             volumes: [1.0; BUSES],
             mix: [1.0; BUSES],
@@ -515,11 +536,12 @@ impl Synth {
     /// Plays clips from `bank` from now on; the clips sounding stop. The
     /// bank it held is let go of, never freed here while the game keeps it.
     pub fn set_bank(&mut self, bank: Arc<ClipBank>) {
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut() {
             if v.clip != NO_CLIP {
                 v.active = false;
             }
         }
+        self.parked_len = 0;
         self.bank = bank;
     }
 
@@ -548,7 +570,13 @@ impl Synth {
                 let (l, r) = gains(gain, pan);
                 let pass = pass_of(muffle, self.rate);
                 let (pitch, send) = (pitch_of(pitch), unit(send));
-                for v in self.voices.iter_mut().filter(|v| v.active && v.key == key) {
+                let parked = self.parked[..self.parked_len].iter_mut().map(|p| &mut p.0);
+                for v in self
+                    .voices
+                    .iter_mut()
+                    .chain(parked)
+                    .filter(|v| v.active && v.key == key)
+                {
                     v.to_left = l * v.level;
                     v.to_right = r * v.level;
                     v.to_pass = pass;
@@ -562,6 +590,9 @@ impl Synth {
                 } else {
                     0.0
                 };
+                if key != 0 {
+                    self.unpark(|v| v.key == key);
+                }
                 for v in self
                     .voices
                     .iter_mut()
@@ -583,6 +614,65 @@ impl Synth {
                 };
             }
             MixCue::Reverb { wet, seconds } => self.reverb.set(unit(wet), seconds, self.rate),
+            MixCue::Voices { count } => {
+                self.limit = usize::from(count).clamp(1, MAX_VOICES);
+                // The voices past the new count are taken as a full mixer
+                // takes one: a looped one parked to resume.
+                for i in self.limit..MAX_VOICES {
+                    if self.voices[i].active {
+                        let v = self.voices[i];
+                        self.voices[i].active = false;
+                        self.park(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps the looped `v`, whose voice another takes, to resume once one
+    /// is free; the oldest parked goes when there is no room.
+    fn park(&mut self, v: Voice) {
+        if !(v.looped && v.clip != NO_CLIP) {
+            return;
+        }
+        if self.parked_len == PARKED {
+            self.parked.copy_within(1.., 0);
+            self.parked_len -= 1;
+        }
+        self.parked[self.parked_len] = (v, self.frames);
+        self.parked_len += 1;
+    }
+
+    /// Drops the parked voices `drop` picks.
+    fn unpark(&mut self, drop: impl Fn(&Voice) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.parked_len {
+            if !drop(&self.parked[i].0) {
+                self.parked[kept] = self.parked[i];
+                kept += 1;
+            }
+        }
+        self.parked_len = kept;
+    }
+
+    /// Sounds the parked voices again, newest first, while voices are free:
+    /// each where it would be had it sounded on, rising again from silence.
+    fn resume(&mut self) {
+        while self.parked_len > 0 {
+            let Some(slot) = self.voices[..self.limit].iter().position(|v| !v.active) else {
+                return;
+            };
+            self.parked_len -= 1;
+            let (mut v, since) = self.parked[self.parked_len];
+            if let Some(clip) = self.bank.at(v.clip) {
+                let frames = clip.frames().max(1) as f64;
+                let gone = (self.frames - since) as f64 * v.step * f64::from(v.pitch);
+                v.at = (v.at + gone) % frames;
+            }
+            v.t = 0.0;
+            v.fade_in = v.fade_in.max(ATTACK);
+            v.cursor = Cursor::START;
+            self.voices[slot] = v;
         }
     }
 
@@ -608,6 +698,10 @@ impl Synth {
             };
             let step = f64::from(clip.rate()) / f64::from(self.rate);
             let slot = self.free_voice();
+            let taken = self.voices[slot];
+            if taken.active {
+                self.park(taken);
+            }
             self.voices[slot] = Voice {
                 left,
                 right,
@@ -633,6 +727,10 @@ impl Synth {
         }
         let mut start = |n: &Note| {
             let slot = self.free_voice();
+            let taken = self.voices[slot];
+            if taken.active {
+                self.park(taken);
+            }
             let level = finite(n.gain, 0.0, 1.0);
             self.voices[slot] = Voice {
                 wave: n.wave,
@@ -674,6 +772,10 @@ impl Synth {
     /// samples: left then right, and the mono mix when `channels` is 1;
     /// channels past the second are left alone.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
+        self.resume();
+        if channels > 0 {
+            self.frames += (out.len() / channels) as u64;
+        }
         if channels == 0 || self.silent() {
             self.mix = self.volumes;
             return;
@@ -692,6 +794,10 @@ impl Synth {
     /// [`render`](Self::render) into `out` laid out channel-major, as an
     /// audio device's block is: each of `channels` channels' frames in turn.
     pub fn render_planar(&mut self, out: &mut [f32], channels: usize) {
+        self.resume();
+        if channels > 0 {
+            self.frames += (out.len() / channels) as u64;
+        }
         if channels == 0 || self.silent() {
             self.mix = self.volumes;
             return;
@@ -710,7 +816,7 @@ impl Synth {
 
     /// Whether nothing sounds: no voice, and no reverb ringing on.
     fn silent(&self) -> bool {
-        self.reverb.ringing == 0 && !self.voices.iter().any(|v| v.active)
+        self.reverb.ringing == 0 && !self.voices[..self.limit].iter().any(|v| v.active)
     }
 
     /// The next frame of every sounding voice and the reverb, left and
@@ -725,7 +831,7 @@ impl Synth {
         let bank = &*self.bank;
         let (mut l, mut r) = (0.0f32, 0.0f32);
         let mut sent = 0.0f32;
-        for v in self.voices.iter_mut().filter(|v| v.active) {
+        for v in self.voices[..self.limit].iter_mut().filter(|v| v.active) {
             if v.delay > 0.0 {
                 v.delay -= dt;
                 continue;
@@ -817,9 +923,14 @@ impl Synth {
             .count()
     }
 
+    /// The voices parked to resume.
+    pub fn parked(&self) -> usize {
+        self.parked_len
+    }
+
     /// A silent voice, or the one nearest its end; a looped clip last.
     fn free_voice(&self) -> usize {
-        if let Some(i) = self.voices.iter().position(|v| !v.active) {
+        if let Some(i) = self.voices[..self.limit].iter().position(|v| !v.active) {
             return i;
         }
         let bank = &*self.bank;
@@ -833,7 +944,7 @@ impl Synth {
                 v.t / v.length
             }
         };
-        (0..MAX_VOICES)
+        (0..self.limit)
             .max_by(|&a, &b| progress(&self.voices[a]).total_cmp(&progress(&self.voices[b])))
             .unwrap_or(0)
     }
@@ -1138,10 +1249,44 @@ mod tests {
             pan: 0.0,
             ..Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx)
         };
-        for _ in 0..MAX_VOICES + 5 {
+        for _ in 0..DEFAULT_VOICES + 5 {
             synth.play(&cue);
         }
-        assert_eq!(synth.voices(), MAX_VOICES);
+        assert_eq!(synth.voices(), DEFAULT_VOICES);
+        synth.mix(&MixCue::Voices { count: 40 });
+        for _ in 0..10 {
+            synth.play(&cue);
+        }
+        assert_eq!(synth.voices(), 40);
+    }
+
+    #[test]
+    fn a_loop_a_full_mixer_took_resumes_where_it_would_be() {
+        // One voice: a jump takes the loop's, which comes back once the
+        // jump ends, as far into the clip as it would have played.
+        let mut synth = clip_synth(vec![0.5; 48000], 24000.0);
+        synth.mix(&MixCue::Voices { count: 1 });
+        synth.play(&clip_cue(true));
+        let mut out = vec![0.0; 4800 * 2];
+        synth.render(&mut out, 2);
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx));
+        assert_eq!((synth.voices_of(3), synth.parked()), (0, 1));
+        let mut long = vec![0.0; 48000 * 2];
+        synth.render(&mut long, 2);
+        assert!(sfx_seconds(Sfx::Jump) < 1.0);
+        synth.render(&mut out, 2);
+        assert_eq!((synth.voices_of(3), synth.parked()), (1, 0));
+        // 4800 + 48000 frames at half rate, then 4800 more played.
+        let at = synth.voices[0].at;
+        let expect = ((4800.0 + 48000.0) * 0.5 + 4800.0 * 0.5) % 48000.0;
+        assert!((at - expect).abs() < 2.0, "{at} vs {expect}");
+        // Stopping it drops it whether parked or sounding.
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx));
+        synth.mix(&MixCue::Stop {
+            key: 3,
+            seconds: 0.0,
+        });
+        assert_eq!(synth.parked(), 0);
     }
 
     fn rises(out: &[f32]) -> usize {
