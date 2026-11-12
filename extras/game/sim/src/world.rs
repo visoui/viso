@@ -1784,13 +1784,22 @@ impl GameWorld {
 
     /// Every live sprite, in query order, at its place as drawn `alpha` of
     /// the way through the tick, as [`extract`](Self::extract) places
-    /// bodies, into `out`, which it clears.
-    pub fn extract_sprites(&self, alpha: f32, out: &mut Vec<(EntityId, Vec3, Sprite)>) {
+    /// bodies, and turned as its pose is at the tick's end (a child's
+    /// global one), into `out`, which it clears.
+    pub fn extract_sprites(&self, alpha: f32, out: &mut Vec<(EntityId, Vec3, Quat, Sprite)>) {
         out.clear();
         let ids = self.ids;
         self.poses(&[ids.transform, ids.sprite], alpha, |table, p, rows| {
             let sprites = table.column::<Sprite>(p).unwrap_or_default();
-            out.extend(rows.zip(sprites).map(|((id, at), s)| (id, at, *s)));
+            let child = table.has(ids.parent) && table.has(ids.global);
+            let global = table.column::<GlobalTransform>(p).filter(|_| child);
+            let local = table.column::<Transform>(p).unwrap_or_default();
+            let rot = |r: usize| global.map_or_else(|| local[r].rot, |g| g[r].rot);
+            out.extend(
+                rows.zip(sprites)
+                    .enumerate()
+                    .map(|(r, ((id, at), s))| (id, at, rot(r), *s)),
+            );
         });
     }
 

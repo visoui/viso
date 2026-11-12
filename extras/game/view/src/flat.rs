@@ -20,7 +20,7 @@ use viso_render::{
     Point, Primitive, Quad, Rect, SamplerDesc, TextureId,
 };
 use viso_ui::resource::ResourceId;
-use viso_ui::scene3d::Vec3;
+use viso_ui::scene3d::{Quat, Vec3};
 use viso_ui::scenes::{SceneModels, SceneOverlay};
 use viso_ui::{Asset, Rgba};
 
@@ -62,6 +62,25 @@ impl Plane {
     fn at(self, p: Vec3) -> (f32, f32) {
         let d = p - self.eye;
         (d.dot(self.right), -d.dot(self.up))
+    }
+
+    /// How far `rot` turns a sprite in view, clockwise in radians: where
+    /// it takes the world's x axis, seen in the plane; none when that is
+    /// seen end on.
+    fn turn(self, rot: Quat) -> f32 {
+        if rot == Quat::IDENTITY {
+            return 0.0;
+        }
+        let x = rot.rotate(Vec3::new(1.0, 0.0, 0.0));
+        let (sx, sy) = (x.dot(self.right), -x.dot(self.up));
+        let base = (
+            Vec3::new(1.0, 0.0, 0.0).dot(self.right),
+            -Vec3::new(1.0, 0.0, 0.0).dot(self.up),
+        );
+        if sx * sx + sy * sy < 1e-8 || base.0 * base.0 + base.1 * base.1 < 1e-8 {
+            return 0.0;
+        }
+        sy.atan2(sx) - base.1.atan2(base.0)
     }
 
     /// How wide and high a span of `a` along one axis and `b` along another
@@ -122,7 +141,7 @@ pub(crate) struct Flat {
     seen: Vec<ResidentCell>,
     /// Each cell holding tiles, and each of its layers' chunks.
     tiled: Vec<(std::sync::Arc<StaticCell>, Vec<Chunks>)>,
-    sprites: Vec<(EntityId, Vec3, Sprite)>,
+    sprites: Vec<(EntityId, Vec3, Quat, Sprite)>,
     pending: Vec<Pending>,
     /// The textures of the sheets this fill drew, by resource.
     textures: Vec<(u64, Option<TextureId>)>,
@@ -184,13 +203,19 @@ impl Flat {
                 }
             }
             world.extract_sprites(alpha, &mut self.sprites);
-            for (n, &(_, at, sprite)) in self.sprites.iter().enumerate() {
+            for (n, &(_, at, rot, sprite)) in self.sprites.iter().enumerate() {
                 let Some(t) = texture(sprite.image.0, &mut self.textures) else {
                     continue;
                 };
                 let (x, y) = plane.at(at);
                 let (w, h) = (sprite.size.x, sprite.size.y);
-                if x.abs() - w > reach.0 || y.abs() - h > reach.1 {
+                let turn = plane.turn(rot);
+                let r = if turn == 0.0 {
+                    (w, h)
+                } else {
+                    (w.max(h), w.max(h))
+                };
+                if x.abs() - r.0 > reach.0 || y.abs() - r.1 > reach.1 {
                     continue;
                 }
                 let mut uv = rect(sprite.uv(sprite.cell_at(seconds)));
@@ -198,7 +223,7 @@ impl Flat {
                     uv.x += uv.w;
                     uv.w = -uv.w;
                 }
-                let image = image(
+                let mut image = image(
                     Rect {
                         x: x - w * 0.5,
                         y: y - h * 0.5,
@@ -209,6 +234,9 @@ impl Flat {
                     &sprite,
                     t,
                 );
+                if let Primitive::Image(draw) = &mut image {
+                    draw.turn = turn;
+                }
                 self.pending.push((sprite.layer, 1, n as u32, image));
             }
             // A stable order: by layer, tiles first, then as they came.
@@ -373,6 +401,39 @@ mod tests {
 
     /// The chunks in reach draw what testing every tile does, in the same
     /// order once sorted, and look at a fraction of the tiles.
+    #[test]
+    fn a_sprite_turns_in_view_as_its_pose_turns_about_the_view() {
+        let side = |eye: Vec3, up: Vec3| {
+            Plane::of(&CameraView {
+                eye,
+                target: Vec3::ZERO,
+                up,
+                fov: 0.0,
+                ortho: 12.0,
+                flat: true,
+                near: 0.1,
+                far: 100.0,
+            })
+            .expect("a plane")
+        };
+        let quarter = core::f32::consts::FRAC_PI_2;
+        // Seen from +z, y up: a quarter turn about z is a quarter turn
+        // counterclockwise on screen.
+        let plane = side(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 1.0, 0.0));
+        let about = |axis: Vec3, a: f32| Quat::from_axis_angle(axis, a);
+        assert_eq!(plane.turn(Quat::IDENTITY), 0.0);
+        let t = plane.turn(about(Vec3::new(0.0, 0.0, 1.0), quarter));
+        assert!((t + quarter).abs() < 1e-5, "{t}");
+        // A turn about the line of sight's normal in the plane is seen end
+        // on: none.
+        let t = plane.turn(about(Vec3::new(0.0, 1.0, 0.0), quarter));
+        assert_eq!(t, 0.0);
+        // From above, z down the screen: a turn about y.
+        let plane = side(Vec3::new(0.0, 30.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let t = plane.turn(about(Vec3::new(0.0, 1.0, 0.0), quarter));
+        assert!((t.abs() - quarter).abs() < 1e-5, "{t}");
+    }
+
     #[test]
     fn a_tilemap_draws_the_tiles_in_view_by_its_chunks() {
         let side = 300u16;
