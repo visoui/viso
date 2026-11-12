@@ -6,9 +6,10 @@
 //!
 //! macOS and iOS render through an output Audio Unit (`AudioToolbox`),
 //! Windows through WASAPI, Linux through ALSA and Android through AAudio
-//! (both loaded at runtime), and a threaded web build through an
-//! AudioWorklet running the module on its own thread; a web build without
-//! threads and the BSDs report [`AudioError::Unsupported`].
+//! (both loaded at runtime), a threaded web build through an AudioWorklet
+//! running the module on its own thread, and a web build without threads
+//! through one playing the blocks the page renders on a timer and posts to
+//! it; the BSDs report [`AudioError::Unsupported`].
 
 #[cfg(target_os = "android")]
 mod aaudio;
@@ -20,6 +21,12 @@ mod apple;
 mod wasapi;
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 mod web;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    not(target_feature = "atomics")
+))]
+mod web_posted;
 
 #[cfg(target_os = "android")]
 use aaudio as imp;
@@ -31,6 +38,12 @@ use apple as imp;
 use wasapi as imp;
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 use web as imp;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    not(target_feature = "atomics")
+))]
+use web_posted as imp;
 
 use std::cell::UnsafeCell;
 use std::fmt;
@@ -79,7 +92,7 @@ pub struct AudioOutput {
         target_os = "windows",
         target_os = "linux",
         target_os = "android",
-        all(target_arch = "wasm32", target_feature = "atomics")
+        all(target_arch = "wasm32", target_os = "unknown")
     ))]
     device: imp::Output,
     format: AudioFormat,
@@ -101,7 +114,7 @@ pub struct AudioOutput {
         target_os = "windows",
         target_os = "linux",
         target_os = "android",
-        all(target_arch = "wasm32", target_feature = "atomics")
+        all(target_arch = "wasm32", target_os = "unknown")
     )),
     expect(dead_code, reason = "no backend renders it")
 )]
@@ -123,7 +136,7 @@ impl AudioOutput {
             target_os = "windows",
             target_os = "linux",
             target_os = "android",
-            all(target_arch = "wasm32", target_feature = "atomics")
+            all(target_arch = "wasm32", target_os = "unknown")
         ))]
         {
             let (device, format) = imp::Output::open()?;
@@ -139,7 +152,7 @@ impl AudioOutput {
             target_os = "windows",
             target_os = "linux",
             target_os = "android",
-            all(target_arch = "wasm32", target_feature = "atomics")
+            all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {
             Err(AudioError::Unsupported)
@@ -175,7 +188,7 @@ impl AudioOutput {
                 target_os = "windows",
                 target_os = "linux",
                 target_os = "android",
-                all(target_arch = "wasm32", target_feature = "atomics")
+                all(target_arch = "wasm32", target_os = "unknown")
             ))]
             self.device.stop();
             self.running = false;
@@ -198,7 +211,7 @@ impl AudioOutput {
             target_os = "windows",
             target_os = "linux",
             target_os = "android",
-            all(target_arch = "wasm32", target_feature = "atomics")
+            all(target_arch = "wasm32", target_os = "unknown")
         ))]
         {
             let slot = Arc::clone(slot);
@@ -217,7 +230,7 @@ impl AudioOutput {
             target_os = "windows",
             target_os = "linux",
             target_os = "android",
-            all(target_arch = "wasm32", target_feature = "atomics")
+            all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {
             let _ = slot;
