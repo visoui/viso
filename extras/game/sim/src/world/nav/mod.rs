@@ -93,6 +93,9 @@ const ARRIVE: f32 = 0.1;
 /// Every how many ticks the paths no agent walks any more (despawned,
 /// stopped) are let go.
 const SWEEP_EVERY: u64 = 256;
+/// The nodes a step's searches expand before the paths still asked for
+/// wait for the next step: a search started is finished.
+const STEP_BUDGET: u64 = 4 * search::MAX_EXPANDED as u64;
 /// How far ahead, in seconds, a pushed agent's way is looked at.
 const PUSH_AHEAD: f32 = 0.15;
 /// The least of its walk an agent keeps behind another.
@@ -209,8 +212,13 @@ pub struct NavStats {
     /// Tiles held now.
     pub tiles: usize,
     pub searches: u64,
+    /// Nodes the searches expanded, since the world was made.
+    pub expanded: u64,
     /// Agents walked in the last step.
     pub walked: u32,
+    /// Agents whose path the last step left to the next, its searches
+    /// having spent the step's budget.
+    pub deferred: u32,
 }
 
 /// The ground the static cells' terrain makes.
@@ -441,7 +449,8 @@ impl NavCache {
         let mut map = TileMap { cache: self };
         let a = snap(&mut map, from, climb)?;
         let b = snap(&mut map, to, climb)?;
-        let raw = search::search(&mut map, a, b, climb);
+        let (raw, expanded) = search::route(&mut map, a, b, climb);
+        map.cache.stats.expanded += expanded as u64;
         // A goal in a solid snaps to the walkable sample nearest it: a path
         // there stops short of the goal, as one ending on another surface of
         // its sample, a floor above or below it.
@@ -672,8 +681,16 @@ impl GameWorld {
             .any(|a| a.agent.state == NavState::Asked as u32)
         {
             nav.refresh(store, ids, statics, epoch, self.restores.get());
+            let start = nav.stats.expanded;
+            nav.stats.deferred = 0;
             for a in &mut agents {
                 if a.agent.state != NavState::Asked as u32 {
+                    continue;
+                }
+                // Past the step's budget, the rest ask again next step, in
+                // the same order: a crowd asking at once spreads over ticks.
+                if nav.stats.expanded - start >= STEP_BUDGET {
+                    nav.stats.deferred += 1;
                     continue;
                 }
                 if a.agent.path != 0 {

@@ -3,17 +3,24 @@
 //! then pulled taut, a waypoint dropped wherever the straight walk past it
 //! stays on the grid.
 //!
+//! A far goal is found in two levels ([`route`]): first the regions of the
+//! tiles (the surfaces of a tile one walks between without leaving it),
+//! each joined to those of the four tiles beside it where a surface of one
+//! on the shared edge meets one of the other within the climb, then the
+//! surfaces within the band of tiles that way crosses, so the search is as
+//! large as the way, not the area it could flood.
+//!
 //! Every cost is single-precision arithmetic in a fixed order and ties
 //! break by the node, so a path is the same on every target.
 
-use alloc::collections::{BTreeMap, BinaryHeap};
+use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 
-use super::grid::{STEP, centre, sample_of};
+use super::grid::{LAYERS, SIDE, STEP, centre, sample_of, split};
 
 /// A surface: a global sample and the height there.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,8 +34,16 @@ pub(crate) trait Surfaces {
     fn surfaces(&mut self, g: (i64, i64)) -> &[f32];
 }
 
-/// The most nodes one search expands.
+/// The most nodes one search expands, but in a band of tiles.
 pub(crate) const MAX_EXPANDED: usize = 40_000;
+/// The most a search in a band expands: a node budget for each tile in
+/// it, between one search's and eight.
+const PER_BAND_TILE: usize = 1024;
+/// How many tiles apart, along x plus along z, a goal is searched for
+/// over the surfaces alone.
+const NEAR_TILES: i32 = 4;
+/// The most tiles the search over tiles expands.
+const MAX_TILES: usize = 4096;
 /// How far around a point its nearest surface is looked for, in samples.
 const SNAP: i64 = 3;
 
@@ -97,10 +112,242 @@ fn estimate(a: (i64, i64), b: (i64, i64)) -> f32 {
     (hi - lo + lo * core::f32::consts::SQRT_2) * STEP
 }
 
-/// The surfaces from `from` toward `to`, both included: to `to` when it is
-/// reached, else to the expanded surface nearest it. `None` when `from`
-/// is `to`'s sample already reached is no case; an empty list never.
-pub(crate) fn search(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -> Vec<Node> {
+/// The surfaces from `from` toward `to`, both included, and the nodes
+/// expanded finding them: [`search`] over the surfaces when `to` is near,
+/// else over the band of tiles the way over the tiles crosses (each tile
+/// on it and the eight about it), and over the surfaces alone when no way
+/// over the tiles leaves `from`'s.
+pub(crate) fn route(
+    map: &mut dyn Surfaces,
+    from: Node,
+    to: Node,
+    climb: f32,
+) -> (Vec<Node>, usize) {
+    let (a, b) = (split(from.g).0, split(to.g).0);
+    if (a.0 - b.0).abs() + (a.1 - b.1).abs() <= NEAR_TILES {
+        return search(map, from, to, climb, None, MAX_EXPANDED);
+    }
+    let way = tiles_between(map, from, to, climb);
+    if way.len() < 2 {
+        return search(map, from, to, climb, None, MAX_EXPANDED);
+    }
+    let mut band = BTreeSet::new();
+    for &(x, z) in &way {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                band.insert((x + dx, z + dz));
+            }
+        }
+    }
+    let cap = (band.len() * PER_BAND_TILE).clamp(MAX_EXPANDED, 8 * MAX_EXPANDED);
+    search(map, from, to, climb, Some(&band), cap)
+}
+
+/// A tile's regions: for each sample, row by row, the region of each of
+/// its surfaces; surfaces beside each other within the climb share one.
+struct Regions(Vec<[u16; LAYERS]>);
+
+/// No region: a layer the sample has no surface on.
+const NO_REGION: u16 = u16::MAX;
+
+/// The global sample at `(i, j)` of tile `t`.
+fn sample_in(t: (i32, i32), i: usize, j: usize) -> (i64, i64) {
+    let side = SIDE as i64;
+    (
+        i64::from(t.0) * side + i as i64,
+        i64::from(t.1) * side + j as i64,
+    )
+}
+
+/// The surfaces of `g`, copied out of the map.
+fn heights(map: &mut dyn Surfaces, g: (i64, i64)) -> ([f32; LAYERS], usize) {
+    let mut out = [0.0f32; LAYERS];
+    let s = map.surfaces(g);
+    let n = s.len().min(LAYERS);
+    out[..n].copy_from_slice(&s[..n]);
+    (out, n)
+}
+
+impl Regions {
+    /// Tile `t`'s regions, filled four ways from each surface not yet in
+    /// one, in sample and layer order.
+    fn of(map: &mut dyn Surfaces, t: (i32, i32), climb: f32) -> Regions {
+        let mut all: Vec<([f32; LAYERS], usize)> = Vec::with_capacity(SIDE * SIDE);
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                all.push(heights(map, sample_in(t, i, j)));
+            }
+        }
+        let mut labels = alloc::vec![[NO_REGION; LAYERS]; SIDE * SIDE];
+        let mut next = 0u16;
+        let mut stack = Vec::new();
+        for start in 0..SIDE * SIDE {
+            for layer in 0..all[start].1 {
+                if labels[start][layer] != NO_REGION {
+                    continue;
+                }
+                labels[start][layer] = next;
+                stack.push((start, layer));
+                while let Some((at, l)) = stack.pop() {
+                    let h = all[at].0[l];
+                    let (i, j) = (at % SIDE, at / SIDE);
+                    let beside = [
+                        (i > 0).then(|| at - 1),
+                        (i + 1 < SIDE).then(|| at + 1),
+                        (j > 0).then(|| at - SIDE),
+                        (j + 1 < SIDE).then(|| at + SIDE),
+                    ];
+                    for n in beside.into_iter().flatten() {
+                        for m in 0..all[n].1 {
+                            if labels[n][m] == NO_REGION && (all[n].0[m] - h).abs() <= climb {
+                                labels[n][m] = next;
+                                stack.push((n, m));
+                            }
+                        }
+                    }
+                }
+                next = next.saturating_add(1).min(NO_REGION - 1);
+            }
+        }
+        Regions(labels)
+    }
+
+    /// The region of the surface `layer` of sample `(i, j)`.
+    fn at(&self, i: usize, j: usize, layer: usize) -> u16 {
+        self.0[j * SIDE + i][layer]
+    }
+}
+
+/// A region of a tile: the node the search over the tiles walks.
+type Area = ((i32, i32), u16);
+
+/// The regions tile `t`'s regions are kept in, made when first wanted.
+fn regions_of<'r>(
+    map: &mut dyn Surfaces,
+    regions: &'r mut BTreeMap<(i32, i32), Regions>,
+    t: (i32, i32),
+    climb: f32,
+) -> &'r Regions {
+    regions
+        .entry(t)
+        .or_insert_with(|| Regions::of(map, t, climb))
+}
+
+/// The region of `node`'s surface.
+fn area_of(
+    map: &mut dyn Surfaces,
+    regions: &mut BTreeMap<(i32, i32), Regions>,
+    node: Node,
+    climb: f32,
+) -> Area {
+    let (t, i, j) = split(node.g);
+    let (hs, n) = heights(map, node.g);
+    let layer = (0..n).find(|&l| hs[l] == node.h).unwrap_or(0);
+    (t, regions_of(map, regions, t, climb).at(i, j, layer))
+}
+
+/// The regions of the tile beside `a`'s, `d` along x or z, that one of
+/// `a`'s surfaces on the edge between meets within `climb`, in order.
+fn across(
+    map: &mut dyn Surfaces,
+    regions: &mut BTreeMap<(i32, i32), Regions>,
+    a: Area,
+    d: (i32, i32),
+    climb: f32,
+) -> Vec<u16> {
+    let b = (a.0.0 + d.0, a.0.1 + d.1);
+    let last = SIDE - 1;
+    let mut out = Vec::new();
+    for k in 0..SIDE {
+        // The sample on `a`'s edge and the one across it on `b`'s.
+        let ((i, j), (bi, bj)) = match d {
+            (1, _) => ((last, k), (0, k)),
+            (-1, _) => ((0, k), (last, k)),
+            (_, 1) => ((k, last), (k, 0)),
+            _ => ((k, 0), (k, last)),
+        };
+        let (here, n) = heights(map, sample_in(a.0, i, j));
+        let (there, m) = heights(map, sample_in(b, bi, bj));
+        regions_of(map, regions, a.0, climb);
+        regions_of(map, regions, b, climb);
+        for l in 0..n {
+            if regions[&a.0].at(i, j, l) != a.1 {
+                continue;
+            }
+            for o in 0..m {
+                if (there[o] - here[l]).abs() <= climb {
+                    let r = regions[&b].at(bi, bj, o);
+                    if !out.contains(&r) {
+                        out.push(r);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The tiles from `from`'s toward `to`'s, both included, each beside the
+/// last: A* over the tiles' regions, to `to`'s when it is reached, else to
+/// the one reached nearest it.
+fn tiles_between(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -> Vec<(i32, i32)> {
+    let mut regions = BTreeMap::new();
+    let start = area_of(map, &mut regions, from, climb);
+    let goal = area_of(map, &mut regions, to, climb);
+    let estimate = |a: Area| ((a.0.0 - goal.0.0).abs() + (a.0.1 - goal.0.1).abs()) as u32;
+    let mut came: BTreeMap<Area, (u32, Option<Area>)> = BTreeMap::new();
+    let mut open = BinaryHeap::new();
+    let mut done = BTreeSet::new();
+    came.insert(start, (0, None));
+    open.push(Reverse((estimate(start), start)));
+    let mut closest = (estimate(start), start);
+    while let Some(Reverse((_, a))) = open.pop() {
+        if !done.insert(a) {
+            continue;
+        }
+        let left = estimate(a);
+        if left < closest.0 {
+            closest = (left, a);
+        }
+        if a == goal || done.len() > MAX_TILES {
+            break;
+        }
+        let cost = came[&a].0;
+        for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let t = (a.0.0 + d.0, a.0.1 + d.1);
+            for r in across(map, &mut regions, a, d, climb) {
+                let n = (t, r);
+                if done.contains(&n) || came.get(&n).is_some_and(|c| c.0 <= cost + 1) {
+                    continue;
+                }
+                came.insert(n, (cost + 1, Some(a)));
+                open.push(Reverse((cost + 1 + estimate(n), n)));
+            }
+        }
+    }
+    let mut way = Vec::new();
+    let mut at = Some(closest.1);
+    while let Some(a) = at {
+        way.push(a.0);
+        at = came[&a].1;
+    }
+    way.reverse();
+    way
+}
+
+/// The surfaces from `from` toward `to`, both included, and the nodes
+/// expanded: to `to` when it is reached, else to the expanded surface
+/// nearest it; over the tiles of `band` alone when given, expanding at
+/// most `cap` nodes.
+pub(crate) fn search(
+    map: &mut dyn Surfaces,
+    from: Node,
+    to: Node,
+    climb: f32,
+    band: Option<&BTreeSet<(i32, i32)>>,
+    cap: usize,
+) -> (Vec<Node>, usize) {
     const DIRS: [(i64, i64); 8] = [
         (1, 0),
         (-1, 0),
@@ -130,7 +377,7 @@ pub(crate) fn search(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -
             break;
         }
         expanded += 1;
-        if expanded > MAX_EXPANDED {
+        if expanded > cap {
             break;
         }
         let (cost, _, node) = seen[&k];
@@ -140,6 +387,9 @@ pub(crate) fn search(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -
         }
         for (dx, dz) in DIRS {
             let g = (node.g.0 + dx, node.g.1 + dz);
+            if band.is_some_and(|b| !b.contains(&split(g).0)) {
+                continue;
+            }
             let Some(h) = surface_near(map, g, node.h, climb) else {
                 continue;
             };
@@ -176,7 +426,7 @@ pub(crate) fn search(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -
         at = prev;
     }
     path.reverse();
-    path
+    (path, expanded)
 }
 
 /// Whether a character walks straight from `a` to `b` over surfaces each
@@ -258,7 +508,7 @@ mod tests {
         let climb = NavAgentShape::default().climb;
         let from = snap(&mut map, [-5.0, 0.0, 0.0], climb).unwrap();
         let to = snap(&mut map, [5.0, 0.0, 0.0], climb).unwrap();
-        let path = search(&mut map, from, to, climb);
+        let (path, _) = search(&mut map, from, to, climb, None, MAX_EXPANDED);
         assert_eq!(path.last().unwrap().g, to.g, "reached");
         assert!(path.iter().any(|n| centre(n.g)[1] > 6.0), "round the end");
         let taut = smooth(&mut map, &path, climb);
@@ -287,12 +537,74 @@ mod tests {
         let mut map = Map(BTreeMap::new(), [floor].into_iter().chain(boxed).collect());
         let inside = snap(&mut map, [11.0, 0.0, 0.0], climb).unwrap();
         let from = snap(&mut map, [0.0, 0.0, 0.0], climb).unwrap();
-        let path = search(&mut map, from, inside, climb);
+        let (path, _) = search(&mut map, from, inside, climb, None, MAX_EXPANDED);
         let [x, z] = centre(path.last().unwrap().g);
         assert!(path.last().unwrap().g != inside.g);
         // Against the box's outside, as near the point as that gets.
         assert!(!(x > 8.0 && x < 14.0 && z > -3.0 && z < 3.0), "{x} {z}");
         assert!((x - 11.0).abs() + z.abs() < 4.5, "{x} {z}");
+    }
+
+    #[test]
+    fn a_far_goal_past_a_long_wall_is_found_over_the_tiles_first() {
+        let floor = Solid {
+            min: [-200.0, -1.0, -200.0],
+            max: [200.0, 0.0, 200.0],
+        };
+        // A wall 300 m long between the two: the way round is 150 m out.
+        let wall = Solid {
+            min: [-0.5, 0.0, -150.0],
+            max: [0.5, 2.0, 150.0],
+        };
+        let mut map = Map(BTreeMap::new(), alloc::vec![floor, wall]);
+        let climb = NavAgentShape::default().climb;
+        let from = snap(&mut map, [-40.0, 0.0, 0.0], climb).unwrap();
+        let to = snap(&mut map, [40.0, 0.0, 0.0], climb).unwrap();
+        // Over the surfaces alone, the search floods the wall's side and
+        // gives up short of the goal.
+        let (flooded, _) = search(&mut map, from, to, climb, None, MAX_EXPANDED);
+        assert_ne!(flooded.last().unwrap().g, to.g, "the flood reached it");
+        let (path, expanded) = route(&mut map, from, to, climb);
+        assert_eq!(path.last().unwrap().g, to.g, "reached");
+        assert!(
+            path.iter().any(|n| centre(n.g)[1].abs() > 150.0),
+            "round the end"
+        );
+        assert!(expanded < 8 * MAX_EXPANDED, "{expanded}");
+        // Each step to a sample beside the last.
+        for w in path.windows(2) {
+            let (dx, dz) = (w[1].g.0 - w[0].g.0, w[1].g.1 - w[0].g.1);
+            assert!(dx.abs() <= 1 && dz.abs() <= 1, "{w:?}");
+        }
+        // A goal walled in all round is as near as the tiles get it.
+        let shut = [
+            Solid {
+                min: [60.0, 0.0, -40.0],
+                max: [61.0, 2.0, 40.0],
+            },
+            Solid {
+                min: [139.0, 0.0, -40.0],
+                max: [140.0, 2.0, 40.0],
+            },
+            Solid {
+                min: [60.0, 0.0, -40.0],
+                max: [140.0, 2.0, -39.0],
+            },
+            Solid {
+                min: [60.0, 0.0, 39.0],
+                max: [140.0, 2.0, 40.0],
+            },
+        ];
+        let mut map = Map(BTreeMap::new(), [floor].into_iter().chain(shut).collect());
+        let inside = snap(&mut map, [100.0, 0.0, 0.0], climb).unwrap();
+        let from = snap(&mut map, [0.0, 0.0, 0.0], climb).unwrap();
+        let (path, _) = route(&mut map, from, inside, climb);
+        let [x, z] = centre(path.last().unwrap().g);
+        assert!(!(x > 60.0 && x < 140.0 && z > -40.0 && z < 40.0), "{x} {z}");
+        assert!(
+            (x - 100.0).abs() + z.abs() < 45.0,
+            "against the wall: {x} {z}"
+        );
     }
 
     #[test]
@@ -318,7 +630,7 @@ mod tests {
         let from = snap(&mut map, [-4.0, 0.0, -4.0], climb).unwrap();
         let to = snap(&mut map, [12.0, 2.0, 4.0], climb).unwrap();
         assert_eq!(to.h, 2.0);
-        let path = search(&mut map, from, to, climb);
+        let (path, _) = search(&mut map, from, to, climb, None, MAX_EXPANDED);
         assert_eq!(path.last().unwrap().g, to.g, "up the steps");
         assert!(path.iter().any(|n| n.h == 1.0), "by the steps");
     }
