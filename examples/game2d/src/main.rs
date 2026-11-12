@@ -365,6 +365,42 @@ mod tests {
         shoot(&script, 4, "later");
     }
 
+    /// A night begun drawn by a game on the simulation thread as by one
+    /// ticking inline: the same hollow, ledges and ground, the frames apart
+    /// only where a tick behind moves a mint or a star twinkles.
+    #[test]
+    fn a_night_draws_alike_on_the_simulation_thread() {
+        let shoot = |executor: viso_game_view::SessionExecutor| {
+            let mut script = vec![RawEvent::Resized {
+                window: WindowId(1),
+                width: 480,
+                height: 300,
+            }];
+            script.extend(frames(1));
+            script.extend(press(KeyCode::Space));
+            script.extend(frames(20));
+            super::planar();
+            viso_game_view::set_session_executor(Some(executor));
+            let app =
+                drive_scripted_frames::<super::Game>(script, Duration::from_nanos(16_666_667), 4);
+            let (w, h, bgra) = app.pixels().expect("the window has a surface");
+            Image::from_bgra8(w, h, &bgra)
+        };
+        let inline = shoot(viso_game_view::SessionExecutor::Inline);
+        let threaded = shoot(viso_game_view::SessionExecutor::Thread);
+        if let Some(dir) = std::env::var_os("GAME2D_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join("night-inline.png"), inline.to_png()).unwrap();
+            std::fs::write(dir.join("night-threaded.png"), threaded.to_png()).unwrap();
+        }
+        let comparison = compare(&inline, &threaded, 0.1);
+        let pixels = u64::from(inline.width) * u64::from(inline.height);
+        assert!(
+            comparison.same_size && comparison.differing * 50 < pixels,
+            "the threaded frame departs from the inline one: {comparison:?}"
+        );
+    }
+
     /// A run's first catch in a small window, its beats four ticks apart, as `golden/first-catch.png` holds it: the sky, the hollow
     /// drawn flat, the confetti of the catch and the HUD over them.
     #[test]

@@ -82,7 +82,10 @@ pub mod delta;
 pub mod editor;
 mod entity;
 mod grid;
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "std",
+    any(not(target_arch = "wasm32"), target_feature = "atomics")
+))]
 mod hint;
 mod history;
 pub mod input;
@@ -109,9 +112,16 @@ pub mod scene_edit;
 pub mod schedule;
 mod scheduler;
 mod server;
-#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "std",
+    any(not(target_arch = "wasm32"), target_feature = "atomics")
+))]
 mod sim_thread;
-#[cfg(all(feature = "std", target_arch = "wasm32"))]
+#[cfg(all(
+    feature = "std",
+    target_arch = "wasm32",
+    not(target_feature = "atomics")
+))]
 #[path = "sim_thread_none.rs"]
 mod sim_thread;
 mod snapshot;
@@ -170,7 +180,7 @@ pub use server::{
     ServerStats,
 };
 #[cfg(feature = "std")]
-pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread};
+pub use sim_thread::{LATE_ALPHA, MAX_IN_FLIGHT, MakeVm, SimThread, Spawner};
 pub use snapshot::{GameSnapshot, Restored};
 pub use tape::{InputTape, TapeChange, TapeError, TapeEvent, TapePatch};
 pub use timer::{Cooldown, TickTimer};

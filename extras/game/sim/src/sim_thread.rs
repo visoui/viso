@@ -12,6 +12,14 @@
 //! revisions; when the simulation is behind the clock it keeps the latest
 //! pose and counts a late frame. It never waits for a tick.
 //!
+//! On a threaded web build (a shared-memory module) the simulation runs on
+//! a Web Worker the host's spawner starts ([`SimThread::set_spawner`]); the
+//! page's thread may not block, so there every wait spins on the channel,
+//! and the start is not waited for: a worker starts only once the page
+//! returns to its event loop, so the frames show nothing until the
+//! simulation reports its start ([`SimThread::take_start_error`] says why
+//! one failed).
+//!
 //! A tick runs on the same input it would inline ([`Scheduler::frame`]), so
 //! the two reach the same world, states and hashes tick for tick; the input
 //! reaches the simulation one tick later than inline, which shows each tick
@@ -20,9 +28,8 @@
 use std::boxed::Box;
 use std::collections::VecDeque;
 use std::string::{String, ToString};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 
 use viso_behavior::Vm;
@@ -50,6 +57,41 @@ pub const MAX_IN_FLIGHT: u64 = 2;
 /// The published ticks the simulation keeps to publish into.
 const SPARE_PUBLISHED: usize = MAX_IN_FLIGHT as usize + 1;
 
+/// What starts a thread where `std` cannot: a threaded web build's Web
+/// Worker.
+pub type Spawner = fn(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>;
+
+static SPAWNER: OnceLock<Spawner> = OnceLock::new();
+
+/// Whether the thread that shows the game may not block: a threaded web
+/// build's page.
+const NO_WAIT: bool = cfg!(target_arch = "wasm32");
+
+/// The next message on `rx`, waited for: spun for where the thread may not
+/// block.
+fn wait<T>(rx: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvError> {
+    if !NO_WAIT {
+        return rx.recv();
+    }
+    loop {
+        match rx.try_recv() {
+            Ok(m) => return Ok(m),
+            Err(mpsc::TryRecvError::Empty) => core::hint::spin_loop(),
+            Err(mpsc::TryRecvError::Disconnected) => return Err(mpsc::RecvError),
+        }
+    }
+}
+
+/// Where the simulation's start is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// Not reported yet.
+    Starting,
+    Running,
+    /// Refused, or the thread stopped: no tick runs.
+    Failed,
+}
+
 enum ToSim {
     Tick(TickInput),
     /// A tick shown, for the next publish to reuse.
@@ -74,7 +116,10 @@ enum FromSim {
 pub struct SimThread {
     to_sim: mpsc::Sender<ToSim>,
     from_sim: mpsc::Receiver<FromSim>,
+    /// The thread `std` started, to join; none for a spawner's.
     thread: Option<thread::JoinHandle<()>>,
+    start: Start,
+    start_error: Option<String>,
     /// Set to stop the simulation before the messages queued.
     stop: Arc<AtomicBool>,
     clock: Clock,
@@ -96,58 +141,113 @@ pub struct SimThread {
 }
 
 impl SimThread {
+    /// Starts every simulation thread from now on with `spawner`, where
+    /// `std` starts none (a threaded web build); the first call wins.
+    pub fn set_spawner(spawner: Spawner) {
+        let _ = SPAWNER.set(spawner);
+    }
+
     /// Starts a game on a thread of its own: there `make` makes its VM and
     /// `start` starts the game over it (a [`Scheduler`] constructor, plugins
     /// and settings added), and here `make` makes the presentation side's.
-    /// The start's world and commands are shown once it returns.
+    /// The start's world and commands are shown once it returns; on a page
+    /// that may not wait, from the first frame after the simulation reports
+    /// its start.
     ///
     /// # Errors
     ///
-    /// What `make` or `start` returned, or the presentation side's fault.
+    /// What `make` or `start` returned, or the presentation side's fault;
+    /// on a page that may not wait, the start's are told later.
     pub fn spawn(
         make: MakeVm,
         start: impl FnOnce(Vm) -> Result<Scheduler, String> + Send + 'static,
     ) -> Result<SimThread, String> {
-        let mut presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
+        let presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
         let clock = presenter.clock().clone();
         let (to_sim, inbox) = mpsc::channel::<ToSim>();
         let (outbox, from_sim) = mpsc::channel::<FromSim>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
-        let thread = thread::Builder::new()
-            .name("viso-sim".into())
-            .spawn(move || simulate(&make, start, &inbox, &outbox, &stopped))
-            .map_err(|e| e.to_string())?;
-        match from_sim.recv() {
-            Ok(FromSim::Started(Ok(build))) => presenter.adopt_build(build),
-            Ok(FromSim::Started(Err(e))) => return Err(e),
-            _ => return Err("the simulation thread stopped".into()),
-        }
-        // The start, shown before the first frame.
-        let shown = match from_sim.recv() {
-            Ok(FromSim::Tick(published)) => {
-                presenter.show(&published);
-                published.tick()
+        let job = move || simulate(&make, start, &inbox, &outbox, &stopped);
+        let thread = match SPAWNER.get() {
+            Some(spawner) => {
+                spawner("viso-sim".into(), Box::new(job)).map_err(|e| e.to_string())?;
+                None
             }
-            _ => return Err("the simulation thread stopped".into()),
+            None => Some(
+                thread::Builder::new()
+                    .name("viso-sim".into())
+                    .spawn(job)
+                    .map_err(|e| e.to_string())?,
+            ),
         };
-        Ok(SimThread {
+        let mut sim = SimThread {
             to_sim,
             from_sim,
-            thread: Some(thread),
+            thread,
+            start: Start::Starting,
+            start_error: None,
             stop,
             clock,
             presenter,
-            shown,
+            shown: 0,
             pending: VecDeque::new(),
-            sent: shown,
-            published: shown,
+            sent: 0,
+            published: 0,
             late_frames: 0,
             counters: GameCounters::default(),
             reloads: VecDeque::new(),
             reload_errors: Vec::new(),
             profile: TickProfile::default(),
-        })
+        };
+        if !NO_WAIT {
+            // The start, shown before the first frame.
+            sim.take_start(true);
+            if let Some(e) = sim.start_error.take() {
+                return Err(e);
+            }
+        }
+        Ok(sim)
+    }
+
+    /// Takes the simulation's start, waiting for it with `wait`: its build,
+    /// then its first tick, shown. Whether it is running.
+    fn take_start(&mut self, wait: bool) -> bool {
+        while self.start == Start::Starting {
+            let message = if wait {
+                self::wait(&self.from_sim).ok()
+            } else {
+                match self.from_sim.try_recv() {
+                    Ok(m) => Some(m),
+                    Err(mpsc::TryRecvError::Empty) => return false,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                }
+            };
+            match message {
+                Some(FromSim::Started(Ok(build))) => self.presenter.adopt_build(build),
+                Some(FromSim::Tick(published)) => {
+                    self.presenter.show(&published);
+                    let tick = published.tick();
+                    (self.shown, self.sent, self.published) = (tick, tick, tick);
+                    self.start = Start::Running;
+                }
+                Some(FromSim::Started(Err(e))) => {
+                    self.start_error = Some(e);
+                    self.start = Start::Failed;
+                }
+                _ => {
+                    self.start_error = Some("the simulation thread stopped".into());
+                    self.start = Start::Failed;
+                }
+            }
+        }
+        self.start == Start::Running
+    }
+
+    /// Why the simulation did not start, once: on a page that may not wait,
+    /// whose [`spawn`](Self::spawn) returns before it does.
+    pub fn take_start_error(&mut self) -> Option<String> {
+        self.start_error.take()
     }
 
     /// Runs one frame of `wall_dt` seconds: sends every tick the clock owes
@@ -158,6 +258,9 @@ impl SimThread {
     /// not published that far, the frame keeps the latest pose and counts
     /// late. It never waits. Returns the ticks sent.
     pub fn frame(&mut self, wall_dt: f64) -> u32 {
+        if !self.take_start(false) {
+            return 0;
+        }
         self.receive(false);
         let room = if self.sent - self.published < MAX_IN_FLIGHT {
             u32::MAX
@@ -230,7 +333,7 @@ impl SimThread {
                     .filter(|m| matches!(m, FromSim::Reloaded(_)))
                     .count();
             let message = if wait && (self.published < self.sent || !answered) {
-                match self.from_sim.recv() {
+                match self::wait(&self.from_sim) {
                     Ok(m) => m,
                     Err(_) => return,
                 }
@@ -338,7 +441,7 @@ impl SimThread {
                 let _ = tx.send(f(game));
             })))
             .expect("the simulation thread runs");
-        rx.recv().expect("the simulation thread runs")
+        wait(&rx).expect("the simulation thread runs")
     }
 
     /// Starts profiling the simulation's ticks, or stops and drops what it
@@ -350,6 +453,10 @@ impl SimThread {
         }
         self.with(move |game| {
             game.set_profiling(on);
+            // The web has no `Instant`: its profiles are untimed.
+            #[cfg(target_arch = "wasm32")]
+            return None;
+            #[cfg(not(target_arch = "wasm32"))]
             game.profile_origin()
         })
     }
@@ -485,6 +592,8 @@ fn simulate(
         }
         match message {
             ToSim::Tick(input) => {
+                // Timed where `std` has a clock: not on the web.
+                #[cfg(not(target_arch = "wasm32"))]
                 let started = std::time::Instant::now();
                 game.step_with(&[input]);
                 // Ahead of the tick, so a frame that shows it has its profile.
@@ -493,8 +602,12 @@ fn simulate(
                 }
                 let mut published = spare.pop().unwrap_or_else(|| Box::new(Published::empty()));
                 game.publish_into(&mut published);
+                #[cfg(not(target_arch = "wasm32"))]
+                let took = started.elapsed();
+                #[cfg(target_arch = "wasm32")]
+                let took = core::time::Duration::ZERO;
                 if let Some(hint) = &mut hint {
-                    hint.report(started.elapsed());
+                    hint.report(took);
                 }
                 if outbox.send(FromSim::Tick(published)).is_err() {
                     return;

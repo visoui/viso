@@ -23,10 +23,20 @@ pub const LATE_ALPHA: f32 = 0.999;
 /// The ticks sent and not yet published at most.
 pub const MAX_IN_FLIGHT: u64 = 2;
 
+/// What would start a simulation thread.
+pub type Spawner = fn(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>;
+
 /// No simulation thread: this target has no threads.
 pub enum SimThread {}
 
 impl SimThread {
+    /// Does nothing: this target starts no thread.
+    pub fn set_spawner(_spawner: Spawner) {}
+
+    pub fn take_start_error(&mut self) -> Option<String> {
+        match *self {}
+    }
+
     /// Refuses: this target runs games on the inline executor.
     ///
     /// # Errors

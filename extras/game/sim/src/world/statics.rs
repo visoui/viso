@@ -548,6 +548,45 @@ impl GameWorld {
     }
 
     /// The data of the resident static cells the world holds.
+    /// Whether the resident static cells' hashes, in order, are other than
+    /// `last`.
+    pub(crate) fn resident_hashes_differ(&self, last: &[u64]) -> bool {
+        let store = self.store.borrow();
+        let cells = store.resource::<StaticCells>().map_or(&[][..], |c| &c.0);
+        cells.len() != last.len() || cells.iter().zip(last).any(|(c, h)| c.hash != *h)
+    }
+
+    /// The data held of each resident static cell into `out`, and the
+    /// hashes of those into `hashes`: what a presentation side is shown. A
+    /// cell whose data has not come keeps `hashes` apart from the resident
+    /// set, so it is sent again until it comes.
+    pub(crate) fn resident_data_into(
+        &self,
+        hashes: &mut Vec<u64>,
+        out: &mut Vec<(u64, Arc<StaticCell>)>,
+    ) {
+        let store = self.store.borrow();
+        let library = self.statics.borrow();
+        let cells = store.resource::<StaticCells>().map_or(&[][..], |c| &c.0);
+        out.extend(
+            cells
+                .iter()
+                .filter_map(|c| library.cells.get(&c.hash).map(|d| (c.hash, d.clone()))),
+        );
+        hashes.clear();
+        hashes.extend(out.iter().map(|(hash, _)| *hash));
+    }
+
+    /// Holds exactly `data` from now on: a presentation side, which steps
+    /// nothing, holds what it is shown is resident and nothing more.
+    pub(crate) fn hold_statics_only(&self, data: &[(u64, Arc<StaticCell>)]) {
+        let mut library = self.statics.borrow_mut();
+        library.cells.clear();
+        library
+            .cells
+            .extend(data.iter().map(|(hash, d)| (*hash, d.clone())));
+    }
+
     pub(crate) fn resident_static_into(&self, out: &mut Vec<(u64, Arc<StaticCell>)>) {
         out.clear();
         out.extend(

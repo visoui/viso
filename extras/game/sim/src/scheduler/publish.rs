@@ -19,6 +19,7 @@ use viso_behavior::{Deferred, Fault, FaultKind, Value};
 use viso_ende::{Decoder, Encoder};
 
 use super::{GameCounters, Scheduler, SystemFault};
+use crate::level::StaticCell;
 use crate::physics::Arcade;
 use crate::storage::Store;
 use crate::{DEFAULT_SEED, EntityId};
@@ -43,6 +44,11 @@ pub struct Published {
     commands: Vec<u8>,
     faults: Vec<SystemFault>,
     counters: GameCounters,
+    /// The data of every resident static cell, by content hash, when the
+    /// resident set changed since the last publish: what the presentation
+    /// side's world then holds, and draws the cells from.
+    statics: Vec<(u64, Arc<StaticCell>)>,
+    statics_changed: bool,
 }
 
 const _: fn() = || {
@@ -73,6 +79,8 @@ impl Published {
             commands: Vec::new(),
             faults: Vec::new(),
             counters: GameCounters::default(),
+            statics: Vec::new(),
+            statics_changed: false,
         }
     }
 
@@ -108,6 +116,9 @@ pub(crate) struct Outbox {
     commands: Encoder,
     /// Each system's states as last encoded.
     last: Vec<Option<Arc<[u8]>>>,
+    /// The resident static cells' hashes as last published; `None` sends
+    /// them again.
+    statics: Option<Vec<u64>>,
 }
 
 impl Outbox {
@@ -115,6 +126,7 @@ impl Outbox {
     /// transaction (a restore, a reload, a rebuild).
     pub(super) fn forget_states(&mut self) {
         self.last.clear();
+        self.statics = None;
     }
 
     pub(super) fn push_command(&mut self, system: usize, command: &Deferred) {
@@ -206,6 +218,17 @@ impl Scheduler {
         out.faults.clear();
         out.faults.append(&mut self.faults);
         out.counters = self.counters();
+        let outbox = self.outbox.get_or_insert_with(Box::default);
+        let changed = outbox
+            .statics
+            .as_ref()
+            .is_none_or(|last| self.world.resident_hashes_differ(last));
+        out.statics_changed = changed;
+        out.statics.clear();
+        if changed {
+            let hashes = outbox.statics.get_or_insert_with(Vec::new);
+            self.world.resident_data_into(hashes, &mut out.statics);
+        }
     }
 
     /// A presentation side for `vm`'s module: the systems' instances over a
@@ -231,13 +254,13 @@ impl Scheduler {
     /// so it shows that side's ticks: the build counts the plugins' systems,
     /// which this side, building none, cannot. Only a simulation thread's
     /// presentation side does.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
     pub(crate) fn adopt_build(&mut self, build: u64) {
         self.build = build;
     }
 
     /// The plugins a presentation side presents with, built into nothing.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
     pub(crate) fn set_presenting(&mut self, plugins: Vec<Box<dyn crate::Plugin>>) {
         self.plugins = plugins;
     }
@@ -284,6 +307,9 @@ impl Scheduler {
             .present(&published.world, published.rng, published.tick)
         {
             let _ = self.bind_records();
+        }
+        if published.statics_changed {
+            self.world.hold_statics_only(&published.statics);
         }
         self.clock.rewind(published.tick);
         self.stage.borrow_mut().begin_tick();

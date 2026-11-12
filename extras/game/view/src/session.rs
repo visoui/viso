@@ -478,6 +478,10 @@ impl GameSession {
             Game::Thread(threaded) => {
                 threaded.sim.frame(wall_dt);
                 threaded.apply_writes();
+                // A start not waited for (a threaded web page) is told here.
+                if let Some(why) = threaded.sim.take_start_error() {
+                    queue_fault(format!("the game did not start: {why}"));
+                }
             }
         }
         #[cfg(not(target_family = "wasm"))]

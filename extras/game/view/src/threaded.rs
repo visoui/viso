@@ -42,7 +42,9 @@ pub fn set_session_executor(executor: Option<SessionExecutor>) {
 /// Where a session starting now runs its ticks.
 pub(crate) fn session_executor() -> SessionExecutor {
     EXECUTOR.with(Cell::get).unwrap_or({
-        if cfg!(target_family = "wasm") || dev_run() {
+        // A web build without shared memory has no thread to run one on.
+        let threadless = cfg!(all(target_family = "wasm", not(target_feature = "atomics")));
+        if threadless || dev_run() {
             SessionExecutor::Inline
         } else {
             SessionExecutor::Thread
@@ -161,6 +163,9 @@ impl Threaded {
             }
         });
         let make = make_vm(module, natives, native, persisted.as_ref());
+        // A threaded web build's simulation runs on a Web Worker.
+        #[cfg(all(target_family = "wasm", target_feature = "atomics"))]
+        SimThread::set_spawner(|name, job| viso_platform::thread::spawn(name, job));
         let mut sim = SimThread::spawn(make, |vm| {
             let module = Rc::clone(vm.module());
             Scheduler::with_plugins(vm, viso_game::DEFAULT_SEED, crate::plugins::installed())
