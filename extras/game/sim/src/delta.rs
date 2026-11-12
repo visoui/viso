@@ -122,8 +122,10 @@ fn scan(
 }
 
 /// The shortest run of agreeing bytes inside a changed segment sent as a
-/// copy.
-const RUN: usize = 12;
+/// copy: longer than the copy's own few bytes.
+const RUN: usize = 8;
+/// How many bytes a changed segment is compared by at once.
+const WIDE: usize = 32;
 
 /// The runs a delta is written as, a copy following on from the last one
 /// joined to it.
@@ -211,16 +213,19 @@ pub fn diff_segments(
         let common = len.min(was);
         let mut i = 0;
         while i < common {
-            if now[i] != then[i] {
-                i += 1;
-                continue;
-            }
+            // What agrees, a word block at a time, then byte by byte.
             let start = i;
+            while i + WIDE <= common && now[i..i + WIDE] == then[i..i + WIDE] {
+                i += WIDE;
+            }
             while i < common && now[i] == then[i] {
                 i += 1;
             }
             if i - start >= RUN {
                 runs.copy(at + start, from + start, i - start);
+            }
+            while i < common && now[i] != then[i] {
+                i += 1;
             }
         }
     }
