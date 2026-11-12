@@ -30,7 +30,7 @@ fn synth(bytes: &[u8], reverb: bool) -> Synth {
                     looped: true,
                     fade: 0.0,
                 },
-                Bus::Sfx,
+                Bus::SFX,
             )
         });
     }

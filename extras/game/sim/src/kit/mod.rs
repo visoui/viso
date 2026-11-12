@@ -60,9 +60,9 @@ pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sprite::Sprite;
 pub use stage::{
-    AimKind, DEFAULT_VOLUMES, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES,
-    MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion,
-    Stage, StageAim, StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
+    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_FOLLOWS,
+    MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion, Stage, StageAim,
+    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
 pub use synth::{AudioCue, Cue, DEFAULT_VOICES, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
 pub use terrain::{Sculpt, Terrain};
@@ -115,12 +115,22 @@ schema_enum! {
     }
 }
 
-schema_enum! {
-    /// A mixer bus: a sound plays on one, at its volume and the master's.
-    Bus = "viso::game::kit::Bus" {
-        Master = "master", Sfx = "sfx", Music = "music", Ui = "ui", Voice = "voice",
-    }
+/// A mixer bus: a sound plays on one, at its volume and the master's. The
+/// engine names three, `master`, `sfx` (what is not routed elsewhere) and
+/// `music`; a game names the rest by setting their volume or routing a
+/// sound to them (`kit.route(asset("voice/hello.wav"), "voice")`), up to
+/// [`MAX_BUSES`] in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Bus(pub u8);
+
+impl Bus {
+    pub const MASTER: Bus = Bus(0);
+    pub const SFX: Bus = Bus(1);
+    pub const MUSIC: Bus = Bus(2);
 }
+
+/// The most buses a mixer has, the engine's three among them.
+pub const MAX_BUSES: usize = 16;
 
 schema_enum! {
     /// A tone's waveform.
@@ -189,6 +199,13 @@ impl Kit {
     }
 }
 
+/// The error naming a bus past the mixer's [`MAX_BUSES`].
+fn too_many_buses(name: &str) -> NativeError {
+    NativeError::new(format!(
+        "a mixer has {MAX_BUSES} buses at most: `{name}` is one too many"
+    ))
+}
+
 /// `v` as a finite, non-negative `F32`, or an error naming `what`.
 fn amount(what: &str, v: f64) -> Result<f32, NativeError> {
     let f = v as f32;
@@ -246,7 +263,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 61] = [
+static KIT_METHODS: [NativeFunction; 62] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -598,8 +615,16 @@ static KIT_METHODS: [NativeFunction; 61] = [
         Ok(())
     })
     .presentation(),
-    viso_behavior::native!(action "volume" |_cx, this: Obj<Kit>, bus: Bus, gain: f64| -> () {
-        this.stage().set_volume(bus, amount("volume", gain)?.min(1.0));
+    viso_behavior::native!(action "volume" |_cx, this: Obj<Kit>, bus: alloc::string::String, gain: f64| -> () {
+        let gain = amount("volume", gain)?.min(1.0);
+        let bus = this.stage().bus(&bus).ok_or_else(|| too_many_buses(&bus))?;
+        this.stage().set_volume(bus, gain);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "route" |_cx, this: Obj<Kit>, sound: SoundRef, bus: alloc::string::String| -> () {
+        let at = this.stage().bus(&bus).ok_or_else(|| too_many_buses(&bus))?;
+        this.stage().route(sound.0, at);
         Ok(())
     })
     .presentation(),
@@ -757,7 +782,6 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Particle", Particle::VARIANTS),
         NativeType::enumeration("Sfx", Sfx::VARIANTS),
         NativeType::enumeration("Wave", Wave::VARIANTS),
-        NativeType::enumeration("Bus", Bus::VARIANTS),
     ],
     traits: &[],
     derives: &[],

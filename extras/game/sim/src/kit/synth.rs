@@ -23,7 +23,7 @@
 use alloc::sync::Arc;
 
 use super::clip::{ClipBank, Cursor};
-use super::{Bus, Sfx, Wave};
+use super::{Bus, MAX_BUSES, Sfx, Wave};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 
@@ -41,7 +41,7 @@ const ATTACK: f32 = 0.004;
 /// Seconds a moved voice's gains take to glide most of the way.
 const GLIDE: f32 = 0.02;
 /// The buses, the master first.
-const BUSES: usize = 5;
+const BUSES: usize = MAX_BUSES;
 /// No clip.
 const NO_CLIP: u32 = u32::MAX;
 
@@ -607,11 +607,13 @@ impl Synth {
                 }
             }
             MixCue::Volume { bus, gain } => {
-                self.volumes[bus as usize] = if gain.is_finite() {
-                    gain.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
+                if let Some(volume) = self.volumes.get_mut(usize::from(bus.0)) {
+                    *volume = if gain.is_finite() {
+                        gain.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                }
             }
             MixCue::Reverb { wet, seconds } => self.reverb.set(unit(wet), seconds, self.rate),
             MixCue::Voices { count } => {
@@ -681,7 +683,7 @@ impl Synth {
         let (left, right) = gains(cue.gain, cue.pan);
         let pass = pass_of(cue.muffle, self.rate);
         let (pitch, send) = (pitch_of(cue.pitch), unit(cue.send));
-        let (bus, key) = (cue.bus as u8, cue.key);
+        let (bus, key) = (cue.bus.0, cue.key);
         let finite = |v: f32, low: f32, high: f32| {
             if v.is_finite() {
                 v.clamp(low, high)
@@ -1038,7 +1040,7 @@ mod tests {
             let cue = Cue {
                 gain: 1.0,
                 pan: 0.0,
-                ..Cue::new(Sound::Sfx(sfx), Bus::Sfx)
+                ..Cue::new(Sound::Sfx(sfx), Bus::SFX)
             };
             let (synth, out) = render(cue, 1.2);
             assert!(energy(out.iter().copied()) > 1.0, "{sfx:?} is silent");
@@ -1059,7 +1061,7 @@ mod tests {
                     to: 440.0,
                     seconds: 1.0,
                 },
-                Bus::Sfx,
+                Bus::SFX,
             )
         };
         let (_, out) = render(cue, 0.5);
@@ -1078,7 +1080,7 @@ mod tests {
     fn pan_moves_the_sound_between_channels() {
         let cue = |pan| Cue {
             pan,
-            ..Cue::new(Sound::Sfx(Sfx::Calm), Bus::Sfx)
+            ..Cue::new(Sound::Sfx(Sfx::Calm), Bus::SFX)
         };
         let (_, out) = render(cue(-1.0), 0.3);
         let (l, r) = (
@@ -1124,7 +1126,7 @@ mod tests {
     fn a_planar_block_holds_what_an_interleaved_one_does() {
         let cue = Cue {
             pan: 0.5,
-            ..Cue::new(Sound::Sfx(Sfx::Coin), Bus::Sfx)
+            ..Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX)
         };
         let (_, interleaved) = render(cue, 0.2);
         let mut synth = Synth::new(48000.0);
@@ -1154,7 +1156,7 @@ mod tests {
                     looped,
                     fade: 0.0,
                 },
-                Bus::Music,
+                Bus::MUSIC,
             )
         }
     }
@@ -1182,7 +1184,7 @@ mod tests {
                 looped: false,
                 fade: 0.0,
             },
-            Bus::Sfx,
+            Bus::SFX,
         ));
         assert_eq!(none.voices(), 0);
     }
@@ -1204,7 +1206,7 @@ mod tests {
         assert!((l - r).abs() < 1e-3 && l > 0.3, "{l} {r}");
         // The music bus at a quarter.
         synth.mix(&MixCue::Volume {
-            bus: Bus::Music,
+            bus: Bus::MUSIC,
             gain: 0.25,
         });
         let (quiet, _) = level(&mut synth);
@@ -1243,7 +1245,7 @@ mod tests {
             let mut synth = Synth::new(48000.0);
             synth.play(&Cue {
                 muffle,
-                ..Cue::new(tone, Bus::Sfx)
+                ..Cue::new(tone, Bus::SFX)
             });
             let mut out = vec![0.0; 4800 * 2];
             synth.render(&mut out, 2);
@@ -1259,7 +1261,7 @@ mod tests {
         let cue = Cue {
             gain: 0.5,
             pan: 0.0,
-            ..Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx)
+            ..Cue::new(Sound::Sfx(Sfx::Jump), Bus::SFX)
         };
         for _ in 0..DEFAULT_VOICES + 5 {
             synth.play(&cue);
@@ -1281,7 +1283,7 @@ mod tests {
         synth.play(&clip_cue(true));
         let mut out = vec![0.0; 4800 * 2];
         synth.render(&mut out, 2);
-        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx));
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::SFX));
         assert_eq!((synth.voices_of(3), synth.parked()), (0, 1));
         let mut long = vec![0.0; 48000 * 2];
         synth.render(&mut long, 2);
@@ -1293,7 +1295,7 @@ mod tests {
         let expect = ((4800.0 + 48000.0) * 0.5 + 4800.0 * 0.5) % 48000.0;
         assert!((at - expect).abs() < 2.0, "{at} vs {expect}");
         // Stopping it drops it whether parked or sounding.
-        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::Sfx));
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Jump), Bus::SFX));
         synth.mix(&MixCue::Stop {
             key: 3,
             seconds: 0.0,
@@ -1337,7 +1339,7 @@ mod tests {
         let (_, out) = render(
             Cue {
                 pitch: 1.5,
-                ..Cue::new(tone, Bus::Sfx)
+                ..Cue::new(tone, Bus::SFX)
             },
             0.5,
         );
@@ -1346,7 +1348,7 @@ mod tests {
         let mut synth = Synth::new(48000.0);
         synth.play(&Cue {
             key: 7,
-            ..Cue::new(tone, Bus::Sfx)
+            ..Cue::new(tone, Bus::SFX)
         });
         synth.mix(&MixCue::Place {
             key: 7,
@@ -1366,7 +1368,7 @@ mod tests {
     fn a_room_rings_on_after_what_sent_to_it_ends() {
         let click = Cue {
             send: 1.0,
-            ..Cue::new(Sound::Sfx(Sfx::Click), Bus::Sfx)
+            ..Cue::new(Sound::Sfx(Sfx::Click), Bus::SFX)
         };
         let tail = |wet: f32| {
             let mut synth = Synth::new(48000.0);
@@ -1411,7 +1413,7 @@ mod tests {
                     looped: true,
                     fade: 0.0,
                 },
-                Bus::Sfx,
+                Bus::SFX,
             ));
             // A second and a half: past its end and round again.
             let mut out = vec![0.0; 72000 * 2];

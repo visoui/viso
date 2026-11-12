@@ -47,9 +47,11 @@ export system Sounds implements Startup + FixedUpdate + FrameUpdate {
         if !started {
             started = true;
             frame.kit.music(asset("sounds/hum.wav"));
+            frame.kit.route(asset("sounds/hit.wav"), "voice");
+            frame.kit.volume("voice", 0.25);
             frame.kit.play(asset("sounds/hit.wav"));
             frame.kit.loop_on(car[0], asset("sounds/hum.wav"));
-            frame.kit.volume(Bus::music, 0.5);
+            frame.kit.volume("music", 0.5);
         }
     }
 }
@@ -147,6 +149,16 @@ fn clips_play_follow_their_entity_and_keep_the_volume() {
     // The first frame cues the music, the hit and the loop on the car, and
     // sets the music bus.
     game.frame(1.0 / 60.0);
+    // The hit plays on the bus the game named and routed it to.
+    let voice = game.stage_mut().bus("voice").expect("a bus");
+    assert_eq!(voice, Bus(3));
+    let hit = game
+        .stage()
+        .cues()
+        .iter()
+        .find(|c| matches!(c.sound, Sound::Clip { id: h, .. } if h == id("sounds/hit.wav")))
+        .map(|c| c.bus);
+    assert_eq!(hit, Some(voice));
     let (sounds, mixes) = drain(&mut game, &mut synth);
     let hum = id("sounds/hum.wav");
     assert!(sounds.contains(&Sound::Clip {
@@ -168,7 +180,7 @@ fn clips_play_follow_their_entity_and_keep_the_volume() {
         "the music and the loop on the car"
     );
     assert!(mixes.contains(&MixCue::Volume {
-        bus: Bus::Music,
+        bus: Bus::MUSIC,
         gain: 0.5
     }));
     assert_eq!(game.stage().following(), 1);
@@ -176,7 +188,7 @@ fn clips_play_follow_their_entity_and_keep_the_volume() {
     assert!(energy(&mut synth) > 1.0, "the clips sound");
     assert_eq!(
         store.get("viso::audio::volume").map(String::from_utf8),
-        Some(Ok("music 0.5\n".to_owned()))
+        Some(Ok("music 0.5\nvoice 0.25\n".to_owned()))
     );
 
     // As the car drives off the loop on it is moved: quieter and more
@@ -214,11 +226,12 @@ fn clips_play_follow_their_entity_and_keep_the_volume() {
 
     // The next run starts at the volume kept, and tells the audio thread.
     let mut next = game_again(&module, &store);
-    assert_eq!(next.stage().volumes()[Bus::Music as usize], 0.5);
+    assert_eq!(next.stage().volume("music"), 0.5);
+    assert_eq!(next.stage().volume("voice"), 0.25);
     let mut fresh = Synth::new(48000.0);
     let (_, mixes) = drain(&mut next, &mut fresh);
     assert!(mixes.contains(&MixCue::Volume {
-        bus: Bus::Music,
+        bus: Bus::MUSIC,
         gain: 0.5
     }));
 }

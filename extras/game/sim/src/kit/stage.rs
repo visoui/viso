@@ -10,7 +10,10 @@
 //! Debug shapes a tick drew last until the next tick delivers; those a frame
 //! drew, until the next frame.
 
+use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -19,7 +22,7 @@ use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
 use super::particles::{ParticleSprite, Particles};
 use super::synth::{Cue, MixCue, Sound, sfx_seconds};
-use super::{Bus, Particle, Sfx, Wave};
+use super::{Bus, MAX_BUSES, Particle, Sfx, Wave};
 use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -36,8 +39,6 @@ const MUFFLE_FAR: f32 = 64.0;
 const MUSIC_FADE: f32 = 1.0;
 /// Seconds a sound stopped with its entity takes to go.
 const GONE_FADE: f32 = 0.05;
-/// The buses' volumes before the player sets any.
-pub const DEFAULT_VOLUMES: [f32; 5] = [1.0; 5];
 /// The distance within which a positioned sound plays at full gain, in
 /// metres; past it the gain falls off with distance.
 const HEARING: f32 = 8.0;
@@ -306,13 +307,20 @@ pub enum RebindCue {
     Reset,
 }
 
-/// The buses' volumes, full until set.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Volumes([f32; 5]);
+/// The buses named, by index, the engine's three first, and each one's
+/// volume, full until set.
+#[derive(Debug, Clone, PartialEq)]
+struct Buses {
+    names: Vec<String>,
+    volumes: [f32; MAX_BUSES],
+}
 
-impl Default for Volumes {
-    fn default() -> Volumes {
-        Volumes(DEFAULT_VOLUMES)
+impl Default for Buses {
+    fn default() -> Buses {
+        Buses {
+            names: ["master", "sfx", "music"].map(String::from).to_vec(),
+            volumes: [1.0; MAX_BUSES],
+        }
     }
 }
 
@@ -357,8 +365,11 @@ pub struct Stage {
     next_key: u32,
     /// The key of the music playing, 0 for none.
     music: u32,
-    volumes: Volumes,
+    buses: Buses,
     volumes_changed: bool,
+    /// The bus each bank clip routed elsewhere plays on, by resource id,
+    /// sorted; any other plays on `sfx`.
+    routes: Vec<(u64, Bus)>,
     /// The seconds each bank clip lasts, by resource id, sorted.
     clip_seconds: Vec<(u64, f32)>,
     rumble: Option<RumbleCue>,
@@ -779,7 +790,7 @@ impl Stage {
     /// what `kit.sound` and `kit.sound_at` do, and what the presentation
     /// does for a sound an animation cues.
     pub fn sound(&mut self, sfx: Sfx, at: Option<Vec3>) {
-        self.place_cue(Sound::Sfx(sfx), Bus::Sfx, at);
+        self.place_cue(Sound::Sfx(sfx), Bus::SFX, at);
     }
 
     pub(super) fn tone(&mut self, wave: Wave, from: f32, to: f32, seconds: f32) {
@@ -790,19 +801,19 @@ impl Stage {
                 to,
                 seconds,
             },
-            Bus::Sfx,
+            Bus::SFX,
         ));
     }
 
-    /// Cues the bank clip of resource `clip` on the effects bus, placed at
-    /// `at` when given.
+    /// Cues the bank clip of resource `clip` on the bus it is routed to,
+    /// placed at `at` when given.
     pub fn play(&mut self, clip: u64, at: Option<Vec3>) {
         let sound = Sound::Clip {
             id: clip,
             looped: false,
             fade: 0.0,
         };
-        self.place_cue(sound, Bus::Sfx, at);
+        self.place_cue(sound, self.bus_of(sound), at);
     }
 
     /// Plays `sound` where entity `on` is drawn, following it until it ends
@@ -862,7 +873,7 @@ impl Stage {
                     looped: true,
                     fade: MUSIC_FADE,
                 },
-                Bus::Music,
+                Bus::MUSIC,
             )
         });
     }
@@ -878,6 +889,45 @@ impl Stage {
         }
     }
 
+    /// The bus named `name`, named now if it is new; `None` past
+    /// [`MAX_BUSES`].
+    pub fn bus(&mut self, name: &str) -> Option<Bus> {
+        let names = &mut self.buses.names;
+        if let Some(at) = names.iter().position(|n| n == name) {
+            return Some(Bus(at as u8));
+        }
+        if names.len() >= MAX_BUSES {
+            return None;
+        }
+        names.push(name.to_owned());
+        Some(Bus((names.len() - 1) as u8))
+    }
+
+    /// The names of the buses, by index: the engine's three first, then the
+    /// game's in the order it named them.
+    pub fn bus_names(&self) -> &[String] {
+        &self.buses.names
+    }
+
+    /// Plays every bank clip of resource `clip` on `bus` from now on.
+    pub fn route(&mut self, clip: u64, bus: Bus) {
+        match self.routes.binary_search_by_key(&clip, |&(id, _)| id) {
+            Ok(at) => self.routes[at].1 = bus,
+            Err(at) => self.routes.insert(at, (clip, bus)),
+        }
+    }
+
+    /// The bus `sound` plays on: a clip's route, `sfx` otherwise.
+    fn bus_of(&self, sound: Sound) -> Bus {
+        match sound {
+            Sound::Clip { id, .. } => self
+                .routes
+                .binary_search_by_key(&id, |&(k, _)| k)
+                .map_or(Bus::SFX, |at| self.routes[at].1),
+            _ => Bus::SFX,
+        }
+    }
+
     /// Plays `bus` at `gain` of its sounds' own level, kept where the game
     /// persists.
     pub fn set_volume(&mut self, bus: Bus, gain: f32) {
@@ -886,33 +936,58 @@ impl Stage {
         } else {
             1.0
         };
-        if self.volumes.0[bus as usize] == gain {
+        let Some(volume) = self.buses.volumes.get_mut(usize::from(bus.0)) else {
+            return;
+        };
+        if *volume == gain {
             return;
         }
-        self.volumes.0[bus as usize] = gain;
+        *volume = gain;
         self.volumes_changed = true;
         self.mix(MixCue::Volume { bus, gain });
     }
 
-    /// Each bus's volume, the master first, as [`Bus`] orders them.
-    pub fn volumes(&self) -> [f32; 5] {
-        self.volumes.0
+    /// The volume of the bus named `name`: full for one not named.
+    pub fn volume(&self, name: &str) -> f32 {
+        let names = &self.buses.names;
+        names
+            .iter()
+            .position(|n| n == name)
+            .map_or(1.0, |at| self.buses.volumes[at])
     }
 
-    /// Sets every bus's volume, as a game's stored ones are: the audio
-    /// thread is told, and nothing is to be stored.
-    pub fn load_volumes(&mut self, volumes: [f32; 5]) {
-        for (i, &gain) in volumes.iter().enumerate() {
-            if let Some(bus) = Bus::from_index(i as i64) {
+    /// The volumes as text, a line each bus set below full: `music 0.5`.
+    pub fn volumes_text(&self) -> String {
+        let mut out = String::new();
+        for (name, gain) in self.buses.names.iter().zip(&self.buses.volumes) {
+            if *gain != 1.0 {
+                out.push_str(&format!("{name} {gain}\n"));
+            }
+        }
+        out
+    }
+
+    /// Sets the volumes `text` keeps (as [`volumes_text`](Self::volumes_text)
+    /// writes them), naming the buses it names: the audio thread is told,
+    /// and nothing is to be stored.
+    pub fn load_volumes(&mut self, text: &str) {
+        for line in text.lines() {
+            let mut words = line.split_ascii_whitespace();
+            let (Some(name), Some(gain)) = (words.next(), words.next()) else {
+                continue;
+            };
+            if let (Ok(gain), Some(bus)) = (gain.parse::<f32>(), self.bus(name))
+                && gain.is_finite()
+            {
                 self.set_volume(bus, gain);
             }
         }
         self.volumes_changed = false;
     }
 
-    /// The volumes, once after each change a hook made.
-    pub fn take_volume_change(&mut self) -> Option<[f32; 5]> {
-        core::mem::take(&mut self.volumes_changed).then_some(self.volumes.0)
+    /// The volumes as text, once after each change a hook made.
+    pub fn take_volume_change(&mut self) -> Option<String> {
+        core::mem::take(&mut self.volumes_changed).then(|| self.volumes_text())
     }
 
     /// Tells the stage how long each bank clip lasts, by resource id, so a
@@ -1161,7 +1236,7 @@ impl Stage {
                     pitch: h.pitch,
                     send: h.send,
                     key: f.key,
-                    ..Cue::new(f.sound, Bus::Sfx)
+                    ..Cue::new(f.sound, self.bus_of(f.sound))
                 });
             }
             f.left > 0.0
