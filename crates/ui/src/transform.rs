@@ -8,7 +8,8 @@
 //! lands on the same pixel grid it was rasterized on.
 //!
 //! A *transform root* is where a displacement can change on its own: a scroll
-//! viewport's content, and a node that has ever been translated. Paint brackets
+//! viewport's content, a node that has ever been translated, and the flat
+//! drawing over a scene, moved by its [shift](crate::scenes::SceneOverlay::shift). Paint brackets
 //! each root's primitives in a [`Primitive::Transform`] and records the root in
 //! the [`TransformTable`], in paint (pre-)order, so an enclosing root precedes
 //! the roots inside it. A scroll step or a slide marks only `TRANSFORM`: the
@@ -57,15 +58,24 @@ impl Default for Turn {
     }
 }
 
+/// What moves a transform root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Moves {
+    /// The node, by its translate and turn.
+    Node,
+    /// A scroll viewport's content, by its scroll.
+    Content,
+    /// The drawing over a scene node, by its shift.
+    Overlay,
+}
+
 /// One transform root of a painted frame.
 #[derive(Debug, Clone, Copy)]
 struct Root {
     node: NodeId,
     /// The enclosing root's slot, or `None` at the top.
     parent: Option<u32>,
-    /// A scroll viewport's content (moved by its scroll) rather than a
-    /// translated node (moved by its translate).
-    content: bool,
+    moves: Moves,
 }
 
 /// The transform roots of the last paint, each one's displacement as
@@ -104,14 +114,14 @@ impl TransformTable {
         store: &NodeStore,
         node: NodeId,
         parent: Option<u32>,
-        content: bool,
+        moves: Moves,
         snapped: Vec2,
     ) -> u32 {
         let slot = self.roots.len() as u32;
         let root = Root {
             node,
             parent,
-            content,
+            moves,
         };
         self.roots.push(root);
         let raw = self.raw_of(store, root);
@@ -128,10 +138,13 @@ impl TransformTable {
             Some(parent) => self.raw[parent as usize],
             None => store.transform_above(root.node),
         };
-        let own = if root.content {
-            store.content_transform(root.node)
-        } else {
-            store.self_transform(root.node)
+        let own = match root.moves {
+            Moves::Content => store.content_transform(root.node),
+            Moves::Node => store.self_transform(root.node),
+            Moves::Overlay => {
+                let s = store.overlay_shift(root.node);
+                Affine2::translate(s.x, s.y)
+            }
         };
         own.then(&base)
     }
@@ -196,7 +209,7 @@ impl TransformTable {
         out.clear();
         for (root, raw) in self.roots.iter().zip(&self.raw) {
             // A scroll or a translate inside a turned node is walked with it.
-            if root.content
+            if root.moves != Moves::Node
                 || !store.arena().is_live(root.node)
                 || !store.turn(root.node).turns()
                 || raw.is_translation()
@@ -316,6 +329,59 @@ mod tests {
             Some(root),
             "no longer down"
         );
+    }
+
+    #[test]
+    fn a_scenes_drawing_pans_by_its_shift_without_painting_again() {
+        let (mut store, root, bar) = bar();
+        store.set_scene(bar).expect("a scene");
+        let fill = |store: &mut NodeStore, shift: [f32; 2], draw: bool| {
+            let (arena, scenes, assets, _) = store.scenes_and_frame_clients();
+            scenes.fill_under(arena, assets, root, &mut |t| {
+                if draw {
+                    t.overlay.primitives = vec![viso_render::Primitive::Quad(viso_render::Quad {
+                        rect: Rect::new(-5.0, -5.0, 10.0, 10.0),
+                        color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+                        radius: 0.0,
+                        border: viso_render::Border::NONE,
+                    })];
+                    t.overlay.height = 30.0;
+                    t.overlay.touch();
+                }
+                t.overlay.set_shift(shift);
+                false
+            });
+            store.mark_committed_scenes();
+        };
+        fill(&mut store, [0.0, 0.0], true);
+        let mut out = Vec::new();
+        store.repaint(root, &mut out);
+        store.clear_dirty();
+        let slots = out
+            .iter()
+            .filter(|p| matches!(p, viso_render::Primitive::Transform(_)))
+            .count();
+        assert_eq!(slots, 1, "the drawing is a transform root");
+        assert_eq!(store.transforms().places()[0], Affine2::IDENTITY);
+        // The bar is 60 high and the drawing 30: a unit of shift is 2 points.
+        fill(&mut store, [3.0, -1.0], false);
+        assert!(
+            !store.any_dirty_class(DirtyClass::PAINT),
+            "a pan only moves"
+        );
+        assert!(store.transforms_pending());
+        assert!(store.update_transforms());
+        assert_eq!(
+            store.transforms().places()[0],
+            Affine2::translate(6.0, -2.0)
+        );
+        store.clear_dirty();
+        // Drawn again, it paints where the shift puts it, its place the
+        // identity again.
+        fill(&mut store, [3.0, -1.0], true);
+        assert!(store.any_dirty_class(DirtyClass::PAINT));
+        store.repaint(root, &mut out);
+        assert_eq!(store.transforms().places()[0], Affine2::IDENTITY);
     }
 
     #[test]

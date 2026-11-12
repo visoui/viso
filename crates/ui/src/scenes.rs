@@ -80,11 +80,17 @@ struct Entry {
 /// map multiplied over what it lights). A height of 0, or no primitive,
 /// draws nothing. A fill that rewrites it [`touch`](Self::touch)es it: the
 /// node repaints with it, with or without a new frame.
+///
+/// It draws moved by its [`shift`](Self::shift), in the same units: a fill
+/// whose view only pans sets that alone, and the drawing moves as it was
+/// painted and uploaded, nothing painted again.
 #[derive(Debug, Default)]
 pub struct SceneOverlay {
     pub primitives: Vec<Primitive>,
     pub height: f32,
+    shift: [f32; 2],
     touched: bool,
+    moved: bool,
 }
 
 impl SceneOverlay {
@@ -99,21 +105,62 @@ impl SceneOverlay {
         self.touched = true;
     }
 
-    /// Emits it mapped into the box `rect`, clipped to it.
-    pub(crate) fn paint(&self, rect: Rect, out: &mut Vec<Primitive>) {
-        if self.primitives.is_empty() || self.height <= 0.0 || rect.h <= 0.0 {
+    /// How far it draws moved, `x` right and `y` down, in its units.
+    pub fn shift(&self) -> [f32; 2] {
+        self.shift
+    }
+
+    /// Moves it to draw `shift` from where its primitives place it: its
+    /// node moves what it painted, without painting again.
+    pub fn set_shift(&mut self, shift: [f32; 2]) {
+        if shift.iter().all(|v| v.is_finite()) && shift != self.shift {
+            self.shift = shift;
+            self.moved = true;
+        }
+    }
+
+    /// Whether it draws anything into a box `rect`.
+    pub(crate) fn draws(&self, rect: Rect) -> bool {
+        !self.primitives.is_empty() && self.height > 0.0 && rect.h > 0.0
+    }
+
+    /// Its shift in points, drawn into a box `h` high.
+    pub(crate) fn points_shift(&self, h: f32) -> crate::layout::Vec2 {
+        if self.height <= 0.0 {
+            return crate::layout::Vec2::ZERO;
+        }
+        let s = h / self.height;
+        crate::layout::Vec2 {
+            x: self.shift[0] * s,
+            y: self.shift[1] * s,
+        }
+    }
+
+    /// Emits it mapped into the box `rect`, `by` further, clipped to the
+    /// box, its drawing within the transform root `slot`.
+    pub(crate) fn paint(
+        &self,
+        rect: Rect,
+        by: crate::layout::Vec2,
+        slot: viso_render::TransformSlot,
+        out: &mut Vec<Primitive>,
+    ) {
+        if !self.draws(rect) {
             return;
         }
         let s = rect.h / self.height;
-        let map = crate::drawing::Map::new(s, s, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        let (cx, cy) = (rect.x + rect.w * 0.5 + by.x, rect.y + rect.h * 0.5 + by.y);
+        let map = crate::drawing::Map::new(s, s, cx, cy);
         out.push(Primitive::Layer(viso_render::LayerClip {
             clip: rect,
             opacity: 1.0,
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
-        out.reserve(self.primitives.len() + 1);
+        out.push(Primitive::Transform(slot));
+        out.reserve(self.primitives.len() + 2);
         out.extend(self.primitives.iter().filter_map(|p| map.layered(p)));
+        out.push(Primitive::TransformEnd);
         out.push(Primitive::LayerEnd);
     }
 }
@@ -214,6 +261,8 @@ pub struct SceneSlots {
     released: Vec<SceneSlot>,
     /// The nodes whose frames were committed since the store last marked them.
     committed: Vec<(NodeId, u64)>,
+    /// The nodes whose drawing a fill moved, for them to mark `TRANSFORM`.
+    moved: Vec<NodeId>,
 }
 
 impl std::fmt::Debug for SceneSlots {
@@ -403,6 +452,9 @@ impl SceneSlots {
                 overlay: &mut entry.overlay,
             };
             let drew = fill(target);
+            if std::mem::take(&mut entry.overlay.moved) {
+                self.moved.push(entry.node);
+            }
             if !drew && std::mem::take(&mut entry.overlay.touched) {
                 // The frame stands; only the drawing over it repaints.
                 self.committed.push((entry.node, entry.revision));
@@ -484,6 +536,11 @@ impl SceneSlots {
     /// The commits since the last call: each node and its new revision.
     pub(crate) fn take_committed(&mut self) -> std::vec::Drain<'_, (NodeId, u64)> {
         self.committed.drain(..)
+    }
+
+    /// The nodes whose drawing a fill moved since the last call.
+    pub(crate) fn take_moved(&mut self) -> std::vec::Drain<'_, NodeId> {
+        self.moved.drain(..)
     }
 
     /// Brings a renderer to the slots: `sync` takes each slot emptied and

@@ -33,7 +33,7 @@ use crate::layout::Vec2;
 use crate::node::NodeId;
 use crate::style::BoxStyle;
 use crate::theme::Palette;
-use crate::transform::TransformTable;
+use crate::transform::{Moves, TransformTable};
 use viso_render::{
     AddressMode, AnalyticEllipse, AnalyticRRect, AnalyticShadow, Border, Corners,
     GlyphInstanceData, GlyphRunDraw, ImageDraw, LayerClip, Path, PathCmd, Point, Primitive,
@@ -191,6 +191,9 @@ impl Span {
     pub(crate) const GLASS: u8 = 32;
     /// Its glass children melt: their surface follows its own drawables.
     pub(crate) const MELTED: u8 = 64;
+    /// It is a scene with a drawing over it, a transform root of its own
+    /// among its own drawables.
+    pub(crate) const OVERLAY: u8 = 128;
 }
 
 /// A walk that records nothing; the calls compile away.
@@ -347,7 +350,7 @@ fn paint_subtree<S: PaintSpans>(
     let own = store.is_transform_root(root);
     if own {
         let raw = space.raw + store.self_shift(root);
-        let slot = table.push(store, root, space.slot, false, store.snap_shift(raw));
+        let slot = table.push(store, root, space.slot, Moves::Node, store.snap_shift(raw));
         space = space.moved(store, slot, raw);
         out.push(Primitive::Transform(TransformSlot(slot)));
     }
@@ -373,6 +376,7 @@ fn paint_subtree<S: PaintSpans>(
     }
     let own_start = out.len();
     paint_own(store, root, world, out);
+    let overlaid = paint_overlay(store, root, world, space, table, out);
     // Glass children that melt draw as one surface, under them all.
     let melted = store.glass_merge(root) > 0.0 && !store.is_scroll(root);
     if melted {
@@ -403,7 +407,13 @@ fn paint_subtree<S: PaintSpans>(
     }
     if scroll {
         let raw = space.raw + store.content_shift(root);
-        let slot = table.push(store, root, space.slot, true, store.snap_shift(raw));
+        let slot = table.push(
+            store,
+            root,
+            space.slot,
+            Moves::Content,
+            store.snap_shift(raw),
+        );
         inner = space.moved(store, slot, raw);
         out.push(Primitive::Transform(TransformSlot(slot)));
     }
@@ -474,9 +484,39 @@ fn paint_subtree<S: PaintSpans>(
                 | flag(clips, Span::CLIP)
                 | flag(corners.is_some(), Span::CORNERS)
                 | flag(glass.is_some(), Span::GLASS)
-                | flag(melted, Span::MELTED),
+                | flag(melted, Span::MELTED)
+                | flag(overlaid, Span::OVERLAY),
         },
     );
+}
+
+/// The drawing over the scene `node` drawn into its box `world`, if it
+/// has one: clipped to the box, inside a transform root its shift moves.
+/// Whether it drew.
+fn paint_overlay(
+    store: &NodeStore,
+    node: NodeId,
+    world: Rect,
+    space: Space,
+    table: &mut TransformTable,
+    out: &mut Vec<Primitive>,
+) -> bool {
+    let Some(Content::Scene { slot, .. }) = store.content_payload(node) else {
+        return false;
+    };
+    let Some(overlay) = store.scenes().overlay(*slot) else {
+        return false;
+    };
+    let inner = crate::content_inset::inset_rect(world, store.content_inset(node));
+    if !overlay.draws(inner) {
+        return false;
+    }
+    let raw = space.raw + store.overlay_shift(node);
+    let snapped = store.snap_shift(raw);
+    let slot = table.push(store, node, space.slot, Moves::Overlay, snapped);
+    let by = snapped - space.snapped;
+    overlay.paint(inner, by, TransformSlot(slot), out);
+    true
 }
 
 /// The glass of `group`'s melting children, laid out in `space`.
@@ -651,11 +691,6 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
                 paint_content(content, inner, mask, store.access_cues(), out);
                 if !shadows.is_empty() {
                     crate::text_shadow::paint_text_shadows(content, inner, shadows, true, out);
-                }
-                if let Content::Scene { slot, .. } = content
-                    && let Some(overlay) = store.scenes().overlay(*slot)
-                {
-                    overlay.paint(inner, out);
                 }
             }
             false

@@ -1874,6 +1874,29 @@ impl NodeStore {
     /// translated or turned). Scroll viewports move their content instead: see
     /// [`is_scroll`](Self::is_scroll).
     #[inline]
+    /// How far the drawing over the scene `id` draws moved, in points: none
+    /// for a node that is no scene or has none.
+    pub fn overlay_shift(&self, id: NodeId) -> Vec2 {
+        let Some(crate::content::Content::Scene { slot, .. }) = self.content_payload(id) else {
+            return Vec2::ZERO;
+        };
+        let Some(overlay) = self.scenes().overlay(*slot) else {
+            return Vec2::ZERO;
+        };
+        let h = crate::content_inset::inset_rect(self.bounds(id), self.content_inset(id)).h;
+        overlay.points_shift(h)
+    }
+
+    /// Whether `id` is a scene drawing a drawing over itself.
+    pub(crate) fn overlays(&self, id: NodeId) -> bool {
+        let Some(crate::content::Content::Scene { slot, .. }) = self.content_payload(id) else {
+            return false;
+        };
+        self.scenes()
+            .overlay(*slot)
+            .is_some_and(|o| !o.primitives.is_empty() && o.height > 0.0)
+    }
+
     pub fn is_transform_root(&self, id: NodeId) -> bool {
         self.flags[self.arena.slot(id)].has(NodeFlags::TRANSFORM_ROOT)
     }
@@ -4435,6 +4458,13 @@ impl NodeStore {
             {
                 *r = revision;
                 self.mark_dirty(node, DirtyClass::PAINT);
+            }
+        }
+        committed.clear();
+        committed.extend(self.scenes.take_moved().map(|node| (node, 0)));
+        for &(node, _) in &committed {
+            if self.arena.is_live(node) {
+                self.mark_dirty(node, DirtyClass::TRANSFORM);
             }
         }
         self.scratch_scene_marks = committed;

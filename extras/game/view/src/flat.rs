@@ -36,7 +36,12 @@ const SHEET: SamplerDesc = SamplerDesc {
 const REACH: f32 = 2.0;
 
 /// The camera's plane: its eye, and its right and up directions.
-#[derive(Clone, Copy)]
+/// How far, in half views, the view may pan from where the drawing was
+/// anchored before it is drawn again about where the view is: the drawing
+/// reaches that much past the view each way.
+const DRIFT: f32 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Plane {
     eye: Vec3,
     right: Vec3,
@@ -146,6 +151,10 @@ pub(crate) struct Flat {
     /// The textures of the sheets this fill drew, by resource.
     textures: Vec<(u64, Option<TextureId>)>,
     next: Vec<Primitive>,
+    /// The view the drawing is placed about, and its height: a view that
+    /// pans moves the drawing (`SceneOverlay::set_shift`), drawn again
+    /// about it only once it pans past the drift or turns or zooms.
+    anchor: Option<(Plane, f32)>,
 }
 
 impl Flat {
@@ -166,7 +175,10 @@ impl Flat {
         self.pending.clear();
         self.textures.clear();
         let height = view.ortho;
-        let plane = (height > 0.0).then(|| Plane::of(view)).flatten();
+        let seen = (height > 0.0).then(|| Plane::of(view)).flatten();
+        let (plane, shift) = anchored(self.anchor, seen, height);
+        self.anchor = plane.map(|p| (p, height));
+        let half = (height * REACH, height * 0.5);
         if let Some(plane) = plane {
             let world = scheduler.world();
             let clock = scheduler.clock();
@@ -180,7 +192,8 @@ impl Flat {
                 textures.push((id, t));
                 t
             };
-            let reach = (height * REACH, height * 0.5);
+            // What the view may see while it pans within the drift.
+            let reach = (half.0 * (1.0 + DRIFT), half.1 * (1.0 + DRIFT));
             if world.sync_static_set(&mut self.seen) {
                 self.tiled.clear();
                 self.tiled.extend(
@@ -252,6 +265,33 @@ impl Flat {
             overlay.height = height;
             overlay.touch();
         }
+        overlay.set_shift(shift);
+    }
+}
+
+/// The view a drawing for `seen`, `height` high, is placed about, and how
+/// far that one draws moved for `seen` (`x` right, `y` down): `anchor`, the
+/// last one, while `seen` only panned within the drift of it, else `seen`.
+fn anchored(
+    anchor: Option<(Plane, f32)>,
+    seen: Option<Plane>,
+    height: f32,
+) -> (Option<Plane>, [f32; 2]) {
+    let half = (height * REACH, height * 0.5);
+    let kept = anchor.zip(seen).filter(|((a, h), now)| {
+        let (x, y) = now.at(a.eye);
+        *h == height
+            && a.right == now.right
+            && a.up == now.up
+            && x.abs() <= half.0 * DRIFT
+            && y.abs() <= half.1 * DRIFT
+    });
+    match kept {
+        Some(((a, _), now)) => {
+            let (x, y) = now.at(a.eye);
+            (Some(a), [x, y])
+        }
+        None => (seen, [0.0, 0.0]),
     }
 }
 
@@ -337,7 +377,7 @@ fn light_map(stage: &Stage, plane: Plane, height: f32, out: &mut Vec<Primitive>)
     let Some(ambient) = stage.ambient() else {
         return;
     };
-    let (w, h) = (height * REACH * 2.0, height);
+    let (w, h) = (height * REACH * 2.0 * (1.0 + DRIFT), height * (1.0 + DRIFT));
     let all = Rect {
         x: -w * 0.5,
         y: -h * 0.5,
@@ -401,6 +441,32 @@ mod tests {
 
     /// The chunks in reach draw what testing every tile does, in the same
     /// order once sorted, and look at a fraction of the tiles.
+    #[test]
+    fn a_view_that_pans_moves_the_drawing_until_it_drifts_too_far() {
+        let at = |x: f32| {
+            Plane::of(&CameraView {
+                eye: Vec3::new(x, 0.0, 30.0),
+                target: Vec3::new(x, 0.0, 0.0),
+                up: Vec3::new(0.0, 1.0, 0.0),
+                fov: 0.0,
+                ortho: 8.0,
+                flat: true,
+                near: 0.1,
+                far: 100.0,
+            })
+        };
+        let (first, shift) = anchored(None, at(0.0), 8.0);
+        assert_eq!((first, shift), (at(0.0), [0.0, 0.0]));
+        let anchor = first.map(|p| (p, 8.0));
+        // Panned 3 m right: drawn where it was, moved 3 m left.
+        let (kept, shift) = anchored(anchor, at(3.0), 8.0);
+        assert_eq!((kept, shift), (at(0.0), [-3.0, 0.0]));
+        // Past the drift (half of the widest view's 16 m each side), or
+        // zoomed: drawn again about the view.
+        assert_eq!(anchored(anchor, at(9.0), 8.0), (at(9.0), [0.0, 0.0]));
+        assert_eq!(anchored(anchor, at(1.0), 6.0), (at(1.0), [0.0, 0.0]));
+    }
+
     #[test]
     fn a_sprite_turns_in_view_as_its_pose_turns_about_the_view() {
         let side = |eye: Vec3, up: Vec3| {

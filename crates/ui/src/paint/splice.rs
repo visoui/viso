@@ -887,6 +887,11 @@ impl Walk<'_> {
         if melted || record.has(Span::MELTED) || store.melts(node) {
             return None;
         }
+        // A scene's drawing opens a transform root: the paint records it
+        // anew.
+        if record.has(Span::OVERLAY) || store.overlays(node) {
+            return None;
+        }
         // A glass surface follows the box; glass coming or going is a new
         // shape.
         let glass = store.drawn_glass(node).filter(|_| !store.melts(node));
