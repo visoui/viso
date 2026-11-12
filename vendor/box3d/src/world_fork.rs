@@ -56,10 +56,22 @@ pub struct WorldState {
     inv_dt: f32,
     max_capacity: Capacity,
     flags: [bool; 6],
+    /// The world's edits stamp it was saved at; `None` before the first.
+    edits: Option<u64>,
 }
 
 /// Saves the simulation state of `world` into `into`, reusing what it holds.
 pub fn world_save_state(world: &World, into: &mut WorldState) {
+    let edits = world.edits.load(core::sync::atomic::Ordering::Relaxed);
+    if into.edits != Some(edits) {
+        save_edited(world, into);
+        into.edits = Some(edits);
+    }
+    save_counters(world, into);
+}
+
+/// What only an edit changes.
+fn save_edited(world: &World, into: &mut WorldState) {
     let bp = &world.broad_phase;
     // The static tree, by far the largest in a big world and changed only
     // when a static body is, is copied only when it changed since.
@@ -89,6 +101,10 @@ pub fn world_save_state(world: &World, into: &mut WorldState) {
     into.sensors.clone_from(&world.sensors);
     into.sensor_end_events.clone_from(&world.sensor_end_events);
     into.contact_end_events.clone_from(&world.contact_end_events);
+}
+
+/// What a step changes in any world: its counters and settings.
+fn save_counters(world: &World, into: &mut WorldState) {
     into.end_event_array_index = world.end_event_array_index;
     into.step_index = world.step_index;
     into.split_island_id = world.split_island_id;
@@ -135,6 +151,19 @@ fn copy_trees(
 /// Makes `world`'s simulation state `state`'s.
 pub fn world_load_state(world: &mut World, state: &WorldState) {
     assert!(!world.locked, "a world loads between steps");
+    let edits = world.edits.load(core::sync::atomic::Ordering::Relaxed);
+    if state.edits != Some(edits) {
+        load_edited(world, state);
+    }
+    match state.edits {
+        Some(e) => world.edits.store(e, core::sync::atomic::Ordering::Relaxed),
+        None => crate::physics_world::edited(world),
+    }
+    load_counters(world, state);
+}
+
+/// What only an edit changes.
+fn load_edited(world: &mut World, state: &WorldState) {
     let bp = &mut world.broad_phase;
     copy_trees(&mut bp.trees, &mut bp.static_stamp, &state.trees, state.static_stamp);
     bp.moved_proxies.clone_from(&state.moved_proxies);
@@ -162,6 +191,10 @@ pub fn world_load_state(world: &mut World, state: &WorldState) {
     world.sensors.clone_from(&state.sensors);
     world.sensor_end_events.clone_from(&state.sensor_end_events);
     world.contact_end_events.clone_from(&state.contact_end_events);
+}
+
+/// What a step changes in any world: its counters and settings.
+fn load_counters(world: &mut World, state: &WorldState) {
     world.end_event_array_index = state.end_event_array_index;
     world.step_index = state.step_index;
     world.split_island_id = state.split_island_id;

@@ -581,6 +581,7 @@ pub fn get_joint_sim_from_id(world: &World, joint_id: i32) -> &JointSim {
 }
 
 pub fn get_joint_sim_from_id_mut(world: &mut World, joint_id: i32) -> &mut JointSim {
+    crate::physics_world::edited(world);
     let joint = &world.joints[joint_id as usize];
     let (set_index, color_index, local_index) = (joint.set_index, joint.color_index, joint.local_index);
     if set_index == AWAKE_SET {
@@ -1468,6 +1469,7 @@ pub fn joint_get_collide_connected(world: &World, joint_id: JointId) -> bool {
 }
 
 pub fn joint_set_user_data(world: &mut World, joint_id: JointId, user_data: u64) {
+    crate::physics_world::edited(world);
     let id = get_joint_full_id(world, joint_id);
     world.joints[id as usize].user_data = user_data;
 }

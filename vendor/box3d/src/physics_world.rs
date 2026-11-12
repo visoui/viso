@@ -211,6 +211,11 @@ pub struct World {
     /// Id that is incremented every time step.
     pub step_index: u64,
 
+    /// A stamp no other state of any world had, taken anew by every change
+    /// to what a saved state holds: two states of one stamp are the same,
+    /// and a save into a state of the world's stamp copies nothing.
+    pub edits: core::sync::atomic::AtomicU64,
+
     /// Identify islands for splitting.
     pub split_island_id: i32,
 
@@ -396,6 +401,15 @@ fn destroy_worker_contexts(world: &mut World) {
 
 /// C: b3CreateWorld(def) returning a world id into the global registry.
 /// The port returns the owned world.
+/// The source of [`World::edits`] stamps.
+static EDITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+/// Gives `world` a new edits stamp: what a saved state holds changed.
+pub fn edited(world: &World) {
+    let stamp = EDITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    world.edits.store(stamp, core::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn create_world(def: &WorldDef) -> World {
     b3_assert!(def.internal_value == SECRET_COOKIE);
 
@@ -405,6 +419,7 @@ pub fn create_world(def: &WorldDef) -> World {
     crate::contact::initialize_contact_registers();
 
     let mut world = World::default();
+    edited(&world);
 
     world.world_id = 0;
     world.generation = 0;
@@ -1074,6 +1089,17 @@ pub fn world_step(world: &mut World, time_step: f32, sub_step_count: i32) {
             b.w_f32(time_step);
             b.w_i32(sub_step_count);
         });
+    }
+
+    // A step of a world at rest changes nothing a saved state holds but its
+    // counters, which a save always copies.
+    let busy = !world.solver_sets[AWAKE_SET as usize].body_sims.is_empty()
+        || !world.sensors.is_empty()
+        || !world.broad_phase.move_array.is_empty()
+        || world.sensor_end_events.iter().any(|e| !e.is_empty())
+        || world.contact_end_events.iter().any(|e| !e.is_empty());
+    if busy {
+        edited(world);
     }
 
     world.locked = true;

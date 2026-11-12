@@ -1730,7 +1730,14 @@ impl Physics for Rigid {
             return false;
         };
         world_save_state(&self.world, &mut held.world);
+        // What the server knows changes with its world: a world of the
+        // stamp the held state has is the one it holds, entries and all.
+        let edits = self.world.edits.load(core::sync::atomic::Ordering::Relaxed);
         let k = &mut held.known;
+        if k.edits == Some(edits) {
+            return true;
+        }
+        k.edits = Some(edits);
         k.live.clone_from(&self.live);
         k.entries.clear();
         k.entries.extend(

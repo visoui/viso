@@ -253,6 +253,7 @@ pub fn get_body_sim_from_id(world: &World, body_id: i32) -> &BodySim {
 }
 
 pub fn get_body_sim_from_id_mut(world: &mut World, body_id: i32) -> &mut BodySim {
+    crate::physics_world::edited(world);
     let body = &world.bodies[body_id as usize];
     let (set_index, local_index) = (body.set_index, body.local_index);
     let set = &mut world.solver_sets[set_index as usize];
@@ -261,6 +262,7 @@ pub fn get_body_sim_from_id_mut(world: &mut World, body_id: i32) -> &mut BodySim
 
 /// C b3GetBodyState: NULL unless the body is in the awake set.
 pub fn get_body_state_from_id_mut(world: &mut World, body_id: i32) -> Option<&mut BodyState> {
+    crate::physics_world::edited(world);
     let body = &world.bodies[body_id as usize];
     if body.set_index == AWAKE_SET {
         let local_index = body.local_index;
@@ -518,6 +520,7 @@ pub fn is_body_awake(world: &World, body_id: i32) -> bool {
 
 /// careful calling this because it can invalidate body, state, joint, and contact indices
 pub fn wake_body(world: &mut World, body_id: i32) -> bool {
+    crate::physics_world::edited(world);
     let set_index = world.bodies[body_id as usize].set_index;
     if set_index >= FIRST_SLEEPING_SET {
         crate::solver_set::wake_solver_set(world, set_index);
@@ -529,6 +532,7 @@ pub fn wake_body(world: &mut World, body_id: i32) -> bool {
 }
 
 pub fn wake_body_with_lock(world: &mut World, body_id: i32) -> bool {
+    crate::physics_world::edited(world);
     b3_assert!(!world.locked);
     world.locked = true;
     let woke = wake_body(world, body_id);
@@ -988,6 +992,7 @@ pub fn body_collide_mover(
 }
 
 pub fn update_body_mass_data(world: &mut World, body_id: i32) {
+    crate::physics_world::edited(world);
     // Compute mass data from shapes. Each shape has its own density.
     {
         let body = &mut world.bodies[body_id as usize];
@@ -1818,6 +1823,7 @@ pub fn body_get_name(world: &World, body_id: BodyId) -> &str {
 }
 
 pub fn body_set_user_data(world: &mut World, body_id: BodyId, user_data: u64) {
+    crate::physics_world::edited(world);
     let body_index = get_body_full_id(world, body_id);
     world.bodies[body_index as usize].user_data = user_data;
 }

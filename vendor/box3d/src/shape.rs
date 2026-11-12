@@ -609,6 +609,7 @@ pub fn create_capsule_shape(world: &mut World, body_id: BodyId, def: &ShapeDef, 
 }
 
 pub fn create_hull_shape(world: &mut World, body_id: BodyId, def: &ShapeDef, hull: &Arc<HullData>) -> ShapeId {
+    crate::physics_world::edited(world);
     b3_validate!(crate::hull::is_valid_hull(hull));
     b3_validate!(hull.hash != 0);
     let shape_id = create_shape(
@@ -729,6 +730,7 @@ pub fn create_height_field_shape(
 }
 
 pub fn create_compound_shape(world: &mut World, body_id: BodyId, def: &ShapeDef, compound: &Arc<CompoundData>) -> ShapeId {
+    crate::physics_world::edited(world);
     let shape_id = create_shape(
         world,
         body_id,
@@ -1416,6 +1418,7 @@ pub fn shape_get_world(world: &World, shape_id: ShapeId) -> WorldId {
 }
 
 pub fn shape_set_user_data(world: &mut World, shape_id: ShapeId, user_data: u64) {
+    crate::physics_world::edited(world);
     let shape_idx = get_shape_full_id(world, shape_id);
     world.shapes[shape_idx as usize].user_data = user_data;
 }
@@ -1554,6 +1557,7 @@ pub fn shape_get_mesh_material_count(world: &World, shape_id: ShapeId) -> i32 {
 }
 
 pub fn shape_set_mesh_material(world: &mut World, shape_id: ShapeId, surface_material: SurfaceMaterial, index: i32) {
+    crate::physics_world::edited(world);
     b3_assert!(is_valid_float(surface_material.friction) && surface_material.friction >= 0.0);
     b3_assert!(is_valid_float(surface_material.restitution) && surface_material.restitution >= 0.0);
     b3_assert!(is_valid_float(surface_material.rolling_resistance) && surface_material.rolling_resistance >= 0.0);
@@ -1784,6 +1788,7 @@ pub fn shape_set_capsule(world: &mut World, shape_id: ShapeId, capsule: &Capsule
 }
 
 pub fn shape_set_hull(world: &mut World, shape_id: ShapeId, hull: &Arc<HullData>) {
+    crate::physics_world::edited(world);
     b3_validate!(crate::hull::is_valid_hull(hull));
     b3_validate!(hull.hash != 0);
 
@@ -1828,6 +1833,7 @@ pub fn shape_set_hull(world: &mut World, shape_id: ShapeId, hull: &Arc<HullData>
 }
 
 pub fn shape_set_mesh(world: &mut World, shape_id: ShapeId, mesh_data: &Arc<crate::types::MeshData>, scale: Vec3) {
+    crate::physics_world::edited(world);
     b3_assert!(is_valid_vec3(scale));
     b3_assert!(crate::mesh::is_valid_mesh(mesh_data));
 

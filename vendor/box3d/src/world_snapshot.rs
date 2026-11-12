@@ -1990,6 +1990,8 @@ fn des_visitor_array(r: &mut RecCursor) -> Vec<Visitor> {
 /// resolved via the shared registry slots in rdr. Returns false on a corrupt
 /// or incompatible image.
 pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -> bool {
+    // Whatever it reads, the world is no state saved before.
+    crate::physics_world::edited(world);
     if data.len() < 16 {
         return false;
     }

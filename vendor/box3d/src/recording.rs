@@ -1259,6 +1259,12 @@ pub fn with_recording(world: &World, f: impl FnOnce(&mut Recording)) {
 /// by the closure as its last field, matching b3RecWriteRet_*).
 #[inline(always)]
 pub fn rec_op(world: &World, op: RecOp, write_args: impl FnOnce(&mut RecBuffer)) {
+    // Every recorded call but a step and a query changes the world; a step
+    // stamps it itself, when anything moves.
+    let code = op as u8;
+    if op != RecOp::Step && !(RecOp::QueryOverlapAABB as u8..=RecOp::QueryTag as u8).contains(&code) {
+        crate::physics_world::edited(world);
+    }
     if let Some(cell) = &world.recording {
         let rec = &mut *cell.borrow_mut();
         rec_begin_record(rec, op as u8);

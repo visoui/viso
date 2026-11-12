@@ -46,6 +46,8 @@ pub(crate) struct HeldKnown {
     /// The joint of each of `joint_live`.
     pub(crate) joints: Vec<JointEntry>,
     pub(crate) anchor: Option<BodyId>,
+    /// The world's edits stamp it was held at; `None` before the first.
+    pub(crate) edits: Option<u64>,
 }
 
 impl HeldKnown {
