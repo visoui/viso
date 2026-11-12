@@ -198,8 +198,9 @@ impl Regions {
                         (j + 1 < SIDE).then(|| at + SIDE),
                     ];
                     for n in beside.into_iter().flatten() {
-                        for m in 0..all[n].1 {
-                            if labels[n][m] == NO_REGION && (all[n].0[m] - h).abs() <= climb {
+                        let (heights, count) = all[n];
+                        for (m, &o) in heights[..count].iter().enumerate() {
+                            if labels[n][m] == NO_REGION && (o - h).abs() <= climb {
                                 labels[n][m] = next;
                                 stack.push((n, m));
                             }
@@ -270,12 +271,12 @@ fn across(
         let (there, m) = heights(map, sample_in(b, bi, bj));
         regions_of(map, regions, a.0, climb);
         regions_of(map, regions, b, climb);
-        for l in 0..n {
+        for (l, &h) in here[..n].iter().enumerate() {
             if regions[&a.0].at(i, j, l) != a.1 {
                 continue;
             }
-            for o in 0..m {
-                if (there[o] - here[l]).abs() <= climb {
+            for (o, &t) in there[..m].iter().enumerate() {
+                if (t - h).abs() <= climb {
                     let r = regions[&b].at(bi, bj, o);
                     if !out.contains(&r) {
                         out.push(r);

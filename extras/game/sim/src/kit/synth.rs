@@ -773,8 +773,8 @@ impl Synth {
     /// channels past the second are left alone.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
         self.resume();
-        if channels > 0 {
-            self.frames += (out.len() / channels) as u64;
+        if let Some(frames) = out.len().checked_div(channels) {
+            self.frames += frames as u64;
         }
         if channels == 0 || self.silent() {
             self.mix = self.volumes;
@@ -795,8 +795,8 @@ impl Synth {
     /// audio device's block is: each of `channels` channels' frames in turn.
     pub fn render_planar(&mut self, out: &mut [f32], channels: usize) {
         self.resume();
-        if channels > 0 {
-            self.frames += (out.len() / channels) as u64;
+        if let Some(frames) = out.len().checked_div(channels) {
+            self.frames += frames as u64;
         }
         if channels == 0 || self.silent() {
             self.mix = self.volumes;

@@ -50,18 +50,20 @@ pub(crate) struct AnimServer {
     cued: Vec<(Sfx, Vec3)>,
 }
 
+/// Where a graph holds a clip's name, and the rig's animation of that name
+/// with its length, when the rig has one.
+type ClipAt = ((usize, usize), Option<(usize, f32)>);
+
 /// The rig's animations the clips of a graph name, by where the graph holds
 /// each name: found once, not by name each frame.
 #[derive(Debug, Default)]
-struct Clips(Vec<((usize, usize), Option<(usize, f32)>)>);
+struct Clips(Vec<ClipAt>);
 
 impl Clips {
     fn of(graph: &Graph, rig: &ModelRig) -> Clips {
         let mut clips = Vec::new();
         let mut name = |c: &str| {
-            let found = rig
-                .animation(c)
-                .map(|i| (i, rig.animations[i].duration));
+            let found = rig.animation(c).map(|i| (i, rig.animations[i].duration));
             clips.push(((c.as_ptr() as usize, c.len()), found));
         };
         for state in &graph.states {
@@ -458,7 +460,11 @@ mod tests {
             .map(|n| ModelNode {
                 name: format!("n{n}"),
                 parent: n.checked_sub(1),
-                children: if n + 1 < NODES { vec![n + 1] } else { Vec::new() },
+                children: if n + 1 < NODES {
+                    vec![n + 1]
+                } else {
+                    Vec::new()
+                },
                 rest: Trs {
                     translation: vec3(0.0, 0.1, 0.0),
                     ..Trs::default()
