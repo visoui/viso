@@ -40,6 +40,7 @@ impl From<GameError> for SwapError {
         match error {
             GameError::Fault(fault) => SwapError::Fault(fault),
             GameError::Physics(tier) => SwapError::Physics(tier),
+            GameError::Engine(missing) => SwapError::Build(missing.to_string()),
         }
     }
 }

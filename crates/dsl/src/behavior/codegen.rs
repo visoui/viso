@@ -89,7 +89,8 @@ impl Program {
             .collect();
         let mut module = Module::new(chunks, components, systems, self.natives.clone())?
             .with_capabilities(self.capabilities.iter().map(String::as_str))
-            .with_session(self.session.as_deref());
+            .with_session(self.session.as_deref())
+            .with_physics(self.physics.as_deref());
         if let Some(rate) = self.tick_rate {
             module = module.with_tick_rate(rate)?;
         }

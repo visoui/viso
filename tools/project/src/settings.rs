@@ -167,6 +167,7 @@ pub const KEYS: &[&str] = &[
     "simulation.tick_rate",
     "simulation.collision_delivery",
     "simulation.net",
+    "simulation.physics",
     "simulation.max_contacts",
     "world.cell_size",
     "world.reduced_every",
@@ -470,6 +471,7 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
         m.simulation.net.map(|n| n.map(|n| text(&n.as_str()))),
         Value::Text("none".into()),
     );
+    push_text(&mut push, "simulation.physics", &m.simulation.physics, None);
     push_value(
         &mut push,
         "simulation.max_contacts",

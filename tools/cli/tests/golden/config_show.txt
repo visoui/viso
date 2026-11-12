@@ -68,6 +68,7 @@ simulation.determinism              same_binary  default
 simulation.tick_rate                60           default
 simulation.collision_delivery       event_major  default
 simulation.net                      none         default
+simulation.physics                  (unset)      default
 simulation.max_contacts             1024         default
 world.cell_size                     none         default
 world.reduced_every                 4            default

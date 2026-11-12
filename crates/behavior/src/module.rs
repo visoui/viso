@@ -462,6 +462,8 @@ pub struct Module {
     pub(crate) capabilities: Box<[Text]>,
     /// The native library whose session runs the systems.
     pub(crate) session: Option<Text>,
+    /// The physics engine its games step with (`[simulation] physics`).
+    pub(crate) physics: Option<Text>,
     pub(crate) themes: Box<[(Text, u32)]>,
     pub(crate) catalog: Option<Rc<Catalog>>,
     /// The build hash of the module its compiled bodies were compiled from,
@@ -639,6 +641,7 @@ impl Module {
             derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
+            physics: None,
             themes: Box::new([]),
             catalog: None,
             build: None,
@@ -1079,6 +1082,19 @@ impl Module {
     /// module declaring systems the compiler found a session for.
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// The module whose games step with the physics engine named `name`
+    /// (`[simulation] physics`), whatever a host installs.
+    pub fn with_physics(mut self, name: Option<impl Into<Text>>) -> Module {
+        self.physics = name.map(Into::into);
+        self
+    }
+
+    /// The physics engine its games step with, `None` for the host's
+    /// choice (`arcade` unless a plugin gives another).
+    pub fn physics(&self) -> Option<&str> {
+        self.physics.as_deref()
     }
 
     /// The module with `themes`, each a declared name and the constant chunk

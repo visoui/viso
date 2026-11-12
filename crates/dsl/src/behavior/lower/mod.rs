@@ -524,6 +524,11 @@ impl ProgramBuilder {
         self.program.net = net;
     }
 
+    /// Names the physics engine its games step with.
+    pub(crate) fn physics(&mut self, name: Option<String>) {
+        self.program.physics = name;
+    }
+
     /// Sets the world's cell size.
     pub(crate) fn cell_size(&mut self, cell: Option<viso_behavior::CellSize>) {
         self.program.cell_size = cell;

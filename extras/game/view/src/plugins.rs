@@ -16,7 +16,9 @@ static PLUGINS: Mutex<Vec<MakePlugin>> = Mutex::new(Vec::new());
 /// Has every game session started from now on add the plugin `make` makes,
 /// after those installed before; one named as an installed one takes its
 /// place. A plugin with native libraries needs them in the natives the
-/// game is compiled and linked against.
+/// game is compiled and linked against. A build naming its engine
+/// (`[simulation] physics`) takes only that one: a plugin giving another
+/// adds the rest of what it gives without it.
 pub fn install_plugin(make: MakePlugin) {
     let name = make().name().to_owned();
     let mut plugins = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());

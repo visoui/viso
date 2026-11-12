@@ -72,6 +72,51 @@ pub enum GameError {
     Fault(SystemFault),
     /// The physics engine does not reach the module's determinism tier.
     Physics(PhysicsTier),
+    /// No plugin gives the physics engine the module names (`[simulation]
+    /// physics`, `E9116`).
+    Engine(EngineMissing),
+}
+
+/// The physics engine a module names that the game was not given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineMissing {
+    /// The engine the module names.
+    pub wanted: String,
+    /// The engine the game would step with.
+    pub has: String,
+}
+
+impl EngineMissing {
+    /// The stable diagnostic code.
+    pub fn code(&self) -> &'static str {
+        "E9116"
+    }
+
+    /// Whether `world` steps with what `module` names, else what it lacks.
+    fn check(module: &Module, world: &GameWorld) -> Result<(), EngineMissing> {
+        let Some(wanted) = module.physics() else {
+            return Ok(());
+        };
+        let (has, _) = world.physics();
+        if has == wanted {
+            return Ok(());
+        }
+        Err(EngineMissing {
+            wanted: wanted.to_owned(),
+            has,
+        })
+    }
+}
+
+impl core::fmt::Display for EngineMissing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the build steps with the physics engine `{}` (`[simulation] physics`), and no \
+             plugin given gives it; the game has `{}`",
+            self.wanted, self.has
+        )
+    }
 }
 
 impl GameError {
@@ -80,6 +125,7 @@ impl GameError {
         match self {
             GameError::Fault(fault) => fault.code,
             GameError::Physics(tier) => tier.code(),
+            GameError::Engine(missing) => missing.code(),
         }
     }
 }
@@ -89,6 +135,7 @@ impl core::fmt::Display for GameError {
         match self {
             GameError::Fault(fault) => write!(f, "{}: {}", fault.code, fault.fault),
             GameError::Physics(tier) => write!(f, "{}: {tier}", tier.code()),
+            GameError::Engine(missing) => write!(f, "{}: {missing}", missing.code()),
         }
     }
 }
@@ -368,7 +415,9 @@ impl Scheduler {
         physics: Box<dyn Physics>,
     ) -> Result<Scheduler, GameError> {
         PhysicsTier::check(&*physics, vm.module().determinism())?;
-        Ok(Scheduler::start(vm, seed, physics)?)
+        let game = Scheduler::assemble(vm, seed, physics)?;
+        EngineMissing::check(game.vm.module(), &game.world).map_err(GameError::Engine)?;
+        Ok(game.begin()?)
     }
 
     /// [`Scheduler::with_seed`] with `plugins` added before the start, so
@@ -388,6 +437,7 @@ impl Scheduler {
         for plugin in plugins {
             scheduler.add_plugin(plugin)?;
         }
+        EngineMissing::check(scheduler.vm.module(), &scheduler.world).map_err(GameError::Engine)?;
         Ok(scheduler.begin()?)
     }
 
@@ -486,7 +536,7 @@ impl Scheduler {
             inits: &mut Vec::new(),
             physics: &mut None,
         });
-        game.build = build_with(build_hash(&module), &game.systems);
+        game.build = build_with(build_hash(&module), &game.systems, &game.world);
         game.install_behaviors();
         game.load_settings();
         Ok(game)
@@ -505,7 +555,7 @@ impl Scheduler {
             physics: &mut None,
         });
         self.behaviors = true;
-        self.build = build_with(build_hash(self.vm.module()), &self.systems);
+        self.build = build_with(build_hash(self.vm.module()), &self.systems, &self.world);
     }
 
     /// Rebuilds the world, as a change to the start or the world's
@@ -632,7 +682,11 @@ impl Scheduler {
         for plugin in &shadow.plugins {
             plugin_tier(&**plugin, shadow.vm.module().determinism())?;
         }
-        shadow.build = build_with(build_hash(shadow.vm.module()), &shadow.systems);
+        shadow.build = build_with(
+            build_hash(shadow.vm.module()),
+            &shadow.systems,
+            &shadow.world,
+        );
         shadow.input = self.input.clone();
         shadow
             .input
@@ -855,7 +909,7 @@ impl Scheduler {
             hooks: mem::replace(&mut self.hooks, Hooks::of(&module)),
             build: mem::replace(
                 &mut self.build,
-                build_with(build_hash(&module), &self.systems),
+                build_with(build_hash(&module), &self.systems, &self.world),
             ),
             budget: mem::replace(&mut self.budget, vm.budget()),
             sequences: mem::replace(&mut self.sequences, vec![0; module.systems().len()].into()),
@@ -982,7 +1036,7 @@ impl Scheduler {
             });
         }
         if let Some(start) = &tape.start
-            && Module::decode(start).map(|m| build_with(build_hash(&m), &self.systems))
+            && Module::decode(start).map(|m| build_with(build_hash(&m), &self.systems, &self.world))
                 != Ok(self.build)
         {
             return Err(TapeError {
@@ -1062,7 +1116,7 @@ impl Scheduler {
                 self.commit_swap(prepared, revision);
             }
             Err(GameError::Fault(fault)) => self.faults.push(fault),
-            Err(GameError::Physics(_)) => {}
+            Err(GameError::Physics(_) | GameError::Engine(_)) => {}
         }
     }
 
@@ -2182,7 +2236,7 @@ impl Scheduler {
     /// hash takes their names, so a tape records the systems it ran with.
     pub fn add_systems<P: PhaseLabel, M>(&mut self, phase: P, systems: impl IntoConfig<M>) {
         self.systems.add_systems(phase, systems);
-        self.build = build_with(build_hash(self.vm.module()), &self.systems);
+        self.build = build_with(build_hash(self.vm.module()), &self.systems, &self.world);
     }
 
     /// Adds `plugin`: its components, resources and events go into the
@@ -2220,10 +2274,13 @@ impl Scheduler {
         }
         self.systems = systems;
         self.world.add_inits(&inits);
-        if let Some(engine) = physics {
+        // A build naming its engine steps with that one alone: another
+        // plugin's engine is not taken, the rest of the plugin is.
+        let wanted = self.vm.module().physics();
+        if let Some(engine) = physics.filter(|e| wanted.is_none_or(|w| e.name() == w)) {
             self.world.set_physics(engine);
         }
-        self.build = build_with(build_hash(self.vm.module()), &self.systems);
+        self.build = build_with(build_hash(self.vm.module()), &self.systems, &self.world);
         self.plugins.push(Box::new(plugin));
         Ok(())
     }
@@ -2774,16 +2831,25 @@ impl Resource for Players {
     const NAME: &'static str = "viso::game::Players";
 }
 
-/// The build hash `build` with the Rust systems' names in it.
-pub(crate) fn build_with(build: u64, systems: &Schedule) -> u64 {
+/// The build hash `build` with the Rust systems' names in it, and the
+/// name of the physics engine `world` steps with unless it is `arcade`: a
+/// tape or snapshot of a game stepped by another engine is of another
+/// build.
+pub(crate) fn build_with(build: u64, systems: &Schedule, world: &GameWorld) -> u64 {
     let names = systems.names();
-    if names.is_empty() {
+    let (engine, _) = world.physics();
+    let arcade = engine == Arcade::default().name();
+    if names.is_empty() && arcade {
         return build;
     }
     let mut bytes: Vec<u8> = build.to_le_bytes().to_vec();
     for name in names {
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(0);
+    }
+    if !arcade {
+        bytes.push(0xff);
+        bytes.extend_from_slice(engine.as_bytes());
     }
     viso_ende::content_hash(&bytes)
 }

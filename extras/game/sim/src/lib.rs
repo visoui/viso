@@ -161,9 +161,9 @@ pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};
 pub use scene::{MAX_SCATTER, Scatter, Scene, SceneKey};
 pub use scheduler::{
-    CellCounts, CommandKey, Committed, DEFAULT_SEED, FixedTime, GameCounters, GameError, Linker,
-    MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild, SETTINGS_KEYS, Scheduler,
-    SystemFault,
+    CellCounts, CommandKey, Committed, DEFAULT_SEED, EngineMissing, FixedTime, GameCounters,
+    GameError, Linker, MAX_THREADS, Players, PreparedSwap, Published, Publishing, Rebuild,
+    SETTINGS_KEYS, Scheduler, SystemFault,
 };
 pub use server::{
     ClientConfig, ClientSession, ClientStats, ServerConfig, ServerSession, ServerStats,

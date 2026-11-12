@@ -9,7 +9,7 @@ use std::sync::Arc;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
 use viso_game::{EntityId, Physics, Scheduler, StaticBox, StaticCell, Transform};
-use viso_game_rigid::{PlanarPhysics, Rigid};
+use viso_game_rigid::{PlanarPhysics, Rigid, RigidPhysics};
 
 const DROP: &str = r#"
 import viso::game::{Startup, GameStart, Bundle, FixedUpdate, FixedFrame, EntityId}
@@ -42,6 +42,11 @@ system Setup implements Startup + FixedUpdate {
 const HOP: &str = include_str!("../../sim/tests/fixtures/hop.vs");
 
 fn vm(source: &str) -> Vm {
+    vm_on(source, None)
+}
+
+/// The game's VM, its build naming `physics` as `[simulation] physics`.
+fn vm_on(source: &str, physics: Option<&str>) -> Vm {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -52,8 +57,8 @@ fn vm(source: &str) -> Vm {
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("bytecode");
-    let module = Rc::new(module.with_tick_rate(60).expect("a tick rate"));
-    let mut vm = Vm::new(module, Budget::default());
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    let mut vm = Vm::new(Rc::new(module.with_physics(physics)), Budget::default());
     vm.link(&viso_game::natives(), &[]).expect("link");
     vm
 }
@@ -180,6 +185,32 @@ fn the_planar_plugin_steps_with_the_planar_server() {
     game.add_plugin(PlanarPhysics).expect("installed");
     assert_eq!(game.world().physics().0, "planar");
     assert_eq!(Rigid::planar().fork().name(), "planar");
+}
+
+/// A build naming its engine steps with it whichever plugins also give
+/// one, does not start without it, and its build hash takes the engine.
+#[test]
+fn a_build_steps_with_the_engine_it_names() {
+    let plugins = || -> Vec<Box<dyn viso_game::Plugin>> {
+        vec![Box::new(RigidPhysics), Box::new(PlanarPhysics)]
+    };
+    let rigid = Scheduler::with_plugins(vm_on(DROP, Some("rigid")), 7, plugins()).expect("a game");
+    assert_eq!(rigid.world().physics().0, "rigid");
+    let planar =
+        Scheduler::with_plugins(vm_on(DROP, Some("planar")), 7, plugins()).expect("a game");
+    assert_eq!(planar.world().physics().0, "planar");
+    assert_ne!(
+        rigid.build(),
+        planar.build(),
+        "the engine is in the build hash"
+    );
+    let Err(error) = Scheduler::with_plugins(vm_on(DROP, Some("planar")), 7, Vec::new()) else {
+        panic!("no plugin gives the planar engine");
+    };
+    assert_eq!(error.code(), "E9116", "{error}");
+    let arcade =
+        Scheduler::with_plugins(vm_on(DROP, Some("arcade")), 7, plugins()).expect("a game");
+    assert_eq!(arcade.world().physics().0, "arcade");
 }
 
 const UPSIDE_DOWN: &str = r#"

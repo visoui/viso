@@ -224,6 +224,7 @@ pub(crate) fn lower_with(
         .borrow_mut()
         .simulation_profile(profile.determinism, profile.collision_delivery);
     behavior.borrow_mut().net(profile.net);
+    behavior.borrow_mut().physics(profile.physics.clone());
     behavior.borrow_mut().max_contacts(profile.max_contacts);
     behavior.borrow_mut().cell_size(profile.cell_size);
     behavior.borrow_mut().reduced_every(profile.reduced_every);

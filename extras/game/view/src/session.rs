@@ -150,6 +150,7 @@ impl std::fmt::Display for GameReloadError {
                 fault.system, fault.tick, fault.fault
             ),
             GameReloadError::Game(GameError::Physics(tier)) => write!(f, "{tier:?}"),
+            GameReloadError::Game(GameError::Engine(missing)) => write!(f, "{missing}"),
             GameReloadError::Thread(why) => f.write_str(why),
         }
     }

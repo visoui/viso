@@ -228,6 +228,7 @@ E9112                         Invalid Game Query
 E9113                         Rollback Needs Per-Tick Saves
 E9114                         Multiplayer Session Without A Net Model
 E9115                         Invalid System Rate
+E9116                         Physics Engine Not Installed
 C0001                         no Viso.toml found
 C0002                         Viso.toml could not be read
 C0003                         Viso.toml is not valid TOML

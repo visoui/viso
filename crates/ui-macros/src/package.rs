@@ -135,7 +135,8 @@ pub struct Catalogs {
 /// `Viso.toml` grants (`[package] capabilities`), which the module it embeds
 /// carries to the host that links it, and the message catalogs beside it
 /// (`i18n/`, the source locale `[i18n] source`), which `tr` checks against,
-/// and the assets beside it (`assets/`), which `asset("…")` checks against.
+/// and the assets beside it (`assets/`), which `asset("…")` checks against,
+/// and the physics engine its games step with (`[simulation] physics`).
 pub fn profile(root: &Path) -> syn::Result<Profile> {
     let mut capabilities = CapabilitySet::new();
     let manifest = manifest(root)?;
@@ -157,6 +158,23 @@ pub fn profile(root: &Path) -> syn::Result<Profile> {
             capabilities.insert(capability.as_str().ok_or_else(fail)?);
         }
     }
+    // The physics engine its games step with, so a game steps with the
+    // same one however it is built, and a replay of it too.
+    let physics = match &manifest {
+        Some((path, document)) => match document.get("simulation").and_then(|t| t.get("physics")) {
+            Some(name) => Some(name.as_str().map(str::to_owned).ok_or_else(|| {
+                syn::Error::new(
+                    Span::call_site(),
+                    format!(
+                        "`{}`: `[simulation] physics` is not a string",
+                        path.display()
+                    ),
+                )
+            })?),
+            None => None,
+        },
+        None => None,
+    };
     let source = match &manifest {
         Some((path, document)) => match document.get("i18n").and_then(|t| t.get("source")) {
             Some(source) => source.as_str().map(str::to_owned).ok_or_else(|| {
@@ -215,6 +233,7 @@ pub fn profile(root: &Path) -> syn::Result<Profile> {
             capabilities,
             messages,
             assets: Some(Rc::new(assets)),
+            physics,
             ..TargetProfile::default()
         },
         catalogs,

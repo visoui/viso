@@ -715,6 +715,9 @@ pub struct Program {
     )>,
     /// How its games are played over a network (`[simulation] net`).
     pub net: viso_behavior::NetModel,
+    /// The physics engine its games step with (`[simulation] physics`);
+    /// `None` for the host's.
+    pub physics: Option<String>,
     /// The contacts a tick delivers at most (`[simulation] max_contacts`);
     /// `None` for the default.
     pub max_contacts: Option<u32>,

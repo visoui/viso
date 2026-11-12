@@ -52,6 +52,9 @@ pub struct TargetProfile {
     pub collision_delivery: viso_behavior::CollisionDelivery,
     /// How its games are played over a network (`[simulation] net`).
     pub net: viso_behavior::NetModel,
+    /// The physics engine its games step with (`[simulation] physics`):
+    /// `arcade` or an installed plugin's; `None` for the host's choice.
+    pub physics: Option<String>,
     /// The contacts a tick delivers to its `CollisionListener`s at most
     /// (`[simulation] max_contacts`), at least 1: what bounds a tick's fuel.
     pub max_contacts: u32,
@@ -99,6 +102,7 @@ impl Default for TargetProfile {
             tick_rate: viso_behavior::DEFAULT_TICK_RATE,
             collision_delivery: viso_behavior::CollisionDelivery::EventMajor,
             net: viso_behavior::NetModel::None,
+            physics: None,
             max_contacts: viso_behavior::DEFAULT_MAX_CONTACTS,
             cell_size: None,
             reduced_every: viso_behavior::DEFAULT_REDUCED_EVERY,

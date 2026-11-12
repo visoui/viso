@@ -4076,4 +4076,27 @@ system Spawner implements FixedUpdate {
         commands: &[],
         reserved: false,
     },
+    CodeInfo {
+        code: "E9116",
+        severity: Severity::Error,
+        stage: Stage::Runtime,
+        title: "Physics Engine Not Installed",
+        explanation: "A build that names its physics engine with `[simulation] physics` steps \
+            with that engine wherever it runs, so a replay or a peer steps as it did: `arcade`, \
+            built in, or one a plugin gives (`rigid`, `planar`). A plugin giving another engine \
+            adds the rest of what it gives without it, and a game no plugin gives the named \
+            engine does not start. The engine is part of the build hash, so a tape or snapshot \
+            of a game stepped by another engine is refused.",
+        example: Example::Text(
+            r#"`Viso.toml` sets `[simulation] physics = "planar"`, and the host installs no
+plugin that gives the planar engine; `Scheduler::with_plugins` returns
+`GameError::Engine`, and the host reports E9116.
+"#,
+        ),
+        fix: "Install the plugin that gives the engine (`viso_game_view::install_plugin`), or \
+            name an engine the host has.",
+        fixed: None,
+        commands: &[],
+        reserved: false,
+    },
 ];

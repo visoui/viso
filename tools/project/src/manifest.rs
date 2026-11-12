@@ -411,6 +411,9 @@ pub struct Simulation {
     pub collision_delivery: Option<Spanned<CollisionDelivery>>,
     /// `net`; absent for a single-player game.
     pub net: Option<Spanned<NetModel>>,
+    /// `physics`: the engine its games step with, `arcade` or a plugin's
+    /// (`rigid`, `planar`); absent for the host's choice.
+    pub physics: Option<Spanned<String>>,
     /// `max_contacts`: the contacts a tick delivers to its
     /// `CollisionListener`s at most, 1 to 1048576; 1024 when absent.
     pub max_contacts: Option<Spanned<u32>>,
@@ -1927,6 +1930,7 @@ impl<'a> Reader<'a> {
                         "tick_rate",
                         "collision_delivery",
                         "net",
+                        "physics",
                         "max_contacts",
                     ],
                     "simulation",
@@ -1940,6 +1944,7 @@ impl<'a> Reader<'a> {
                         "simulation",
                     ),
                     net: self.net(t, "net", "simulation"),
+                    physics: self.string(t, "physics", "simulation"),
                     max_contacts: self.max_contacts(t, "max_contacts", "simulation"),
                 }
             }
@@ -4418,6 +4423,15 @@ profile = "embedded-cpu"
         assert_eq!(m.simulation.net, None, "never inferred");
         let diags = errors("[package]\nname = \"g\"\n[simulation]\nnet = \"p2p\"\n");
         assert_eq!(diags[0].code, ConfigCode::InvalidValue);
+    }
+
+    #[test]
+    fn simulation_physics_names_an_engine() {
+        let (m, warnings) = parse("[package]\nname = \"g\"\n[simulation]\nphysics = \"planar\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(m.simulation.physics.unwrap().value, "planar");
+        let (m, _) = parse("[package]\nname = \"g\"\n");
+        assert_eq!(m.simulation.physics, None, "the host's");
     }
 
     #[test]

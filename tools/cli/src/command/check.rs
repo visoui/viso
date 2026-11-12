@@ -796,6 +796,12 @@ pub(super) fn profile(project: &Project, options: &Options) -> TargetProfile {
             Some(viso_project::NetModel::Server) => viso_dsl::hir::NetModel::Server,
             None => viso_dsl::hir::NetModel::None,
         },
+        physics: project
+            .manifest
+            .simulation
+            .physics
+            .as_ref()
+            .map(|p| p.value.clone()),
         max_contacts: project
             .manifest
             .simulation

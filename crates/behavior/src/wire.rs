@@ -159,6 +159,10 @@ impl Module {
         if let Some(session) = self.session() {
             enc.write_str(session);
         }
+        enc.write_bool(self.physics().is_some());
+        if let Some(physics) = self.physics() {
+            enc.write_str(physics);
+        }
         write_list(&mut enc, self.themes(), |enc, (name, chunk)| {
             enc.write_str(name);
             enc.write_varint(u64::from(*chunk));
@@ -305,6 +309,11 @@ impl Module {
         } else {
             None
         };
+        let physics = if dec.read_bool()? {
+            Some(read_text(&mut dec, keep)?)
+        } else {
+            None
+        };
         let themes = read_list(&mut dec, |dec| {
             Ok((read_text(dec, keep)?, read_u32_varint(dec)?))
         })?;
@@ -339,6 +348,7 @@ impl Module {
             .map_err(LoadError::Verify)?
             .with_capabilities(capabilities)
             .with_session(session)
+            .with_physics(physics)
             .with_derived(derived);
         module.build = build;
         match input {
@@ -1477,6 +1487,7 @@ mod tests {
         .unwrap()
         .with_capabilities(["storage.persist", "network.http"])
         .with_session(Some("viso::game::session"))
+        .with_physics(Some("planar"))
         .with_themes(vec![("Dark".into(), 3)])
         .unwrap()
     }
@@ -1593,6 +1604,7 @@ mod tests {
             [Text::from("network.http"), Text::from("storage.persist")]
         );
         assert_eq!(decoded.session(), Some("viso::game::session"));
+        assert_eq!(decoded.physics(), Some("planar"));
         assert_eq!(decoded.theme("Dark"), Some(3));
         assert_eq!(decoded.theme("Light"), None);
         assert_eq!(decoded, module);
@@ -1742,6 +1754,7 @@ mod tests {
             derived: Box::new([]),
             capabilities: Box::new([]),
             session: None,
+            physics: None,
             themes: Box::new([]),
             catalog: None,
             build: None,
