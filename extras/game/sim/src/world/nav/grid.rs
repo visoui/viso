@@ -25,16 +25,48 @@ pub struct NavAgentShape {
     pub height: f32,
     /// The highest step it walks up, or down, between samples.
     pub climb: f32,
+    /// The farthest it drops off an edge to a surface below, 0 for none.
+    pub drop: f32,
+    /// The widest gap it jumps across to a surface no higher than a climb
+    /// above, 0 for none.
+    pub jump: f32,
+}
+
+impl NavAgentShape {
+    /// It, dropping up to `metres` off an edge.
+    pub fn with_drop(mut self, metres: f32) -> NavAgentShape {
+        self.drop = metres;
+        self
+    }
+
+    /// It, jumping gaps up to `metres` wide.
+    pub fn with_jump(mut self, metres: f32) -> NavAgentShape {
+        self.jump = metres;
+        self
+    }
+
+    /// It `radius` wide each side and `height` tall, climbing what the
+    /// default does.
+    pub fn sized(radius: f32, height: f32) -> NavAgentShape {
+        NavAgentShape {
+            radius,
+            height,
+            ..NavAgentShape::default()
+        }
+    }
 }
 
 impl Default for NavAgentShape {
     /// A kit character: 0.4 m wide each side, 1.8 m tall, stepping what
-    /// the step-up of the arcade engine lets it.
+    /// the step-up of the arcade engine lets it, neither dropping nor
+    /// jumping.
     fn default() -> NavAgentShape {
         NavAgentShape {
             radius: 0.4,
             height: 1.8,
             climb: 0.5,
+            drop: 0.0,
+            jump: 0.0,
         }
     }
 }

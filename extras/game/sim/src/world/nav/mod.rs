@@ -37,7 +37,7 @@ use viso_math::Vec3;
 pub(crate) use baked::{Pool as NavPool, bake as bake_nav};
 pub use grid::NavAgentShape;
 use grid::{Ground, Solid, TILE, Tile, split};
-use search::{Node, Surfaces, smooth, snap};
+use search::{Link, NO_LINK, Node, Reach, Surfaces, smooth, snap};
 
 use super::{Body, BodyKind, Character, Collider, EntityId, GameWorld, ResidentStatic, Transform};
 use crate::level::Bounds;
@@ -246,9 +246,44 @@ impl Ground for Terrain<'_> {
 /// place and stamps.
 type SolidsKey = (u64, u64, Vec<(u32, u32, u64, u64)>);
 
-#[derive(Default)]
+/// How an off-mesh link is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavLinkKind {
+    /// Walked: a door, a gap the grid does not see through.
+    Walk,
+    /// Jumped toward its end.
+    Jump,
+    /// Put at its end: a teleporter, a ladder climbed at once.
+    Teleport,
+}
+
+/// A way between two surfaces the grid does not join, a game lays: from
+/// `from` to `to` (and back when `two_way`), costing `cost` metres of walk
+/// to a path (its length when 0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavLink {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub cost: f32,
+    pub two_way: bool,
+    pub kind: NavLinkKind,
+}
+
+/// A link one way, its ends snapped to the class's surfaces when found.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    from: [f32; 3],
+    to: [f32; 3],
+    cost: f32,
+    kind: NavLinkKind,
+}
+
 pub(crate) struct NavCache {
-    shape: NavAgentShape,
+    /// The agent sizes the grid is built for, by class, smallest first: an
+    /// agent walks the grid of the first its collider fits.
+    shapes: Vec<NavAgentShape>,
+    /// The links the game laid, each way it goes.
+    ways: Vec<Way>,
     /// The static cells' solids, then the block bodies'.
     solids: Vec<Solid>,
     /// How many of `solids` the static cells give.
@@ -264,10 +299,30 @@ pub(crate) struct NavCache {
     grounds: Vec<(Bounds, u64)>,
     /// The tiles the resident cells baked.
     pub(crate) pool: NavPool,
-    tiles: BTreeMap<(i32, i32), (u64, Tile)>,
+    /// The tiles built, by class and place.
+    tiles: BTreeMap<(u8, (i32, i32)), (u64, Tile)>,
     stats: NavStats,
     /// Scratch of the step.
     agents: Vec<StepAgent>,
+}
+
+impl Default for NavCache {
+    fn default() -> NavCache {
+        NavCache {
+            shapes: alloc::vec![NavAgentShape::default()],
+            ways: Vec::new(),
+            solids: Vec::new(),
+            static_solids: 0,
+            by_tile: BTreeMap::new(),
+            key: None,
+            terrain: Vec::new(),
+            grounds: Vec::new(),
+            pool: NavPool::default(),
+            tiles: BTreeMap::new(),
+            stats: NavStats::default(),
+            agents: Vec::new(),
+        }
+    }
 }
 
 /// An agent the step walks.
@@ -281,6 +336,13 @@ struct StepAgent {
     /// Ticks' worth of walk it takes this step.
     scale: f32,
     walk: [f32; 2],
+    /// Its size class, and its collider's half height.
+    class: u8,
+    half_y: f32,
+    on_floor: bool,
+    /// A jump, or a move to a link's end, the walk asks of it.
+    jump: f32,
+    put: Option<[f32; 3]>,
 }
 
 /// The content hash of a height tile.
@@ -331,13 +393,39 @@ impl NavCache {
     /// Forgets everything read from the world but the agent's shape and the
     /// counts: after a rebase every tile, solid and offer stood elsewhere.
     pub(crate) fn rebased(&mut self) {
-        let shape = core::mem::take(&mut self.shape);
+        let shapes = core::mem::take(&mut self.shapes);
+        let ways = core::mem::take(&mut self.ways);
         let stats = self.stats;
         *self = NavCache {
-            shape,
+            shapes,
+            ways,
             stats,
             ..NavCache::default()
         };
+    }
+
+    /// The links moved by `by` with the world's origin.
+    pub(crate) fn shift_links(&mut self, by: [f32; 3]) {
+        for w in &mut self.ways {
+            w.from = super::origin::moved(w.from, by);
+            w.to = super::origin::moved(w.to, by);
+        }
+    }
+
+    /// The class an agent of collider half extents `half` walks as: the
+    /// first shape it fits, else the largest.
+    fn class_of(&self, half: [f32; 3]) -> u8 {
+        let (r, h) = (half[0].max(half[2]), 2.0 * half[1]);
+        let fits = self
+            .shapes
+            .iter()
+            .position(|s| s.radius + 1e-4 >= r && s.height + 1e-4 >= h);
+        fits.unwrap_or(self.shapes.len() - 1) as u8
+    }
+
+    /// The widest radius of the classes: how far a solid reaches a tile.
+    fn reach(&self) -> f32 {
+        self.shapes.iter().map(|s| s.radius).fold(0.0, f32::max)
     }
 
     pub(crate) fn stats(&self) -> NavStats {
@@ -348,13 +436,14 @@ impl NavCache {
         }
     }
 
-    /// The key of tile `t` over the solids and ground it now reaches.
-    fn key_of(&self, t: (i32, i32)) -> u64 {
+    /// The key of tile `t` of `class` over the solids and ground it now
+    /// reaches.
+    fn key_of(&self, class: u8, t: (i32, i32)) -> u64 {
         let ids = self.by_tile.get(&t).map_or(&[][..], |v| &v[..]);
         let ground = hash_tile_ground(t, self.grounds.iter().copied());
         baked::tile_key(
             t,
-            self.shape,
+            self.shapes[usize::from(class)],
             ids.iter().map(|&i| &self.solids[i as usize]),
             &ground,
         )
@@ -394,7 +483,7 @@ impl NavCache {
         // restore or a block moving reads the blocks alone.
         let statics_same = self.key.as_ref().is_some_and(|k| k.0 == epoch);
         self.key = Some((epoch, restores, pages));
-        let r = self.shape.radius;
+        let r = self.reach();
         let mut terrain = Vec::new();
         if statics_same {
             self.solids.truncate(self.static_solids);
@@ -455,20 +544,47 @@ impl NavCache {
             }
         }
         let mut tiles = core::mem::take(&mut self.tiles);
-        tiles.retain(|&t, (key, _)| *key == self.key_of(t));
+        tiles.retain(|&(class, t), (key, _)| *key == self.key_of(class, t));
         self.tiles = tiles;
     }
 
     /// The path from `from` to `to`: its waypoints after `from`, and
     /// whether it stops short of `to`; `None` when no surface is near
     /// `from` or `to`.
-    fn path(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<(Vec<[f32; 3]>, bool)> {
+    fn path(&mut self, class: u8, from: [f32; 3], to: [f32; 3]) -> Option<(Vec<[f32; 3]>, bool)> {
         self.stats.searches += 1;
-        let climb = self.shape.climb;
-        let mut map = TileMap { cache: self };
+        let shape = self.shapes[usize::from(class)];
+        let climb = shape.climb;
+        let mut map = TileMap { cache: self, class };
         let a = snap(&mut map, from, climb)?;
         let b = snap(&mut map, to, climb)?;
-        let (raw, expanded) = search::route(&mut map, a, b, climb);
+        // The links whose ends stand on this class's surfaces.
+        let ways = map.cache.ways.clone();
+        let mut links = Vec::new();
+        let mut ends = Vec::new();
+        for w in &ways {
+            if let (Some(f), Some(t)) = (snap(&mut map, w.from, climb), snap(&mut map, w.to, climb))
+            {
+                let cost = if w.cost > 0.0 {
+                    w.cost
+                } else {
+                    planar(w.from, w.to)
+                };
+                links.push(Link {
+                    from: f,
+                    to: t,
+                    cost,
+                });
+                ends.push(*w);
+            }
+        }
+        let reach = Reach {
+            climb,
+            drop: shape.drop,
+            jump: shape.jump,
+            links: &links,
+        };
+        let (raw, expanded) = search::route_with(&mut map, a, b, &reach);
         map.cache.stats.expanded += expanded as u64;
         // A goal in a solid snaps to the walkable sample nearest it: a path
         // there stops short of the goal, as one ending on another surface of
@@ -484,6 +600,17 @@ impl NavCache {
                 [x, n.h, z]
             })
             .collect();
+        // A link's ends where it lies, so the walk knows it there.
+        for (k, n) in taut.iter().enumerate().skip(1) {
+            if n.link == NO_LINK {
+                continue;
+            }
+            let w = ends[usize::from(n.link)];
+            out[k - 1] = w.to;
+            if k >= 2 {
+                out[k - 2] = w.from;
+            }
+        }
         // The goal itself, not its sample's centre, when reached.
         match out.last_mut() {
             Some(last) if !short => *last = [to[0], b.h, to[2]],
@@ -513,17 +640,20 @@ fn turned_half(rot: viso_math::Quat, half: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The tiles as the search reads them, built when first reached.
+/// The tiles of a class as the search reads them, built when first
+/// reached.
 struct TileMap<'a> {
     cache: &'a mut NavCache,
+    class: u8,
 }
 
 impl Surfaces for TileMap<'_> {
     fn surfaces(&mut self, g: (i64, i64)) -> &[f32] {
         let (t, i, j) = split(g);
         let c = &mut *self.cache;
-        if !c.tiles.contains_key(&t) {
-            let key = c.key_of(t);
+        let class = self.class;
+        if !c.tiles.contains_key(&(class, t)) {
+            let key = c.key_of(class, t);
             // Baked with a cell from what reaches it now, or built.
             let tile = match c.pool.take(t, key) {
                 Some(tile) => {
@@ -536,12 +666,13 @@ impl Surfaces for TileMap<'_> {
                     let terrain: Vec<&HeightTile> =
                         c.terrain.iter().flat_map(|cell| &cell.terrain).collect();
                     c.stats.tiles_built += 1;
-                    Tile::build(t, &solids, &Terrain(&terrain), c.shape)
+                    let shape = c.shapes[usize::from(class)];
+                    Tile::build(t, &solids, &Terrain(&terrain), shape)
                 }
             };
-            c.tiles.insert(t, (key, tile));
+            c.tiles.insert((class, t), (key, tile));
         }
-        c.tiles[&t].1.at(i, j)
+        c.tiles[&(class, t)].1.at(i, j)
     }
 }
 
@@ -561,9 +692,77 @@ impl GameWorld {
             statics.epoch,
             self.restores.get(),
         );
-        nav.path(from.to_array(), to.to_array())
+        nav.path(0, from.to_array(), to.to_array())
             .map(|(p, _)| p.into_iter().map(Vec3::from_array).collect())
             .unwrap_or_default()
+    }
+
+    /// [`find_path`](Self::find_path) for an agent of collider half
+    /// extents `half`: on the grid of the size it fits.
+    pub fn find_path_for(&self, half: Vec3, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        self.resolve_statics();
+        let store = self.store.borrow();
+        let statics = self.statics.borrow();
+        let mut nav = self.nav.borrow_mut();
+        nav.refresh(
+            &store,
+            self.ids.nav_ids(),
+            &statics.resident,
+            statics.epoch,
+            self.restores.get(),
+        );
+        let class = nav.class_of(half.to_array());
+        nav.path(class, from.to_array(), to.to_array())
+            .map(|(p, _)| p.into_iter().map(Vec3::from_array).collect())
+            .unwrap_or_default()
+    }
+
+    /// Has the nav server build its grid for each of `shapes`, smallest
+    /// first (sorted here; none keeps the default), each agent walking the
+    /// first its collider fits. Between ticks, alike on every peer of a
+    /// session: the tiles are built again.
+    pub fn set_nav_shapes(&self, shapes: &[NavAgentShape]) {
+        let mut nav = self.nav.borrow_mut();
+        let mut sorted: Vec<NavAgentShape> = shapes.iter().copied().take(255).collect();
+        sorted.sort_by(|a, b| {
+            a.radius
+                .total_cmp(&b.radius)
+                .then(a.height.total_cmp(&b.height))
+        });
+        if sorted.is_empty() {
+            sorted.push(NavAgentShape::default());
+        }
+        nav.shapes = sorted;
+        nav.tiles.clear();
+    }
+
+    /// Has the nav server join its surfaces by `links` too, in place of
+    /// those laid before. Between ticks, alike on every peer of a session,
+    /// as content: they are no part of a revision.
+    pub fn set_nav_links(&self, links: &[NavLink]) {
+        let mut nav = self.nav.borrow_mut();
+        nav.ways.clear();
+        for l in links {
+            let (from, to) = (l.from.to_array(), l.to.to_array());
+            if !from.iter().chain(&to).all(|c| c.is_finite()) {
+                continue;
+            }
+            let cost = l.cost.max(0.0);
+            nav.ways.push(Way {
+                from,
+                to,
+                cost,
+                kind: l.kind,
+            });
+            if l.two_way {
+                nav.ways.push(Way {
+                    from: to,
+                    to: from,
+                    cost,
+                    kind: l.kind,
+                });
+            }
+        }
     }
 
     /// Sends `id` walking to `goal` at `speed`: the path is found in the
@@ -668,7 +867,10 @@ impl GameWorld {
                 else {
                     continue;
                 };
+                let collider = table.column::<Collider>(p);
+                let character = table.column::<Character>(p);
                 for r in 0..table.page_len(p) {
+                    let half = collider.map_or([0.4, 0.9, 0.4], |c| c[r].half.to_array());
                     // Standing agents too: the walking keep off them.
                     agents.push(StepAgent {
                         id: table.entities(p)[r],
@@ -679,6 +881,11 @@ impl GameWorld {
                         agent: agent[r],
                         scale,
                         walk: [0.0; 2],
+                        class: nav.class_of(half),
+                        half_y: half[1],
+                        on_floor: character.is_some_and(|c| c[r].on_floor),
+                        jump: 0.0,
+                        put: None,
                     });
                 }
             }
@@ -716,7 +923,7 @@ impl GameWorld {
                     let paths = paths_mut(store);
                     paths.remove(a.agent.path);
                 }
-                let found = nav.path(a.at, a.agent.goal.to_array());
+                let found = nav.path(a.class, a.at, a.agent.goal.to_array());
                 a.agent = match found {
                     Some((path, short)) if !path.is_empty() => NavAgent {
                         state: NavState::Walking as u32,
@@ -735,8 +942,12 @@ impl GameWorld {
                 };
             }
         }
-        // Along the paths.
-        let r = nav.shape.radius;
+        // Along the paths: past a link's start its way is taken, and an
+        // agent that jumps does over a gap ahead.
+        let leaps = !nav.ways.is_empty() || nav.shapes.iter().any(|s| s.jump > 0.0);
+        if leaps {
+            nav.refresh(store, ids, statics, epoch, self.restores.get());
+        }
         {
             let none = Paths::default();
             let paths = store.resource::<Paths>().unwrap_or(&none);
@@ -750,6 +961,18 @@ impl GameWorld {
                 };
                 let mut next = a.agent.next as usize;
                 while next + 1 < path.len() && planar(a.at, path[next]) <= PASS {
+                    if let Some(w) = nav.way(path[next], path[next + 1]) {
+                        match w.kind {
+                            NavLinkKind::Walk => {}
+                            NavLinkKind::Jump => {
+                                a.jump = jump_speed(planar(w.from, w.to), a.agent.speed)
+                            }
+                            NavLinkKind::Teleport => {
+                                a.put = Some([w.to[0], w.to[1] + a.half_y, w.to[2]]);
+                                a.at = a.put.expect("just put");
+                            }
+                        }
+                    }
                     next += 1;
                 }
                 let last = next + 1 == path.len();
@@ -759,8 +982,28 @@ impl GameWorld {
                 }
                 a.agent.next = next as u32;
                 a.walk = toward(a.at, path[next], a.agent.speed, dt * a.scale, last);
+                let shape = nav.shapes[usize::from(a.class)];
+                if shape.jump > 0.0 && a.on_floor && a.jump == 0.0 && a.put.is_none() {
+                    // A gap one sample ahead, and the waypoint not below
+                    // it as a drop is: a jump.
+                    let feet = a.at[1] - a.half_y;
+                    let (wx, wz) = (a.walk[0], a.walk[1]);
+                    let speed = (wx * wx + wz * wz).sqrt();
+                    if speed > 0.0 && path[next][1] >= feet - shape.climb {
+                        let ahead = grid::STEP / speed;
+                        let g = grid::sample_of(a.at[0] + wx * ahead, a.at[2] + wz * ahead);
+                        let mut map = TileMap {
+                            cache: &mut nav,
+                            class: a.class,
+                        };
+                        if search::surface_near(&mut map, g, feet, shape.climb).is_none() {
+                            a.jump = jump_speed(shape.jump, a.agent.speed);
+                        }
+                    }
+                }
             }
         }
+        let r = nav.reach();
         // Apart from each other: a push from each agent nearer than three
         // radii, by how much nearer, up to its speed, found in a grid of
         // cells that wide.
@@ -815,7 +1058,7 @@ impl GameWorld {
                     push[i as usize][1] += uz * k;
                     // Ahead: toward where it walks.
                     if a.walk[0] * -ddx + a.walk[1] * -ddz > 0.0 {
-                        let near = 2.0 * r;
+                        let near = 2.0 * nav.shapes[usize::from(a.class)].radius;
                         let f = ((d - near) / (cell - near)).clamp(MIN_KEEP, 1.0);
                         keep[i as usize] = keep[i as usize].min(f);
                     }
@@ -825,18 +1068,20 @@ impl GameWorld {
         // A push off the grid is no push: the walls stand.
         if push.iter().any(|p| *p != [0.0; 2]) {
             nav.refresh(store, ids, statics, epoch, self.restores.get());
-            let shape = nav.shape;
-            let mut map = TileMap { cache: &mut nav };
             for (a, p) in agents.iter().zip(&mut push) {
                 if *p == [0.0; 2] {
                     continue;
                 }
+                let shape = nav.shapes[usize::from(a.class)];
+                let mut map = TileMap {
+                    cache: &mut nav,
+                    class: a.class,
+                };
                 let ahead = PUSH_AHEAD;
                 let x = a.at[0] + (a.walk[0] + p[0]) * ahead;
                 let z = a.at[2] + (a.walk[1] + p[1]) * ahead;
-                // Its feet, about: a kit character's centre is half its
-                // height up.
-                let feet = a.at[1] - 0.5 * shape.height;
+                // Its feet: its centre is half its collider up.
+                let feet = a.at[1] - a.half_y;
                 let g = grid::sample_of(x, z);
                 if search::surface_near(&mut map, g, feet, shape.climb + 0.5).is_none() {
                     *p = [0.0; 2];
@@ -849,20 +1094,29 @@ impl GameWorld {
                 (a.walk[0] * keep + push[0]) * a.scale,
                 (a.walk[1] * keep + push[1]) * a.scale,
             ];
-            if walk != [0.0; 2] {
+            if walk != [0.0; 2] || a.jump > 0.0 {
+                let jump = a.jump;
                 match store.column_mut::<Character>(a.table, a.page) {
                     Some(c) => {
                         c[a.row].walk.x += walk[0];
                         c[a.row].walk.z += walk[1];
+                        c[a.row].jump += jump;
                     }
                     // A tracked column is written through its guard.
                     None => {
                         if let Some(mut c) = store.get_mut::<Character>(a.id) {
                             c.walk.x += walk[0];
                             c.walk.z += walk[1];
+                            c.jump += jump;
                         }
                     }
                 }
+            }
+            if let Some(to) = a.put {
+                if let Some(mut t) = store.get_mut::<Transform>(a.id) {
+                    t.at = Vec3::from_array(to);
+                }
+                self.break_at(a.id);
             }
             if a.agent.state == NavState::Arrived as u32 && a.agent.path != 0 {
                 paths_mut(store).remove(a.agent.path);
@@ -930,6 +1184,34 @@ fn sweep(store: &mut Store, nav: ComponentId) {
         for id in stale {
             paths.remove(id);
         }
+    }
+}
+
+/// The speed up a jump `wide` metres at `speed` along takes off at: enough
+/// to clear a little more than half a metre, and to stay up the time the
+/// way across takes.
+fn jump_speed(wide: f32, speed: f32) -> f32 {
+    let clear = (2.0 * super::GRAVITY * 0.6).sqrt();
+    let across = if speed > 0.0 {
+        super::GRAVITY * (wide + 0.5) / (2.0 * speed)
+    } else {
+        clear
+    };
+    clear.max(across)
+}
+
+impl NavCache {
+    /// The link from `from` to `to`, the ends of a path's two waypoints,
+    /// if they are one's.
+    fn way(&self, from: [f32; 3], to: [f32; 3]) -> Option<Way> {
+        if self.ways.is_empty() {
+            return None;
+        }
+        let same = |a: [f32; 3], b: [f32; 3]| a.map(f32::to_bits) == b.map(f32::to_bits);
+        self.ways
+            .iter()
+            .find(|w| same(w.from, from) && same(w.to, to))
+            .copied()
     }
 }
 

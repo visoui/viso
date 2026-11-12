@@ -355,3 +355,174 @@ fn baked_tiles_stand_in_for_built_ones_until_something_else_reaches_them() {
     game.world().withdraw_nav(Some((0, 0)));
     assert_eq!(game.world().nav_stats().offered, 0);
 }
+
+/// Slabs and walls as blocks, `{BLOCKS}` of them, and one character sent
+/// from `{FROM}` to `{TO}` at 4 m/s.
+const COURSE: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, EntityId};
+import viso::math::Vec3F32;
+
+export system Walk implements Startup + FixedUpdate {
+    state agent: List<EntityId> = [];
+    state ticks = 0;
+    state arrived_at = 0;
+
+    action startup(cx: GameStart) {
+        {BLOCKS}
+        let a = cx.spawn(Bundle::character(Vec3F32::new(0.8f32, 1.8f32, 0.8f32)).at({FROM}));
+        agent = [a];
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        ticks += 1;
+        if ticks == 1 {
+            frame.kit.go_to(agent[0], {TO}, 4.0);
+        }
+        if ticks > 2 && arrived_at == 0 && frame.kit.arrived(agent[0]) {
+            arrived_at = ticks;
+        }
+    }
+}
+"#;
+
+/// A block between corners `min` and `max`, as `.vs`.
+fn block(min: [f32; 3], max: [f32; 3]) -> String {
+    let v = |p: [f32; 3]| format!("Vec3F32::new({:?}f32, {:?}f32, {:?}f32)", p[0], p[1], p[2]);
+    let size: [f32; 3] = std::array::from_fn(|i| max[i] - min[i]);
+    let at: [f32; 3] = std::array::from_fn(|i| 0.5 * (max[i] + min[i]));
+    format!("cx.spawn(Bundle::block({}).at({}));", v(size), v(at))
+}
+
+fn course(blocks: &[([f32; 3], [f32; 3])], from: [f32; 3], to: [f32; 3]) -> Scheduler {
+    let v = |p: [f32; 3]| format!("Vec3F32::new({:?}f32, {:?}f32, {:?}f32)", p[0], p[1], p[2]);
+    let blocks: Vec<String> = blocks.iter().map(|&(a, b)| block(a, b)).collect();
+    let source = COURSE
+        .replace("{BLOCKS}", &blocks.join("\n        "))
+        .replace("{FROM}", &v(from))
+        .replace("{TO}", &v(to));
+    game(&source, None)
+}
+
+fn path(game: &Scheduler, half: [f32; 3], from: [f32; 3], to: [f32; 3]) -> Vec<[f32; 3]> {
+    let v = viso_math::Vec3::from_array;
+    game.world()
+        .find_path_for(v(half), v(from), v(to))
+        .into_iter()
+        .map(|p| p.to_array())
+        .collect()
+}
+
+const SMALL: [f32; 3] = [0.4, 0.9, 0.4];
+
+#[test]
+fn an_agent_too_wide_for_a_gap_goes_round_on_the_grid_of_its_size() {
+    // A wall across x = 0 but for a 2 m gap at z = 0.
+    let game = course(
+        &[
+            ([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]),
+            ([-0.5, 0.0, -10.0], [0.5, 2.0, -1.0]),
+            ([-0.5, 0.0, 1.0], [0.5, 2.0, 10.0]),
+        ],
+        [-5.0, 0.9, 0.0],
+        [-5.0, 0.9, 0.0],
+    );
+    game.world().set_nav_shapes(&[
+        viso_game::NavAgentShape::sized(1.2, 2.4),
+        viso_game::NavAgentShape::default(),
+    ]);
+    let (from, to) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    let small = path(&game, SMALL, from, to);
+    assert!(small.iter().all(|p| p[2].abs() < 2.0), "{small:?}");
+    assert_eq!(*small.last().unwrap(), to);
+    let big = path(&game, [1.1, 1.1, 1.1], from, to);
+    assert!(
+        big.iter().any(|p| p[2].abs() > 9.0),
+        "round the end: {big:?}"
+    );
+    assert_eq!(*big.last().unwrap(), to);
+}
+
+#[test]
+fn an_agent_drops_off_a_ledge_it_cannot_climb_back() {
+    let blocks = [
+        ([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]),
+        ([-20.0, 0.0, -20.0], [0.0, 2.0, 20.0]),
+    ];
+    let (high, low) = ([-5.0, 2.0, 0.0], [5.0, 0.0, 0.0]);
+    let game = course(&blocks, [-5.0, 2.9, 0.0], low);
+    // No drop: as near as the ledge.
+    let stuck = path(&game, SMALL, high, low);
+    assert!(stuck.last().unwrap()[0] < 0.0, "{stuck:?}");
+    game.world()
+        .set_nav_shapes(&[viso_game::NavAgentShape::default().with_drop(3.0)]);
+    let down = path(&game, SMALL, high, low);
+    assert_eq!(*down.last().unwrap(), low, "{down:?}");
+    let up = path(&game, SMALL, low, high);
+    assert!(up.last().unwrap()[1] < 1.0, "no way up: {up:?}");
+    // Walked: off the edge and on to the goal.
+    let mut game = game;
+    game.step(150);
+    assert!(game.take_faults().is_empty());
+    let end = agents(&game)[0];
+    assert!((end[0] - 5.0).abs() < 0.2 && end[1] < 1.5, "{end:?}");
+}
+
+#[test]
+fn an_agent_jumps_a_gap_it_cannot_walk() {
+    // Two slabs a 1.5 m pit apart, its floor far below.
+    let blocks = [
+        ([-20.0, -11.0, -20.0], [20.0, -10.0, 20.0]),
+        ([-20.0, -1.0, -20.0], [-0.75, 0.0, 20.0]),
+        ([0.75, -1.0, -20.0], [20.0, 0.0, 20.0]),
+    ];
+    let (from, to) = ([-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    let mut game = course(&blocks, [-5.0, 0.9, 0.0], to);
+    let walked = path(&game, SMALL, from, to);
+    assert!(walked.last().unwrap()[0] < 0.0, "{walked:?}");
+    game.world()
+        .set_nav_shapes(&[viso_game::NavAgentShape::default().with_jump(2.0)]);
+    let jumped = path(&game, SMALL, from, to);
+    assert_eq!(*jumped.last().unwrap(), to, "{jumped:?}");
+    let mut lowest = f32::MAX;
+    for _ in 0..150 {
+        game.step(1);
+        lowest = lowest.min(agents(&game)[0][1]);
+    }
+    assert!(game.take_faults().is_empty());
+    let end = agents(&game)[0];
+    assert!((end[0] - 5.0).abs() < 0.2 && end[2].abs() < 0.2, "{end:?}");
+    assert!(lowest > 0.0, "fell into the pit: {lowest}");
+}
+
+#[test]
+fn a_link_joins_what_the_grid_does_not_and_is_taken() {
+    // Two slabs 6 m apart, too far to jump; a teleporter between.
+    let blocks = [
+        ([-20.0, -1.0, -20.0], [-3.0, 0.0, 20.0]),
+        ([3.0, -1.0, -20.0], [20.0, 0.0, 20.0]),
+    ];
+    let (from, to) = ([-8.0, 0.0, 0.0], [8.0, 0.0, 0.0]);
+    let mut game = course(&blocks, [-8.0, 0.9, 0.0], to);
+    let v = viso_math::Vec3::from_array;
+    game.world().set_nav_links(&[viso_game::NavLink {
+        from: v([-4.0, 0.0, 0.0]),
+        to: v([4.0, 0.0, 0.0]),
+        cost: 1.0,
+        two_way: false,
+        kind: viso_game::NavLinkKind::Teleport,
+    }]);
+    let across = path(&game, SMALL, from, to);
+    assert_eq!(*across.last().unwrap(), to, "{across:?}");
+    assert!(
+        across.contains(&[-4.0, 0.0, 0.0]) && across.contains(&[4.0, 0.0, 0.0]),
+        "{across:?}"
+    );
+    // One way.
+    let back = path(&game, SMALL, to, from);
+    assert!(back.last().unwrap()[0] > 0.0, "{back:?}");
+    game.step(150);
+    assert!(game.take_faults().is_empty());
+    let end = agents(&game)[0];
+    assert!((end[0] - 8.0).abs() < 0.2 && end[1] > 0.0, "{end:?}");
+    assert!(state(&game, "arrived_at") > 0);
+}

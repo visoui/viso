@@ -274,7 +274,11 @@ impl GameWorld {
             }
         }
         let renamed = self.rebase_statics(cells, by.to_array());
-        self.nav.borrow_mut().rebased();
+        {
+            let mut nav = self.nav.borrow_mut();
+            nav.rebased();
+            nav.shift_links(by.to_array());
+        }
         self.physics.borrow_mut().rebase(by.to_array(), &renamed);
         // Every page moved: the render slots read them all again.
         self.restores.set(self.restores.get() + 1);

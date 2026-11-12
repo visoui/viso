@@ -74,7 +74,7 @@ mod stream;
 
 pub use activity::ActivityConfig;
 pub use motion::{Play, Playing};
-pub use nav::{NavAgent, NavAgentShape, NavState, NavStats, Paths};
+pub use nav::{NavAgent, NavAgentShape, NavLink, NavLinkKind, NavState, NavStats, Paths};
 pub use slots::{RenderSlot, RenderSlots};
 pub(crate) use statics::static_key;
 pub use statics::{Removed, ResidentCell, ResidentStatic, StaticCellKey, StaticCells};

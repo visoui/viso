@@ -184,7 +184,9 @@ pub use world::{
     StaticCellKey, StaticCells, StreamCell, StreamCells, StreamConfig, StreamError, StreamStats,
     Streamed, Tag, Tags, Transform, Velocity, WorldPhysics,
 };
-pub use world::{NavAgent, NavAgentShape, NavState, NavStats, Paths, Play, Playing};
+pub use world::{
+    NavAgent, NavAgentShape, NavLink, NavLinkKind, NavState, NavStats, Paths, Play, Playing,
+};
 
 /// The identity of the `FixedUpdate.fixed_update` hook.
 pub const FIXED_UPDATE: NativeId = NativeId::of("viso::game::FixedUpdate::fixed_update");

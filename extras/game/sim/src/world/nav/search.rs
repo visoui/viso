@@ -22,11 +22,64 @@ use viso_behavior::FloatMath as _;
 
 use super::grid::{LAYERS, SIDE, STEP, centre, sample_of, split};
 
-/// A surface: a global sample and the height there.
+/// A surface: a global sample and the height there, and the link it was
+/// reached by on a path ([`NO_LINK`] when walked to).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Node {
     pub(crate) g: (i64, i64),
     pub(crate) h: f32,
+    pub(crate) link: u16,
+}
+
+/// No link: a node walked, dropped or jumped to.
+pub(crate) const NO_LINK: u16 = u16::MAX;
+
+impl Node {
+    pub(crate) fn at(g: (i64, i64), h: f32) -> Node {
+        Node {
+            g,
+            h,
+            link: NO_LINK,
+        }
+    }
+}
+
+/// A way off the surfaces' grid a game lays: from one surface to another,
+/// at a cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Link {
+    pub(crate) from: Node,
+    pub(crate) to: Node,
+    pub(crate) cost: f32,
+}
+
+/// How a search moves between surfaces: steps up or down within `climb`,
+/// drops of up to `drop`, jumps over gaps up to `jump` wide, and `links`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    pub(crate) climb: f32,
+    pub(crate) drop: f32,
+    pub(crate) jump: f32,
+    pub(crate) links: &'a [Link],
+}
+
+impl Reach<'_> {
+    /// Stepping within `climb` alone.
+    #[cfg(test)]
+    pub(crate) fn climbing(climb: f32) -> Reach<'static> {
+        Reach {
+            climb,
+            drop: 0.0,
+            jump: 0.0,
+            links: &[],
+        }
+    }
+
+    /// Whether it moves but by steps: the tiles' regions, joined by steps,
+    /// do not hold its ways.
+    fn leaves_the_steps(&self) -> bool {
+        self.drop > 0.0 || self.jump > 0.0 || !self.links.is_empty()
+    }
 }
 
 /// What the search reads: the surfaces of a global sample.
@@ -86,7 +139,7 @@ pub(crate) fn snap(map: &mut dyn Surfaces, at: [f32; 3], climb: f32) -> Option<N
                     let [cx, cz] = centre(n);
                     let d = (cx - at[0]) * (cx - at[0]) + (cz - at[2]) * (cz - at[2]);
                     if best.is_none_or(|(b, _)| d < b) {
-                        best = Some((d, Node { g: n, h }));
+                        best = Some((d, Node::at(n, h)));
                     }
                 }
             }
@@ -117,19 +170,38 @@ fn estimate(a: (i64, i64), b: (i64, i64)) -> f32 {
 /// else over the band of tiles the way over the tiles crosses (each tile
 /// on it and the eight about it), and over the surfaces alone when no way
 /// over the tiles leaves `from`'s.
+#[cfg(test)]
 pub(crate) fn route(
     map: &mut dyn Surfaces,
     from: Node,
     to: Node,
     climb: f32,
 ) -> (Vec<Node>, usize) {
+    route_with(map, from, to, &Reach::climbing(climb))
+}
+
+/// [`route`] moving as `reach` lets it: one that drops, jumps or takes
+/// links searches the surfaces alone, the tiles' regions being joined by
+/// steps.
+pub(crate) fn route_with(
+    map: &mut dyn Surfaces,
+    from: Node,
+    to: Node,
+    reach: &Reach<'_>,
+) -> (Vec<Node>, usize) {
+    let climb = reach.climb;
     let (a, b) = (split(from.g).0, split(to.g).0);
-    if (a.0 - b.0).abs() + (a.1 - b.1).abs() <= NEAR_TILES {
-        return search(map, from, to, climb, None, MAX_EXPANDED);
+    if reach.leaves_the_steps() || (a.0 - b.0).abs() + (a.1 - b.1).abs() <= NEAR_TILES {
+        let cap = if reach.leaves_the_steps() {
+            4 * MAX_EXPANDED
+        } else {
+            MAX_EXPANDED
+        };
+        return search_with(map, from, to, reach, None, cap);
     }
     let way = tiles_between(map, from, to, climb);
     if way.len() < 2 {
-        return search(map, from, to, climb, None, MAX_EXPANDED);
+        return search_with(map, from, to, reach, None, MAX_EXPANDED);
     }
     let mut band = BTreeSet::new();
     for &(x, z) in &way {
@@ -140,7 +212,7 @@ pub(crate) fn route(
         }
     }
     let cap = (band.len() * PER_BAND_TILE).clamp(MAX_EXPANDED, 8 * MAX_EXPANDED);
-    search(map, from, to, climb, Some(&band), cap)
+    search_with(map, from, to, reach, Some(&band), cap)
 }
 
 /// A tile's regions: for each sample, row by row, the region of each of
@@ -341,6 +413,7 @@ fn tiles_between(map: &mut dyn Surfaces, from: Node, to: Node, climb: f32) -> Ve
 /// expanded: to `to` when it is reached, else to the expanded surface
 /// nearest it; over the tiles of `band` alone when given, expanding at
 /// most `cap` nodes.
+#[cfg(test)]
 pub(crate) fn search(
     map: &mut dyn Surfaces,
     from: Node,
@@ -349,6 +422,67 @@ pub(crate) fn search(
     band: Option<&BTreeSet<(i32, i32)>>,
     cap: usize,
 ) -> (Vec<Node>, usize) {
+    search_with(map, from, to, &Reach::climbing(climb), band, cap)
+}
+
+/// The surface a gap jumped from `node` lands on, `d` along x or z: the
+/// first sample past samples with no surface but far below that has one
+/// within the climb above or as far below as a drop, within `reach.jump`;
+/// `None` when a wall or nothing stands in the way. The landing and the
+/// samples crossed.
+fn jump_over(
+    map: &mut dyn Surfaces,
+    node: Node,
+    d: (i64, i64),
+    reach: &Reach<'_>,
+) -> Option<((i64, i64), f32, i64)> {
+    let most = (reach.jump / STEP) as i64 + 1;
+    let floor = node.h - reach.climb;
+    for k in 1..=most {
+        let g = (node.g.0 + d.0 * k, node.g.1 + d.1 * k);
+        if k >= 2 {
+            let lowest = node.h - reach.climb.max(reach.drop);
+            let landing = map
+                .surfaces(g)
+                .iter()
+                .copied()
+                .filter(|&h| h <= node.h + reach.climb && h >= lowest)
+                .reduce(f32::max);
+            if let Some(h) = landing {
+                return Some((g, h, k));
+            }
+        }
+        // A surface not far below: a wall or a ledge, no gap.
+        if map.surfaces(g).iter().any(|&h| h >= floor) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The surface below `node` a drop `d` along x or z lands on: the highest
+/// of the sample's past a climb below and within `reach.drop`.
+fn drop_to(map: &mut dyn Surfaces, node: Node, g: (i64, i64), reach: &Reach<'_>) -> Option<f32> {
+    let (lo, hi) = (node.h - reach.drop, node.h - reach.climb);
+    map.surfaces(g)
+        .iter()
+        .copied()
+        .filter(|&h| h < hi && h >= lo)
+        .reduce(f32::max)
+}
+
+/// [`search`] moving as `reach` lets it: besides the steps, a drop off an
+/// edge along x or z, a jump over a gap along x or z, and each link from a
+/// surface within the climb of its start.
+pub(crate) fn search_with(
+    map: &mut dyn Surfaces,
+    from: Node,
+    to: Node,
+    reach: &Reach<'_>,
+    band: Option<&BTreeSet<(i32, i32)>>,
+    cap: usize,
+) -> (Vec<Node>, usize) {
+    let climb = reach.climb;
     const DIRS: [(i64, i64); 8] = [
         (1, 0),
         (-1, 0),
@@ -386,12 +520,54 @@ pub(crate) fn search(
         if left < closest.0 {
             closest = (left, k);
         }
+        let offer = |seen: &mut BTreeMap<NodeKey, (f32, Option<NodeKey>, Node)>,
+                     open: &mut BinaryHeap<Reverse<(u32, NodeKey)>>,
+                     done: &BTreeMap<NodeKey, ()>,
+                     to_node: Node,
+                     next: f32| {
+            let nk = key(to_node.g, to_node.h);
+            if done.contains_key(&nk) {
+                return;
+            }
+            if seen.get(&nk).is_none_or(|e| next < e.0) {
+                seen.insert(nk, (next, Some(k), to_node));
+                let f = next + estimate(to_node.g, to.g);
+                open.push(Reverse((f.to_bits(), nk)));
+            }
+        };
+        for (i, l) in reach.links.iter().enumerate() {
+            if l.from.g == node.g && (l.from.h - node.h).abs() <= climb {
+                let to_node = Node {
+                    link: i as u16,
+                    ..l.to
+                };
+                offer(&mut seen, &mut open, &done, to_node, cost + l.cost);
+            }
+        }
         for (dx, dz) in DIRS {
             let g = (node.g.0 + dx, node.g.1 + dz);
             if band.is_some_and(|b| !b.contains(&split(g).0)) {
                 continue;
             }
             let Some(h) = surface_near(map, g, node.h, climb) else {
+                // Off an edge, along x or z: a drop, or a jump over a gap.
+                if dx != 0 && dz != 0 {
+                    continue;
+                }
+                if reach.drop > 0.0
+                    && let Some(h) = drop_to(map, node, g, reach)
+                {
+                    let next = cost + STEP + (node.h - h);
+                    offer(&mut seen, &mut open, &done, Node::at(g, h), next);
+                }
+                if reach.jump > 0.0
+                    && let Some((g, h, k)) = jump_over(map, node, (dx, dz), reach)
+                    && band.is_none_or(|b| b.contains(&split(g).0))
+                {
+                    // A jump costs half again its way.
+                    let next = cost + 1.5 * STEP * k as f32 + (h - node.h).abs();
+                    offer(&mut seen, &mut open, &done, Node::at(g, h), next);
+                }
                 continue;
             };
             if dx != 0 && dz != 0 {
@@ -408,15 +584,7 @@ pub(crate) fn search(
                 STEP
             };
             let next = cost + flat + (h - node.h).abs();
-            let nk = key(g, h);
-            if done.contains_key(&nk) {
-                continue;
-            }
-            if seen.get(&nk).is_none_or(|e| next < e.0) {
-                seen.insert(nk, (next, Some(k), Node { g, h }));
-                let f = next + estimate(g, to.g);
-                open.push(Reverse((f.to_bits(), nk)));
-            }
+            offer(&mut seen, &mut open, &done, Node::at(g, h), next);
         }
     }
     let mut path = Vec::new();
@@ -463,7 +631,11 @@ pub(crate) fn smooth(map: &mut dyn Surfaces, path: &[Node], climb: f32) -> Vec<N
     let mut i = 0;
     while i + 1 < path.len() {
         let mut next = i + 1;
-        for j in (i + 2..path.len().min(i + 1 + LOOK)).rev() {
+        // A link's ends are kept: no walk past one is straight.
+        let stop = (i + 1..path.len())
+            .find(|&j| path[j].link != NO_LINK)
+            .unwrap_or(path.len());
+        for j in (i + 2..path.len().min(i + 1 + LOOK).min(stop)).rev() {
             if straight(map, path[i], path[j], climb) {
                 next = j;
                 break;
