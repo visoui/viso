@@ -395,6 +395,7 @@ pub fn image_ir() -> ShaderIr {
         IrField::new("mask_pos", IrType::F32X2),
         IrField::new("mask_size", IrType::F32X2),
         IrField::new("mask_radius", IrType::F32X4),
+        IrField::new("turn", IrType::F32X2),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -2570,8 +2571,15 @@ float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
 float2 pixel = pos + corner * size;
 
+// Turned about the rect's centre by (cos, sin), as a step off the upright
+// corner, so an upright draw (1, 0) lands on exactly that corner.
+float2 turn = float2(inst.turn);
+float2 off = pixel - (pos + size * 0.5);
+float2 turned = pixel + float2(off.x * (turn.x - 1.0) - off.y * turn.y,
+                               off.x * turn.y + off.y * (turn.x - 1.0));
+
 float2 vp = float2(u.viewport);
-float2 at = float2(u.axis_x) * pixel.x + float2(u.axis_y) * pixel.y + float2(u.shift);
+float2 at = float2(u.axis_x) * turned.x + float2(u.axis_y) * turned.y + float2(u.shift);
 float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
                     1.0 - at.y / vp.y * 2.0);
 

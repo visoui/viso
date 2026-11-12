@@ -776,6 +776,7 @@ impl Renderer {
         let entry = &scene.paint_order[i];
         if image.color != [1.0; 4]
             || image.mask_radius != [0.0; 4]
+            || image.turn != [1.0, 0.0]
             || image.uv_size[0] <= 0.0
             || image.uv_size[1] <= 0.0
         {

@@ -75,6 +75,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_pos", F2),
             ("mask_size", F2),
             ("mask_radius", F4),
+            ("turn", F2),
         ],
         BuiltinShader::GlyphRun | BuiltinShader::Mtsdf => &[
             RECT[0],
@@ -488,6 +489,14 @@ pub(super) fn bounds(
                 scale,
             )
         }
+        BuiltinShader::Image if Turn::of(i).is_some() => {
+            let (pos, _, size) = rect(i);
+            if size[0] <= 0.0 || size[1] <= 0.0 {
+                return None;
+            }
+            let [x0, y0, x1, y1] = Turn::of(i)?.bounds(pos, size);
+            padded([x0, y0], [x1, y1], [0.0; 2], place, scale)
+        }
         BuiltinShader::Image
         | BuiltinShader::GlyphRun
         | BuiltinShader::Mtsdf
@@ -534,7 +543,7 @@ pub(super) fn source_region(
         return None;
     }
     let map = UvMap::of(i, 2, 3);
-    let r = place.inverse().bounds(
+    let mut r = place.inverse().bounds(
         [
             (clip[0] as f32 + 0.5) / scale,
             (clip[1] as f32 + 0.5) / scale,
@@ -544,6 +553,11 @@ pub(super) fn source_region(
             (clip[3] as f32 - 0.5) / scale,
         ],
     );
+    if builtin == BuiltinShader::Image
+        && let Some(turn) = Turn::of(i)
+    {
+        r = turn.undone_bounds([r[0], r[1]], [r[2], r[3]]);
+    }
     let lo = map.at([r[0], r[1]]);
     let hi = map.at([r[2], r[3]]);
     // A bilinear fetch reads `floor(t)` and the texel after it, a nearest one
@@ -635,10 +649,21 @@ pub(super) fn draw(
             let center = [mask_pos[0] + half[0], mask_pos[1] + half[1]];
             let ramp = cx.aa();
             let (pos, size) = (i.f2(0), i.f2(1));
+            let turn = Turn::of(i);
             shade(cx, out, clip, |p| {
-                if !cx.covers(p, pos, size) {
-                    return [0.0; 4];
-                }
+                // A turned draw is sampled in its upright frame, its own
+                // rect deciding which pixels it covers.
+                let p = match &turn {
+                    None if !cx.covers(p, pos, size) => return [0.0; 4],
+                    None => p,
+                    Some(turn) => {
+                        let p = turn.undo(p);
+                        if !inside(p, pos, size) {
+                            return [0.0; 4];
+                        }
+                        p
+                    }
+                };
                 // The mask's AA ramp is the shader's `aa_factor`.
                 let cov = if masked {
                     (0.5 - rrect_sdf(p, center, half, radius) * ramp).clamp(0.0, 1.0)
@@ -819,6 +844,86 @@ impl Paint {
         let border = [b[0] * b[3], b[1] * b[3], b[2] * b[3], b[3]];
         std::array::from_fn(|i| fill[i] * inner + (border[i] + fill[i] * inv) * band)
     }
+}
+
+/// An image's turn about its rect's centre: `(cos, sin)`, clockwise on
+/// screen for a positive sine.
+struct Turn {
+    center: [f32; 2],
+    cos: f32,
+    sin: f32,
+}
+
+impl Turn {
+    /// Image instance `i`'s turn, `None` when it is upright.
+    fn of(i: &Inst<'_>) -> Option<Turn> {
+        let [cos, sin] = i.f2(8);
+        if cos == 1.0 && sin == 0.0 {
+            return None;
+        }
+        let (pos, size) = (i.f2(0), i.f2(1));
+        Some(Turn {
+            center: [pos[0] + size[0] * 0.5, pos[1] + size[1] * 0.5],
+            cos,
+            sin,
+        })
+    }
+
+    /// Where the turned point `p` sits in the upright rect.
+    #[inline]
+    fn undo(&self, p: [f32; 2]) -> [f32; 2] {
+        let d = [p[0] - self.center[0], p[1] - self.center[1]];
+        [
+            self.center[0] + d[0] * self.cos + d[1] * self.sin,
+            self.center[1] - d[0] * self.sin + d[1] * self.cos,
+        ]
+    }
+
+    /// The box `[x0, y0, x1, y1]` the upright rect `[pos, pos + size)` covers
+    /// turned.
+    fn bounds(&self, pos: [f32; 2], size: [f32; 2]) -> [f32; 4] {
+        let reach = [
+            self.cos.abs() * size[0] * 0.5 + self.sin.abs() * size[1] * 0.5,
+            self.sin.abs() * size[0] * 0.5 + self.cos.abs() * size[1] * 0.5,
+        ];
+        let c = [pos[0] + size[0] * 0.5, pos[1] + size[1] * 0.5];
+        [
+            c[0] - reach[0],
+            c[1] - reach[1],
+            c[0] + reach[0],
+            c[1] + reach[1],
+        ]
+    }
+
+    /// The box `[x0, y0, x1, y1]` the turned box `[min, max]` covers in the
+    /// upright frame.
+    fn undone_bounds(&self, min: [f32; 2], max: [f32; 2]) -> [f32; 4] {
+        [min, [max[0], min[1]], [min[0], max[1]], max]
+            .map(|p| self.undo(p))
+            .iter()
+            .fold(
+                [
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                ],
+                |r, p| {
+                    [
+                        r[0].min(p[0]),
+                        r[1].min(p[1]),
+                        r[2].max(p[0]),
+                        r[3].max(p[1]),
+                    ]
+                },
+            )
+    }
+}
+
+/// Whether `p` lies in `[pos, pos + size)`.
+#[inline]
+fn inside(p: [f32; 2], pos: [f32; 2], size: [f32; 2]) -> bool {
+    p[0] >= pos[0] && p[1] >= pos[1] && p[0] < pos[0] + size[0] && p[1] < pos[1] + size[1]
 }
 
 /// A destination rect mapped onto a uv sub-rect.

@@ -192,9 +192,15 @@ impl Map {
                 rect: self.rect(q.rect),
                 ..*q
             }),
+            // A mirror reverses which way a turn goes.
             Primitive::Image(image) => Primitive::Image(ImageDraw {
                 rect: self.rect(image.rect),
                 mask: None,
+                turn: if self.sx * self.sy < 0.0 {
+                    -image.turn
+                } else {
+                    image.turn
+                },
                 ..*image
             }),
             Primitive::Gradient(g) => {

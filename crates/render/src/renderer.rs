@@ -618,7 +618,7 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
                     h: (line.p1.y - line.p0.y).abs() + 2.0 * reach,
                 })
             }
-            Primitive::Image(image) => Some(image.rect),
+            Primitive::Image(image) => Some(image.bounds()),
             Primitive::AnalyticShadow(shadow) => {
                 analytic_shadow = true;
                 let inst = shadow.to_instance();
@@ -6510,6 +6510,88 @@ mod tests {
         };
         tinted.tint.a = 0.5;
         assert_eq!(top(&mut gpu, &[Primitive::Image(tinted)]), None);
+        let Primitive::Image(mut turned) = image(texture) else {
+            unreachable!()
+        };
+        turned.turn = 0.5;
+        assert_eq!(top(&mut gpu, &[Primitive::Image(turned)]), None);
+    }
+
+    #[test]
+    fn a_turned_image_draws_turned_about_its_centre() {
+        use viso_gpu::{FilterMode, SamplerDesc, TextureDesc, TextureFormat};
+        let mut gpu = testing::Gpu::new();
+        // Two texels: red on the left, blue on the right.
+        let texture = gpu.gpu.create_texture(&TextureDesc {
+            width: 2,
+            height: 1,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: false,
+            label: "halves",
+        });
+        gpu.gpu
+            .write_texture(texture, 0, 0, 2, 1, &[0, 0, 255, 255, 255, 0, 0, 255]);
+        let draw = |turn: f32| {
+            Primitive::Image(ImageDraw {
+                sampler: SamplerDesc {
+                    filter: FilterMode::Nearest,
+                    ..SamplerDesc::LINEAR_CLAMP
+                },
+                turn,
+                ..ImageDraw::new(Rect::new(40.0, 50.0, 40.0, 20.0), texture)
+            })
+        };
+        let size = testing::SIZE as usize;
+        // Which half of the texture pixel `(x, y)` shows: `r`, `b`, or `-`
+        // for none of the image.
+        let shows = |pixels: &[u8], x: usize, y: usize| {
+            let at = (y * size + x) * 4;
+            match (pixels[at + 2], pixels[at]) {
+                (255, 0) => 'r',
+                (0, 255) => 'b',
+                (0, 0) => '-',
+                other => panic!("({x}, {y}) is {other:?}"),
+            }
+        };
+        let covered = |pixels: &[u8]| {
+            let (mut min, mut max) = ([usize::MAX; 2], [0; 2]);
+            for y in 0..size {
+                for x in 0..size {
+                    if shows(pixels, x, y) != '-' {
+                        min = [min[0].min(x), min[1].min(y)];
+                        max = [max[0].max(x + 1), max[1].max(y + 1)];
+                    }
+                }
+            }
+            [min[0], min[1], max[0], max[1]]
+        };
+
+        gpu.upload(&[draw(0.0)]);
+        let upright = gpu.present();
+        assert_eq!(covered(&upright), [40, 50, 80, 70]);
+        assert_eq!(shows(&upright, 45, 60), 'r');
+        assert_eq!(shows(&upright, 75, 60), 'b');
+
+        // A quarter turn clockwise stands it on end about (60, 60), its
+        // right edge at the bottom.
+        gpu.upload(&[draw(std::f32::consts::FRAC_PI_2)]);
+        let quarter = gpu.present();
+        assert_eq!(covered(&quarter), [50, 40, 70, 80]);
+        assert_eq!(shows(&quarter, 60, 45), 'r');
+        assert_eq!(shows(&quarter, 60, 75), 'b');
+        assert_eq!(shows(&quarter, 45, 60), '-');
+        assert_eq!(shows(&quarter, 75, 60), '-');
+
+        // A half turn swaps the halves in place.
+        gpu.upload(&[draw(std::f32::consts::PI)]);
+        let half = gpu.present();
+        assert_eq!(covered(&half), [40, 50, 80, 70]);
+        assert_eq!(shows(&half, 45, 60), 'b');
+        assert_eq!(shows(&half, 75, 60), 'r');
+
+        // Turned back upright, it draws exactly what it drew before.
+        gpu.upload(&[draw(0.0)]);
+        assert!(gpu.present() == upright);
     }
 
     /// Build a renderer over a headless surface, run `upload`, and return the

@@ -298,6 +298,7 @@ fn image(rect: Rect, uv: Rect, sheet: &Sprite, texture: TextureId) -> Primitive 
         texture,
         sampler: SHEET,
         mask: None,
+        turn: 0.0,
     })
 }
 

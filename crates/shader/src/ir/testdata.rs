@@ -169,6 +169,7 @@ struct InstanceIn {
     packed_float2 mask_pos;
     packed_float2 mask_size;
     packed_float4 mask_radius;
+    packed_float2 turn;
 };
 
 struct Uniforms {
@@ -213,8 +214,15 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     float2 size = float2(inst.rect_size);
     float2 pixel = pos + corner * size;
 
+    // Turned about the rect's centre by (cos, sin), as a step off the upright
+    // corner, so an upright draw (1, 0) lands on exactly that corner.
+    float2 turn = float2(inst.turn);
+    float2 off = pixel - (pos + size * 0.5);
+    float2 turned = pixel + float2(off.x * (turn.x - 1.0) - off.y * turn.y,
+                                   off.x * turn.y + off.y * (turn.x - 1.0));
+
     float2 vp = float2(u.viewport);
-    float2 at = float2(u.axis_x) * pixel.x + float2(u.axis_y) * pixel.y + float2(u.shift);
+    float2 at = float2(u.axis_x) * turned.x + float2(u.axis_y) * turned.y + float2(u.shift);
     float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
                         1.0 - at.y / vp.y * 2.0);
 

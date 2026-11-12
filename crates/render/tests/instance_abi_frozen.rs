@@ -130,7 +130,7 @@ fn shadow_instance_layout_is_frozen() {
 
 #[test]
 fn image_instance_layout_is_frozen() {
-    assert_eq!(size_of::<ImageInstance>(), 80, "ImageInstance stride");
+    assert_eq!(size_of::<ImageInstance>(), 88, "ImageInstance stride");
     assert_eq!(align_of::<ImageInstance>(), 4, "ImageInstance align");
     assert_eq!(offset_of!(ImageInstance, rect_pos), 0);
     assert_eq!(offset_of!(ImageInstance, rect_size), 8);
@@ -140,6 +140,7 @@ fn image_instance_layout_is_frozen() {
     assert_eq!(offset_of!(ImageInstance, mask_pos), 48);
     assert_eq!(offset_of!(ImageInstance, mask_size), 56);
     assert_eq!(offset_of!(ImageInstance, mask_radius), 64);
+    assert_eq!(offset_of!(ImageInstance, turn), 80);
 }
 
 #[test]

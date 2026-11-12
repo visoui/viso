@@ -157,6 +157,7 @@ pub(crate) fn paint_text_shadows(
                         texture: *color_atlas,
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
+                        turn: 0.0,
                     }));
                 }
             }

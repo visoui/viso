@@ -193,6 +193,7 @@ fn every_shape_has_its_own_primitive() {
             texture: image,
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
+            turn: 0.0,
         }),
         // Text.
         Primitive::GlyphRun(GlyphRunDraw {

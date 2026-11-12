@@ -157,12 +157,7 @@ impl Instance {
         if fold < 1.0 {
             inst.color[3] *= fold;
         }
-        let world = Rect {
-            x: inst.rect_pos[0],
-            y: inst.rect_pos[1],
-            w: inst.rect_size[0],
-            h: inst.rect_size[1],
-        };
+        let world = inst.bounds();
         let source = ImageSource {
             texture: image.texture,
             sampler: image.sampler,

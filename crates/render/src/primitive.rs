@@ -1073,7 +1073,15 @@ pub struct ImageDraw {
     pub sampler: SamplerDesc,
     /// The rounded rectangle the image is masked to: a box's rounded corners
     /// over the image it shows. `None` draws the whole `rect`.
+    ///
+    /// The mask is laid out in the image's own frame: a turned image carries
+    /// its mask round with it.
     pub mask: Option<RoundMask>,
+    /// How far the image is turned about the centre of `rect`, in radians;
+    /// `0` draws it upright. A positive turn is clockwise on screen (y grows
+    /// down): a quarter turn `π/2` carries the rect's right edge to its
+    /// bottom. `uv` stays fixed to the rect, so the texture turns with it.
+    pub turn: f32,
 }
 
 impl ImageDraw {
@@ -1097,6 +1105,7 @@ impl ImageDraw {
             texture,
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
+            turn: 0.0,
         }
     }
 
@@ -1108,9 +1117,45 @@ impl ImageDraw {
             uv_pos: [self.uv.x, self.uv.y],
             uv_size: [self.uv.w, self.uv.h],
             color: [self.tint.r, self.tint.g, self.tint.b, self.tint.a],
+            turn: turn_of(self.turn),
             ..ImageInstance::UNMASKED
         }
         .masked(self.mask)
+    }
+
+    /// The axis-aligned box the image covers, in points: `rect`, or where it
+    /// is turned, the box around the turned rect.
+    pub fn bounds(&self) -> Rect {
+        turned_bounds(self.rect, turn_of(self.turn))
+    }
+}
+
+/// `(cos, sin)` of a turn of `radians`; exactly `[1, 0]` for none.
+fn turn_of(radians: f32) -> [f32; 2] {
+    if radians == 0.0 {
+        return [1.0, 0.0];
+    }
+    let (sin, cos) = radians.sin_cos();
+    [cos, sin]
+}
+
+/// The axis-aligned box around `rect` turned by `(cos, sin)` about its
+/// centre; `rect` itself, bit for bit, when unturned.
+fn turned_bounds(rect: Rect, [cos, sin]: [f32; 2]) -> Rect {
+    if cos == 1.0 && sin == 0.0 {
+        return rect;
+    }
+    let half = [rect.w * 0.5, rect.h * 0.5];
+    let center = [rect.x + half[0], rect.y + half[1]];
+    let reach = [
+        cos.abs() * half[0].abs() + sin.abs() * half[1].abs(),
+        sin.abs() * half[0].abs() + cos.abs() * half[1].abs(),
+    ];
+    Rect {
+        x: center[0] - reach[0],
+        y: center[1] - reach[1],
+        w: 2.0 * reach[0],
+        h: 2.0 * reach[1],
     }
 }
 
@@ -1324,6 +1369,7 @@ impl ImageRect {
             texture: self.texture,
             sampler: self.sampler,
             mask: None,
+            turn: 0.0,
         }
     }
 }
@@ -1563,6 +1609,7 @@ impl TiledImage {
                 texture: self.texture,
                 sampler: self.sampler,
                 mask: None,
+                turn: 0.0,
             }];
         }
 
@@ -1606,6 +1653,7 @@ impl TiledImage {
                     texture: self.texture,
                     sampler: self.sampler,
                     mask: None,
+                    turn: 0.0,
                 });
             }
         }
@@ -2543,6 +2591,10 @@ pub struct ImageInstance {
     /// The mask's corner radii (left-top, right-top, right-bottom,
     /// left-bottom); all `0` draws unmasked.
     pub mask_radius: [f32; 4],
+    /// `(cos, sin)` of the turn about the rect's centre, clockwise on screen
+    /// for a positive sine; `[1, 0]` draws it upright. The mask sits in the
+    /// rect's unturned frame.
+    pub turn: [f32; 2],
 }
 
 impl ImageInstance {
@@ -2567,7 +2619,22 @@ impl ImageInstance {
         mask_pos: [0.0; 2],
         mask_size: [0.0; 2],
         mask_radius: [0.0; 4],
+        turn: [1.0, 0.0],
     };
+
+    /// The axis-aligned box the draw covers, in points: its rect, or where it
+    /// is turned, the box around the turned rect.
+    pub fn bounds(&self) -> Rect {
+        turned_bounds(
+            Rect {
+                x: self.rect_pos[0],
+                y: self.rect_pos[1],
+                w: self.rect_size[0],
+                h: self.rect_size[1],
+            },
+            self.turn,
+        )
+    }
 
     /// This draw masked to `mask`, or unmasked for `None` or sharp corners
     /// — a sharp box masks nothing a clip does not already.
@@ -4346,6 +4413,7 @@ mod tests {
             texture: TextureId::new(0),
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
+            turn: 0.0,
         };
         let inst = img.to_instance();
         assert_eq!(inst.rect_pos, [10.0, 20.0]);
@@ -4353,6 +4421,28 @@ mod tests {
         assert_eq!(inst.uv_pos, [0.25, 0.5]);
         assert_eq!(inst.uv_size, [0.25, 0.5]);
         assert_eq!(inst.color, [1.0, 0.5, 0.25, 0.8]);
+    }
+
+    #[test]
+    fn a_turned_image_bounds_its_turned_rect() {
+        let rect = Rect::new(40.0, 50.0, 40.0, 20.0);
+        let upright = ImageDraw::new(rect, TextureId::new(0));
+        assert_eq!(upright.to_instance().turn, [1.0, 0.0]);
+        assert_eq!(upright.bounds(), rect);
+        assert_eq!(upright.to_instance().bounds(), rect);
+        let quarter = ImageDraw {
+            turn: core::f32::consts::FRAC_PI_2,
+            ..upright
+        };
+        let [cos, sin] = quarter.to_instance().turn;
+        assert!(cos.abs() < 1e-6 && sin == 1.0);
+        let b = quarter.bounds();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(
+            near(b.x, 50.0) && near(b.y, 40.0) && near(b.w, 20.0) && near(b.h, 40.0),
+            "{b:?}"
+        );
+        assert_eq!(quarter.to_instance().bounds(), b);
     }
 
     #[test]

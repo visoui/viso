@@ -928,6 +928,7 @@ pub(crate) fn paint_content(
                         texture: *color_atlas,
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
+                        turn: 0.0,
                     }));
                 }
             }
@@ -942,6 +943,7 @@ pub(crate) fn paint_content(
                 texture: *texture,
                 sampler: SamplerDesc::LINEAR_CLAMP,
                 mask,
+                turn: 0.0,
             }));
         }
         Content::Path {
@@ -1094,6 +1096,7 @@ pub(crate) fn paint_asset(
                     SamplerDesc::LINEAR_CLAMP
                 },
                 mask,
+                turn: 0.0,
             }));
         }
         AssetDraw::Vector(scene) => {
