@@ -63,6 +63,7 @@ mod fork;
 mod geometry;
 mod handle;
 pub(crate) mod nav;
+pub(crate) mod origin;
 mod query;
 mod records;
 mod shape;
@@ -981,6 +982,7 @@ pub(crate) struct Ids {
     pub(crate) nav: ComponentId,
     pub(crate) sprite: ComponentId,
     pub(crate) static_cells: ResourceId,
+    pub(crate) origin: ResourceId,
 }
 
 impl Ids {
@@ -1032,6 +1034,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         facing,
         parent: c(s.register::<Parent>()),
         static_cells: ResourceId(0),
+        origin: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
         joint: ComponentId(0),
@@ -1070,6 +1073,12 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     // one saves no paths.
     s.register_resource::<nav::Paths>();
     s.insert_resource(Contacts::default());
+    // After the others, so their ids stay as they were; it saves nothing
+    // while the origin never moved.
+    let ids = Ids {
+        origin: s.register_resource::<origin::Origin>(),
+        ..ids
+    };
     (s, ids)
 }
 
@@ -1979,6 +1988,8 @@ impl GameWorld {
     /// older than the slowest reader's last run are dropped.
     pub(super) fn begin_tick(&self, tick: u64) {
         self.tick.set(tick);
+        // Before the frame's start is taken: it moves with the rest.
+        self.rebase_tick();
         self.phase.set(FIXED_PHASE);
         let mut store = self.store.borrow_mut();
         store.drop_events_before(Stamp::at(tick.saturating_sub(self.event_ticks.get()), 0, 0));
@@ -3014,7 +3025,7 @@ const fn world_view(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_none()
 }
 
-pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
+pub(super) static GAME_WORLD_METHODS: [NativeFunction; 26] = [
     query::QUERY,
     records::RECORD_METHODS[0],
     records::RECORD_METHODS[1],
@@ -3095,6 +3106,30 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
     world(
         viso_behavior::native!(action "random_range" |_cx, this: Obj<GameWorld>, low: i64, high: i64| -> i64 {
             this.random_range(low, high)
+        }),
+    ),
+    world_view(
+        viso_behavior::native!(fn "origin" |_cx, this: Obj<GameWorld>| -> Vec3 {
+            Ok(this.origin())
+        }),
+    ),
+    world_view(
+        viso_behavior::native!(fn "shifted" |_cx, this: Obj<GameWorld>| -> Vec3 {
+            Ok(this.shifted())
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "rebase" |_cx, this: Obj<GameWorld>, x: i64, z: i64| -> () {
+            let cell = |v: i64| {
+                i32::try_from(v).map_err(|_| NativeError::new(format!("{v} cells is past the grid")))
+            };
+            this.rebase((cell(x)?, cell(z)?))
+        }),
+    ),
+    world(
+        viso_behavior::native!(action "recentre" |_cx, this: Obj<GameWorld>, at: Vec3, within: i64| -> bool {
+            let within = u32::try_from(within.max(0)).unwrap_or(u32::MAX);
+            this.recentre(at, within)
         }),
     ),
 ];

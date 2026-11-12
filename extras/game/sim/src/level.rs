@@ -324,6 +324,31 @@ impl TileLayer {
 }
 
 impl StaticCell {
+    /// The cell moved by `by`: every box, scattered copy, height tile and
+    /// tilemap.
+    pub fn shifted(&self, by: [f32; 3]) -> StaticCell {
+        let add = |p: [f32; 3]| [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
+        let mut cell = self.clone();
+        for b in &mut cell.boxes {
+            b.at = add(b.at);
+        }
+        for batch in &mut cell.scatter {
+            for item in &mut batch.items {
+                item.at = add(item.at);
+            }
+        }
+        for tile in &mut cell.terrain {
+            tile.origin = [tile.origin[0] + by[0], tile.origin[1] + by[2]];
+            if by[1] != 0.0 {
+                tile.heights.iter_mut().for_each(|h| *h += by[1]);
+            }
+        }
+        for layer in &mut cell.tiles {
+            layer.corner = add(layer.corner);
+        }
+        cell
+    }
+
     /// The nav tiles of this cell alone, for the default agent: what a bake
     /// keeps with it, for a world it is resident in to take
     /// ([`GameWorld::offer_nav`](crate::GameWorld::offer_nav)).

@@ -84,6 +84,16 @@ pub trait Physics: fmt::Debug {
     /// replaced (a restore, another engine), so the next sync reads them all.
     fn reset(&mut self);
 
+    /// The world's origin moved: every body and static cell stands `by`
+    /// from where it stood, each static cell's content hash renamed as
+    /// `cells` pairs them (old, new). By default it forgets what it read,
+    /// as [`reset`](Self::reset); an engine that keeps contacts or sleep
+    /// moves its own state instead.
+    fn rebase(&mut self, by: [f32; 3], cells: &[(u64, u64)]) {
+        let _ = (by, cells);
+        self.reset();
+    }
+
     /// What it keeps between steps, for a snapshot to restore; `None` when it
     /// cannot be saved, which makes the snapshot degraded.
     fn save(&self) -> Option<Vec<u8>> {

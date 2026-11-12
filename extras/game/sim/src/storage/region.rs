@@ -16,7 +16,7 @@ use super::Stamp;
 pub const NO_REGION: u32 = 0;
 
 /// The cells one axis reaches each way from the origin.
-const REACH: i32 = 32767;
+pub(crate) const REACH: i32 = 32767;
 
 /// How a store groups rows by position.
 #[derive(Debug, Clone, Copy, PartialEq)]

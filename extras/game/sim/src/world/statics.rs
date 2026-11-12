@@ -331,8 +331,13 @@ impl GameWorld {
         self.hold_static_hashed(hash, data);
     }
 
+    /// The data of the cell whose content hash is `hash`, if held.
+    pub(super) fn static_data(&self, hash: u64) -> Option<Arc<StaticCell>> {
+        self.statics.borrow().cells.get(&hash).cloned()
+    }
+
     /// `data`'s hash, counted.
-    fn hash_static(&self, data: &StaticCell) -> u64 {
+    pub(super) fn hash_static(&self, data: &StaticCell) -> u64 {
         self.statics.borrow_mut().hashed += 1;
         data.hash()
     }

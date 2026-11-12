@@ -1666,6 +1666,48 @@ impl Physics for Rigid {
         self.cells_epoch = None;
     }
 
+    /// Moves every body, static cell and character by `by`, keeping their
+    /// contacts, warm starts and sleep: the step goes on as if nothing
+    /// moved.
+    fn rebase(&mut self, by: [f32; 3], cells: &[(u64, u64)]) {
+        if self.since.is_none() {
+            // Nothing read yet: the next sync reads it all where it now is.
+            return;
+        }
+        let add = |p: [f32; 3]| [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
+        let world = &mut self.world;
+        let mut place = |body: BodyId| {
+            let xf = body_get_transform(world, body);
+            body_set_transform(world, body, v3(add(arr(xf.p))), xf.q);
+        };
+        for e in self.entries.iter_mut().flatten() {
+            place(e.body);
+            e.at = add(e.at.map(f32::from_bits)).map(f32::to_bits);
+            e.pos = add(e.pos);
+            if let Some((_, at)) = &mut e.ground {
+                *at = add(*at);
+            }
+        }
+        for cell in &mut self.cells {
+            place(cell.body);
+            if let Some(&(_, new)) = cells.iter().find(|&&(old, _)| old == cell.hash) {
+                cell.hash = new;
+            }
+        }
+        if let Some(anchor) = self.anchor {
+            place(anchor);
+        }
+        for (_, target) in &mut self.targets {
+            target.p = v3(add(arr(target.p)));
+        }
+        let mut ways = self.one_ways.write().expect("one-way shapes");
+        for (_, way) in &mut ways.shapes {
+            if !way.moving {
+                way.top += way.up[0] * by[0] + way.up[1] * by[1] + way.up[2] * by[2];
+            }
+        }
+    }
+
     fn save(&self) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         crate::save::write(&self.world, self.parts(), &mut out);

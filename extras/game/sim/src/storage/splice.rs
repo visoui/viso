@@ -82,6 +82,17 @@ impl Store {
     /// If the image does not fit: its records would be read by the wrong
     /// layouts.
     pub fn splice(&mut self, image: &Store) -> u32 {
+        self.splice_mapped(image, &|region| region)
+    }
+
+    /// [`splice`](Self::splice), each of the image's tables into the region
+    /// `region` maps its own to: an image of other coordinates spliced into
+    /// a world's.
+    ///
+    /// # Panics
+    ///
+    /// As [`splice`](Self::splice).
+    pub fn splice_mapped(&mut self, image: &Store, region: &dyn Fn(u32) -> u32) -> u32 {
         assert!(
             self.fits(image),
             "an image spliced into a store of other component layouts"
@@ -96,7 +107,7 @@ impl Store {
                 told.remap_rows(*c, remap);
             }
             told.registry = self.registry.clone();
-            return self.splice(&told);
+            return self.splice_mapped(&told, region);
         }
         let stamp = self.stamp;
         let mut map = alloc::vec![NOBODY; image.directory.slot_count() as usize];
@@ -108,7 +119,7 @@ impl Store {
             }
             self.set.clear();
             self.set.extend_from_slice(&table.meta.components);
-            let t = self.table_for_set(table.meta.region);
+            let t = self.table_for_set(region(table.meta.region));
             let first = self.tables[t as usize].len();
             let mut k = first;
             for p in 0..table.pages() {
@@ -141,6 +152,16 @@ impl Store {
             table.append(&pool, from, &ids, stamp, &fields, &to);
         }
         rows
+    }
+
+    /// A copy of this image with each table in the region `region` maps its
+    /// own to.
+    pub fn relabelled(&self, region: &dyn Fn(u32) -> u32) -> Store {
+        let mut out = Store::new_like(self);
+        out.grid = self.grid;
+        out.stamp = self.stamp;
+        out.splice_mapped(self, region);
+        out
     }
 
     /// Takes the rows of `region` (of every region for `None`) out of this

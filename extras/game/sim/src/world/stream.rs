@@ -873,16 +873,18 @@ impl GameWorld {
         }
         *self.stream.borrow_mut() = Some(streamer);
         let tick = self.tick.get();
+        // In the level's coordinates, which an origin moved off.
+        let anchor = (anchor + self.origin()).to_array();
         self.store.borrow_mut().insert_resource(Streamed {
             level: level.hash(),
-            anchor: anchor.to_array(),
+            anchor,
             ..Streamed::default()
         });
         // The entities of no cell are always resident.
         if let Some(i) = level.cells.iter().position(|c| c.cell.is_none()) {
             let source = Source::Baked(level.clone(), i);
             let image = decode(&self.store.borrow().shell(), &source, None);
-            self.store.borrow_mut().splice(&image);
+            self.splice_level_image(&image);
         }
         self.stream_step(tick, true);
         // Loading the start is no stall of a tick.
@@ -1119,11 +1121,13 @@ impl GameWorld {
             self.splice_cell(st, &mut state, cell);
         }
 
+        // The foci in the level's coordinates.
+        let origin = self.origin();
         let mut foci: Vec<[f32; 2]> = self
             .tagged(st.config.focus)
             .into_iter()
             .filter_map(|id| self.position(id))
-            .map(|p| [p.x, p.z])
+            .map(|p| [p.x + origin.x, p.z + origin.z])
             .collect();
         if foci.is_empty() {
             foci.push([state.anchor[0], state.anchor[2]]);
@@ -1252,6 +1256,21 @@ impl GameWorld {
         }
     }
 
+    /// Splices `image`, of the level's coordinates, into the world's: moved
+    /// by the origin.
+    fn splice_level_image(&self, image: &Store) {
+        let o = self.origin_cells();
+        if o == (0, 0) {
+            self.store.borrow_mut().splice(image);
+            return;
+        }
+        let mut moved = image.clone();
+        super::origin::shift_rows(&mut moved, -self.origin());
+        self.store
+            .borrow_mut()
+            .splice_mapped(&moved, &|r| super::origin::region_after(r, o));
+    }
+
     /// Splices cell `cell`'s image, and makes its static cell resident.
     fn splice_cell(&self, st: &mut Streamer, state: &mut Streamed, cell: StreamCell) {
         state.pending.retain(|&(c, _)| c != cell);
@@ -1275,7 +1294,7 @@ impl GameWorld {
             let bytes = Source::Bytes(Arc::new(image.encode_rows()));
             decode(&self.store.borrow().shell(), &bytes, None)
         };
-        self.store.borrow_mut().splice(&image);
+        self.splice_level_image(&image);
         st.stream_bytes += image.bytes() as u64;
         let i = st.cells[&cell];
         let removed = state
@@ -1283,9 +1302,17 @@ impl GameWorld {
             .map(|d| d.removed.clone())
             .unwrap_or_default();
         if !st.statics[i].is_empty() {
-            let key = Some(cell);
-            self.load_static(key, st.statics[i].clone());
-            self.offer_nav(key, &st.level.cells[i].nav);
+            let o = self.origin_cells();
+            let key = Some((cell.0 - o.0, cell.1 - o.1));
+            if o == (0, 0) {
+                self.load_static(key, st.statics[i].clone());
+                self.offer_nav(key, &st.level.cells[i].nav);
+            } else {
+                // Its tiles were baked where it stood: the server builds
+                // them where it stands now.
+                let by = (-self.origin()).to_array();
+                self.load_static(key, Arc::new(st.statics[i].shifted(by)));
+            }
             if !removed.is_empty() {
                 self.write_static_cells(|cells| {
                     if let Ok(c) = cells.at(key) {
@@ -1315,9 +1342,15 @@ impl GameWorld {
         level: &Level,
         cells: &BTreeMap<StreamCell, usize>,
     ) {
-        let region = RegionGrid::region(cell.0, cell.1);
-        let image = self.store.borrow_mut().take_rows(Some(region));
-        let key = Some(cell);
+        let o = self.origin_cells();
+        let region = RegionGrid::region(cell.0 - o.0, cell.1 - o.1);
+        let mut image = self.store.borrow_mut().take_rows(Some(region));
+        if o != (0, 0) {
+            // Back in the level's coordinates, as its bake is.
+            super::origin::shift_rows(&mut image, self.origin());
+            image = image.relabelled(&|r| super::origin::region_after(r, (-o.0, -o.1)));
+        }
+        let key = Some((cell.0 - o.0, cell.1 - o.1));
         let removed = self.removed_of(key);
         self.unload_static(key);
         self.withdraw_nav(key);

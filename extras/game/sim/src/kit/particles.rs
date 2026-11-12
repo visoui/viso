@@ -200,6 +200,13 @@ impl Default for Particles {
 
 impl Particles {
     /// Spawns `count` particles of `kind` at `at`.
+    /// Moves every particle by `by`.
+    pub(super) fn shift(&mut self, by: [f32; 3]) {
+        for p in &mut self.points {
+            p.pos = [p.pos[0] + by[0], p.pos[1] + by[1], p.pos[2] + by[2]];
+        }
+    }
+
     pub(super) fn burst(&mut self, kind: Particle, at: [f32; 3], count: i64) {
         let count = count.clamp(0, i64::from(MAX_BURST)) as u32;
         if at.iter().all(|c| c.is_finite()) {

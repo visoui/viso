@@ -196,6 +196,16 @@ impl Steer {
 pub(crate) struct Routes(pub(crate) Vec<Arc<[[f32; 3]]>>);
 
 impl Routes {
+    /// Moves every route by `by`.
+    pub(crate) fn shift(&mut self, by: [f32; 3]) {
+        for route in &mut self.0 {
+            *route = route
+                .iter()
+                .map(|&p| crate::world::origin::moved(p, by))
+                .collect();
+        }
+    }
+
     /// The index of `route` if held.
     pub(crate) fn find(&self, route: &Arc<[[f32; 3]]>) -> Option<u32> {
         let same = |r: &Arc<[[f32; 3]]>| Arc::ptr_eq(r, route) || **r == **route;

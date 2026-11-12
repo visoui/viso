@@ -173,6 +173,17 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Moves where it is, and a fixed rig's eye and look, by `by`.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        let by = by.to_array();
+        let add = |p: &mut [f32; 3]| *p = core::array::from_fn(|i| p[i] + by[i]);
+        add(&mut self.pivot);
+        if let Some(rig) = &mut self.rig {
+            add(&mut rig.eye);
+            add(&mut rig.look);
+        }
+    }
+
     /// Follows `rig` from now on, easing over from where the camera is.
     pub fn set(&mut self, rig: CameraRig) {
         self.rig = Some(rig);

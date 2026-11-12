@@ -51,6 +51,11 @@ system Setup implements Startup + FixedUpdate + CollisionListener {
 "#;
 
 fn game() -> Scheduler {
+    game_in(None)
+}
+
+/// The game, its world in cells of `cell` metres when given.
+fn game_in(cell: Option<f32>) -> Scheduler {
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
@@ -61,7 +66,8 @@ fn game() -> Scheduler {
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("bytecode");
-    let module = Rc::new(module.with_tick_rate(60).expect("a tick rate"));
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    let module = Rc::new(module.with_cell_size(cell.and_then(viso_behavior::CellSize::new)));
     let mut vm = Vm::new(module, Budget::default());
     vm.link(&viso_game::natives(), &[]).expect("link");
     Scheduler::with_physics(vm, 7, Box::new(Rigid::new())).expect("a game")
@@ -333,4 +339,29 @@ fn two_characters_meet_once_and_do_not_pass() {
     // Pressed together, side by side, neither through the other.
     let (a, b) = (at(&game, ids[0])[0], at(&game, ids[1])[0]);
     assert!(a < b, "{a} {b}");
+}
+
+#[test]
+fn a_rebase_moves_every_body_and_the_run_goes_on_as_it_would_have() {
+    let mut plain = game_in(Some(32.0));
+    let mut moved = game_in(Some(32.0));
+    plain.step(45);
+    moved.step(45);
+    // Between ticks, past the stack's fall and the push, before the walk.
+    moved.world().rebase((2, -1)).expect("a rebase");
+    plain.step(155);
+    moved.step(155);
+    let origin = moved.world().origin().to_array();
+    assert_eq!(origin, [64.0, 0.0, -32.0]);
+    for (&a, &b) in spawned(&plain).iter().zip(&spawned(&moved)) {
+        let (a, b) = (at(&plain, a), at(&moved, b));
+        for k in 0..3 {
+            assert!(
+                (a[k] - (b[k] + origin[k])).abs() < 1e-3,
+                "{a:?} against {b:?}"
+            );
+        }
+    }
+    // The contacts went on: none began again.
+    assert_eq!(state(&moved, "touched").as_int(), Some(1));
 }

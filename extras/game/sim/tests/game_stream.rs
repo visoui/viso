@@ -571,3 +571,86 @@ fn a_rollback_to_before_a_level_reload_streams_on_from_the_new_bake() {
     game.step(30);
     assert!(game.faults().is_empty(), "{:?}", game.faults());
 }
+
+/// The walker of [`WALKER`], the origin brought to its cell whenever it is
+/// more than a cell away.
+const RECENTRED: &str = r#"
+import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle, GameTag};
+import viso::math::Vec3F32;
+
+system Walk implements Startup + FixedUpdate {
+    action startup(cx: GameStart) {
+        cx.spawn(Bundle::player().at(Vec3F32::new(4.0f32, 0.9f32, 16.0f32)).tag(GameTag::player));
+    }
+
+    action fixed_update(frame: FixedFrame) {
+        for id in frame.world.tagged(GameTag::player) {
+            let at = frame.world.position(id);
+            frame.physics.teleport(id, Vec3F32::new(at.x + 2.0f32, 0.9f32, at.z));
+            let _asked = frame.world.recentre(at, 1);
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_world_whose_origin_follows_the_walker_streams_the_cells_it_would_at_the_origin() {
+    let level = baked(30);
+    let mut plain = game(&level, config(0));
+    let mut moved = game_of(RECENTRED, &level, config(0));
+    let streamed = |game: &Scheduler| {
+        let store = game.world().store();
+        let s = store.resource::<Streamed>().expect("streaming").clone();
+        // A cell taken out under a moved origin no longer hashes as baked:
+        // it stays dormant, which only costs what it holds.
+        s.resident().to_vec()
+    };
+    for _ in 0..40 {
+        plain.step(10);
+        moved.step(10);
+        let origin = moved.world().origin();
+        assert_eq!(walker_x(&moved) + origin.x, walker_x(&plain));
+        assert_eq!(streamed(&moved), streamed(&plain));
+        assert_eq!(
+            moved.world().entities().len(),
+            plain.world().entities().len()
+        );
+        // The static cells are the same, each renumbered and moved.
+        let cells = |game: &Scheduler| {
+            let mut boxes: Vec<[i64; 3]> = game
+                .world()
+                .static_cells()
+                .into_iter()
+                .flat_map(|(_, _, data)| data.expect("held").boxes.clone())
+                .map(|b| b.at.map(|v| v as i64))
+                .collect();
+            boxes.sort_unstable();
+            boxes
+        };
+        let shifted: Vec<[i64; 3]> = {
+            let mut b: Vec<[i64; 3]> = cells(&moved)
+                .into_iter()
+                .map(|[x, y, z]| [x + origin.x as i64, y, z + origin.z as i64])
+                .collect();
+            b.sort_unstable();
+            b
+        };
+        assert_eq!(shifted, cells(&plain));
+    }
+    let origin = moved.world().origin();
+    assert!(origin.x >= 10.0 * CELL, "{origin:?}");
+    // Near the origin, wherever along the strip it is.
+    assert!(walker_x(&moved).abs() < 2.0 * CELL, "{}", walker_x(&moved));
+}
+
+#[test]
+fn a_rollback_across_a_rebase_replays_the_same_world() {
+    let level = baked(24);
+    let mut game = game_of(RECENTRED, &level, config(2));
+    game.step(30);
+    let snapshot = game.snapshot();
+    let ahead = walk(&mut game, 200, 10);
+    assert_ne!(game.world().origin(), Vec3::ZERO);
+    game.restore(&snapshot);
+    assert_eq!(walk(&mut game, 200, 10), ahead);
+}

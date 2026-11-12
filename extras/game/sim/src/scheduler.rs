@@ -1843,7 +1843,7 @@ impl Scheduler {
         let (dt, alpha) = (frame.dt.get() as f32, frame.alpha.get());
         {
             let mut stage = self.stage.borrow_mut();
-            stage.begin_frame();
+            stage.begin_frame(self.world.origin());
             for plugin in &self.plugins {
                 plugin.present(&self.world, &mut stage);
             }

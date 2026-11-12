@@ -383,6 +383,8 @@ pub struct Stage {
     precipitation: Precipitation,
     /// The wind that blows it, in m/s.
     wind: [f32; 3],
+    /// The world's origin its places are measured from.
+    origin: Vec3,
 }
 
 impl Stage {
@@ -1008,10 +1010,43 @@ impl Stage {
         self.tick_shapes.clear();
     }
 
-    /// Before a frame's hooks run.
-    pub(crate) fn begin_frame(&mut self) {
+    /// Before a frame's hooks run, the world's origin at `origin`: what the
+    /// stage holds moves with a rebase.
+    pub(crate) fn begin_frame(&mut self, origin: Vec3) {
         self.frame_shapes.clear();
         self.in_frame = true;
+        if origin != self.origin {
+            self.shift(self.origin - origin);
+            self.origin = origin;
+        }
+    }
+
+    /// Moves every place it holds by `by`: the camera, the particles, the
+    /// sounds yet to be placed, the fixed lights and where the animated
+    /// entities were drawn and aim.
+    fn shift(&mut self, by: Vec3) {
+        self.camera.shift(by);
+        self.particles.shift(by.to_array());
+        for (_, at) in &mut self.points {
+            *at += by;
+        }
+        for l in &mut self.lights {
+            l.light.at += by;
+        }
+        for b in &mut self.bars {
+            b.bar.at += by;
+        }
+        for l in &mut self.labels {
+            l.label.at += by;
+        }
+        for a in &mut self.animators {
+            if let Some(last) = &mut a.last {
+                *last += by;
+            }
+            for aim in &mut a.aims {
+                aim.target += by;
+            }
+        }
     }
 
     /// After a frame's hooks ran: the camera eases and the particles move

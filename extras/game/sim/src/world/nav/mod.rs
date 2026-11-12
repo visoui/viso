@@ -115,6 +115,13 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Moves every path by `by`.
+    pub(crate) fn shift(&mut self, by: [f32; 3]) {
+        for path in self.entries.iter_mut().flatten() {
+            *path = path.iter().map(|&p| super::origin::moved(p, by)).collect();
+        }
+    }
+
     /// Path `id`, if held.
     pub fn get(&self, id: u32) -> Option<&[[f32; 3]]> {
         let e = self.entries.get(id.checked_sub(1)? as usize)?;
@@ -321,6 +328,18 @@ pub(crate) struct NavIds {
 }
 
 impl NavCache {
+    /// Forgets everything read from the world but the agent's shape and the
+    /// counts: after a rebase every tile, solid and offer stood elsewhere.
+    pub(crate) fn rebased(&mut self) {
+        let shape = core::mem::take(&mut self.shape);
+        let stats = self.stats;
+        *self = NavCache {
+            shape,
+            stats,
+            ..NavCache::default()
+        };
+    }
+
     pub(crate) fn stats(&self) -> NavStats {
         NavStats {
             tiles: self.tiles.len(),
