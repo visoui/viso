@@ -532,6 +532,8 @@ fn lighting(flat: bool, air: Option<Atmosphere>) -> (Lighting, LinearStraight) {
         fog: air.fog,
         fog_density: air.density,
         fog_start: air.start,
+        fog_falloff: air.falloff,
+        fog_height: air.height,
         ..Lighting::default()
     };
     let sky = air.sky;

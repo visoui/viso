@@ -19,13 +19,17 @@ pub const MAX_REACH: f32 = 100.0;
 
 /// How the air looks: the colour the fog fades to, its density per metre
 /// and the distance from the eye it starts at, and the sky's colour behind
-/// everything. Colours are linear RGB.
+/// everything; and how fast the fog thins with height, per metre up
+/// (`0.0` as thick at every height), thinning from its density at
+/// `height`. Colours are linear RGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Atmosphere {
     pub fog: [f32; 3],
     pub density: f32,
     pub start: f32,
     pub sky: [f32; 3],
+    pub height: f32,
+    pub falloff: f32,
 }
 
 impl Atmosphere {
@@ -37,6 +41,8 @@ impl Atmosphere {
         density: 0.008,
         start: 0.0,
         sky: [0.55, 0.68, 0.85],
+        height: 0.0,
+        falloff: 0.0,
     };
 
     /// `self` when every part is finite and none negative.
@@ -47,12 +53,15 @@ impl Atmosphere {
             && self.density.is_finite()
             && self.density >= 0.0
             && self.start.is_finite()
-            && self.start >= 0.0;
+            && self.start >= 0.0
+            && self.height.is_finite()
+            && self.falloff.is_finite()
+            && self.falloff >= 0.0;
         if fine {
             Ok(self)
         } else {
             Err(NativeError::new(
-                "an atmosphere's colours, density and start are finite and not negative",
+                "an atmosphere's colours, density, start and falloff are finite and not negative, its height finite",
             ))
         }
     }
@@ -62,7 +71,7 @@ impl NativeValue for Atmosphere {
     const TY: SchemaTy = SchemaTy::Value(Atmosphere::PATH);
 
     fn from_value(value: &Value) -> Option<Atmosphere> {
-        let [fog, density, start, sky] = value.fields()? else {
+        let [fog, density, start, sky, height, falloff] = value.fields()? else {
             return None;
         };
         Some(Atmosphere {
@@ -70,6 +79,8 @@ impl NativeValue for Atmosphere {
             density: f32::from_value(density)?,
             start: f32::from_value(start)?,
             sky: Vec3::from_value(sky)?.to_array(),
+            height: f32::from_value(height)?,
+            falloff: f32::from_value(falloff)?,
         })
     }
 
@@ -79,6 +90,8 @@ impl NativeValue for Atmosphere {
             self.density.into_value(),
             self.start.into_value(),
             Vec3::from_array(self.sky).into_value(),
+            self.height.into_value(),
+            self.falloff.into_value(),
         ])
     }
 }
@@ -102,15 +115,27 @@ impl NativeData for Atmosphere {
             name: "sky",
             ty: Vec3::TY,
         },
+        Param {
+            name: "height",
+            ty: f32::TY,
+        },
+        Param {
+            name: "falloff",
+            ty: f32::TY,
+        },
     ];
     const TYPE: NativeType =
         NativeType::record("Atmosphere", Atmosphere::FIELDS, &ATMOSPHERE_METHODS);
 }
 
-pub(super) static ATMOSPHERE_METHODS: [NativeFunction; 2] = [
+pub(super) static ATMOSPHERE_METHODS: [NativeFunction; 3] = [
     viso_behavior::native!(fn "clear" |_cx| -> Atmosphere { Ok(Atmosphere::CLEAR) }).constant(),
     viso_behavior::native!(fn "new" |_cx, fog: Vec3, density: f32, start: f32, sky: Vec3| -> Atmosphere {
-        Atmosphere { fog: fog.to_array(), density, start, sky: sky.to_array() }.checked()
+        Atmosphere { fog: fog.to_array(), density, start, sky: sky.to_array(), height: 0.0, falloff: 0.0 }.checked()
+    })
+    .constant(),
+    viso_behavior::native!(fn "thinning" |_cx, this: Atmosphere, height: f32, falloff: f32| -> Atmosphere {
+        Atmosphere { height, falloff, ..this }.checked()
     })
     .constant(),
 ];

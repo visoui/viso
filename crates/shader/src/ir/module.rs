@@ -4657,7 +4657,20 @@ if (mode.x > 0.5 && float4(u.ambient).w > 0.5) {
     c = untonemap(c);
 }
 float4 fog_color = float4(u.fog);
-float fog = 1.0 - exp(-fog_color.w * max(distance - float4(u.ambient).z, 0.0));
+float fog_start = float4(u.ambient).z;
+float fog_k = float4(u.light_color).w;
+float fog_through = max(distance - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = camera.y + (in.world.y - camera.y) * (min(fog_start, distance) / max(distance, 1e-6));
+    float fog_a = fog_k * (in.world.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
 c = c + (fog_color.xyz - c) * fog;
 
 // Premultiplied linear light: the target's sRGB format encodes it, or a

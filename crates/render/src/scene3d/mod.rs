@@ -242,6 +242,11 @@ pub struct Lighting {
     pub fog_density: f32,
     /// How far from the eye the fog begins: nearer, the air is clear.
     pub fog_start: f32,
+    /// How fast the fog thins with height, per unit up, `0.0` for fog as
+    /// thick at every height; thinning, it is `fog_density` thick at
+    /// `fog_height`, thicker below and thinner above.
+    pub fog_falloff: f32,
+    pub fog_height: f32,
     /// The shadows the light casts.
     pub shadows: Shadows,
     /// How the scene's surfaces occlude the environment's light from each
@@ -263,6 +268,8 @@ impl Default for Lighting {
             fog: [0.62, 0.7, 0.8],
             fog_density: 0.0,
             fog_start: 0.0,
+            fog_falloff: 0.0,
+            fog_height: 0.0,
             shadows: Shadows::default(),
             occlusion: AmbientOcclusion::default(),
         }
@@ -892,11 +899,11 @@ impl SceneFrame {
             view_proj: view_proj.v,
             camera: [c.x, c.y, c.z, l.exposure],
             light_dir: [d[0], d[1], d[2], l.intensity],
-            light_color: [l.color[0], l.color[1], l.color[2], 0.0],
+            light_color: [l.color[0], l.color[1], l.color[2], l.fog_falloff.max(0.0)],
             fog: [l.fog[0], l.fog[1], l.fog[2], l.fog_density],
             ambient: [l.ambient, l.reflections, l.fog_start, 0.0],
             sh: *sh,
-            motion: [self.lag.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            motion: [self.lag.clamp(0.0, 1.0), l.fog_height, 0.0, 0.0],
             ..FrameUniforms::default()
         }
     }

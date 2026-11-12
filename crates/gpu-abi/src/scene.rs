@@ -680,7 +680,8 @@ pub struct FrameUniforms {
     /// The unit direction toward the light; `w` its intensity: a white
     /// diffuse surface facing a light of intensity 1 reflects its color.
     pub light_dir: [f32; 4],
-    /// The light's color, linear.
+    /// The light's color, linear; `w` how fast the fog thins with height,
+    /// per unit up (`0.0`: as thick at every height).
     pub light_color: [f32; 4],
     /// The fog's color, linear, and in `w` its density per unit of distance
     /// (`0.0`: no fog).
@@ -733,7 +734,8 @@ pub struct FrameUniforms {
     pub spot_shadow: [[f32; 4]; SPOT_SHADOWS * 5],
     /// How far behind the latest step the frame draws, in `x`: `0.0` where
     /// the step left everything, `1.0` where it found it. An instance is
-    /// drawn at its place less its `motion` times this.
+    /// drawn at its place less its `motion` times this. In `y`, the height
+    /// a thinning fog is `fog.w` thick at.
     pub motion: [f32; 4],
 }
 

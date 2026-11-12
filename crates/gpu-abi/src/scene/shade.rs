@@ -595,6 +595,32 @@ pub fn shade_motion(
     Some(motion_texel(d, half))
 }
 
+/// How much of a fragment `distance` from the eye, at height `at_y`, the
+/// fog takes, the eye at height `eye_y`: one less the light the air left
+/// between, past the fog's start. A fog that thins with height
+/// (`light_color[3]` above `0.0`) is `fog[3]` thick at height `motion[1]`,
+/// its depth along the ray the integral of that.
+pub fn fog_amount(frame: &FrameUniforms, distance: f32, eye_y: f32, at_y: f32) -> f32 {
+    let (density, start, k) = (frame.fog[3], frame.ambient[2], frame.light_color[3]);
+    let through = (distance - start).max(0.0);
+    if density <= 0.0 || through <= 0.0 {
+        return 0.0;
+    }
+    let mut depth = density * through;
+    if k > 0.0 {
+        // Where the fogged part of the ray starts, and how far it rises.
+        let y0 = eye_y + (at_y - eye_y) * (start.min(distance) / distance.max(1e-6));
+        let a = k * (at_y - y0);
+        let shape = if a.abs() < 1e-4 {
+            1.0 - 0.5 * a
+        } else {
+            (1.0 - (-a).exp()) / a
+        };
+        depth *= (-k * (y0 - frame.motion[1])).min(80.0).exp() * shape;
+    }
+    1.0 - (-depth).exp()
+}
+
 /// The color of mesh fragment `f` in `material` under `frame`, premultiplied
 /// linear light in `[0, 1]`, or `None` where the fragment is discarded:
 ///
@@ -798,7 +824,7 @@ pub fn shade_mesh(
     if frame.past_white() && material.shading() != Shading::Lit {
         c = untonemap(c);
     }
-    let fog = 1.0 - (-frame.fog[3] * (distance - frame.ambient[2]).max(0.0)).exp();
+    let fog = fog_amount(frame, distance, camera[1], f.world[1]);
     let lit: [f32; 3] = core::array::from_fn(|i| {
         let v = c[i] + (frame.fog[i] - c[i]) * fog;
         if frame.past_white() {
@@ -895,6 +921,33 @@ mod tests {
         let fogged = at(8.0);
         let k = 1.0 - (-1.0f32).exp();
         assert!((fogged[1] - 0.25 * (1.0 - k)).abs() < 1e-5, "{fogged:?}");
+    }
+
+    #[test]
+    fn a_fog_thinning_with_height_is_thick_below_its_height_and_thin_above() {
+        let mut fr = frame();
+        fr.fog = [1.0, 0.0, 0.0, 0.1];
+        // Level with the eye at its height: as a fog that does not thin.
+        let even = fog_amount(&fr, 10.0, 0.0, 0.0);
+        fr.light_color[3] = 0.5;
+        let level = fog_amount(&fr, 10.0, 0.0, 0.0);
+        assert!((level - even).abs() < 1e-6, "{level} against {even}");
+        // Four metres up, thinner; four down, thicker.
+        let above = fog_amount(&fr, 10.0, 4.0, 4.0);
+        let below = fog_amount(&fr, 10.0, -4.0, -4.0);
+        assert!(
+            above < level * 0.2 && below > level * 3.0,
+            "{above} {level} {below}"
+        );
+        // Looking up out of it: between the two.
+        let up = fog_amount(&fr, 10.0, 0.0, 8.0);
+        assert!(up < level && up > above, "{up}");
+        // Its height moves it.
+        fr.motion[1] = 4.0;
+        assert!((fog_amount(&fr, 10.0, 4.0, 4.0) - level).abs() < 1e-6);
+        // Nothing before its start.
+        fr.ambient[2] = 20.0;
+        assert_eq!(fog_amount(&fr, 10.0, 4.0, 4.0), 0.0);
     }
 
     #[test]

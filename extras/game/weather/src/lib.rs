@@ -198,6 +198,7 @@ pub fn air(sky: &Sky) -> Atmosphere {
         density: clear.density + 0.06 * fog + 0.012 * rain + 0.025 * snow,
         start: clear.start,
         sky: colour,
+        ..clear
     }
 }
 
