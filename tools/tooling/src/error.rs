@@ -257,21 +257,21 @@ codes! {
         commands: ["viso android use 36 --accept-licenses"],
     }
     ENV_DOWNLOAD = ENVIRONMENT {
-        summary: "A toolchain archive could not be downloaded.",
-        explanation: "The transfer of a pinned archive failed (no network, a refused connection, an HTTP error). What arrived is kept, so the next attempt resumes it.",
+        summary: "A toolchain archive or an asset pack could not be downloaded.",
+        explanation: "The transfer of a pinned archive (a toolchain's, or a `[packs.<name>]` one) failed (no network, a refused connection, an HTTP error). What arrived is kept, so the next attempt resumes it.",
         fix: "Check the network, then run the command again.",
         commands: [],
     }
     ENV_DOWNLOAD_INTEGRITY = ENVIRONMENT {
         summary: "A downloaded archive is not the one pinned.",
-        explanation: "Every toolchain archive is pinned by its size and digest; what arrived differs, so it was deleted and nothing of it was unpacked. A proxy rewriting downloads, or a changed upstream file, does this.",
+        explanation: "Every toolchain archive is pinned by its size and digest, and every asset pack by the `sha256` its `[packs.<name>]` gives; what arrived differs, so it was deleted and nothing of it was unpacked. A proxy rewriting downloads, or a changed upstream file, does this.",
         fix: "Run the command again; if it persists, the network between this machine and the repository alters the file.",
         commands: [],
     }
     ENV_INSTALL = ENVIRONMENT {
-        summary: "A verified toolchain archive could not be unpacked into place.",
-        explanation: "The archive was verified, but unpacking it into the staging directory or moving that into the SDK failed, usually for disk space or permissions; the component was left as it was.",
-        fix: "Free disk space or fix the permissions of `~/.viso`, then run the command again.",
+        summary: "A verified toolchain archive or asset pack could not be unpacked into place.",
+        explanation: "The archive was verified, but unpacking it into the staging directory or moving that into the SDK or `assets/packs/` failed, usually for disk space or permissions, or an entry that would land outside; what was there was left as it was.",
+        fix: "Free disk space or fix the permissions of `~/.viso` or `assets/packs/`, then run the command again.",
         commands: [],
     }
     ENV_OFFLINE = ENVIRONMENT {

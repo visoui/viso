@@ -54,6 +54,8 @@ pub enum CacheKind {
     Web,
     /// Baked level cells, by the hash of what each is baked from.
     Bake,
+    /// Asset pack archives, by their SHA-256.
+    Pack,
 }
 
 impl CacheKind {
@@ -65,6 +67,7 @@ impl CacheKind {
             CacheKind::Schema => "schema",
             CacheKind::Web => "web",
             CacheKind::Bake => "bake",
+            CacheKind::Pack => "pack",
         }
     }
 
@@ -75,6 +78,7 @@ impl CacheKind {
         CacheKind::Schema,
         CacheKind::Web,
         CacheKind::Bake,
+        CacheKind::Pack,
     ];
 }
 

@@ -379,6 +379,17 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "viso game replay movement",
                 "replay the last seconds on the reloaded code",
             ),
+            (
+                "viso game fetch",
+                "fetch the asset packs into assets/packs/",
+            ),
+        ],
+    ),
+    (
+        "game fetch",
+        &[
+            ("viso game fetch", "every pack the manifest names"),
+            ("viso game fetch blocks --force", "one pack, unpacked again"),
         ],
     ),
     (

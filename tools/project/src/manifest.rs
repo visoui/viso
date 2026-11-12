@@ -399,6 +399,27 @@ impl NetModel {
     }
 }
 
+/// One `[packs.<name>]`: an archive of assets fetched apart from the
+/// package's sources (CC0 models, say), unpacked under `assets/packs/<name>/`
+/// by `viso game fetch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pack {
+    /// The table's name, the directory it unpacks into.
+    pub name: Spanned<String>,
+    /// `url`: where the zip archive is fetched from, `https://` (or
+    /// `file://`, for a mirror on disk).
+    pub url: Spanned<String>,
+    /// `sha256`: the archive's digest, 64 hex digits; a download that does
+    /// not match it is refused.
+    pub sha256: Spanned<String>,
+    /// `strip`: the directory of the archive whose files are kept, its path
+    /// dropped (`"Models/GLB format"`); the whole archive when absent.
+    pub strip: Option<Spanned<String>>,
+}
+
+/// The directory a pack unpacks into, under `assets/`.
+pub const PACK_DIR: &str = "packs";
+
 /// `[simulation]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Simulation {
@@ -1270,6 +1291,8 @@ pub struct Manifest {
     pub i18n: I18n,
     /// `[images]`.
     pub images: Images,
+    /// `[packs.<name>]`, in the file's order.
+    pub packs: Vec<Pack>,
 }
 
 impl Manifest {
@@ -1663,6 +1686,7 @@ impl<'a> Reader<'a> {
                 "test",
                 "i18n",
                 "images",
+                "packs",
             ],
             "",
         );
@@ -2022,6 +2046,11 @@ impl<'a> Reader<'a> {
             None => Images::default(),
         };
 
+        let packs = match self.table(root, "packs") {
+            Some(t) => self.packs(t),
+            None => Vec::new(),
+        };
+
         Manifest {
             path: path.to_path_buf(),
             package,
@@ -2035,7 +2064,92 @@ impl<'a> Reader<'a> {
             test,
             i18n,
             images,
+            packs,
         }
+    }
+
+    /// Every `[packs.<name>]`.
+    fn packs(&mut self, t: &dyn TableLike) -> Vec<Pack> {
+        let mut packs = Vec::new();
+        for (name, item) in t.iter() {
+            let span = self
+                .span_of(self.key_range(t, name).or_else(|| item.span()))
+                .unwrap_or(Span::FILE_START);
+            let Some(table) = item.as_table_like() else {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::UnknownKey,
+                        format!("unknown key `packs.{name}`"),
+                    )
+                    .at(self.path)
+                    .span(span)
+                    .note(format!(
+                        "a pack is a table: `[packs.{name}]` with a `url` and a `sha256`"
+                    )),
+                );
+                continue;
+            };
+            let named = !name.is_empty()
+                && name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            if !named {
+                self.diags.push(
+                    ConfigDiagnostic::error(
+                        ConfigCode::InvalidValue,
+                        format!("`[packs.{name}]` is not a pack name"),
+                    )
+                    .at(self.path)
+                    .span(span)
+                    .note("a pack's name is its directory: lowercase letters, digits, `-` and `_`"),
+                );
+                continue;
+            }
+            let path = format!("packs.{name}");
+            self.deny_unknown(table, &["url", "sha256", "strip"], &path);
+            let url = self.checked(table, "url", &path, |url| {
+                if url.starts_with("https://") || url.starts_with("file://") {
+                    Ok(())
+                } else {
+                    Err("an `https://` or `file://` URL")
+                }
+            });
+            let sha256 = self.checked(table, "sha256", &path, |hex| {
+                if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    Ok(())
+                } else {
+                    Err("64 hex digits")
+                }
+            });
+            let strip = self.string(table, "strip", &path);
+            let missing = |key: &str| {
+                ConfigDiagnostic::error(
+                    ConfigCode::MissingRequired,
+                    format!("`{path}.{key}` is required"),
+                )
+                .at(self.path)
+                .span(span)
+            };
+            match (url, sha256) {
+                (Some(url), Some(sha256)) => packs.push(Pack {
+                    name: Spanned::new(name.to_owned(), span),
+                    url,
+                    sha256: sha256.map(|h| h.to_ascii_lowercase()),
+                    strip,
+                }),
+                (url, sha256) => {
+                    if url.is_none() && table.get("url").is_none() {
+                        let diag = missing("url");
+                        self.diags.push(diag);
+                    }
+                    if sha256.is_none() && table.get("sha256").is_none() {
+                        let diag = missing("sha256");
+                        self.diags.push(diag);
+                    }
+                }
+            }
+        }
+        packs
     }
 
     /// `[images]`, or a device target's `images` at `path`.
@@ -4422,6 +4536,33 @@ profile = "embedded-cpu"
         let (m, _) = parse("[package]\nname = \"g\"\n");
         assert_eq!(m.simulation.net, None, "never inferred");
         let diags = errors("[package]\nname = \"g\"\n[simulation]\nnet = \"p2p\"\n");
+        assert_eq!(diags[0].code, ConfigCode::InvalidValue);
+    }
+
+    #[test]
+    fn packs_name_a_url_and_a_digest() {
+        let sha = "AB".repeat(32);
+        let (m, warnings) = parse(&format!(
+            "[package]\nname = \"g\"\n[packs.blocks]\nurl = \"https://example.com/b.zip\"\n\
+             sha256 = \"{sha}\"\nstrip = \"Models/GLB format\"\n[packs.trees]\n\
+             url = \"file:///mirror/t.zip\"\nsha256 = \"{sha}\"\n"
+        ));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let names: Vec<_> = m.packs.iter().map(|p| p.name.value.as_str()).collect();
+        assert_eq!(names, ["blocks", "trees"]);
+        assert_eq!(m.packs[0].sha256.value, "ab".repeat(32), "kept lowercase");
+        assert_eq!(
+            m.packs[0].strip.as_ref().unwrap().value,
+            "Models/GLB format"
+        );
+        assert!(m.packs[1].strip.is_none());
+        let diags = errors("[package]\nname = \"g\"\n[packs.blocks]\nurl = \"http://x/b.zip\"\n");
+        let codes: Vec<_> = diags.iter().map(|d| d.code).collect();
+        assert!(codes.contains(&ConfigCode::InvalidValue), "{diags:?}");
+        assert!(codes.contains(&ConfigCode::MissingRequired), "{diags:?}");
+        let diags = errors(&format!(
+            "[package]\nname = \"g\"\n[packs.Blocks]\nurl = \"https://x/b.zip\"\nsha256 = \"{sha}\"\n"
+        ));
         assert_eq!(diags[0].code, ConfigCode::InvalidValue);
     }
 

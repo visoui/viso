@@ -974,6 +974,20 @@ pub enum GameCommand {
     /// Run the last seconds of play again on the code running now, as a
     /// logic reload left it.
     Replay(ReplayArgs),
+    /// Fetch the asset packs `[packs.<name>]` names into `assets/packs/`,
+    /// each checked against its `sha256`.
+    Fetch(FetchArgs),
+}
+
+/// What `viso game fetch` fetches.
+#[derive(Debug, Args)]
+pub struct FetchArgs {
+    /// Only the packs of these names; every pack by default.
+    #[arg(value_name = "PACK")]
+    pub packs: Vec<String>,
+    /// Unpack each pack again even when it is in place.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Where `viso game bake` writes the levels.
@@ -1472,6 +1486,7 @@ impl Command {
             Command::Game(GameCommand::Peek(_)) => "game peek",
             Command::Game(GameCommand::Record(_)) => "game record",
             Command::Game(GameCommand::Replay(_)) => "game replay",
+            Command::Game(GameCommand::Fetch(_)) => "game fetch",
             Command::Inspect(InspectArgs { command, .. }) => match command {
                 None => "inspect",
                 Some(InspectCommand::Tree(_)) => "inspect tree",

@@ -36,6 +36,7 @@ pub fn run(ctx: &Context<'_>, command: &GameCommand, out: &mut Output) -> u8 {
         GameCommand::Peek(args) => peek(ctx, args, out),
         GameCommand::Record(args) => record(ctx, args, out),
         GameCommand::Replay(args) => replay(ctx, args, out),
+        GameCommand::Fetch(args) => super::pack::fetch(ctx, args, out),
     }
 }
 
