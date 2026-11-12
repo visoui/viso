@@ -336,7 +336,8 @@ impl ServerSession {
                         d <= reach
                     }
                 };
-                seat.regions = near.keep_regions(wanted);
+                let engine = self.game.world().engine();
+                seat.regions = near.keep_regions(wanted, &**engine);
             }
             let (bytes, segments) = near.encode_segments();
             seat.own.push_back(Sent {

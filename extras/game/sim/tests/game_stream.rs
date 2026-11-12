@@ -601,9 +601,9 @@ fn a_world_whose_origin_follows_the_walker_streams_the_cells_it_would_at_the_ori
     let streamed = |game: &Scheduler| {
         let store = game.world().store();
         let s = store.resource::<Streamed>().expect("streaming").clone();
-        // A cell taken out under a moved origin no longer hashes as baked:
-        // it stays dormant, which only costs what it holds.
-        s.resident().to_vec()
+        // A cell taken out as baked leaves nothing dormant, whatever the
+        // origin did while it was in.
+        (s.resident().to_vec(), s.dormant().count())
     };
     for _ in 0..40 {
         plain.step(10);

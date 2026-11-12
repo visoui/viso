@@ -1797,6 +1797,10 @@ impl Physics for Rigid {
         Ok(())
     }
 
+    fn only(&self, state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
+        crate::save::only(state, keep)
+    }
+
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
         match crate::save::read(state, world_on(self.workers)) {
             Some(saved) => {

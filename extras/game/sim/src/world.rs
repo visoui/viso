@@ -1461,6 +1461,11 @@ impl GameWorld {
         }
     }
 
+    /// The physics engine.
+    pub(crate) fn engine(&self) -> Ref<'_, Box<dyn Physics>> {
+        self.physics.borrow()
+    }
+
     /// What the engine keeps between steps, `None` when it cannot save it.
     pub(super) fn save_physics(&self) -> Option<EngineState> {
         let physics = self.physics.borrow();

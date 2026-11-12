@@ -148,6 +148,15 @@ pub trait Physics: fmt::Debug {
         Err(PhysicsError::new("this engine holds no state to restore"))
     }
 
+    /// `state`, which [`save`](Self::save) wrote, keeping only the bodies
+    /// of the entities `keep` keeps and what joins them: the engine state of
+    /// a client sent part of the world. `None` when it cannot cut its state:
+    /// that client is sent none, and its engine reads its rows anew.
+    fn only(&self, state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
+        let _ = (state, keep);
+        None
+    }
+
     /// A new engine of the same kind and settings, keeping nothing: the one
     /// a rebuilt game steps with.
     fn fork(&self) -> Box<dyn Physics>;
@@ -437,6 +446,10 @@ impl Physics for Arcade {
         } else {
             Err(PhysicsError::new("the built-in engine saves no state"))
         }
+    }
+
+    fn only(&self, state: &[u8], _: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
+        state.is_empty().then(Vec::new)
     }
 
     fn fork(&self) -> Box<dyn Physics> {

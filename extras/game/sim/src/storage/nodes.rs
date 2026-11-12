@@ -411,6 +411,29 @@ impl Tables {
         node
     }
 
+    /// Renumbers each region as `to` maps it, its node, tables and rows
+    /// with it. `to` keeps the regions' order, as moving every cell by the
+    /// same cells does.
+    pub(crate) fn renumber(&mut self, to: &dyn Fn(u32) -> u32) {
+        let order: Vec<(u32, u32)> = self.order.iter().copied().collect();
+        let mut regions = BTreeMap::new();
+        let mut renumbered = Vec::with_capacity(order.len());
+        for (r, n) in order {
+            let into = to(r);
+            if into != r {
+                let node = self.node_mut(n);
+                for table in &mut node.tables {
+                    table.meta = Arc::new(table.meta.in_region(into));
+                }
+            }
+            regions.insert(into, n);
+            renumbered.push((into, n));
+        }
+        renumbered.sort_unstable_by_key(|&(r, _)| r);
+        self.regions = Arc::new(regions);
+        self.order = Arc::new(renumbered);
+    }
+
     /// Table `t`, opened for writes through `&self`: the first time in a
     /// phase its node becomes the store's own (copied if a revision holds
     /// it) and forgets its hash. The systems of a phase write disjoint

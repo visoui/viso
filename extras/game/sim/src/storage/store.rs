@@ -190,6 +190,14 @@ impl RegionTables {
         self.0.retain(|&(r, _)| r != region);
     }
 
+    /// Each region as `to` maps it.
+    pub(super) fn renumber(&mut self, to: &dyn Fn(u32) -> u32) {
+        for (r, _) in &mut self.0 {
+            *r = to(*r);
+        }
+        self.0.sort_unstable_by_key(|&(r, _)| r);
+    }
+
     /// The tables, by region.
     pub(crate) fn values(&self) -> impl Iterator<Item = &u32> + Clone {
         self.0.iter().map(|(_, t)| t)

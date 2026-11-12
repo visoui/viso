@@ -230,15 +230,28 @@ impl GameSnapshot {
     /// Keeps only the rows of the regions `keep` wants (region 0, of no
     /// cell, among them as it says): the others' are taken out, their
     /// entities gone. The regions kept that hold rows.
-    pub(crate) fn keep_regions(&mut self, keep: impl Fn(u32) -> bool) -> BTreeSet<u32> {
+    pub(crate) fn keep_regions(
+        &mut self,
+        keep: impl Fn(u32) -> bool,
+        engine: &dyn super::physics::Physics,
+    ) -> BTreeSet<u32> {
         let regions: Vec<u32> = self.world.regions_with_rows().collect();
         let mut kept = BTreeSet::new();
+        let mut dropped = false;
         for region in regions {
             if keep(region) {
                 kept.insert(region);
             } else {
                 drop(self.world.take_rows(Some(region)));
+                dropped = true;
             }
+        }
+        // The engine's state keeps the bodies of the rows kept alone: none
+        // of what the client is not sent reaches it there.
+        if dropped && let Some(state) = &self.physics {
+            let world = &self.world;
+            let only = engine.only(&state.bytes(), &|id| world.contains(id));
+            self.physics = only.map(|bytes| EngineState::Bytes(bytes.into()));
         }
         kept
     }

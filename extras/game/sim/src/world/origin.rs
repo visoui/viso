@@ -262,6 +262,11 @@ impl GameWorld {
             store.set_stamp(at);
             shift_rows(&mut store, by);
             shift_resources(&mut store, by);
+            // The cells keep their rows, renumbered: no row moves between
+            // regions, so each stays in its place and order.
+            let renumber = |r: u32| region_after(r, cells);
+            store.renumber_regions(&renumber);
+            self.prev.borrow_mut().renumber_regions(&renumber);
             if let Some(origin) = store.resource_mut::<Origin>() {
                 origin.cells = (o.cells.0 + cells.0, o.cells.1 + cells.1);
                 origin.pending = (0, 0);

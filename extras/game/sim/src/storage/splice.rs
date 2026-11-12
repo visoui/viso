@@ -259,6 +259,20 @@ impl Store {
         true
     }
 
+    /// Renumbers each region as `to` maps it, keeping its tables and their
+    /// rows in place: what a move of the origin by whole cells does to the
+    /// regions of cells. `to` keeps the regions' order.
+    pub fn renumber_regions(&mut self, to: &dyn Fn(u32) -> u32) {
+        self.tables.renumber(to);
+        let index = Arc::make_mut(&mut self.index);
+        for set in &mut index.by_set {
+            set.renumber(to);
+        }
+        let by_region = core::mem::take(&mut index.by_region);
+        index.by_region = by_region.into_iter().map(|(r, t)| (to(r), t)).collect();
+        index.epoch = next_epoch();
+    }
+
     /// Drops the tables of every region but 0 holding no rows; returns how
     /// many regions it dropped.
     pub fn drop_empty_regions(&mut self) -> u32 {

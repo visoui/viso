@@ -2,9 +2,11 @@
 //! geometry registry, then what it knows of the game's entities and static
 //! cells. A world loaded from them steps on bit for bit as the saved one.
 
-use viso_box3d::body::{body_get_shape_count, body_get_shapes, body_set_user_data};
+use viso_box3d::body::{body_get_shape_count, body_get_shapes, body_set_user_data, destroy_body};
 use viso_box3d::id::{BodyId, JointId, ShapeId};
+use viso_box3d::joint::destroy_joint;
 use viso_box3d::physics_world::World;
+use viso_box3d::physics_world::joint_is_valid;
 use viso_box3d::recording::{RecBuffer, Recording, write_registry};
 use viso_box3d::recording_replay::load_registry;
 use viso_box3d::shape::shape_set_user_data;
@@ -229,6 +231,58 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         }
         None => w.u8(0),
     }
+}
+
+/// `state` keeping only the bodies of the entities `keep` keeps, the
+/// joints `keep` keeps between bodies both left, and the touching pairs
+/// among them; `None` when it is not one this build saved.
+pub(crate) fn only(state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
+    let Saved { mut world, known } = read(state, new_world())?;
+    let Known {
+        mut entries,
+        mut live,
+        cells,
+        mut touching,
+        mut joints,
+        mut joint_live,
+        anchor,
+    } = known;
+    for &i in &live {
+        let slot = &mut entries[i as usize];
+        if slot.as_ref().is_some_and(|e| !keep(e.id)) {
+            let e = slot.take().expect("a live entry");
+            destroy_body(&mut world, e.body);
+        }
+    }
+    live.retain(|&i| entries[i as usize].is_some());
+    for &i in &joint_live {
+        let slot = &mut joints[i as usize];
+        let Some(j) = slot.as_mut() else { continue };
+        let valid = j.joint.is_some_and(|id| joint_is_valid(&world, id));
+        if !keep(j.id) {
+            if let Some(id) = j.joint.filter(|_| valid) {
+                destroy_joint(&mut world, id, false);
+            }
+            *slot = None;
+        } else if !valid {
+            // A body it joined went with its entity: it waits for one again.
+            j.joint = None;
+        }
+    }
+    joint_live.retain(|&i| joints[i as usize].is_some());
+    touching.retain(|&(a, b)| keep(a) && keep(b));
+    let mut out = Vec::new();
+    let parts = Parts {
+        entries: Live::Sparse(&entries),
+        live: &live,
+        cells: &cells,
+        touching: &touching,
+        joints: Live::Sparse(&joints),
+        joint_live: &joint_live,
+        anchor,
+    };
+    write(&world, parts, &mut out);
+    Some(out)
 }
 
 /// The server `state` holds; `None` when it is not one this build saved.

@@ -365,3 +365,22 @@ fn a_rebase_moves_every_body_and_the_run_goes_on_as_it_would_have() {
     // The contacts went on: none began again.
     assert_eq!(state(&moved, "touched").as_int(), Some(1));
 }
+
+#[test]
+fn a_state_cut_to_some_entities_keeps_their_bodies_alone() {
+    let mut game = game();
+    game.step(45);
+    let ids = spawned(&game);
+    let snapshot = game.snapshot();
+    let state = snapshot.physics().expect("a rigid state");
+    let engine = Rigid::new();
+    // Keeping every entity keeps the state as it was.
+    let all = engine.only(&state, &|_| true).expect("a cut");
+    assert_eq!(all[..], state[..]);
+    // The pushed crate alone: the others' bodies go.
+    let one = engine.only(&state, &|id| id == ids[3]).expect("a cut");
+    assert!(one.len() < state.len(), "{} of {}", one.len(), state.len());
+    assert_eq!(engine.only(&one, &|_| true).expect("a cut"), one);
+    let mut client = Rigid::new();
+    client.load(&one).expect("the cut state loads");
+}
