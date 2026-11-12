@@ -120,10 +120,10 @@ impl PlacedEdit {
     /// The rewrite of the scene source that places it, for a keyed entity.
     pub fn source_edit(&self) -> Option<SourceEdit> {
         let key = self.key?;
-        let (at, rot) = (self.transform.at, self.transform.rot);
+        let transform = self.transform;
         Some(SourceEdit {
             containing: "SceneKey::new".into(),
-            rewrite: Box::new(move |text| place_keyed_hash(text, key, at, rot).ok()),
+            rewrite: Box::new(move |text| place_keyed_hash(text, key, transform).ok()),
         })
     }
 }

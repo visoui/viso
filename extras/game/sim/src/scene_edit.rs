@@ -1,7 +1,8 @@
-//! The editor's writes into a scene's `.vs` source: a keyed entity moved
-//! and turned where the scene places it, its builder chain's `.at(..)`
-//! argument rewritten (or an `.at(..)` added) and its `.turn(..)` calls
-//! replaced by one, every other byte of the source kept, so a review sees
+//! The editor's writes into a scene's `.vs` source: a keyed entity moved,
+//! turned and scaled where the scene places it, its builder chain's
+//! `.at(..)` argument rewritten (or an `.at(..)` added) and its `.turn(..)`
+//! and `.scale(..)` calls replaced by one each, every other byte of the
+//! source kept, so a review sees
 //! only what moved; and the palette's and brushes' additions to a scene, a
 //! prefab placed (`add_prefab`), a dab of scatter (`add_scatter`) or a
 //! stroke sculpting its terrain (`add_sculpt`), each a call on a line of
@@ -12,6 +13,8 @@
 
 use viso_lexer::{SyntaxKind, Token, tokenize};
 use viso_math::{Quat, Vec3};
+
+use crate::Transform;
 
 pub use crate::editor::ScatterDab;
 
@@ -241,11 +244,17 @@ fn keyed_bundle(
     }
 }
 
-/// `source` with the entity keyed `key` placed at `at` and turned by
-/// `rot`: its chain's `.at(..)` argument rewritten, or `.at(..)` added at
-/// the chain's end, and its `.turn(..)` calls replaced by one (none for no
-/// turn). Every byte outside those calls is kept.
-pub fn place_keyed(source: &str, key: &str, at: Vec3, rot: Quat) -> Result<String, SceneEditError> {
+/// `source` with the entity keyed `key` placed as `transform` holds: its
+/// chain's `.at(..)` argument rewritten, or `.at(..)` added at the chain's
+/// end, and its `.turn(..)` and `.scale(..)` calls replaced by one each
+/// (none for no turn, or a scale of 1). Every byte outside those calls is
+/// kept.
+pub fn place_keyed(
+    source: &str,
+    key: &str,
+    transform: Transform,
+) -> Result<String, SceneEditError> {
+    let Transform { at, rot, scale } = transform;
     let tokens = significant(source);
     let (first, last) = keyed_bundle(source, &tokens, key)?;
     // The chain's own calls: `.name(` at the bundle's depth.
@@ -266,7 +275,7 @@ pub fn place_keyed(source: &str, key: &str, at: Vec3, rot: Quat) -> Result<Strin
                 {
                     match name {
                         "at" if at_call.is_none() => at_call = Some((k + 2, close)),
-                        "turn" => turns.push((k, close)),
+                        "turn" | "scale" => turns.push((k, close)),
                         _ => {}
                     }
                     k = close + 1;
@@ -279,9 +288,12 @@ pub fn place_keyed(source: &str, key: &str, at: Vec3, rot: Quat) -> Result<Strin
     }
     // Byte edits: a range and what replaces it.
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    let turn = axis_angle(rot)
+    let mut turn = axis_angle(rot)
         .map(|(axis, degrees)| format!(".turn({}, {})", vector(axis), literal(degrees)))
         .unwrap_or_default();
+    if scale.is_finite() && scale.to_bits() != 1.0f32.to_bits() {
+        turn += &format!(".scale({})", literal(scale));
+    }
     match at_call {
         Some((open, close)) => {
             edits.push((end(&tokens[open]), start(&tokens[close]), vector(at)));
@@ -457,11 +469,10 @@ pub fn key_name(source: &str, key: u64) -> Option<String> {
 pub fn place_keyed_hash(
     source: &str,
     key: u64,
-    at: Vec3,
-    rot: Quat,
+    transform: Transform,
 ) -> Result<String, SceneEditError> {
     let name = key_name(source, key).ok_or_else(|| SceneEditError::NoKey(format!("{key:#x}")))?;
-    place_keyed(source, &name, at, rot)
+    place_keyed(source, &name, transform)
 }
 
 #[cfg(test)]
@@ -477,7 +488,7 @@ mod tests {
 
     #[test]
     fn a_keyed_entity_moves_where_the_scene_places_it_and_nothing_else_does() {
-        let out = place_keyed(TOWN, "hero", Vec3::new(2.5, 0.9, -1.0), Quat::IDENTITY).unwrap();
+        let out = place_keyed(TOWN, "hero", Transform::at(Vec3::new(2.5, 0.9, -1.0))).unwrap();
         let want = TOWN.replace(
             "Vec3F32::new(1.0f32, 0.9f32, 1.0f32)",
             "Vec3F32::new(2.5f32, 0.9f32, -1.0f32)",
@@ -488,7 +499,11 @@ mod tests {
     #[test]
     fn an_entity_without_a_place_gets_one_and_its_turns_become_one() {
         let rot = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 90f32.to_radians());
-        let out = place_keyed(TOWN, "grump", Vec3::new(6.0, 0.8, 0.0), rot).unwrap();
+        let placed = Transform {
+            rot,
+            ..Transform::at(Vec3::new(6.0, 0.8, 0.0))
+        };
+        let out = place_keyed(TOWN, "grump", placed).unwrap();
         assert!(
             out.contains(
                 ".entity(Bundle::prefab(Prefab::monster).at(Vec3F32::new(6.0f32, 0.8f32, 0.0f32))\
@@ -498,13 +513,38 @@ mod tests {
         );
         assert_eq!(out.matches(".turn(").count(), 1);
         assert!(out.contains("// The hero, where the story starts."));
+        // Scaled, it gains one `.scale(..)`; scaled back, it loses it.
+        let grown = place_keyed(
+            &out,
+            "grump",
+            Transform {
+                scale: 2.5,
+                ..placed
+            },
+        )
+        .unwrap();
+        assert!(
+            grown.contains("90.0f32).scale(2.5f32), SceneKey::new(\"grump\"))"),
+            "{grown}"
+        );
+        let regrown = place_keyed(
+            &grown,
+            "grump",
+            Transform {
+                scale: 1.5,
+                ..placed
+            },
+        )
+        .unwrap();
+        assert_eq!(regrown.matches(".scale(").count(), 1, "{regrown}");
+        assert_eq!(place_keyed(&grown, "grump", placed).unwrap(), out);
     }
 
     #[test]
     fn a_key_in_a_chain_and_a_missing_or_doubled_key() {
         let source =
             "const S: Scene = Scene::new().entity(Bundle::player().key(SceneKey::new(\"p\")));";
-        let out = place_keyed(source, "p", Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY).unwrap();
+        let out = place_keyed(source, "p", Transform::at(Vec3::new(1.0, 2.0, 3.0))).unwrap();
         assert_eq!(
             out,
             "const S: Scene = Scene::new().entity(Bundle::player().key(SceneKey::new(\"p\"))\
@@ -514,18 +554,18 @@ mod tests {
         // added before it.
         let after = "const S: Scene = Scene::new().entity(Bundle::player().key(SceneKey::new(\"p\"))\
                      .at(Vec3F32::new(0.0f32, 0.0f32, 0.0f32)).tag(Tag::new(\"t\")));";
-        let out = place_keyed(after, "p", Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY).unwrap();
+        let out = place_keyed(after, "p", Transform::at(Vec3::new(1.0, 2.0, 3.0))).unwrap();
         assert_eq!(
             out,
             after.replace("0.0f32, 0.0f32, 0.0f32", "1.0f32, 2.0f32, 3.0f32"),
         );
         assert_eq!(
-            place_keyed(TOWN, "nobody", Vec3::ZERO, Quat::IDENTITY),
+            place_keyed(TOWN, "nobody", Transform::at(Vec3::ZERO)),
             Err(SceneEditError::NoKey("nobody".into()))
         );
         let twice = format!("{TOWN}{TOWN}");
         assert_eq!(
-            place_keyed(&twice, "hero", Vec3::ZERO, Quat::IDENTITY),
+            place_keyed(&twice, "hero", Transform::at(Vec3::ZERO)),
             Err(SceneEditError::Ambiguous("hero".into()))
         );
     }
@@ -592,10 +632,10 @@ mod tests {
         let hero = crate::SceneKey::new("hero").0;
         assert_eq!(key_name(TOWN, hero).as_deref(), Some("hero"));
         assert_eq!(key_name(TOWN, 7), None);
-        let out = place_keyed_hash(TOWN, hero, Vec3::new(2.5, 0.9, -1.0), Quat::IDENTITY).unwrap();
+        let out = place_keyed_hash(TOWN, hero, Transform::at(Vec3::new(2.5, 0.9, -1.0))).unwrap();
         assert_eq!(
             out,
-            place_keyed(TOWN, "hero", Vec3::new(2.5, 0.9, -1.0), Quat::IDENTITY).unwrap()
+            place_keyed(TOWN, "hero", Transform::at(Vec3::new(2.5, 0.9, -1.0))).unwrap()
         );
     }
 

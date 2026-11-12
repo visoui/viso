@@ -245,6 +245,8 @@ pub struct Bundle {
     surface: Surface,
     /// Its rotation, as a quaternion's `x`, `y`, `z` and `w`.
     turn: [f32; 4],
+    /// Its transform's uniform scale.
+    scale: f32,
     at: Option<[f32; 3]>,
     tags: u64,
     model: Model,
@@ -348,6 +350,7 @@ impl Bundle {
             && self.surface.asset == other.surface.asset
             && self.surface.flags() == other.surface.flags()
             && self.turn.map(f32::to_bits) == other.turn.map(f32::to_bits)
+            && self.scale.to_bits() == other.scale.to_bits()
             && self.tags == other.tags
             && self.model == other.model
             && self.asset == other.asset
@@ -383,6 +386,7 @@ impl Bundle {
             body: None,
             surface: Surface::BOX,
             turn: IDENTITY,
+            scale: 1.0,
             at: None,
             tags: 0,
             model: Model::Auto,
@@ -532,6 +536,28 @@ impl Bundle {
         self
     }
 
+    /// Scaled by `scale` about its centre, drawn and parenting so (its
+    /// collider is the size it is given); at least a hundredth, and a
+    /// scale not finite is none.
+    pub fn scale(self, scale: f32) -> Bundle {
+        if !scale.is_finite() {
+            return self;
+        }
+        Bundle {
+            scale: scale.max(0.01),
+            ..self
+        }
+    }
+
+    /// Its transform, placed at `at`.
+    fn transform(&self, at: Vec3) -> Transform {
+        Transform {
+            at,
+            rot: self.rotation(),
+            scale: self.scale,
+        }
+    }
+
     /// Its rotation.
     pub fn rotation(&self) -> Quat {
         let [x, y, z, w] = self.turn;
@@ -665,13 +691,15 @@ impl Bundle {
         let joint = self.joint.is_some();
         let special = self.surface.special();
         let sprite = self.sprite.is_some();
-        if surface || turned || joint || special || sprite {
+        let scaled = self.scale.to_bits() != 1.0f32.to_bits();
+        if surface || turned || joint || special || sprite || scaled {
             enc.write_u8(
                 u8::from(surface)
                     | u8::from(turned) << 1
                     | u8::from(joint) << 2
                     | u8::from(special) << 3
-                    | u8::from(sprite) << 4,
+                    | u8::from(sprite) << 4
+                    | u8::from(scaled) << 5,
             );
         }
         if surface {
@@ -699,6 +727,9 @@ impl Bundle {
         }
         if let Some(s) = &self.sprite {
             s.write(enc);
+        }
+        if scaled {
+            enc.write_f32(self.scale);
         }
     }
 }
@@ -736,6 +767,7 @@ impl NativeValue for Bundle {
             shape_asset,
             bullet,
             sprite,
+            scale,
         ] = &agg.fields[..]
         else {
             return None;
@@ -778,6 +810,7 @@ impl NativeValue for Bundle {
                 decor: bullet.as_int()? & 4 != 0,
             },
             turn: [f(tx)?, f(ty)?, f(tz)?, f(tw)?],
+            scale: f(scale)?,
             joint: match joint {
                 Value::Nil => None,
                 Value::Agg(j) => {
@@ -880,6 +913,7 @@ impl NativeValue for Bundle {
                 Value::Int(self.surface.asset.cast_signed()),
                 Value::Int(i64::from(self.surface.flags())),
                 self.sprite.map_or(Value::Nil, Sprite::into_value),
+                f(self.scale),
             ]),
         ))
     }
@@ -2171,10 +2205,7 @@ impl GameWorld {
         scratch.bytes.clear();
         if let (true, Some(at)) = (placed, bundle.at) {
             let store = self.store.borrow();
-            let transform = Transform {
-                rot: bundle.rotation(),
-                ..Transform::at(Vec3::from_array(at))
-            };
+            let transform = bundle.transform(Vec3::from_array(at));
             scratch.part(&store, self.ids.transform, &transform);
         }
         let id = self.store.borrow_mut().reserve();
@@ -2258,10 +2289,7 @@ impl GameWorld {
             let ids = self.ids;
             let at = bundle.at.map(Vec3::from_array);
             if let Some((kind, half)) = bundle.body {
-                let transform = Transform {
-                    rot: bundle.rotation(),
-                    ..Transform::at(at.unwrap_or(Vec3::ZERO))
-                };
+                let transform = bundle.transform(at.unwrap_or(Vec3::ZERO));
                 scratch.part(&store, ids.transform, &transform);
                 let surface = bundle.surface;
                 let body = Body {
@@ -2328,7 +2356,7 @@ impl GameWorld {
                 };
                 scratch.part(&store, ids.joint, &joint);
             } else if let Some(at) = at {
-                scratch.part(&store, ids.transform, &Transform::at(at));
+                scratch.part(&store, ids.transform, &bundle.transform(at));
             }
             if bundle.body.is_some() || bundle.tags != 0 {
                 let tags = Tags { bits: bundle.tags };
@@ -3064,7 +3092,7 @@ pub(super) static GAME_WORLD_METHODS: [NativeFunction; 22] = [
 
 const COMPONENT: &[TypeParam] = &[TypeParam::new("T", COMPONENT_DERIVE)];
 
-pub(super) static BUNDLE_METHODS: [NativeFunction; 30] = [
+pub(super) static BUNDLE_METHODS: [NativeFunction; 31] = [
     viso_behavior::native!(fn "player" |_cx| -> Bundle { Ok(Bundle::player()) }).constant(),
     viso_behavior::native!(fn "empty" |_cx| -> Bundle { Ok(Bundle::empty()) }).constant(),
     viso_behavior::native!(fn "prefab" |_cx, prefab: super::kit::Prefab| -> Bundle {
@@ -3151,6 +3179,10 @@ pub(super) static BUNDLE_METHODS: [NativeFunction; 30] = [
     .constant(),
     viso_behavior::native!(fn "at" |_cx, this: Bundle, at: Vec3| -> Bundle { Ok(this.at(at)) })
         .constant(),
+    viso_behavior::native!(fn "scale" |_cx, this: Bundle, scale: f32| -> Bundle {
+        Ok(this.scale(scale))
+    })
+    .constant(),
     viso_behavior::native!(fn "tag" |_cx, this: Bundle, tag: Tag| -> Bundle { Ok(this.tag(tag)) })
         .constant(),
     viso_behavior::native!(fn "model" |_cx, this: Bundle, model: Model| -> Bundle {

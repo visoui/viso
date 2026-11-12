@@ -247,8 +247,8 @@ fn a_gizmo_handle_drags_snapped() {
 #[test]
 fn a_moved_entity_is_written_back_into_its_scene_and_bakes_there() {
     let at = vec3(-3.0, 0.9, 2.5);
-    let edited =
-        viso_game::scene_edit::place_keyed(SOURCE, "hero", at, Quat::IDENTITY).expect("an edit");
+    let edited = viso_game::scene_edit::place_keyed(SOURCE, "hero", viso_game::Transform::at(at))
+        .expect("an edit");
     assert_eq!(
         edited.lines().filter(|l| !SOURCE.contains(*l)).count(),
         1,
@@ -257,6 +257,18 @@ fn a_moved_entity_is_written_back_into_its_scene_and_bakes_there() {
     let game = game(&edited);
     let placed = game.world().position(hero(&game)).unwrap();
     assert!((placed - at).length() < 0.05, "{placed:?}");
+    // Scaled too, it spawns at that scale from the source.
+    let scaled = viso_game::Transform {
+        scale: 1.5,
+        ..viso_game::Transform::at(at)
+    };
+    let edited = viso_game::scene_edit::place_keyed(SOURCE, "hero", scaled).expect("an edit");
+    let game = self::game(&edited);
+    let t = game
+        .world()
+        .get::<viso_game::Transform>(hero(&game))
+        .unwrap();
+    assert_eq!(t.scale, 1.5, "{edited}");
 }
 
 #[test]
