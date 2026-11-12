@@ -34,7 +34,7 @@ use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Module, Value, Vm};
 use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
-use viso_game::kit::{ClipBank, Cue, MixCue, decode_wav};
+use viso_game::kit::{ClipBank, Cue, MixCue, decode_ogg, decode_wav};
 use viso_game::{
     AudioLink, Clock, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap,
     Rebuild, Scheduler, SystemFault, has_audio_systems,
@@ -497,15 +497,18 @@ impl GameSession {
         self.give_sounds();
     }
 
-    /// Decodes the WAV assets the view ships into the clips the game plays,
-    /// handing them to the device and their lengths to the stage.
+    /// Decodes the sound assets the view ships (WAV and Ogg Vorbis) into
+    /// the clips the game plays, handing them to the device and their
+    /// lengths to the stage.
     fn give_sounds(&mut self) {
         let mut clips = Vec::new();
         for (id, bytes) in &self.assets {
-            if AssetFormat::sniff(bytes) != Some(AssetFormat::Wav) {
-                continue;
-            }
-            match decode_wav(bytes) {
+            let clip = match AssetFormat::sniff(bytes) {
+                Some(AssetFormat::Wav) => decode_wav(bytes).map_err(|e| e.to_string()),
+                Some(AssetFormat::Ogg) => decode_ogg(bytes).map_err(|e| e.to_string()),
+                _ => continue,
+            };
+            match clip {
                 Ok(clip) => clips.push((id.0, clip)),
                 Err(why) => queue_fault(format!(
                     "a sound asset ({:016x}) does not play: {why}",

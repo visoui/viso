@@ -56,7 +56,9 @@ pub use anim::{
     When,
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
-pub use clip::{BankSlot, Clip, ClipBank, WavError, decode_wav};
+#[cfg(feature = "std")]
+pub use clip::decode_ogg;
+pub use clip::{BankSlot, Clip, ClipBank, OggError, WavError, decode_wav};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sprite::Sprite;
 pub use stage::{

@@ -75,6 +75,8 @@ pub enum AssetFormat {
     Gltf,
     /// A RIFF WAVE sound: integer PCM or float samples.
     Wav,
+    /// An Ogg sound: Vorbis (an Opus stream is told apart and refused).
+    Ogg,
 }
 
 /// How an asset draws.
@@ -113,6 +115,9 @@ impl AssetFormat {
         }
         if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
             return Some(AssetFormat::Wav);
+        }
+        if bytes.starts_with(b"OggS") {
+            return Some(AssetFormat::Ogg);
         }
         if is_avif(bytes) {
             return Some(AssetFormat::Avif);
@@ -165,7 +170,7 @@ impl AssetFormat {
                 AssetKind::Video
             }
             AssetFormat::Gltf => AssetKind::Model,
-            AssetFormat::Wav => AssetKind::Audio,
+            AssetFormat::Wav | AssetFormat::Ogg => AssetKind::Audio,
             _ => AssetKind::Raster,
         }
     }
@@ -188,6 +193,7 @@ impl AssetFormat {
             AssetFormat::Mkv => "Matroska",
             AssetFormat::Gltf => "glTF",
             AssetFormat::Wav => "WAV",
+            AssetFormat::Ogg => "Ogg",
         }
     }
 }
@@ -355,5 +361,7 @@ mod tests {
         assert_eq!(AssetFormat::Gltf.kind(), AssetKind::Model);
         assert_eq!(sniff(b"RIFF\x24\0\0\0WAVEfmt "), Some(AssetFormat::Wav));
         assert_eq!(AssetFormat::Wav.kind(), AssetKind::Audio);
+        assert_eq!(sniff(b"OggS\0\x02\0\0"), Some(AssetFormat::Ogg));
+        assert_eq!(AssetFormat::Ogg.kind(), AssetKind::Audio);
     }
 }

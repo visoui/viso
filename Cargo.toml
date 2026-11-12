@@ -222,6 +222,9 @@ image-webp = "0.2"
 # AVIF: the ISO media container (grids, transforms, sequences) and the AV1
 # decoder, dav1d's Rust port.
 zenavif-parse = "0.6"
+# Ogg Vorbis sounds for the game's bank, pure Rust, as viso-ext's audio
+# decodes them.
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # WOFF2 web fonts embed their sfnt tables as one brotli stream (WOFF2 §4).
 # `viso-woff2` (extras/woff2) decompresses them to sfnt; the core facade never

@@ -9,6 +9,7 @@
 //! its compressed bytes instead of being decoded into memory whole.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
@@ -343,6 +344,81 @@ impl fmt::Display for WavError {
             }
         }
     }
+}
+
+/// Why Ogg bytes did not decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OggError {
+    /// Not an Ogg file.
+    NotOgg,
+    /// An Opus stream: the game plays Vorbis alone.
+    Opus,
+    /// A Vorbis stream that did not decode, and why.
+    Vorbis(String),
+    /// No channel, or a rate of 0.
+    Shape,
+    /// Longer than [`MAX_CLIP_FRAMES`]: a Vorbis sound is decoded whole as
+    /// it loads.
+    TooLong,
+}
+
+impl fmt::Display for OggError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OggError::NotOgg => f.write_str("not an Ogg file"),
+            OggError::Opus => {
+                f.write_str("an Ogg Opus sound: the game plays Ogg Vorbis, WAV and IMA ADPCM WAV")
+            }
+            OggError::Vorbis(why) => write!(f, "an Ogg Vorbis sound that does not decode: {why}"),
+            OggError::Shape => f.write_str("an Ogg Vorbis sound without channels or rate"),
+            OggError::TooLong => f.write_str(
+                "an Ogg Vorbis sound longer than ten minutes: keep a longer one as IMA ADPCM",
+            ),
+        }
+    }
+}
+
+/// Decodes the Ogg Vorbis file `bytes` into a clip, whole: its first two
+/// channels, more dropped, mono kept mono.
+///
+/// # Errors
+///
+/// [`OggError`]: not an Ogg file, an Opus one, or a Vorbis stream that does
+/// not decode or runs past [`MAX_CLIP_FRAMES`].
+#[cfg(feature = "std")]
+pub fn decode_ogg(bytes: &[u8]) -> Result<Clip, OggError> {
+    use alloc::string::ToString;
+    use lewton::inside_ogg::OggStreamReader;
+    use lewton::samples::InterleavedSamples;
+    if !bytes.starts_with(b"OggS") {
+        return Err(OggError::NotOgg);
+    }
+    // The first page holds the stream's identification header alone.
+    let head = &bytes[..bytes.len().min(64)];
+    if head.windows(8).any(|w| w == b"OpusHead") {
+        return Err(OggError::Opus);
+    }
+    let why = |e: lewton::VorbisError| OggError::Vorbis(e.to_string());
+    let mut reader = OggStreamReader::new(std::io::Cursor::new(bytes)).map_err(why)?;
+    let channels = usize::from(reader.ident_hdr.audio_channels);
+    let rate = reader.ident_hdr.audio_sample_rate;
+    if channels == 0 || rate == 0 {
+        return Err(OggError::Shape);
+    }
+    let keep = channels.min(2);
+    let mut samples = Vec::new();
+    while let Some(packet) = reader
+        .read_dec_packet_generic::<InterleavedSamples<f32>>()
+        .map_err(why)?
+    {
+        for frame in packet.samples.chunks_exact(channels) {
+            samples.extend(frame[..keep].iter().map(|s| s.clamp(-1.0, 1.0)));
+        }
+        if samples.len() / keep > MAX_CLIP_FRAMES {
+            return Err(OggError::TooLong);
+        }
+    }
+    Clip::new(rate as f32, keep as u8, samples).ok_or(OggError::Shape)
 }
 
 /// The encoding of a WAVE file's samples.
