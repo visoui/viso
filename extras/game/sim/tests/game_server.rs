@@ -6,14 +6,16 @@
 
 use std::rc::Rc;
 
+use std::sync::Arc;
 use viso_behavior::input::Key;
 use viso_behavior::native::NativeValue;
 use viso_behavior::{Budget, Module, NetModel, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
+
 use viso_game::{
-    ClientConfig, ClientSession, EntityId, Interest, Scheduler, ServerConfig, ServerSession,
-    SessionError,
+    ClientConfig, ClientSession, Collider, EntityId, Interest, Replicate, Scheduler, ServerConfig,
+    ServerSession, SessionError, StaticBox, StaticCell,
 };
 
 const DUEL: &str = r#"
@@ -518,4 +520,200 @@ fn a_client_with_an_interest_is_sent_only_the_regions_near_it() {
     for hero in heroes(net.clients[0].game()) {
         assert!(world.is_alive(hero));
     }
+}
+
+/// The crowd's module, in 32 m cells.
+fn crowd() -> Rc<Module> {
+    let source = DUEL.replace("        heroes = [a, b];", CROWD);
+    let module = (*module_of(&source, NetModel::Server)).clone();
+    Rc::new(module.with_cell_size(viso_behavior::CellSize::new(32.0)))
+}
+
+#[test]
+fn regions_coming_in_are_sent_nearest_first_within_the_budget() {
+    let module = crowd();
+    let mut net = Net::of(&module, 1, 0, 0);
+    let wide = Interest::around([0.0, 0.0, 0.0], 100.0);
+    net.server.set_interest(0, Some(wide.with_budget(1)));
+    net.server.set_interest(1, Some(wide));
+    // The first state: the nearest region alone, against all of them.
+    for _ in 0..4 {
+        net.step();
+    }
+    let few = net.clients[0].game().world().entities().len();
+    let all = net.clients[1].game().world().entities().len();
+    assert!(few < all, "{few} of {all}");
+    assert!(net.server.stats().deferred > 0);
+    // A region a state, then all of them.
+    for _ in 0..120 {
+        net.step();
+    }
+    let world = net.clients[0].game().world();
+    assert_eq!(world.entities().len(), all);
+    for hero in heroes(net.clients[0].game()) {
+        assert!(world.is_alive(hero));
+    }
+}
+
+#[test]
+fn a_component_is_sent_to_the_clients_its_tier_names() {
+    let module = crowd();
+    let mut net = Net::of(&module, 1, 0, 0);
+    let collider = net
+        .server
+        .game()
+        .world()
+        .store()
+        .component::<Collider>()
+        .expect("colliders");
+    net.server
+        .set_interest(0, Some(Interest::around([0.0, 0.0, 0.0], 100.0)));
+    net.server.replicate(collider, Replicate::Within(20.0));
+    for _ in 0..20 {
+        net.step();
+    }
+    let world = net.clients[0].game().world();
+    let store = world.store();
+    let served = net.server.game().world().store();
+    let (mut near, mut far) = (0, 0);
+    for id in world.entities() {
+        if !served.has::<Collider>(id) {
+            continue;
+        }
+        let at = world.position(id).unwrap();
+        // A row 20 m past where it looks is in a cell past the tier's reach.
+        if at.x.abs().max(at.z.abs()) > 52.0 {
+            assert!(!store.has::<Collider>(id), "{at:?}");
+            far += 1;
+        } else if at.x.abs().max(at.z.abs()) < 20.0 {
+            assert!(store.has::<Collider>(id), "{at:?}");
+            near += 1;
+        }
+    }
+    assert!(near > 0 && far > 0, "{near} near, {far} far");
+    drop((store, served));
+    // The other client has no interest: it is sent the component.
+    let whole = net.clients[1].game().world();
+    assert!(
+        whole
+            .entities()
+            .iter()
+            .all(|&id| whole.store().has::<Collider>(id))
+    );
+    // The server's alone: no client is sent it.
+    net.server.replicate(collider, Replicate::Never);
+    for _ in 0..4 {
+        net.step();
+    }
+    for client in &net.clients {
+        let world = client.game().world();
+        assert!(
+            world
+                .entities()
+                .iter()
+                .all(|&id| !world.store().has::<Collider>(id))
+        );
+    }
+    assert!(
+        net.server
+            .game()
+            .world()
+            .store()
+            .component::<Collider>()
+            .is_some()
+    );
+}
+
+/// A cell of one box at its middle, 32 m cells.
+fn slab(x: i32, z: i32) -> Arc<StaticCell> {
+    Arc::new(StaticCell {
+        boxes: vec![StaticBox {
+            one_way: false,
+            decor: false,
+            at: [x as f32 * 32.0 + 16.0, -0.5, z as f32 * 32.0 + 16.0],
+            half: [1.0, 0.5, 1.0],
+        }],
+        batches: Vec::new(),
+        scatter: Vec::new(),
+        terrain: Vec::new(),
+        tiles: Vec::new(),
+    })
+}
+
+#[test]
+fn a_client_is_sent_the_static_cells_and_removal_masks_near_it_alone() {
+    let module = crowd();
+    let mut net = Net::of(&module, 1, 0, 0);
+    let cells: Vec<(i32, i32)> = (-4..4).flat_map(|x| (-4..4).map(move |z| (x, z))).collect();
+    for &(x, z) in &cells {
+        let data = slab(x, z);
+        net.server
+            .game()
+            .world()
+            .load_static(Some((x, z)), data.clone());
+        // The clients have the level's cells too: a state names them.
+        for client in &net.clients {
+            client
+                .game()
+                .world()
+                .load_static(Some((x, z)), data.clone());
+        }
+    }
+    net.server
+        .set_interest(0, Some(Interest::around([0.0, 0.0, 0.0], 40.0)));
+    for _ in 0..10 {
+        net.step();
+    }
+    let near = net.clients[0].game().world().static_cells();
+    let whole = net.clients[1].game().world().static_cells();
+    assert_eq!(whole.len(), cells.len());
+    assert!(
+        !near.is_empty() && near.len() < cells.len() / 2,
+        "{}",
+        near.len()
+    );
+    for (cell, _, data) in near {
+        let (x, z) = cell.expect("a cell");
+        assert!(x.abs().max(z.abs()) <= 3, "{x} {z}");
+        assert!(data.is_some(), "its data found by hash");
+    }
+}
+
+#[test]
+fn a_client_draws_what_it_does_not_own_between_the_servers_states() {
+    let module = module(NetModel::Server);
+    let mut net = Net::of(&module, 2, 0, 0);
+    let mine = heroes(net.clients[0].game())[0];
+    net.clients[0].set_owned(Some(&[mine]));
+    hold(&mut net.clients[1], &[Key::D]);
+    let other = heroes(net.clients[1].game())[1];
+    // Two states in, it draws between them.
+    for _ in 0..10 {
+        net.step();
+    }
+    let mut last = f32::MIN;
+    let mut moved = 0;
+    for _ in 0..90 {
+        net.step();
+        let shown = x_of(net.clients[0].game(), other);
+        let server = x_of(net.server.game(), other);
+        // Behind the server, never back.
+        assert!(shown <= server + 1e-4, "{shown} past {server}");
+        assert!(shown >= last - 1e-4, "{shown} back from {last}");
+        if shown > last + 1e-4 {
+            moved += 1;
+        }
+        last = shown;
+    }
+    // It moved most ticks, not a step a state.
+    assert!(moved > 60, "{moved}");
+    hold(&mut net.clients[1], &[]);
+    for _ in 0..30 {
+        net.step();
+    }
+    let (shown, server) = (
+        x_of(net.clients[0].game(), other),
+        x_of(net.server.game(), other),
+    );
+    assert!((shown - server).abs() < 1e-3, "{shown} against {server}");
 }

@@ -46,7 +46,10 @@ use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use super::net::{PacketError, SessionError};
 use super::storage::Segment;
-use super::{GameSnapshot, MAX_PLAYERS, Scheduler, TickInput, delta};
+use super::{
+    EntityId, GameSnapshot, GlobalTransform, MAX_PLAYERS, Parent, Scheduler, TickInput, Transform,
+    delta,
+};
 
 /// A server's packet's tag.
 const SERVER_MAGIC: [u8; 4] = *b"GSV1";
@@ -89,21 +92,35 @@ impl ServerConfig {
 /// ground reaches within `radius` metres of `at` along `x` and `z` are in
 /// its states, with the global region; one already in stays until it is
 /// more than `radius + margin` away.
+///
+/// Regions coming in are sent nearest first, about `budget` bytes of their
+/// rows a state (0 for no bound, and one region a state at the least):
+/// the rest come in with the states after, so a client that turns up in a
+/// crowd is sent what is around it first.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Interest {
     pub at: [f32; 3],
     pub radius: f32,
     pub margin: f32,
+    pub budget: u32,
 }
 
 impl Interest {
-    /// Within `radius` of `at`, kept a quarter of it farther.
+    /// Within `radius` of `at`, kept a quarter of it farther, every region
+    /// coming in at once.
     pub fn around(at: [f32; 3], radius: f32) -> Interest {
         Interest {
             at,
             radius,
             margin: radius / 4.0,
+            budget: 0,
         }
+    }
+
+    /// The regions coming in sent about `bytes` of rows a state.
+    pub fn with_budget(mut self, bytes: u32) -> Interest {
+        self.budget = bytes;
+        self
     }
 
     /// How far the cell `(x, z)` of `size` metres is from where it looks.
@@ -116,6 +133,16 @@ impl Interest {
     }
 }
 
+/// Which clients a component is sent to: every one, those looking within
+/// `metres` of its rows' region (a client with no interest is sent it), or
+/// none, the server's alone. A client not sent it has its rows without it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Replicate {
+    All,
+    Within(f32),
+    Never,
+}
+
 /// What a server session counted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerStats {
@@ -126,6 +153,9 @@ pub struct ServerStats {
     /// The bytes of those states as deltas, and as they encode whole.
     pub delta_bytes: u64,
     pub state_bytes: u64,
+    /// Regions within a client's interest left for a later state by its
+    /// budget, one a client a send.
+    pub deferred: u64,
 }
 
 /// A client as the server tracks it.
@@ -187,6 +217,8 @@ pub struct ServerSession {
     deltas: Vec<(u64, Rc<[u8]>)>,
     /// The inputs the latest state was reached on.
     sent_inputs: Vec<TickInput>,
+    /// The components sent to fewer than every client.
+    tiers: Vec<(super::storage::ComponentId, Replicate)>,
     stats: ServerStats,
 }
 
@@ -229,6 +261,7 @@ impl ServerSession {
             sent: VecDeque::new(),
             deltas: Vec::new(),
             sent_inputs: vec![TickInput::default(); config.players as usize],
+            tiers: Vec::new(),
             stats: ServerStats::default(),
             game,
             config,
@@ -303,7 +336,13 @@ impl ServerSession {
     /// Encodes the state at the current boundary as the latest sent, and
     /// each client with an interest its own.
     fn keep_state(&mut self) {
-        let snapshot = self.game.snapshot();
+        let mut snapshot = self.game.snapshot();
+        for &(c, how) in &self.tiers {
+            // A client with no interest has no place to measure from.
+            if how == Replicate::Never {
+                snapshot.strip(c, &|_| true);
+            }
+        }
         let (bytes, segments) = snapshot.encode_segments();
         let tick = self.tick();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
@@ -317,27 +356,49 @@ impl ServerSession {
             self.sent.pop_front();
         }
         let size = self.game.vm().module().cell_size().map(|c| c.get());
+        let engine = self.game.world().engine();
         for seat in &mut self.seats {
             let Some(interest) = seat.interest else {
                 continue;
             };
             let mut near = snapshot.clone();
             if let Some(size) = size {
-                let kept = &seat.regions;
-                let wanted = |region: u32| match crate::storage::RegionGrid::cell(region) {
-                    None => true,
-                    Some(cell) => {
-                        let d = interest.distance(size, cell);
-                        let reach = if kept.contains(&region) {
-                            interest.radius + interest.margin
-                        } else {
-                            interest.radius
-                        };
-                        d <= reach
-                    }
+                let far = |region: u32| match crate::storage::RegionGrid::cell(region) {
+                    None => 0.0,
+                    Some(cell) => interest.distance(size, cell),
                 };
-                let engine = self.game.world().engine();
-                seat.regions = near.keep_regions(wanted, &**engine);
+                let mut take = BTreeSet::new();
+                let mut coming = Vec::new();
+                for region in near.regions() {
+                    let d = far(region);
+                    if crate::storage::RegionGrid::cell(region).is_none() {
+                        take.insert(region);
+                    } else if seat.regions.contains(&region) {
+                        if d <= interest.radius + interest.margin {
+                            take.insert(region);
+                        }
+                    } else if d <= interest.radius {
+                        coming.push((d, region));
+                    }
+                }
+                // Nearest first, as many as the budget holds, one at least.
+                coming.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let mut spent = 0usize;
+                for (k, &(_, region)) in coming.iter().enumerate() {
+                    let bytes = near.region_bytes(region);
+                    if interest.budget > 0 && k > 0 && spent + bytes > interest.budget as usize {
+                        self.stats.deferred += (coming.len() - k) as u64;
+                        break;
+                    }
+                    spent += bytes;
+                    take.insert(region);
+                }
+                seat.regions = near.keep_regions(|r| take.contains(&r), &**engine);
+                for &(c, how) in &self.tiers {
+                    if let Replicate::Within(metres) = how {
+                        near.strip(c, &|region| far(region) > metres);
+                    }
+                }
             }
             let (bytes, segments) = near.encode_segments();
             seat.own.push_back(Sent {
@@ -348,6 +409,16 @@ impl ServerSession {
             while seat.own.len() > keep {
                 seat.own.pop_front();
             }
+        }
+    }
+
+    /// Sends `component` to the clients `how` names from the next state on:
+    /// [`Replicate::All`] again by default. What a client is not sent of it
+    /// its rows lack, as if never added.
+    pub fn replicate(&mut self, component: super::storage::ComponentId, how: Replicate) {
+        self.tiers.retain(|&(c, _)| c != component);
+        if how != Replicate::All {
+            self.tiers.push((component, how));
         }
     }
 
@@ -580,8 +651,19 @@ pub struct ClientSession {
     latest: Option<u64>,
     /// How far ahead the server last saw its inputs.
     lead: i64,
+    /// The entities it predicts, the rest drawn between the server's last
+    /// two states; `None`, it predicts every one.
+    owned: Option<BTreeSet<EntityId>>,
+    /// The roots' poses in the last two server states, by tick, each by
+    /// id.
+    poses: VecDeque<(u64, Vec<Pose>)>,
+    /// Its tick when the latest of those came.
+    received_at: u64,
     stats: ClientStats,
 }
+
+/// A root entity's place and turn in a server state.
+type Pose = (EntityId, viso_math::Vec3, viso_math::Quat);
 
 impl ClientSession {
     /// A client over `game`, the same build and level as the server's, from
@@ -613,6 +695,9 @@ impl ClientSession {
             states: VecDeque::new(),
             latest: None,
             lead: i64::from(config.lead),
+            owned: None,
+            poses: VecDeque::new(),
+            received_at: 0,
             stats: ClientStats::default(),
             game,
             config,
@@ -641,6 +726,72 @@ impl ClientSession {
         self.latest
     }
 
+    /// Predicts only `owned` (its player's entities) from the next state
+    /// on, and draws every other root entity between the last two states
+    /// the server sent, from the earlier to the later over the ticks between
+    /// them: the others a send behind, but as the server ran them. `None`
+    /// predicts every entity again.
+    pub fn set_owned(&mut self, owned: Option<&[EntityId]>) {
+        self.owned = owned.map(|o| o.iter().copied().collect());
+        self.poses.clear();
+    }
+
+    /// The root entities' poses in the world as restored.
+    fn poses_now(&self) -> Vec<Pose> {
+        let store = self.game.world().store();
+        let mut poses = Vec::new();
+        store.each::<Transform>(|id, t| {
+            if !store.has::<Parent>(id) {
+                poses.push((id, t.at, t.rot));
+            }
+        });
+        poses.sort_unstable_by_key(|p| p.0);
+        poses
+    }
+
+    /// Puts every root entity it does not own where it is drawn now:
+    /// between the last two server states, as far as the ticks since the
+    /// later came cover the ticks between them.
+    fn interpolate(&mut self) {
+        let Some(owned) = &self.owned else {
+            return;
+        };
+        let (Some((t0, a)), Some((t1, b))) = (self.poses.front(), self.poses.back()) else {
+            return;
+        };
+        if t0 == t1 {
+            return;
+        }
+        let span = (t1 - t0) as f32;
+        let k = (self.tick().saturating_sub(self.received_at) as f32 / span).min(1.0);
+        let mut places = Vec::new();
+        for &(id, at, rot) in b {
+            if owned.contains(&id) {
+                continue;
+            }
+            let Ok(i) = a.binary_search_by_key(&id, |p| p.0) else {
+                continue;
+            };
+            let (_, from, turn) = a[i];
+            places.push((id, from.lerp(at, k), turn.slerp_portable(rot, k)));
+        }
+        let world = self.game.world();
+        {
+            let mut store = world.store_mut();
+            for &(id, at, rot) in &places {
+                if let Some(mut t) = store.get_mut::<Transform>(id) {
+                    t.at = at;
+                    t.rot = rot;
+                }
+                if let Some(mut g) = store.get_mut::<GlobalTransform>(id) {
+                    g.at = at;
+                    g.rot = rot;
+                }
+            }
+        }
+        world.resync();
+    }
+
     /// Runs `ticks` owed ticks, more or fewer to bring its inputs' lead
     /// back toward the one it aims for; returns those run. A lead short of
     /// the aim is made up at once, up to [`CATCH_UP`] ticks; one past it by
@@ -665,6 +816,9 @@ impl ClientSession {
             let input = self.game.sample_input();
             self.inputs.push_back(input);
             self.run_tick();
+        }
+        if run > 0 {
+            self.interpolate();
         }
         run
     }
@@ -773,6 +927,14 @@ impl ClientSession {
         // The server's world, carried forward by the inputs kept.
         let now = self.tick();
         self.game.restore(&snapshot);
+        if self.owned.is_some() {
+            let poses = self.poses_now();
+            self.poses.push_back((tick, poses));
+            while self.poses.len() > 2 {
+                self.poses.pop_front();
+            }
+            self.received_at = now.max(tick);
+        }
         if now <= tick {
             // A client joining late, or one that fell behind: the inputs it
             // kept were for ticks the server has run; its own start here.
@@ -785,6 +947,7 @@ impl ClientSession {
             self.run_tick();
             self.stats.replayed += 1;
         }
+        self.interpolate();
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use super::physics::HeldPhysics;
-use super::storage::{Segment, Store, segments};
+use super::storage::{ComponentId, RegionGrid, Segment, Store, segments};
 
 use viso_behavior::StableId;
 use viso_behavior::Value;
@@ -230,25 +230,63 @@ impl GameSnapshot {
     /// Keeps only the rows of the regions `keep` wants (region 0, of no
     /// cell, among them as it says): the others' are taken out, their
     /// entities gone. The regions kept that hold rows.
+    /// The regions it holds rows or static cells in.
+    pub(crate) fn regions(&self) -> BTreeSet<u32> {
+        let mut regions: BTreeSet<u32> = self.world.regions_with_rows().collect();
+        if let Some(statics) = self.world.resource::<crate::world::StaticCells>() {
+            regions.extend(
+                statics
+                    .cells()
+                    .iter()
+                    .filter_map(|c| c.cell.map(|(x, z)| RegionGrid::region(x, z))),
+            );
+        }
+        regions
+    }
+
+    /// About the bytes the rows of `region` encode to.
+    pub(crate) fn region_bytes(&self, region: u32) -> usize {
+        self.world.region_bytes(region)
+    }
+
+    /// Takes `component` off its rows in every region `strip` names.
+    pub(crate) fn strip(&mut self, component: ComponentId, strip: &dyn Fn(u32) -> bool) {
+        self.world.strip_component(component, strip);
+    }
+
+    /// Keeps only the regions `keep` keeps (and the global one, which it
+    /// always does): the others' rows taken out, their static cells and
+    /// removal masks dropped, and the engine's state cut to the bodies left.
+    /// The regions kept.
     pub(crate) fn keep_regions(
         &mut self,
         keep: impl Fn(u32) -> bool,
         engine: &dyn super::physics::Physics,
     ) -> BTreeSet<u32> {
-        let regions: Vec<u32> = self.world.regions_with_rows().collect();
         let mut kept = BTreeSet::new();
         let mut dropped = false;
-        for region in regions {
+        for region in self.regions() {
             if keep(region) {
                 kept.insert(region);
-            } else {
-                drop(self.world.take_rows(Some(region)));
-                dropped = true;
+                continue;
             }
+            dropped = true;
+            if self.world.regions_with_rows().any(|r| r == region) {
+                drop(self.world.take_rows(Some(region)));
+            }
+        }
+        if !dropped {
+            return kept;
+        }
+        if let Some(statics) = self.world.resource_mut::<crate::world::StaticCells>() {
+            statics.0.retain(|c| match c.cell {
+                None => true,
+                Some((x, z)) => kept.contains(&RegionGrid::region(x, z)),
+            });
         }
         // The engine's state keeps the bodies of the rows kept alone: none
         // of what the client is not sent reaches it there.
-        if dropped && let Some(state) = &self.physics {
+        if let Some(state) = &self.physics {
             let world = &self.world;
             let only = engine.only(&state.bytes(), &|id| world.contains(id));
             self.physics = only.map(|bytes| EngineState::Bytes(bytes.into()));

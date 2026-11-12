@@ -972,6 +972,45 @@ impl Store {
         true
     }
 
+    /// Takes `component` off every row in a region `strip` names: what a
+    /// client is not sent of them. Returns the rows it came off.
+    pub(crate) fn strip_component(
+        &mut self,
+        component: ComponentId,
+        strip: &dyn Fn(u32) -> bool,
+    ) -> usize {
+        let mut ids = Vec::new();
+        for table in self.tables.iter() {
+            if table.len() == 0 || !table.meta.has(component) || !strip(table.meta.region) {
+                continue;
+            }
+            for p in 0..table.pages() {
+                ids.extend_from_slice(table.entities(p));
+            }
+        }
+        for &id in &ids {
+            self.remove_component(id, component);
+        }
+        ids.len()
+    }
+
+    /// About the bytes the rows of `region` encode to: each row's id and
+    /// records.
+    pub(crate) fn region_bytes(&self, region: u32) -> usize {
+        let id = core::mem::size_of::<EntityId>();
+        let Some(tables) = self.index.by_region.get(&region) else {
+            return 0;
+        };
+        tables
+            .iter()
+            .map(|&t| {
+                let table = &self.tables[t as usize];
+                let row: usize = table.meta.columns.iter().map(|&(_, s)| s as usize).sum();
+                table.len() as usize * (id + row)
+            })
+            .sum()
+    }
+
     /// Moves `id` from `at` to a new row of table `to`, keeping the
     /// components the two share, and returns the row. The caller writes the
     /// components `to` adds.
