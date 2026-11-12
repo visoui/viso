@@ -47,6 +47,8 @@ struct Ima {
     file_channels: usize,
     block: usize,
     per_block: usize,
+    /// The last frame, before the first when a loop comes round.
+    last: (f32, f32),
 }
 
 /// The IMA ADPCM step sizes.
@@ -80,12 +82,13 @@ fn ima_step(pred: &mut i32, index: &mut i32, code: u8) {
     *index = (*index + IMA_INDEX[usize::from(code & 7)]).clamp(0, 88);
 }
 
-/// Where a voice reads a clip: frame `at` and the one after it, and, for
-/// a compressed clip, the decoder's state for the frame after those.
+/// Where a voice reads a clip: the frames about `at` (the one before it,
+/// it and the two after, held at the clip's ends), and, for a compressed
+/// clip, the decoder's state for the frame after those.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Cursor {
     at: usize,
-    pair: ((f32, f32), (f32, f32)),
+    window: [(f32, f32); 4],
     /// The frame the decoder gives next, where it is in its block, the
     /// block's first byte, and each kept channel's sample and step index.
     next: usize,
@@ -99,7 +102,7 @@ impl Cursor {
     /// At no frame yet.
     pub(crate) const START: Cursor = Cursor {
         at: usize::MAX,
-        pair: ((0.0, 0.0), (0.0, 0.0)),
+        window: [(0.0, 0.0); 4],
         next: 0,
         k: 0,
         base: 0,
@@ -109,6 +112,21 @@ impl Cursor {
 }
 
 impl Ima {
+    /// Frame `i`, its block decoded up to it.
+    fn at(&self, i: usize) -> (f32, f32) {
+        let block = i / self.per_block;
+        let mut c = Cursor {
+            next: block * self.per_block,
+            base: block * self.block,
+            ..Cursor::START
+        };
+        let mut f = self.decode(&mut c);
+        while c.next <= i {
+            f = self.decode(&mut c);
+        }
+        f
+    }
+
     /// The frame `c.next`, left and right, the decoder stepping past it.
     fn decode(&self, c: &mut Cursor) -> (f32, f32) {
         let (k, base) = (c.k, c.base);
@@ -193,7 +211,8 @@ impl Clip {
 
     /// Frame `i`, left and right: a mono frame on both. A compressed clip
     /// decodes its block up to it; a voice reads through
-    /// [`pair`](Self::pair).
+    /// [`window`](Self::window).
+    #[cfg(test)]
     pub(crate) fn frame(&self, i: usize) -> (f32, f32) {
         match &self.samples {
             Samples::Pcm(samples) => pcm_frame(samples, self.channels, i),
@@ -201,77 +220,68 @@ impl Clip {
                 if i >= self.frames {
                     return (0.0, 0.0);
                 }
-                let block = i / ima.per_block;
-                let mut c = Cursor {
-                    next: block * ima.per_block,
-                    base: block * ima.block,
-                    ..Cursor::START
-                };
-                let mut f = ima.decode(&mut c);
-                while c.next <= i {
-                    f = ima.decode(&mut c);
-                }
-                f
+                ima.at(i)
             }
         }
     }
 
-    /// Frame `i` and the one after it (the first again when `looped`, else
-    /// `i` at the end), read forward through `cursor`: a compressed clip
-    /// decodes on from where the cursor was, from its start when `i` is
-    /// behind it.
+    /// The frames `i - 1` to `i + 2`, past the ends coming round when
+    /// `looped`, else held at the first and last, read forward through
+    /// `cursor`: a compressed clip decodes on from where the cursor was,
+    /// from its start when `i` is behind it.
     #[inline]
-    pub(crate) fn pair(
-        &self,
-        cursor: &mut Cursor,
-        i: usize,
-        looped: bool,
-    ) -> ((f32, f32), (f32, f32)) {
+    pub(crate) fn window(&self, cursor: &mut Cursor, i: usize, looped: bool) -> [(f32, f32); 4] {
         let frames = self.frames;
-        let after = if i + 1 < frames {
-            i + 1
-        } else if looped {
-            0
-        } else {
-            i
-        };
         let ima = match &self.samples {
             Samples::Pcm(samples) => {
-                return (
-                    pcm_frame(samples, self.channels, i),
-                    pcm_frame(samples, self.channels, after),
-                );
+                let index = |d: isize| {
+                    let j = i as isize + d;
+                    if looped {
+                        j.rem_euclid(frames as isize) as usize
+                    } else {
+                        j.clamp(0, frames as isize - 1) as usize
+                    }
+                };
+                return [-1, 0, 1, 2].map(|d| pcm_frame(samples, self.channels, index(d)));
             }
             Samples::Ima(ima) => ima,
         };
-        if cursor.at == i {
-            return cursor.pair;
+        if cursor.at != i {
+            if cursor.at == usize::MAX || i < cursor.at {
+                *cursor = Cursor {
+                    at: 0,
+                    ..Cursor::START
+                };
+                let a = ima.decode(cursor);
+                let b = if frames > 1 { ima.decode(cursor) } else { a };
+                let c = if frames > 2 { ima.decode(cursor) } else { b };
+                cursor.window = [a, a, b, c];
+            }
+            while cursor.at < i {
+                cursor.at += 1;
+                let w = cursor.window;
+                let next = if cursor.next < frames {
+                    ima.decode(cursor)
+                } else {
+                    w[3]
+                };
+                cursor.window = [w[1], w[2], w[3], next];
+            }
         }
-        if cursor.at == usize::MAX || i < cursor.at {
-            *cursor = Cursor {
-                at: 0,
-                ..Cursor::START
-            };
-            let a = ima.decode(cursor);
-            let b = if frames > 1 { ima.decode(cursor) } else { a };
-            cursor.pair = (a, b);
+        // Read forward, the window holds at both ends; a loop comes round
+        // to the last frame before the first and the first after the last.
+        let mut w = cursor.window;
+        if looped {
+            if i == 0 {
+                w[0] = ima.last;
+            }
+            for d in 1..=2 {
+                if i + d >= frames {
+                    w[d + 1] = ima.at((i + d) % frames);
+                }
+            }
         }
-        while cursor.at < i {
-            cursor.at += 1;
-            let b = if cursor.next < frames {
-                ima.decode(cursor)
-            } else {
-                cursor.pair.1
-            };
-            cursor.pair = (cursor.pair.1, b);
-        }
-        let (a, b) = cursor.pair;
-        if after != i + 1 {
-            // At the end: the first frame again, or this one held.
-            let first = after == 0 && i != 0;
-            return (a, if first { self.frame(0) } else { a });
-        }
-        (a, b)
+        w
     }
 }
 
@@ -452,16 +462,19 @@ fn ima_clip(
     if frames == 0 {
         return Err(WavError::Shape);
     }
+    let mut ima = Ima {
+        data: data.into(),
+        file_channels: ch,
+        block,
+        per_block,
+        last: (0.0, 0.0),
+    };
+    ima.last = ima.at(frames - 1);
     Ok(Clip {
         rate: format.rate as f32,
         channels: ch.min(2) as u8,
         frames,
-        samples: Samples::Ima(Arc::new(Ima {
-            data: data.into(),
-            file_channels: ch,
-            block,
-            per_block,
-        })),
+        samples: Samples::Ima(Arc::new(ima)),
     })
 }
 
@@ -751,15 +764,21 @@ mod tests {
             assert!(worst < 0.02, "{channels} channels: off by {worst}");
             // Read forward, as a voice does, it gives what `frame` does,
             // across blocks and back from the start.
-            let mut cursor = Cursor::START;
-            for i in (0..5000).step_by(3).chain(0..40) {
-                let (a, b) = clip.pair(&mut cursor, i, true);
-                assert_eq!(a, clip.frame(i), "{i}");
-                let after = if i + 1 < 5000 { i + 1 } else { 0 };
-                assert_eq!(b, clip.frame(after), "{i}");
+            for looped in [true, false] {
+                let mut cursor = Cursor::START;
+                for i in (0..5000).step_by(3).chain(0..40).chain(4990..5000) {
+                    let w = clip.window(&mut cursor, i, looped);
+                    for (d, f) in w.into_iter().enumerate() {
+                        let j = i as isize + d as isize - 1;
+                        let j = if looped {
+                            j.rem_euclid(5000)
+                        } else {
+                            j.clamp(0, 4999)
+                        };
+                        assert_eq!(f, clip.frame(j as usize), "{i} {d} {looped}");
+                    }
+                }
             }
-            assert_eq!(clip.pair(&mut cursor, 4999, true).1, clip.frame(0));
-            assert_eq!(clip.pair(&mut cursor, 4999, false).1, clip.frame(4999));
         }
         // Cut anywhere, it decodes or refuses, and never panics.
         let good = encode_wav_ima(8000, 2, &sine(600, 2), 64);
@@ -767,7 +786,7 @@ mod tests {
             if let Ok(clip) = decode_wav(&good[..cut]) {
                 let mut cursor = Cursor::START;
                 for i in 0..clip.frames() {
-                    clip.pair(&mut cursor, i, false);
+                    clip.window(&mut cursor, i, false);
                 }
             }
         }

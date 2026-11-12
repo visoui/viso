@@ -866,7 +866,7 @@ impl Synth {
                 }
                 let i = v.at as usize;
                 let u = (v.at - i as f64) as f32;
-                let (a, b) = clip.pair(&mut v.cursor, i, v.looped);
+                let [p, a, b, n] = clip.window(&mut v.cursor, i, v.looped);
                 v.at += v.step * f64::from(v.pitch);
                 let rise = if v.fade_in > 0.0 {
                     (v.t / v.fade_in).min(1.0)
@@ -876,8 +876,8 @@ impl Synth {
                 v.t += dt;
                 let level = level * rise;
                 (
-                    (a.0 + (b.0 - a.0) * u) * level,
-                    (a.1 + (b.1 - a.1) * u) * level,
+                    hermite(p.0, a.0, b.0, n.0, u) * level,
+                    hermite(p.1, a.1, b.1, n.1, u) * level,
                 )
             } else {
                 if v.t >= v.length {
@@ -948,6 +948,18 @@ impl Synth {
             .max_by(|&a, &b| progress(&self.voices[a]).total_cmp(&progress(&self.voices[b])))
             .unwrap_or(0)
     }
+}
+
+/// The curve through `a` at 0 and `b` at 1 at `u`, its slopes there those
+/// from `p` before `a` to `b` and from `a` to `n` after `b`: a sampled
+/// sound read between its samples, nearer the sound it was sampled from
+/// than a straight line, a sine of eight samples a cycle eight times so.
+#[inline]
+fn hermite(p: f32, a: f32, b: f32, n: f32, u: f32) -> f32 {
+    let c1 = 0.5 * (b - p);
+    let c2 = p - 2.5 * a + 2.0 * b - 0.5 * n;
+    let c3 = 0.5 * (n - p) + 1.5 * (a - b);
+    ((c3 * u + c2) * u + c1) * u + a
 }
 
 /// The seconds `sfx` sounds.
@@ -1287,6 +1299,24 @@ mod tests {
             seconds: 0.0,
         });
         assert_eq!(synth.parked(), 0);
+    }
+
+    #[test]
+    fn a_clip_is_read_between_its_samples_on_a_curve() {
+        let h = core::f32::consts::TAU / 8.0;
+        let (mut line, mut curve) = (0.0f32, 0.0f32);
+        for k in 0..8000 {
+            let x = k as f32 / 1000.0;
+            let (i, u) = (x.floor(), x.fract());
+            let f = |d: f32| ((i + d) * h).sin();
+            let want = (x * h).sin();
+            line = line.max((f(0.0) + (f(1.0) - f(0.0)) * u - want).abs());
+            curve = curve.max((hermite(f(-1.0), f(0.0), f(1.0), f(2.0), u) - want).abs());
+        }
+        assert!(curve < 0.01 && line > 0.06, "{curve} vs {line}");
+        // At the samples it is the samples.
+        assert_eq!(hermite(0.1, 0.4, -0.3, 0.9, 0.0), 0.4);
+        assert!((hermite(0.1, 0.4, -0.3, 0.9, 1.0) + 0.3).abs() < 1e-6);
     }
 
     fn rises(out: &[f32]) -> usize {
