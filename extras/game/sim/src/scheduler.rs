@@ -1980,7 +1980,9 @@ impl Scheduler {
     /// 0's from the device or a replayed tape and nothing from the rest.
     fn run_tick_with(&mut self, inputs: Option<&[TickInput]>) {
         let pages = self.world.store().page_counts();
-        #[cfg(feature = "std")]
+        // Timed where `std` has a clock: not on the web, whose `Instant`
+        // panics; there the tick takes 0, as the profiler's spans do.
+        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
         let started = std::time::Instant::now();
         let tick = self.clock.tick();
         if let Some(profiler) = &mut self.profiler {
@@ -1990,7 +1992,7 @@ impl Scheduler {
         if let Some(profiler) = &mut self.profiler {
             profiler.end();
         }
-        #[cfg(feature = "std")]
+        #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
         {
             self.tick_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         }

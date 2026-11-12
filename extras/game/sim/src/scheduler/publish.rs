@@ -229,12 +229,15 @@ impl Scheduler {
 
     /// Takes the build a simulation side runs as this presentation side's,
     /// so it shows that side's ticks: the build counts the plugins' systems,
-    /// which this side, building none, cannot.
+    /// which this side, building none, cannot. Only a simulation thread's
+    /// presentation side does.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt_build(&mut self, build: u64) {
         self.build = build;
     }
 
     /// The plugins a presentation side presents with, built into nothing.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_presenting(&mut self, plugins: Vec<Box<dyn crate::Plugin>>) {
         self.plugins = plugins;
     }
