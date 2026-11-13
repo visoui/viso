@@ -926,7 +926,8 @@ mod tests {
     #[test]
     fn a_fog_thinning_with_height_is_thick_below_its_height_and_thin_above() {
         let mut fr = frame();
-        fr.fog = [1.0, 0.0, 0.0, 0.1];
+        // Thin enough that none of it saturates.
+        fr.fog = [1.0, 0.0, 0.0, 0.01];
         // Level with the eye at its height: as a fog that does not thin.
         let even = fog_amount(&fr, 10.0, 0.0, 0.0);
         fr.light_color[3] = 0.5;

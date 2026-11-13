@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use viso_behavior::native::ModelRef;
 use viso_behavior::{Budget, Value, Vm};
-use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_dsl::assets::{AssetCatalog, AssetFormat};
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hir::TargetProfile;
 use viso_game::{EntityId, GameSnapshot, Scheduler};
 use viso_math::{Quat, vec3};
 use viso_rig::{Channel, ChannelPath, Interpolation, ModelAnimation, ModelNode, ModelRig, Trs};
@@ -37,8 +39,8 @@ system Setup implements Startup + FixedUpdate {
 }
 "#;
 
-/// A root and a hand beside it; `Walk` carries the root two metres along
-/// `z` in a second.
+/// A root and a hand beside it; `Walk` carries the root two metres ahead
+/// in a second, along the model's `-z`, the way it faces.
 fn rig() -> Arc<ModelRig> {
     let node = |name: &str, parent: Option<u32>, at: [f32; 3]| ModelNode {
         name: name.into(),
@@ -68,7 +70,7 @@ fn rig() -> Arc<ModelRig> {
                 path: ChannelPath::Translation,
                 interpolation: Interpolation::Linear,
                 times: vec![0.0, 1.0],
-                values: vec![0.0, 0.0, 0.0, 0.0, 0.0, 2.0],
+                values: vec![0.0, 0.0, 0.0, 0.0, 0.0, -2.0],
             }],
             duration: 1.0,
         }],
@@ -83,7 +85,15 @@ fn game() -> Scheduler {
         language: None,
         ..Default::default()
     };
-    let compiled = compile_file_in(SCENE, &origin, viso_game::natives());
+    let catalog = AssetCatalog::of(
+        "/nonexistent/assets".into(),
+        [("models/hero.glb".to_owned(), AssetFormat::Gltf)],
+    );
+    let profile = TargetProfile {
+        assets: Some(Rc::new(catalog)),
+        ..TargetProfile::default()
+    };
+    let compiled = compile_file_for(SCENE, &origin, viso_game::natives(), profile);
     let errors: Vec<_> = compiled.errors().collect();
     assert!(errors.is_empty(), "{errors:#?}");
     let module = compiled.behavior.bytecode().expect("bytecode");
@@ -119,18 +129,18 @@ fn a_clips_root_walks_a_character_and_puts_a_body_where_it_goes() {
     let [walker, body] = ids(&game)[..] else {
         panic!("two")
     };
-    // A second of the clip: two metres along the model's `z`, which faces
-    // the entity's way as drawn.
+    // A second of the clip: two metres ahead, the model facing the
+    // entity's way as drawn.
     let w = at(&game, walker);
-    assert!((w[2] - 2.0).abs() < 0.1, "{w:?}");
+    assert!((w[2] + 2.0).abs() < 0.1, "{w:?}");
     assert!(w[0].abs() < 1e-3, "{w:?}");
     let b = at(&game, body);
-    assert!((b[2] - 2.0).abs() < 1e-3, "{b:?}");
+    assert!((b[2] + 2.0).abs() < 1e-3, "{b:?}");
     // The looped clip goes on; the other stops at its end.
     game.step(60);
     let w = at(&game, walker);
-    assert!((w[2] - 4.0).abs() < 0.2, "{w:?}");
-    assert!((at(&game, body)[2] - 2.0).abs() < 1e-3);
+    assert!((w[2] + 4.0).abs() < 0.2, "{w:?}");
+    assert!((at(&game, body)[2] + 2.0).abs() < 1e-3);
     let play = game.world().played(body).expect("still played");
     assert_eq!(play.time, 1.0);
     let play = game.world().played(walker).expect("played");
