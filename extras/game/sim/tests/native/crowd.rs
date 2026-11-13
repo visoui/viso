@@ -179,7 +179,7 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
         match pc {
             0 => {
                 t!(vm, 1, 0, rt::tick(vm));
-                { let mut a = rt::scratch(vm); a.push(r0.clone()); { let v = t!(vm, 1, 1, rt::native(vm, 0, a)); rt::put(&mut r1, v); } }
+                { let v = t!(vm, 1, 1, rt::native_fixed(vm, 0, [r0.clone()])); rt::put(&mut r1, v); }
                 t!(vm, 1, 1, rt::tick(vm));
                 { let v = Value::Int(0); rt::put(&mut r2, v); }
                 t!(vm, 1, 2, rt::tick(vm));

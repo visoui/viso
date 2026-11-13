@@ -785,26 +785,29 @@ impl Lower<'_> {
             Op::Native { dst, ext: at } => {
                 let e = ext(at);
                 let argc = e[1] as usize;
+                if !self.frame {
+                    line(format!(
+                        "{{ let v = {1}; rt::put(&mut {0}, v); }}",
+                        r(dst.into()),
+                        t(&format!(
+                            "rt::native_fixed(vm, {}, [{}])",
+                            e[0],
+                            self.clones(&e[2..2 + argc])
+                        ))
+                    ));
+                    return;
+                }
                 let mut s = String::from("{ let mut a = rt::scratch(vm); ");
                 for &x in &e[2..2 + argc] {
                     let _ = write!(s, "a.push({}.clone()); ", r(x));
                 }
-                if self.frame {
-                    let _ = write!(
-                        s,
-                        "let (v, awaits) = {}; {} = v; if awaits {{ f.dst = {dst}; f.pc = {}; return Ok(Poll::Pending); }} }}",
-                        t(&format!("rt::native_task(vm, {}, a)", e[0])),
-                        r(dst.into()),
-                        i + 1
-                    );
-                } else {
-                    let _ = write!(
-                        s,
-                        "{{ let v = {1}; rt::put(&mut {0}, v); }} }}",
-                        r(dst.into()),
-                        t(&format!("rt::native(vm, {}, a)", e[0]))
-                    );
-                }
+                let _ = write!(
+                    s,
+                    "let (v, awaits) = {}; {} = v; if awaits {{ f.dst = {dst}; f.pc = {}; return Ok(Poll::Pending); }} }}",
+                    t(&format!("rt::native_task(vm, {}, a)", e[0])),
+                    r(dst.into()),
+                    i + 1
+                );
                 line(s);
             }
             Op::Closure { dst, ext: at } => {

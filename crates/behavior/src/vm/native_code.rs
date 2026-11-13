@@ -437,6 +437,20 @@ pub fn native(vm: &mut Vm, import: u32, args: Vec<Value>) -> Step<Value> {
     Ok(value)
 }
 
+/// Calls native import `import` with `args`, a fixed count of them the
+/// call holds: no call scratch to gather them into.
+#[inline]
+pub fn native_fixed<const N: usize>(vm: &mut Vm, import: u32, args: [Value; N]) -> Step<Value> {
+    let value = vm.call_fixed(import as usize, &args)?;
+    if vm.awaiting.take().is_some() {
+        return vm.trap(
+            FaultKind::Internal,
+            "a task native was awaited outside a task".into(),
+        );
+    }
+    Ok(value)
+}
+
 /// A closure of `func` over `captures`.
 pub fn closure(vm: &mut Vm, func: u32, captures: Box<[Value]>) -> Step<Value> {
     vm.charge(24 + 16 * captures.len() as u64)?;

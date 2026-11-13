@@ -534,6 +534,9 @@ struct Linked {
     function: &'static NativeFunction,
     /// The first capability it requires that was not granted.
     denied: Option<&'static str>,
+    /// Whether a call takes the direct path: granted, on this thread, no
+    /// task, no Presentation command and no debug draw a release removes.
+    direct: bool,
 }
 
 /// A Presentation command a call issued while the interpreter defers them
@@ -802,7 +805,16 @@ impl Vm {
                     .iter()
                     .copied()
                     .find(|c| !capabilities.contains(c));
-                Ok(Some(Linked { function, denied }))
+                let direct = denied.is_none()
+                    && function.thread != ThreadDomain::Worker
+                    && function.kind != NativeKind::Task
+                    && !function.presentation
+                    && !(function.debug_draw && !cfg!(debug_assertions));
+                Ok(Some(Linked {
+                    function,
+                    denied,
+                    direct,
+                }))
             })
             .collect::<Result<_, _>>()?;
         self.linked = linked;
@@ -2086,7 +2098,10 @@ impl Vm {
     fn call_import(&mut self, import: usize, mut args: Vec<Value>) -> Step<Value> {
         // Its path names it in a fault, the only place it is read.
         let path = |vm: &Vm| vm.module.natives()[import].path.clone();
-        let Some(Linked { function, denied }) = self.linked[import] else {
+        let Some(Linked {
+            function, denied, ..
+        }) = self.linked[import]
+        else {
             let path = path(self);
             return self.trap(
                 FaultKind::Unsupported,
@@ -2166,6 +2181,68 @@ impl Vm {
                 }
             }
         }
+        self.native_result(import, function, result)
+    }
+
+    /// Calls native import `import` with `args` the caller holds, of a fixed
+    /// count: a call that needs none of the deferral, task or capability
+    /// handling runs the native on the arguments in place, without the
+    /// call scratch; any other is [`call_import`](Self::call_import)'s.
+    #[inline]
+    pub(crate) fn call_fixed(&mut self, import: usize, args: &[Value]) -> Step<Value> {
+        let Some(Linked {
+            function,
+            direct: true,
+            ..
+        }) = self.linked[import]
+        else {
+            let mut scratch = mem::take(&mut self.native_args);
+            scratch.clear();
+            scratch.extend_from_slice(args);
+            return self.call_import(import, scratch);
+        };
+        if self.native_calls >= self.budget.native_calls {
+            return Err(FaultKind::NativeCallBudget);
+        }
+        self.native_calls += 1;
+        let extra = u64::from(function.cost.saturating_sub(1));
+        if self.fuel < extra {
+            self.fuel = 0;
+            return Err(FaultKind::InstructionBudget);
+        }
+        self.fuel -= extra;
+        let mut cx = NativeCx::with_fuel(&mut self.services, self.fuel).with_kernels(self.kernels);
+        let result = contain_panic(|| (function.call)(&mut cx, args));
+        let suspended = cx.take_pending().is_some();
+        let (spent, exhausted) = cx.fuel_spent();
+        if exhausted {
+            self.fuel = 0;
+            return Err(FaultKind::InstructionBudget);
+        }
+        self.fuel -= spent;
+        if suspended {
+            let path = self.module.natives()[import].path.clone();
+            return self.trap(
+                FaultKind::Internal,
+                format!("native `{path}` suspended, but it is no task"),
+            );
+        }
+        if self.awaiting.is_some() && matches!(result, Ok(Ok(_))) {
+            self.awaiting = None;
+        }
+        self.native_result(import, function, result)
+    }
+
+    /// What a native call's `result` makes of the call: its value, charged
+    /// unless the native is internal, or the fault it failed or panicked
+    /// with.
+    fn native_result(
+        &mut self,
+        import: usize,
+        function: &'static NativeFunction,
+        result: Result<Result<Value, NativeError>, Panic>,
+    ) -> Step<Value> {
+        let path = |vm: &Vm| vm.module.natives()[import].path.clone();
         match result {
             // What an internal native returns is the compiler's own, made
             // once and handed back again (a cursor's row): no allocation of
