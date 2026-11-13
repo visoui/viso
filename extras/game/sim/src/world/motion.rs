@@ -315,7 +315,7 @@ impl GameWorld {
             if came_round != 0
                 && let (Some(start), Some(end)) = (at(0.0), at(length))
             {
-                way = way + (end - start) * came_round as f32;
+                way += (end - start) * came_round as f32;
             }
             if way.x != 0.0 || way.z != 0.0 {
                 moves.push((p.id, way.x, way.z));
