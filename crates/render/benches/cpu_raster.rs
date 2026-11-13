@@ -404,6 +404,7 @@ impl UserDraw {
             command_count: 1,
         }];
         self.gpu.encode(&DrawList {
+            dispatches: &[],
             commands: &self.commands,
             passes: &passes,
         });

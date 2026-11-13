@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use viso_gpu::backend::{DepthAttachment, DrawCommand, Geometry, IndexFormat, InlineUniforms};
+use viso_gpu::backend::{
+    DepthAttachment, Dispatch, DrawCommand, Geometry, IndexFormat, InlineUniforms,
+};
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
@@ -15,11 +17,13 @@ use viso_gpu::scene::{
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
-    BuiltinShader, CompareFunction, CullMode, DepthState, FilterMode, GpuBackend, GpuPod, LoadOp,
-    PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc, TextureFormat, TextureId,
+    BuiltinShader, CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode,
+    GpuBackend, GpuPod, LoadOp, PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc,
+    TextureFormat, TextureId,
 };
 use viso_shader::scene_program_code;
 
+use super::cull::{self, CullJob};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{self, BLOOM_LEVELS, OUTPUT, PREVIOUS, RESOLVED, Step, StepKind, TAA_KEEP};
 use super::shadow::{self, Cascade, SpotShadow};
@@ -148,6 +152,9 @@ pub struct SceneStats {
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
     pub lights: u32,
+    /// Body buckets culled on the GPU, and the dispatches that culled them.
+    pub gpu_culled_buckets: u32,
+    pub compute_dispatches: u32,
 }
 
 /// A mesh on the device.
@@ -299,6 +306,9 @@ struct Draw {
     /// Some of its instances moved in the latest step: a view with TAA
     /// draws it into its motion target.
     moves: bool,
+    /// The slot's cull job it is drawn through: its instances are the
+    /// job's kept rows, counted in the job's arguments.
+    indirect: Option<u32>,
 }
 
 /// Whether `instance` moved in the latest step.
@@ -403,6 +413,58 @@ struct GroupCaster {
 }
 
 /// The box around two boxes, each its centre and half extents.
+/// `held`, or buffers made anew where it holds fewer than `rows` kept rows
+/// or `jobs.len()` arguments.
+fn cull_buffers<B: GpuBackend>(
+    backend: &mut B,
+    held: Option<CullBuffers>,
+    rows: u32,
+    jobs: &[CullJob],
+) -> CullBuffers {
+    let jobs = jobs.len() as u32;
+    let made = |backend: &mut B, size: usize, usage: BufferUsage, label| {
+        backend.create_buffer(&BufferDesc { size, usage, label })
+    };
+    let mut cull = match held {
+        Some(c) => c,
+        None => CullBuffers {
+            kept: made(backend, 0, BufferUsage::STORAGE, "scene-cull-kept"),
+            kept_rows: 0,
+            args: made(backend, 0, BufferUsage::STORAGE, "scene-cull-args"),
+            args_jobs: 0,
+            view: made(
+                backend,
+                cull::VIEW_BYTES,
+                BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                "scene-cull-view",
+            ),
+        },
+    };
+    if cull.kept_rows < rows {
+        backend.destroy_buffer(cull.kept);
+        let rows = rows.next_power_of_two();
+        cull.kept = made(
+            backend,
+            rows as usize * SceneInstance::SIZE,
+            BufferUsage::STORAGE | BufferUsage::INSTANCE,
+            "scene-cull-kept",
+        );
+        cull.kept_rows = rows;
+    }
+    if cull.args_jobs < jobs {
+        backend.destroy_buffer(cull.args);
+        let jobs = jobs.next_power_of_two();
+        cull.args = made(
+            backend,
+            jobs as usize * Geometry::INDIRECT_ARGS,
+            BufferUsage::STORAGE | BufferUsage::INDIRECT | BufferUsage::CPU_WRITE,
+            "scene-cull-args",
+        );
+        cull.args_jobs = jobs;
+    }
+    cull
+}
+
 fn union(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
     let lo: [f32; 3] = core::array::from_fn(|k| (a.0[k] - a.1[k]).min(b.0[k] - b.1[k]));
     let hi: [f32; 3] = core::array::from_fn(|k| (a.0[k] + a.1[k]).max(b.0[k] + b.1[k]));
@@ -487,6 +549,8 @@ struct OcclusionTargets {
     /// The occlusion, blurred into it last: what the meshes sample.
     occlusion: TextureId,
     across: TextureId,
+    /// The light bounced onto each texel, which the last blur keeps.
+    light: TextureId,
     size: [u32; 2],
     /// The occlusion pass's group, then the two blur passes'.
     groups: [BindGroupId; 3],
@@ -635,6 +699,28 @@ struct Slot {
     /// The lag of the last fill, and of the fill the histories hold.
     taa_lag: f32,
     taa_prev_lag: f32,
+    /// The buckets the fill culls on the GPU, and the buffers they cull
+    /// into.
+    cull_jobs: Vec<CullJob>,
+    cull: Option<CullBuffers>,
+    /// The bounced light's group, over the picture it reads light from.
+    gi_group: Option<(TextureId, BindGroupId)>,
+    /// The view the last fill drew its picture through, the picture and
+    /// its size: where the next fill finds its light.
+    gi_prev: Option<([f32; 16], TextureId, [u32; 2])>,
+    /// The fill gathers bounced light.
+    gi_on: bool,
+}
+
+/// A slot's buffers for its buckets culled on the GPU: the rows kept, and
+/// how many, and the view they are culled against.
+#[derive(Debug, Clone, Copy)]
+struct CullBuffers {
+    kept: BufferId,
+    kept_rows: u32,
+    args: BufferId,
+    args_jobs: u32,
+    view: BufferId,
 }
 
 #[derive(Debug, Default)]
@@ -649,8 +735,9 @@ pub(crate) struct SceneLane {
     depth_pipelines: [Option<PipelineId>; 4],
     /// The sky program's pipeline.
     sky_pipeline: [Option<PipelineId>; 2],
-    /// The occlusion program's and the occlusion blur's pipelines.
-    ao_pipelines: [Option<PipelineId>; 2],
+    /// The occlusion program's, the occlusion blur's and the bounced
+    /// light's pipelines.
+    ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -702,6 +789,8 @@ pub(crate) struct SceneLane {
     /// it has uploaded.
     upload_budget: Budget,
     spent: usize,
+    /// The cull kernel, once made (`Some(None)`: it could not be).
+    cull_kernel: Option<Option<PipelineId>>,
 }
 
 /// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
@@ -789,8 +878,16 @@ impl SceneLane {
         if let Some(targets) = state.occlusion {
             release_occlusion(backend, targets);
         }
+        if let Some((_, group)) = state.gi_group {
+            backend.destroy_bind_group(group);
+        }
         for buffer in state.occlusion_blocks.into_iter().flatten() {
             backend.destroy_buffer(buffer);
+        }
+        if let Some(cull) = state.cull {
+            for buffer in [cull.kept, cull.args, cull.view] {
+                backend.destroy_buffer(buffer);
+            }
         }
         if let Some(chain) = state.post {
             release_post(backend, chain);
@@ -1737,6 +1834,23 @@ impl SceneLane {
     /// palettes and environment, fit its shadow, and record its draws, for a
     /// target `size` pixels large on a device whose textures are at most
     /// `max_size` texels wide.
+    /// The cull kernel, made at its first use where the backend dispatches,
+    /// draws indirectly and the lane has the kernel in its language.
+    fn cull_kernel<B: GpuBackend>(&mut self, backend: &mut B) -> Option<PipelineId> {
+        *self.cull_kernel.get_or_insert_with(|| {
+            let caps = backend.caps();
+            if !(caps.compute_dispatch && caps.indirect_draw) {
+                return None;
+            }
+            backend.create_compute_pipeline(&ComputePipelineDesc {
+                label: "scene-cull",
+                code: cull::kernel(backend.shader_lang())?,
+                entry: cull::ENTRY,
+                threads: cull::THREADS,
+            })
+        })
+    }
+
     fn fill<B: GpuBackend>(&mut self, backend: &mut B, i: usize, size: [u32; 2], max_size: u32) {
         let mut scratch = core::mem::take(&mut self.scratch);
         scratch.clear();
@@ -1871,6 +1985,7 @@ impl SceneLane {
                     skin,
                     buffer: None,
                     moves,
+                    indirect: None,
                 }),
             }
             total += 1;
@@ -2099,6 +2214,7 @@ impl SceneLane {
                     skin: None,
                     buffer: Some(buffer),
                     moves: run.moves,
+                    indirect: None,
                 });
             }
         }
@@ -2112,6 +2228,9 @@ impl SceneLane {
         let mut body_pages = core::mem::take(&mut self.body_pages);
         body_pages.clear();
         self.hold_bodies(backend, i as u32, &slot.frame, &mut held_bodies);
+        slot.cull_jobs.clear();
+        let gpu_cull = slot.frame.gpu_cull && self.cull_kernel(backend).is_some();
+        let mut kept_rows = 0u32;
         for (k, (set, &at)) in slot.frame.bodies().zip(&held_bodies).enumerate() {
             for (b, bucket) in set.buckets.iter().enumerate() {
                 let len = bucket.len as usize;
@@ -2149,9 +2268,66 @@ impl SceneLane {
                     bucket: b as u32,
                     pages: (p0 as u32, p1 as u32),
                 };
+                // A large bucket is culled row by row on the GPU, drawn
+                // through what the kernel counts.
+                let on_gpu = gpu_cull && len as u32 >= cull::GPU_CULL_ROWS;
+                if on_gpu {
+                    let gb = &self.bodies[at as usize].buckets[b];
+                    let (centre, half) = gb.pages[1..pages]
+                        .iter()
+                        .fold((gb.pages[0].centre, gb.pages[0].half), |a, g| {
+                            union(a, (g.centre, g.half))
+                        });
+                    if frustum.sees(centre, half) {
+                        // The shadow is fitted to the pages in view, as the
+                        // CPU's culling fits it.
+                        if gpu_material.lit {
+                            for g in gb.pages[..pages]
+                                .iter()
+                                .filter(|g| frustum.sees(g.centre, g.half))
+                            {
+                                let c = super::vec3(g.centre[0], g.centre[1], g.centre[2]);
+                                let depth = (c - eye).dot(forward);
+                                let reach = super::vec3(g.half[0], g.half[1], g.half[2]).length();
+                                receivers = (
+                                    receivers.0.min(depth - reach),
+                                    receivers.1.max(depth + reach),
+                                );
+                            }
+                        }
+                        let moves = gb.pages.iter().any(|g| g.moves);
+                        let first = kept_rows;
+                        kept_rows += len as u32;
+                        let h = mesh.bounds.half;
+                        let c = mesh.bounds.centre;
+                        let radius = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+                        draws.push(Draw {
+                            material,
+                            mesh: bucket.mesh,
+                            first,
+                            count: len as u32,
+                            pipeline,
+                            skin: None,
+                            buffer: Some(buffer),
+                            moves,
+                            indirect: Some(slot.cull_jobs.len() as u32),
+                        });
+                        slot.cull_jobs.push(CullJob {
+                            source: buffer,
+                            rows: len as u32,
+                            sphere: [c[0], c[1], c[2], radius],
+                            first,
+                            indices: mesh.count,
+                        });
+                        body_pages.push(of(0, pages));
+                        self.stats.gpu_culled_buckets += 1;
+                    } else {
+                        self.stats.bodies_culled += len as u32;
+                    }
+                }
                 // The pages seen, a draw a run of them.
                 let mut run: Option<(usize, [f32; 3], [f32; 3])> = None;
-                for p in 0..=pages {
+                for p in (0..=pages).filter(|_| !on_gpu) {
                     let page = (p < pages).then(|| self.bodies[at as usize].buckets[b].pages[p]);
                     let seen = page.filter(|g| frustum.sees(g.centre, g.half));
                     if page.is_some() {
@@ -2190,6 +2366,7 @@ impl SceneLane {
                         skin: None,
                         buffer: Some(buffer),
                         moves: pages_of.iter().any(|g| g.moves),
+                        indirect: None,
                     });
                     body_pages.push(of(p0, p));
                 }
@@ -2222,6 +2399,19 @@ impl SceneLane {
             }
         }
         self.evict_bodies(backend);
+        if !slot.cull_jobs.is_empty() {
+            let cull = cull_buffers(backend, slot.cull.take(), kept_rows, &slot.cull_jobs);
+            let mut args = Vec::with_capacity(slot.cull_jobs.len() * Geometry::INDIRECT_ARGS);
+            for job in &slot.cull_jobs {
+                for word in [job.indices, 0, 0, 0, 0] {
+                    args.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+            backend.write_buffer(cull.args, 0, &args);
+            let view = cull::view_bytes(&frustum.planes, slot.frame.lag);
+            backend.write_buffer(cull.view, 0, &view);
+            slot.cull = Some(cull);
+        }
         let opaque = draws.len();
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
@@ -2287,6 +2477,7 @@ impl SceneLane {
                         skin: b.skin,
                         buffer: None,
                         moves: moved(&b.instance),
+                        indirect: None,
                     }),
                 }
                 total += 1;
@@ -2472,7 +2663,8 @@ impl SceneLane {
         // The ambient occlusion: half the targets' size, made while an
         // opaque lit mesh is drawn, let go of otherwise.
         let occlusion = lighting.occlusion;
-        let occluding = occlusion.strength > 0.0
+        let gi = lighting.gi;
+        let occluding = (occlusion.strength > 0.0 || gi.strength > 0.0)
             && draws[..opaque]
                 .iter()
                 .any(|d| self.material(d.material).1.lit);
@@ -2483,6 +2675,9 @@ impl SceneLane {
         {
             let old = slot.occlusion.take().expect("checked");
             release_occlusion(backend, old);
+            if let Some((_, group)) = slot.gi_group.take() {
+                backend.destroy_bind_group(group);
+            }
         }
         if occluding {
             let blocks = *slot.occlusion_blocks.get_or_insert_with(|| {
@@ -2512,41 +2707,48 @@ impl SceneLane {
                 );
                 let occlusion = texture(backend, SHADOW_FORMAT, "scene-occlusion");
                 let across = texture(backend, SHADOW_FORMAT, "scene-occlusion-across");
-                let group = |backend: &mut B, block: BufferId, read: TextureId| {
-                    let mut bindings = vec![
-                        Binding::Uniform(frame_buffer),
-                        Binding::Uniform(block),
-                        Binding::Uniform(shared.spare),
-                    ];
-                    bindings.extend([Binding::Texture(shared.white); 6]);
-                    bindings.extend([
-                        Binding::Texture(read),
-                        Binding::Texture(shared.white),
-                        Binding::Sampler(shared.linear),
-                        Binding::Sampler(shared.linear),
-                        Binding::Sampler(shared.point),
-                    ]);
-                    backend.create_bind_group(&BindGroupDesc {
-                        label: "scene-occlusion",
-                        bindings,
-                    })
-                };
+                let light = texture(backend, SHADOW_FORMAT, "scene-bounced-light");
+                let group =
+                    |backend: &mut B, block: BufferId, read: TextureId, first: TextureId| {
+                        let mut bindings = vec![
+                            Binding::Uniform(frame_buffer),
+                            Binding::Uniform(block),
+                            Binding::Uniform(shared.spare),
+                            Binding::Texture(first),
+                        ];
+                        bindings.extend([Binding::Texture(shared.white); 5]);
+                        bindings.extend([
+                            Binding::Texture(read),
+                            Binding::Texture(shared.white),
+                            Binding::Sampler(shared.linear),
+                            Binding::Sampler(shared.linear),
+                            Binding::Sampler(shared.point),
+                        ]);
+                        backend.create_bind_group(&BindGroupDesc {
+                            label: "scene-occlusion",
+                            bindings,
+                        })
+                    };
                 let groups = [
-                    group(backend, blocks[0], view_depth),
-                    group(backend, blocks[0], occlusion),
-                    group(backend, blocks[1], across),
+                    group(backend, blocks[0], view_depth, shared.white),
+                    group(backend, blocks[0], occlusion, shared.white),
+                    group(backend, blocks[1], across, light),
                 ];
                 slot.occlusion = Some(OcclusionTargets {
                     view_depth,
                     depth,
                     occlusion,
                     across,
+                    light,
                     size: ao_size,
                     groups,
                 });
             }
-            for k in 0..2 {
-                self.ao_pipelines[k].get_or_insert_with(|| ao_pipeline(backend, k == 1));
+            let programs = [SceneProgram::Ao, SceneProgram::AoBlur, SceneProgram::Gi];
+            for (k, program) in programs.into_iter().enumerate() {
+                if program != SceneProgram::Gi || gi.strength > 0.0 {
+                    self.ao_pipelines[k].get_or_insert_with(|| ao_pipeline(backend, program));
+                }
             }
             for d in &draws[..opaque] {
                 if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
@@ -2623,12 +2825,50 @@ impl SceneLane {
             }
             uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, fit.rows() as f32, 0.0];
         }
+        slot.gi_on = false;
         if let (Some(targets), Some(blocks)) = (slot.occlusion, slot.occlusion_blocks) {
+            // The light of the fill before, while its picture is still the
+            // one this fill draws into, at its size.
+            let picture = slot
+                .post
+                .as_ref()
+                .map(|c| c.textures[0])
+                .or(slot.targets.map(|t| t.color));
+            let light_from = slot
+                .gi_prev
+                .filter(|&(_, from, at)| gi.strength > 0.0 && Some(from) == picture && at == size);
+            if let Some((_, from, _)) = light_from
+                && slot.gi_group.is_none_or(|(had, _)| had != from)
+            {
+                if let Some((_, group)) = slot.gi_group.take() {
+                    backend.destroy_bind_group(group);
+                }
+                let mut bindings = vec![
+                    Binding::Uniform(frame_buffer),
+                    Binding::Uniform(blocks[0]),
+                    Binding::Uniform(shared.spare),
+                    Binding::Texture(from),
+                ];
+                bindings.extend([Binding::Texture(shared.white); 5]);
+                bindings.extend([
+                    Binding::Texture(targets.view_depth),
+                    Binding::Texture(shared.white),
+                    Binding::Sampler(shared.linear),
+                    Binding::Sampler(shared.linear),
+                    Binding::Sampler(shared.point),
+                ]);
+                let group = backend.create_bind_group(&BindGroupDesc {
+                    label: "scene-bounced-light",
+                    bindings,
+                });
+                slot.gi_group = Some((from, group));
+            }
+            slot.gi_on = light_from.is_some();
             uniforms.occlusion = [
                 occlusion.strength.min(1.0),
                 1.0 / size[0] as f32,
                 1.0 / size[1] as f32,
-                0.0,
+                if slot.gi_on { gi.strength } else { 0.0 },
             ];
             let [w, h] = targets.size.map(|n| n as f32);
             let mut block = AoUniforms {
@@ -2644,11 +2884,18 @@ impl SceneLane {
                 ],
                 texel: [1.0 / w, 1.0 / h, w, h],
                 step: [1.0 / w, 0.0, 0.0, 0.0],
+                prev_view_proj: light_from.map_or([0.0; 16], |(view, _, _)| view),
+                gi: [
+                    gi.radius.max(1e-6),
+                    used[0] as f32 / size[0] as f32,
+                    used[1] as f32 / size[1] as f32,
+                    0.0,
+                ],
             };
             let mut ao_bytes = [0u8; AoUniforms::SIZE];
             block.write_to(&mut ao_bytes);
             backend.write_buffer(blocks[0], 0, &ao_bytes);
-            block.step = [0.0, 1.0 / h, 0.0, 0.0];
+            block.step = [0.0, 1.0 / h, f32::from(u8::from(slot.gi_on)), 0.0];
             block.write_to(&mut ao_bytes);
             backend.write_buffer(blocks[1], 0, &ao_bytes);
         }
@@ -2952,6 +3199,21 @@ impl SceneLane {
         slot.opaque = opaque;
         slot.shadow_draws = shadow_draws;
         slot.clear = slot.frame.clear_color();
+        // The picture this fill draws, and the view it draws it through:
+        // the next fill's bounced light.
+        let picture = slot
+            .post
+            .as_ref()
+            .map(|c| c.textures[0])
+            .or(slot.targets.map(|t| t.color));
+        slot.gi_prev = picture
+            .filter(|_| gi.strength > 0.0)
+            .map(|p| (drawn.v, p, size));
+        if gi.strength <= 0.0
+            && let Some((_, group)) = slot.gi_group.take()
+        {
+            backend.destroy_bind_group(group);
+        }
         self.slots[i] = Some(slot);
         self.scratch = scratch;
         self.blended = blended;
@@ -2961,7 +3223,12 @@ impl SceneLane {
 
     /// Append the passes of every slot filled since it last rendered: its
     /// shadow casters, then its scene.
-    pub(crate) fn encode(&mut self, commands: &mut Vec<DrawCommand>, passes: &mut Vec<RenderPass>) {
+    pub(crate) fn encode(
+        &mut self,
+        commands: &mut Vec<DrawCommand>,
+        passes: &mut Vec<RenderPass>,
+        dispatches: &mut Vec<Dispatch>,
+    ) {
         // A new frame's uploads start the budget over.
         self.spent = 0;
         for slot in self.slots.iter_mut().flatten() {
@@ -2972,6 +3239,26 @@ impl SceneLane {
             let Some((instances, _)) = slot.instances else {
                 continue;
             };
+            // The buckets culled on the GPU, ahead of every pass of the slot.
+            let cull = slot.cull.filter(|_| !slot.cull_jobs.is_empty());
+            if let (Some(c), Some(Some(kernel))) = (cull, self.cull_kernel) {
+                let before = passes.len() as u32;
+                for (k, job) in slot.cull_jobs.iter().enumerate() {
+                    dispatches.push(Dispatch {
+                        pipeline: kernel,
+                        buffers: [
+                            Some((job.source, 0)),
+                            Some((c.kept, 0)),
+                            Some((c.args, 0)),
+                            Some((c.view, 0)),
+                        ],
+                        uniforms: InlineUniforms::new(&job.uniforms(k as u32)),
+                        groups: [job.rows.div_ceil(cull::THREADS), 1, 1],
+                        before,
+                    });
+                    self.stats.compute_dispatches += 1;
+                }
+            }
             let instanced = |mesh: &GpuMesh, first: u32, count: u32| {
                 (
                     Geometry::InstancedMesh {
@@ -2984,6 +3271,25 @@ impl SceneLane {
                     },
                     first as usize * SceneInstance::SIZE,
                 )
+            };
+            // A draw's geometry, instance buffer and offset: through its cull
+            // job's arguments and kept rows, or its own.
+            let drawn = |mesh: &GpuMesh, draw: &Draw| match (draw.indirect, cull) {
+                (Some(k), Some(c)) => (
+                    Geometry::InstancedMeshIndirect {
+                        vertex_buffer: mesh.vertices,
+                        index_buffer: mesh.indices,
+                        index_format: mesh.format,
+                        args: c.args,
+                        args_offset: k as usize * Geometry::INDIRECT_ARGS,
+                    },
+                    c.kept,
+                    draw.first as usize * SceneInstance::SIZE,
+                ),
+                _ => {
+                    let (geometry, offset) = instanced(mesh, draw.first, draw.count);
+                    (geometry, draw.buffer.unwrap_or(instances), offset)
+                }
             };
             if let Some(shadow) = slot.shadow
                 && !slot.shadow_draws.is_empty()
@@ -3044,7 +3350,7 @@ impl SceneLane {
             }
             // The ambient occlusion: the view's depth of the opaque draws,
             // its occlusion, then the blur across and down.
-            if let (Some(ao), [Some(raw), Some(blur)], Some(shared)) =
+            if let (Some(ao), [Some(raw), Some(blur), gi], Some(shared)) =
                 (slot.occlusion, self.ao_pipelines, self.shared)
             {
                 let scissor = Some((
@@ -3086,12 +3392,12 @@ impl SceneLane {
                     else {
                         continue;
                     };
-                    let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
+                    let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
                     commands.push(DrawCommand {
                         pipeline,
                         bind_group: Some(group),
                         geometry,
-                        instance_buffer: draw.buffer.unwrap_or(instances),
+                        instance_buffer,
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
                         scissor,
@@ -3104,6 +3410,25 @@ impl SceneLane {
                     commands.len() as u32 - first_command,
                 ));
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
+                // The light bounced from the fill before, which the last
+                // blur keeps beside the occlusion.
+                if let (true, Some(gi), Some((_, group))) = (slot.gi_on, gi, slot.gi_group) {
+                    passes.push(pass(
+                        ao.light,
+                        [0.0, 0.0, 0.0, 1.0],
+                        commands.len() as u32,
+                        1,
+                    ));
+                    commands.push(DrawCommand {
+                        pipeline: gi,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor,
+                    });
+                }
                 for (k, (pipeline, target)) in
                     [(raw, ao.occlusion), (blur, ao.across), (blur, ao.occlusion)]
                         .into_iter()
@@ -3149,12 +3474,12 @@ impl SceneLane {
                     else {
                         continue;
                     };
-                    let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
+                    let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
                     commands.push(DrawCommand {
                         pipeline,
                         bind_group: Some(group),
                         geometry,
-                        instance_buffer: draw.buffer.unwrap_or(instances),
+                        instance_buffer,
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
                         scissor: Some((0, 0, slot.used[0], slot.used[1])),
@@ -3194,12 +3519,12 @@ impl SceneLane {
                     else {
                         continue;
                     };
-                    let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
+                    let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
                     commands.push(DrawCommand {
                         pipeline,
                         bind_group: Some(group),
                         geometry,
-                        instance_buffer: draw.buffer.unwrap_or(instances),
+                        instance_buffer,
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
                         scissor: Some((0, 0, slot.used[0], slot.used[1])),
@@ -3267,12 +3592,12 @@ impl SceneLane {
                 else {
                     continue;
                 };
-                let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
+                let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
                 commands.push(DrawCommand {
                     pipeline,
                     bind_group: Some(group),
                     geometry,
-                    instance_buffer: draw.buffer.unwrap_or(instances),
+                    instance_buffer,
                     instance_offset,
                     uniforms: InlineUniforms::EMPTY,
                     scissor: Some((0, 0, slot.used[0], slot.used[1])),
@@ -3627,6 +3952,7 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
         targets.depth,
         targets.occlusion,
         targets.across,
+        targets.light,
     ] {
         backend.destroy_texture(texture);
     }
@@ -3634,19 +3960,14 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
 
 /// The occlusion program's pipeline, or the occlusion blur's when `blur`:
 /// over the whole occlusion target, depth neither tested nor written.
-fn ao_pipeline<B: GpuBackend>(backend: &mut B, blur: bool) -> PipelineId {
-    let program = if blur {
-        SceneProgram::AoBlur
-    } else {
-        SceneProgram::Ao
-    };
+fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> PipelineId {
     scene_pipeline(
         backend,
         &PipelineDesc {
-            label: if blur {
-                "scene-occlusion-blur"
-            } else {
-                "scene-occlusion"
+            label: match program {
+                SceneProgram::AoBlur => "scene-occlusion-blur",
+                SceneProgram::Gi => "scene-bounced-light",
+                _ => "scene-occlusion",
             },
             builtin: BuiltinShader::Scene,
             variant: program as u32,

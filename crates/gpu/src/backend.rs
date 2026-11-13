@@ -16,7 +16,8 @@ use viso_handle::{ExternalImage, Nv12, RawWindowHandle};
 use crate::instance::InstanceLayout;
 use crate::program::ProgramCompiler;
 use crate::resource::{
-    BindGroupDesc, BufferDesc, Caps, PipelineDesc, SamplerDesc, TextureDesc, TextureFormat,
+    BindGroupDesc, BufferDesc, Caps, ComputePipelineDesc, PipelineDesc, SamplerDesc, TextureDesc,
+    TextureFormat,
 };
 use crate::{BindGroupId, BufferId, PipelineId, SamplerId, SurfaceId, TextureId};
 
@@ -204,6 +205,48 @@ pub enum Geometry {
         /// Instances to draw.
         count: u32,
     },
+    /// [`InstancedMesh`](Self::InstancedMesh) whose counts are five
+    /// little-endian `u32` words in `args` at `args_offset` (a multiple of
+    /// four): index count, instance count, first index, base vertex, first
+    /// instance. A dispatch listed before the pass may have written them.
+    /// Sent only to a backend with [`Caps::indirect_draw`].
+    InstancedMeshIndirect {
+        vertex_buffer: BufferId,
+        index_buffer: BufferId,
+        index_format: IndexFormat,
+        args: BufferId,
+        args_offset: usize,
+    },
+}
+
+impl Geometry {
+    /// The bytes of an indirect draw's arguments.
+    pub const INDIRECT_ARGS: usize = 20;
+}
+
+/// The most buffers one [`Dispatch`] binds.
+pub const DISPATCH_BUFFERS: usize = 4;
+
+/// A compute kernel run over `groups` thread groups, before pass `before` of
+/// its [`DrawList`] (after the last when `before` is the passes' count).
+///
+/// Its buffers are bound in order at the kernel's buffer slots `0..`, each
+/// from its offset; its inline uniforms at the slot after the last buffer
+/// ([`DISPATCH_BUFFERS`]). Dispatches run in list order, each after every pass
+/// and dispatch listed ahead of it and before every one listed after; the
+/// backend places what barriers that takes. Sent only to a backend with
+/// [`Caps::compute_dispatch`].
+#[derive(Debug, Clone, Copy)]
+pub struct Dispatch {
+    /// A pipeline [`GpuBackend::create_compute_pipeline`] made.
+    pub pipeline: PipelineId,
+    /// The buffers bound, each with its byte offset.
+    pub buffers: [Option<(BufferId, usize)>; DISPATCH_BUFFERS],
+    pub uniforms: InlineUniforms,
+    /// Thread groups along x, y and z.
+    pub groups: [u32; 3],
+    /// The pass it runs ahead of.
+    pub before: u32,
 }
 
 /// Element width of an index buffer bound by [`Geometry::IndexedMesh`].
@@ -269,6 +312,24 @@ pub struct DrawList<'a> {
     /// targets are pooled and aliased, so order is the only lifetime guarantee.
     /// Each pass references its commands by range into `commands`.
     pub passes: &'a [RenderPass],
+    /// The compute dispatches, in execution order, each placed by its
+    /// [`Dispatch::before`]; empty but on a backend with
+    /// [`Caps::compute_dispatch`].
+    pub dispatches: &'a [Dispatch],
+}
+
+impl DrawList<'_> {
+    /// The dispatches that run before pass `pass`: those listed with
+    /// `before == pass`, which the list keeps together and in order.
+    pub fn dispatches_before(&self, pass: usize) -> &[Dispatch] {
+        let start = self
+            .dispatches
+            .partition_point(|d| (d.before as usize) < pass);
+        let end = self
+            .dispatches
+            .partition_point(|d| (d.before as usize) <= pass);
+        &self.dispatches[start..end]
+    }
 }
 
 /// The program type a backend's compiler builds.
@@ -314,6 +375,21 @@ pub trait GpuBackend {
 
     /// Create a bind group.
     fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId;
+
+    /// Create a compute pipeline from a kernel in [`SHADER_LANG`](Self::SHADER_LANG):
+    /// `None` where [`Caps::compute_dispatch`] is `false`, or the kernel does
+    /// not build. Retire it with
+    /// [`destroy_compute_pipeline`](Self::destroy_compute_pipeline).
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc<'_>) -> Option<PipelineId> {
+        let _ = desc;
+        None
+    }
+
+    /// Retire a compute pipeline for deferred destruction (see
+    /// [`destroy_buffer`](Self::destroy_buffer)).
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        let _ = id;
+    }
 
     /// The compiler that builds this backend's user programs.
     type Compiler: ProgramCompiler;

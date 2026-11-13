@@ -28,6 +28,7 @@
 //! [`Primitive::Scene`]: crate::Primitive::Scene
 
 mod bodies;
+mod cull;
 mod environment;
 mod group;
 mod lane;
@@ -43,13 +44,14 @@ use std::sync::Arc;
 
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
+pub use cull::GPU_CULL_ROWS;
 pub use environment::Environment;
 use group::GroupRef;
 pub use group::{SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use model::AlphaMode;
-pub use occlusion::AmbientOcclusion;
+pub use occlusion::{AmbientOcclusion, Gi};
 pub use post::Post;
 pub use resident::SceneModel;
 pub use shadow::Shadows;
@@ -252,6 +254,8 @@ pub struct Lighting {
     /// How the scene's surfaces occlude the environment's light from each
     /// other.
     pub occlusion: AmbientOcclusion,
+    /// Light bounced once between the surfaces; [`Gi::NONE`] by default.
+    pub gi: Gi,
 }
 
 impl Default for Lighting {
@@ -272,6 +276,7 @@ impl Default for Lighting {
             fog_height: 0.0,
             shadows: Shadows::default(),
             occlusion: AmbientOcclusion::default(),
+            gi: Gi::NONE,
         }
     }
 }
@@ -316,6 +321,10 @@ pub struct SceneFrame {
     /// everything) to `1.0` (where it found it): each instance is drawn
     /// back along its `motion` by this much.
     pub lag: f32,
+    /// Culls each body bucket of at least [`GPU_CULL_ROWS`] rows row by row
+    /// on the GPU, where the backend can, rather than by its pages on the
+    /// CPU.
+    pub gpu_cull: bool,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,

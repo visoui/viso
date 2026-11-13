@@ -178,41 +178,7 @@ pub fn shade_ao(
     }
     let p = unproject(inv, ndc, z);
     let d = length(sub(p, eye));
-    // A neighbour's point and distance; a distance of 0 where it is empty.
-    let near = |du: f32, dv: f32| {
-        let at = [uv[0] + du, uv[1] + dv];
-        let z = view_depth(tex, at);
-        if z <= 0.0 {
-            ([0.0; 3], 0.0)
-        } else {
-            let q = unproject(inv, ndc_of(at), z);
-            (q, length(sub(q, eye)))
-        }
-    };
-    let (tx, ty) = (ao.texel[0], ao.texel[1]);
-    let (pl, dl) = near(-tx, 0.0);
-    let (pr, dr) = near(tx, 0.0);
-    let (pu, du) = near(0.0, -ty);
-    let (pd, dd) = near(0.0, ty);
-    let ddx = if dr <= 0.0 || (dl > 0.0 && (dl - d).abs() < (dr - d).abs()) {
-        sub(p, pl)
-    } else {
-        sub(pr, p)
-    };
-    let ddy = if dd <= 0.0 || (du > 0.0 && (du - d).abs() < (dd - d).abs()) {
-        sub(p, pu)
-    } else {
-        sub(pd, p)
-    };
-    let to_eye = sub(eye, p);
-    let mut n = cross(ddx, ddy);
-    if length(n) < 1e-12 {
-        n = to_eye;
-    }
-    n = normalize(n);
-    if dot(n, to_eye) < 0.0 {
-        n = scale(n, -1.0);
-    }
+    let n = surface_normal(inv, eye, p, uv, ao.texel, tex);
     let up = if n[1].abs() > 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -263,12 +229,23 @@ pub fn shade_ao(
 /// occlusion in texture slot 6 along the step, Gaussian over the texels
 /// and over the difference in distance (relative to the distance), so it
 /// never averages across a silhouette or a step; its distance kept.
+///
+/// The last pass of the blur (`step[2]` set) keeps the bounced light in
+/// texture slot 0 instead: the occlusion in red, the light in the rest.
 pub fn shade_ao_blur(ao: &AoUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let c = tex.sample(6, uv, [0.0; 2], [0.0; 2]);
+    let out = |occlusion: f32| {
+        if ao.step[2] > 0.5 {
+            let g = tex.sample(0, uv, [0.0; 2], [0.0; 2]);
+            [occlusion, g[0], g[1], g[2]]
+        } else {
+            [occlusion, c[1], c[2], 1.0]
+        }
+    };
     let d = occlusion_distance(c);
     if d <= 0.0 {
-        return [c[0], c[1], c[2], 1.0];
+        return out(c[0]);
     }
     let sigma = 0.03 * d + 0.02;
     let mut sum = 0.0f32;
@@ -287,7 +264,149 @@ pub fn shade_ao_blur(ao: &AoUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) ->
         sum += s[0] * w;
         weight += w;
     }
-    [sum / weight.max(0.0001), c[1], c[2], 1.0]
+    out(sum / weight.max(0.0001))
+}
+
+/// The light bounced once onto the view's texel at clip-space `ndc` from
+/// the surfaces about it, as the fill before drew them (texture slot 0),
+/// clamped to `[0, 1]`.
+///
+/// The surface and its normal are found as [`shade_ao`] finds them. Twelve
+/// taps spiral over the hemisphere about the normal, out to `gi[0]`; each
+/// lands on the surface its texel shows, which is looked up where the fill
+/// before drew it (through `prev_view_proj`, inside `gi[1]`, `gi[2]` of
+/// the picture) and weighs by how squarely it faces the point and how near
+/// it stands.
+pub fn shade_gi(
+    frame: &FrameUniforms,
+    ao: &AoUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let inv = &ao.inv_view_proj;
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let uv = uv_of(ndc);
+    let z = view_depth(tex, uv);
+    if z <= 0.0 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let p = unproject(inv, ndc, z);
+    let n = surface_normal(inv, eye, p, uv, ao.texel, tex);
+    let up = if n[1].abs() > 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    let radius = ao.gi[0];
+    let m = &ao.prev_view_proj;
+    let mut sum = [0.0f32; 3];
+    for k in 0..AO_TAPS {
+        let kf = k as f32;
+        let fi = (kf + 0.5) / AO_TAPS as f32;
+        let ang = kf * 2.3999632;
+        let zt = 0.1 + 0.8 * fi;
+        let r = (1.0 - zt * zt).max(0.0).sqrt();
+        let reach = (0.15 + 0.85 * fi) * radius;
+        let dir = add(
+            add(scale(t, ang.cos() * r), scale(b, ang.sin() * r)),
+            scale(n, zt),
+        );
+        let s = add(p, scale(dir, reach));
+        let c = frame.clip(s);
+        if c[3] <= 0.0 {
+            continue;
+        }
+        let su = [c[0] / c[3] * 0.5 + 0.5, 0.5 - c[1] / c[3] * 0.5];
+        if !(su[0] > 0.0 && su[0] < 1.0 && su[1] > 0.0 && su[1] < 1.0) {
+            continue;
+        }
+        let sz = view_depth(tex, su);
+        if sz <= 0.0 {
+            continue;
+        }
+        let q = unproject(inv, ndc_of(su), sz);
+        let to = sub(q, p);
+        let l = length(to);
+        if l < 0.0001 || l > radius {
+            continue;
+        }
+        let facing = dot(n, scale(to, 1.0 / l));
+        if facing <= 0.0 {
+            continue;
+        }
+        let pc: [f32; 4] =
+            core::array::from_fn(|i| m[i] * q[0] + m[4 + i] * q[1] + m[8 + i] * q[2] + m[12 + i]);
+        if pc[3] <= 0.0 {
+            continue;
+        }
+        let pu = [pc[0] / pc[3] * 0.5 + 0.5, 0.5 - pc[1] / pc[3] * 0.5];
+        if !(pu[0] > 0.0 && pu[0] < ao.gi[1] && pu[1] > 0.0 && pu[1] < ao.gi[2]) {
+            continue;
+        }
+        let light = tex.sample(0, pu, [0.0; 2], [0.0; 2]);
+        let near = 1.0 - (l / radius) * (l / radius);
+        for i in 0..3 {
+            sum[i] += light[i] * facing * near;
+        }
+    }
+    let k = 2.0 / AO_TAPS as f32;
+    [
+        (sum[0] * k).clamp(0.0, 1.0),
+        (sum[1] * k).clamp(0.0, 1.0),
+        (sum[2] * k).clamp(0.0, 1.0),
+        1.0,
+    ]
+}
+
+/// The normal of the surface at `p`, the view's texel at `uv`: from the
+/// neighbouring texels' points, each axis from the side nearer in depth,
+/// facing the eye.
+fn surface_normal(
+    inv: &[f32; 16],
+    eye: [f32; 3],
+    p: [f32; 3],
+    uv: [f32; 2],
+    texel: [f32; 4],
+    tex: &dyn SceneTextures,
+) -> [f32; 3] {
+    let d = length(sub(p, eye));
+    let near = |du: f32, dv: f32| {
+        let at = [uv[0] + du, uv[1] + dv];
+        let z = view_depth(tex, at);
+        if z <= 0.0 {
+            ([0.0; 3], 0.0)
+        } else {
+            let q = unproject(inv, ndc_of(at), z);
+            (q, length(sub(q, eye)))
+        }
+    };
+    let (tx, ty) = (texel[0], texel[1]);
+    let (pl, dl) = near(-tx, 0.0);
+    let (pr, dr) = near(tx, 0.0);
+    let (pu, du) = near(0.0, -ty);
+    let (pd, dd) = near(0.0, ty);
+    let ddx = if dr <= 0.0 || (dl > 0.0 && (dl - d).abs() < (dr - d).abs()) {
+        sub(p, pl)
+    } else {
+        sub(pr, p)
+    };
+    let ddy = if dd <= 0.0 || (du > 0.0 && (du - d).abs() < (dd - d).abs()) {
+        sub(p, pu)
+    } else {
+        sub(pd, p)
+    };
+    let to_eye = sub(eye, p);
+    let mut n = cross(ddx, ddy);
+    if length(n) < 1e-12 {
+        n = to_eye;
+    }
+    n = normalize(n);
+    if dot(n, to_eye) < 0.0 {
+        n = scale(n, -1.0);
+    }
+    n
 }
 
 #[cfg(test)]

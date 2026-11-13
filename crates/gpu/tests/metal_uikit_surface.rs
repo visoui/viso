@@ -46,6 +46,7 @@ fn clear_frame(gpu: &mut MetalBackend, surface: viso_gpu::SurfaceId) {
         command_count: 0,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &[],
         passes: &passes,
     });

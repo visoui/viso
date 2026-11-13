@@ -124,6 +124,7 @@ fn draws_a_solid_rect_over_a_cleared_background() {
         scissor: None,
     };
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &[cmd],
         passes: &[RenderPass {
             target: RenderTarget::Surface(frame),

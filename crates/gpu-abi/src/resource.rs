@@ -488,7 +488,25 @@ bitflags::bitflags! {
         const UNIFORM = 1 << 3;
         /// Written by the CPU each frame (ring / staging).
         const CPU_WRITE = 1 << 4;
+        /// Read or written by a compute kernel.
+        const STORAGE = 1 << 5;
+        /// The arguments an indirect draw reads its counts from.
+        const INDIRECT = 1 << 6;
     }
+}
+
+/// Descriptor for `GpuBackend::create_compute_pipeline`: a kernel in the
+/// backend's shading language, run in groups of `threads` along x.
+#[derive(Debug, Clone, Copy)]
+pub struct ComputePipelineDesc<'a> {
+    /// A debug label.
+    pub label: &'static str,
+    /// The kernel's source, in the backend's `SHADER_LANG`.
+    pub code: &'a str,
+    /// The kernel's entry point.
+    pub entry: &'a str,
+    /// The threads of one group, along x.
+    pub threads: u32,
 }
 
 /// Descriptor for `GpuBackend::create_buffer`.
@@ -805,11 +823,11 @@ pub struct Caps {
     pub presents_to_display: bool,
     /// Whether this backend can dispatch compute kernels.
     ///
-    /// A device capability *and* an RHI one: the answer is `false` until the
-    /// backend actually exposes a dispatch entry point, because a capability the
-    /// layers above cannot call is not a capability. The Metal and headless
-    /// backends therefore both report `false` today — Metal's device has compute,
-    /// this RHI has no encoder for it (the RHI is kept small).
+    /// A device capability *and* an RHI one: `true` only where the backend
+    /// encodes a draw list's dispatches, because a capability the layers
+    /// above cannot call is not a capability. Metal does; the others answer
+    /// `false` until their encoders do, and GLES 3.0 and the CPU raster for
+    /// good.
     ///
     /// Upper layers read this as a *veto*, never as an instruction: a compute lane
     /// is entered on a measured benefit over a large dynamic workload, and this
@@ -840,9 +858,9 @@ pub struct Caps {
     /// indirect draw without dispatch just moves the same CPU-computed numbers
     /// through a buffer.
     ///
-    /// Reported honestly, like the other two: both backends answer `false`, because
-    /// this RHI's draw commands carry their counts inline and no encoder here reads
-    /// them from memory. Upper layers read it as a *veto* — a culling plan
+    /// Reported honestly, like the other two: `true` only where the backend
+    /// draws an indirect instanced mesh (Metal). Upper layers read it as a
+    /// *veto* — a culling plan
     /// escalates on scene shape and measured cull cost, and this only says whether
     /// the GPU plan exists to be reached at all.
     pub indirect_draw: bool,

@@ -264,11 +264,11 @@ fn twenty_buttons_and_a_panel_are_never_routed_through_compute() {
 // 2. The frame: real scenes dispatch nothing
 // ---------------------------------------------------------------------------
 
-/// No backend offers a dispatch encoder, so nothing above one may plan a compute
-/// pass. The capability is a veto and it is reported honestly: a device with
-/// compute units still reports `false` while the RHI has no way to call them.
+/// The CPU raster offers no dispatch encoder, so nothing above it may plan a
+/// compute pass. The capability is a veto and it is reported honestly: a device with
+/// no compute units reports `false`.
 #[test]
-fn no_backend_offers_a_dispatch_encoder_yet() {
+fn the_cpu_raster_offers_no_dispatch_encoder() {
     let gpu = CpuRaster::new();
     let caps: &Caps = gpu.caps();
     assert!(!caps.compute_dispatch);

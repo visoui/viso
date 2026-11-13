@@ -148,6 +148,7 @@ fn draw_indexed(format: IndexFormat, index_bytes: &[u8]) -> ([f32; 4], [f32; 4])
         scissor: None,
     };
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &[cmd],
         passes: &[RenderPass {
             target: RenderTarget::Surface(frame),

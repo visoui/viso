@@ -38,27 +38,28 @@ use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
     MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCompareFunction, MTLCompileOptions, MTLCreateSystemDefaultDevice,
-    MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily,
-    MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
-    MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLScissorRect, MTLSize,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport, MTLWinding,
+    MTLCommandQueue, MTLCompareFunction, MTLCompileOptions, MTLComputeCommandEncoder,
+    MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor,
+    MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction,
+    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter,
+    MTLSamplerMipFilter, MTLSamplerState, MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureUsage, MTLViewport, MTLWinding,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
 
 use crate::backend::{
-    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp, RenderPass,
-    RenderTarget,
+    DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
+    LoadOp, RenderPass, RenderTarget,
 };
 use crate::instance::InstanceLayout;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
-    CompareFunction, CullMode, FilterMode, PipelineDesc, SampledFormats, SamplerDesc, ShaderCode,
-    ShaderLang, TextureDesc, TextureFormat,
+    CompareFunction, ComputePipelineDesc, CullMode, FilterMode, PipelineDesc, SampledFormats,
+    SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::slots::SlotMap;
@@ -171,6 +172,12 @@ struct MetalPipeline {
     /// The bytes per instance its draws read; `None` for a program, whose
     /// draws are taken to read the whole instance buffer.
     stride: Option<usize>,
+}
+
+/// A compute pipeline and the threads of each of its groups.
+struct MetalCompute {
+    state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    threads: usize,
 }
 
 /// A user program compiled off the render thread, ready to install.
@@ -305,6 +312,7 @@ pub struct MetalBackend {
     samplers: SlotMap<MetalSampler>,
     bind_groups: SlotMap<MetalBindGroup>,
     pipelines: SlotMap<MetalPipeline>,
+    computes: SlotMap<MetalCompute>,
     surfaces: SlotMap<MetalSurface>,
     caps: Caps,
     /// Resources awaiting GPU completion before their storage slot is freed.
@@ -410,18 +418,19 @@ impl MetalBackend {
             samplers: SlotMap::new(),
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
+            computes: SlotMap::new(),
             surfaces: SlotMap::new(),
             caps: Caps {
                 max_texture_size,
                 presents_to_display: true,
                 // The device has compute; this backend exposes no dispatch
                 // encoder, so nothing above it may plan one.
-                compute_dispatch: false,
+                compute_dispatch: true,
                 // Metal has argument tables; this backend's bind groups bind one
                 // texture per slot at creation, so there is no table to index.
                 // Atlas + bind-group batching is the path that exists.
                 bindless_texture_slots: 0,
-                indirect_draw: false,
+                indirect_draw: true,
                 program_instance_align: 4,
                 coverage_paths: false,
                 encodes_packed: false,
@@ -1189,6 +1198,28 @@ impl GpuBackend for MetalBackend {
             .into()
     }
 
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc<'_>) -> Option<PipelineId> {
+        let options = MTLCompileOptions::new();
+        let library = self
+            .device
+            .newLibraryWithSource_options_error(&NSString::from_str(desc.code), Some(&options))
+            .ok()?;
+        self.library_compiles.fetch_add(1, Ordering::Relaxed);
+        let function = library.newFunctionWithName(&NSString::from_str(desc.entry))?;
+        let state = self
+            .device
+            .newComputePipelineStateWithFunction_error(&function)
+            .ok()?;
+        let threads = (desc.threads.max(1) as usize).min(state.maxTotalThreadsPerThreadgroup());
+        Some(self.computes.insert(MetalCompute { state, threads }).into())
+    }
+
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        // A kernel holds no slot another frame reads past its command buffer:
+        // the state is retained by the encoder that used it.
+        self.computes.remove(id.into());
+    }
+
     fn destroy_buffer(&mut self, id: BufferId) {
         if self.buffers.get(id.into()).is_some() {
             self.retire_queue
@@ -1448,9 +1479,11 @@ impl GpuBackend for MetalBackend {
             return;
         }
         autoreleasepool(|_| {
-            for pass in list.passes {
+            for (i, pass) in list.passes.iter().enumerate() {
+                self.encode_dispatches(list.dispatches_before(i));
                 self.encode_pass(pass, &list.commands[pass.command_range()]);
             }
+            self.encode_dispatches(list.dispatches_before(list.passes.len()));
         });
     }
 
@@ -1622,6 +1655,54 @@ impl MetalBackend {
         out
     }
 
+    /// Encodes `dispatches` into one compute encoder of the frame's command
+    /// buffer. Its buffers are tracked: Metal orders the encoder after the
+    /// passes before it and the passes after it after it.
+    fn encode_dispatches(&self, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        let cmd = self.frame_cmd();
+        let encoder = cmd
+            .computeCommandEncoder()
+            .expect("failed to create a compute command encoder");
+        for d in dispatches {
+            let Some(kernel) = self.computes.get(d.pipeline.into()) else {
+                continue;
+            };
+            encoder.setComputePipelineState(&kernel.state);
+            for (slot, bound) in d.buffers.iter().enumerate() {
+                if let Some((id, offset)) = *bound {
+                    let b = self.bound(id);
+                    // SAFETY: `b.buffer` is live and `slot` one of the
+                    // kernel's `DISPATCH_BUFFERS` buffer slots.
+                    unsafe { encoder.setBuffer_offset_atIndex(Some(&b.buffer), offset, slot) };
+                }
+            }
+            let uniforms = d.uniforms.as_bytes();
+            if !uniforms.is_empty() {
+                let ptr = NonNull::new(uniforms.as_ptr() as *mut c_void).unwrap();
+                // SAFETY: `ptr` points at `uniforms.len()` valid bytes for the
+                // call; Metal copies them.
+                unsafe { encoder.setBytes_length_atIndex(ptr, uniforms.len(), DISPATCH_BUFFERS) };
+            }
+            let size = |n: u32| n.max(1) as usize;
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                MTLSize {
+                    width: size(d.groups[0]),
+                    height: size(d.groups[1]),
+                    depth: size(d.groups[2]),
+                },
+                MTLSize {
+                    width: kernel.threads,
+                    height: 1,
+                    depth: 1,
+                },
+            );
+        }
+        encoder.endEncoding();
+    }
+
     /// Encode one render pass into the frame's command buffer. The color
     /// attachment is either the surface's drawable (main pass) or an offscreen
     /// texture (a translucent Layer's render-to-texture target); the viewport is
@@ -1739,7 +1820,7 @@ impl MetalBackend {
         // An instanced mesh reads its vertices at 0 and its instances at 1,
         // so its uniform blocks take 2 on, in order.
         let mut uniform_index = match c.geometry {
-            Geometry::InstancedMesh { .. } => 2,
+            Geometry::InstancedMesh { .. } | Geometry::InstancedMeshIndirect { .. } => 2,
             _ => 0,
         };
 
@@ -1953,6 +2034,58 @@ impl MetalBackend {
                         &idx.buffer,
                         byte_offset,
                         count as usize,
+                    );
+                }
+            }
+            Geometry::InstancedMeshIndirect {
+                vertex_buffer,
+                index_buffer,
+                index_format,
+                args,
+                args_offset,
+            } => {
+                let uniforms = c.uniforms.as_bytes();
+                if !uniforms.is_empty() {
+                    let ptr = NonNull::new(uniforms.as_ptr() as *mut c_void).unwrap();
+                    // SAFETY: `ptr` points at `uniforms.len()` valid bytes for
+                    // the duration of the call; Metal copies them immediately.
+                    unsafe {
+                        encoder.setVertexBytes_length_atIndex(ptr, uniforms.len(), 2);
+                        encoder.setFragmentBytes_length_atIndex(ptr, uniforms.len(), 2);
+                    }
+                }
+                let vtx = self.bound(vertex_buffer);
+                // The instances the arguments count are read from the offset
+                // on: the whole buffer may be drawn.
+                let inst = self.bound(c.instance_buffer);
+                // SAFETY: both buffers are live; indices 0 and 1 are the
+                // vertices and instances the scene MSL reads.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&vtx.buffer), 0, 0);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(&inst.buffer),
+                        c.instance_offset,
+                        1,
+                    );
+                }
+                let index_type = match index_format {
+                    IndexFormat::U16 => MTLIndexType::UInt16,
+                    IndexFormat::U32 => MTLIndexType::UInt32,
+                };
+                let idx = self.bound(index_buffer);
+                let arguments = self.bound_to(args, args_offset + Geometry::INDIRECT_ARGS);
+                // SAFETY: the arguments are `MTLDrawIndexedPrimitivesIndirectArguments`
+                // (five `u32`s in that order) inside `args`, at an offset that
+                // is a multiple of four; their index range is the renderer's
+                // to keep inside the index buffer.
+                unsafe {
+                    encoder.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
+                        MTLPrimitiveType::Triangle,
+                        index_type,
+                        &idx.buffer,
+                        0,
+                        &arguments.buffer,
+                        args_offset,
                     );
                 }
             }

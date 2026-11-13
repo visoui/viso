@@ -812,6 +812,7 @@ pub fn shade_mesh(
             for i in 0..3 {
                 let reflected = prefiltered[i] * (f0[i] * ab[0] + ab[1]);
                 color[i] += albedo[i] * irradiance[i] * occlusion * ambient[0]
+                    + albedo[i] * screen[i + 1] * frame.occlusion[3]
                     + reflected * (spec_occ * ambient[1])
                     + emissive[i];
             }

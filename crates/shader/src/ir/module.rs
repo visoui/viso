@@ -1555,6 +1555,11 @@ const SCENE_AO: IrBlock = IrBlock {
         IrField::new("params", IrType::F32X4),
         IrField::new("texel", IrType::F32X4),
         IrField::new("step", IrType::F32X4),
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("gi", IrType::F32X4),
     ],
 };
 
@@ -1568,7 +1573,10 @@ const fn unread(name: &'static str) -> IrTexture {
 static SCENE_AO_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_AO],
     textures: &[
-        unread("unread0"),
+        IrTexture {
+            name: "light_tex",
+            sampler: 0,
+        },
         unread("unread1"),
         unread("unread2"),
         unread("unread3"),
@@ -1579,7 +1587,7 @@ static SCENE_AO_BINDINGS: SceneBindings = SceneBindings {
             sampler: 2,
         },
     ],
-    samplers: &["unread_samp0", "unread_samp1", "point_samp"],
+    samplers: &["light_samp", "unread_samp1", "point_samp"],
 };
 
 /// The post passes' uniform block, `post`:
@@ -1846,6 +1854,20 @@ pub fn scene_ao_blur_ir() -> ShaderIr {
     )
 }
 
+/// The light bounced once onto a view
+/// (`viso_gpu_abi::scene::SceneProgram::Gi`), as
+/// `viso_gpu_abi::scene::shade_gi` computes it.
+pub fn scene_gi_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_AO_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_AO_HELPERS,
+        SCENE_GI_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -2009,7 +2031,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 18] {
+pub fn scene_program_irs() -> [ShaderIr; 19] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2029,6 +2051,7 @@ pub fn scene_program_irs() -> [ShaderIr; 18] {
         scene_skinned_motion_ir(),
         scene_extra_motion_ir(),
         scene_extra_skinned_motion_ir(),
+        scene_gi_ir(),
     ]
 }
 
@@ -3901,11 +3924,18 @@ float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float4 c = depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
 float d = exp2((floor(c.y * 255.0 + 0.5) * 256.0 + floor(c.z * 255.0 + 0.5)) / 65535.0 * 16.0) - 1.0;
+float4 st = float4(ao.step);
+float4 light = float4(0.0);
+if (st.z > 0.5) {
+    light = light_tex.sample(light_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+}
 if (d <= 0.0) {
+    if (st.z > 0.5) {
+        return float4(c.x, light.x, light.y, light.z);
+    }
     return float4(c.x, c.y, c.z, 1.0);
 }
 float sigma = 0.03 * d + 0.02;
-float4 st = float4(ao.step);
 float sum = 0.0;
 float weight = 0.0;
 for (int k = 0; k < 9; ++k) {
@@ -3919,7 +3949,131 @@ for (int k = 0; k < 9; ++k) {
         weight = weight + w;
     }
 }
+if (st.z > 0.5) {
+    return float4(sum / max(weight, 0.0001), light.x, light.y, light.z);
+}
 return float4(sum / max(weight, 0.0001), c.y, c.z, 1.0);";
+
+const SCENE_GI_FRAGMENT_BODY: &str = "\
+float4 i0 = float4(ao.inv_view_proj0);
+float4 i1 = float4(ao.inv_view_proj1);
+float4 i2 = float4(ao.inv_view_proj2);
+float4 i3 = float4(ao.inv_view_proj3);
+float4 m0 = float4(ao.prev_view_proj0);
+float4 m1 = float4(ao.prev_view_proj1);
+float4 m2 = float4(ao.prev_view_proj2);
+float4 m3 = float4(ao.prev_view_proj3);
+float4 g = float4(ao.gi);
+float3 eye = float4(u.camera).xyz;
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+if (z <= 0.0) {
+    return float4(0.0, 0.0, 0.0, 1.0);
+}
+float3 p = unproject(i0, i1, i2, i3, ndc, z);
+float d = length(p - eye);
+
+// The neighbours' points, each axis's slope from the side nearer in depth.
+float4 texel = float4(ao.texel);
+float2 ul = uv + float2(-texel.x, 0.0);
+float2 ur = uv + float2(texel.x, 0.0);
+float2 uu = uv + float2(0.0, -texel.y);
+float2 ud = uv + float2(0.0, texel.y);
+float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, gradient2d(float2(0.0), float2(0.0))));
+float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, gradient2d(float2(0.0), float2(0.0))));
+float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, gradient2d(float2(0.0), float2(0.0))));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float3 pl = float3(0.0);
+float3 pr = float3(0.0);
+float3 pu = float3(0.0);
+float3 pd = float3(0.0);
+float dl = 0.0;
+float dr = 0.0;
+float du = 0.0;
+float dd = 0.0;
+if (zl > 0.0) {
+    pl = unproject(i0, i1, i2, i3, float2(ul.x * 2.0 - 1.0, 1.0 - ul.y * 2.0), zl);
+    dl = length(pl - eye);
+}
+if (zr > 0.0) {
+    pr = unproject(i0, i1, i2, i3, float2(ur.x * 2.0 - 1.0, 1.0 - ur.y * 2.0), zr);
+    dr = length(pr - eye);
+}
+if (zu > 0.0) {
+    pu = unproject(i0, i1, i2, i3, float2(uu.x * 2.0 - 1.0, 1.0 - uu.y * 2.0), zu);
+    du = length(pu - eye);
+}
+if (zd > 0.0) {
+    pd = unproject(i0, i1, i2, i3, float2(ud.x * 2.0 - 1.0, 1.0 - ud.y * 2.0), zd);
+    dd = length(pd - eye);
+}
+float3 ddx = pr - p;
+if (dr <= 0.0 || (dl > 0.0 && abs(dl - d) < abs(dr - d))) {
+    ddx = p - pl;
+}
+float3 ddy = pd - p;
+if (dd <= 0.0 || (du > 0.0 && abs(du - d) < abs(dd - d))) {
+    ddy = p - pu;
+}
+float3 to_eye = eye - p;
+float3 n = cross(ddx, ddy);
+if (length(n) < 0.000000000001) {
+    n = to_eye;
+}
+n = normalize(n);
+if (dot(n, to_eye) < 0.0) {
+    n = -n;
+}
+float3 up = float3(0.0, 1.0, 0.0);
+if (abs(n.y) > 0.9) {
+    up = float3(1.0, 0.0, 0.0);
+}
+float3 t = normalize(cross(up, n));
+float3 b = cross(n, t);
+
+// Twelve taps over the hemisphere, each the light the surface it lands on
+// had in the fill before.
+float radius = g.x;
+float3 sum = float3(0.0);
+for (int k = 0; k < 12; ++k) {
+    float kf = float(k);
+    float fi = (kf + 0.5) / 12.0;
+    float ang = kf * 2.3999632;
+    float zt = 0.1 + 0.8 * fi;
+    float r = sqrt(max(1.0 - zt * zt, 0.0));
+    float reach = (0.15 + 0.85 * fi) * radius;
+    float3 s = p + (t * (cos(ang) * r) + b * (sin(ang) * r) + n * zt) * reach;
+    float4 c = float4(u.view_proj0) * s.x + float4(u.view_proj1) * s.y
+        + float4(u.view_proj2) * s.z + float4(u.view_proj3);
+    if (c.w > 0.0) {
+        float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        if (su.x > 0.0 && su.x < 1.0 && su.y > 0.0 && su.y < 1.0) {
+            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+            if (sz > 0.0) {
+                float3 q = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
+                float3 toward = q - p;
+                float l = length(toward);
+                if (l >= 0.0001 && l <= radius) {
+                    float facing = dot(n, toward / l);
+                    if (facing > 0.0) {
+                        float4 pc = m0 * q.x + m1 * q.y + m2 * q.z + m3;
+                        if (pc.w > 0.0) {
+                            float2 pv = float2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+                            if (pv.x > 0.0 && pv.x < g.y && pv.y > 0.0 && pv.y < g.z) {
+                                float3 light = light_tex.sample(light_samp, pv, gradient2d(float2(0.0), float2(0.0))).xyz;
+                                float fall = 1.0 - (l / radius) * (l / radius);
+                                sum = sum + light * (facing * fall);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+float3 e = clamp(sum * (2.0 / 12.0), float3(0.0), float3(1.0));
+return float4(e.x, e.y, e.z, 1.0);";
 
 const SCENE_BLOOM_DOWN_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
@@ -4450,8 +4604,9 @@ if (mode.x > 1.5) {
     // The occlusion map's, and the view's ambient occlusion where this
     // pixel is.
     float4 occ_params = float4(u.occlusion);
-    float screen_ao = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
-        gradient2d(float2(0.0), float2(0.0))).x;
+    float4 screen = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
+        gradient2d(float2(0.0), float2(0.0)));
+    float screen_ao = screen.x;
     float occlusion = (1.0 + params.w * (occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
         gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy))).x - 1.0))
         * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
@@ -4647,6 +4802,7 @@ if (mode.x > 1.5) {
     float spec_occ = clamp(pow(nv + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
     float4 ambient = float4(u.ambient);
     color = color + albedo * irradiance * (occlusion * ambient.x)
+        + albedo * screen.yzw * occ_params.w
         + prefiltered * (f0 * ab.x + ab.y) * (spec_occ * ambient.y) + emissive;
     c = color * camera.w;
     if (ambient.w < 0.5) {

@@ -136,11 +136,17 @@ pub enum SceneProgram {
     /// [`SkinnedMotion`](Self::SkinnedMotion) of a skinned mesh whose
     /// vertices carry [`VertexExtra`]s.
     ExtraSkinnedMotion = 18,
+    /// The light bounced once onto every pixel of a view
+    /// ([`shade_gi`]), a triangle over the occlusion target: taps about the
+    /// surface the view's depth (texture slot 6) holds, each looked up in
+    /// the fill before's picture (slot 0). Uniform slot 1 holds the
+    /// [`AoUniforms`].
+    Gi = 19,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 19] = [
+    pub const ALL: [SceneProgram; 20] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -160,6 +166,7 @@ impl SceneProgram {
         SceneProgram::SkinnedMotion,
         SceneProgram::ExtraMotion,
         SceneProgram::ExtraSkinnedMotion,
+        SceneProgram::Gi,
     ];
 
     /// The vertex layout it reads.
@@ -232,6 +239,7 @@ impl SceneProgram {
                 | SceneProgram::BloomUp
                 | SceneProgram::Post
                 | SceneProgram::Taa
+                | SceneProgram::Gi
         )
     }
 
@@ -793,8 +801,8 @@ pub struct SkyUniforms {
 }
 
 /// The ambient occlusion passes' uniform block, uniform slot 1 of an
-/// [`SceneProgram::Ao`] or [`SceneProgram::AoBlur`] draw, whose frame block
-/// is the view's. 112 bytes.
+/// [`SceneProgram::Ao`], [`SceneProgram::AoBlur`] or [`SceneProgram::Gi`]
+/// draw, whose frame block is the view's. 192 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct AoUniforms {
@@ -808,8 +816,15 @@ pub struct AoUniforms {
     /// One texel of the passes' targets in their coordinates, then their
     /// width and height in texels.
     pub texel: [f32; 4],
-    /// The blur's step, one texel along its axis, in the coordinates.
+    /// The blur's step, one texel along its axis, in the coordinates; its
+    /// third the last pass's mark, which keeps the bounced light.
     pub step: [f32; 4],
+    /// The view of the fill before, column-major: where the bounced light
+    /// is looked up.
+    pub prev_view_proj: [f32; 16],
+    /// How far, in world units, light bounces from, then the largest
+    /// coordinates the fill before's picture holds.
+    pub gi: [f32; 4],
 }
 
 /// The post passes' uniform block, uniform slot 1 of a
@@ -987,7 +1002,7 @@ impl Default for FrameUniforms {
 }
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
-as_bytes!(AoUniforms, 112);
+as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 48);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
@@ -1135,7 +1150,7 @@ mod screen;
 mod shade;
 
 pub use post::{shade_bloom_down, shade_bloom_up, shade_post, shade_taa};
-pub use screen::{shade_ao, shade_ao_blur, shade_sky, sky_radiance};
+pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{
     MOTION_RANGE, MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv,

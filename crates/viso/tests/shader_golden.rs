@@ -332,6 +332,7 @@ fn draw<B: GpuBackend>(gpu: &mut B, pipeline: PipelineId, e: &Encoded) -> Textur
         command_count: 1,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &passes,
     });

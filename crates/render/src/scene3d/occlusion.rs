@@ -47,3 +47,35 @@ impl AmbientOcclusion {
 /// How much farther in front a surface must stand to occlude, per unit of
 /// its distance from the camera, so grazing surfaces far away stay clean.
 pub(crate) const BIAS_PER_DISTANCE: f32 = 0.002;
+
+/// Light bounced once between a scene's surfaces: each surface lit, past
+/// the environment, by the light of the surfaces about it as the fill
+/// before drew them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gi {
+    /// How much of the bounced light is added; `0.0` adds none, and then
+    /// none is gathered at all.
+    pub strength: f32,
+    /// How far, in world units, light bounces from.
+    pub radius: f32,
+}
+
+impl Default for Gi {
+    fn default() -> Gi {
+        Gi::NONE
+    }
+}
+
+impl Gi {
+    /// No bounced light.
+    pub const NONE: Gi = Gi {
+        strength: 0.0,
+        radius: 0.0,
+    };
+
+    /// A bounce of a few metres, at full strength.
+    pub const NEAR: Gi = Gi {
+        strength: 1.0,
+        radius: 3.0,
+    };
+}

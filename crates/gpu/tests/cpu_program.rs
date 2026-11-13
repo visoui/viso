@@ -95,6 +95,7 @@ fn a_program_draws_its_instances_from_the_offset_inside_the_scissor() {
     let frame = gpu.begin_frame(surface).expect("acquires");
     let red = floats(&[1.0, 0.0, 0.0, 1.0]);
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &[DrawCommand {
             pipeline,
             bind_group: None,

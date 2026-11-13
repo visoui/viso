@@ -176,11 +176,11 @@ fn fifty_ui_nodes_are_never_gpu_driven() {
 // 2. The capability is reported honestly
 // ---------------------------------------------------------------------------
 
-/// Neither half of GPU-driven rendering exists here, so nothing above may plan it.
-/// Both are vetoes, and the scene that would otherwise qualify is vetoed by exactly
-/// this fact.
+/// Neither half of GPU-driven rendering exists on the CPU raster, so nothing above
+/// may plan it there. Both are vetoes, and the scene that would otherwise qualify
+/// is vetoed by exactly this fact.
 #[test]
-fn no_backend_offers_indirect_draw_yet() {
+fn the_cpu_raster_offers_no_indirect_draw() {
     let gpu = CpuRaster::new();
     let caps: &Caps = gpu.caps();
     assert!(!caps.indirect_draw);

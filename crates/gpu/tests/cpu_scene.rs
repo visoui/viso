@@ -247,11 +247,13 @@ fn drawn(
         command_count,
     };
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[pass(0, commands.len() as u32)],
     });
     if then_clear {
         gpu.encode(&DrawList {
+            dispatches: &[],
             commands: &commands,
             passes: &[pass(0, 0)],
         });
@@ -412,6 +414,7 @@ fn a_far_mipmapped_texture_reads_its_coarser_levels() {
     let surface = gpu.create_surface(RawWindowHandle::Headless, 1, 1);
     let frame = gpu.begin_frame(surface).expect("headless acquires");
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[RenderPass {
             target: RenderTarget::Texture(target),

@@ -149,6 +149,7 @@ fn glyph_a8_coverage_direct_sample_on_metal() {
         command_count: 1,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &passes,
     });

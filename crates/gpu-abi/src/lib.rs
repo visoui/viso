@@ -25,7 +25,7 @@ pub use program::{
 };
 pub use resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
-    ColorDomain, ColorSpace, CompareFunction, CullMode, DepthState, FilterMode, FormatBlock,
-    PipelineDesc, SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
-    f16_to_f32, f32_to_f16,
+    ColorDomain, ColorSpace, CompareFunction, ComputePipelineDesc, CullMode, DepthState,
+    FilterMode, FormatBlock, PipelineDesc, SampledFormats, SamplerDesc, ShaderCode, ShaderLang,
+    TextureDesc, TextureFormat, f16_to_f32, f32_to_f16,
 };

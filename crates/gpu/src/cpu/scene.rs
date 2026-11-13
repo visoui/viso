@@ -20,8 +20,8 @@ use crate::scene::{
     AoUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionUniforms, PostUniforms,
     SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex,
     SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra,
-    normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_mesh,
-    shade_motion, shade_post, shade_sky, shade_taa, skin_vertex,
+    normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_gi,
+    shade_mesh, shade_motion, shade_post, shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -289,7 +289,10 @@ pub(super) fn run<P: Px>(
         } else {
             SkyUniforms::default()
         };
-        let ao = if matches!(program, SceneProgram::Ao | SceneProgram::AoBlur) {
+        let ao = if matches!(
+            program,
+            SceneProgram::Ao | SceneProgram::AoBlur | SceneProgram::Gi
+        ) {
             let Some(ao) = bound.ao() else { continue };
             ao
         } else {
@@ -644,6 +647,7 @@ fn shade(
         SceneProgram::Sky => Some(shade_sky(draw.frame, draw.sky, ndc)),
         SceneProgram::Ao => Some(shade_ao(draw.frame, draw.ao, ndc, draw.bound)),
         SceneProgram::AoBlur => Some(shade_ao_blur(draw.ao, ndc, draw.bound)),
+        SceneProgram::Gi => Some(shade_gi(draw.frame, draw.ao, ndc, draw.bound)),
         SceneProgram::BloomDown => Some(shade_bloom_down(draw.post, ndc, draw.bound)),
         SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
         SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),

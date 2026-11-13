@@ -854,7 +854,8 @@ impl Gles3Backend {
                             (self.buffer(c.instance_buffer).name, c.instance_offset)
                         }
                         Geometry::IndexedMesh { vertex_buffer, .. }
-                        | Geometry::InstancedMesh { vertex_buffer, .. } => {
+                        | Geometry::InstancedMesh { vertex_buffer, .. }
+                        | Geometry::InstancedMeshIndirect { vertex_buffer, .. } => {
                             (self.buffer(vertex_buffer).name, 0)
                         }
                     };
@@ -930,6 +931,8 @@ impl Gles3Backend {
                                 count as GLsizei,
                             );
                         }
+                        // GLES 3.0 draws no indirect mesh: its caps say so.
+                        Geometry::InstancedMeshIndirect { .. } => {}
                     }
                 }
                 Kind::Program { abi, base_instance } => {

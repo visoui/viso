@@ -102,6 +102,8 @@ objc2-metal = { version = "0.3", features = [
     "MTLCommandEncoder",
     "MTLBlitCommandEncoder",
     "MTLRenderCommandEncoder",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
     "MTLDepthStencil",
     "MTLRenderPass",
     "MTLRenderPipeline",

@@ -15,7 +15,8 @@
 //! allocations (exit criterion).
 
 use viso_gpu::backend::{
-    DrawCommand, DrawList, Geometry, IndexFormat, InlineUniforms, RenderPass, RenderTarget,
+    Dispatch, DrawCommand, DrawList, Geometry, IndexFormat, InlineUniforms, RenderPass,
+    RenderTarget,
 };
 use viso_gpu::{
     BindGroupDesc, Binding, BufferUsage, ColorDomain, ColorSpace, GpuBackend, LoadOp, PipelineDesc,
@@ -1484,6 +1485,8 @@ pub struct Renderer {
     /// The frame's render passes (offscreen layers first, then surface), reused
     /// each frame. Each references its commands by range into `commands`.
     passes: Vec<RenderPass>,
+    /// The frame's compute dispatches, each before the pass it names.
+    dispatches: Vec<Dispatch>,
     /// The retained scene, diffed each frame from the ingested primitive
     /// stream and the single source of truth for the frame's GPU scratch: the
     /// stream walk only folds primitives into its stores and records paint order,
@@ -2304,6 +2307,7 @@ impl Renderer {
             graph: RenderGraph::new(),
             commands: Vec::with_capacity(8),
             passes: Vec::with_capacity(4),
+            dispatches: Vec::new(),
             scene: Scene::new(),
             scene3d: crate::scene3d::SceneLane::default(),
             gpu_upload_bytes: 0,
@@ -5841,8 +5845,10 @@ impl Renderer {
         // filled.
         let mut commands = std::mem::take(&mut self.commands);
         let mut passes = std::mem::take(&mut self.passes);
+        let mut dispatches = std::mem::take(&mut self.dispatches);
         commands.clear();
         passes.clear();
+        dispatches.clear();
 
         // A surface that cannot encode is drawn into the working target, which
         // the last pass encodes into it.
@@ -5857,7 +5863,8 @@ impl Renderer {
 
         // The scenes filled since they last rendered, ahead of the 2D passes
         // that composite their targets.
-        self.scene3d.encode(&mut commands, &mut passes);
+        self.scene3d
+            .encode(&mut commands, &mut passes, &mut dispatches);
 
         // A capture whose texture still holds what lies behind it now skips
         // its pass and its blur ladder.
@@ -6008,6 +6015,7 @@ impl Renderer {
         backend.encode(&DrawList {
             commands: &commands,
             passes: &passes,
+            dispatches: &dispatches,
         });
         self.present.stats.captures_kept += skipped;
         // Every capture the graph holds was drawn or kept: the surface reads
@@ -6020,6 +6028,7 @@ impl Renderer {
         // Return the buffers so their capacity is reused next frame.
         self.commands = commands;
         self.passes = passes;
+        self.dispatches = dispatches;
     }
 
     /// Map one [`Segment`] to its [`DrawCommand`] in a pass of `viewport`: the

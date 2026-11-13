@@ -2891,6 +2891,8 @@ impl VulkanBackend {
                     );
                     self.device.cmd_draw_indexed(cmd, index_count, 1, 0, 0, 0);
                 }
+                // Not sent here: this backend's caps have no indirect draw.
+                Geometry::InstancedMeshIndirect { .. } => {}
                 Geometry::InstancedMesh {
                     vertex_buffer,
                     index_buffer,

@@ -145,6 +145,7 @@ fn draw_one(
         command_count: 1,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &passes,
     });
@@ -324,6 +325,7 @@ async fn retired_resources_are_released_after_the_gpu_finishes() {
         gpu.read_texture(probe).await;
         gpu.destroy_texture(probe);
         gpu.encode(&DrawList {
+            dispatches: &[],
             commands: &[],
             passes: &[],
         });
@@ -331,6 +333,7 @@ async fn retired_resources_are_released_after_the_gpu_finishes() {
     let probe = target(&mut gpu, 1, 1);
     gpu.read_texture(probe).await;
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &[],
         passes: &[],
     });

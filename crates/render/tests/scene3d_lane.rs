@@ -751,3 +751,37 @@ fn a_mirroring_joint_palette_shows_the_outside_of_its_triangles() {
         }
     }
 }
+
+#[test]
+fn bounced_light_brightens_the_ground_beside_what_the_fill_before_lit() {
+    // The same shapes drawn twice: the second fill gathers the light the
+    // first drew, so the ground and the shapes' near sides gain light, and
+    // nowhere loses any.
+    let picture = |gi| LanePicture {
+        gi,
+        fills: 2,
+        ..lane_pictures()
+            .into_iter()
+            .find(|p| p.name == "lane-gi")
+            .expect("the picture")
+    };
+    let read = |p: &LanePicture| {
+        let mut gpu = CpuRaster::new();
+        let target = draw_lane(&mut gpu, p);
+        gpu.read(target)
+    };
+    let without = read(&picture(viso_render::scene3d::Gi::NONE));
+    let with = read(&picture(viso_render::scene3d::Gi::NEAR));
+    let mut brighter = 0;
+    for (a, b) in without.chunks(4).zip(with.chunks(4)) {
+        let sum = |p: &[u8]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        assert!(sum(b) + 3 >= sum(a), "{a:?} -> {b:?}");
+        if sum(b) > sum(a) + 6 {
+            brighter += 1;
+        }
+    }
+    assert!(
+        brighter > (SIDE * SIDE / 50) as usize,
+        "{brighter} pixels gained light"
+    );
+}

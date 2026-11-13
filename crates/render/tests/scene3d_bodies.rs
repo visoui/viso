@@ -381,3 +381,81 @@ fn a_set_lets_go_of_the_buckets_its_bodies_left() {
     set.remove(1);
     assert_eq!(set.set().buckets(), 1);
 }
+
+/// A crowd of `n` cubes on a grid, most of them past the view's edges.
+#[cfg(target_vendor = "apple")]
+fn crowd(n: u32) -> SceneBodies {
+    let mut bodies = SceneBodies::new();
+    let side = (n as f32).sqrt().ceil() as u32;
+    for k in 0..n {
+        let (x, z) = ((k % side) as f32, (k / side) as f32);
+        let at = vec3(x * 0.5 - side as f32 * 0.25, 0.0, -z * 0.5 + 2.0);
+        let c = 0.3 + 0.6 * ((k * 37) % 11) as f32 / 10.0;
+        let color = LinearStraight::new(c, 0.4, 1.0 - c, 1.0);
+        let i = instance(at, Quat::IDENTITY, vec3(0.2, 0.2, 0.2), color);
+        bodies.put(k, Shape::Cube, MaterialId::LIT, 0, i);
+    }
+    bodies
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_crowd_culled_on_the_gpu_draws_what_its_pages_draw() {
+    use viso_gpu::{MetalBackend, TextureDesc, TextureFormat};
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let side = 128.0;
+    let target = gpu.create_texture(&TextureDesc {
+        width: 128,
+        height: 128,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "crowd",
+    });
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([side, side], 1.0);
+    let mut bodies = crowd(4096);
+    let mut draw = |r: &mut Renderer, gpu: &mut MetalBackend, on: bool, revision: u64| {
+        let mut f = frame(Shadows::default());
+        f.gpu_cull = on;
+        f.push_bodies(&mut bodies);
+        r.swap_scene(SLOT, &mut f);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: side,
+            h: side,
+        };
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
+        gpu.read_texture(target)
+    };
+    let pages = draw(&mut r, &mut gpu, false, 1);
+    let stats = r.take_scene_stats();
+    assert_eq!(stats.compute_dispatches, 0);
+    assert!(stats.bodies_culled > 0, "most of the crowd is out of view");
+    let kernel = draw(&mut r, &mut gpu, true, 2);
+    let stats = r.take_scene_stats();
+    assert_eq!(stats.gpu_culled_buckets, 1, "{stats:?}");
+    assert_eq!(stats.compute_dispatches, 1);
+    // Drawn again on the GPU, unchanged: the arguments start over.
+    let again = draw(&mut r, &mut gpu, true, 3);
+    let off = |a: &[u8], b: &[u8]| {
+        a.chunks(4)
+            .zip(b.chunks(4))
+            .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+            .count()
+    };
+    assert!(pages.chunks(4).any(|p| p[2] > 60), "the crowd shows");
+    assert_eq!(off(&pages, &kernel), 0);
+    assert_eq!(off(&kernel, &again), 0);
+}

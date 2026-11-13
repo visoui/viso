@@ -579,6 +579,7 @@ fn draw<B: GpuBackend>(
             })
             .collect();
         gpu.encode(&DrawList {
+            dispatches: &[],
             commands: &commands,
             passes: &[RenderPass {
                 target: RenderTarget::Texture(shadow_atlas),
@@ -641,11 +642,13 @@ fn draw<B: GpuBackend>(
         command_count: count,
     };
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[pass(0, instances.len() as u32)],
     });
     let separate = read(gpu, target);
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[pass(instances.len() as u32, 1)],
     });
@@ -788,6 +791,7 @@ fn draw_sky<B: GpuBackend>(
         scissor: None,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[RenderPass {
             target: RenderTarget::Texture(target),
@@ -919,6 +923,7 @@ fn draw_occlusion<B: GpuBackend>(
         params: [0.5, 0.02, 0.002, 0.0],
         texel: [1.0 / W as f32, 1.0 / H as f32, W as f32, H as f32],
         step: [1.0 / W as f32, 0.0, 0.0, 0.0],
+        ..Default::default()
     };
     let mut block_bytes = [0u8; viso_gpu::scene::AoUniforms::SIZE];
     block.write_to(&mut block_bytes);
@@ -1022,6 +1027,7 @@ fn draw_occlusion<B: GpuBackend>(
         scissor: None,
     }];
     gpu.encode(&DrawList {
+        dispatches: &[],
         commands: &commands,
         passes: &[RenderPass {
             target: RenderTarget::Texture(target),

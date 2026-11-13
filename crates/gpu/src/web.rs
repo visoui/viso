@@ -140,6 +140,17 @@ impl GpuBackend for WebBackend {
         each!(self, b => b.create_bind_group(desc))
     }
 
+    fn create_compute_pipeline(
+        &mut self,
+        desc: &crate::resource::ComputePipelineDesc<'_>,
+    ) -> Option<PipelineId> {
+        each!(self, b => b.create_compute_pipeline(desc))
+    }
+
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        each!(self, b => b.destroy_compute_pipeline(id))
+    }
+
     type Compiler = WebCompiler;
 
     fn program_compiler(&self) -> WebCompiler {

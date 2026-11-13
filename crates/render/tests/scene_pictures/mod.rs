@@ -12,7 +12,7 @@ use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, Light, MaterialId, Post, SceneFrame, SceneGroup, SceneMesh,
+    AmbientOcclusion, Camera, Gi, Light, MaterialId, Post, SceneFrame, SceneGroup, SceneMesh,
     SceneSprite, SceneVertex, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -43,10 +43,12 @@ pub struct LanePicture {
     /// The cube moving right, a step every other fill, drawn back along
     /// its motion by the lag.
     pub moving: bool,
+    /// Light bounced once between the shapes, from the fill before.
+    pub gi: Gi,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 9] {
+pub fn lane_pictures() -> [LanePicture; 10] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -64,8 +66,14 @@ pub fn lane_pictures() -> [LanePicture; 9] {
         fading: false,
         baked: false,
         moving: false,
+        gi: Gi::NONE,
     };
     [
+        LanePicture {
+            gi: Gi::NEAR,
+            fills: 2,
+            ..picture("lane-gi", None, ao, 16)
+        },
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
         picture("lane-shapes-ao", None, ao, 16),
         picture("lane-sky", Some(low_sun), ao, 16),
@@ -113,6 +121,7 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     frame.background = LinearStraight::new(0.5, 0.6, 0.8, 1.0);
     frame.sky = picture.sky;
     frame.lighting.occlusion = picture.occlusion;
+    frame.lighting.gi = picture.gi;
     frame.post = picture.post;
     if picture.lights {
         frame.lighting.intensity = 0.05;
