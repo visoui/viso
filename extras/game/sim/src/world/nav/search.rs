@@ -460,15 +460,38 @@ fn jump_over(
     None
 }
 
-/// The surface below `node` a drop `d` along x or z lands on: the highest
-/// of the sample's past a climb below and within `reach.drop`.
-fn drop_to(map: &mut dyn Surfaces, node: Node, g: (i64, i64), reach: &Reach<'_>) -> Option<f32> {
+/// The cells a drop may land past an edge: the one beside it, or one a
+/// few out where the clearance off the wall below leaves the nearer ones
+/// no surface.
+const DROP_SCAN: i64 = 4;
+
+/// Where a drop off `node`'s edge along `d` lands: the first sample out
+/// whose highest surface is past a climb below and within `reach.drop`,
+/// and how many samples out it is; none when a surface within the climb
+/// comes first (no edge there).
+fn drop_to(
+    map: &mut dyn Surfaces,
+    node: Node,
+    d: (i64, i64),
+    reach: &Reach<'_>,
+) -> Option<((i64, i64), f32, i64)> {
     let (lo, hi) = (node.h - reach.drop, node.h - reach.climb);
-    map.surfaces(g)
-        .iter()
-        .copied()
-        .filter(|&h| h < hi && h >= lo)
-        .reduce(f32::max)
+    for k in 1..=DROP_SCAN {
+        let g = (node.g.0 + d.0 * k, node.g.1 + d.1 * k);
+        if k > 1 && surface_near(map, g, node.h, reach.climb).is_some() {
+            return None;
+        }
+        let landing = map
+            .surfaces(g)
+            .iter()
+            .copied()
+            .filter(|&h| h < hi && h >= lo)
+            .reduce(f32::max);
+        if let Some(h) = landing {
+            return Some((g, h, k));
+        }
+    }
+    None
 }
 
 /// [`search`] moving as `reach` lets it: besides the steps, a drop off an
@@ -555,9 +578,10 @@ pub(crate) fn search_with(
                     continue;
                 }
                 if reach.drop > 0.0
-                    && let Some(h) = drop_to(map, node, g, reach)
+                    && let Some((g, h, k)) = drop_to(map, node, (dx, dz), reach)
+                    && band.is_none_or(|b| b.contains(&split(g).0))
                 {
-                    let next = cost + STEP + (node.h - h);
+                    let next = cost + STEP * k as f32 + (node.h - h);
                     offer(&mut seen, &mut open, &done, Node::at(g, h), next);
                 }
                 if reach.jump > 0.0
