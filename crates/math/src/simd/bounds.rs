@@ -108,8 +108,11 @@ unsafe fn sse2_extent(points: &[Point]) -> Extent {
             // Broadcast this point into both halves so one min updates x_min and
             // y_min while one max updates x_max and y_max, in the scalar order.
             let v = _mm_setr_ps(p.x, p.y, p.x, p.y);
-            lo = _mm_min_ps(lo, v);
-            hi = _mm_max_ps(hi, v);
+            // `minps`/`maxps` return the second operand when either is NaN:
+            // the running extent goes second, so a NaN coordinate is skipped
+            // as `f32::min`/`max` skip it.
+            lo = _mm_min_ps(v, lo);
+            hi = _mm_max_ps(v, hi);
         }
         let mut lob = [0.0f32; 4];
         let mut hib = [0.0f32; 4];
@@ -132,7 +135,7 @@ fn extent(points: &[Point]) -> Extent {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn neon_extent(points: &[Point]) -> Extent {
-    use core::arch::aarch64::{vdupq_n_f32, vmaxq_f32, vminq_f32, vst1q_f32};
+    use core::arch::aarch64::{vdupq_n_f32, vmaxnmq_f32, vminnmq_f32, vst1q_f32};
     // SAFETY: constant splats and one in-bounds store of a local `[f32; 4]`; the
     // per-point loads read the two `f32` fields of an in-scope `Point`.
     unsafe {
@@ -142,8 +145,10 @@ unsafe fn neon_extent(points: &[Point]) -> Extent {
             // Lane layout [x, y, x, y] via a stack array load, matching SSE2.
             let src = [p.x, p.y, p.x, p.y];
             let v = core::arch::aarch64::vld1q_f32(src.as_ptr());
-            lo = vminq_f32(lo, v);
-            hi = vmaxq_f32(hi, v);
+            // The number-preferring `fminnm`/`fmaxnm`, as `f32::min`/`max`
+            // lower to here: a NaN coordinate is skipped.
+            lo = vminnmq_f32(lo, v);
+            hi = vmaxnmq_f32(hi, v);
         }
         let mut lob = [0.0f32; 4];
         let mut hib = [0.0f32; 4];
@@ -164,13 +169,16 @@ fn extent(points: &[Point]) -> Extent {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[target_feature(enable = "simd128")]
 fn wasm_extent(points: &[Point]) -> Extent {
-    use core::arch::wasm32::{f32x4, f32x4_max, f32x4_min, f32x4_splat, v128, v128_store};
+    use core::arch::wasm32::{f32x4, f32x4_pmax, f32x4_pmin, f32x4_splat, v128, v128_store};
     let mut lo: v128 = f32x4_splat(f32::INFINITY);
     let mut hi: v128 = f32x4_splat(f32::NEG_INFINITY);
     for p in points {
         let v = f32x4(p.x, p.y, p.x, p.y);
-        lo = f32x4_min(lo, v);
-        hi = f32x4_max(hi, v);
+        // `pmin(a, b)` is `b < a ? b : a` and `pmax(a, b)` is `a < b ? b : a`:
+        // with the running extent first, a NaN coordinate is skipped as
+        // `f32::min`/`max` skip it (`f32x4_min`/`max` would propagate it).
+        lo = f32x4_pmin(lo, v);
+        hi = f32x4_pmax(hi, v);
     }
     let mut lob = [0.0f32; 4];
     let mut hib = [0.0f32; 4];
@@ -221,6 +229,29 @@ mod tests {
                 s.to_bits(),
                 d.to_bits(),
                 "extent lane {i} differs: scalar {s} vs dispatched {d}"
+            );
+        }
+    }
+
+    #[test]
+    fn point_bounds_skips_nan_like_scalar() {
+        // A NaN first, mid-ring and last: each kernel skips it as the scalar
+        // `f32::min`/`max` fold does, and keeps the points before it.
+        let pts = [
+            Point::new(f32::NAN, 0.5),
+            Point::new(-5.0, 1.0),
+            Point::new(f32::NAN, f32::NAN),
+            Point::new(3.0, -2.0),
+            Point::new(f32::NAN, 4.0),
+        ];
+        let scalar = extent_scalar(&pts);
+        let dispatched = extent(&pts);
+        assert_eq!(scalar, [-5.0, -2.0, 3.0, 4.0]);
+        for (i, (s, d)) in scalar.iter().zip(dispatched.iter()).enumerate() {
+            assert_eq!(
+                s.to_bits(),
+                d.to_bits(),
+                "lane {i}: {scalar:?} vs {dispatched:?}"
             );
         }
     }

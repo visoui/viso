@@ -1884,7 +1884,7 @@ impl<'a> AotView<'a> {
             });
         }
         let edges = view.edges.items as usize;
-        if view.edges.bytes.len() != edges * EDGE_RECORD {
+        if edges.checked_mul(EDGE_RECORD) != Some(view.edges.bytes.len()) {
             return Err(DecodeError::Malformed {
                 offset: view.edges.offset,
             });

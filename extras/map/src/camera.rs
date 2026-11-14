@@ -348,9 +348,11 @@ impl Limits {
     /// whose middle it centers on when they are smaller than the view.
     pub fn constrain(&self, view: &View) -> Camera {
         let mut camera = view.camera;
+        // Not a number goes to the least zoom; crossed limits keep the most.
         camera.zoom = camera
             .zoom
-            .clamp(self.min_zoom.max(0.0), self.max_zoom.min(MAX_ZOOM));
+            .max(self.min_zoom.max(0.0))
+            .min(self.max_zoom.min(MAX_ZOOM));
         camera.bearing = wrap_bearing(camera.bearing);
         camera.pitch = if camera.pitch.is_finite() {
             camera.pitch.clamp(0.0, MAX_PITCH)
@@ -378,10 +380,13 @@ impl Limits {
             if hi[i] - lo[i] <= 2.0 * half[i] {
                 *v = (lo[i] + hi[i]) / 2.0;
             } else {
-                *v = v.clamp(lo[i] + half[i], hi[i] - half[i]);
+                *v = v.max(lo[i] + half[i]).min(hi[i] - half[i]);
             }
         };
         if self.bounds.is_some() {
+            // The copy of the world nearest the bounds: bounds across the
+            // antimeridian reach past `x = 1`.
+            c.x += ((lo[0] + hi[0]) / 2.0 - c.x).round();
             clamp_axis(&mut c.x, 0);
         }
         clamp_axis(&mut c.y, 1);
@@ -749,6 +754,36 @@ mod tests {
         let c = boxed.constrain(&view(Camera::new(LngLat::new(10.0, 50.0), 22.0)));
         let corner = view(c).to_world([0.0, 0.0]).to_lng_lat();
         assert!(corner.lon >= 10.0 - 1e-9 && corner.lat <= 50.01 + 1e-9);
+    }
+
+    #[test]
+    fn bounds_across_the_antimeridian_keep_a_camera_inside_them() {
+        let pacific = LngLatBounds::new(LngLat::new(170.0, -20.0), LngLat::new(-150.0, 20.0));
+        let limits = Limits {
+            bounds: Some(pacific),
+            ..Limits::default()
+        };
+        for lon in [-170.0, 175.0, 190.0] {
+            let c = limits.constrain(&view(Camera::new(LngLat::new(lon, 0.0), 6.0)));
+            let want = LngLat::new(lon, 0.0).wrapped().lon;
+            assert!(close(c.center.wrapped().lon, want, 1e-6), "{lon}: {c:?}");
+            assert!(close(c.center.lat, 0.0, 1e-6), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn limits_survive_a_zoom_not_a_number_and_crossed_zooms() {
+        let at = Camera::new(LngLat::new(13.4, 52.5), f64::NAN);
+        let c = Limits::default().constrain(&view(at));
+        assert_eq!(c.zoom, 0.0);
+        assert!(c.center.lon.is_finite() && c.center.lat.is_finite());
+        let crossed = Limits {
+            min_zoom: 5.0,
+            max_zoom: 3.0,
+            bounds: None,
+        };
+        assert_eq!(crossed.constrain(&view(at.with_zoom(8.0))).zoom, 3.0);
+        assert_eq!(crossed.constrain(&view(at)).zoom, 3.0);
     }
 
     #[test]

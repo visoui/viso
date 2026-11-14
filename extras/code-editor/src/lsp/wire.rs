@@ -100,7 +100,12 @@ pub(crate) fn write_frame(out: &mut impl Write, body: &str) -> io::Result<()> {
     out.flush()
 }
 
-/// Reads one frame's body; `None` at the end of the stream.
+/// The largest frame body read: well past any real message, short of an
+/// allocation a bad header could ask for.
+const MAX_FRAME: usize = 256 << 20;
+
+/// Reads one frame's body; `None` at the end of the stream, an error for
+/// one past `MAX_FRAME`.
 pub(crate) fn read_frame(input: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut len = None;
     let mut line = String::new();
@@ -122,7 +127,14 @@ pub(crate) fn read_frame(input: &mut impl BufRead) -> io::Result<Option<String>>
             len = value.trim().parse::<usize>().ok();
         }
     }
-    let mut body = vec![0; len.unwrap_or(0)];
+    let len = len.unwrap_or(0);
+    if len > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame past the size limit",
+        ));
+    }
+    let mut body = vec![0; len];
     input.read_exact(&mut body)?;
     Ok(Some(String::from_utf8_lossy(&body).into_owned()))
 }
@@ -225,8 +237,9 @@ pub(crate) fn uri_key(uri: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&uri[i + 1..i + 3], 16)
+            && let Some(hex) = bytes.get(i + 1..i + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(b) = u8::from_str_radix(hex, 16)
         {
             out.push(b);
             i += 3;
@@ -278,9 +291,19 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_past_the_limit_is_an_error() {
+        let header = format!("Content-Length: {}\r\n\r\n", usize::MAX);
+        let mut r = std::io::BufReader::new(header.as_bytes());
+        assert!(read_frame(&mut r).is_err());
+    }
+
+    #[test]
     fn uris_escape_and_compare() {
         let uri = file_uri(std::path::Path::new("/tmp/a b/c.vs"));
         assert_eq!(uri, "file:///tmp/a%20b/c.vs");
         assert_eq!(uri_key(&uri), uri_key("file:///tmp/a b/c.vs"));
+        // A `%` before characters of more than a byte is kept as it is.
+        assert_eq!(uri_key("file:///a%日"), "file:///a%日");
+        assert_eq!(uri_key("file:///a%aé"), "file:///a%aé");
     }
 }

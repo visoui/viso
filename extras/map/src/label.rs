@@ -314,6 +314,10 @@ fn centroid(ring: &[[f32; 2]]) -> [f32; 2] {
 /// sharper turns are left to the next repeat.
 const BEND: f32 = 1.6;
 
+/// The most times a label repeats along one line of a tile: a line far
+/// longer than its tile spaces its repeats further apart.
+const MAX_REPEATS: f32 = 1024.0;
+
 fn inside_tile(p: [f32; 2]) -> bool {
     p[0] >= 0.0 && p[0] < EXTENT && p[1] >= 0.0 && p[1] < EXTENT
 }
@@ -447,7 +451,7 @@ pub fn extract(
                         if len < width {
                             continue;
                         }
-                        let count = (len / spacing).floor().max(1.0);
+                        let count = (len / spacing).floor().clamp(1.0, MAX_REPEATS);
                         let step = len / count;
                         for i in 0..count as u32 {
                             let d = step * (i as f32 + 0.5);
@@ -594,6 +598,21 @@ mod tests {
                 c.points.first().unwrap()[0] < l.at[0] && c.points.last().unwrap()[0] > l.at[0]
             );
         }
+    }
+
+    #[test]
+    fn a_line_far_past_its_tile_repeats_a_bounded_number_of_times() {
+        // An extent of one scales the line to trillions of tile units.
+        let mut t = TileEncoder::new();
+        let mut l = t.layer("road", 1);
+        let line: &[[i32; 2]] = &[[-1_000_000_000, 0], [1_000_000_000, 0]];
+        l.feature(None, GeomType::Line, &[line], &[("name", "Long".into())]);
+        l.finish();
+        let t = mvt::decode(&t.finish()).unwrap();
+        let layers: Vec<&mvt::Layer> = t.layers.iter().collect();
+        let mut out = Vec::new();
+        extract(&layers, &style(), 14.0, 512.0, &[], &mut out);
+        assert!(out.len() <= MAX_REPEATS as usize, "{}", out.len());
     }
 
     #[test]

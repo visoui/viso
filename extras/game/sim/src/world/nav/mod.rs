@@ -198,10 +198,12 @@ impl crate::storage::Resource for Paths {
         let free: Vec<u32> = read_list(&mut dec, |dec| dec.read_u32()).ok()?;
         dec.finish().ok()?;
         let held = entries.iter().filter(|e| e.is_some()).count();
-        (free
-            .iter()
-            .all(|&i| entries.get(i as usize).is_some_and(Option::is_none))
-            && held + free.len() == entries.len())
+        // Each free entry empty, and named once.
+        let mut named = alloc::vec![false; entries.len()];
+        (free.iter().all(|&i| {
+            entries.get(i as usize).is_some_and(Option::is_none)
+                && !core::mem::replace(&mut named[i as usize], true)
+        }) && held + free.len() == entries.len())
         .then_some(Paths { entries, free })
     }
 }
@@ -375,7 +377,10 @@ fn tiles_of(min: [f32; 3], max: [f32; 3], r: f32) -> impl Iterator<Item = (i32, 
     let hi = |v: f32| ((v + r) / TILE).floor() as i32;
     let (x0, x1, z0, z1) = (lo(min[0]), hi(max[0]), lo(min[2]), hi(max[2]));
     // A solid wider than a world is clamped: it reaches what it reaches.
-    let (x1, z1) = (x1.min(x0 + 4096), z1.min(z0 + 4096));
+    let (x1, z1) = (
+        x1.min(x0.saturating_add(4096)),
+        z1.min(z0.saturating_add(4096)),
+    );
     (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, z)))
 }
 
@@ -955,11 +960,12 @@ impl GameWorld {
                 if a.agent.state != NavState::Walking as u32 {
                     continue;
                 }
-                let Some(path) = paths.get(a.agent.path) else {
+                let Some(path) = paths.get(a.agent.path).filter(|p| !p.is_empty()) else {
                     a.agent.state = NavState::Arrived as u32;
                     continue;
                 };
-                let mut next = a.agent.next as usize;
+                // A waypoint past the path's end is its last.
+                let mut next = (a.agent.next as usize).min(path.len() - 1);
                 while next + 1 < path.len() && planar(a.at, path[next]) <= PASS {
                     if let Some(w) = nav.way(path[next], path[next + 1]) {
                         match w.kind {
@@ -1235,4 +1241,45 @@ fn toward(at: [f32; 3], to: [f32; 3], speed: f32, dt: f32, last: bool) -> [f32; 
         speed
     };
     [dx / distance * speed, dz / distance * speed]
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use super::{Paths, tiles_of};
+    use crate::storage::Resource;
+
+    /// `entries` empty paths and the free list `free`, saved and loaded.
+    fn round(entries: usize, free: Vec<u32>) -> Option<Paths> {
+        let paths = Paths {
+            entries: vec![None; entries],
+            free,
+        };
+        let mut bytes = Vec::new();
+        assert!(paths.save(&mut bytes));
+        Paths::load(&bytes)
+    }
+
+    #[test]
+    fn paths_load_a_free_list_naming_each_empty_entry_once() {
+        assert!(round(2, vec![1, 0]).is_some());
+        assert!(round(2, vec![0, 0]).is_none(), "an entry freed twice");
+        assert!(
+            round(2, vec![0]).is_none(),
+            "an entry neither held nor free"
+        );
+    }
+
+    #[test]
+    fn a_solid_at_the_end_of_the_tiles_reaches_the_last() {
+        let far = [1e30, 0.0, 1e30];
+        assert_eq!(tiles_of(far, far, 0.0).count(), 1);
+        let edge = [f32::INFINITY; 3];
+        assert_eq!(
+            tiles_of(edge, edge, 1.0).collect::<Vec<_>>(),
+            [(i32::MAX, i32::MAX)]
+        );
+    }
 }

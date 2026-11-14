@@ -350,7 +350,7 @@ fn check_records(
     width: usize,
     mut valid: impl FnMut(&[u8]) -> bool,
 ) -> Result<(), DecodeError> {
-    if section.bytes.len() != section.items as usize * width {
+    if (section.items as usize).checked_mul(width) != Some(section.bytes.len()) {
         return Err(DecodeError::Malformed {
             offset: section.offset,
         });

@@ -196,6 +196,29 @@ fn a_character_steps_up_a_ledge_but_not_a_wall() {
     assert!((stopped[1] - 0.9).abs() < 0.05, "{stopped:?}");
 }
 
+/// Lets every character stand on a slope of a right angle.
+fn upright(mut q: viso_game::schedule::Query<&mut Character>) {
+    for mut c in q.iter_mut() {
+        c.max_slope = core::f32::consts::FRAC_PI_2;
+    }
+}
+
+#[test]
+fn a_character_that_may_stand_on_any_slope_is_still_held_by_a_wall() {
+    let mut walled = start(&Scene {
+        hero: [0.0, 0.9, 0.0],
+        place: ledge(1.0),
+        push: [0.0; 3],
+        walk: 2.0,
+    });
+    walled.add_systems(viso_game::schedule::FixedUpdate, upright);
+    walled.step(150);
+    let (hero, _) = ids(&walled);
+    let stopped = at(&walled, hero);
+    assert!(stopped.iter().all(|v| v.is_finite()), "{stopped:?}");
+    assert!(stopped[0] < 1.65, "held by the wall: {stopped:?}");
+}
+
 #[test]
 fn a_character_rides_a_moving_platform() {
     let platform = format!(

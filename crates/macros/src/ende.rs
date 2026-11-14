@@ -3,8 +3,9 @@
 //!
 //! - A struct writes each field in turn; a tuple or unit struct the same.
 //! - An enum writes its variant's tag as a byte, then the variant's fields.
-//!   Tags count up from 0 in declaration order, as discriminants do;
-//!   `#[ende(tag = N)]` fixes a variant's, and the next count up from it. A
+//!   Tags count up from 0 in declaration order, as discriminants do; an
+//!   explicit discriminant (a literal from 0 to 255) or `#[ende(tag = N)]`,
+//!   which wins over it, fixes a variant's, and the next count up from it. A
 //!   tag the decoder does not know is `DecodeError::Malformed` at the tag.
 //! - A field writes as its type's `Encode` does, or:
 //!   - `#[ende(varint)]`: its integers as varints (`EncodeVarint`), in a
@@ -261,14 +262,33 @@ pub fn derive_decode(input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// Each variant's tag: its fixed one, or one past the variant's before it.
+/// A variant's explicit discriminant as its tag: a literal from 0 to 255.
+fn discriminant_tag(discriminant: &Expr) -> syn::Result<u8> {
+    if let Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Int(int),
+        ..
+    }) = discriminant
+        && let Ok(tag) = int.base10_parse::<u8>()
+    {
+        return Ok(tag);
+    }
+    Err(syn::Error::new(
+        discriminant.span(),
+        "an enum's tag is a byte: give the variant a literal discriminant from 0 to 255, \
+         or fix its tag with `#[ende(tag = N)]`",
+    ))
+}
+
+/// Each variant's tag: its fixed one, its explicit discriminant, or one past
+/// the variant's before it.
 fn tags(data: &syn::DataEnum) -> syn::Result<Vec<u8>> {
     let mut tags: Vec<u8> = Vec::with_capacity(data.variants.len());
     let mut next: u16 = 0;
     for variant in &data.variants {
-        let tag = match tag(&variant.attrs)? {
-            Some(tag) => tag,
-            None => u8::try_from(next).map_err(|_| {
+        let tag = match (tag(&variant.attrs)?, &variant.discriminant) {
+            (Some(tag), _) => tag,
+            (None, Some((_, discriminant))) => discriminant_tag(discriminant)?,
+            (None, None) => u8::try_from(next).map_err(|_| {
                 syn::Error::new(
                     variant.ident.span(),
                     "an enum's tag is a byte: past 255, fix the tags with `#[ende(tag = N)]`",
@@ -285,4 +305,35 @@ fn tags(data: &syn::DataEnum) -> syn::Result<Vec<u8>> {
         next = u16::from(tag) + 1;
     }
     Ok(tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags_of(input: DeriveInput) -> syn::Result<Vec<u8>> {
+        let Data::Enum(data) = input.data else {
+            panic!("an enum");
+        };
+        tags(&data)
+    }
+
+    #[test]
+    fn explicit_discriminants_fix_the_tags() {
+        let input: DeriveInput =
+            syn::parse_quote! { enum E { A = 5, B, #[ende(tag = 9)] C = 1, D = 0x20, E } };
+        assert_eq!(tags_of(input).unwrap(), [5, 6, 9, 32, 33]);
+        let plain: DeriveInput = syn::parse_quote! { enum E { A, B, #[ende(tag = 7)] C, D } };
+        assert_eq!(tags_of(plain).unwrap(), [0, 1, 7, 8]);
+        let refused: [DeriveInput; 5] = [
+            syn::parse_quote! { enum E { A = -1 } },
+            syn::parse_quote! { enum E { A = 256 } },
+            syn::parse_quote! { enum E { A = FIRST } },
+            syn::parse_quote! { enum E { A = 1, B = 1 } },
+            syn::parse_quote! { enum E { A = 255, B } },
+        ];
+        for input in refused {
+            assert!(tags_of(input).is_err());
+        }
+    }
 }

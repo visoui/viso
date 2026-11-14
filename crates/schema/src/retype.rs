@@ -827,16 +827,8 @@ impl Matrix<'_> {
                         .enumerate()
                         .map(|(i, (x, y))| Some(FieldSource::Old(i as u32, self.convert(x, y)?)))
                         .collect::<Option<_>>()?,
-                    (PayloadDesc::Record(xs), PayloadDesc::Record(ys)) => ys
-                        .iter()
-                        .map(|field| {
-                            let from = xs.iter().position(|f| f.name == field.name)?;
-                            Some(FieldSource::Old(
-                                from as u32,
-                                self.convert(&xs[from].ty, &field.ty)?,
-                            ))
-                        })
-                        .collect::<Option<_>>()?,
+                    // By name, a new field taking its default, as a record's does.
+                    (PayloadDesc::Record(xs), PayloadDesc::Record(ys)) => self.record(xs, ys)?,
                     _ => return None,
                 };
                 Some(VariantMap {
@@ -939,6 +931,37 @@ mod tests {
         dangling.encode(&mut enc);
         let bytes = enc.into_bytes();
         assert!(ValueSchema::decode(&mut Decoder::new(&bytes)).is_err());
+    }
+
+    #[test]
+    fn an_enum_payload_takes_a_new_fields_default() {
+        let schema = |fields: Vec<FieldDesc>| ValueSchema {
+            root: TypeDesc::Named(0),
+            decls: Box::new([TypeDecl {
+                id: StableId { hi: 3, lo: 4 },
+                name: "Step".into(),
+                body: DeclBody::Enum(Box::new([VariantDesc {
+                    name: "moved".into(),
+                    payload: PayloadDesc::Record(fields.into()),
+                }])),
+            }]),
+        };
+        let old = schema(vec![field("x", I32, None)]);
+        let new = schema(vec![field("x", I32, None), field("y", I32, Some(9))]);
+        let retyping = Retyping::between(&old, &new).expect("converts");
+        let moved = VariantMap {
+            tag: 0,
+            unit: false,
+            fields: Box::new([
+                FieldSource::Old(0, Conversion::Keep),
+                FieldSource::Default(9),
+            ]),
+        };
+        assert_eq!(retyping.named, [Shape::Enum(Box::new([Some(moved)]))]);
+        // A new field with no default still drops the variant.
+        let strict = schema(vec![field("x", I32, None), field("y", I32, None)]);
+        let retyping = Retyping::between(&old, &strict).expect("converts");
+        assert_eq!(retyping.named, [Shape::Enum(Box::new([None]))]);
     }
 
     #[test]

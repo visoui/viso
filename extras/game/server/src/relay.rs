@@ -35,7 +35,8 @@ struct Member {
 pub struct RelayStats {
     pub forwarded: u64,
     pub bytes: u64,
-    /// Datagrams dropped: malformed, from no member, or to none.
+    /// Datagrams dropped: malformed, from no member, to none, or that the
+    /// socket could not send on.
     pub dropped: u64,
 }
 
@@ -173,12 +174,17 @@ impl Relay {
                 // The same datagram, now naming its sender.
                 d[4] = FROM;
                 d[13] = me as u8;
-                self.stats.forwarded += 1;
-                self.stats.bytes += d.len() as u64;
                 match self.socket.send_to(&d, target.addr) {
-                    Err(e) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
-                    _ => Ok(()),
+                    Ok(_) => {
+                        self.stats.forwarded += 1;
+                        self.stats.bytes += d.len() as u64;
+                    }
+                    // A full buffer, or a member's address that cannot take
+                    // it: the datagram is lost, as the network may lose it,
+                    // and the relay goes on.
+                    Err(_) => self.stats.dropped += 1,
                 }
+                Ok(())
             }
             _ => {
                 self.stats.dropped += 1;
@@ -192,10 +198,11 @@ impl Relay {
         d.push(kind);
         d.extend_from_slice(&room.to_le_bytes());
         d.push(me);
-        match self.socket.send_to(&d, to) {
-            Err(e) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
-            _ => Ok(()),
+        if self.socket.send_to(&d, to).is_err() {
+            // An answer to an address that cannot take it goes nowhere.
+            self.stats.dropped += 1;
         }
+        Ok(())
     }
 
     /// Relays until `stop` says so.
@@ -366,5 +373,41 @@ impl RelayLink {
             }
         })?;
         Ok(got)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_member_the_socket_cannot_send_to_stops_no_relaying() {
+        let mut relay = Relay::bind("127.0.0.1:0").unwrap();
+        let now = Instant::now();
+        let from: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        // An address of another family: every send to it fails.
+        let unreachable: SocketAddr = "[::1]:9".parse().unwrap();
+        relay.rooms.insert(
+            7,
+            vec![
+                Some(Member {
+                    addr: from,
+                    heard: now,
+                }),
+                Some(Member {
+                    addr: unreachable,
+                    heard: now,
+                }),
+            ],
+        );
+        let mut d = MAGIC.to_vec();
+        d.push(SEND);
+        d.extend_from_slice(&7u64.to_le_bytes());
+        d.push(1);
+        d.extend_from_slice(b"state");
+        relay.take(from, d, now).unwrap();
+        relay.answer(unreachable, MEMBER, 7, 1).unwrap();
+        assert_eq!(relay.stats().forwarded, 0);
+        assert_eq!(relay.stats().dropped, 2);
     }
 }

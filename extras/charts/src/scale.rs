@@ -45,7 +45,7 @@ pub(crate) fn round_step(span: f64, count: usize) -> f64 {
 /// widened to the round values round it.
 pub(crate) fn nice(lo: f64, hi: f64, count: usize) -> Ticks {
     let (lo, hi) = spread(lo, hi);
-    let step = round_step(hi - lo, count);
+    let step = round_step(span(lo, hi), count);
     let first = (lo / step).floor();
     let last = (hi / step).ceil();
     let values = (0..=(last - first) as i64)
@@ -63,7 +63,7 @@ pub(crate) fn nice(lo: f64, hi: f64, count: usize) -> Ticks {
 /// as it is: a line across its whole run of `x`.
 pub(crate) fn within(lo: f64, hi: f64, count: usize) -> Ticks {
     let (lo, hi) = spread(lo, hi);
-    let step = round_step(hi - lo, count);
+    let step = round_step(span(lo, hi), count);
     let first = (lo / step).ceil();
     let last = (hi / step).floor();
     let values = (0..=((last - first).max(-1.0)) as i64)
@@ -89,11 +89,22 @@ fn spread(lo: f64, hi: f64) -> (f64, f64) {
     (lo - pad, hi + pad)
 }
 
+/// How far `lo` is from `hi`, held finite for a domain too wide for an `f64`.
+fn span(lo: f64, hi: f64) -> f64 {
+    (hi - lo).min(f64::MAX)
+}
+
 /// `v` without the float dust a product of steps leaves: `0.30000000000000004`
-/// is `0.3`.
+/// is `0.3`. A value too large to scale is kept as it is.
 fn clean(v: f64) -> f64 {
     let r = (v * 1e9).round() / 1e9;
-    if r == 0.0 { 0.0 } else { r }
+    if r == 0.0 {
+        0.0
+    } else if r.is_finite() {
+        r
+    } else {
+        v
+    }
 }
 
 /// How many decimals a value on a grid of `step` needs.
@@ -181,6 +192,15 @@ mod tests {
         assert_eq!((t.lo, t.hi), (-20.0, 30.0));
         let t = nice(5.0, 5.0, 5);
         assert!(t.lo < 5.0 && t.hi > 5.0, "a lone value gets room");
+    }
+
+    #[test]
+    fn a_domain_wider_than_an_f64_spans_still_ticks() {
+        for t in [nice(-1e308, 1e308, 5), within(-f64::MAX, f64::MAX, 5)] {
+            assert!(!t.values.is_empty() && t.values.len() <= 12, "{t:?}");
+            assert!(t.values.iter().all(|v| v.is_finite()), "{t:?}");
+            assert!(t.lo.is_finite() && t.hi.is_finite() && t.lo < t.hi, "{t:?}");
+        }
     }
 
     #[test]

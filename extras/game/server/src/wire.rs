@@ -1,6 +1,8 @@
 //! Datagrams: a packet of any length cut into fragments that each fit one
 //! datagram, and put back together on the other side.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 
@@ -11,12 +13,17 @@ pub(crate) const CHUNK: usize = 1100;
 pub(crate) const MAX_PACKET: usize = CHUNK * 4096;
 /// The packets a channel puts together at once, for reordering.
 const PENDING: usize = 4;
+/// The most bytes a channel holds of packets not yet whole: the longest
+/// packet and as much again of those around it.
+const HELD: usize = 2 * MAX_PACKET;
 
 /// A packet being put back together.
 struct Partial {
     seq: u32,
     parts: Vec<Option<Vec<u8>>>,
     got: usize,
+    /// The bytes of the parts it has.
+    bytes: usize,
 }
 
 /// One side's numbering of the packets it sends and the fragments it has
@@ -25,6 +32,8 @@ struct Partial {
 pub(crate) struct Channel {
     next: u32,
     pending: Vec<Partial>,
+    /// The bytes of every packet in `pending`.
+    held: usize,
 }
 
 /// A fragment's header: the packet's number, the fragment's place and the
@@ -83,6 +92,11 @@ impl Channel {
         if count == 0 || index >= count || count * CHUNK > MAX_PACKET {
             return None;
         }
+        // Every part but the last is a whole chunk and the last no more, as
+        // sent: a packet holds no more than its count of chunks.
+        if part.len() > CHUNK || (index + 1 < count && part.len() != CHUNK) {
+            return None;
+        }
         if count == 1 {
             return Some(part.to_vec());
         }
@@ -91,33 +105,51 @@ impl Channel {
             None => {
                 if self.pending.len() == PENDING {
                     // The oldest goes: a later state supersedes it.
-                    let oldest = (0..PENDING)
-                        .max_by_key(|&i| seq.wrapping_sub(self.pending[i].seq))
-                        .unwrap_or(0);
-                    self.pending.swap_remove(oldest);
+                    self.drop_oldest(seq);
                 }
                 self.pending.push(Partial {
                     seq,
                     parts: vec![None; count],
                     got: 0,
+                    bytes: 0,
                 });
                 self.pending.len() - 1
             }
         };
         let p = &mut self.pending[at];
         if p.parts.len() != count {
-            self.pending.swap_remove(at);
+            self.remove(at);
             return None;
         }
         if p.parts[index].is_none() {
             p.parts[index] = Some(part.to_vec());
             p.got += 1;
+            p.bytes += part.len();
+            self.held += part.len();
         }
         if p.got < count {
+            // Past the bytes a channel holds, the oldest others go.
+            while self.held > HELD && self.pending.len() > 1 {
+                self.drop_oldest(seq);
+            }
             return None;
         }
-        let p = self.pending.swap_remove(at);
+        let p = self.remove(at);
         Some(p.parts.into_iter().flatten().flatten().collect())
+    }
+
+    /// Drops the packet being put together that is furthest before `seq`.
+    fn drop_oldest(&mut self, seq: u32) {
+        let oldest = (0..self.pending.len())
+            .max_by_key(|&i| seq.wrapping_sub(self.pending[i].seq))
+            .unwrap_or(0);
+        self.remove(oldest);
+    }
+
+    fn remove(&mut self, at: usize) -> Partial {
+        let p = self.pending.swap_remove(at);
+        self.held -= p.bytes;
+        p
     }
 }
 
@@ -134,18 +166,33 @@ pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     read::<4>(bytes, at).map(u32::from_le_bytes)
 }
 
-/// A number no other client picks at the same moment: the time and the
-/// socket's port mixed.
+/// A number no other client picks and no other host can guess: the time
+/// and the socket's port hashed with a key of the process's own.
 pub(crate) fn nonce(socket: &UdpSocket) -> u64 {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
-    let port = socket.local_addr().map_or(0, |a| u64::from(a.port()));
-    let mut x = nanos ^ (port << 48) ^ 0x9e37_79b9_7f4a_7c15;
-    x ^= x >> 33;
-    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    x ^= x >> 33;
-    x
+    let port = socket.local_addr().map_or(0, |a| a.port());
+    RandomState::new().hash_one((nanos, port))
+}
+
+/// Windows' error for a datagram longer than the buffer it was read into.
+#[cfg(windows)]
+const WSAEMSGSIZE: i32 = 10040;
+
+/// Whether `e` reports a datagram cut to the buffer it was read into: that
+/// datagram lost, the socket fine. Windows reports it as an error; other
+/// systems hand the cut datagram over.
+fn truncated(e: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        e.raw_os_error() == Some(WSAEMSGSIZE)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        false
+    }
 }
 
 /// Every datagram waiting on `socket`, with its sender, into `out`.
@@ -161,6 +208,9 @@ pub(crate) fn drain(
             // A port the last send reached was closed (Windows reports it
             // on the next receive): nothing to read from it.
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            // A datagram too long for any fragment: dropped, as a malformed
+            // one is.
+            Err(e) if truncated(&e) => {}
             Err(e) => return Err(e),
         }
     }
@@ -200,5 +250,59 @@ mod tests {
             "out of range"
         );
         assert!(back.take(&[1, 2]).is_none(), "short");
+    }
+
+    #[test]
+    fn a_datagram_longer_than_the_buffer_is_dropped_and_the_rest_read() {
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+        b.set_nonblocking(true).unwrap();
+        let to = b.local_addr().unwrap();
+        a.send_to(&[7u8; 4000], to).unwrap();
+        a.send_to(b"after", to).unwrap();
+        let mut buf = [0u8; 2048];
+        let mut got: Vec<Vec<u8>> = Vec::new();
+        // Loopback datagrams land a moment after the send.
+        for _ in 0..500 {
+            drain(&b, &mut buf, |_, d| got.push(d.to_vec())).unwrap();
+            if got.last().is_some_and(|d| d == b"after") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(got.last().map(Vec::as_slice), Some(&b"after"[..]));
+    }
+
+    /// Fragment `index` of `count` of packet `seq`, holding `part`.
+    fn fragment(seq: u32, index: u16, count: u16, part: &[u8]) -> Vec<u8> {
+        let mut f = seq.to_le_bytes().to_vec();
+        f.extend_from_slice(&index.to_le_bytes());
+        f.extend_from_slice(&count.to_le_bytes());
+        f.extend_from_slice(part);
+        f
+    }
+
+    #[test]
+    fn a_channel_holds_no_more_of_unfinished_packets_than_its_bound() {
+        let mut c = Channel::default();
+        // A part past a chunk, or a short one not last, is no fragment sent.
+        assert!(c.take(&fragment(0, 1, 2, &[1; CHUNK + 1])).is_none());
+        assert!(c.take(&fragment(0, 0, 2, &[1; CHUNK - 1])).is_none());
+        assert_eq!(c.held, 0);
+        // Packets of the most chunks, each a chunk short of whole: the
+        // oldest go as the latest come.
+        let count = (MAX_PACKET / CHUNK) as u16;
+        let chunk = [3u8; CHUNK];
+        for seq in 0..PENDING as u32 {
+            for index in 0..count - 1 {
+                assert!(c.take(&fragment(seq, index, count, &chunk)).is_none());
+                assert!(c.held <= HELD, "{} bytes held", c.held);
+            }
+        }
+        assert_eq!(c.held, c.pending.iter().map(|p| p.bytes).sum::<usize>());
+        // The latest still comes whole.
+        let last = PENDING as u32 - 1;
+        let whole = c.take(&fragment(last, count - 1, count, &chunk));
+        assert_eq!(whole.map(|p| p.len()), Some(MAX_PACKET));
     }
 }

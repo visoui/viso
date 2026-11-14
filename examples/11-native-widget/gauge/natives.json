@@ -2,7 +2,7 @@
   "format": "viso-natives",
   "version": 1,
   "libraries": [
-    {"path":"dials","version":1,"derives":[],
+    {"path":"dials","version":1,"derives":[],"session":null,
       "functions": [],
       "types": [],
       "widgets": [

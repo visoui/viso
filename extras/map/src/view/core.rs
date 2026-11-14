@@ -340,7 +340,7 @@ impl Core {
             self.view.camera = self.limits.constrain(&self.view);
         } else {
             let c = &mut self.view.camera;
-            c.zoom = c.zoom.clamp(self.limits.min_zoom, self.limits.max_zoom);
+            c.zoom = c.zoom.max(self.limits.min_zoom).min(self.limits.max_zoom);
         }
     }
 
@@ -409,7 +409,8 @@ impl Core {
     pub fn zoom_about(&mut self, delta: f64, at: [f64; 2]) {
         let mut next = self.view;
         next.camera.zoom = (next.camera.zoom + delta)
-            .clamp(self.limits.min_zoom, self.limits.max_zoom)
+            .max(self.limits.min_zoom)
+            .min(self.limits.max_zoom)
             - next.camera.zoom;
         self.view.camera = self.view.zoomed_about(next.camera.zoom, at);
         self.constrain();

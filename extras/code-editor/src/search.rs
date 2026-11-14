@@ -126,10 +126,25 @@ impl Matcher {
         match self {
             Matcher::Literal(_) => with.to_owned(),
             Matcher::Regex(re) => {
-                let text = doc.slice(range);
-                match re.captures(&text) {
+                let l = doc.line_of(range.start);
+                let start = doc.line_start(l);
+                let line = doc.line(l);
+                let at = range.start - start;
+                let in_line = at..range.end.saturating_sub(start);
+                let mut out = String::new();
+                // The match again in its whole line, so `^`, `$` and `\b` see
+                // the text around it as the search did.
+                if let Some(caps) = (at <= line.len())
+                    .then(|| re.captures_at(&line, at))
+                    .flatten()
+                    && caps.get(0).is_some_and(|m| m.range() == in_line)
+                {
+                    caps.expand(with, &mut out);
+                    return out;
+                }
+                // Not a match where the search found one: the range alone.
+                match re.captures(&doc.slice(range)) {
                     Some(caps) => {
-                        let mut out = String::new();
                         caps.expand(with, &mut out);
                         out
                     }
@@ -328,6 +343,8 @@ impl Search {
         };
         map_ranges(&mut self.matches, changes);
         let mut found = Vec::new();
+        // The bytes, ends included, where the matches found again start.
+        let mut searched: Vec<Range<usize>> = Vec::with_capacity(splices.len());
         for s in splices {
             // A literal over lines may start a line or two above the edit.
             let reach = match matcher {
@@ -335,8 +352,22 @@ impl Search {
                 Matcher::Regex(_) => 0,
             };
             let from = s.new.saturating_sub(reach);
-            matcher.find_in_lines(doc, from..s.new + s.added, &mut found);
+            let to = (s.new + s.added).min(doc.line_count());
+            if from >= to {
+                continue;
+            }
+            searched.push(doc.line_start(from)..doc.line_end(to - 1));
+            matcher.find_in_lines(doc, from..to, &mut found);
         }
+        // A kept match in the lines searched again gives way to what the
+        // search found there now: text after it may make a longer one.
+        let mut r = 0;
+        self.matches.retain(|m| {
+            while r < searched.len() && searched[r].end < m.start {
+                r += 1;
+            }
+            !(r < searched.len() && searched[r].start <= m.start)
+        });
         if found.is_empty() {
             return;
         }
@@ -413,6 +444,42 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_regex_replacement_sees_the_line_around_its_match() {
+        let doc = Document::new("ab\nx ax");
+        let re = |p: &str| {
+            Matcher::new(&Query {
+                regex: true,
+                ..Query::literal(p)
+            })
+            .unwrap()
+        };
+        let first = re(r"^(\w)|(\w)");
+        assert_eq!(first.find_all(&doc)[..2], [0..1, 1..2]);
+        assert_eq!(first.replacement(&doc, 0..1, "[$1|$2]"), "[a|]");
+        assert_eq!(first.replacement(&doc, 1..2, "[$1|$2]"), "[|b]");
+        let word = re(r"\bx|(x)");
+        assert_eq!(word.find_all(&doc), [3..4, 6..7]);
+        assert_eq!(word.replacement(&doc, 3..4, "<$1>"), "<>");
+        assert_eq!(word.replacement(&doc, 6..7, "<$1>"), "<x>");
+    }
+
+    #[test]
+    fn a_kept_match_gives_way_to_a_longer_one_its_line_now_makes() {
+        let mut doc = Document::new("ab cc\nab");
+        let query = Query {
+            regex: true,
+            ..Query::literal("a.*b")
+        };
+        let mut search = Search::new(query.clone(), &doc);
+        assert_eq!(search.matches(), [0..2, 6..8]);
+        let cs = ChangeSet::new(vec![Change::insert(5, "b")]);
+        let applied = doc.apply(&cs);
+        search.update(&doc, &cs, &applied.splices);
+        assert_eq!(search.matches(), [0..6, 7..9]);
+        assert_eq!(search.matches(), Search::new(query, &doc).matches());
     }
 
     #[test]

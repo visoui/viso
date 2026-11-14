@@ -98,7 +98,8 @@ pub struct Completion {
     /// More about it: its type or signature.
     pub detail: Option<String>,
     pub kind: CompletionKind,
-    /// What it puts in.
+    /// What it puts in, read as a snippet: `$1` and `${1:text}` are its tab
+    /// stops and placeholders, `\` escapes the character after it.
     pub insert: String,
     /// The bytes of the snapshot it replaces; `None` for the word before
     /// the caret.

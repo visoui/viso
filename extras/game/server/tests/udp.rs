@@ -1,6 +1,7 @@
 //! Sessions over real UDP sockets on the loopback: a dedicated server with
-//! two clients, refusals, an ask from a forged address seating nothing, and
-//! a rollback session through a relay.
+//! two clients, refusals, an ask from a forged address seating nothing, a
+//! seat heeding only its client's nonce, and a rollback session through a
+//! relay.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -309,4 +310,55 @@ fn a_join_seats_only_an_address_that_answers_its_cookie() {
     for _ in 0..10 {
         server.step(Instant::now()).unwrap();
     }
+}
+
+#[test]
+fn a_seat_heeds_only_datagrams_naming_the_nonce_it_joined_with() {
+    let module = module(NetModel::Server);
+    let session = ServerSession::new(game(&module), ServerConfig::new(2)).expect("a server");
+    let mut server = GameServer::bind("127.0.0.1:0", session).expect("a socket");
+    let probe = game(&module);
+    let (build, content) = (probe.build(), probe.content());
+    let addr = server.local_addr().unwrap();
+    let settle = |server: &mut GameServer| {
+        std::thread::sleep(Duration::from_millis(20));
+        server.receive(Instant::now()).unwrap();
+    };
+    // Seated with nonce 7, answering the cookie it was given.
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut ask = b"VGS1".to_vec();
+    ask.push(1);
+    for v in [7u64, build, content] {
+        ask.extend_from_slice(&v.to_le_bytes());
+    }
+    raw.send_to(&ask, addr).unwrap();
+    settle(&mut server);
+    let mut buf = [0u8; 64];
+    raw.recv_from(&mut buf).unwrap();
+    assert_eq!(buf[4], 6, "a challenge");
+    ask.extend_from_slice(&buf[13..21]);
+    raw.send_to(&ask, addr).unwrap();
+    settle(&mut server);
+    assert_eq!(server.seated().count(), 1);
+    // From its address but without its nonce, as a forged datagram comes:
+    // a leave frees nothing and a packet is dropped.
+    let mut packet = b"VGS1".to_vec();
+    packet.push(4);
+    packet.extend_from_slice(&8u64.to_le_bytes());
+    packet.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 0, 42]);
+    let forged: [&[u8]; 3] = [b"VGS1\x05", b"VGS1\x05\x08\0\0\0\0\0\0\0", &packet];
+    for d in forged {
+        raw.send_to(d, addr).unwrap();
+    }
+    settle(&mut server);
+    assert_eq!(server.seated().count(), 1);
+    assert_eq!(server.stats().dropped, 1, "the forged packet");
+    // Its own nonce frees the seat.
+    let mut leave = b"VGS1".to_vec();
+    leave.push(5);
+    leave.extend_from_slice(&7u64.to_le_bytes());
+    raw.send_to(&leave, addr).unwrap();
+    settle(&mut server);
+    assert_eq!(server.seated().count(), 0);
 }

@@ -621,9 +621,12 @@ impl LayerEncoder<'_> {
             (x, y) = (p[0], p[1]);
         };
         if kind == GeomType::Point {
-            cmds.push(1 | (parts.len() as u32) << 3);
-            for part in parts {
-                if let Some(&p) = part.first() {
+            // One MoveTo whose count is the points it carries: an empty
+            // part adds none, and a feature with none has no command.
+            let count: usize = parts.iter().map(|part| part.len()).sum();
+            if count > 0 {
+                cmds.push(1 | (count as u32) << 3);
+                for &p in parts.iter().flat_map(|part| part.iter()) {
                     delta(p, &mut cmds);
                 }
             }
@@ -767,6 +770,27 @@ mod tests {
         let points = roads.features[1].geometry().unwrap();
         assert_eq!(points.points, vec![[5, 6], [7, 8]]);
         assert_eq!(points.ends, vec![1, 2]);
+    }
+
+    #[test]
+    fn multipoint_move_to_counts_the_points_written() {
+        let mut tile = TileEncoder::new();
+        let mut pois = tile.layer("poi", 4096);
+        pois.feature(
+            None,
+            GeomType::Point,
+            &[&[[5, 6]], &[], &[[7, 8], [9, 10]]],
+            &[],
+        );
+        pois.feature(None, GeomType::Point, &[&[]], &[]);
+        pois.finish();
+        let tile = decode(&tile.finish()).unwrap();
+        let pois = tile.layer("poi").unwrap();
+        let g = pois.features[0].geometry().unwrap();
+        assert_eq!(g.points, vec![[5, 6], [7, 8], [9, 10]]);
+        assert_eq!(g.ends, vec![1, 2, 3]);
+        assert!(pois.features[1].commands.is_empty());
+        assert!(pois.features[1].geometry().unwrap().points.is_empty());
     }
 
     #[test]

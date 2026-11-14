@@ -526,3 +526,30 @@ fn a_link_joins_what_the_grid_does_not_and_is_taken() {
     assert!((end[0] - 8.0).abs() < 0.2 && end[1] > 0.0, "{end:?}");
     assert!(state(&game, "arrived_at") > 0);
 }
+
+/// Sends every agent's next waypoint past the end of its path, once.
+fn overshoot(
+    mut q: viso_game::schedule::Query<&mut NavAgent>,
+    time: viso_game::schedule::Res<viso_game::FixedTime>,
+) {
+    if time.tick == 10 {
+        for mut n in q.iter_mut() {
+            n.next = 99;
+        }
+    }
+}
+
+#[test]
+fn a_waypoint_past_the_end_of_its_path_is_its_last() {
+    let mut game = game(WALL, None);
+    game.add_systems(viso_game::schedule::FixedUpdate, overshoot);
+    game.rebuild_world(viso_game::Rebuild::Fresh)
+        .expect("restarts");
+    for _ in 0..20 {
+        game.step(1);
+    }
+    assert!(game.take_faults().is_empty());
+    game.world()
+        .store()
+        .each::<NavAgent>(|_, n| assert!(n.next < 99, "{}", n.next));
+}

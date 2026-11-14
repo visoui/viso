@@ -16,10 +16,17 @@ pub(crate) fn arr(v: b3::Vec3) -> [f32; 3] {
     [v.x, v.y, v.z]
 }
 
+/// Box3D's rotation of `q`, made unit when it is further from unit than
+/// Box3D takes: Box3D turns and sizes a body's shapes by it as given.
 pub(crate) fn quat(q: Quat) -> b3::Quat {
-    b3::Quat {
+    let q = b3::Quat {
         v: v3([q.x, q.y, q.z]),
         s: q.w,
+    };
+    if b3::is_normalized_quat(q) {
+        q
+    } else {
+        b3::normalize_quat(q)
     }
 }
 
@@ -48,4 +55,25 @@ pub(crate) fn entity(data: u64) -> Option<EntityId> {
 /// The bits of `v`, to tell a request from what was last read or written.
 pub(crate) fn bits<const N: usize>(v: [f32; N]) -> [u32; N] {
     v.map(f32::to_bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rotation_reaches_box3d_unit() {
+        let q = |x, w| Quat {
+            x,
+            y: 0.0,
+            z: 0.0,
+            w,
+        };
+        let doubled = quat(q(0.0, 2.0));
+        assert_eq!((doubled.v.x, doubled.s), (0.0, 1.0));
+        assert!(b3::is_normalized_quat(quat(q(0.6, 0.81))));
+        assert!(b3::is_normalized_quat(quat(q(0.0, 0.0))));
+        // One already unit goes as it is.
+        assert_eq!(rot(quat(q(0.6, 0.8))), q(0.6, 0.8));
+    }
 }

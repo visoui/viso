@@ -493,12 +493,13 @@ pub struct Animator {
     faded: f32,
 }
 
-/// The weights of `points` at `v`: the two around it, by where it falls.
+/// The weights of `points` at `v`: the two around it, by where it falls;
+/// the first alone at a `v` that is no number.
 fn blend_weights(points: &[(f32, Box<str>)], v: f32) -> [(usize, f32); 2] {
     match points {
         [] => [(0, 0.0), (0, 0.0)],
         [_] => [(0, 1.0), (0, 0.0)],
-        _ if v <= points[0].0 => [(0, 1.0), (0, 0.0)],
+        _ if v.is_nan() || v <= points[0].0 => [(0, 1.0), (0, 0.0)],
         _ => {
             let last = points.len() - 1;
             if v >= points[last].0 {
@@ -747,6 +748,19 @@ mod tests {
         a.samples(&g, &[9.0, 0.0], &length, |c| out.push(c));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].clip, "Run");
+    }
+
+    #[test]
+    fn a_blend_at_a_parameter_that_is_no_number_plays_its_first_clip() {
+        let g = hero();
+        let mut a = Animator::default();
+        let params = [f32::NAN, 0.0];
+        a.advance(&g, &params, 0.25, &length);
+        let mut out = Vec::new();
+        a.samples(&g, &params, &length, |c| out.push(c));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].clip, "Idle");
+        assert_eq!(out[0].weight, 1.0);
     }
 
     #[test]

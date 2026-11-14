@@ -48,6 +48,15 @@ pub fn derive(input: DeriveInput) -> TokenStream {
             "GpuPod requires `#[repr(C)]` for a stable GPU layout",
         );
     }
+    // `align(N)` pads the stride with bytes no field writes, and the upload
+    // reads every byte of it; `packed` changes the layout the shader reads.
+    if let Some(span) = repr_modifier(&input) {
+        return err(
+            span,
+            "GpuPod takes a plain `#[repr(C)]`: `align` pads the stride with \
+             uninitialized bytes and `packed` changes the layout",
+        );
+    }
 
     // 3. Build one InstanceField initializer per field, mapping the field type
     //    to an AttrFormat and taking its real offset via `offset_of!`.
@@ -173,7 +182,48 @@ fn has_repr_c(input: &DeriveInput) -> bool {
     })
 }
 
+/// Where the input's `#[repr(..)]` names `align` or `packed`, if it does.
+fn repr_modifier(input: &DeriveInput) -> Option<proc_macro2::Span> {
+    let mut found = None;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("repr")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            if found.is_none() && (meta.path.is_ident("align") || meta.path.is_ident("packed")) {
+                found = Some(meta.path.span());
+            }
+            // Swallow the argument of `align(N)` / `packed(N)`.
+            if meta.input.peek(syn::token::Paren) {
+                let _ = meta.parse_nested_meta(|_| Ok(()));
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
 /// Emit a `compile_error!` at `span` with `msg`.
 fn err(span: proc_macro2::Span, msg: &str) -> TokenStream {
     syn::Error::new(span, msg).to_compile_error()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_aligned_or_packed_repr_is_refused() {
+        let refused: [DeriveInput; 4] = [
+            syn::parse_quote! { #[repr(C, align(16))] struct S { a: [f32; 3] } },
+            syn::parse_quote! { #[repr(align(16), C)] struct S { a: [f32; 3] } },
+            syn::parse_quote! { #[repr(C)] #[repr(packed)] struct S { a: f32 } },
+            syn::parse_quote! { #[repr(C, packed(4))] struct S { a: f32 } },
+        ];
+        for input in refused {
+            assert!(has_repr_c(&input));
+            assert!(repr_modifier(&input).is_some());
+            assert!(derive(input).to_string().contains("compile_error"));
+        }
+        let plain: DeriveInput = syn::parse_quote! { #[repr(C)] struct S { a: [f32; 3] } };
+        assert!(repr_modifier(&plain).is_none());
+        assert!(!derive(plain).to_string().contains("compile_error"));
+    }
 }

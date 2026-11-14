@@ -724,6 +724,13 @@ fn completion(item: &JsonValue, text: &Rope, enc: Encoding) -> Option<Completion
     let insert = insert
         .or_else(|| get("insertText"))
         .unwrap_or_else(|| label.clone());
+    // `insert` is read as a snippet: plain text, the default format, goes in
+    // escaped so that it reads back as it is.
+    let insert = if item.get("insertTextFormat").and_then(JsonValue::as_f64) == Some(2.0) {
+        insert
+    } else {
+        snippet_escape(&insert)
+    };
     Some(Completion {
         detail: get("detail"),
         kind: item
@@ -736,6 +743,19 @@ fn completion(item: &JsonValue, text: &Rope, enc: Encoding) -> Option<Completion
         sort: get("sortText").unwrap_or_default(),
         label,
     })
+}
+
+/// `text` with the characters a snippet reads specially, `\` and `$`,
+/// escaped.
+fn snippet_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\\' || c == '$' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn document_id(uri: &str) -> J {
@@ -974,5 +994,19 @@ mod tests {
         assert_eq!(c.range, Some(8..10));
         assert_eq!(c.insert, "vec![]");
         assert_eq!(c.kind, CompletionKind::Function);
+    }
+
+    #[test]
+    fn a_plain_completion_is_escaped_and_a_snippet_kept() {
+        let text = Rope::from("");
+        let plain = JsonValue::parse(r#"{"label":"\\alpha","insertText":"\\alpha $1"}"#).unwrap();
+        let c = completion(&plain, &text, Encoding::Utf16).unwrap();
+        assert_eq!(c.insert, r"\\alpha \$1");
+        let snippet = JsonValue::parse(
+            r#"{"label":"push","insertText":"push(${1:v})","insertTextFormat":2}"#,
+        )
+        .unwrap();
+        let c = completion(&snippet, &text, Encoding::Utf16).unwrap();
+        assert_eq!(c.insert, "push(${1:v})");
     }
 }

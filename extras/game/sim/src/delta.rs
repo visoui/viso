@@ -233,14 +233,21 @@ pub fn diff_segments(
     runs.flush_copy();
 }
 
+/// The longest encoding a delta makes: past any state a session sends, so
+/// a few bytes of copies cannot ask for more memory than that.
+const MAX_LEN: usize = 1 << 28;
+
 /// The encoding the delta `dec` reads, against `base`.
 ///
 /// # Errors
 ///
-/// A delta that copies past `base` or does not add up to the length it
-/// names.
+/// A delta that copies past `base`, does not add up to the length it names,
+/// or names one longer than 256 MiB.
 pub fn patch(base: &[u8], dec: &mut Decoder<'_>) -> Result<Vec<u8>, DecodeError> {
-    let len = usize::try_from(dec.read_varint()?).map_err(|_| malformed(dec))?;
+    let len = usize::try_from(dec.read_varint()?)
+        .ok()
+        .filter(|&len| len <= MAX_LEN)
+        .ok_or_else(|| malformed(dec))?;
     let mut out = Vec::with_capacity(len.min(1 << 26));
     while out.len() < len {
         let op = dec.read_varint()?;
@@ -375,5 +382,23 @@ mod tests {
         enc.write_raw(&[1, 2, 3, 4]);
         let bytes = enc.into_bytes();
         assert!(patch(&base, &mut Decoder::new(&bytes)).is_err(), "short");
+    }
+
+    #[test]
+    fn a_delta_longer_than_any_state_is_refused_before_it_is_made() {
+        let base = noise(100, 4);
+        // A terabyte of copies of the base, a few bytes each.
+        let mut enc = Encoder::new();
+        enc.write_varint(1 << 40);
+        for _ in 0..4 {
+            enc.write_varint((100 << 1) | 1);
+            enc.write_varint(0);
+        }
+        let bytes = enc.into_bytes();
+        assert!(patch(&base, &mut Decoder::new(&bytes)).is_err());
+        let mut enc = Encoder::new();
+        enc.write_varint(MAX_LEN as u64 + 1);
+        let bytes = enc.into_bytes();
+        assert!(patch(&base, &mut Decoder::new(&bytes)).is_err());
     }
 }

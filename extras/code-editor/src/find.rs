@@ -89,10 +89,14 @@ impl Session {
             return false;
         };
         let range = search.matches()[i].clone();
-        let Some(text) = search
-            .matcher()
-            .map(|m| m.replacement(&self.doc, range.clone(), with))
-        else {
+        let regex = search.query.regex;
+        let Some(text) = search.matcher().map(|m| {
+            if regex {
+                m.replacement(&self.doc, range.clone(), with)
+            } else {
+                with.to_owned()
+            }
+        }) else {
             return false;
         };
         let end = range.start + text.len();
@@ -118,10 +122,19 @@ impl Session {
         let Some(matcher) = search.matcher() else {
             return 0;
         };
+        // A query that is not a regular expression puts `with` in as it is.
+        let regex = search.query.regex;
         let changes: Vec<Change> = search
             .matches()
             .iter()
-            .map(|m| Change::replace(m.clone(), matcher.replacement(&self.doc, m.clone(), with)))
+            .map(|m| {
+                let text = if regex {
+                    matcher.replacement(&self.doc, m.clone(), with)
+                } else {
+                    with.to_owned()
+                };
+                Change::replace(m.clone(), text)
+            })
             .collect();
         let n = changes.len();
         self.apply(EditKind::Other, ChangeSet::new(changes), None, true);
@@ -281,6 +294,25 @@ mod tests {
         });
         assert_eq!(s.replace_all("const $1: i32 = $2"), 2);
         assert_eq!(s.text(), "const a: i32 = 1;\nconst b: i32 = 2;");
+    }
+
+    #[test]
+    fn a_plain_query_replaces_with_its_text_as_it_is() {
+        let mut s = session("Price price", 0);
+        s.find(Query {
+            case: false,
+            ..Query::literal("price")
+        });
+        assert_eq!(s.replace_all("US$5 $name"), 2);
+        assert_eq!(s.text(), "US$5 $name US$5 $name");
+        s.find(Query {
+            word: true,
+            ..Query::literal("US")
+        });
+        s.set_selections(Selections::one(Selection::caret(0)));
+        assert!(s.find_from_cursor());
+        assert!(s.replace_current("$1"));
+        assert_eq!(s.text(), "$1$5 $name US$5 $name");
     }
 
     #[test]

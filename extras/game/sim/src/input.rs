@@ -382,7 +382,7 @@ impl InputSnapshot {
                 w.set(if i == 0 { word } else { 0 });
             }
         }
-        let (x, y) = input.move_axes();
+        let (x, y) = bounded(input.move_axes());
         self.axes.x.set(x);
         self.axes.y.set(y);
     }
@@ -397,6 +397,20 @@ impl InputSnapshot {
             released: word(&self.released),
             axes: [x.to_bits(), y.to_bits()],
         }
+    }
+}
+
+/// The move vector a tick runs on: an axis that is not finite is 0, and a
+/// vector longer than 1 is cut to 1. One sampled here, a hair past 1 by
+/// rounding at most, passes as it is.
+fn bounded((x, y): (f64, f64)) -> (f64, f64) {
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (x, y) = (finite(x), finite(y));
+    let length = libm::hypot(x, y);
+    if length > 1.0 + 1e-9 {
+        (x / length, y / length)
+    } else {
+        (x, y)
     }
 }
 

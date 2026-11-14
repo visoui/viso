@@ -213,18 +213,28 @@ fn string(text: &str, out: &mut Vec<Token>) {
     }
 }
 
-/// The end of the escape at byte `at` of `text`, its backslash.
+/// The end of the escape at byte `at` of `text`, its backslash, where the
+/// tokenizer ends it: `\x` and up to two hex digits, `\u{`, hex digits and
+/// the `}` if there is one, or one character.
 fn escape_end(text: &str, at: usize) -> usize {
-    let rest = &text[at + 1..];
-    let n = match rest.as_bytes().first() {
-        Some(b'x') => 3,
-        Some(b'u') if rest.as_bytes().get(1) == Some(&b'{') => {
-            rest.find('}').map_or(rest.len(), |i| i + 1)
-        }
-        Some(_) => rest.chars().next().map_or(1, char::len_utf8),
-        None => 0,
+    let b = text.as_bytes();
+    let hex = |from: usize, most: usize| {
+        from + b[from..]
+            .iter()
+            .take(most)
+            .take_while(|c| c.is_ascii_hexdigit())
+            .count()
     };
-    (at + 1 + n).min(text.len())
+    let i = at + 1;
+    match b.get(i) {
+        None => i,
+        Some(b'x') => hex(i + 1, 2),
+        Some(b'u') if b.get(i + 1) == Some(&b'{') => {
+            let end = hex(i + 2, usize::MAX);
+            end + usize::from(b.get(end) == Some(&b'}'))
+        }
+        Some(_) => i + text[i..].chars().next().map_or(0, char::len_utf8),
+    }
 }
 
 /// What token `kind`, spelled `text`, is to a reader, between the
@@ -396,6 +406,39 @@ mod tests {
         ] {
             agrees(source);
         }
+    }
+
+    #[test]
+    fn escapes_end_where_the_tokenizer_ends_them() {
+        let line = r#"s = "\x€ \x7z \x41 \u{zz \u{1F600} \é \n \x""#;
+        let mut out = Vec::new();
+        Vs.line(0, line, &mut out);
+        let mut at = 0;
+        let mut escapes = Vec::new();
+        let mut last = None;
+        for t in &out {
+            let text = &line[at..at + t.len as usize];
+            if t.kind == TokenKind::Escape {
+                escapes.push(text);
+            }
+            last = Some((text, t.kind));
+            at += t.len as usize;
+        }
+        assert_eq!(at, line.len());
+        assert_eq!(
+            escapes,
+            [
+                "\\x",
+                "\\x7",
+                "\\x41",
+                "\\u{",
+                "\\u{1F600}",
+                "\\é",
+                "\\n",
+                "\\x"
+            ]
+        );
+        assert_eq!(last, Some(("\"", TokenKind::String)));
     }
 
     #[test]

@@ -95,7 +95,7 @@ impl LengthTerms {
     /// `None` when it is not finite.
     #[inline]
     pub fn fixed(self, env: &LengthEnv, font: f32) -> Option<f32> {
-        let fixed = self.dp + self.px / env.scale_factor + env.sp(self.sp) + self.em * font;
+        let fixed = self.dp + env.px(self.px) + env.sp(self.sp) + self.em * font;
         fixed.is_finite().then_some(fixed)
     }
 
@@ -406,6 +406,20 @@ impl LengthEnv {
         c * self.text_scale
     }
 
+    /// `c` physical pixels in dp. A scale factor that is not a positive
+    /// finite number counts as `1`, so a degenerate surface leaves lengths
+    /// finite.
+    #[inline]
+    pub fn px(&self, c: f32) -> f32 {
+        let scale = self.scale_factor;
+        let scale = if scale > 0.0 && scale.is_finite() {
+            scale
+        } else {
+            1.0
+        };
+        c / scale
+    }
+
     /// The root's resolved font size, in dp.
     #[inline]
     pub fn root_font_size(&self) -> f32 {
@@ -551,5 +565,28 @@ impl Mul<LengthTerms> for f32 {
     type Output = LengthTerms;
     fn mul(self, terms: LengthTerms) -> LengthTerms {
         terms * self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_degenerate_scale_factor_counts_as_one() {
+        let terms = LengthTerms::dp(10.0) + LengthTerms::px(4.0);
+        for scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let env = LengthEnv {
+                scale_factor: scale,
+                ..LengthEnv::default()
+            };
+            assert_eq!(terms.fixed(&env, 14.0), Some(14.0), "scale {scale}");
+            assert_eq!(LengthTerms::dp(8.0).fixed(&env, 14.0), Some(8.0));
+        }
+        let env = LengthEnv {
+            scale_factor: 2.0,
+            ..LengthEnv::default()
+        };
+        assert_eq!(terms.fixed(&env, 14.0), Some(12.0));
     }
 }

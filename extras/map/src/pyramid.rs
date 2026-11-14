@@ -96,11 +96,12 @@ pub fn covering(
     }
     let n = f64::from(TileId::span(z));
     let rows = (lo.y.max(0.0) * n).floor() as i64..=((hi.y.min(1.0) * n).ceil() as i64 - 1);
-    let cols = (lo.x * n).floor() as i64..=((hi.x * n).ceil() as i64 - 1);
-    // At most a few copies of the world either way.
+    let mut cols = (lo.x * n).floor() as i64..=((hi.x * n).ceil() as i64 - 1);
+    // At most a few copies of the world either way: those nearest the focus.
     let max_cols = (4.0 * n) as i64;
-    if cols.end() - cols.start() > max_cols {
-        return;
+    if cols.end().saturating_sub(*cols.start()) > max_cols {
+        let mid = (view.to_world(view.focus()).x * n).floor() as i64;
+        cols = (mid - max_cols / 2).max(*cols.start())..=(mid + max_cols / 2).min(*cols.end());
     }
     let focus = view.focus();
     let found = scratch;
@@ -557,6 +558,18 @@ mod tests {
         assert!(out.iter().any(|s| s.wrap == 0 && s.tile.x == 7));
         let (nw, _) = Slot::unwrapped(3, 8, 0).square();
         assert_eq!(nw.x, 1.0);
+    }
+
+    #[test]
+    fn a_view_over_many_copies_of_the_world_covers_those_nearest_its_focus() {
+        let mut out = Vec::new();
+        // 2600 points at zoom 0: five copies of a 512-point world and more.
+        let wide = View::new(Camera::new(LngLat::new(0.0, 0.0), 0.0), [2600.0, 600.0]);
+        covering_(&wide, 0, 0.0, &mut out);
+        let mut wraps: Vec<i32> = out.iter().map(|s| s.wrap).collect();
+        wraps.sort();
+        assert_eq!(wraps, [-2, -1, 0, 1, 2]);
+        assert_eq!(out[0], Slot::new(TileId::new(0, 0, 0)));
     }
 
     fn slots(tiles: &[(u8, u32, u32)]) -> Vec<Slot> {

@@ -6,7 +6,9 @@
 //! or at its own seat again when it joined before: an ask from a forged
 //! address seats nothing, so no state is sent to an address that did not
 //! ask, and no answer outweighs its ask. From then on the server carries
-//! the session's packets between them, cut into fragments a datagram each.
+//! the session's packets between them, cut into fragments a datagram each;
+//! a client's packets and its leave carry the nonce it joined with, so one
+//! forged from its address moves nothing.
 //! A client not heard from for the timeout loses its seat; a packet that
 //! cannot go to one client (too large, or its address unreachable) is
 //! counted and skipped, never stopping the server.
@@ -32,6 +34,8 @@ const CHALLENGE: u8 = 6;
 
 /// How long a join cookie holds: from its window to the end of the next.
 const COOKIE_WINDOW: Duration = Duration::from_secs(30);
+/// The bytes of the nonce a client's packets and leave begin with.
+const NONCE: usize = 8;
 
 /// Why a server refused a client.
 const FULL: u8 = 1;
@@ -176,6 +180,13 @@ impl GameServer {
             .peers
             .iter()
             .position(|p| p.as_ref().is_some_and(|p| p.addr == from));
+        // The seat at that address, when the datagram names the nonce its
+        // client joined with.
+        let owner = seat.filter(|&s| {
+            self.peers[s]
+                .as_ref()
+                .is_some_and(|p| u64_at(body, 0) == Some(p.nonce))
+        });
         match datagram[4] {
             JOIN => {
                 let (Some(nonce), Some(build), Some(content)) =
@@ -222,14 +233,14 @@ impl GameServer {
                 tail[4..].copy_from_slice(&players.to_le_bytes());
                 self.reply(from, SEAT, nonce, &tail)
             }
-            DATA if body.len() >= FRAGMENT_HEADER => {
-                let Some(s) = seat else {
+            DATA if body.len() >= NONCE + FRAGMENT_HEADER => {
+                let Some(s) = owner else {
                     self.stats.dropped += 1;
                     return Ok(());
                 };
                 let peer = self.peers[s].as_mut().expect("seated");
                 peer.heard = now;
-                if let Some(packet) = peer.channel.take(body)
+                if let Some(packet) = peer.channel.take(&body[NONCE..])
                     && self.session.receive(s as u32, &packet).is_err()
                 {
                     self.stats.dropped += 1;
@@ -237,7 +248,7 @@ impl GameServer {
                 Ok(())
             }
             LEAVE => {
-                if let Some(s) = seat {
+                if let Some(s) = owner {
                     self.peers[s] = None;
                 }
                 Ok(())
@@ -382,6 +393,8 @@ impl std::error::Error for JoinError {}
 /// A client's link to a [`GameServer`].
 pub struct GameClient {
     socket: UdpSocket,
+    /// The nonce it joined with, which its packets and leave carry.
+    nonce: u64,
     seat: u32,
     players: u32,
     channel: Channel,
@@ -473,6 +486,7 @@ impl GameClient {
                     socket.set_nonblocking(true)?;
                     return Ok(GameClient {
                         socket,
+                        nonce,
                         seat,
                         players,
                         channel: Channel::default(),
@@ -513,7 +527,10 @@ impl GameClient {
     /// The socket's.
     pub fn send(&mut self, session: &ClientSession) -> io::Result<()> {
         let packet = session.packet();
-        let prefix = [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3], DATA];
+        let mut prefix = [0u8; 5 + NONCE];
+        prefix[..4].copy_from_slice(&MAGIC);
+        prefix[4] = DATA;
+        prefix[5..].copy_from_slice(&self.nonce.to_le_bytes());
         let sent = self.channel.send(&self.socket, None, &prefix, &packet)?;
         self.stats.datagrams_out += sent as u64;
         self.stats.bytes_out += (packet.len() + sent * (prefix.len() + FRAGMENT_HEADER)) as u64;
@@ -550,6 +567,7 @@ impl GameClient {
     pub fn leave(self) {
         let mut d = MAGIC.to_vec();
         d.push(LEAVE);
+        d.extend_from_slice(&self.nonce.to_le_bytes());
         let _ = self.socket.send(&d);
     }
 }

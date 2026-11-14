@@ -295,7 +295,9 @@ impl Mat4 {
         let b11 = a22 * a33 - a23 * a32;
 
         let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-        if det == 0.0 {
+        // Zero, below the normal range (where its reciprocal overflows) or not
+        // finite: no usable inverse.
+        if !det.is_finite() || det.abs() < f32::MIN_POSITIVE {
             return Mat4::IDENTITY;
         }
         let idet = 1.0 / det;
@@ -462,10 +464,21 @@ impl Mat4 {
     }
 
     /// A right-handed view matrix looking from `eye` toward `center`, with the
-    /// given `up` direction.
+    /// given `up` direction. An `up` along the view (or zero) gives no basis,
+    /// so `-z` stands in for it, or `+y` when the view itself runs along `z`:
+    /// a camera looking straight down with `up` `+y` sees `-z` as up.
     pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
         let forward = (center - eye).normalize();
-        let side = forward.cross(up).normalize();
+        let mut side = forward.cross(up);
+        if side.length_squared() <= 1e-12 * up.length_squared() {
+            let stand_in = if forward.z.abs() < 0.9 {
+                Vec3::new(0.0, 0.0, -1.0)
+            } else {
+                Vec3::Y
+            };
+            side = forward.cross(stand_in);
+        }
+        let side = side.normalize();
         let up = side.cross(forward);
         Mat4 {
             v: [
@@ -569,6 +582,35 @@ mod tests {
     fn singular_matrix_inverts_to_identity() {
         let zero = Mat4::from_cols_array([0.0; 16]);
         assert_eq!(zero.invert(), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn subnormal_or_non_finite_determinant_inverts_to_identity() {
+        let tiny = Mat4::from_scale(vec3(1e-13, 1e-13, 1e-13));
+        assert_eq!(tiny.invert(), Mat4::IDENTITY);
+        let mut nan = Mat4::IDENTITY;
+        nan.v[0] = f32::NAN;
+        assert_eq!(nan.invert(), Mat4::IDENTITY);
+        let infinite = Mat4::from_scale(vec3(f32::INFINITY, 1.0, 1.0));
+        assert_eq!(infinite.invert(), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn look_at_along_up_keeps_a_rigid_basis() {
+        // Straight down with `up` along the view: `-z` stands in as up.
+        let m = Mat4::look_at(vec3(0.0, 10.0, 0.0), Vec3::ZERO, Vec3::Y);
+        assert!((m.determinant() - 1.0).abs() < 1e-5, "{m:?}");
+        let target = m.transform_point(Vec3::ZERO);
+        assert!(target.x.abs() < 1e-6 && target.y.abs() < 1e-6);
+        assert!((target.z + 10.0).abs() < 1e-5);
+        let ahead = m.transform_point(vec3(0.0, 0.0, -1.0));
+        assert!(
+            (ahead.y - 1.0).abs() < 1e-5,
+            "-z is up on screen: {ahead:?}"
+        );
+        // Along `z` with `up` `z`: `+y` stands in.
+        let m = Mat4::look_at(Vec3::ZERO, vec3(0.0, 0.0, -5.0), Vec3::Z);
+        assert!((m.determinant() - 1.0).abs() < 1e-5, "{m:?}");
     }
 
     #[test]

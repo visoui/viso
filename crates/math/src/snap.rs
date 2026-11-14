@@ -61,13 +61,14 @@ pub fn snap_bounds(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
 }
 
 /// Snap a stroke's center coordinate for a given device-pixel stroke width so
-/// the covered pixels are whole. Odd widths straddle a pixel center (`+0.5`),
-/// even widths sit on a pixel boundary.
+/// the covered pixels are whole. Odd widths move to the nearest pixel center
+/// (`n + 0.5`), so a center already on one stays; even widths to the nearest
+/// pixel boundary.
 #[inline]
 pub fn snap_stroke_center(center: f32, device_width: f32) -> f32 {
     let odd = (round(device_width) as i32) & 1 == 1;
     if odd {
-        round(center) + 0.5
+        round(center - 0.5) + 0.5
     } else {
         round(center)
     }
@@ -100,11 +101,17 @@ impl Hairline {
     /// The geometric width needed so the *projected* device footprint is
     /// [`device_px`](Hairline::device_px) after a transform whose per-axis
     /// scales are `sx`/`sy` (in device pixels per geometric unit). Uses the
-    /// larger axis scale so a rotated / anisotropically-scaled hairline never
-    /// falls below one device pixel on its thinnest projection.
+    /// smaller axis scale so a rotated / anisotropically-scaled hairline never
+    /// falls below one device pixel on its thinnest projection; an axis
+    /// collapsed to zero is left out.
     #[inline]
     pub fn geometric_width(self, sx: f32, sy: f32) -> f32 {
-        let s = sx.abs().max(sy.abs());
+        let (ax, ay) = (sx.abs(), sy.abs());
+        let s = if ax > 0.0 && ay > 0.0 {
+            ax.min(ay)
+        } else {
+            ax.max(ay)
+        };
         if s <= 0.0 {
             self.device_px
         } else {
@@ -143,6 +150,15 @@ mod tests {
     }
 
     #[test]
+    fn stroke_center_odd_keeps_a_pixel_center() {
+        assert_eq!(snap_stroke_center(10.5, 1.0), 10.5);
+        assert_eq!(snap_stroke_center(-0.5, 1.0), -0.5);
+        assert!(close(snap_stroke_center(10.7, 1.0), 10.5));
+        assert!(close(snap_stroke_center(10.9, 1.0), 10.5));
+        assert!(close(snap_stroke_center(11.1, 3.0), 11.5));
+    }
+
+    #[test]
     fn stroke_center_even_on_boundary() {
         assert!(close(snap_stroke_center(4.2, 2.0), 4.0));
         assert!(close(snap_stroke_center(4.7, 4.0), 5.0));
@@ -157,12 +173,24 @@ mod tests {
     }
 
     #[test]
-    fn hairline_uses_max_axis_scale_under_rotation() {
+    fn hairline_under_rotation_projects_to_one_device_pixel() {
         // 45-degree rotation at uniform scale 2: both axis projections ~1.414,
         // so geometric width stays 1/1.414 and projects back to ~1 device px.
         let s = 2.0 * std::f32::consts::FRAC_1_SQRT_2;
         let w = Hairline::ONE.geometric_width(s, s);
         assert!(close(w * s, 1.0));
+    }
+
+    #[test]
+    fn hairline_keeps_a_device_pixel_on_its_thinner_axis() {
+        // 2 device px per unit across x, 1 across y: one unit wide covers
+        // one device pixel on y and two on x, never less than one.
+        let w = Hairline::ONE.geometric_width(2.0, 1.0);
+        assert!(close(w, 1.0));
+        assert!(w * 2.0 >= 1.0 && w * 1.0 >= 1.0 - 1e-6);
+        assert!(close(Hairline::ONE.geometric_width(-1.0, 4.0), 1.0));
+        // A collapsed axis is left out.
+        assert!(close(Hairline::ONE.geometric_width(0.0, 2.0), 0.5));
     }
 
     #[test]

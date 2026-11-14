@@ -50,8 +50,9 @@ pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
 
     let scale = sheet.tile.scale as f32;
     let (lw, lh) = (sheet.tile.width as f32, sheet.tile.height as f32);
-    let tw = (lw * scale).round() as u32;
-    let th = (lh * scale).round() as u32;
+    // A pixel at least: a small surface at a small scale rounds to none.
+    let tw = ((lw * scale).round() as u32).max(1);
+    let th = ((lh * scale).round() as u32).max(1);
     let mut gpu = CpuRaster::new();
     let mut renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     renderer.set_surface_size([lw, lh], scale);

@@ -74,6 +74,30 @@ fn a_clock_needs_a_positive_step() {
 }
 
 #[test]
+fn a_tick_runs_on_a_finite_move_vector_no_longer_than_one() {
+    let snapshot = InputSnapshot::new(1);
+    let moved = |x: f64, y: f64| TickInput {
+        axes: [x.to_bits(), y.to_bits()],
+        ..TickInput::default()
+    };
+    snapshot.set(&moved(f64::NAN, f64::INFINITY));
+    assert_eq!(snapshot.move_axes(), (0.0, 0.0));
+    snapshot.set(&moved(f64::NEG_INFINITY, 0.5));
+    assert_eq!(snapshot.move_axes(), (0.0, 0.5));
+    snapshot.set(&moved(30.0, -40.0));
+    let (x, y) = snapshot.move_axes();
+    assert!(
+        (x - 0.6).abs() < 1e-12 && (y + 0.8).abs() < 1e-12,
+        "{x} {y}"
+    );
+    // A vector sampled at full tilt passes bit for bit.
+    let d = core::f64::consts::FRAC_1_SQRT_2;
+    snapshot.set(&moved(d, -d));
+    assert_eq!(snapshot.move_axes(), (d, -d));
+    assert_eq!(snapshot.read(), moved(d, -d));
+}
+
+#[test]
 fn the_game_registry_holds_the_scheduler_traits() {
     let natives = super::natives();
     let fixed = natives

@@ -859,6 +859,9 @@ impl Rigid {
         target: [f32; 3],
         touch: bool,
     ) -> Slide {
+        // A floor faces up: a slope of a right angle or more, or one that
+        // is no number, is the steepest that still does.
+        let floor_cos = floor_cos.max(1e-3);
         let mut out = Slide {
             at: from,
             floor: None,

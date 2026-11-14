@@ -176,6 +176,10 @@ struct Seat {
     interest: Option<Interest>,
     regions: BTreeSet<u32>,
     own: VecDeque<Sent>,
+    /// The tick of the last state of its own before its interest was
+    /// dropped: an acknowledgement up to it names a state the shared ones
+    /// of the same tick differ from.
+    own_until: Option<u64>,
 }
 
 impl Seat {
@@ -252,6 +256,7 @@ impl ServerSession {
             interest: None,
             regions: BTreeSet::new(),
             own: VecDeque::new(),
+            own_until: None,
         };
         let mut session = ServerSession {
             build: game.build(),
@@ -432,6 +437,7 @@ impl ServerSession {
     pub fn set_interest(&mut self, player: u32, interest: Option<Interest>) {
         let seat = &mut self.seats[player as usize];
         if interest.is_none() {
+            seat.own_until = seat.own.back().map(|s| s.tick).or(seat.own_until);
             seat.own.clear();
             seat.regions.clear();
         }
@@ -451,8 +457,10 @@ impl ServerSession {
         let states = if own { &seat.own } else { &self.sent };
         let latest = states.back().expect("a state is always kept");
         let (tick, state, segments) = (latest.tick, latest.bytes.clone(), latest.segments.clone());
+        // A state it had as its own is no base for a shared one.
         let base = seat
             .acked
+            .filter(|&a| own || seat.own_until.is_none_or(|u| a > u))
             .and_then(|a| states.iter().position(|s| s.tick == a));
         let base_tick = base.map_or(u64::MAX, |b| states[b].tick);
         let shared = (!own)
@@ -899,6 +907,12 @@ impl ClientSession {
         if count != self.others.len() {
             return Err(PacketError::Peer(count as u32));
         }
+        // A newer state is read before anything changes, so bytes that are
+        // no state leave the session as it was.
+        let snapshot = match self.latest.is_some_and(|l| l >= tick) {
+            true => None,
+            false => Some(GameSnapshot::decode(&state)?),
+        };
         // The lead the server saw of the inputs before `acked`, and the
         // adjustments since, which moved the later ones.
         if acked >= self.acked {
@@ -908,10 +922,9 @@ impl ClientSession {
             self.lead = lead + self.adjusted.iter().map(|&(_, d)| d).sum::<i64>();
         }
         self.acked = self.acked.max(acked);
-        if self.latest.is_some_and(|l| l >= tick) {
+        let Some(snapshot) = snapshot else {
             return Ok(());
-        }
-        let snapshot = GameSnapshot::decode(&state)?;
+        };
         self.states.push_back((tick, state));
         while self.states.len() > STATES_KEPT {
             self.states.pop_front();

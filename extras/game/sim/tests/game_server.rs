@@ -717,3 +717,55 @@ fn a_client_draws_what_it_does_not_own_between_the_servers_states() {
     );
     assert!((shown - server).abs() < 1e-3, "{shown} against {server}");
 }
+
+#[test]
+fn a_client_whose_interest_is_dropped_is_sent_the_whole_world_again() {
+    let module = crowd();
+    let mut net = Net::of(&module, 1, 0, 0);
+    net.server
+        .set_interest(0, Some(Interest::around([0.0, 0.0, 0.0], 40.0)));
+    for _ in 0..60 {
+        net.step();
+    }
+    let all = net.server.game().world().entities().len();
+    assert!(net.clients[0].game().world().entities().len() < all);
+    // What it acknowledged, now and still on its way, was its own: the
+    // next state is not made against the whole one of the same tick.
+    net.server.set_interest(0, None);
+    for _ in 0..8 {
+        net.step();
+    }
+    assert_eq!(net.clients[0].game().world().entities().len(), all);
+}
+
+#[test]
+fn a_server_packet_that_holds_no_state_leaves_the_client_as_it_was() {
+    use viso_ende::{Encode, Encoder, ProtocolTag};
+    let module = module(NetModel::Server);
+    let mut client = ClientSession::new(game(&module), ClientConfig::new(2, 0)).expect("a client");
+    let mut enc = Encoder::new();
+    ProtocolTag::current().encode(&mut enc);
+    enc.write_raw(b"GSV1");
+    enc.write_u64(client.game().build());
+    enc.write_u64(client.game().content());
+    // Tick 100, its inputs acknowledged far ahead and their lead far
+    // behind, as a whole state of four bytes that are no world.
+    enc.write_varint(100);
+    enc.write_varint(1_000);
+    enc.write_varint_signed(-100);
+    enc.write_varint(2);
+    for _ in 0..2 * 5 {
+        enc.write_u64(0);
+    }
+    enc.write_varint(0);
+    enc.write_varint(4);
+    enc.write_varint(4 << 1);
+    enc.write_raw(b"junk");
+    let packet = enc.into_bytes();
+    let before = client.packet();
+    assert!(client.receive(&packet).is_err());
+    assert_eq!(client.server_tick(), None);
+    assert_eq!(client.packet(), before, "the inputs it sends");
+    // Its lead as it was: a tick owed runs one.
+    assert_eq!(client.advance(1), 1);
+}

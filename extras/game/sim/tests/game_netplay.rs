@@ -405,6 +405,21 @@ fn diverged_games_are_reported_and_foreign_packets_refused() {
     );
 }
 
+#[test]
+fn a_packet_from_a_known_sender_counts_only_as_that_player() {
+    let module = module();
+    let mut a =
+        RollbackSession::new(game(&module, 5), SessionConfig::new(3, 0)).expect("a session");
+    let mut c =
+        RollbackSession::new(game(&module, 5), SessionConfig::new(3, 2)).expect("a session");
+    a.advance(1);
+    c.advance(1);
+    let packet = c.packet_for(0);
+    // Player 2's packet, come from the peer seated as player 1: refused.
+    assert_eq!(a.receive_from(1, &packet), Err(PacketError::Peer(2)));
+    assert_eq!(a.receive_from(2, &packet), Ok(()));
+}
+
 /// A plugin keeping state it saves only at confirmed ticks.
 struct Confirmed;
 

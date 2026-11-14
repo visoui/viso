@@ -2,7 +2,7 @@
   "format": "viso-natives",
   "version": 1,
   "libraries": [
-    {"path":"spectra","version":1,"derives":[],
+    {"path":"spectra","version":1,"derives":[],"session":null,
       "functions": [],
       "types": [],
       "widgets": [

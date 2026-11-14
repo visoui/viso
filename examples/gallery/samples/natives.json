@@ -2,7 +2,7 @@
   "format": "viso-natives",
   "version": 1,
   "libraries": [
-    {"path":"samples","version":1,"derives":[],
+    {"path":"samples","version":1,"derives":[],"session":null,
       "functions": [],
       "types": [],
       "widgets": [

@@ -575,13 +575,32 @@ impl RollbackSession {
 
     /// Takes a packet from another peer: its new inputs, rolling back and
     /// re-simulating from the first tick one changes; its acknowledgement;
-    /// and its hashes, checked against this peer's.
+    /// and its hashes, checked against this peer's. The packet names the
+    /// player it is from; a transport that knows its sender passes it to
+    /// [`receive_from`](Self::receive_from) instead.
     ///
     /// # Errors
     ///
     /// A [`PacketError`] for bytes that are no packet of this game: the
     /// session is left as it was.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), PacketError> {
+        self.take_packet(None, bytes)
+    }
+
+    /// [Takes a packet](Self::receive) that came from `player`, as the
+    /// transport knows its sender: one naming another player is refused, so
+    /// a peer cannot feed inputs as another.
+    ///
+    /// # Errors
+    ///
+    /// A [`PacketError`] for bytes that are no packet of this game or not
+    /// from `player` ([`PacketError::Peer`] with the player it names): the
+    /// session is left as it was.
+    pub fn receive_from(&mut self, player: u32, bytes: &[u8]) -> Result<(), PacketError> {
+        self.take_packet(Some(player), bytes)
+    }
+
+    fn take_packet(&mut self, sender: Option<u32>, bytes: &[u8]) -> Result<(), PacketError> {
         let mut dec = Decoder::new(bytes);
         let offset = dec.position();
         if !ProtocolTag::decode(&mut dec)?.is_compatible() || dec.read_raw(MAGIC.len())? != MAGIC {
@@ -618,6 +637,7 @@ impl RollbackSession {
         let peer = u32::try_from(from)
             .ok()
             .filter(|&p| p < self.config.players && p != self.config.local)
+            .filter(|&p| sender.is_none_or(|s| s == p))
             .ok_or(PacketError::Peer(from.min(u64::from(u32::MAX)) as u32))?;
         let local_end = self.tracks[self.config.local as usize].end();
         let horizon = self.game.clock().tick() + HORIZON;
