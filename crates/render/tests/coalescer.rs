@@ -121,3 +121,16 @@ fn repeated_scattered_repaints_are_stable() {
     }
     assert_eq!(pool.sync(&mut gpu, &b), 3);
 }
+
+/// Ranges that overlap, as a folded layer's fade and a draw edit both
+/// rewriting one slot give, upload each slot once.
+#[test]
+fn overlapping_written_ranges_upload_each_slot_once() {
+    let (mut gpu, mut pool, base) = warmed(64);
+    let mut next = base;
+    next[10] = quad(910.0);
+    next[12] = quad(912.0);
+    let ranges = [(10, 1), (10, 3), (12, 1)].into_iter();
+    assert_eq!(pool.write_slots(&mut gpu, &next, ranges), 1);
+    assert_eq!(pool.write_slots(&mut gpu, &next, [(10, 3)].into_iter()), 0);
+}

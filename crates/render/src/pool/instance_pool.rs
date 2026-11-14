@@ -229,10 +229,11 @@ impl<T: Copy + 'static> InstancePool<T> {
         writes
     }
 
-    /// Upload the slots of `ranges` (each `(start, len)`, ascending) that
-    /// differ from the device buffer, after a frame rewrote only those slots
-    /// of the array the last [`sync`](Self::sync) uploaded. Coalesces and
-    /// counts like `sync`; returns the number of `write_buffer` calls.
+    /// Upload the slots of `ranges` (each `(start, len)`, by ascending
+    /// start; a slot two of them hold, once) that differ from the device
+    /// buffer, after a frame rewrote only those slots of the array the last
+    /// [`sync`](Self::sync) uploaded. Coalesces and counts like `sync`;
+    /// returns the number of `write_buffer` calls.
     pub fn write_slots<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -250,14 +251,18 @@ impl<T: Copy + 'static> InstancePool<T> {
             writes += 1;
             uploaded_slots += run.len;
         };
+        let mut next = 0;
         for (start, len) in ranges {
-            for (i, new) in instances.iter().enumerate().skip(start).take(len) {
+            let from = start.max(next);
+            let end = start + len;
+            for (i, new) in instances.iter().enumerate().take(end).skip(from) {
                 if !same(&self.shadow[i], new)
                     && let Some(run) = runs.push(i)
                 {
                     upload(self, backend, run);
                 }
             }
+            next = next.max(end);
         }
         if let Some(run) = runs.finish() {
             upload(self, backend, run);

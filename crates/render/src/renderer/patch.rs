@@ -173,9 +173,10 @@ impl Renderer {
             }
             self.rekey(index);
         }
-        // Each family's slots ascend in paint order already; group them by
-        // family, keeping that order.
-        slots.sort_by_key(|&(family, _, _)| family);
+        // Group the slots by family, each family's ascending: a folded
+        // layer's fade rewrites entries under it that a draw edit may have
+        // rewritten too, out of paint order.
+        slots.sort_unstable_by_key(|&(family, start, _)| (family, start));
         let mut writes = 0;
         let mut bytes = 0;
         let mut at = 0;
