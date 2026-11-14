@@ -23,5 +23,13 @@ repository.workspace = true
 # stays on for `parse`/`display`; no serde is pulled in.
 toml_edit = "0.25"
 
+# Whether a lock's holder is still running: `kill(pid, 0)` and the host's name
+# on Unix, `OpenProcess` on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [lints]
 workspace = true

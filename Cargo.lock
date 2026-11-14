@@ -3624,7 +3624,9 @@ dependencies = [
 name = "viso-project"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "toml_edit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

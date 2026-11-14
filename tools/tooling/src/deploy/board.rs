@@ -100,7 +100,7 @@ impl Board {
             remote: Remote {
                 ssh,
                 address,
-                dir: format!("viso-dev/{name}"),
+                dir: session_dir(name),
             },
             scp,
             assets,
@@ -282,6 +282,26 @@ fn route_from(board: IpAddr) -> Result<IpAddr, String> {
         .map_err(|e| format!("no route to the board at {board}: {e}"))
 }
 
+/// The session directory of the project `name`, relative to the login's
+/// home: one directory directly under `viso-dev/`, whatever the name holds,
+/// since opening the session empties it.
+fn session_dir(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.chars().all(|c| c == '.') {
+        return "viso-dev/app".to_owned();
+    }
+    format!("viso-dev/{name}")
+}
+
 /// The name a restart's executable is copied under beside the running one.
 fn staged_name(exe: &Path) -> String {
     format!(
@@ -339,6 +359,17 @@ mod tests {
         assert_eq!(quote("plain"), "'plain'");
         assert_eq!(quote("it's"), r"'it'\''s'");
         assert_eq!(staged_name(Path::new("/t/debug/probe")), ".next-probe");
+    }
+
+    #[test]
+    fn the_session_directory_is_one_directory_under_viso_dev() {
+        assert_eq!(session_dir("my_app-2.0"), "viso-dev/my_app-2.0");
+        assert_eq!(session_dir("../.ssh"), "viso-dev/..-.ssh");
+        assert_eq!(session_dir("a/../../b"), "viso-dev/a-..-..-b");
+        assert_eq!(session_dir("my app"), "viso-dev/my-app");
+        for name in ["", ".", ".."] {
+            assert_eq!(session_dir(name), "viso-dev/app", "{name:?}");
+        }
     }
 
     #[test]

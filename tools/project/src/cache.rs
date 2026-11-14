@@ -26,14 +26,21 @@
 //! A holder refreshes its file's modification time every [`LOCK_REFRESH`] while it
 //! holds the lock, so a lock is stale when nobody has refreshed it for
 //! [`LOCK_STALE`]: a process that died without releasing frees it within that, and a
-//! build or session of any length keeps it. Staleness is the file's age alone,
-//! never a probe of the pid, which may have been reused.
+//! build or session of any length keeps it. A lock is stale at once when its pid,
+//! probed on the host and pid namespace that recorded it, names no process. A pid
+//! that does name one never keeps a lock past [`LOCK_STALE`], because pids are
+//! reused, and a pid recorded elsewhere is not probed at all.
+//!
+//! Taking over a stale lock goes through its takeover claim, a `create_new` file
+//! beside it: under the claim the contender re-reads the lock and removes it only
+//! if it is still the stale file it judged, so of contenders that judged one file
+//! stale only one removes it, and none removes the lock another took since.
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -321,29 +328,48 @@ pub struct LockHolder {
     /// The ID of the session the holder runs, published with its endpoint:
     /// a dev session's, as it reports it.
     pub session: Option<String>,
+    /// Where `pid` names a process: the host's name and, on Linux, its pid
+    /// namespace. `None` when the holder could not tell, and the lock then
+    /// goes stale by its age alone.
+    pub host: Option<String>,
 }
 
 impl LockHolder {
+    /// This process, taking a lock that protects `description` now.
+    fn this_process(description: String) -> Self {
+        Self {
+            pid: std::process::id(),
+            acquired_unix: unix_seconds(),
+            description,
+            endpoint: None,
+            session: None,
+            host: this_host().map(str::to_string),
+        }
+    }
+
     /// How long ago it was taken, or `None` if the clock has moved backwards.
     pub fn age(&self) -> Option<Duration> {
         let now = unix_seconds();
         now.checked_sub(self.acquired_unix).map(Duration::from_secs)
     }
 
+    /// Whether the holder's process has ended. Only a pid recorded on this host
+    /// and pid namespace is probed; any other answers `false`.
+    fn has_ended(&self) -> bool {
+        self.host.is_some() && self.host.as_deref() == this_host() && process_has_ended(self.pid)
+    }
+
+    /// One field a line, absent ones empty, so every field keeps its line.
     fn encode(&self) -> String {
-        let mut text = format!(
-            "{}\n{}\n{}\n",
-            self.pid, self.acquired_unix, self.description
-        );
-        if let Some(endpoint) = &self.endpoint {
-            text.push_str(endpoint);
-            text.push('\n');
-            if let Some(session) = &self.session {
-                text.push_str(session);
-                text.push('\n');
-            }
-        }
-        text
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            self.pid,
+            self.acquired_unix,
+            self.description,
+            self.endpoint.as_deref().unwrap_or(""),
+            self.session.as_deref().unwrap_or(""),
+            self.host.as_deref().unwrap_or(""),
+        )
     }
 
     /// Parses a lock file. A malformed file still yields a holder, because the
@@ -371,6 +397,11 @@ impl LockHolder {
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .map(str::to_string),
+            host: lines
+                .next()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string),
         }
     }
 }
@@ -393,7 +424,7 @@ pub enum LockError {
         /// The lock file.
         path: PathBuf,
         /// Who, as far as the file says.
-        holder: LockHolder,
+        holder: Box<LockHolder>,
     },
     /// The filesystem refused.
     Io(ConfigDiagnostic),
@@ -450,6 +481,11 @@ pub const LOCK_REFRESH: Duration = Duration::from_secs(20);
 /// How long a lock goes unrefreshed before it is stale.
 pub const LOCK_STALE: Duration = Duration::from_secs(90);
 
+/// How many times one acquisition tries to take over a stale lock: one, and
+/// more after a claim left by a contender that ended mid-takeover is cleared
+/// or another contender held the claim for a moment.
+const TAKEOVER_ATTEMPTS: u32 = 3;
+
 /// A lock some process holds, as [`LockGuard::held`] finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldLock {
@@ -467,20 +503,22 @@ impl LockGuard {
         create_dir_all(&dir).map_err(LockError::Io)?;
         let path = dir.join(kind.file_name());
         let mut replaced = None;
+        let mut takeovers = 0;
         loop {
             match Self::create(&path, kind) {
                 Ok(mut guard) => {
                     guard.replaced = replaced;
                     return Ok(guard);
                 }
-                Err(LockError::Held { path, holder }) if replaced.is_none() && is_stale(&path) => {
-                    // Taken over once: a second contender that won the race in
-                    // between is a holder like any other.
-                    match fs::remove_file(&path) {
-                        Ok(()) => replaced = Some(holder),
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                            replaced = Some(holder);
-                        }
+                // A contender that won the race in between is a holder like any
+                // other: a fresh lock is never stale, and the attempts are few.
+                Err(LockError::Held { path, holder })
+                    if takeovers < TAKEOVER_ATTEMPTS && is_stale(&path, &holder) =>
+                {
+                    takeovers += 1;
+                    match take_over(&path, &holder, kind) {
+                        Ok(true) => replaced = Some(*holder),
+                        Ok(false) => {}
                         Err(err) => {
                             return Err(LockError::Io(io_diagnostic(
                                 &path,
@@ -496,13 +534,7 @@ impl LockGuard {
     }
 
     fn create(path: &Path, kind: LockKind) -> Result<Self, LockError> {
-        let holder = LockHolder {
-            pid: std::process::id(),
-            acquired_unix: unix_seconds(),
-            description: kind.description(),
-            endpoint: None,
-            session: None,
-        };
+        let holder = LockHolder::this_process(kind.description());
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -532,10 +564,11 @@ impl LockGuard {
                         description: kind.description(),
                         endpoint: None,
                         session: None,
+                        host: None,
                     });
                 Err(LockError::Held {
                     path: path.to_owned(),
-                    holder,
+                    holder: Box::new(holder),
                 })
             }
             Err(err) => Err(LockError::Io(io_diagnostic(path, "create lock file", &err))),
@@ -556,10 +589,9 @@ impl LockGuard {
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|e| e == "lock"))
-            .filter(|path| !is_stale(path))
             .filter_map(|path| {
                 let holder = LockHolder::decode(&fs::read_to_string(&path).ok()?);
-                Some(HeldLock { path, holder })
+                (!is_stale(&path, &holder)).then_some(HeldLock { path, holder })
             })
             .collect();
         held.sort_by(|a, b| a.path.cmp(&b.path));
@@ -586,10 +618,20 @@ impl LockGuard {
         endpoint: &str,
         session: Option<&str>,
     ) -> Result<(), ConfigDiagnostic> {
+        if !self.still_held() {
+            return Err(io_diagnostic(
+                &self.path,
+                "write lock file",
+                &io::Error::other(
+                    "the lock was taken over while this holder was not refreshing it",
+                ),
+            ));
+        }
         self.holder.endpoint = Some(endpoint.to_string());
         self.holder.session = session.map(str::to_string);
         let staged = self.path.with_extension("lock.new");
-        fs::write(&staged, self.holder.encode())
+        let _ = fs::remove_file(&staged);
+        write_private(&staged, self.holder.encode().as_bytes())
             .and_then(|()| fs::rename(&staged, &self.path))
             .map_err(|err| {
                 let _ = fs::remove_file(&staged);
@@ -601,6 +643,16 @@ impl LockGuard {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Whether the lock file still names this holder: a holder stalled past
+    /// the stale age may have been taken over, and the file is then the new
+    /// holder's to keep.
+    fn still_held(&self) -> bool {
+        fs::read_to_string(&self.path).is_ok_and(|text| {
+            let found = LockHolder::decode(&text);
+            found.pid == self.holder.pid && found.acquired_unix == self.holder.acquired_unix
+        })
+    }
 }
 
 impl Drop for LockGuard {
@@ -611,9 +663,24 @@ impl Drop for LockGuard {
         }
         // Nothing useful can be done about a failed release, and panicking in a drop
         // during unwinding aborts the process. A lock file left behind is recoverable;
-        // an abort is not.
-        let _ = fs::remove_file(&self.path);
+        // an abort is not. A lock taken over since is the new holder's.
+        if self.still_held() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
+}
+
+/// Writes `bytes` to a new file at `path` only its owner can read: a published
+/// lock names its holder's endpoint and the token it takes requests with.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    io::Write::write_all(&mut options.open(path)?, bytes)
 }
 
 /// Refreshes the lock file at `path` every [`LOCK_REFRESH`] until the sender is
@@ -636,14 +703,159 @@ fn refresh(path: PathBuf) -> (mpsc::Sender<()>, JoinHandle<()>) {
     (stop, thread)
 }
 
-/// Whether the lock file at `path` has gone [`LOCK_STALE`] without a refresh.
-/// A file whose time cannot be read is not stale: it is not taken over blind.
-fn is_stale(path: &Path) -> bool {
-    fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age >= LOCK_STALE)
+/// Removes the stale lock at `path`, which named `stale`, holding the lock's
+/// takeover claim while it re-reads the file and removes it only if it still
+/// names `stale` and is still stale. `Ok(false)` when another contender holds
+/// the claim or the file is no longer that stale lock: the caller contends
+/// again, and a lock taken since is held like any other.
+fn take_over(path: &Path, stale: &LockHolder, kind: LockKind) -> io::Result<bool> {
+    let claim = path.with_extension("lock.takeover");
+    let claimant = LockHolder::this_process(kind.description());
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&claim)
+    {
+        Ok(mut file) => {
+            if let Err(err) = io::Write::write_all(&mut file, claimant.encode().as_bytes()) {
+                let _ = fs::remove_file(&claim);
+                return Err(err);
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            // A stale claim was left by a claimant that ended mid-takeover, and
+            // is cleared for the next attempt.
+            if let Ok(text) = fs::read_to_string(&claim)
+                && is_stale(&claim, &LockHolder::decode(&text))
+            {
+                let _ = fs::remove_file(&claim);
+            }
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    }
+    let taken = match fs::read_to_string(path) {
+        Ok(text) if LockHolder::decode(&text) == *stale && is_stale(path, stale) => {
+            match fs::remove_file(path) {
+                Ok(()) => Ok(true),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(err),
+            }
+        }
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    };
+    let _ = fs::remove_file(&claim);
+    taken
+}
+
+/// Whether the lock file at `path`, naming `holder`, is stale: its holder has
+/// ended, or it has gone [`LOCK_STALE`] without a refresh. A file whose time
+/// cannot be read is not stale by age: it is not taken over blind.
+fn is_stale(path: &Path, holder: &LockHolder) -> bool {
+    holder.has_ended()
+        || fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= LOCK_STALE)
+}
+
+/// Where a pid of this process names a process, as [`LockHolder::host`]
+/// records it; `None` when the host's name cannot be read.
+fn this_host() -> Option<&'static str> {
+    static HOST: OnceLock<Option<String>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let name = host_name()?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let name = match fs::read_link("/proc/self/ns/pid") {
+            Ok(namespace) => format!("{name} {}", namespace.display()),
+            Err(_) => name,
+        };
+        Some(name)
+    })
+    .as_deref()
+}
+
+/// The host's name, when it fits on a line of a lock file.
+fn host_name() -> Option<String> {
+    #[cfg(unix)]
+    let name = {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is valid for writes of its whole length, which is the
+        // length passed, and outlives the call.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+            return None;
+        }
+        // A name the buffer truncated has no terminator, and is not used.
+        let len = buf.iter().position(|&b| b == 0)?;
+        String::from_utf8(buf[..len].to_vec()).ok()?
+    };
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok()?;
+    #[cfg(not(any(unix, windows)))]
+    let name = String::new();
+    let name = name.trim();
+    (!name.is_empty() && !name.contains(['\n', '\r'])).then(|| name.to_string())
+}
+
+/// Whether no process `pid` runs on this host. `false` whenever that cannot be
+/// told, so a lock is never taken over on a probe that failed.
+#[cfg(unix)]
+fn process_has_ended(pid: u32) -> bool {
+    // 0 and negative pids name process groups, not a process.
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 delivers nothing; `kill` only checks that `pid` exists
+    // and that this process may signal it.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return false;
+    }
+    // EPERM: it exists, under another user.
+    io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Whether no process `pid` runs on this host. `false` whenever that cannot be
+/// told, so a lock is never taken over on a probe that failed.
+#[cfg(windows)]
+fn process_has_ended(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // 0 is the idle process.
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: takes plain values and returns a handle or null.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        // ERROR_ACCESS_DENIED: it exists, under another user.
+        // SAFETY: reads this thread's last error, which the failed call set.
+        return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+    }
+    let mut code = 0u32;
+    // SAFETY: `process` is a live handle with query rights and `code` a
+    // writable `u32`.
+    let queried = unsafe { GetExitCodeProcess(process, &mut code) } != 0;
+    // SAFETY: `process` was opened above and is closed once, here.
+    unsafe { CloseHandle(process) };
+    // A process that exited with STILL_ACTIVE's value reads as running, and
+    // its lock goes stale by age.
+    queried && code != STILL_ACTIVE as u32
+}
+
+/// Whether no process `pid` runs on this host: never told here.
+#[cfg(not(any(unix, windows)))]
+fn process_has_ended(_pid: u32) -> bool {
+    false
 }
 
 fn unix_seconds() -> u64 {
@@ -962,6 +1174,26 @@ mod tests {
         assert!(LockGuard::holder(&layout, kind).is_none(), "released");
     }
 
+    /// A published lock names a token, so only its owner reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_published_lock_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("lock-private");
+        let layout = Layout::new(s.path());
+        let kind = LockKind::DevSession {
+            target: Target::Host,
+            device: None,
+        };
+        let mut guard = LockGuard::acquire(&layout, kind).unwrap();
+        guard.publish("127.0.0.1:4000 abc", None).unwrap();
+        let mode = fs::metadata(guard.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        guard.publish("127.0.0.1:4001 def", None).unwrap();
+        let mode = fs::metadata(guard.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "published again");
+    }
+
     /// A lock nobody refreshed for the stale period is taken over, and the
     /// guard names whom it replaced; a refreshed one never is.
     #[test]
@@ -996,6 +1228,25 @@ mod tests {
         );
     }
 
+    /// A holder that stalled while its lock was taken over neither publishes
+    /// into nor removes the new holder's file.
+    #[test]
+    fn a_lock_taken_over_is_left_to_its_new_holder() {
+        let s = Scratch::new("lock-taken-over");
+        let layout = Layout::new(s.path());
+        let kind = LockKind::DevSession {
+            target: Target::Host,
+            device: None,
+        };
+        let mut guard = LockGuard::acquire(&layout, kind).unwrap();
+        let path = guard.path().to_path_buf();
+        let taken = "4123\n1700000000\ndev session for `host`\n";
+        fs::write(&path, taken).unwrap();
+        assert!(guard.publish("127.0.0.1:1 token", None).is_err());
+        drop(guard);
+        assert_eq!(fs::read_to_string(&path).unwrap(), taken);
+    }
+
     /// A truncated or hand-edited lock file must still produce a report. Failing to
     /// parse would turn a recoverable stale lock into an unexplained error.
     #[test]
@@ -1011,6 +1262,7 @@ mod tests {
             description: "build cache for `host`".to_string(),
             endpoint: None,
             session: None,
+            host: None,
         };
         assert_eq!(LockHolder::decode(&round_trip.encode()), round_trip);
         let published = LockHolder {
@@ -1023,5 +1275,172 @@ mod tests {
             ..published
         };
         assert_eq!(LockHolder::decode(&session.encode()), session);
+        let hosted = LockHolder {
+            host: Some("box pid:[4026531836]".to_string()),
+            ..round_trip.clone()
+        };
+        assert_eq!(LockHolder::decode(&hosted.encode()), hosted);
+    }
+
+    /// Every field keeps its line, so a reader that knows only the first
+    /// five still finds the endpoint and session where they always were.
+    #[test]
+    fn a_lock_file_keeps_each_field_on_its_line() {
+        let holder = LockHolder {
+            pid: 4123,
+            acquired_unix: 1_700_000_000,
+            description: "dev session for `host`".to_string(),
+            endpoint: Some("127.0.0.1:4000 abc".to_string()),
+            session: None,
+            host: Some("box".to_string()),
+        };
+        let text = holder.encode();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "4123",
+                "1700000000",
+                "dev session for `host`",
+                "127.0.0.1:4000 abc",
+                "",
+                "box"
+            ]
+        );
+        // A lock written before the host line goes stale by age alone.
+        let legacy = LockHolder::decode("4123\n1700000000\ndev session for `host`\n");
+        assert_eq!(legacy.host, None);
+        assert!(!legacy.has_ended());
+    }
+
+    /// The pid of a process that has ended: a child of this one, waited for.
+    fn ended_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// A lock file naming `pid` on `host`, taken now.
+    fn lock_text(pid: u32, host: Option<&str>) -> String {
+        LockHolder {
+            pid,
+            acquired_unix: unix_seconds(),
+            description: "dev session for `host`".to_string(),
+            endpoint: None,
+            session: None,
+            host: host.map(str::to_string),
+        }
+        .encode()
+    }
+
+    /// A lock whose holder was killed is taken over at once, not after the
+    /// stale period, and so is a takeover claim its claimant left; a pid
+    /// recorded on another host is not probed, and a live one keeps its lock.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_lock_whose_holder_ended_is_taken_over_at_once() {
+        let s = Scratch::new("lock-ended");
+        let layout = Layout::new(s.path());
+        let kind = LockKind::DevSession {
+            target: Target::Host,
+            device: None,
+        };
+        let host = this_host().expect("this host names itself");
+        let path = layout.locks().join(kind.file_name());
+        fs::create_dir_all(layout.locks()).unwrap();
+        let dead = ended_pid();
+
+        fs::write(&path, lock_text(std::process::id(), Some(host))).unwrap();
+        assert!(LockGuard::acquire(&layout, kind).is_err(), "a live holder");
+        fs::write(&path, lock_text(dead, Some("elsewhere"))).unwrap();
+        assert!(
+            LockGuard::acquire(&layout, kind).is_err(),
+            "a pid of another host"
+        );
+
+        fs::write(&path, lock_text(dead, Some(host))).unwrap();
+        let claim = path.with_extension("lock.takeover");
+        fs::write(&claim, lock_text(dead, Some(host))).unwrap();
+        assert!(LockGuard::held(&layout).is_empty(), "an ended holder");
+        let retaken = LockGuard::acquire(&layout, kind).unwrap();
+        assert_eq!(retaken.replaced().map(|h| h.pid), Some(dead));
+        let holder = LockGuard::holder(&layout, kind).unwrap();
+        assert_eq!(holder.pid, std::process::id());
+        assert_eq!(holder.host.as_deref(), Some(host));
+        assert!(!claim.exists(), "the claim is cleared and released");
+    }
+
+    /// A contender that judged a lock stale before another took it over must
+    /// leave the lock taken since alone.
+    #[test]
+    fn a_takeover_leaves_a_lock_taken_since_alone() {
+        let s = Scratch::new("lock-taken-since");
+        let layout = Layout::new(s.path());
+        let kind = LockKind::DevSession {
+            target: Target::Host,
+            device: None,
+        };
+        let stale = LockHolder::decode("4123\n1700000000\ndev session for `host`\n");
+        let guard = LockGuard::acquire(&layout, kind).unwrap();
+        assert!(!take_over(guard.path(), &stale, kind).unwrap());
+        let holder = LockGuard::holder(&layout, kind).unwrap();
+        assert_eq!(holder.pid, std::process::id());
+        assert!(!guard.path().with_extension("lock.takeover").exists());
+    }
+
+    /// Contenders racing to take over one stale lock leave exactly one holder.
+    #[test]
+    fn concurrent_takeovers_of_one_stale_lock_leave_one_holder() {
+        const CONTENDERS: usize = 8;
+        let s = Scratch::new("lock-race");
+        let layout = Layout::new(s.path());
+        let kind = LockKind::DevSession {
+            target: Target::Host,
+            device: None,
+        };
+        let path = layout.locks().join(kind.file_name());
+        fs::create_dir_all(layout.locks()).unwrap();
+        let old = SystemTime::now() - LOCK_STALE - Duration::from_secs(1);
+        for round in 0..20 {
+            fs::write(&path, "4123\n1700000000\ndev session for `host`\n").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            let start = std::sync::Barrier::new(CONTENDERS);
+            let outcomes: Vec<Result<LockGuard, bool>> = std::thread::scope(|scope| {
+                let contenders: Vec<_> = (0..CONTENDERS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            LockGuard::acquire(&layout, kind)
+                                .map_err(|err| matches!(err, LockError::Held { .. }))
+                        })
+                    })
+                    .collect();
+                contenders.into_iter().map(|c| c.join().unwrap()).collect()
+            });
+            let holders = outcomes.iter().filter(|o| o.is_ok()).count();
+            assert_eq!(holders, 1, "round {round}");
+            assert!(
+                outcomes.iter().all(|o| matches!(o, Ok(_) | Err(true))),
+                "round {round}: a loser sees the lock held"
+            );
+            assert_eq!(
+                LockGuard::holder(&layout, kind).unwrap().pid,
+                std::process::id()
+            );
+            assert!(!path.with_extension("lock.takeover").exists());
+            drop(outcomes);
+            assert!(!path.exists(), "round {round}: released");
+        }
     }
 }

@@ -740,6 +740,9 @@ pub const NACK_UNBINDABLE_SHADER: &str = "NACK_UNBINDABLE_SHADER";
 /// The runtime's backend refused to compile a shader a view of the patch
 /// paints with.
 pub const NACK_UNCOMPILABLE_SHADER: &str = "NACK_UNCOMPILABLE_SHADER";
+/// The patch is larger than one frame carries: the host refuses it before
+/// sending, and the runtime keeps its last good.
+pub const NACK_FRAME_TOO_LARGE: &str = "NACK_FRAME_TOO_LARGE";
 
 /// A snapshot that does not restore: its blob did not arrive whole, or does
 /// not decode. The process runs fresh.

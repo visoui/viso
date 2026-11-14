@@ -67,7 +67,7 @@ pub mod watch;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -76,11 +76,11 @@ use viso_dev_protocol::headless::Reported;
 use viso_dev_protocol::inspect::{InspectAsk, SourceTable};
 use viso_dev_protocol::wire::{
     BlobRef, Blobs, BuildId, CommitCounts, Domain, FileId, HostMessage, MAX_FRAME, MAX_REDACTED,
-    MAX_SOURCES, PatchAck, PatchBundle, PatchNack, PatchSection, Rebuild, Redaction, ResourceAsset,
-    ResourcePatch, RestoreBundle, RestoreReport, Revision, RuntimeDiagnostic, RuntimeHello,
-    RuntimeLabel, RuntimeMessage, RuntimeSessionId, RuntimeTarget, SessionAnswer, SessionAsk,
-    SessionQuery, SessionRefusal, SessionReply, ShaderLang, SourceAt, Stage, SystemPatch, UiPatch,
-    WindowGeometry, blob_chunks, source_hash,
+    MAX_SOURCES, NACK_FRAME_TOO_LARGE, PatchAck, PatchBundle, PatchNack, PatchSection, Rebuild,
+    Redaction, ResourceAsset, ResourcePatch, RestoreBundle, RestoreReport, Revision,
+    RuntimeDiagnostic, RuntimeHello, RuntimeLabel, RuntimeMessage, RuntimeSessionId, RuntimeTarget,
+    SessionAnswer, SessionAsk, SessionQuery, SessionRefusal, SessionReply, ShaderLang, SourceAt,
+    Stage, SystemPatch, UiPatch, WindowGeometry, blob_chunks, source_hash,
 };
 use viso_dsl::Diagnostic;
 use viso_dsl::assets::{ASSET_ERROR, ResourceId};
@@ -1653,7 +1653,11 @@ impl DevSession {
         let mut files = Vec::new();
         let mut left = MAX_SOURCES;
         for (&view, mount) in &runtime.mounts.views {
-            let Some(text) = std::fs::read_to_string(&self.sources.views[view].path).ok() else {
+            let path = &self.sources.views[view].path;
+            if !is_view_source(path) {
+                continue;
+            }
+            let Some(text) = std::fs::read_to_string(path).ok() else {
                 continue;
             };
             if text.contains(containing) && text.len() <= left {
@@ -1686,6 +1690,15 @@ impl DevSession {
         };
         let path = self.sources.views[view].path.clone();
         let shown = Source::new(&path, &self.root, "").name().to_owned();
+        if !is_view_source(&path) || !path.starts_with(&self.root) {
+            return out.log(
+                "warn",
+                "tool",
+                &format!(
+                    "`{shown}` is not a `.vs` source of the project: the app's edit is not written"
+                ),
+            );
+        }
         match std::fs::read_to_string(&path) {
             Ok(now) if source_hash(&now) == base => {}
             _ => {
@@ -2304,20 +2317,6 @@ impl DevSession {
             sections.push(PatchSection::System(systems));
         }
         if !assets.is_empty() {
-            // Each asset's bytes go ahead of the patch, once per content.
-            let mut blobs: Vec<u64> = Vec::with_capacity(assets.len());
-            for sent in &assets {
-                if blobs.contains(&sent.hash) {
-                    continue;
-                }
-                blobs.push(sent.hash);
-                let bytes = &self.sources.asset(&sent.asset).bytes;
-                for chunk in blob_chunks(bytes) {
-                    if runtime.writer.send(HostMessage::Blob(chunk)).is_err() {
-                        return;
-                    }
-                }
-            }
             sections.push(PatchSection::Resource(ResourcePatch {
                 assets: assets
                     .iter()
@@ -2338,11 +2337,56 @@ impl DevSession {
             sections,
         };
         let compile_us = elapsed_us(started);
-        if runtime
-            .writer
-            .send(HostMessage::Patch(Box::new(patch)))
-            .is_err()
-        {
+        let message = HostMessage::Patch(Box::new(patch));
+        // A patch no frame holds would end the connection's writer and
+        // leave its answer awaited forever: it is refused here instead, and
+        // the app keeps its last good.
+        let len = viso_dev_protocol::wire::encode(&message).len();
+        if len > MAX_FRAME {
+            runtime.in_flight = Some(InFlight {
+                base,
+                next,
+                views: sent,
+                assets,
+                started,
+                sent: Instant::now(),
+                compile_us,
+                bytes_before,
+            });
+            out.log(
+                "warn",
+                "tool",
+                &format!(
+                    "the patch for {app} is {len} bytes, more than the {MAX_FRAME} a dev frame \
+                     carries: not sent, so {app} keeps its last good version"
+                ),
+            );
+            let nack = PatchNack {
+                base_revision: base,
+                candidate_revision: next,
+                stage: Stage::Transport,
+                diagnostic_codes: vec![NACK_FRAME_TOO_LARGE.to_owned()],
+                last_good_revision: base,
+            };
+            return self.nacked(at, &nack, out);
+        }
+        if !assets.is_empty() {
+            // Each asset's bytes go ahead of the patch, once per content.
+            let mut blobs: Vec<u64> = Vec::with_capacity(assets.len());
+            for sent in &assets {
+                if blobs.contains(&sent.hash) {
+                    continue;
+                }
+                blobs.push(sent.hash);
+                let bytes = &self.sources.asset(&sent.asset).bytes;
+                for chunk in blob_chunks(bytes) {
+                    if runtime.writer.send(HostMessage::Blob(chunk)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        if runtime.writer.send(message).is_err() {
             return;
         }
         runtime.in_flight = Some(InFlight {
@@ -2357,6 +2401,13 @@ impl DevSession {
         });
         self.status(at, out);
     }
+}
+
+/// Whether `path` names a `.vs` source: the app reports the paths it
+/// mounts, so only such a file is read back to it or rewritten for it.
+fn is_view_source(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == viso_dsl::SOURCE_EXTENSION)
 }
 
 /// Whom an event about `runtime` (its id and target) of the session
@@ -2724,6 +2775,63 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f.path).unwrap(), edited);
     }
 
+    /// A path the app reports mounting that is not a `.vs` source is never
+    /// read back to it, and one that is not a `.vs` source of the project is
+    /// never rewritten for it.
+    #[test]
+    fn a_mounted_path_outside_the_projects_sources_is_neither_read_nor_written() {
+        let mut f = Fixture::new("source-scope");
+        std::fs::write(&f.path, VIEW).unwrap();
+        let _ = f.settle();
+        let root = f.path.parent().unwrap().to_owned();
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, "token").unwrap();
+        let outside = std::env::temp_dir().join(format!(
+            "viso-dev-{}-source-scope-outside.vs",
+            std::process::id()
+        ));
+        std::fs::write(&outside, VIEW).unwrap();
+        let outside = outside.canonicalize().unwrap();
+        let mut entries = Vec::new();
+        for (id, path, text) in [(1, &secret, "token"), (2, &outside, VIEW)] {
+            let mut entry = mount_entry(path, text, None);
+            entry.file = FileId(id);
+            entries.push(entry);
+        }
+        f.runtime(RuntimeMessage::Mounts(entries));
+        let _ = f.settle();
+        f.runtime(RuntimeMessage::Sources {
+            id: 3,
+            containing: String::new(),
+        });
+        let files: Vec<FileId> = f
+            .sent
+            .try_iter()
+            .filter_map(|message| match message {
+                HostMessage::Sources { files, .. } => {
+                    Some(files.into_iter().map(|(file, _)| file).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!files.contains(&FileId(1)), "{files:?}");
+        for (id, path, text) in [(1, &secret, "token"), (2, &outside, VIEW)] {
+            f.runtime(RuntimeMessage::WriteSource {
+                file: FileId(id),
+                base: source_hash(text),
+                text: "written".into(),
+            });
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                text,
+                "{}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_file(&outside);
+    }
+
     /// The hello of runtime `id` of `target`, applying `capabilities`.
     fn hello(id: u128, target: RuntimeTarget, capabilities: Domains) -> RuntimeHello {
         RuntimeHello {
@@ -3042,6 +3150,33 @@ mod tests {
         patches(&sent[0], (2, 3), &first, &second);
         f.ack(3);
         assert!(f.settle().is_empty());
+    }
+
+    /// A patch larger than a frame is refused before it is sent, so the
+    /// runtime is not left awaiting an answer and takes the next edit.
+    #[test]
+    fn a_patch_larger_than_a_frame_is_refused_and_the_next_edit_goes() {
+        let mut f = Fixture::new("too-large");
+        let long = "a".repeat(MAX_FRAME + 1024);
+        let huge = VIEW.replace("Text {", &format!("Text(\"{long}\") {{"));
+        f.save(&huge);
+        let sent = f.settle();
+        assert!(
+            !sent.iter().any(|m| matches!(m, HostMessage::Patch(_))),
+            "nothing too large is sent"
+        );
+        let runtime = &f.dev.runtimes[0];
+        assert!(runtime.in_flight.is_none());
+        assert_eq!(runtime.revision, Revision(1));
+        assert_eq!(
+            runtime.patch.as_ref().map(|p| (p.outcome, p.stage)),
+            Some((Outcome::Rejected, Stage::Transport))
+        );
+
+        let edited = VIEW.replace("120dp", "140dp");
+        f.save(&edited);
+        let sent = f.settle();
+        patches(&sent[0], (1, 3), VIEW, &edited);
     }
 
     #[test]
