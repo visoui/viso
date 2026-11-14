@@ -449,6 +449,18 @@ impl Lowerer<'_, '_> {
         let (root, path) = self.target(&recv)?;
         let args = self.operands(&args)?;
         let mut list = self.read(&root, &path);
+        // A `state` slot lets go of its list while an in-place edit runs, so
+        // the edit copies the list only when something else still holds it
+        // (the undo log, on the slot's first write in the transaction).
+        // Nothing reads the slot before the list is written back; `retain`,
+        // whose closure may read it, builds a new list instead.
+        if let Root::State(slot) = root
+            && path.is_empty()
+            && name != "retain"
+        {
+            let nil = self.constant(Const::Nil);
+            self.emit(Inst::StoreState { slot, src: nil });
+        }
         let result = match (name.as_str(), args.as_slice()) {
             ("push", &[item]) => {
                 self.emit(Inst::Push { list, item });

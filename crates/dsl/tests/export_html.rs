@@ -1838,6 +1838,40 @@ fn a_list_in_lanes_is_a_css_grid() {
 }
 
 #[test]
+fn a_page_trims_the_whitespace_the_runtime_does() {
+    let Ok(node) = which("node") else {
+        eprintln!("no `node` on PATH: the page's trim is not run");
+        return;
+    };
+    let codes: Vec<u32> = (0..=0x3000).chain([0xfeff]).collect();
+    let list: Vec<String> = codes.iter().map(u32::to_string).collect();
+    let program = format!(
+        "{}\nconsole.log([{}].map((c) => {{ const w = String.fromCharCode(c); return $.trim(w + \"x\" + w).length; }}).join(' '));\n",
+        include_str!("../src/export/values.js"),
+        list.join(",")
+    );
+    let out = std::process::Command::new(&node)
+        .args(["-e", &program])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    let lengths: Vec<usize> = said.trim().split(' ').map(|n| n.parse().unwrap()).collect();
+    assert_eq!(lengths.len(), codes.len());
+    for (&code, &js) in codes.iter().zip(&lengths) {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        let rust = format!("{c}x{c}").trim().chars().count();
+        assert_eq!(js, rust, "U+{code:04X}");
+    }
+}
+
+#[test]
 fn a_page_eases_as_the_runtime_does() {
     let Ok(node) = which("node") else {
         eprintln!("no `node` on PATH: the page's curves are not run");

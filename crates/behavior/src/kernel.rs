@@ -928,7 +928,9 @@ impl BoundKernel {
                     // input, the lane in bounds and aligned.
                     let base = unsafe { rows.at.add(start * rows.stride + offset as usize) };
                     let d = out(dst);
-                    load(d, base, rows.stride, scalar);
+                    // SAFETY: as for `base`: each of the `n` rows from it,
+                    // `rows.stride` apart, holds the lane's `scalar`.
+                    unsafe { load(d, base, rows.stride, scalar) };
                 }
                 Step::Store {
                     output,
@@ -939,7 +941,9 @@ impl BoundKernel {
                     let rows = outputs[usize::from(output)];
                     // SAFETY: as for a load, in the output.
                     let base = unsafe { rows.at.add(start * rows.stride + offset as usize) };
-                    store(lanes(src), base, rows.stride, scalar);
+                    // SAFETY: as for `base`: each of the `n` rows from it,
+                    // `rows.stride` apart, has room for the lane's `scalar`.
+                    unsafe { store(lanes(src), base, rows.stride, scalar) };
                 }
                 Step::Op(op) => op_lanes(op, n, caps, &lanes, &out)?,
             }
@@ -955,19 +959,30 @@ impl BoundKernel {
 }
 
 /// Loads `d.len()` lanes, `stride` apart from `base`.
+///
+/// # Safety
+///
+/// For each `i` below `d.len()`, `base + i * stride` lies in the allocation
+/// `base` points into and holds a `scalar`.
 #[inline]
-fn load(d: &mut [u64], base: *const u8, stride: usize, scalar: Scalar) {
+unsafe fn load(d: &mut [u64], base: *const u8, stride: usize, scalar: Scalar) {
     for (i, d) in d.iter_mut().enumerate() {
-        // SAFETY: the run's caller: lane `i` is a `scalar` in bounds.
+        // SAFETY: the caller's: lane `i` is in bounds and holds a `scalar`.
         *d = unsafe { lane::load(base.add(i * stride), scalar) };
     }
 }
 
 /// Stores `s`, `stride` apart from `base`.
+///
+/// # Safety
+///
+/// For each `i` below `s.len()`, `base + i * stride` lies in the allocation
+/// `base` points into, has room for a `scalar` and is not read through `s`.
 #[inline]
-fn store(s: &[u64], base: *mut u8, stride: usize, scalar: Scalar) {
+unsafe fn store(s: &[u64], base: *mut u8, stride: usize, scalar: Scalar) {
     for (i, &v) in s.iter().enumerate() {
-        // SAFETY: the run's caller: lane `i` is a `scalar` in bounds.
+        // SAFETY: the caller's: lane `i` is in bounds with room for a
+        // `scalar`.
         unsafe { lane::store(base.add(i * stride), scalar, v) };
     }
 }
@@ -1082,7 +1097,8 @@ pub mod lane {
                 let r = match op.op() {
                     Arith::Add => x + y,
                     Arith::Sub => x - y,
-                    _ => x * y,
+                    // Two `U64` operands can multiply past `i128`.
+                    _ => x.checked_mul(y).ok_or(FaultKind::Overflow)?,
                 };
                 arith::fit(num, r)
                     .map(|v| v as u64)
@@ -1364,6 +1380,20 @@ mod tests {
             _ => None,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_lane_product_past_u64_overflows() {
+        let mul = ArithOp::new(Arith::Mul, Num::U64);
+        assert_eq!(lane::arith(mul, u64::MAX, 1), Ok(u64::MAX));
+        assert_eq!(
+            lane::arith(mul, u64::MAX, u64::MAX),
+            Err(FaultKind::Overflow)
+        );
+        assert_eq!(
+            lane::arith(mul, u64::MAX, (1 << 63) + 1),
+            Err(FaultKind::Overflow)
+        );
     }
 
     #[test]

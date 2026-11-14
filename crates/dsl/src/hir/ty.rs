@@ -671,6 +671,13 @@ impl Ty {
         *self == Ty::Unknown || self.parts().into_iter().any(Ty::has_unknown)
     }
 
+    /// Whether an `Option` in this type holds another `Option` directly: a
+    /// type no value has, since `None` and `Some(None)` would be one value.
+    pub fn has_nested_option(&self) -> bool {
+        matches!(self, Ty::Option(inner) if matches!(**inner, Ty::Option(_)))
+            || self.parts().into_iter().any(Ty::has_nested_option)
+    }
+
     /// Whether `self` implicitly and safely widens to `target` (the allowed set):
     /// the signed ladder `I8→I16→I32→I64`, the unsigned ladder `U8→…→U64`, and
     /// `F32→F64`, and any length-family member to `MixedLength`. Equal types

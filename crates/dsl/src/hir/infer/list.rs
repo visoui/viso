@@ -1,7 +1,9 @@
 //! The methods of `List<T>`: `len`, `is_empty`, `get`, `first`, `last`,
 //! `contains` and `enumerate` read any list; `push`, `insert`, `remove`, `pop`, `clear` and
 //! `retain` edit the list a writable place holds — a `state`, a mutable local,
-//! or a field or element of one — as an assignment to it does.
+//! or a field or element of one — as an assignment to it does. On a list of
+//! `Option`s, `get`, `first`, `last` and `pop` would give an `Option` of an
+//! `Option`, which no value has (`E2113`).
 
 use super::InferCx;
 use crate::ast::{AstNode, Expr};
@@ -102,10 +104,39 @@ impl InferCx<'_> {
             self.infer_args_alone(args);
             return ret;
         }
+        if matches!(text.as_str(), "get" | "first" | "last" | "pop")
+            && matches!(elem, Ty::Option(_))
+            && !elem.has_nested_option()
+        {
+            self.nested_option_read(&text, &elem, &ret, node);
+        }
         if edits_receiver(&text) {
             self.check_writable(recv.syntax());
             self.env.record_list_write(node.text_range());
         }
         self.apply_signature(args, (params, ret), expected, node)
+    }
+
+    /// Reports `E2113` at `node`: the reader `name` on a list of `elem`, itself
+    /// an `Option`, would give `ret`, an `Option` of an `Option`.
+    fn nested_option_read(&mut self, name: &str, elem: &Ty, ret: &Ty, node: &SyntaxNode) {
+        let absent = if name == "get" {
+            "an index past the end"
+        } else {
+            "an empty list"
+        };
+        let message = format!(
+            "an `Option` cannot hold another `Option`: `{name}` on a `{}` would give an `{}`, \
+             where {absent} and a `None` element would be the same value",
+            self.describe(&Ty::List(Box::new(elem.clone()))),
+            self.describe(ret),
+        );
+        let mut diagnostic = Diagnostic::error("E2113", node.text_range(), message);
+        diagnostic.notes.push(format!(
+            "check the list's length, then index it (`list[i]`) or remove from it \
+             (`list.remove(i)`): either gives the element's `{}` itself",
+            self.describe(elem)
+        ));
+        self.diagnostics.push(diagnostic);
     }
 }

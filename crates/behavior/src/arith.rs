@@ -114,7 +114,8 @@ pub(crate) fn binary(op: ArithOp, a: &Value, b: &Value) -> Result<Value, FaultKi
     let r = match op.op() {
         Arith::Add => x + y,
         Arith::Sub => x - y,
-        Arith::Mul => x * y,
+        // Two `U64` operands can multiply past `i128`.
+        Arith::Mul => x.checked_mul(y).ok_or(FaultKind::Overflow)?,
         Arith::Div | Arith::Rem => {
             if y == 0 {
                 return Err(FaultKind::DivideByZero);
@@ -236,6 +237,11 @@ mod tests {
         assert_eq!(run(Arith::Add, Num::I8, 126, 1), Ok(127));
         assert_eq!(run(Arith::Sub, Num::U8, 0, 1), Err(FaultKind::Overflow));
         assert_eq!(run(Arith::Mul, Num::U64, -1, 1), Ok(-1));
+        assert_eq!(run(Arith::Mul, Num::U64, -1, -1), Err(FaultKind::Overflow));
+        assert_eq!(
+            run(Arith::Mul, Num::U64, -1, i64::MIN + 1),
+            Err(FaultKind::Overflow)
+        );
         assert_eq!(run(Arith::Add, Num::U64, -1, 1), Err(FaultKind::Overflow));
         assert_eq!(
             run(Arith::Div, Num::I32, i32::MIN.into(), -1),

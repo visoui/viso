@@ -4,7 +4,9 @@
 //! invoking file touch in the text, two on different lines are a line break
 //! apart and any others one space, so the DSL lexer and parser see what the
 //! author wrote (`#fff`, `12px`, `a::b`, an item ending at its line) and not the
-//! token stream's own spacing. Every token remembers its byte range in that text, so a
+//! token stream's own spacing. A doc comment, which reaches a macro as a
+//! `#[doc = "…"]` attribute, is laid back out as the `///` or `//!` comment it
+//! was. Every token remembers its byte range in that text, so a
 //! diagnostic's offset maps back to the Rust token it points at.
 
 use proc_macro::{Delimiter, Span, TokenStream, TokenTree};
@@ -28,7 +30,18 @@ impl SourceText {
     }
 
     fn push_stream(&mut self, stream: TokenStream, last: &mut Option<Span>) {
-        for tree in stream {
+        let trees: Vec<TokenTree> = stream.into_iter().collect();
+        let mut at = 0;
+        while at < trees.len() {
+            if let Some((comment, span, taken)) = doc_comment(&trees[at..]) {
+                self.push(&comment, span, last);
+                // A doc comment runs to the end of its line.
+                self.text.push('\n');
+                at += taken;
+                continue;
+            }
+            let tree = trees[at].clone();
+            at += 1;
             match tree {
                 TokenTree::Group(group) => {
                     let (open, close) = match group.delimiter() {
@@ -85,4 +98,106 @@ impl SourceText {
 fn touches(previous: Span, next: Span) -> bool {
     let (end, start) = (previous.end(), next.start());
     end.line() == start.line() && end.column() == start.column()
+}
+
+/// The doc comment `trees` start with, in the form the compiler hands a macro
+/// one (`#[doc = "…"]`, `#![doc = "…"]` for an inner one): its `///` or `//!`
+/// source text, one line per line of the comment, its span, and how many
+/// trees it takes.
+fn doc_comment(trees: &[TokenTree]) -> Option<(String, Span, usize)> {
+    let TokenTree::Punct(pound) = trees.first()? else {
+        return None;
+    };
+    if pound.as_char() != '#' {
+        return None;
+    }
+    let (prefix, at) = match trees.get(1)? {
+        TokenTree::Punct(bang) if bang.as_char() == '!' => ("//!", 2),
+        _ => ("///", 1),
+    };
+    let TokenTree::Group(group) = trees.get(at)? else {
+        return None;
+    };
+    if group.delimiter() != Delimiter::Bracket {
+        return None;
+    }
+    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+    let [
+        TokenTree::Ident(doc),
+        TokenTree::Punct(eq),
+        TokenTree::Literal(text),
+    ] = inner.as_slice()
+    else {
+        return None;
+    };
+    if doc.to_string() != "doc" || eq.as_char() != '=' {
+        return None;
+    }
+    let text = string_value(&text.to_string())?;
+    let comment = text
+        .split('\n')
+        .map(|line| format!("{prefix}{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((comment, pound.span(), at + 1))
+}
+
+/// The value of the string literal `literal` as Rust writes it: raw (`r"…"`,
+/// `r#"…"#`) or quoted with the escapes `char::escape_debug` writes; `None`
+/// for any other form.
+fn string_value(literal: &str) -> Option<String> {
+    if let Some(raw) = literal.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let body = raw.get(hashes..raw.len().checked_sub(hashes)?)?;
+        return Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned());
+    }
+    let body = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            '0' => out.push('\0'),
+            '\\' => out.push('\\'),
+            '\'' => out.push('\''),
+            '"' => out.push('"'),
+            'u' => {
+                let rest = chars.as_str().strip_prefix('{')?;
+                let close = rest.find('}')?;
+                out.push(char::from_u32(
+                    u32::from_str_radix(&rest[..close], 16).ok()?,
+                )?);
+                chars = rest[close + 1..].chars();
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_value;
+
+    #[test]
+    fn a_doc_literal_reads_back_as_its_text() {
+        assert_eq!(string_value(r#"" A view.""#).as_deref(), Some(" A view."));
+        assert_eq!(
+            string_value(r#"" Its \"name\", \'k\' \\ \u{1f600}\n next""#).as_deref(),
+            Some(" Its \"name\", 'k' \\ \u{1f600}\n next")
+        );
+        assert_eq!(string_value(r#"r" raw""#).as_deref(), Some(" raw"));
+        assert_eq!(
+            string_value(r###"r##" a "#quoted"# b"##"###).as_deref(),
+            Some(r##" a "#quoted"# b"##)
+        );
+        assert_eq!(string_value(r#"" bad \q""#), None);
+        assert_eq!(string_value("ident"), None);
+    }
 }

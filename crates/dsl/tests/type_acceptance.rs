@@ -1,6 +1,6 @@
 //! Type acceptance, from source through the whole frontend: the safe
 //! widening ladders and the forbidden implicit conversions, the removed
-//! `Float`, `StableKey` keys, closures typed by the function type they meet,
+//! `Float`, the `Option` that holds no `Option`, `StableKey` keys, closures typed by the function type they meet,
 //! capability propagation, the computed cycle path, `MixedLength` and the
 //! `Percent` flow.
 
@@ -161,6 +161,69 @@ fn float_is_no_type_wherever_one_is_written() {
         .map(|fix| fix.edits[0].replacement.as_str())
         .collect();
     assert_eq!(replacements, ["F64", "F32"]);
+}
+
+/// A component whose action runs `body` beside a `List<Option<I64>>`.
+fn optional_rows(body: &str) -> String {
+    format!(
+        "component C {{ state xs: List<Option<I64>> = [Some(1), None]; \
+         action a() {{ {body} }} view {{ Text {{}} }} }}"
+    )
+}
+
+#[test]
+fn an_option_holds_no_option() {
+    for site in [
+        "fn f(x: Option<Option<I64>>) { }",
+        "fn f() -> Option<Option<I64>> { None }",
+        "fn f() { let x: Option<Option<I64>> = None; }",
+        "record R { a: Option<Option<I64>>; }",
+        "enum E { A(Option<Option<I64>>); }",
+        "fn f(xs: List<Option<Option<I64>>>) { }",
+        "component C { state s: Option<Option<String>> = None; view { Text {} } }",
+    ] {
+        one(site, "E2113", &["an `Option` cannot hold another `Option`"]);
+    }
+    // A reader that would wrap an optional element in a second `Option`.
+    for (body, parts) in [
+        (
+            "let x = xs.get(0);",
+            &[
+                "`get` on a `List<Option<I64>>`",
+                "`Option<Option<I64>>`",
+                "an index past the end",
+            ][..],
+        ),
+        ("let x = xs.first();", &["`first`", "an empty list"][..]),
+        ("let x = xs.last();", &["`last`"][..]),
+        ("let x = xs.pop();", &["`pop`"][..]),
+    ] {
+        one(&optional_rows(body), "E2113", parts);
+    }
+    one(
+        "fn f(x: Option<I64>) { let y = Some(x); }",
+        "E2113",
+        &["`Some` of an `Option<I64>`"],
+    );
+    // Reported where it arises, not again where the value flows on.
+    one(
+        &optional_rows("let x = xs.first(); let y = x;"),
+        "E2113",
+        &["`first`"],
+    );
+    // Indexing and removing give the element's own `Option`.
+    clean(&optional_rows(
+        "if !xs.is_empty() { let x = xs[0]; let y = xs.remove(0); }",
+    ));
+    // The span is the written type, or the reading call.
+    let src = "fn f(xs: List<Option<Option<I64>>>) { }\ncomponent Host { view { Text {} } }\n";
+    let document = Document::new(src, &origin());
+    let at = std::ops::Range::<usize>::from(document.diagnostics()[0].primary);
+    assert_eq!(src[at].trim(), "Option<Option<I64>>");
+    let src = optional_rows("let x = xs.first();");
+    let document = Document::new(&src, &origin());
+    let at = std::ops::Range::<usize>::from(document.diagnostics()[0].primary);
+    assert_eq!(src[at].trim(), "xs.first()");
 }
 
 /// A component keying a resource load by `key`, whose type is `ty`.

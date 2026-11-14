@@ -1308,7 +1308,7 @@ fn inst_js(
                 StrOp::Contains => format!("{d} = {s}.includes({a});"),
                 StrOp::StartsWith => format!("{d} = {s}.startsWith({a});"),
                 StrOp::EndsWith => format!("{d} = {s}.endsWith({a});"),
-                StrOp::Trim => format!("{d} = {s}.trim();"),
+                StrOp::Trim => format!("{d} = $.trim({s});"),
                 StrOp::Lower => format!("{d} = {s}.toLowerCase();"),
                 StrOp::Upper => format!("{d} = {s}.toUpperCase();"),
             }

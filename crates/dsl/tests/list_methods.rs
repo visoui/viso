@@ -2,10 +2,11 @@
 //! (`enumerate` pairing each element with its index),
 //! the editors on a writable place — a `state`, a mutable local, a field or
 //! element of one — written back as an assignment is, copy on write so a list
-//! another value shares is left as it was; out-of-bounds edits fault and roll
-//! back; and the checks: an unknown method (`E2001`, with the nearest name),
-//! the arity and argument types (`E2103`), an editor on a read-only place
-//! (`E2110`) or in a body that may not mutate (`E2501`/`E2502`).
+//! another value shares is left as it was, a `state` list edited in place
+//! otherwise; out-of-bounds edits fault and roll back; and the checks: an
+//! unknown method (`E2001`, with the nearest name), the arity and argument
+//! types (`E2103`), an editor on a read-only place (`E2110`) or in a body that
+//! may not mutate (`E2501`/`E2502`).
 
 use std::rc::Rc;
 
@@ -97,6 +98,13 @@ export component Lists {
         xs.remove(99);
     }
 
+    action many() {
+        xs.clear();
+        for i in 0..4000 {
+            xs.push(i);
+        }
+    }
+
     view { Text {} }
 }
 "#;
@@ -179,6 +187,18 @@ fn pop_on_an_empty_list_is_none() {
     run(&mut vm, &mut lists, "empty").expect("runs");
     assert_eq!(state(&vm, &lists, "xs"), ints(&[]));
     assert_eq!(state(&vm, &lists, "n"), Value::Int(-1));
+}
+
+#[test]
+fn a_loop_of_edits_to_a_state_list_edits_it_in_place() {
+    // A copy per push would spend the memory budget long before the end.
+    let (mut vm, mut lists) = lists();
+    run(&mut vm, &mut lists, "many").expect("pushes within the budget");
+    let Value::List(items) = state(&vm, &lists, "xs") else {
+        panic!("a list");
+    };
+    assert_eq!(items.len(), 4000);
+    assert_eq!(items[3999], Value::Int(3999));
 }
 
 #[test]

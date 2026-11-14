@@ -6,9 +6,10 @@
 //! each open document a [`FileId`], holds its current text alongside the derived
 //! frontend artifacts ([`OpenDoc`]), and re-derives them on edit.
 //!
-//! Each document is resolved as its own single-module graph. Cross-module
-//! resolution (following `import` edges across open files) is a later concern; the
-//! minimal usable set answers goto/references/rename/format within one document.
+//! Each document is resolved as its own single-module graph for
+//! goto/references/rename, which answer within one document. Its diagnostics
+//! compile it with the modules it imports, read from the `.vs` files of the
+//! Cargo package it belongs to, so an import of a sibling module resolves.
 //!
 //! Re-deriving on edit is a full re-tokenize → re-parse → re-resolve. The frontend
 //! does offer incremental relexing ([`reparse_tokens`](viso_dsl::reparse_tokens)),
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use viso_dsl::Diagnostic;
 use viso_dsl::LineIndex;
 use viso_dsl::Parse;
-use viso_dsl::frontend::compile_parsed_in;
+use viso_dsl::frontend::{Origin, Siblings, compile_parsed_in};
 use viso_dsl::native_package;
 use viso_dsl::resolve::{
     ModuleGraph, ModulePath, NameInterner, ResolvedModule, SourceUnit, resolve,
@@ -78,18 +79,28 @@ impl OpenDoc {
 
     /// Derives every artifact from source text, resolving it as a single-module
     /// graph under `module_path`, against the native packages of the Cargo
-    /// package whose manifest is `manifest` once a path needs them.
+    /// package whose manifest is `manifest` once a path needs them. Its
+    /// diagnostics read the modules it imports from that package's `.vs` files.
     fn derive(source: String, module_path: &[&str], manifest: Option<&Path>) -> OpenDoc {
+        let siblings = manifest
+            .and_then(Path::parent)
+            .map_or(Siblings::None, |root| Siblings::Dir(root.to_path_buf()));
         native_package::link_with(
             manifest,
-            |natives| OpenDoc::derive_in(source.clone(), module_path, natives),
+            |natives| OpenDoc::derive_in(source.clone(), module_path, &siblings, natives),
             |doc, visit| doc.diagnostics.iter_mut().for_each(visit),
         )
         .made
     }
 
-    /// [`derive`](Self::derive) against `natives`.
-    fn derive_in(source: String, module_path: &[&str], natives: Arc<Natives>) -> OpenDoc {
+    /// [`derive`](Self::derive) against `natives`, the imported modules read
+    /// from `siblings`.
+    fn derive_in(
+        source: String,
+        module_path: &[&str],
+        siblings: &Siblings,
+        natives: Arc<Natives>,
+    ) -> OpenDoc {
         let line_index = LineIndex::new(&source);
         let parse_result = parse(&tokenize(&source), &source);
         let mut interner = NameInterner::new();
@@ -107,13 +118,13 @@ impl OpenDoc {
         });
         let index = ReferenceIndex::build(&resolved);
         let module: Vec<String> = module_path.iter().map(|s| s.to_string()).collect();
-        let diagnostics = compile_parsed_in(
-            &source,
-            parse_result.clone(),
-            &origin(&module),
-            natives.clone(),
-        )
-        .diagnostics;
+        let compiled_as = Origin {
+            siblings: siblings.clone(),
+            ..origin(&module)
+        };
+        let diagnostics =
+            compile_parsed_in(&source, parse_result.clone(), &compiled_as, natives.clone())
+                .diagnostics;
         OpenDoc {
             source,
             line_index,
@@ -196,6 +207,37 @@ mod tests {
         );
         let codes: Vec<&str> = map.get(id).unwrap().diagnostics().map(|d| d.code).collect();
         assert_eq!(codes, ["E2001"]);
+    }
+
+    #[test]
+    fn an_import_of_a_sibling_module_resolves_from_the_package() {
+        let root = std::env::temp_dir().join(format!("viso-lsp-siblings-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let manifest = root.join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"app\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/model.vs"),
+            "export record Item { id: I64 }\n",
+        )
+        .unwrap();
+        let mut map = SourceMap::new();
+        let id = map.open(
+            "import model::{Item}\ncomponent C {\n  state items: List<Item> = []\n}\n".to_string(),
+            &["app"],
+            Some(&manifest),
+        );
+        let errors: Vec<&Diagnostic> = map
+            .get(id)
+            .unwrap()
+            .diagnostics()
+            .filter(|d| d.severity == viso_dsl::Severity::Error)
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]

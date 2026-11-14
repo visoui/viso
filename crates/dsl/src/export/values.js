@@ -100,6 +100,18 @@ const $ = {
     return c;
   },
   bind: (f, c) => (...a) => f(...a, ...c),
+  // `s` without the Unicode `White_Space` at either end, as `str::trim`
+  // strips: U+0085 included, U+FEFF kept.
+  trim(s) {
+    const ws = (c) => (c >= 0x9 && c <= 0xd) || c === 0x20 || c === 0x85 || c === 0xa0
+      || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029
+      || c === 0x202f || c === 0x205f || c === 0x3000;
+    let a = 0;
+    let b = s.length;
+    while (a < b && ws(s.charCodeAt(a))) a++;
+    while (b > a && ws(s.charCodeAt(b - 1))) b--;
+    return s.slice(a, b);
+  },
   f64(x) {
     if (Number.isNaN(x)) return "NaN";
     if (x === Infinity) return "inf";

@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use viso_dsl::LineIndex;
 use viso_dsl::diag::{Diagnostic, Severity, codes};
@@ -734,11 +734,17 @@ fn lsp_severity(severity: Severity) -> u8 {
 
 /// Derives a module path from a document URI.
 ///
-/// The single-document server resolves each file as a one-segment module named after
-/// its file stem (the last path component without extension), which is enough for the
-/// intra-document goto/references/rename this server provides. There is no
-/// cross-module resolution across files.
+/// A file of a Cargo package is the module its path below the package's `src/`
+/// names, as the compiler derives it; any other document is a one-segment
+/// module named after its file stem (the last path component without
+/// extension).
 fn module_path_of(uri: &str) -> Vec<String> {
+    if let Some(file) = file_of(uri)
+        && let Some(manifest) = viso_dsl::native_package::manifest_of(&file)
+        && let Some(root) = manifest.parent()
+    {
+        return viso_dsl::frontend::module_path(root, &file);
+    }
     let stem = uri
         .rsplit(['/', '\\'])
         .next()
@@ -755,6 +761,11 @@ fn module_path_of(uri: &str) -> Vec<String> {
 
 /// The manifest of the Cargo package the `file:` document `uri` belongs to.
 fn manifest_of(uri: &str) -> Option<PathBuf> {
+    viso_dsl::native_package::manifest_of(&file_of(uri)?)
+}
+
+/// The path the `file:` document `uri` names.
+fn file_of(uri: &str) -> Option<PathBuf> {
     let path = uri.strip_prefix("file://")?;
     let bytes = path.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -781,7 +792,7 @@ fn manifest_of(uri: &str) -> Option<PathBuf> {
         [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
         _ => &path,
     };
-    viso_dsl::native_package::manifest_of(Path::new(path))
+    Some(PathBuf::from(path))
 }
 
 #[cfg(test)]
