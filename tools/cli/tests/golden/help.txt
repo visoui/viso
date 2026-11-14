@@ -1642,13 +1642,14 @@ Usage: viso game [OPTIONS] <COMMAND>
 Examples:
   viso game bake                        # bake the package's scenes into levels
   viso game peek movement Player.score  # read a state of the running game
-  viso game replay movement             # replay the last seconds on the reloaded code
+  viso game fetch                       # fetch the asset packs into assets/packs/
 
 Commands:
   bake    Bake the package's scenes into levels: each `const` of type `Scene` into cells of `[world] cell_size`
   peek    Print a state of the running game as JSON
   record  Restart the running game's World and record the next stretch of play as an input tape
   replay  Run the last seconds of play again on the code running now, as a logic reload left it
+  fetch   Fetch the asset packs `[packs.<name>]` names into `assets/packs/`, each checked against its `sha256`
 
 Options:
   -h, --help  Print help
@@ -1767,6 +1768,34 @@ Arguments:
 Options:
       --seconds <S>  How many seconds of play to run again; all the game kept by default
   -h, --help         Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+$ viso game fetch --help
+Fetch the asset packs `[packs.<name>]` names into `assets/packs/`, each checked against its `sha256`
+
+Usage: viso game fetch [OPTIONS] [PACK]...
+
+Examples:
+  viso game fetch                 # every pack the manifest names
+  viso game fetch blocks --force  # one pack, unpacked again
+
+Arguments:
+  [PACK]...  Only the packs of these names; every pack by default
+
+Options:
+      --force  Unpack each pack again even when it is in place
+  -h, --help   Print help
 
 Global options:
       --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
