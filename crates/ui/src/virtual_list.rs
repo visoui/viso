@@ -1654,10 +1654,21 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
     bound
 }
 
-/// Detach a row's host from the canvas and park it for reuse.
+/// Detach a row's host from the canvas and park it for reuse. A focus or a
+/// focus scope inside the row leaves with it, so keys and the input method
+/// stop reaching a row nobody sees.
 fn park(store: &mut NodeStore, pool: &mut Vec<NodeId>, host: NodeId) {
     store.unpin(host);
+    let canvas = store.parent(host);
     store.arena_detach(host);
+    if store.focus_scope().is_some_and(|s| store.is_under(s, host)) {
+        store.set_focus_scope(None);
+    }
+    if crate::input::blur_node(store, host)
+        && let Some(canvas) = canvas
+    {
+        store.mark_dirty(canvas, DirtyClass::SEMANTICS);
+    }
     store.clear_row_offset(host);
     pool.push(host);
 }
@@ -2731,6 +2742,23 @@ mod tests {
         set_item_count(&mut h.lists, h.viewport, 10);
         h.frame();
         assert!(h.state().pool_len() > 0);
+    }
+
+    #[test]
+    fn a_parked_row_takes_its_focus_with_it() {
+        let mut h = ListHarness::new(100, 20.0, 0, 100.0);
+        h.frame();
+        let host = h.host_of(2).expect("row 2 is mounted");
+        let body = h.store.arena().first_child(host).expect("a row body");
+        h.store.set_focusable(body, true);
+        h.store.set_focused(Some(body));
+        h.store.set_focus_scope(Some(body));
+        set_item_count(&mut h.lists, h.viewport, 1);
+        h.frame();
+        assert_eq!(h.store.parent(host), None, "row 2's host is parked");
+        assert!(h.store.arena().is_live(body), "its body waits with it");
+        assert_eq!(h.store.focused(), None, "keys stop reaching the row");
+        assert_eq!(h.store.focus_scope(), None);
     }
 
     /// A 20-page column pager 300 tall, on Apple's coast.

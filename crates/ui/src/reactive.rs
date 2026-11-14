@@ -420,6 +420,9 @@ pub struct ComputedStore {
     /// Reused buffer of derivations to re-evaluate this wake, so a wake allocates
     /// nothing on the steady path.
     wake_scratch: Vec<ComputedId>,
+    /// Which slots `wake_scratch` holds, by slot index, so gathering dedups in
+    /// constant time.
+    wake_marks: Vec<bool>,
 }
 
 impl ComputedStore {
@@ -576,15 +579,24 @@ impl ComputedStore {
         // Gather the affected derivations into the reused scratch, deduplicating
         // so a derivation reading two changed states re-evaluates once.
         self.wake_scratch.clear();
+        self.wake_marks.resize(self.slots.len(), false);
         for &state in changed {
             let Some(deps) = self.dep_index.get(state.index() as usize) else {
                 continue;
             };
             for &c in deps {
-                if !self.wake_scratch.contains(&c) {
-                    self.wake_scratch.push(c);
+                let at = c.index as usize;
+                // An entry an earlier occupant of the state's slot left: the
+                // derivation read that state, not this one.
+                if self.wake_marks[at] || !self.slots[at].deps.contains(&state) {
+                    continue;
                 }
+                self.wake_marks[at] = true;
+                self.wake_scratch.push(c);
             }
+        }
+        for c in &self.wake_scratch {
+            self.wake_marks[c.index as usize] = false;
         }
 
         // Take the scratch out so `eval` can borrow `self` mutably; put it back
@@ -991,6 +1003,11 @@ impl EffectStore {
             let by_effects = self.last_writes.binary_search(&state.index()).is_ok();
             for i in 0..deps.len() {
                 let id = self.dep_index[state.index() as usize][i];
+                // An entry an earlier occupant of the state's slot left: the
+                // effect read that state, not this one.
+                if !self.slots[id.index as usize].deps.contains(&state) {
+                    continue;
+                }
                 if self.enqueue(id, by_effects) {
                     queued += 1;
                 }
@@ -1013,7 +1030,11 @@ impl EffectStore {
                     node: slot.node,
                     origin: slot.origin,
                 };
-                if slot.occupied && slot.generation == eff.generation && !out.contains(&effect) {
+                if slot.occupied
+                    && slot.generation == eff.generation
+                    && slot.deps.contains(&state)
+                    && !out.contains(&effect)
+                {
                     out.push(effect);
                 }
             }
@@ -1198,6 +1219,9 @@ pub struct SemanticProjector {
     /// Reused buffer of projections to re-run this wake, so a wake allocates
     /// nothing on the steady path.
     wake_scratch: Vec<ProjectId>,
+    /// Which slots `wake_scratch` holds, by slot index, so gathering dedups in
+    /// constant time.
+    wake_marks: Vec<bool>,
     /// Reused dependency cursor for the projection body's reads. Held here (rather
     /// than freshly constructed per `project`) so its backing `Vec` keeps its
     /// capacity across projections and wakes — the last piece that makes a
@@ -1351,15 +1375,23 @@ impl SemanticProjector {
         // Gather the affected projections into the reused scratch, deduplicating
         // so a projection reading two changed states re-runs once.
         self.wake_scratch.clear();
+        self.wake_marks.resize(self.slots.len(), false);
         for &state in changed {
             let Some(deps) = self.dep_index.get(state.index() as usize) else {
                 continue;
             };
             for &p in deps {
-                if !self.wake_scratch.contains(&p) {
-                    self.wake_scratch.push(p);
+                let at = p.index as usize;
+                // An entry an earlier occupant of the state's slot left.
+                if self.wake_marks[at] || !self.slots[at].deps.contains(&state) {
+                    continue;
                 }
+                self.wake_marks[at] = true;
+                self.wake_scratch.push(p);
             }
+        }
+        for p in &self.wake_scratch {
+            self.wake_marks[p.index as usize] = false;
         }
 
         // Take the scratch out so `project` can borrow `self` mutably; put it back
@@ -1751,6 +1783,37 @@ mod tests {
         states.take_pending(&mut changed);
         assert_eq!(wake_run(&mut effects, &changed, &mut states), 1);
         assert_eq!(*runs.borrow(), 2);
+    }
+
+    #[test]
+    fn a_state_reusing_a_freed_slot_wakes_none_of_its_readers() {
+        let mut states = StateStore::new();
+        let mut arena = NodeArena::new();
+        let mut effects = EffectStore::new();
+
+        let watched = state(&mut states, StateValue::Int(0));
+        let owner = node(&mut arena);
+        let runs = Rc::new(RefCell::new(0u32));
+        let runs_body = Rc::clone(&runs);
+        let e = effects.alloc(owner, move |cx| {
+            cx.get(watched);
+            *runs_body.borrow_mut() += 1;
+            None
+        });
+        assert!(effects.run(e, &mut states));
+
+        assert!(states.free(watched));
+        let successor = state(&mut states, StateValue::Int(0));
+        assert_eq!(successor.index(), watched.index(), "the slot is reused");
+        states.set(successor, StateValue::Int(1));
+        let mut changed = Vec::new();
+        states.take_pending(&mut changed);
+        assert_eq!(wake_run(&mut effects, &changed, &mut states), 0);
+        assert_eq!(
+            *runs.borrow(),
+            1,
+            "the effect read the freed state, not this one"
+        );
     }
 
     #[test]

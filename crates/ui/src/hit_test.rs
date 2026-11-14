@@ -95,7 +95,9 @@ impl HitTestTree {
         }
         let own = store.self_transform(root).then(&above);
         // The point in `root`'s layout space: moved back by the snapped
-        // displacement while nothing turns, as paint snaps it.
+        // displacement while nothing turns, as paint snaps it. A transform
+        // that collapses the node (a zero scale) leaves no point of the
+        // screen on it or its subtree.
         let p = if own.is_translation() {
             let t = store.snap_shift(own.translation());
             Vec2 {
@@ -103,7 +105,7 @@ impl HitTestTree {
                 y: py - t.y,
             }
         } else {
-            own.inverse().transform_point(Vec2 { x: px, y: py })
+            own.invert()?.transform_point(Vec2 { x: px, y: py })
         };
         // Nothing of the subtree is seen outside its reach, so a point there
         // misses the whole subtree. Prune without recursing.
@@ -714,5 +716,44 @@ mod tests {
         let mut whole = Vec::new();
         store.repaint(root, &mut whole);
         assert_eq!(out, whole);
+    }
+
+    #[test]
+    fn a_node_scaled_to_nothing_takes_no_point() {
+        let mut store = NodeStore::new();
+        let (root, inner) = {
+            let mut cx = BuildCx::new(&mut store);
+            let mut inner = None;
+            cx.flex(
+                FlexStyle {
+                    axis: Axis::Row,
+                    padding: Inset::all(20.0),
+                    size: Sizing::fixed(100.0, 100.0),
+                    style: BoxStyle::solid(SOLID),
+                    ..Default::default()
+                },
+                |cx| {
+                    inner = Some(cx.leaf(LeafStyle {
+                        size: Sizing::fixed(40.0, 40.0),
+                        style: BoxStyle::solid(SOLID),
+                    }));
+                },
+            );
+            (cx.root().unwrap(), inner.unwrap().id())
+        };
+        store.layout(root, SURFACE, &mut Vec::new());
+        assert_eq!(hit_test(&store, root, 30.0, 30.0), Some(inner));
+
+        store.set_scale(inner, 0.0);
+        assert_eq!(hit_test(&store, root, 30.0, 30.0), Some(root));
+        assert_eq!(hit_test(&store, root, 40.0, 40.0), Some(root), "its middle");
+
+        store.set_scale(inner, 1.0);
+        store.set_scale(root, 0.0);
+        assert_eq!(hit_test(&store, root, 30.0, 30.0), None, "nor its subtree");
+        assert_eq!(hit_test(&store, root, 50.0, 50.0), None);
+
+        store.set_scale(root, 1.0);
+        assert_eq!(hit_test(&store, root, 30.0, 30.0), Some(inner));
     }
 }
