@@ -206,7 +206,7 @@ fn toggle(
     cx: &mut EventCx<'_>,
 ) -> Option<(EventRoute, Value)> {
     let flips = match (cx.pointer(), cx.key()) {
-        (Some(p), _) => p.phase == PointerPhase::Up,
+        (Some(p), _) => p.phase == PointerPhase::Up && p.buttons.contains(PointerButtons::PRIMARY),
         (_, Some(k)) => activates(k),
         _ => cx.access() == Some(Access::Key),
     };

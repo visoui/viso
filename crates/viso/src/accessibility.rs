@@ -223,9 +223,11 @@ pub(crate) fn perform(
                     phase,
                 })
             };
+            // A release carries the buttons it lets go, as the scheduler
+            // gives every backend's: this one goes to the UI unnormalized.
             return Some([
                 pointer(PointerPhase::Down, PointerButtons::PRIMARY, 1.0),
-                pointer(PointerPhase::Up, PointerButtons::NONE, 0.0),
+                pointer(PointerPhase::Up, PointerButtons::PRIMARY, 0.0),
             ]);
         }
         AccessAction::Refresh => {
@@ -984,6 +986,11 @@ mod tests {
         assert_eq!(
             (down.phase, up.phase),
             (PointerPhase::Down, PointerPhase::Up)
+        );
+        assert_eq!(
+            (down.buttons, up.buttons),
+            (PointerButtons::PRIMARY.0, PointerButtons::PRIMARY.0),
+            "the release lets the primary button go, so controls take it as a click"
         );
         assert_eq!((down.x, down.y), (40.0, 20.0), "center, physical pixels");
 
