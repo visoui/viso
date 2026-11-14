@@ -115,6 +115,7 @@ impl Window {
         for pressed in [true, false] {
             let ev = KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed,
                 repeat: false,
                 modifiers: Modifiers::default(),

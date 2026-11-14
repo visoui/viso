@@ -101,6 +101,7 @@ impl Frame {
     fn key(&mut self, key: Key) {
         let ev = KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),

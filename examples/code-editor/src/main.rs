@@ -117,7 +117,7 @@ impl Application for Editor {
             } else {
                 k.modifiers.control
             };
-            if k.pressed && primary && k.key == Key::S {
+            if k.pressed && primary && k.shortcut_key() == Key::S {
                 if let (Some(path), Some(h)) = (&path, slot.borrow().as_ref()) {
                     match std::fs::write(path, h.text()) {
                         Ok(()) => eprintln!("saved {}", path.display()),

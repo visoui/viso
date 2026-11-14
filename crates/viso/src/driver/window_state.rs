@@ -1224,10 +1224,12 @@ impl WindowState {
         root: NodeId,
         key: AccessKey,
         code: viso_runtime::Key,
+        logical: Option<char>,
         modifiers: Modifiers,
     ) -> bool {
         let ev = KeyEvent {
             key: code,
+            logical,
             pressed: true,
             repeat: false,
             modifiers,

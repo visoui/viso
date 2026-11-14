@@ -162,6 +162,7 @@ fn key_from_evdev(code: u32) -> Option<KeyCode> {
         126 => K::LogoRight,
         127 => K::ContextMenu,
         158 => K::Back,
+        159 => K::Forward,
         163 => K::MediaTrackNext,
         164 => K::MediaPlayPause,
         165 => K::MediaTrackPrevious,
@@ -891,6 +892,8 @@ mod tests {
         assert_eq!(key_code(94), KeyCode::IntlBackslash);
         assert_eq!(key_code(191), KeyCode::F13);
         assert_eq!(key_code(8 + 464), KeyCode::Fn);
+        assert_eq!(key_code(8 + 158), KeyCode::Back);
+        assert_eq!(key_code(8 + 159), KeyCode::Forward);
         assert_eq!(key_code(8 + 250), KeyCode::Other(250));
     }
 

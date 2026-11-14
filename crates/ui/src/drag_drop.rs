@@ -1363,6 +1363,7 @@ mod tests {
         let key = |store: &mut NodeStore, key: Key| {
             store.drag_key(&KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

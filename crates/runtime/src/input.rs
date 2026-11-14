@@ -72,12 +72,23 @@ pub struct Modifiers {
 pub struct KeySample {
     /// The window the sample belongs to.
     pub window: WindowId,
+    /// The physical key.
     pub key: Key,
+    /// The character the key types in the active layout with no modifiers,
+    /// lowercased, if it types one.
+    pub logical: Option<char>,
     /// True on press, false on release.
     pub pressed: bool,
     /// True if this press is an OS auto-repeat.
     pub repeat: bool,
     pub modifiers: Modifiers,
+}
+
+impl KeySample {
+    /// The key as shortcuts read it: see [`Key::shortcut`].
+    pub fn shortcut_key(&self) -> Key {
+        self.key.shortcut(self.logical)
+    }
 }
 
 /// A scroll sample resolved to physical pixels (window-top-left origin), the

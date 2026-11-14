@@ -46,7 +46,7 @@ impl RustWidget for Viewport {
                         return;
                     }
                     let shortcut = key.modifiers.control || key.modifiers.logo;
-                    let command = match key.key {
+                    let command = match key.shortcut_key() {
                         Key::Z if shortcut => Command::Undo,
                         Key::Tab => Command::NextTool,
                         Key::BracketLeft => Command::Palette(-1),

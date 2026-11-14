@@ -230,6 +230,7 @@ mod tests {
             RawEvent::Key(RawKey {
                 window: WIN,
                 code,
+                logical: code.us_char(),
                 pressed,
                 repeat: false,
                 modifiers,

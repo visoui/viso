@@ -658,6 +658,7 @@ fn events(at: &Window<'_>, action: &Action) -> Result<Vec<RawEvent>, String> {
                 events.push(RawEvent::Key(RawKey {
                     window,
                     code,
+                    logical: code.us_char(),
                     pressed,
                     repeat: false,
                     modifiers,

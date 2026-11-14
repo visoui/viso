@@ -179,10 +179,14 @@ struct WindowState {
     /// reported once, as the scale change.
     dpi_changing: Cell<bool>,
     in_size_move: Cell<bool>,
+    /// The window is minimized: reported as not visible, so its frames skip
+    /// presenting, which a minimized window's swapchain would not pace.
+    minimized: Cell<bool>,
     buttons: Cell<PointerButtons>,
     tracking_leave: Cell<bool>,
-    /// The touch and pen contacts currently down, for capture-loss cancels.
-    contacts: RefCell<Vec<(u32, PointerKind)>>,
+    /// The touch and pen contacts currently down, with where each last was
+    /// in logical points, for capture-loss cancels.
+    contacts: RefCell<Vec<(u32, PointerKind, (f64, f64))>>,
     cursor: Cell<CursorIcon>,
     /// The mouse's pointer is locked to the window.
     locked: Cell<bool>,
@@ -214,6 +218,7 @@ impl WindowState {
             alive: Cell::new(true),
             dpi_changing: Cell::new(false),
             in_size_move: Cell::new(false),
+            minimized: Cell::new(false),
             buttons: Cell::new(PointerButtons::NONE),
             tracking_leave: Cell::new(false),
             contacts: RefCell::new(Vec::new()),
@@ -271,6 +276,17 @@ struct DriveGuard(Shared);
 impl Drop for DriveGuard {
     fn drop(&mut self) {
         self.0.borrow_mut().drive = None;
+    }
+}
+
+/// Restores `PumpQueue::handling` to what it was before a handler call.
+struct Handling<'a>(&'a Shared, bool);
+
+impl Drop for Handling<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.0.try_borrow_mut() {
+            q.handling = self.1;
+        }
     }
 }
 
@@ -334,16 +350,23 @@ fn deliver(
         _ => None,
     };
     let outer = std::mem::replace(&mut shared.borrow_mut().handling, true);
-    let flow = handler.handle(app, event);
+    let flow = {
+        // Puts `handling` back on unwind too: a panic the window procedure
+        // catches would otherwise leave every later drive refused.
+        let _handling = Handling(shared, outer);
+        handler.handle(app, event)
+    };
     let drag_out = {
         let mut q = shared.borrow_mut();
-        q.handling = outer;
         q.flow = Some(flow);
         if outer { None } else { q.drag_out.take() }
     };
     if let Some((window, drag)) = drag_out {
         // OLE runs the drag in its own loop, whose messages the procedure
-        // drives as usual: no handler is on the stack now.
+        // drives as usual: no handler is on the stack now. Delivered from
+        // the pump, no drive is installed, so lend this call's app and
+        // handler for the drag: a drop on one of the app's own windows is
+        // then answered while OLE asks.
         let state = shared
             .borrow()
             .windows
@@ -351,7 +374,15 @@ fn deliver(
             .find(|w| w.id == window)
             .cloned();
         if let Some(state) = state {
+            // The drive holds the only path to the app and handler until the
+            // guard clears it; this call touches neither meanwhile.
+            let lend = shared.borrow().drive.is_none();
+            let lent = lend.then(|| {
+                shared.borrow_mut().drive = Some(Drive::new(&mut *app, &mut *handler));
+                DriveGuard(shared.clone())
+            });
             let action = drop::drag_out(&state, &drag);
+            std::mem::drop(lent);
             state.push(RawEvent::DragEnded { window, action });
         }
     }

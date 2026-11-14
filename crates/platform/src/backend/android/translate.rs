@@ -152,6 +152,7 @@ pub(crate) fn key_code(code: i32) -> KeyCode {
         122 => K::Home,
         123 => K::End,
         124 => K::Insert,
+        125 => K::Forward,
         131..=142 => FUNCTION[index(131)],
         143 => K::NumLock,
         144..=153 => NUMPAD[index(144)],
@@ -171,6 +172,16 @@ pub(crate) fn key_code(code: i32) -> KeyCode {
         218 => K::Lang1,
         other => K::Other(other as u32),
     }
+}
+
+/// A key's logical key from its `KeyEvent.getUnicodeChar(0)`: none for 0
+/// and for a dead key, whose accent comes with `COMBINING_ACCENT`, the top
+/// bit, set.
+pub(crate) fn logical_key(unicode: i32) -> Option<char> {
+    u32::try_from(unicode)
+        .ok()
+        .and_then(char::from_u32)
+        .and_then(crate::event::logical_char)
 }
 
 /// `MotionEvent` action codes (the masked part of `getActionMasked()`).
@@ -325,8 +336,20 @@ mod tests {
         assert_eq!(key_code(67), KeyCode::Backspace);
         assert_eq!(key_code(112), KeyCode::Delete);
         assert_eq!(key_code(4), KeyCode::Back);
+        assert_eq!(key_code(125), KeyCode::Forward);
         assert_eq!(key_code(218), KeyCode::Lang1);
         assert_eq!(key_code(999), KeyCode::Other(999));
+    }
+
+    #[test]
+    fn base_characters_make_the_logical_key() {
+        assert_eq!(logical_key('z' as i32), Some('z'));
+        assert_eq!(logical_key('Z' as i32), Some('z'));
+        assert_eq!(logical_key('я' as i32), Some('я'));
+        assert_eq!(logical_key(0), None);
+        assert_eq!(logical_key('\n' as i32), None);
+        // A dead grave accent.
+        assert_eq!(logical_key(0x8000_0000_u32 as i32 | 0x300), None);
     }
 
     #[test]

@@ -270,12 +270,25 @@ pub use viso_runtime::{
 /// node, not by hit testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyEvent {
+    /// The physical key: what navigation and games match on.
     pub key: Key,
+    /// The character the key types in the active layout with no modifiers,
+    /// lowercased, if it types one.
+    pub logical: Option<char>,
     /// True on press, false on release.
     pub pressed: bool,
     /// True if this press is an OS auto-repeat.
     pub repeat: bool,
     pub modifiers: Modifiers,
+}
+
+impl KeyEvent {
+    /// The key as shortcuts read it: the letter or digit the layout types on
+    /// it, else the physical key (see [`Key::shortcut`]). Match shortcuts on
+    /// this, so Control+Z undoes on the key that types `z`.
+    pub fn shortcut_key(&self) -> Key {
+        self.key.shortcut(self.logical)
+    }
 }
 
 /// A normalized text event: an in-progress IME composition (preedit), a
@@ -1598,13 +1611,13 @@ pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<
         return Some(host);
     }
     // Pre-order walk (first_child, then next_sibling), collecting focusables in
-    // the tree's natural order and skipping disabled subtrees. A roving group
-    // is one stop: the focused member, else the one it lands on.
+    // the tree's natural order and skipping disabled and hidden subtrees. A
+    // roving group is one stop: the focused member, else the one it lands on.
     let old = store.focused();
     let mut order: Vec<NodeId> = Vec::new();
     let mut stack: Vec<NodeId> = vec![scope_root];
     while let Some(node) = stack.pop() {
-        if !store.enabled(node) {
+        if !store.enabled(node) || store.hidden(node) {
             continue;
         }
         if node != scope_root && store.is_roving(node) {
@@ -1653,13 +1666,14 @@ pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<
     Some(new)
 }
 
-/// The focusable, enabled nodes under roving group `group`, in tree order.
+/// The focusable, enabled, shown nodes under roving group `group`, in tree
+/// order.
 fn roving_members(store: &NodeStore, group: NodeId) -> Vec<NodeId> {
     let mut members = Vec::new();
     let mut stack: Vec<NodeId> = store.arena().children(group).collect();
     stack.reverse();
     while let Some(node) = stack.pop() {
-        if !store.enabled(node) {
+        if !store.enabled(node) || store.hidden(node) {
             continue;
         }
         if store.focusable(node) {
@@ -3586,6 +3600,27 @@ mod tests {
     }
 
     #[test]
+    fn focus_next_passes_over_a_hidden_node() {
+        let (mut store, root, [a, b, c]) = three_focusable_leaves();
+        store.set_hidden(b, true);
+        assert_eq!(focus_next(&mut store, root, true), Some(a));
+        assert_eq!(focus_next(&mut store, root, true), Some(c), "b is hidden");
+        assert_eq!(focus_next(&mut store, root, false), Some(a));
+        store.set_hidden(b, false);
+        assert_eq!(focus_next(&mut store, root, true), Some(b), "b shows again");
+    }
+
+    #[test]
+    fn hiding_a_focused_node_takes_its_focus() {
+        let (mut store, _root, [a, b, _]) = three_focusable_leaves();
+        assert!(focus_node(&mut store, b));
+        store.set_hidden(a, true);
+        assert_eq!(store.focused(), Some(b), "a sibling's hiding leaves it");
+        store.set_hidden(b, true);
+        assert_eq!(store.focused(), None, "keys stop reaching a hidden node");
+    }
+
+    #[test]
     fn focus_node_moves_focus_and_refuses_the_unfocusable() {
         let (mut store, root, [a, b, _]) = three_focusable_leaves();
         assert!(focus_node(&mut store, b));
@@ -4451,6 +4486,7 @@ mod tests {
     fn key(k: Key) -> KeyEvent {
         KeyEvent {
             key: k,
+            logical: k.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),

@@ -342,9 +342,11 @@ unsafe fn drain_and_drive(drive: Drive, shared: &Shared) {
     }
 }
 
-/// Hand one event to the handler, completing the clipboard handshakes: a
+/// Hand one event to the handler, completing the handshakes: a
 /// `CopyRequested` reply the handler filled is written to the pasteboard once
-/// the handler returns, and a `PasteRequested` reads the kinds it took.
+/// the handler returns, a `PasteRequested` reads the kinds it took, and an
+/// accepted `CloseRequested` closes its window (which reports
+/// `WindowClosed`).
 fn deliver(
     app: &mut dyn PlatformApp,
     handler: &mut dyn AppHandler,
@@ -354,10 +356,12 @@ fn deliver(
     enum After {
         Copy(ClipboardReply),
         Paste(WindowId, PasteReply),
+        Close(AcceptCell, WindowId),
     }
     let after = match &event {
         RawEvent::CopyRequested { reply, .. } => Some(After::Copy(reply.clone())),
         RawEvent::PasteRequested { window, reply } => Some(After::Paste(*window, reply.clone())),
+        RawEvent::CloseRequested { accept, window } => Some(After::Close(accept.clone(), *window)),
         _ => None,
     };
     let flow = handler.handle(app, event);
@@ -380,7 +384,10 @@ fn deliver(
                 }
             }
         }
-        None => {}
+        Some(After::Close(accept, window)) if accept.is_accepted() => {
+            app.close_window(window);
+        }
+        Some(After::Close(..)) | None => {}
     }
     flow
 }
@@ -1018,9 +1025,8 @@ impl PlatformApp for MacApp {
         // through this one enqueue keeps delivery deterministic and identical to
         // the headless backend. We do NOT set `should_exit` — closing one window
         // in a multi-window session must not terminate the pump; the scheduler's
-        // open-window gate owns the exit decision. (The Phase-1 `should_exit`
-        // shortcut in `windowShouldClose:` predates multi-window and is a
-        // single-window wart to revisit when native multi-window lands.)
+        // open-window gate owns the exit decision. A user's close button
+        // arrives here too, once the handler accepts its `CloseRequested`.
         let Some(pos) = self.windows.iter().position(|w| w.id == window) else {
             return; // Unknown id: no-op, matching headless.
         };
@@ -1324,23 +1330,22 @@ define_class!(
             let ivars = self.ivars();
             let window = ivars.window;
             let shared = ivars.shared.clone();
-            // AppKit demands a synchronous accept/deny, but Viso's handler runs
-            // later on the pump — so we cannot honor a veto here without
-            // deferring the actual close. Every close is accepted: enqueue
-            // the veto-handshake event (the app still sees it, its `accept`
-            // starts true and is not read back) followed by the WindowClosed
-            // the scheduler counts against open windows, then let AppKit close.
+            // AppKit asks for a synchronous answer, but the handler runs later
+            // on the pump: refuse AppKit's close and hand the app the
+            // handshake. If the handler leaves it accepted, `deliver` closes
+            // this one window through `close_window`, which reports
+            // `WindowClosed`; the other windows and the pump stay up.
             // catch_unwind: never let a Rust panic unwind through ObjC.
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                let mut q = shared.borrow_mut();
-                q.events.push_back(RawEvent::CloseRequested {
-                    window,
-                    accept: AcceptCell::new(),
-                });
-                q.events.push_back(RawEvent::WindowClosed { window });
-                q.should_exit = true;
+                shared
+                    .borrow_mut()
+                    .events
+                    .push_back(RawEvent::CloseRequested {
+                        window,
+                        accept: AcceptCell::new(),
+                    });
             }));
-            true
+            false
         }
 
         #[unsafe(method(windowWillStartLiveResize:))]
@@ -2335,6 +2340,7 @@ define_class!(
                     RawEvent::Key(RawKey {
                         window,
                         code,
+                        logical: None,
                         pressed,
                         repeat: false,
                         modifiers,
@@ -2414,7 +2420,7 @@ define_class!(
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
-            if !self.back_button(event, true) {
+            if !self.side_button(event, true) {
                 self.note_mouse(event);
                 self.pointer(event, PointerPhase::Down, PointerButtons::MIDDLE, true);
             }
@@ -2422,7 +2428,7 @@ define_class!(
 
         #[unsafe(method(otherMouseUp:))]
         fn other_mouse_up(&self, event: &NSEvent) {
-            if !self.back_button(event, false) {
+            if !self.side_button(event, false) {
                 self.pointer(event, PointerPhase::Up, PointerButtons::MIDDLE, false);
             }
         }
@@ -2510,18 +2516,18 @@ define_class!(
         fn key_down(&self, event: &NSEvent) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let ivars = self.ivars();
-                let code = keycode_of(event);
-                let modifiers = modifiers_of(event);
-                self.push(RawEvent::Key(RawKey {
+                let key = RawKey {
                     window: ivars.window,
-                    code,
+                    code: keycode_of(event),
+                    logical: logical_key_of(event),
                     pressed: true,
                     repeat: event.isARepeat(),
-                    modifiers,
-                }));
+                    modifiers: modifiers_of(event),
+                };
+                self.push(RawEvent::Key(key));
                 // Without an Edit menu no key equivalent claims Command-C/X/V,
                 // so the shortcut reaches the view and is handled here.
-                if let Some(shortcut) = clipboard_shortcut(code, modifiers) {
+                if let Some(shortcut) = clipboard_shortcut(key.shortcut_key(), key.modifiers) {
                     self.clipboard(shortcut);
                     return;
                 }
@@ -2543,6 +2549,7 @@ define_class!(
                 self.push(RawEvent::Key(RawKey {
                     window: ivars.window,
                     code: keycode_of(event),
+                    logical: logical_key_of(event),
                     pressed: false,
                     repeat: false,
                     modifiers: modifiers_of(event),
@@ -3024,15 +3031,19 @@ impl VisoContentView {
         true
     }
 
-    /// A mouse's back button (button 3) is the system back action, not a
-    /// pointer button: enqueue it as [`KeyCode::Back`]. Whether `event` was it.
-    fn back_button(&self, event: &NSEvent, pressed: bool) -> bool {
-        if event.buttonNumber() != 3 {
-            return false;
-        }
+    /// A mouse's back and forward buttons (buttons 3 and 4) are the system
+    /// back and forward actions, not pointer buttons: enqueue them as
+    /// [`KeyCode::Back`] and [`KeyCode::Forward`]. Whether `event` was one.
+    fn side_button(&self, event: &NSEvent, pressed: bool) -> bool {
+        let code = match event.buttonNumber() {
+            3 => KeyCode::Back,
+            4 => KeyCode::Forward,
+            _ => return false,
+        };
         self.push(RawEvent::Key(RawKey {
             window: self.ivars().window,
-            code: KeyCode::Back,
+            code,
+            logical: None,
             pressed,
             repeat: false,
             modifiers: modifiers_of(event),
@@ -3544,6 +3555,14 @@ fn modifiers_of(event: &NSEvent) -> Modifiers {
 /// `Other(scancode)` so higher layers can still route them.
 fn keycode_of(event: &NSEvent) -> KeyCode {
     keycode_from_scancode(event.keyCode())
+}
+
+/// The character a key-down or key-up event's key types in the active
+/// layout, every modifier but Shift ignored: its logical key. AppKit raises
+/// for any other kind of event, so modifier changes report none.
+fn logical_key_of(event: &NSEvent) -> Option<char> {
+    let chars = event.charactersIgnoringModifiers()?;
+    crate::event::logical_of(&chars.to_string())
 }
 
 fn keycode_from_scancode(scancode: u16) -> KeyCode {

@@ -98,7 +98,8 @@ pub fn field_key_in(k: &KeyEvent, multiline: bool, apple: bool) -> Option<FieldK
     let emacs = apple && m.control && !m.logo && !m.alt;
     let to = |motion| Some(FieldKey::Edit(EditIntent::Move { motion, extend }));
     let edit = |intent| Some(FieldKey::Edit(intent));
-    match k.key {
+    // Letters follow the layout; the keys that type nothing stay physical.
+    match k.shortcut_key() {
         Key::Left if word => to(Motion::WordLeft),
         Key::Right if word => to(Motion::WordRight),
         Key::Left if far => to(Motion::LineStart),
@@ -384,6 +385,7 @@ mod tests {
     fn press(key: Key, modifiers: Modifiers) -> KeyEvent {
         KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers,
@@ -473,6 +475,36 @@ mod tests {
         assert_eq!(key(Key::A, CTRL), edit(EditIntent::SelectAll));
         assert_eq!(key(Key::Y, CTRL), edit(EditIntent::Redo));
         assert_eq!(key(Key::A, CMD), None);
+    }
+
+    #[test]
+    fn editing_shortcuts_follow_the_layout_and_arrows_stay_physical() {
+        let typed = |k, logical, m| KeyEvent {
+            logical: Some(logical),
+            ..press(k, m)
+        };
+        let key = |ev: KeyEvent, apple| field_key_in(&ev, false, apple);
+        // German QWERTZ: the key at US Y types z, the one at US Z types y.
+        assert_eq!(key(typed(Key::Y, 'z', CTRL), false), edit(EditIntent::Undo));
+        assert_eq!(key(typed(Key::Z, 'y', CTRL), false), edit(EditIntent::Redo));
+        assert_eq!(key(typed(Key::Y, 'z', CMD), true), edit(EditIntent::Undo));
+        // French AZERTY: the key at US Q types a.
+        assert_eq!(
+            key(typed(Key::Q, 'a', CTRL), false),
+            edit(EditIntent::SelectAll)
+        );
+        // Russian: no Latin letter, so the US position.
+        assert_eq!(key(typed(Key::Z, 'я', CTRL), false), edit(EditIntent::Undo));
+        assert_eq!(
+            key(
+                KeyEvent {
+                    logical: None,
+                    ..press(Key::Left, CTRL)
+                },
+                false
+            ),
+            moves(Motion::WordLeft, false)
+        );
     }
 
     #[test]

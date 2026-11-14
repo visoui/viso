@@ -390,7 +390,8 @@ impl Pump {
 
     /// Route a key transition: accelerators first, then the key event, then
     /// the clipboard gesture it spells. `base` is the unshifted character
-    /// the key prints, for character accelerators.
+    /// the key prints, for character accelerators and as the key's logical
+    /// key.
     pub(crate) fn key(
         &mut self,
         window: WindowId,
@@ -406,14 +407,16 @@ impl Pump {
                 chore: self.menu_action(window, action),
             };
         }
-        self.push(RawEvent::Key(RawKey {
+        let key = RawKey {
             window,
             code,
+            logical: base.and_then(crate::event::logical_char),
             pressed,
             repeat,
             modifiers,
-        }));
-        let chore = match clipboard_shortcut(code, modifiers).filter(|_| pressed) {
+        };
+        self.push(RawEvent::Key(key));
+        let chore = match clipboard_shortcut(key.shortcut_key(), modifiers).filter(|_| pressed) {
             Some(ClipboardShortcut::Copy) => self.copy(window, false),
             Some(ClipboardShortcut::Cut) => self.copy(window, true),
             Some(ClipboardShortcut::Paste) => self.paste(window),

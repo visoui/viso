@@ -213,6 +213,7 @@ fn key_text_and_ime_preedit_each_reach_the_driver() {
         RawEvent::Key(RawKey {
             window: WindowId(1),
             code: KeyCode::Enter,
+            logical: KeyCode::Enter.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),

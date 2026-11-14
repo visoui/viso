@@ -73,6 +73,7 @@ impl Mounted {
         focus_node(&mut self.store, node);
         let ev = KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Default::default(),

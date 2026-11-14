@@ -10,7 +10,7 @@
 
     <uses-sdk android:minSdkVersion="{min_sdk}" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.vulkan.version"
-        android:version="0x400003" android:required="true" />
+        android:version="0x400003" android:required="false" />
     {permissions}
 
     <application

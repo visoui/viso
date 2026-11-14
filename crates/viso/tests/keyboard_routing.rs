@@ -40,6 +40,7 @@ const SOLID: Rgba = Rgba {
 fn key(k: Key) -> KeyEvent {
     KeyEvent {
         key: k,
+        logical: k.us_char(),
         pressed: true,
         repeat: false,
         modifiers: Modifiers::default(),

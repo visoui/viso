@@ -82,6 +82,7 @@ fn key(code: Key, shift: bool) -> [RawEvent; 2] {
         RawEvent::Key(RawKey {
             window: WIN,
             code,
+            logical: code.us_char(),
             pressed,
             repeat: false,
             modifiers: RawModifiers {

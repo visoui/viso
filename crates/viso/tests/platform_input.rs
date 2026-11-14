@@ -119,6 +119,7 @@ fn select_all() -> RawEvent {
     RawEvent::Key(RawKey {
         window: WIN,
         code: KeyCode::Home,
+        logical: KeyCode::Home.us_char(),
         pressed: true,
         repeat: false,
         modifiers: RawModifiers {

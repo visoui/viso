@@ -409,7 +409,7 @@ fn press(grid: &Grid, ev: &mut EventCx<'_>, k: KeyEvent) -> bool {
         _ => -1,
     };
     let first_row = usize::from(rows > 0);
-    match k.key {
+    match k.shortcut_key() {
         Key::Left | Key::Right if row == 0 && primary && m.shift => {
             let to = place.saturating_add_signed(toward(k.key)).min(last);
             if to != place {

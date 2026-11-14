@@ -1685,15 +1685,13 @@ impl X11 {
             }
             return;
         }
-        if e.detail == input::BACK_BUTTON {
-            self.pump.key(
-                id,
-                crate::event::KeyCode::Back,
-                None,
-                modifiers,
-                pressed,
-                false,
-            );
+        let side = match e.detail {
+            input::BACK_BUTTON => Some(crate::event::KeyCode::Back),
+            input::FORWARD_BUTTON => Some(crate::event::KeyCode::Forward),
+            _ => None,
+        };
+        if let Some(code) = side {
+            self.pump.key(id, code, None, modifiers, pressed, false);
             return;
         }
         let button = input::button(e.detail);

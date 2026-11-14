@@ -400,7 +400,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 // Alt and a letter or digit, and F10, reach the access keys
                 // and the menu bar when the focused node's handlers leave them.
                 let access_key = access
-                    .then(|| access_key_of(k.key, modifiers))
+                    .then(|| access_key_of(k.shortcut_key(), modifiers))
                     .flatten()
                     .filter(|_| k.pressed && !k.repeat);
                 let menu_key = ws.drawn_menu.key(&mut ws.states, k.key, k.pressed);
@@ -423,6 +423,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // that takes the keys.
                     let ev = KeyEvent {
                         key: k.key,
+                        logical: k.logical,
                         pressed: k.pressed,
                         repeat: k.repeat,
                         modifiers,
@@ -483,7 +484,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         &target,
                     );
                 } else if let Some(key) = access_key
-                    && ws.route_access_key(root, key, k.key, modifiers)
+                    && ws.route_access_key(root, key, k.key, k.logical, modifiers)
                 {
                     // The focused node's handlers, an access key or the menu
                     // bar took it.
@@ -508,6 +509,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         if !took {
                             let ev = KeyEvent {
                                 key: k.key,
+                                logical: k.logical,
                                 pressed: k.pressed,
                                 repeat: k.repeat,
                                 modifiers,
@@ -530,6 +532,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 } else {
                     let ev = KeyEvent {
                         key: k.key,
+                        logical: k.logical,
                         pressed: k.pressed,
                         repeat: k.repeat,
                         modifiers,
@@ -633,12 +636,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // Another focused control copies as its shortcut asks:
                     // what it hands the clipboard answers the platform.
                     let apple = viso_ui::primary_is_logo();
+                    let key = if c.cut {
+                        viso_runtime::Key::X
+                    } else {
+                        viso_runtime::Key::C
+                    };
                     let ev = KeyEvent {
-                        key: if c.cut {
-                            viso_runtime::Key::X
-                        } else {
-                            viso_runtime::Key::C
-                        },
+                        key,
+                        logical: key.us_char(),
                         pressed: true,
                         repeat: false,
                         modifiers: Modifiers {

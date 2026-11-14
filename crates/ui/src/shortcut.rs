@@ -5,7 +5,9 @@
 //! chain lets through is offered to the shortcuts in turn — first those whose
 //! parent lies on the focus chain, nearest the focus first, then those of the
 //! whole window — and the first whose key handler stops it takes it; that
-//! handler decides whether the key is its chord. While the focus takes text,
+//! handler decides whether the key is its chord, read from
+//! [`KeyEvent::shortcut_key`](crate::KeyEvent::shortcut_key) so it follows
+//! the keyboard layout. While the focus takes text,
 //! a key held with no Control, Alt or Command is the text's, and no shortcut
 //! hears it.
 //!
@@ -203,6 +205,7 @@ mod tests {
         }
         let event = KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers,

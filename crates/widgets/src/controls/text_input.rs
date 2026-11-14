@@ -454,6 +454,7 @@ mod tests {
     fn key_ev(key: Key, pressed: bool, shift: bool) -> KeyEvent {
         KeyEvent {
             key,
+            logical: key.us_char(),
             pressed,
             repeat: false,
             modifiers: Modifiers {

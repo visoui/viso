@@ -61,8 +61,15 @@ pub(super) fn write(data: ClipboardData) {
                 let Some(png) = image.png() else {
                     return;
                 };
-                *ENCODED.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some((change, pending, png.to_vec()));
+                {
+                    // An older copy that finished later must not take the
+                    // slot from a newer one still waiting for the main thread.
+                    let mut slot = ENCODED.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.as_ref().is_some_and(|(newer, ..)| *newer > change) {
+                        return;
+                    }
+                    *slot = Some((change, pending, png.to_vec()));
+                }
                 super::super::main_queue::post_to_main(encoded);
             });
         drop(spawned);

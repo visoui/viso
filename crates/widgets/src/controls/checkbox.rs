@@ -281,6 +281,7 @@ mod tests {
     fn key_ev(key: Key, pressed: bool, repeat: bool) -> KeyEvent {
         KeyEvent {
             key,
+            logical: key.us_char(),
             pressed,
             repeat,
             modifiers: Modifiers::default(),

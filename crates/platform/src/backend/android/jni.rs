@@ -119,52 +119,52 @@ unsafe fn check(env: *mut JNIEnv) -> bool {
 }
 
 /// Call a `void` method of the activity from the (attached) loop thread.
+///
+/// The activity is reached through [`with_activity`]'s local reference: a
+/// recreated activity deletes the old global one on the UI thread, which
+/// may happen while this thread calls.
 fn call_void(method: impl FnOnce(&Methods) -> Global<jmethodID>, args: &[jvalue]) {
-    let (Some(java), Some(env)) = (JAVA.get(), env()) else {
+    let Some(java) = JAVA.get() else {
         return;
     };
-    let activity = java.activity.lock().unwrap_or_else(|e| e.into_inner()).0;
-    if activity.is_null() {
-        return;
-    }
     let id = method(&java.methods).0;
-    // SAFETY: `activity` is a live global reference to a `VisoActivity`,
-    // `id` one of its methods, and `args` matches that method's signature
-    // (each caller below passes the arguments its Java declaration takes).
-    unsafe {
-        env_call!(env, CallVoidMethodA, activity, id, args.as_ptr());
-        check(env);
-    }
+    with_activity(|env, activity| {
+        // SAFETY: `activity` is a live local reference to a `VisoActivity`,
+        // `id` one of its methods, and `args` matches that method's
+        // signature (each caller below passes the arguments its Java
+        // declaration takes).
+        unsafe {
+            env_call!(env, CallVoidMethodA, activity, id, args.as_ptr());
+            check(env);
+        }
+    });
 }
 
 /// Call `f` on the (attached) loop thread with its environment and the
 /// activity's host view, a local reference deleted afterwards.
 pub(super) fn with_host_view<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R> {
-    let (Some(java), Some(env)) = (JAVA.get(), env()) else {
-        return None;
-    };
-    let activity = java.activity.lock().unwrap_or_else(|e| e.into_inner()).0;
-    if activity.is_null() {
-        return None;
-    }
-    // SAFETY: `activity` is a live global reference to a `VisoActivity` and
-    // `host_view` its no-argument `hostView` method; the returned local
-    // reference is deleted once `f` is done with it.
-    unsafe {
-        let view = env_call!(
-            env,
-            CallObjectMethodA,
-            activity,
-            java.methods.host_view.0,
-            ptr::null()
-        );
-        if !check(env) || view.is_null() {
-            return None;
+    let java = JAVA.get()?;
+    with_activity(|env, activity| {
+        // SAFETY: `activity` is a live local reference to a `VisoActivity`
+        // and `host_view` its no-argument `hostView` method; the returned
+        // local reference is deleted once `f` is done with it.
+        unsafe {
+            let view = env_call!(
+                env,
+                CallObjectMethodA,
+                activity,
+                java.methods.host_view.0,
+                ptr::null()
+            );
+            if !check(env) || view.is_null() {
+                return None;
+            }
+            let result = f(env, view);
+            env_call!(env, DeleteLocalRef, view);
+            Some(result)
         }
-        let result = f(env, view);
-        env_call!(env, DeleteLocalRef, view);
-        Some(result)
-    }
+    })
+    .flatten()
 }
 
 /// Call `f` on a thread attached to the VM with its environment and the
@@ -491,25 +491,24 @@ pub(super) fn set_clipboard(
 /// answer paste `id` through `nativePaste`; `false` if it could not be
 /// asked.
 pub(super) fn request_clipboard(image: bool, id: i64) -> bool {
-    let (Some(java), Some(env)) = (JAVA.get(), env()) else {
+    let Some(java) = JAVA.get() else {
         return false;
     };
-    let activity = java.activity.lock().unwrap_or_else(|e| e.into_inner()).0;
-    if activity.is_null() {
-        return false;
-    }
-    // SAFETY: as in `call_void`; `requestClipboard(boolean, long)` takes
-    // these two arguments.
-    unsafe {
-        env_call!(
-            env,
-            CallVoidMethodA,
-            activity,
-            java.methods.request_clipboard.0,
-            [jvalue { z: image }, jvalue { j: id }].as_ptr()
-        );
-        check(env)
-    }
+    with_activity(|env, activity| {
+        // SAFETY: as in `call_void`; `requestClipboard(boolean, long)` takes
+        // these two arguments.
+        unsafe {
+            env_call!(
+                env,
+                CallVoidMethodA,
+                activity,
+                java.methods.request_clipboard.0,
+                [jvalue { z: image }, jvalue { j: id }].as_ptr()
+            );
+            check(env)
+        }
+    })
+    .unwrap_or(false)
 }
 
 pub(super) fn finish() {
@@ -523,31 +522,30 @@ pub(super) fn start_gamepads() {
 
 /// Shakes input device `id`; whether it has a motor.
 pub(super) fn rumble_gamepad(id: i32, strong: f32, weak: f32, ms: i32) -> bool {
-    let (Some(java), Some(env)) = (JAVA.get(), env()) else {
+    let Some(java) = JAVA.get() else {
         return false;
     };
-    let activity = java.activity.lock().unwrap_or_else(|e| e.into_inner()).0;
-    if activity.is_null() {
-        return false;
-    }
     let args = [
         jvalue { i: id },
         jvalue { f: strong },
         jvalue { f: weak },
         jvalue { i: ms },
     ];
-    // SAFETY: as in `call_void`; `rumbleGamepad(int, float, float, int)`
-    // returns a boolean.
-    unsafe {
-        let shook = env_call!(
-            env,
-            CallBooleanMethodA,
-            activity,
-            java.methods.rumble_gamepad.0,
-            args.as_ptr()
-        );
-        check(env) && shook
-    }
+    with_activity(|env, activity| {
+        // SAFETY: as in `call_void`; `rumbleGamepad(int, float, float, int)`
+        // returns a boolean.
+        unsafe {
+            let shook = env_call!(
+                env,
+                CallBooleanMethodA,
+                activity,
+                java.methods.rumble_gamepad.0,
+                args.as_ptr()
+            );
+            check(env) && shook
+        }
+    })
+    .unwrap_or(false)
 }
 
 /// Run `f` with `text` as a Java string local reference.
@@ -778,7 +776,7 @@ unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
         ),
         (
             c"nativeKey",
-            c"(IZZILjava/lang/String;)V",
+            c"(IZZIILjava/lang/String;)V",
             native_key as *mut c_void,
         ),
         (
@@ -1093,6 +1091,7 @@ extern "system" fn native_key(
     pressed: jboolean,
     repeat: jboolean,
     meta: jint,
+    base: jint,
     text: jstring,
 ) {
     // SAFETY: `text` is a live string or null.
@@ -1102,6 +1101,7 @@ extern "system" fn native_key(
         pressed,
         repeat,
         meta,
+        base,
         text,
     });
 }

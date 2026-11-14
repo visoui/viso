@@ -85,7 +85,7 @@ pub fn command_for(k: &KeyEvent, apple: bool) -> Option<Command> {
     let cmd_alt = primary && m.alt && !other;
     let alt = m.alt && !primary && !other;
     use Command as C;
-    let command = match k.key {
+    let command = match k.shortcut_key() {
         Key::Tab if plain && m.shift => C::Outdent,
         Key::Tab if plain => C::Tab,
         Key::Escape if plain && !m.shift => C::Escape,
@@ -150,6 +150,7 @@ mod tests {
     fn press(key: Key, m: Modifiers) -> KeyEvent {
         KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers: m,

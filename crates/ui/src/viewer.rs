@@ -942,7 +942,7 @@ impl NodeStore {
             return false;
         }
         let page = self.bounds(node).h * PAGE_SHARE;
-        let by = match ev.key {
+        let by = match ev.shortcut_key() {
             Key::Equal => {
                 return self.key_move(
                     node,
@@ -1408,6 +1408,7 @@ mod tests {
                 root,
                 &KeyEvent {
                     key,
+                    logical: key.us_char(),
                     pressed: true,
                     repeat: false,
                     modifiers: Modifiers::default(),

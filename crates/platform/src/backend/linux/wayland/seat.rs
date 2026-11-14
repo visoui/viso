@@ -49,6 +49,8 @@ const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 /// A mouse's back button: the system back action.
 const BTN_SIDE: u32 = 0x113;
+/// A mouse's forward button: the system forward action.
+const BTN_EXTRA: u32 = 0x114;
 
 /// Touch points get ids of their own, apart from the mouse.
 const TOUCH_BIT: u64 = 1 << 32;
@@ -544,17 +546,17 @@ impl Seat {
                 state: button_state,
             } => {
                 self.last_serial = serial;
-                if button == BTN_SIDE {
+                let side = match button {
+                    BTN_SIDE => Some(crate::event::KeyCode::Back),
+                    BTN_EXTRA => Some(crate::event::KeyCode::Forward),
+                    _ => None,
+                };
+                if let Some(code) = side {
                     let pressed = known(button_state) == Some(wl_pointer::ButtonState::Pressed);
                     if let Some(window) = p.focus {
-                        state.pump.key(
-                            window,
-                            crate::event::KeyCode::Back,
-                            None,
-                            modifiers,
-                            pressed,
-                            false,
-                        );
+                        state
+                            .pump
+                            .key(window, code, None, modifiers, pressed, false);
                     }
                     return;
                 }

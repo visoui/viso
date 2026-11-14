@@ -166,6 +166,7 @@ fn bench_file_tree(c: &mut Criterion) {
 fn down_key() -> viso_ui::KeyEvent {
     viso_ui::KeyEvent {
         key: viso_ui::Key::Down,
+        logical: viso_ui::Key::Down.us_char(),
         pressed: true,
         repeat: false,
         modifiers: viso_ui::Modifiers::default(),

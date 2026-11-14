@@ -14,8 +14,8 @@ use ::windows::Win32::UI::Input::Ime::{
     NI_COMPOSITIONSTR,
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ReleaseCapture, SetCapture, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use ::windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, GetPointerPenInfo, GetPointerTouchInfo, POINTER_INFO, POINTER_PEN_INFO,
@@ -26,14 +26,15 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     PBT_APMPOWERSTATUSCHANGE, PT_PEN, PT_TOUCH, PostMessageW, SW_MINIMIZE, SWP_NOACTIVATE,
     SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CAPTURECHANGED,
     WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DESTROYCLIPBOARD, WM_DPICHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE,
-    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RENDERALLFORMATS, WM_RENDERFORMAT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_THEMECHANGED, WM_TIMER, WM_UNICHAR, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_POINTERCAPTURECHANGED,
+    WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED,
+    WM_TIMER, WM_UNICHAR, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use super::translate::{self, MenuAction};
@@ -49,9 +50,12 @@ use crate::{InputKind, Instant, TextEntry};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const SIZE_MINIMIZED: usize = 1;
+/// `WM_MENUCHAR`'s answer that closes the menu instead of beeping.
+const MNC_CLOSE: isize = 1;
 const UNICODE_NOCHAR: usize = 0xFFFF;
 const VK_PROCESSKEY: u16 = 0xE5;
 const XBUTTON1: usize = 1;
+const XBUTTON2: usize = 2;
 /// The timer that keeps frames flowing while a modal size/move loop owns
 /// the thread.
 const MODAL_TIMER: usize = 1;
@@ -160,7 +164,14 @@ fn handle(
             None
         }
         WM_SIZE => {
-            if wparam.0 == SIZE_MINIMIZED {
+            let minimized = wparam.0 == SIZE_MINIMIZED;
+            if state.minimized.replace(minimized) != minimized && state.ready.get() {
+                state.push(RawEvent::WindowVisible {
+                    window: id,
+                    visible: !minimized,
+                });
+            }
+            if minimized {
                 return Some(LRESULT(0));
             }
             let v = lparam.0 as usize;
@@ -228,6 +239,23 @@ fn handle(
             let _ = unsafe { KillTimer(Some(hwnd), MODAL_TIMER) };
             None
         }
+        // A menu's modal loop (the menu bar, the window menu a tapped Alt
+        // opens) owns the thread like a size/move loop: the same timer
+        // keeps frames and timers running until it ends.
+        WM_ENTERMENULOOP => {
+            // SAFETY: a timer on our own live window, killed on exit.
+            unsafe { SetTimer(Some(hwnd), MODAL_TIMER, MODAL_TICK_MS, None) };
+            None
+        }
+        WM_EXITMENULOOP => {
+            if !state.in_size_move.get() {
+                // SAFETY: the timer set on entry.
+                let _ = unsafe { KillTimer(Some(hwnd), MODAL_TIMER) };
+            }
+            None
+        }
+        // An Alt shortcut no menu mnemonic takes: no beep.
+        WM_MENUCHAR => Some(LRESULT(MNC_CLOSE << 16)),
         WM_TIMER if wparam.0 == MODAL_TIMER => {
             modal_tick(state);
             Some(LRESULT(0))
@@ -321,10 +349,16 @@ fn handle(
             Some(LRESULT(0))
         }
         WM_XBUTTONDOWN | WM_XBUTTONUP => {
-            if usize::from(hiword(wparam.0)) == XBUTTON1 {
+            let code = match usize::from(hiword(wparam.0)) {
+                XBUTTON1 => Some(KeyCode::Back),
+                XBUTTON2 => Some(KeyCode::Forward),
+                _ => None,
+            };
+            if let Some(code) = code {
                 state.push(RawEvent::Key(RawKey {
                     window: id,
-                    code: KeyCode::Back,
+                    code,
+                    logical: None,
                     pressed: msg == WM_XBUTTONDOWN,
                     repeat: false,
                     modifiers: modifiers(),
@@ -400,15 +434,21 @@ fn handle(
             let scan = ((bits >> 16) & 0xFF) as u32;
             let extended = bits & (1 << 24) != 0;
             if let Some(code) = translate::key_code(scan, extended, vk) {
-                let mods = modifiers();
-                state.push(RawEvent::Key(RawKey {
+                // SAFETY: `MapVirtualKeyW` reads the thread's keyboard layout;
+                // no pointers.
+                let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
+                let key = RawKey {
                     window: id,
                     code,
+                    logical: translate::logical_key(mapped),
                     pressed,
                     repeat: pressed && bits & (1 << 30) != 0,
-                    modifiers: mods,
-                }));
-                if pressed && let Some(shortcut) = clipboard_shortcut(code, mods) {
+                    modifiers: modifiers(),
+                };
+                state.push(RawEvent::Key(key));
+                if pressed
+                    && let Some(shortcut) = clipboard_shortcut(key.shortcut_key(), key.modifiers)
+                {
                     clipboard(state, shortcut);
                 }
             }
@@ -612,14 +652,6 @@ fn pointer(state: &WindowState, hwnd: HWND, msg: u32, wparam: WPARAM) -> Option<
             _ => PointerPhase::Moved,
         }
     };
-    {
-        let mut contacts = state.contacts.borrow_mut();
-        match phase {
-            PointerPhase::Down => contacts.push((win32_id, kind)),
-            PointerPhase::Up | PointerPhase::Cancel => contacts.retain(|c| c.0 != win32_id),
-            _ => {}
-        }
-    }
     let mut buttons = PointerButtons::NONE;
     if in_contact {
         buttons = PointerButtons(buttons.0 | PointerButtons::PRIMARY.0);
@@ -631,6 +663,18 @@ fn pointer(state: &WindowState, hwnd: HWND, msg: u32, wparam: WPARAM) -> Option<
     // SAFETY: converting a screen point for our own live window.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
     let (x, y) = state.logical_point(pt.x, pt.y);
+    {
+        let mut contacts = state.contacts.borrow_mut();
+        match phase {
+            PointerPhase::Down => contacts.push((win32_id, kind, (x, y))),
+            PointerPhase::Up | PointerPhase::Cancel => contacts.retain(|c| c.0 != win32_id),
+            _ => {
+                if let Some(contact) = contacts.iter_mut().find(|c| c.0 == win32_id) {
+                    contact.2 = (x, y);
+                }
+            }
+        }
+    }
     state.push(RawEvent::Pointer(RawPointer {
         window: state.id,
         pointer,
@@ -646,14 +690,13 @@ fn pointer(state: &WindowState, hwnd: HWND, msg: u32, wparam: WPARAM) -> Option<
 }
 
 fn cancel_contact(state: &WindowState, win32_id: u32, pointer: PointerId) {
-    let kind = {
+    let (_, kind, (x, y)) = {
         let mut contacts = state.contacts.borrow_mut();
         let Some(i) = contacts.iter().position(|c| c.0 == win32_id) else {
             return;
         };
-        contacts.remove(i).1
+        contacts.remove(i)
     };
-    let (x, y) = state.last_mouse.get();
     state.push(RawEvent::Pointer(RawPointer {
         window: state.id,
         pointer,

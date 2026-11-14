@@ -1427,6 +1427,18 @@ impl NodeStore {
     /// Where a point of the screen falls in `id`'s box: from its top-left
     /// corner, along its own axes as layout laid them, before any turn.
     pub fn to_local(&self, id: NodeId, x: f32, y: f32) -> Vec2 {
+        self.try_to_local(id, x, y).unwrap_or_else(|| {
+            let bounds = self.bounds[self.arena.slot(id)];
+            Vec2 {
+                x: x - bounds.x,
+                y: y - bounds.y,
+            }
+        })
+    }
+
+    /// [`to_local`](Self::to_local), or `None` when `id` is scaled to
+    /// nothing: no point of the screen falls in its box then.
+    pub fn try_to_local(&self, id: NodeId, x: f32, y: f32) -> Option<Vec2> {
         let bounds = self.bounds[self.arena.slot(id)];
         let at = self.world_transform(id);
         let p = if at.is_translation() {
@@ -1436,12 +1448,12 @@ impl NodeStore {
                 y: y - t.y,
             }
         } else {
-            at.inverse().transform_point(Vec2 { x, y })
+            at.invert()?.transform_point(Vec2 { x, y })
         };
-        Vec2 {
+        Some(Vec2 {
             x: p.x - bounds.x,
             y: p.y - bounds.y,
-        }
+        })
     }
 
     /// Where `id`'s subtree is seen and hit, before `id`'s own translate: its
@@ -5051,6 +5063,10 @@ impl NodeStore {
     /// marks the node MEASURE | LAYOUT | PAINT | SEMANTICS dirty and its parent's
     /// children changed; the parent re-places its children and repaints. Flipping the flag needs no structural
     /// rebuild — every panel is built once and shown or hidden on demand.
+    ///
+    /// Hiding takes the focus and the press from a node in the subtree, so
+    /// keys and activation stop reaching a control nobody sees; a focus trap
+    /// let go afterwards still gives its focus back.
     pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
         if !self.arena.is_live(id) {
             return;
@@ -5061,6 +5077,17 @@ impl NodeStore {
         }
         flags.set(NodeFlags::HIDDEN, hidden);
         self.shown_changed(id);
+        if !hidden {
+            return;
+        }
+        crate::input::blur_node(self, id);
+        if self
+            .interaction_states
+            .pressed()
+            .is_some_and(|p| self.is_under(p, id))
+        {
+            self.set_pressed(None);
+        }
     }
 
     /// Node `id` entered or left layout, paint and the semantics tree: its
@@ -11775,6 +11802,7 @@ mod tests {
         {
             let key = KeyEvent {
                 key: Key::Enter,
+                logical: Key::Enter.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

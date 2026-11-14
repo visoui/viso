@@ -163,6 +163,7 @@ fn physical(code: &str) -> Option<KeyCode> {
         "MediaTrackNext" => K::MediaTrackNext,
         "MediaTrackPrevious" => K::MediaTrackPrevious,
         "BrowserBack" => K::Back,
+        "BrowserForward" => K::Forward,
         _ => return None,
     })
 }
@@ -335,7 +336,8 @@ pub(crate) fn keyboard_inset(layout: f64, visual: f64, offset_top: f64) -> f64 {
 /// nothing. Clipboard shortcuts are left alone so the browser's `copy`,
 /// `cut` and `paste` events fire with clipboard access, and so is typing,
 /// AltGr (Control and Alt together) included, so text still reaches the
-/// input element.
+/// input element. `code` is the key as shortcuts read it
+/// ([`RawKey::shortcut_key`](crate::event::RawKey::shortcut_key)).
 pub(crate) fn page_claims(code: KeyCode, m: Modifiers) -> bool {
     if crate::event::clipboard_shortcut(code, m).is_some() {
         return false;
@@ -556,6 +558,7 @@ mod tests {
         assert_eq!(key_code("OSRight", "OS", 92), KeyCode::LogoRight);
         assert_eq!(key_code("AudioVolumeUp", "", 175), KeyCode::VolumeUp);
         assert_eq!(key_code("BrowserBack", "", 166), KeyCode::Back);
+        assert_eq!(key_code("BrowserForward", "", 167), KeyCode::Forward);
         assert_eq!(key_code("IntlYen", "\\", 220), KeyCode::IntlYen);
     }
 

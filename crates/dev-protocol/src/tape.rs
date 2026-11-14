@@ -206,8 +206,11 @@ pub enum TapeInput {
         modifiers: TapeModifiers,
         phase: TapeScrollPhase,
     },
+    /// A key: the physical key, and the character it types in the layout
+    /// the run had, when it types one.
     Key {
         key: TapeKey,
+        logical: Option<char>,
         pressed: bool,
         repeat: bool,
         modifiers: TapeModifiers,
@@ -270,7 +273,7 @@ pub enum TapeInput {
 
 /// What follows the stream tag of a tape file, then its version.
 const TAPE_KIND: &[u8; 6] = b"uitape";
-const TAPE_VERSION: u16 = 2;
+const TAPE_VERSION: u16 = 3;
 
 impl UiTape {
     /// The live patches the run took up to frame `frame`, inclusive.
@@ -444,6 +447,7 @@ impl Encode for TapeInput {
             }
             TapeInput::Key {
                 key,
+                logical,
                 pressed,
                 repeat,
                 modifiers,
@@ -459,8 +463,15 @@ impl Encode for TapeInput {
                         enc.write_u32(*code);
                     }
                 }
-                enc.write_u8(u8::from(*pressed) | (u8::from(*repeat) << 1));
+                enc.write_u8(
+                    u8::from(*pressed)
+                        | (u8::from(*repeat) << 1)
+                        | (u8::from(logical.is_some()) << 2),
+                );
                 enc.write_u8(modifiers.0);
+                if let Some(c) = logical {
+                    enc.write_u32(u32::from(*c));
+                }
             }
             TapeInput::Text(text) => {
                 enc.write_u8(3);
@@ -644,14 +655,24 @@ impl Decode for TapeInput {
                 };
                 let at = dec.position();
                 let bits = dec.read_u8()?;
-                if bits >> 2 != 0 {
+                if bits >> 3 != 0 {
                     return Err(DecodeError::Malformed { offset: at });
                 }
+                let held = modifiers(dec)?;
+                let logical = if bits & 4 != 0 {
+                    let at = dec.position();
+                    let c = char::from_u32(dec.read_u32()?)
+                        .ok_or(DecodeError::Malformed { offset: at })?;
+                    Some(c)
+                } else {
+                    None
+                };
                 TapeInput::Key {
                     key,
+                    logical,
                     pressed: bits & 1 != 0,
                     repeat: bits & 2 != 0,
-                    modifiers: modifiers(dec)?,
+                    modifiers: held,
                 }
             }
             3 => TapeInput::Text(dec.read_str()?.to_owned()),
@@ -804,12 +825,14 @@ mod tests {
                         },
                         TapeInput::Key {
                             key: TapeKey::Named(2),
+                            logical: Some(' '),
                             pressed: true,
                             repeat: false,
                             modifiers,
                         },
                         TapeInput::Key {
                             key: TapeKey::Other(0xe0),
+                            logical: None,
                             pressed: false,
                             repeat: true,
                             modifiers: TapeModifiers::default(),

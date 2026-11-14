@@ -267,6 +267,7 @@ pub(crate) fn perform(
         InputSample::Key(KeySample {
             window,
             key,
+            logical: key.us_char(),
             pressed,
             repeat: false,
             modifiers: Modifiers::default(),

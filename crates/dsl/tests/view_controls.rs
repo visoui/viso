@@ -326,6 +326,7 @@ impl Rt {
     fn key_with(&mut self, key: Key, modifiers: Modifiers) {
         let event = KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers,
@@ -1911,6 +1912,7 @@ export component Groceries {
         let key = |rt: &mut Rt, key: Key| {
             let event = KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

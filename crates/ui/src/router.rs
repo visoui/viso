@@ -836,6 +836,7 @@ mod tests {
             };
             let ev = KeyEvent {
                 key: Key::Back,
+                logical: Key::Back.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

@@ -671,7 +671,7 @@ impl Parts {
         }
         let rtl = ev.reads_rtl();
         let length = ev.video_status(self.video).and_then(|s| s.duration);
-        match k.key {
+        match k.shortcut_key() {
             Key::Space | Key::K if !k.repeat => self.toggle(ev),
             Key::Left | Key::Right => {
                 self.seek_by(ev, STEP, (k.key == Key::Left) != rtl);
@@ -1268,6 +1268,7 @@ mod tests {
         fn key(&mut self, key: Key) {
             let ev = KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

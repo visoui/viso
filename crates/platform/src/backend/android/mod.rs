@@ -129,6 +129,8 @@ pub(super) enum Msg {
         pressed: bool,
         repeat: bool,
         meta: i32,
+        /// `KeyEvent.getUnicodeChar(0)`: what the key types unmodified.
+        base: i32,
         text: Option<String>,
     },
     /// A composition, its caret, clauses and the clause being converted,
@@ -733,24 +735,25 @@ fn apply(msg: Msg) {
             pressed,
             repeat,
             meta,
+            base,
             text,
         } => {
             if !LOOP.with(|l| l.window_open.get()) {
                 return;
             }
-            let key = translate::key_code(code);
-            let modifiers = translate::modifiers(meta);
-            push(RawEvent::Key(RawKey {
+            let key = RawKey {
                 window: WINDOW,
-                code: key,
+                code: translate::key_code(code),
+                logical: translate::logical_key(base),
                 pressed,
                 repeat,
-                modifiers,
-            }));
+                modifiers: translate::modifiers(meta),
+            };
+            push(RawEvent::Key(key));
             if !pressed {
                 return;
             }
-            match clipboard_shortcut(key, modifiers) {
+            match clipboard_shortcut(key.shortcut_key(), key.modifiers) {
                 Some(ClipboardShortcut::Copy) => copy(false),
                 Some(ClipboardShortcut::Cut) => copy(true),
                 Some(ClipboardShortcut::Paste) => paste(),
@@ -874,6 +877,12 @@ fn apply(msg: Msg) {
         }),
         Msg::Paste { id, own, data } => clipboard::answered(id, own, data),
         Msg::Recreated => {
+            // The new activity shows the default pointer and holds none of
+            // the image icons the old one made.
+            LOOP.with(|l| {
+                l.cursor.set(translate::pointer_icon(CursorIcon::Default));
+                l.images.borrow_mut().clear();
+            });
             if LOOP.with(|l| l.window_open.get()) {
                 attach_access();
             }

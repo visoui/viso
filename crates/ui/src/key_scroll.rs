@@ -298,6 +298,7 @@ mod tests {
     fn press(key: Key) -> KeyEvent {
         KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),

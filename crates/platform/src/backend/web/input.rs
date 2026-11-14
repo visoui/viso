@@ -352,14 +352,17 @@ fn key_modifiers(e: &KeyboardEvent) -> Modifiers {
     modifiers(e.shift_key(), e.ctrl_key(), e.alt_key(), e.meta_key())
 }
 
-fn push_key(code: KeyCode, pressed: bool, repeat: bool, modifiers: Modifiers) {
-    push(RawEvent::Key(RawKey {
+/// The key a `KeyboardEvent` reports: its physical `code`, and as its
+/// logical key the one character its `key` names.
+fn raw_key(e: &KeyboardEvent, pressed: bool, repeat: bool) -> RawKey {
+    RawKey {
         window: WINDOW,
-        code,
+        code: key_code(&e.code(), &e.key(), e.key_code()),
+        logical: crate::event::logical_of(&e.key()),
         pressed,
         repeat,
-        modifiers,
-    }));
+        modifiers: key_modifiers(e),
+    }
 }
 
 fn on_key_down(page: &Page, e: &Event) {
@@ -370,9 +373,9 @@ fn on_key_down(page: &Page, e: &Event) {
         return;
     }
     page.unidentified.set(false);
-    let code = key_code(&e.code(), &e.key(), e.key_code());
-    let modifiers = key_modifiers(e);
-    push_key(code, true, e.repeat(), modifiers);
+    let key = raw_key(e, true, e.repeat());
+    push(RawEvent::Key(key));
+    let (code, modifiers) = (key.shortcut_key(), key.modifiers);
     if page_claims(code, modifiers) {
         e.prevent_default();
     }
@@ -405,8 +408,7 @@ fn on_key_up(_page: &Page, e: &Event) {
     if e.is_composing() || e.key_code() == PROCESS_KEY {
         return;
     }
-    let code = key_code(&e.code(), &e.key(), e.key_code());
-    push_key(code, false, false, key_modifiers(e));
+    push(RawEvent::Key(raw_key(e, false, false)));
     LOOP.with(|l| l.copied.borrow_mut().take());
     drive();
 }
@@ -414,8 +416,16 @@ fn on_key_up(_page: &Page, e: &Event) {
 /// A press and release of `code`, standing in for a key the keyboard did
 /// not name.
 fn synthesize(code: KeyCode) {
-    push_key(code, true, false, Modifiers::default());
-    push_key(code, false, false, Modifiers::default());
+    for pressed in [true, false] {
+        push(RawEvent::Key(RawKey {
+            window: WINDOW,
+            code,
+            logical: code.us_char(),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        }));
+    }
 }
 
 fn on_before_input(page: &Page, e: &Event) {

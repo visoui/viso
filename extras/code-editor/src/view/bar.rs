@@ -331,7 +331,7 @@ fn field_key(shared: &Rc<Shared>, ev: &mut EventCx<'_>, replacing: bool) {
         let apple = viso_ui::primary_is_logo();
         let m = k.modifiers;
         let primary = if apple { m.logo } else { m.control };
-        match k.key {
+        match k.shortcut_key() {
             Key::Enter if replacing && primary && m.alt => replace_all(shared, ev),
             Key::Enter if replacing && !primary && !m.alt => replace_one(shared, ev),
             Key::Enter if !primary && !m.alt => step(shared, ev, m.shift),

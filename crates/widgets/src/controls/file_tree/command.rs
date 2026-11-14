@@ -553,6 +553,7 @@ mod tests {
         fn press(&mut self, key: viso_ui::Key, modifiers: viso_ui::Modifiers) {
             let ev = viso_ui::KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers,

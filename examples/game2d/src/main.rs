@@ -293,6 +293,7 @@ mod tests {
         RawEvent::Key(RawKey {
             window: WindowId(1),
             code,
+            logical: code.us_char(),
             pressed,
             repeat: false,
             modifiers: Modifiers::default(),

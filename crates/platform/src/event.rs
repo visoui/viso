@@ -295,8 +295,15 @@ pub enum ScrollPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawKey {
     pub window: WindowId,
-    /// Platform-independent key identity.
+    /// Platform-independent physical key identity.
     pub code: KeyCode,
+    /// The printable character the key types in the active keyboard layout
+    /// with no modifiers, lowercased; where the system tells it only with
+    /// Shift (macOS) or every held modifier (the web) applied, that one.
+    /// `None` for a key that types none (Enter, arrows, function keys,
+    /// modifiers, a dead key) or where the system does not say. An event made
+    /// up rather than read from a keyboard reports [`KeyCode::us_char`].
+    pub logical: Option<char>,
     /// True on press, false on release.
     pub pressed: bool,
     /// True if this press is an OS auto-repeat.
@@ -304,12 +311,20 @@ pub struct RawKey {
     pub modifiers: Modifiers,
 }
 
+impl RawKey {
+    /// The key as shortcuts read it: see [`KeyCode::shortcut`].
+    pub fn shortcut_key(&self) -> KeyCode {
+        self.code.shortcut(self.logical)
+    }
+}
+
 /// A platform-independent *physical* key identity.
 ///
 /// Names the key's position on a US-layout keyboard (the W3C `KeyboardEvent.code`
 /// model), not the character it produces: text arrives separately as
 /// [`RawEvent::Text`]. Letters are `A`..`Z` whatever the active layout prints on
-/// them, so shortcuts stay where the user's fingers expect them.
+/// them, so games and navigation keys stay where the user's fingers expect
+/// them; shortcuts follow the layout through [`KeyCode::shortcut`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyCode {
     Escape,
@@ -489,6 +504,9 @@ pub enum KeyCode {
     /// The system back action (Android back button / gesture, browser back
     /// mouse button's keyboard twin).
     Back,
+    /// The system forward action (a mouse's forward button, a keyboard's
+    /// browser-forward key).
+    Forward,
 
     /// Any key without a name here, carrying its raw platform scancode.
     Other(u32),
@@ -497,7 +515,7 @@ pub enum KeyCode {
 impl KeyCode {
     /// Every key but [`Other`](KeyCode::Other), in declaration order: a
     /// key's place here is its stable number in a recorded input tape.
-    pub const NAMED: [KeyCode; 133] = [
+    pub const NAMED: [KeyCode; 134] = [
         KeyCode::Escape,
         KeyCode::Enter,
         KeyCode::Space,
@@ -631,6 +649,7 @@ impl KeyCode {
         KeyCode::MediaTrackNext,
         KeyCode::MediaTrackPrevious,
         KeyCode::Back,
+        KeyCode::Forward,
     ];
 
     /// The key's place in [`NAMED`](Self::NAMED); `None` for
@@ -641,6 +660,155 @@ impl KeyCode {
             .position(|&k| k == self)
             .map(|at| at as u16)
     }
+
+    /// The printable character this key types on a US layout with no
+    /// modifiers (the keypad as with Num Lock on): the logical key of an
+    /// event made up rather than read from a keyboard. `None` for a key that
+    /// types none.
+    pub fn us_char(self) -> Option<char> {
+        use KeyCode as K;
+        if let Some(at) = LETTER_KEYS.iter().position(|&k| k == self) {
+            return Some(char::from(b'a' + at as u8));
+        }
+        if let Some(at) = DIGIT_KEYS.iter().position(|&k| k == self) {
+            return Some(char::from(b'0' + at as u8));
+        }
+        Some(match self {
+            K::Space => ' ',
+            K::Backquote => '`',
+            K::Minus | K::NumpadSubtract => '-',
+            K::Equal | K::NumpadEqual => '=',
+            K::BracketLeft => '[',
+            K::BracketRight => ']',
+            K::Backslash | K::IntlBackslash => '\\',
+            K::Semicolon => ';',
+            K::Quote => '\'',
+            K::Comma | K::NumpadComma => ',',
+            K::Period | K::NumpadDecimal => '.',
+            K::Slash | K::NumpadDivide => '/',
+            K::NumpadAdd => '+',
+            K::NumpadMultiply => '*',
+            K::Numpad0 => '0',
+            K::Numpad1 => '1',
+            K::Numpad2 => '2',
+            K::Numpad3 => '3',
+            K::Numpad4 => '4',
+            K::Numpad5 => '5',
+            K::Numpad6 => '6',
+            K::Numpad7 => '7',
+            K::Numpad8 => '8',
+            K::Numpad9 => '9',
+            _ => return None,
+        })
+    }
+
+    /// The key a shortcut pressed on this physical key names, given the
+    /// character `logical` it types in the active layout: the letter or digit
+    /// key of an ASCII letter or digit, else this key. So Control+Z means
+    /// undo on the key that types `z` wherever the layout puts it, while a
+    /// layout whose keys type no Latin letters (Cyrillic, Greek) keeps the
+    /// keys' US positions, as native toolkits do. The keypad keeps its own
+    /// keys.
+    pub fn shortcut(self, logical: Option<char>) -> KeyCode {
+        use KeyCode as K;
+        let keypad = matches!(
+            self,
+            K::Numpad0
+                | K::Numpad1
+                | K::Numpad2
+                | K::Numpad3
+                | K::Numpad4
+                | K::Numpad5
+                | K::Numpad6
+                | K::Numpad7
+                | K::Numpad8
+                | K::Numpad9
+        );
+        if keypad {
+            return self;
+        }
+        match logical.map(|c| c.to_ascii_lowercase()) {
+            Some(c @ 'a'..='z') => LETTER_KEYS[usize::from(c as u8 - b'a')],
+            Some(c @ '0'..='9') => DIGIT_KEYS[usize::from(c as u8 - b'0')],
+            _ => self,
+        }
+    }
+}
+
+/// The letter keys, `A` to `Z`.
+const LETTER_KEYS: [KeyCode; 26] = [
+    KeyCode::A,
+    KeyCode::B,
+    KeyCode::C,
+    KeyCode::D,
+    KeyCode::E,
+    KeyCode::F,
+    KeyCode::G,
+    KeyCode::H,
+    KeyCode::I,
+    KeyCode::J,
+    KeyCode::K,
+    KeyCode::L,
+    KeyCode::M,
+    KeyCode::N,
+    KeyCode::O,
+    KeyCode::P,
+    KeyCode::Q,
+    KeyCode::R,
+    KeyCode::S,
+    KeyCode::T,
+    KeyCode::U,
+    KeyCode::V,
+    KeyCode::W,
+    KeyCode::X,
+    KeyCode::Y,
+    KeyCode::Z,
+];
+
+/// The digit keys of the main block, `0` to `9`.
+const DIGIT_KEYS: [KeyCode; 10] = [
+    KeyCode::Digit0,
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+];
+
+/// The logical key a system's report of the characters a key types makes:
+/// its one printable character, lowercased. `None` for no character, several
+/// (a key's name), a control character or one in the private-use area
+/// (where Apple systems put their function keys).
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn logical_of(chars: &str) -> Option<char> {
+    let mut it = chars.chars();
+    match (it.next(), it.next()) {
+        (Some(c), None) => logical_char(c),
+        _ => None,
+    }
+}
+
+/// [`logical_of`] for a single character.
+pub(crate) fn logical_char(c: char) -> Option<char> {
+    if c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c) {
+        return None;
+    }
+    let mut lower = c.to_lowercase();
+    Some(match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    })
 }
 
 /// The platform-standard clipboard gesture a key press spells, if any.
@@ -648,7 +816,8 @@ impl KeyCode {
 /// Backends call this on every key-down so Copy/Cut/Paste reach the app as
 /// [`RawEvent::CopyRequested`] / [`RawEvent::PasteRequested`] however the OS spells them:
 /// `primary+C/X/V` everywhere, plus `Ctrl+Insert`, `Shift+Delete` and
-/// `Shift+Insert` off Apple platforms.
+/// `Shift+Insert` off Apple platforms. `code` is the key as shortcuts read
+/// it ([`RawKey::shortcut_key`]), so the letters follow the layout.
 pub fn clipboard_shortcut(code: KeyCode, m: Modifiers) -> Option<ClipboardShortcut> {
     let primary_only = m.is_primary() && !m.alt && !m.shift;
     match code {
@@ -1117,6 +1286,100 @@ mod tests {
             RawEvent::ImePreedit(p) => assert_eq!(p, preedit),
             other => panic!("expected ImePreedit, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn shortcuts_follow_the_letter_the_layout_types() {
+        // German QWERTZ: the key at US Y types z, the one at US Z types y.
+        assert_eq!(KeyCode::Y.shortcut(Some('z')), KeyCode::Z);
+        assert_eq!(KeyCode::Z.shortcut(Some('y')), KeyCode::Y);
+        // French AZERTY: A and Q swap, Z and W swap, M sits at US `;`.
+        assert_eq!(KeyCode::Q.shortcut(Some('a')), KeyCode::A);
+        assert_eq!(KeyCode::A.shortcut(Some('q')), KeyCode::Q);
+        assert_eq!(KeyCode::W.shortcut(Some('z')), KeyCode::Z);
+        assert_eq!(KeyCode::Semicolon.shortcut(Some('m')), KeyCode::M);
+        // Its digit row types symbols unshifted, digits shifted.
+        assert_eq!(KeyCode::Digit1.shortcut(Some('&')), KeyCode::Digit1);
+        assert_eq!(KeyCode::Digit1.shortcut(Some('1')), KeyCode::Digit1);
+        // Dvorak: the key at US B types x.
+        assert_eq!(KeyCode::B.shortcut(Some('x')), KeyCode::X);
+        // A character told with Shift applied reads as its letter.
+        assert_eq!(KeyCode::Y.shortcut(Some('Z')), KeyCode::Z);
+    }
+
+    #[test]
+    fn shortcuts_keep_the_us_position_off_latin_layouts() {
+        // Russian: the keys at US Z and C type я and с.
+        assert_eq!(KeyCode::Z.shortcut(Some('я')), KeyCode::Z);
+        assert_eq!(KeyCode::C.shortcut(Some('с')), KeyCode::C);
+        // Greek.
+        assert_eq!(KeyCode::A.shortcut(Some('α')), KeyCode::A);
+        // A Latin layout's own letters and symbols stay where they are.
+        assert_eq!(KeyCode::Semicolon.shortcut(Some('ö')), KeyCode::Semicolon);
+        assert_eq!(KeyCode::Slash.shortcut(Some('-')), KeyCode::Slash);
+        // Keys that type nothing, or a system that does not say.
+        assert_eq!(KeyCode::Left.shortcut(None), KeyCode::Left);
+        assert_eq!(KeyCode::Z.shortcut(None), KeyCode::Z);
+        // The keypad keeps its own keys.
+        assert_eq!(KeyCode::Numpad1.shortcut(Some('1')), KeyCode::Numpad1);
+    }
+
+    #[test]
+    fn a_made_up_key_reads_as_its_us_layout_self() {
+        for code in KeyCode::NAMED {
+            assert_eq!(code.shortcut(code.us_char()), code, "{code:?}");
+        }
+        assert_eq!(KeyCode::A.us_char(), Some('a'));
+        assert_eq!(KeyCode::Z.us_char(), Some('z'));
+        assert_eq!(KeyCode::Digit0.us_char(), Some('0'));
+        assert_eq!(KeyCode::Digit9.us_char(), Some('9'));
+        assert_eq!(KeyCode::Slash.us_char(), Some('/'));
+        assert_eq!(KeyCode::Space.us_char(), Some(' '));
+        assert_eq!(KeyCode::Enter.us_char(), None);
+        assert_eq!(KeyCode::Left.us_char(), None);
+        assert_eq!(KeyCode::Forward.us_char(), None);
+    }
+
+    #[test]
+    fn a_raw_key_and_its_clipboard_gesture_follow_the_layout() {
+        let primary = Modifiers {
+            control: !primary_is_logo(),
+            logo: primary_is_logo(),
+            ..Modifiers::default()
+        };
+        let key = |code, logical| RawKey {
+            window: WindowId(1),
+            code,
+            logical,
+            pressed: true,
+            repeat: false,
+            modifiers: primary,
+        };
+        let undo = key(KeyCode::Y, Some('z'));
+        assert_eq!(undo.shortcut_key(), KeyCode::Z);
+        // Dvorak: the key at US I types c.
+        let copy = key(KeyCode::I, Some('c'));
+        assert_eq!(
+            clipboard_shortcut(copy.shortcut_key(), primary),
+            Some(ClipboardShortcut::Copy)
+        );
+        let none = key(KeyCode::C, Some('j'));
+        assert_eq!(clipboard_shortcut(none.shortcut_key(), primary), None);
+    }
+
+    #[test]
+    fn reported_characters_make_a_logical_key() {
+        assert_eq!(logical_of("z"), Some('z'));
+        assert_eq!(logical_of("Z"), Some('z'));
+        assert_eq!(logical_of("Я"), Some('я'));
+        assert_eq!(logical_of("ß"), Some('ß'));
+        assert_eq!(logical_of(" "), Some(' '));
+        assert_eq!(logical_of(""), None);
+        assert_eq!(logical_of("Enter"), None, "a key's name");
+        assert_eq!(logical_of("\r"), None);
+        assert_eq!(logical_of("\u{F702}"), None, "AppKit's left arrow");
+        // A capital whose lower case is two characters stays itself.
+        assert_eq!(logical_char('İ'), Some('İ'));
     }
 
     #[test]

@@ -350,6 +350,7 @@ fn primary_at(x: f32, y: f32, phase: PointerPhase) -> PointerEvent {
 fn key_ev(key: Key, pressed: bool, repeat: bool) -> KeyEvent {
     KeyEvent {
         key,
+        logical: key.us_char(),
         pressed,
         repeat,
         modifiers: Modifiers::default(),

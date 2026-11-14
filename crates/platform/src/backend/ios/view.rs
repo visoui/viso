@@ -315,9 +315,11 @@ define_class!(
                 let Some((code, modifiers, _)) = &*self.ivars().repeat.borrow() else {
                     return;
                 };
+                // Only keys that type nothing repeat here.
                 push(RawEvent::Key(RawKey {
                     window: self.ivars().window,
                     code: *code,
+                    logical: None,
                     pressed: true,
                     repeat: true,
                     modifiers: *modifiers,
@@ -1315,16 +1317,19 @@ impl VisoView {
             };
             let code = key_code(key.keyCode().0);
             let mods = modifiers(key.modifierFlags().0);
-            push(RawEvent::Key(RawKey {
+            let raw = RawKey {
                 window,
                 code,
+                logical: crate::event::logical_of(&key.charactersIgnoringModifiers().to_string()),
                 pressed,
                 repeat: false,
                 modifiers: mods,
-            }));
+            };
+            push(RawEvent::Key(raw));
+            let shortcut = clipboard_shortcut(raw.shortcut_key(), mods);
             if pressed {
                 self.stop_repeat(None);
-                if let Some(shortcut) = clipboard_shortcut(code, mods) {
+                if let Some(shortcut) = shortcut {
                     self.clipboard(shortcut);
                     continue;
                 }
@@ -1336,7 +1341,7 @@ impl VisoView {
                 }
             } else {
                 self.stop_repeat(Some(code));
-                if is_command_key(code) || clipboard_shortcut(code, mods).is_some() {
+                if is_command_key(code) || shortcut.is_some() {
                     continue;
                 }
             }
@@ -1428,6 +1433,7 @@ impl VisoView {
             push(RawEvent::Key(RawKey {
                 window: self.ivars().window,
                 code,
+                logical: code.us_char(),
                 pressed,
                 repeat: false,
                 modifiers: Modifiers::default(),

@@ -149,6 +149,7 @@ impl TapeRecorder {
                         _ => return,
                     },
                 },
+                logical: k.logical,
                 pressed: k.pressed,
                 repeat: k.repeat,
                 modifiers: modifiers(k.modifiers),
@@ -578,6 +579,7 @@ fn raw(window: WindowId, input: &TapeInput) -> Vec<viso_platform::RawEvent> {
         }),
         TapeInput::Key {
             key,
+            logical,
             pressed,
             repeat,
             modifiers,
@@ -592,6 +594,7 @@ fn raw(window: WindowId, input: &TapeInput) -> Vec<viso_platform::RawEvent> {
             RawEvent::Key(RawKey {
                 window,
                 code,
+                logical: *logical,
                 pressed: *pressed,
                 repeat: *repeat,
                 modifiers: mods(*modifiers),

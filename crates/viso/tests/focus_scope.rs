@@ -89,6 +89,7 @@ fn tab() -> [RawEvent; 3] {
         RawEvent::Key(RawKey {
             window: WIN,
             code: KeyCode::Tab,
+            logical: KeyCode::Tab.us_char(),
             pressed,
             repeat: false,
             modifiers: RawModifiers::default(),

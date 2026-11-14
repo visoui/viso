@@ -172,9 +172,21 @@ fn key_from_scancode(code: u32) -> Option<KeyCode> {
         0xE05B => K::LogoLeft,
         0xE05C => K::LogoRight,
         0xE05D => K::ContextMenu,
+        0xE069 => K::Forward,
         0xE06A => K::Back,
         _ => return None,
     })
+}
+
+/// A key's logical key from what `MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)`
+/// answered for its virtual key: the unshifted character in the low word
+/// (upper-case for a letter), none for 0, and none for a dead key, which sets
+/// the top bit.
+pub(crate) fn logical_key(mapped: u32) -> Option<char> {
+    if mapped & 0x8000_0000 != 0 {
+        return None;
+    }
+    char::from_u32(mapped & 0xFFFF).and_then(crate::event::logical_char)
 }
 
 /// The virtual-key fallback for input that carries no scancode.
@@ -298,6 +310,7 @@ fn key_from_vk(vk: u16) -> Option<KeyCode> {
         0x90 => K::NumLock,
         0x91 => K::ScrollLock,
         0xA6 => K::Back,
+        0xA7 => K::Forward,
         0xAD => K::VolumeMute,
         0xAE => K::VolumeDown,
         0xAF => K::VolumeUp,
@@ -825,6 +838,29 @@ mod tests {
         assert_eq!(key_code(0, false, 0x65), Some(KeyCode::Numpad5));
         assert_eq!(key_code(0, false, 0xE7), None);
         assert_eq!(key_code(0, false, 0xFE), Some(KeyCode::Other(0x100FE)));
+    }
+
+    #[test]
+    fn browser_keys_name_back_and_forward() {
+        assert_eq!(key_code(0x6A, true, 0xA6), Some(KeyCode::Back));
+        assert_eq!(key_code(0x69, true, 0xA7), Some(KeyCode::Forward));
+        assert_eq!(key_code(0, false, 0xA7), Some(KeyCode::Forward));
+    }
+
+    #[test]
+    fn mapped_characters_make_the_logical_key() {
+        // QWERTZ: VK_Z, on the key at US Y, maps to an upper-case Z.
+        assert_eq!(logical_key(u32::from(b'Z')), Some('z'));
+        assert_eq!(logical_key(u32::from(b'1')), Some('1'));
+        assert_eq!(logical_key(u32::from('ö')), Some('ö'));
+        assert_eq!(logical_key(0), None);
+        // A dead circumflex.
+        assert_eq!(logical_key(0x8000_0000 | u32::from(b'^')), None);
+        assert_eq!(logical_key(0x0D), None, "Enter maps to a control code");
+        assert_eq!(
+            KeyCode::Y.shortcut(logical_key(u32::from(b'Z'))),
+            KeyCode::Z
+        );
     }
 
     #[test]

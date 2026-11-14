@@ -279,6 +279,7 @@ fn key(code: KeyCode, m: Modifiers) -> Vec<RawEvent> {
             RawEvent::Key(RawKey {
                 window: WIN,
                 code,
+                logical: code.us_char(),
                 pressed,
                 repeat: false,
                 modifiers: m,

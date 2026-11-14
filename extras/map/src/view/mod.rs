@@ -644,7 +644,9 @@ fn zoom_eased(c: &mut Core, delta: f64, about: Option<[f64; 2]>, duration: f64) 
     let mut view = c.view;
     view.camera = c.aim();
     let at = about.unwrap_or_else(|| view.focus());
-    let z = (view.camera.zoom + delta).clamp(c.limits.min_zoom, c.limits.max_zoom);
+    let z = (view.camera.zoom + delta)
+        .max(c.limits.min_zoom)
+        .min(c.limits.max_zoom);
     let to = view.zoomed_about(z - view.camera.zoom, at);
     c.ease_to(to, duration);
 }
@@ -1374,7 +1376,7 @@ fn key(ev: &mut EventCx<'_>, c: &mut Core) -> bool {
         let b = to.bearing + by;
         c.ease_to(to.with_bearing(b), STEP_EASE);
     };
-    match k.key {
+    match k.shortcut_key() {
         Key::Left if m.shift => turn(c, -KEY_TURN),
         Key::Right if m.shift => turn(c, KEY_TURN),
         Key::Up if m.shift => {

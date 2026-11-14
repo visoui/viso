@@ -104,6 +104,7 @@ fn escape() -> [RawEvent; 2] {
         RawEvent::Key(RawKey {
             window: WIN,
             code: Key::Escape,
+            logical: Key::Escape.us_char(),
             pressed,
             repeat: false,
             modifiers: RawModifiers::default(),

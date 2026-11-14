@@ -929,6 +929,7 @@ mod tests {
     fn key(store: &mut NodeStore, key: Key) -> bool {
         store.reorder_key(&KeyEvent {
             key,
+            logical: key.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Modifiers::default(),

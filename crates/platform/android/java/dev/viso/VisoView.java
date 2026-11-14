@@ -429,7 +429,8 @@ final class VisoView extends SurfaceView {
                 text = new String(Character.toChars(unicode));
             }
         }
-        VisoActivity.nativeKey(keyCode, pressed, event.getRepeatCount() > 0, meta, text);
+        int base = event.getUnicodeChar(0);
+        VisoActivity.nativeKey(keyCode, pressed, event.getRepeatCount() > 0, meta, base, text);
         // The system keeps back, volume and media keys: the app hears them
         // but does not consume them.
         switch (keyCode) {
@@ -455,8 +456,8 @@ final class VisoView extends SurfaceView {
 
     /** Send a key tap an input method spelled as an edit. */
     void tapKey(int keyCode) {
-        VisoActivity.nativeKey(keyCode, true, false, 0, null);
-        VisoActivity.nativeKey(keyCode, false, false, 0, null);
+        VisoActivity.nativeKey(keyCode, true, false, 0, 0, null);
+        VisoActivity.nativeKey(keyCode, false, false, 0, 0, null);
     }
 
     // Input methods.

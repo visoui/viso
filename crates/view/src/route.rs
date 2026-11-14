@@ -397,9 +397,9 @@ fn key_event(event: &KeyEvent) -> Value {
 }
 
 /// Whether key press `ev` is the prelude `KeyChord` `chord`: its key — a
-/// letter in either case, a symbol as the unshifted key types it — with
-/// exactly the modifiers it holds, `primary` being Command on Apple
-/// platforms and Control elsewhere.
+/// letter in either case, as the layout types it, a symbol as the unshifted
+/// key types it — with exactly the modifiers it holds, `primary` being
+/// Command on Apple platforms and Control elsewhere.
 pub(crate) fn chord_hears(chord: &Value, ev: &KeyEvent) -> bool {
     let Some([want, primary, shift, alt, control]) = chord.fields() else {
         return false;
@@ -422,7 +422,7 @@ pub(crate) fn chord_hears(chord: &Value, ev: &KeyEvent) -> bool {
         }),
         _ => None,
     };
-    let pressed = key(ev.key, false);
+    let pressed = key(ev.shortcut_key(), false);
     match (lower(want), lower(&pressed)) {
         (Some(a), Some(b)) => a == b,
         (None, None) => *want == pressed,
@@ -588,5 +588,35 @@ mod tests {
         assert_eq!(key(Key::Digit7, true), variant(0, Value::Int('7' as i64)));
         assert_eq!(key(Key::F12, false), variant(15, Value::Int(12)));
         assert_eq!(key(Key::CapsLock, false), Value::Int(16));
+    }
+
+    #[test]
+    fn a_chord_hears_the_letter_the_layout_types() {
+        let apple = viso_ui::primary_is_logo();
+        let undo = record([
+            variant(0, Value::Int('z' as i64)),
+            Value::Int(1),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+        ]);
+        let press = |key, logical| KeyEvent {
+            key,
+            logical,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                logo: apple,
+                control: !apple,
+                ..Modifiers::default()
+            },
+        };
+        assert!(chord_hears(&undo, &press(Key::Y, Some('z'))), "QWERTZ");
+        assert!(!chord_hears(&undo, &press(Key::Z, Some('y'))), "QWERTZ");
+        assert!(chord_hears(&undo, &press(Key::Z, Some('z'))));
+        assert!(
+            chord_hears(&undo, &press(Key::Z, Some('я'))),
+            "a Cyrillic layout keeps the US position"
+        );
     }
 }

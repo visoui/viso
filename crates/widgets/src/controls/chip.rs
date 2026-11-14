@@ -338,6 +338,7 @@ mod tests {
         fn key(&mut self, root: NodeId, key: Key) {
             let ev = KeyEvent {
                 key,
+                logical: key.us_char(),
                 pressed: true,
                 repeat: false,
                 modifiers: Modifiers::default(),

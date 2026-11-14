@@ -206,7 +206,9 @@ impl NodeStore {
 
     /// Whether the screen point `(x, y)` is outside `node`'s box.
     fn outside(&self, node: NodeId, x: f32, y: f32) -> bool {
-        let at = self.to_local(node, x, y);
+        let Some(at) = self.try_to_local(node, x, y) else {
+            return true;
+        };
         let b = self.bounds(node);
         !(0.0..=b.w).contains(&at.x) || !(0.0..=b.h).contains(&at.y)
     }

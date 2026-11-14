@@ -1591,7 +1591,9 @@ impl<'a> EventCx<'a> {
         let Some(mark) = store.check_mark(place.node) else {
             return false;
         };
-        let at = store.to_local(place.node, x, y);
+        let Some(at) = store.try_to_local(place.node, x, y) else {
+            return false;
+        };
         let b = store.bounds(place.node);
         let rtl = store.layout_direction(place.node) == crate::adaptive::LayoutDirection::Rtl;
         mark.removes_at(at.x, Vec2 { x: b.w, y: b.h }, rtl)
@@ -2121,6 +2123,7 @@ mod tests {
         let bindings = BindingTable::new();
         let ev = KeyEvent {
             key: Key::Enter,
+            logical: Key::Enter.us_char(),
             pressed: true,
             repeat: false,
             modifiers: Default::default(),

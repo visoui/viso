@@ -494,6 +494,7 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                 let sample = KeySample {
                     window: k.window,
                     key: k.code,
+                    logical: k.logical,
                     pressed: k.pressed,
                     repeat: k.repeat,
                     modifiers: normalize_modifiers(k.modifiers),

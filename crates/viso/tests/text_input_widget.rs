@@ -365,6 +365,7 @@ fn primary_at_center(phase: PointerPhase) -> PointerEvent {
 fn key_ev(key: Key, pressed: bool, shift: bool) -> KeyEvent {
     KeyEvent {
         key,
+        logical: key.us_char(),
         pressed,
         repeat: false,
         modifiers: Modifiers {

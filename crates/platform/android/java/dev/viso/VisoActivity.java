@@ -665,6 +665,22 @@ public class VisoActivity extends Activity
     private static volatile String ownClip;
 
     /**
+     * The number of the latest copy set on the clipboard, read and written on
+     * the UI thread only: an image copy whose file took long to store yields
+     * to a later copy that reached the UI thread first.
+     */
+    private static long setCopy;
+
+    /** The copy number a label ends with ({@code viso:pid:copy}), 0 if none. */
+    private static long copyNumber(String label) {
+        try {
+            return Long.parseLong(label.substring(label.lastIndexOf(':') + 1));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
      * Put one item of {@code text}, {@code html} and a {@code png} image,
      * each optional, on the clipboard under {@code label}. The image is
      * stored here, on the calling thread, and served by
@@ -672,7 +688,12 @@ public class VisoActivity extends Activity
      */
     void setClipboard(String text, String html, byte[] png, String label) {
         Uri uri = png == null ? null : VisoClipProvider.store(this, png);
+        long copy = copyNumber(label);
         runOnUiThread(() -> {
+            if (copy < setCopy) {
+                return;
+            }
+            setCopy = copy;
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard == null) {
                 return;
@@ -816,7 +837,13 @@ public class VisoActivity extends Activity
 
     static native void nativePointerCapture(boolean captured);
 
-    static native void nativeKey(int keyCode, boolean pressed, boolean repeat, int meta, String text);
+    /**
+     * A key's press or release: its code, whether it repeats, the meta state,
+     * the character it types with no modifiers (0 for none) and, on a press,
+     * the text it types.
+     */
+    static native void nativeKey(
+            int keyCode, boolean pressed, boolean repeat, int meta, int base, String text);
 
     static native void nativePadAdded(int id, String name, boolean rumble);
 

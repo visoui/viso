@@ -63,6 +63,7 @@ fn tab() -> Vec<RawEvent> {
         RawEvent::Key(RawKey {
             window: WIN,
             code: Key::Tab,
+            logical: Key::Tab.us_char(),
             pressed,
             repeat: false,
             modifiers: RawModifiers::default(),
