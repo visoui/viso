@@ -6,7 +6,7 @@
 //! (`--features viso-box3d/disable-simd`), in a debug build and a release
 //! one, and on one thread as on four.
 //!
-//! `VISO_BLESS=1` prints the hashes instead of checking them.
+//! `BLESS=1` prints the hashes instead of checking them.
 
 use std::rc::Rc;
 
@@ -94,11 +94,11 @@ fn hashes(engine: Rigid) -> [u64; 4] {
 #[test]
 fn a_rigid_world_hashes_alike_on_every_target() {
     let got = [hashes(Rigid::new()), hashes(Rigid::planar())];
-    if std::env::var_os("VISO_BLESS").is_none() {
+    if std::env::var_os("BLESS").is_none() {
         assert_eq!(hashes(Rigid::new().workers(4)), GOLDEN, "on four threads");
         assert_eq!(hashes(Rigid::planar().workers(4)), PLANAR, "flat, on four");
     }
-    if std::env::var_os("VISO_BLESS").is_some() {
+    if std::env::var_os("BLESS").is_some() {
         println!("const GOLDEN: [u64; 4] = {:?};", got[0]);
         println!("const PLANAR: [u64; 4] = {:?};", got[1]);
         return;

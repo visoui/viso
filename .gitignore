@@ -1,8 +1,13 @@
-docs/
+docs/*
+!docs/adr/
+!docs/diagnostics.md
+!docs/api/
 
 *.stderr
 *.stdout
-*.bgra*
+# A golden test writes its rendering and a diff beside a departing golden.
+*.actual.png
+*.diff.png
 examples/*/dist/
 examples/*/target/
 

@@ -10,6 +10,8 @@
 //! the driver after the pump exits so a test can inspect the settled retained
 //! tree — world rects, per-frame recompute counts, and whether the loop halted.
 
+/// Image goldens: PNG baselines held channel by channel (`BLESS=1` rewrites).
+pub use viso_image::snapshot::{Image as GoldenImage, golden};
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
 pub use viso_view::tape::UiTape;
 
@@ -25,26 +27,81 @@ use crate::driver::AppDriver;
 /// [`drive_scripted`]. Exposes exactly what the Commit-4 facade tests read:
 /// the retained store (for `world`/`dirty`/`translate`), the tree root, the
 /// last frame's recompute counts, and the loop's animation state.
+///
+/// The run stays paused, not ended: [`step`](DrivenApp::step) feeds it more
+/// events and runs it on, so a test that asserts between interactions
+/// continues the run it has instead of replaying the whole script again.
 pub struct DrivenApp<A: Application> {
+    run: Box<dyn Paused<A>>,
+    feed: viso_platform::backend::headless::HeadlessFeed,
+}
+
+/// A scheduler paused between pumps, whatever its clock.
+trait Paused<A: Application> {
+    fn driver(&self) -> &AppDriver<A>;
+    fn pump(&mut self);
+}
+
+impl<A: Application, C: viso_runtime::FrameClock + 'static> Paused<A>
+    for Scheduler<AppDriver<A>, C>
+{
+    fn driver(&self) -> &AppDriver<A> {
+        Scheduler::driver(self)
+    }
+
+    fn pump(&mut self) {
+        Scheduler::pump(self);
+    }
+}
+
+/// Runs `app` under `driver` and `clock` until its queue drains, paused.
+fn paused<A: Application, C: viso_runtime::FrameClock + 'static>(
+    mut app: Box<viso_platform::backend::headless::HeadlessApp>,
     driver: AppDriver<A>,
+    clock: C,
+) -> DrivenApp<A> {
+    let feed = app.feed();
+    let mut run = Scheduler::with_clock(app, driver, clock);
+    run.pump();
+    DrivenApp {
+        run: Box::new(run),
+        feed,
+    }
 }
 
 impl<A: Application> DrivenApp<A> {
+    /// The settled driver.
+    fn driver(&self) -> &AppDriver<A> {
+        self.run.driver()
+    }
+
+    /// Runs on with `events`, each delivered ahead of the frames queued
+    /// behind it, and `frames` more redraw beats for a run bounded by a
+    /// frame budget ([`drive_scripted_frames`]); an unbounded run ignores
+    /// `frames` and runs until its queue drains, as the first drive did.
+    pub fn step(&mut self, events: impl IntoIterator<Item = viso_platform::RawEvent>, frames: u32) {
+        for event in events {
+            self.feed.push(event);
+        }
+        self.feed.add_frames(frames);
+        self.run.pump();
+    }
+
     /// The retained tree of the first (launch) window. Read
     /// `world`/`bounds`/`translate` off it.
     pub fn store(&self) -> &NodeStore {
-        &self.driver.windows[0].store
+        &self.driver().windows[0].store
     }
 
     /// The first window's declared root node, if any.
     pub fn root(&self) -> Option<NodeId> {
-        self.driver.windows[0].root
+        self.driver().windows[0].root
     }
 
     /// What the first window last published to an assistive technology,
     /// in id order; `None` while none listens.
     pub fn published(&self) -> Option<Vec<viso_platform::AccessNode>> {
-        let access = self.driver.windows[0].access.as_ref()?;
+        let access = self.driver().windows[0].access.as_ref()?;
         let mut nodes: Vec<_> = access.published().cloned().collect();
         nodes.sort_unstable_by_key(|node| node.id);
         Some(nodes)
@@ -52,7 +109,7 @@ impl<A: Application> DrivenApp<A> {
 
     /// The first window's reactive state cells.
     pub fn states(&self) -> &StateStore {
-        &self.driver.windows[0].states
+        &self.driver().windows[0].states
     }
 
     /// How many windows are open on the settled driver. One for a
@@ -60,23 +117,23 @@ impl<A: Application> DrivenApp<A> {
     /// `window()` seam; back to one after a `WindowHandle::close` tore it
     /// down. The multi-window facade tests read this to prove open/close.
     pub fn window_count(&self) -> usize {
-        self.driver.windows.len()
+        self.driver().windows.len()
     }
 
     /// The retained store of the window at `index` (open order; `0` is the
     /// launch window), for asserting per-window state isolation.
     pub fn store_at(&self, index: usize) -> &NodeStore {
-        &self.driver.windows[index].store
+        &self.driver().windows[index].store
     }
 
     /// The declared root of the window at `index`, if any.
     pub fn root_at(&self, index: usize) -> Option<NodeId> {
-        self.driver.windows[index].root
+        self.driver().windows[index].root
     }
 
     /// The [`WindowId`](viso_platform::WindowId) of the window at `index`.
     pub fn window_id_at(&self, index: usize) -> viso_platform::WindowId {
-        self.driver.windows[index].window
+        self.driver().windows[index].window
     }
 
     /// The physical surface extent the window at `index` lays out against.
@@ -84,7 +141,7 @@ impl<A: Application> DrivenApp<A> {
     /// facade tests prove per-window geometry isolation: resizing one window
     /// changes only that window's `surface_size`, never a sibling's.
     pub fn surface_size_at(&self, index: usize) -> (u32, u32) {
-        self.driver.windows[index].surface_size
+        self.driver().windows[index].surface_size
     }
 
     /// The native chrome (traffic-light) bounding box last reported for the
@@ -92,13 +149,13 @@ impl<A: Application> DrivenApp<A> {
     /// window, which never fires the event. The self-drawn-chrome facade test
     /// reads it to prove a `WindowChromeGeom` event lands on the right window.
     pub fn chrome_buttons_at(&self, index: usize) -> Option<viso_platform::LogicalRect> {
-        self.driver.windows[index].chrome_buttons
+        self.driver().windows[index].chrome_buttons
     }
 
     /// The text of the focused text control in the launch window, or
     /// `None` when focus is not in text entry.
     pub fn focused_text(&self) -> Option<&str> {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         let node = ws.focused_text_node()?;
         ws.text_edits.get(node).map(|b| b.text.as_str())
     }
@@ -106,14 +163,14 @@ impl<A: Application> DrivenApp<A> {
     /// The text text field `node` in the launch window holds, focused or
     /// not.
     pub fn field_text(&self, node: NodeId) -> Option<&str> {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         ws.text_edits.get(node).map(|b| b.text.as_str())
     }
 
     /// The selection of the focused text control in the launch window, as
     /// a byte range of its text.
     pub fn focused_selection(&self) -> Option<(usize, usize)> {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         let node = ws.focused_text_node()?;
         let (start, end) = ws.text_edits.get(node)?.sel.logical_range();
         Some((start.0, end.0))
@@ -122,19 +179,19 @@ impl<A: Application> DrivenApp<A> {
     /// The edit menu last pushed to the platform for the launch window,
     /// while it shows.
     pub fn edit_menu(&self) -> Option<viso_platform::EditMenu> {
-        self.driver.windows[0].edit_menu
+        self.driver().windows[0].edit_menu
     }
 
     /// The magnifier last pushed to the platform for the launch window,
     /// while it shows.
     pub fn loupe(&self) -> Option<viso_platform::Loupe> {
-        self.driver.windows[0].loupe
+        self.driver().windows[0].loupe
     }
 
     /// The context menu the launch window last popped up, until it
     /// closes or the field takes its request back.
     pub fn context_menu(&self) -> Option<viso_platform::EditMenu> {
-        self.driver.windows[0].context_menu
+        self.driver().windows[0].context_menu
     }
 
     /// The menu of edits the launch window draws itself, while it
@@ -143,36 +200,36 @@ impl<A: Application> DrivenApp<A> {
     /// Copy, Paste, Select All — in window space.
     #[allow(clippy::type_complexity)]
     pub fn drawn_menu(&self) -> Option<(bool, viso_ui::Rect, Vec<(viso_ui::Rect, bool)>)> {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         ws.drawn_menu.seen(&ws.store)
     }
 
     /// The tray icon the session last handed to the platform.
     pub fn tray(&self) -> Option<&crate::shell::Tray> {
-        self.driver.shell.tray.as_ref()
+        self.driver().shell.tray.as_ref()
     }
 
     /// The badge the session last handed to the platform.
     pub fn badge(&self) -> Option<&crate::shell::AppBadge> {
-        self.driver.shell.badge.as_ref()
+        self.driver().shell.badge.as_ref()
     }
 
     /// The pointer cursor last pushed to the platform for the launch
     /// window.
     pub fn cursor(&self) -> viso_platform::CursorIcon {
-        self.driver.windows[0].cursor
+        self.driver().windows[0].cursor
     }
 
     /// The text entry last pushed to the platform for the launch window:
     /// `None` before any push, `Some(None)` once pushed clear.
     pub fn text_entry(&self) -> Option<Option<viso_platform::TextEntry>> {
-        self.driver.windows[0].text_entry
+        self.driver().windows[0].text_entry
     }
 
     /// The underlines the focused field draws under its composition, in
     /// the field's own coordinates.
     pub fn focused_underlines(&self) -> Option<&[viso_ui::Rect]> {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         let node = ws.focused_text_node()?;
         Some(&ws.store.field_marks(node)?.underlines)
     }
@@ -180,7 +237,7 @@ impl<A: Application> DrivenApp<A> {
     /// The text around the focused field's selection last shown to the
     /// first window's input method.
     pub fn surrounding_text(&self) -> Option<&viso_platform::SurroundingText> {
-        self.driver.windows[0].surrounding.as_ref()?.1.as_ref()
+        self.driver().windows[0].surrounding.as_ref()?.1.as_ref()
     }
 
     /// The launch window's last frame as the software raster drew it:
@@ -188,7 +245,7 @@ impl<A: Application> DrivenApp<A> {
     /// surface.
     #[cfg(feature = "headless")]
     pub fn pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let gpu = self.driver.windows[0].gpu.as_ref()?;
+        let gpu = self.driver().windows[0].gpu.as_ref()?;
         let surface = gpu.surface?;
         let (w, h) = gpu.size;
         Some((w, h, gpu.backend.read_pixels_bgra8(surface)))
@@ -197,13 +254,13 @@ impl<A: Application> DrivenApp<A> {
     /// What the launch window's last submit redrew: nothing, the whole
     /// surface, or a few rects in device pixels; `None` without a surface.
     pub fn damage(&self) -> Option<viso_render::damage::Region> {
-        let gpu = self.driver.windows[0].gpu.as_ref()?;
+        let gpu = self.driver().windows[0].gpu.as_ref()?;
         Some(*gpu.renderer.last_damage())
     }
 
     /// How many devices the launch window lost and drew on anew.
     pub fn devices_replaced(&self) -> u32 {
-        self.driver.windows[0].devices_replaced
+        self.driver().windows[0].devices_replaced
     }
 
     /// How much each layer recomputed on the first window's most recent
@@ -211,14 +268,14 @@ impl<A: Application> DrivenApp<A> {
     /// `painted > 0` — the observable proof that world moved without a
     /// relayout.
     pub fn recompute(&self) -> FrameRecompute {
-        self.driver.windows[0].recompute
+        self.driver().windows[0].recompute
     }
 
     /// Whether the driver still wants animation frames — false once every
     /// slide has settled (the frame-halt / zero-CPU-when-idle contract).
     pub fn wants_animation(&self) -> bool {
         use viso_runtime::FrameDriver;
-        self.driver.wants_animation()
+        self.driver().wants_animation()
     }
 
     /// The driver's earliest live timer deadline, or `None` when no timer is
@@ -227,7 +284,7 @@ impl<A: Application> DrivenApp<A> {
     /// frame-halt contract, the counterpart to `wants_animation`.
     pub fn next_timer_deadline(&self) -> Option<Instant> {
         use viso_runtime::FrameDriver;
-        self.driver.next_timer_deadline()
+        self.driver().next_timer_deadline()
     }
 
     /// A single read-only introspection snapshot of the first window's
@@ -244,7 +301,7 @@ impl<A: Application> DrivenApp<A> {
     /// either way (empty `batches`, zero `draw_calls`/`instances`), and the
     /// UI-side tree/paint/semantics are always present.
     pub fn inspect(&self) -> viso_ui::InspectSnapshot {
-        let ws = &self.driver.windows[0];
+        let ws = &self.driver().windows[0];
         let (batches, stats) = match &ws.gpu {
             Some(gpu) => (gpu.renderer.inspect_batches(), gpu.renderer.frame_stats()),
             None => (
@@ -324,8 +381,7 @@ pub fn drive_scripted_with_caps<A: Application>(
     app.set_capabilities(caps);
     let driver = fresh_driver::<A>(Some(crate::services::Services::unsupported()));
     let clock = FixedStepClock::new(Instant::now(), step);
-    let driver = Scheduler::with_clock(app, driver, clock).run_returning();
-    DrivenApp { driver }
+    paused(app, driver, clock)
 }
 
 /// [`drive_scripted`] bounded to `frames` frames, for an app that never
@@ -355,8 +411,7 @@ pub fn drive_gamepad_frames<A: Application>(
     app.attach_gamepads(pads);
     let driver = fresh_driver::<A>(Some(crate::services::Services::unsupported()));
     let clock = FixedStepClock::new(Instant::now(), step);
-    let driver = Scheduler::with_clock(app, driver, clock).run_returning();
-    DrivenApp { driver }
+    paused(app, driver, clock)
 }
 
 /// [`drive_scripted`] with `services` lent to every handler in place of
@@ -392,13 +447,14 @@ pub fn drive_recording<A: Application>(
     let mut driver = fresh_driver::<A>(Some(crate::services::Services::unsupported()));
     driver.recorder = Some(crate::tape::TapeRecorder::new(None));
     let clock = FixedStepClock::new(Instant::now(), step);
-    let driver = Scheduler::with_clock(app, driver, clock).run_returning();
-    let tape = driver
+    let run = paused(app, driver, clock);
+    let tape = run
+        .driver()
         .recorder
         .as_ref()
         .map(|r| r.tape().clone())
         .unwrap_or_default();
-    (DrivenApp { driver }, tape)
+    (run, tape)
 }
 
 /// A fresh `A` replaying `tape` as a headless run does: on its surface,
@@ -422,8 +478,7 @@ pub fn drive_tape<A: Application>(tape: viso_view::tape::UiTape) -> DrivenApp<A>
         app.feed(),
         None,
     ));
-    let driver = Scheduler::with_clock(app, driver, clock).run_returning();
-    DrivenApp { driver }
+    paused(app, driver, clock)
 }
 
 /// A driver for a run that numbers its trees as every run on this thread
@@ -450,8 +505,7 @@ fn drive_host<A: Application>(
     let services = services.unwrap_or_else(crate::services::Services::unsupported);
     let driver = fresh_driver::<A>(Some(services));
     let clock = FixedStepClock::new(Instant::now(), step);
-    let driver = Scheduler::with_clock(app, driver, clock).run_returning();
-    DrivenApp { driver }
+    paused(app, driver, clock)
 }
 
 pub use crate::text_harness::{LineShape, TextDraw, TextHarness, TextStats, text_commit_budget};

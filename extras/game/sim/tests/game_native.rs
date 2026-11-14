@@ -1,7 +1,7 @@
 //! Release native lowering of System IR: a game's systems lowered
 //! from bytecode to Rust, compiled with this test, and run by the same
 //! scheduler. The lowered modules are checked in (`native/*.rs`, from
-//! `native/*.vs`) and must be what the lowering writes today (`VISO_BLESS=1`
+//! `native/*.vs`) and must be what the lowering writes today (`BLESS=1`
 //! rewrites them); the differential tests then run one input tape under
 //! bytecode and under the compiled code and compare every tick's snapshot
 //! hash and every fault. `benches/game_native.rs` times both.
@@ -134,14 +134,14 @@ fn the_checked_in_lowerings_are_current() {
     ] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");
         let path = format!("{}/tests/native/{name}.rs", env!("CARGO_MANIFEST_DIR"));
-        if std::env::var_os("VISO_BLESS").is_some() {
+        if std::env::var_os("BLESS").is_some() {
             std::fs::write(&path, &lowered).expect("writes the lowering");
             continue;
         }
         let checked_in = std::fs::read_to_string(&path).expect("reads the lowering");
         assert!(
             checked_in == lowered,
-            "tests/native/{name}.rs is stale: rerun with VISO_BLESS=1"
+            "tests/native/{name}.rs is stale: rerun with BLESS=1"
         );
         let again = lower_systems(&compiled(source), "viso_behavior");
         assert_eq!(lowered, again, "deterministic");

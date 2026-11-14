@@ -76,21 +76,42 @@ pub struct HeadlessApp {
     tray: Option<crate::Tray>,
     /// The badge shown, as last set.
     badge: Option<crate::AppBadge>,
+    /// Whether [`PlatformApp::run`] has launched the app: a later run
+    /// resumes it with what was fed since, without launching it again.
+    launched: bool,
 }
 
 /// Where a driver hands a running [`HeadlessApp`] input, as the user's
 /// device would: each event is delivered ahead of the next frame beat.
 #[derive(Clone, Default)]
-pub struct HeadlessFeed(Rc<RefCell<VecDeque<RawEvent>>>);
+pub struct HeadlessFeed(Rc<RefCell<Feed>>);
+
+#[derive(Default)]
+struct Feed {
+    events: VecDeque<RawEvent>,
+    /// Redraw beats added to a bounded run ([`HeadlessFeed::add_frames`]).
+    frames: u32,
+}
 
 impl HeadlessFeed {
     /// Queues `event`.
     pub fn push(&self, event: RawEvent) {
-        self.0.borrow_mut().push_back(event);
+        self.0.borrow_mut().events.push_back(event);
+    }
+
+    /// Allows a bounded run ([`HeadlessApp::frame_budget`]) `frames` more
+    /// redraw beats.
+    pub fn add_frames(&self, frames: u32) {
+        let mut feed = self.0.borrow_mut();
+        feed.frames = feed.frames.saturating_add(frames);
     }
 
     fn pop(&self) -> Option<RawEvent> {
-        self.0.borrow_mut().pop_front()
+        self.0.borrow_mut().events.pop_front()
+    }
+
+    fn take_frames(&self) -> u32 {
+        std::mem::take(&mut self.0.borrow_mut().frames)
     }
 }
 
@@ -124,6 +145,7 @@ impl HeadlessApp {
             gamepads: None,
             tray: None,
             badge: None,
+            launched: false,
         }
     }
 
@@ -302,12 +324,17 @@ impl HeadlessApp {
             return Some(event);
         }
         if let Some(left) = &mut self.frames_left {
+            if let Some(feed) = &self.feed {
+                *left = left.saturating_add(feed.take_frames());
+            }
             if let Some(event) = self.script.pop_front() {
                 return Some(event);
             }
-            if *left == 0 {
-                self.pending_redraws.clear();
-            } else if let Some(w) = self.pending_redraws.pop_front() {
+            // A spent budget ends the run; the redraws asked for stay queued
+            // for a run resumed with more beats.
+            if *left > 0
+                && let Some(w) = self.pending_redraws.pop_front()
+            {
                 *left -= 1;
                 return Some(RawEvent::RedrawRequested { window: w });
             }
@@ -358,9 +385,13 @@ impl PlatformApp for HeadlessApp {
     }
 
     fn run(&mut self, handler: &mut dyn AppHandler) {
-        // Boot: launch first, exactly once, before anything else.
-        if handler.handle(self, RawEvent::AppLaunched) == ControlFlow::Exit {
-            return;
+        // Boot: launch first, exactly once, before anything else. A second
+        // run resumes the launched app.
+        if !self.launched {
+            self.launched = true;
+            if handler.handle(self, RawEvent::AppLaunched) == ControlFlow::Exit {
+                return;
+            }
         }
         while let Some(event) = self.next_event() {
             // A scripted close is the context menu's own closing.

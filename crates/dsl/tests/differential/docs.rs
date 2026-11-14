@@ -1,5 +1,5 @@
 //! Generated from the documentation's examples by the differential test:
-//! each one's chunks compiled to Rust. Do not edit; rerun with VISO_BLESS=1.
+//! each one's chunks compiled to Rust. Do not edit; rerun with BLESS=1.
 
 #[allow(unused_macros)]
 pub mod m0 {

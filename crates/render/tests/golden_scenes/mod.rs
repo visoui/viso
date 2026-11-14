@@ -42,7 +42,7 @@ impl GoldenScene {
         Self::Analytic,
     ];
 
-    /// The baseline: a raw BGRA8 dump, top-left origin.
+    /// The baseline: a PNG under `tests/golden/`.
     pub fn golden_path(self) -> PathBuf {
         let file = match self {
             Self::Quad => "quad_scene",
@@ -51,18 +51,7 @@ impl GoldenScene {
             Self::Stroke => "stroke_scene",
             Self::Analytic => "analytic_scene",
         };
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{file}.bgra8"))
-    }
-
-    /// The committed baseline bytes.
-    pub fn golden(self) -> Vec<u8> {
-        let path = self.golden_path();
-        std::fs::read(&path).unwrap_or_else(|_| {
-            panic!(
-                "missing golden {}; run the headless golden test with BLESS=1",
-                path.display()
-            )
-        })
+        viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
 
     /// Build the scene's primitives, creating and uploading what they sample.

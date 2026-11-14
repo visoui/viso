@@ -253,3 +253,34 @@ pulldown-cmark = { version = "0.13", default-features = false }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Debug builds run the CPU paths optimized: the shader interpreter, the CPU
+# raster, glyph and image decoding, and every third-party dependency (text
+# shaping, decompression). They are what headless tests spend their time in, so
+# a debug test suite finishes, while the framework's own logic keeps full debug
+# info. Compiled once per dependency change; an app edit does not rebuild them.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.viso-shader]
+opt-level = 2
+
+[profile.dev.package.viso-gpu]
+opt-level = 2
+
+[profile.dev.package.viso-glyph-a8]
+opt-level = 2
+
+[profile.dev.package.viso-image]
+opt-level = 2
+
+# The examples whose brushes the CPU raster runs in their tests: their
+# generated shader kernels live in the example crate itself.
+[profile.dev.package.viso-example-spectra]
+opt-level = 1
+
+[profile.dev.package.viso-example-10-custom-shader]
+opt-level = 1
+
+[profile.dev.package.viso-example-materials]
+opt-level = 1

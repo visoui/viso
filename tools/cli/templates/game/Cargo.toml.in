@@ -12,3 +12,8 @@ default = ["viso/desktop", "viso/native-vulkan", "viso/rasterizer", "viso/comple
 [dependencies]
 viso = {viso}
 viso-game-view = {game}
+
+# Dependencies build optimized in debug too: decoding, text shaping and the
+# CPU raster run at speed, while the app's own code keeps full debug info.
+[profile.dev.package."*"]
+opt-level = 2

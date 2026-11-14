@@ -49,7 +49,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use viso::__test_support::drive_scripted;
+use viso::__test_support::{drive_scripted, golden};
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso::platform::{
     Modifiers as RawModifiers, PointerButtons as RawButtons, PointerPhase as RawPhase, RawEvent,
@@ -136,50 +136,14 @@ fn raster_window(fill: Rgba, w: u32, h: u32) -> Vec<u8> {
 }
 
 fn golden_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.bgra8"))
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.png"))
 }
 
 /// Compare `actual` against the blessed baseline at `name`, blessing when `BLESS`
 /// is set. Shared by the two per-window goldens.
-fn assert_golden(name: &str, actual: &[u8]) {
+fn assert_golden(name: &str, w: u32, h: u32, actual: &[u8]) {
     let path = golden_path(name);
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-
-    let expected = std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing golden {}; run with BLESS=1 to generate it",
-            path.display()
-        )
-    });
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "golden size mismatch for {name}: {} vs {}",
-        actual.len(),
-        expected.len()
-    );
-
-    let mut worst = 0u8;
-    let mut worst_at = 0usize;
-    for (i, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
-        let diff = a.abs_diff(e);
-        if diff > worst {
-            worst = diff;
-            worst_at = i;
-        }
-    }
-    assert!(
-        worst <= TOL,
-        "golden mismatch for {name}: max per-channel diff {worst} at byte {worst_at} \
-         (pixel {}, channel {}) exceeds tolerance {TOL}",
-        worst_at / 4,
-        worst_at % 4,
-    );
+    golden::check_bgra8(&path, w, h, actual, TOL);
 }
 
 #[test]
@@ -188,10 +152,10 @@ fn each_window_rasterizes_its_own_scene_and_matches_its_golden() {
     // store — a window whose golden matched the sibling's fill would have read the
     // wrong store, which per-window isolation forbids.
     let main = raster_window(MAIN_FILL, MAIN_W, MAIN_H);
-    assert_golden("window_main", &main);
+    assert_golden("window_main", MAIN_W, MAIN_H, &main);
 
     let aux = raster_window(AUX_FILL, AUX_W, AUX_H);
-    assert_golden("window_aux", &aux);
+    assert_golden("window_aux", AUX_W, AUX_H, &aux);
 }
 
 // --- facade-loop input tape: the multi-window lifecycle, end to end -----------

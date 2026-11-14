@@ -3,6 +3,10 @@ name: viso-ci
 on:
   push:
   pull_request:
+  # The device sessions run nightly; every other job runs on every push.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 jobs:
   build-and-gate:
@@ -22,6 +26,12 @@ jobs:
         run: cargo xtask check-deps
       - name: Format
         run: cargo fmt --all --check
+      # Every generated file matches what its source generates today.
+      - name: Generated files
+        run: cargo xtask check-generated
+      # The facade's public API matches its tracked snapshot.
+      - name: Public API
+        run: cargo xtask check-api
       - name: Build (minimal shell must compile, zero makepad types)
         run: cargo build --workspace
       - name: Test
@@ -176,6 +186,7 @@ jobs:
   # Each test creates its own simulator or emulator profile and deletes it.
   ios-simulator:
     runs-on: macos-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -186,6 +197,7 @@ jobs:
 
   android-emulator:
     runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -207,6 +219,7 @@ jobs:
 
   web:
     runs-on: macos-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

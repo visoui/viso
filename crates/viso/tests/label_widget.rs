@@ -23,6 +23,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use viso::__test_support::golden;
 
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle, TextureDesc, TextureFormat};
 use viso::render::{FrameStats, GlyphInstanceData, Rect, Renderer, Rgba, test_glyphs};
@@ -170,47 +171,11 @@ fn label_fit_leaf_measures_to_glyph_run_and_matches_golden() {
     let actual = gpu.read_pixels_bgra8(surface);
 
     let path = golden_path();
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-
-    let expected = std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing golden {}; run with BLESS=1 to generate it",
-            path.display()
-        )
-    });
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "golden size mismatch: {} vs {}",
-        actual.len(),
-        expected.len()
-    );
-
-    let mut worst = 0u8;
-    let mut worst_at = 0usize;
-    for (i, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
-        let diff = a.abs_diff(e);
-        if diff > worst {
-            worst = diff;
-            worst_at = i;
-        }
-    }
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst} at byte {worst_at} \
-         (pixel {}, channel {}) exceeds tolerance {TOL}",
-        worst_at / 4,
-        worst_at % 4,
-    );
+    golden::check_bgra8(&path, W, H, &actual, TOL);
 }
 
 fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/label_widget.bgra8")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/label_widget.png")
 }
 
 // --- a11y snapshot ----------------------------------------------------------

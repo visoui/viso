@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn the_kernels_spirv_is_what_their_wgsl_compiles_to() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("spirv");
-        let bless = std::env::var_os("VISO_BLESS_SPIRV").is_some();
+        let bless = std::env::var_os("BLESS").is_some();
         for (kernel, name) in ALL {
             let spirv = compile(kernel.wgsl());
             let path = dir.join(format!("{name}.spv"));
@@ -623,10 +623,7 @@ mod tests {
             let Some(ShaderCode::SpirV(frozen)) = kernel.code(ShaderLang::SpirV) else {
                 panic!("{name} has SPIR-V");
             };
-            assert!(
-                frozen == spirv.as_slice(),
-                "{name}.spv is stale: VISO_BLESS_SPIRV=1"
-            );
+            assert!(frozen == spirv.as_slice(), "{name}.spv is stale: BLESS=1");
         }
     }
 

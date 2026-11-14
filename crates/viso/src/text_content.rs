@@ -6009,25 +6009,12 @@ mod tests {
         let lit = frame.chunks(4).filter(|px| px[1] > 128).count();
         assert!(lit > 40, "the turned glyphs draw: {lit} lit pixels");
 
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/golden/text_fields_turned.bgra8");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &frame).unwrap();
-            return;
-        }
-        let golden = std::fs::read(&path)
-            .unwrap_or_else(|_| panic!("missing {}; run with BLESS=1", path.display()));
-        assert_eq!(golden.len(), frame.len());
-        let worst = frame
-            .iter()
-            .zip(&golden)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        assert!(
-            worst <= 2,
-            "the turned text differs from its golden by {worst}"
+        viso_image::snapshot::golden::check_bgra8(
+            &viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), "text_fields_turned"),
+            CARD_EDGE,
+            CARD_EDGE,
+            &frame,
+            2,
         );
     }
 

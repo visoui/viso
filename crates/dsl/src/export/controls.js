@@ -1,2 +1,2 @@
-// The control kinds, generated from the schema. Do not edit; rerun with VISO_BLESS=1.
+// The control kinds, generated from the schema. Do not edit; rerun with BLESS=1.
 const CONTROL = Object.freeze({ Check: 0, Slider: 1, Select: 2, TextInput: 3, Label: 4, Plain: 5, Asset: 6, Shader: 7, Switch: 8, Disclosure: 9, Dialog: 10, Toast: 11, Number: 12, Pages: 13, Button: 14, Viewer: 15, SwipeRow: 16, SwipeActions: 17, ReorderHandle: 18, Sheet: 19, DragPreview: 20, Progress: 21, Ring: 22, Spinner: 23, Badge: 24, Avatar: 25, Chip: 26, Stepper: 27, Segmented: 28, Knob: 29, ColorPicker: 30, ComboBox: 31, SearchField: 32, Video: 33, Camera: 34, Glass: 35, Router: 36, Rust: 37, Shortcut: 38, Scope: 39 });

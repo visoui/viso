@@ -3,6 +3,7 @@
 //! step it; it reports its number to assistive technology as a spin button.
 
 use std::time::Duration;
+use viso::__test_support::golden;
 
 use viso::render::Rect;
 use viso::ui::{
@@ -258,19 +259,6 @@ fn a_stepper_draws_its_pill_halves_and_dims_a_spent_one_and_matches_golden() {
     );
     let actual = gpu.read_pixels_bgra8(surface);
     let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stepper.bgra8");
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("missing golden {}; run with BLESS=1", path.display()));
-    let worst = actual
-        .iter()
-        .zip(&expected)
-        .map(|(a, e)| a.abs_diff(*e))
-        .max()
-        .unwrap_or(0);
-    assert!(worst <= 2, "golden mismatch: max per-channel diff {worst}");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stepper.png");
+    golden::check_bgra8(&path, W, H, &actual, 2);
 }

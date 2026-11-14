@@ -10,7 +10,7 @@
 //! modules are checked in
 //! (`differential/*.rs`, from `differential/*.vs`, and `differential/docs.rs`
 //! from the documentation's examples) and must be what the lowering writes
-//! today (`VISO_BLESS=1` rewrites them).
+//! today (`BLESS=1` rewrites them).
 //!
 //! Every ```viso example of the specification and the rationale that compiles
 //! to behavior runs the same way: each chunk of each component, called with
@@ -105,7 +105,7 @@ fn docs_lowering() -> String {
     let docs = doc_modules();
     let mut out = String::from(
         "//! Generated from the documentation's examples by the differential test:\n\
-         //! each one's chunks compiled to Rust. Do not edit; rerun with VISO_BLESS=1.\n\n",
+         //! each one's chunks compiled to Rust. Do not edit; rerun with BLESS=1.\n\n",
     );
     for (at, (_, source)) in docs.iter().enumerate() {
         let lowered = lower_module(&compiled(source), "viso_behavior");
@@ -134,14 +134,14 @@ fn the_checked_in_lowerings_are_current() {
             "{}/tests/differential/{name}.rs",
             env!("CARGO_MANIFEST_DIR")
         );
-        if std::env::var_os("VISO_BLESS").is_some() {
+        if std::env::var_os("BLESS").is_some() {
             std::fs::write(&path, &lowered).expect("writes the lowering");
             continue;
         }
         let checked_in = std::fs::read_to_string(&path).expect("reads the lowering");
         assert!(
             checked_in == lowered,
-            "tests/differential/{name}.rs is stale: rerun with VISO_BLESS=1"
+            "tests/differential/{name}.rs is stale: rerun with BLESS=1"
         );
     }
     assert_eq!(
@@ -711,7 +711,7 @@ fn every_doc_example_matches() {
     assert_eq!(
         docs.len(),
         docs_native::ALL.len(),
-        "tests/differential/docs.rs is stale: rerun with VISO_BLESS=1"
+        "tests/differential/docs.rs is stale: rerun with BLESS=1"
     );
     assert!(docs.len() >= 10, "only {} examples compile", docs.len());
     let mut runs = 0;

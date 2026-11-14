@@ -11,10 +11,12 @@
 //! the one crate it does not cover is silently skipped rather than checked.
 
 mod absence;
+mod api;
 mod bench_gate;
 mod bundle;
 mod footprint;
 mod frame_tax;
+mod generated;
 mod imports;
 mod mcu;
 mod profiles;
@@ -721,12 +723,15 @@ fn main() -> ExitCode {
         "check-frame-tax" => frame_tax::check_frame_tax(&args[1..]),
         "check-benches" => bench_gate::check_benches(&args[1..]),
         "check-work" => footprint::check_work(&args[1..]),
+        "check-generated" => generated::check_generated(&args[1..]),
+        "bless" => generated::bless(&args[1..]),
+        "check-api" => api::check_api(&args[1..]),
         "check-profiles" => profiles::check_profiles(&args[1..]),
         "mcu-smoke" => mcu::mcu_smoke(&args[1..]),
         "footprint" => footprint::footprint(&args[1..]),
         other => {
             eprintln!(
-                "unknown xtask: {other:?}\nusage: cargo xtask check-deps | check-targets | check-release-absence | check-frame-tax | check-benches | check-work | check-profiles | mcu-smoke | footprint | bundle"
+                "unknown xtask: {other:?}\nusage: cargo xtask check-deps | check-targets | check-release-absence | check-frame-tax | check-benches | check-work | check-generated | bless | check-api | check-profiles | mcu-smoke | footprint | bundle"
             );
             ExitCode::FAILURE
         }

@@ -9,7 +9,7 @@
 //! - SPIR-V is frozen: the committed `spirv/<name>.spv` modules are generated
 //!   from the native WGSL by the reference compiler and embedded as bytes, so no
 //!   shader compiler ships in the binary. A test regenerates every module and
-//!   requires byte equality (`VISO_BLESS_SPIRV=1` rewrites them).
+//!   requires byte equality (`BLESS=1` rewrites them).
 
 use std::sync::OnceLock;
 
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn frozen_spirv_matches_the_ir() {
-        let bless = std::env::var_os("VISO_BLESS_SPIRV").is_some();
+        let bless = std::env::var_os("BLESS").is_some();
         for p in PROGRAMS.iter().chain(SCENE_PROGRAMS) {
             let fresh = compile_spirv(&(p.ir)());
             if bless {
@@ -247,7 +247,7 @@ mod tests {
             }
             assert!(
                 fresh == p.spirv,
-                "spirv/{}.spv is stale; regenerate with VISO_BLESS_SPIRV=1",
+                "spirv/{}.spv is stale; regenerate with BLESS=1",
                 p.name
             );
         }

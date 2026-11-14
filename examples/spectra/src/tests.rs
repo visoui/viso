@@ -47,6 +47,12 @@ fn drive(script: &[RawEvent]) -> DrivenApp<super::Spectra> {
     drive_scripted_frames::<super::Spectra>(script.to_vec(), STEP, script.len() as u32 + 8)
 }
 
+/// Runs `app` on with `events`, and as many requested frames beside them.
+fn run_on(app: &mut DrivenApp<super::Spectra>, events: Vec<RawEvent>) {
+    let frames = events.len() as u32;
+    app.step(events, frames);
+}
+
 /// The shown node under `id` labelled `label`.
 fn find(store: &NodeStore, id: NodeId, label: &str) -> Option<NodeId> {
     if store.hidden(id) {
@@ -94,12 +100,12 @@ fn center_of(app: &DrivenApp<super::Spectra>, label: &str) -> (f32, f32) {
     (r.x + r.w * 0.5, r.y + r.h * 0.5)
 }
 
-/// The script so far, then a click on what it shows labelled `label`, and
-/// `n` frames.
-fn then_click(script: &mut Vec<RawEvent>, label: &str, n: usize) {
-    let at = center_of(&drive(script), label);
-    script.extend(press(at));
-    script.extend(frames(n));
+/// A click on what `app` shows labelled `label`, then `n` frames.
+fn then_click(app: &mut DrivenApp<super::Spectra>, label: &str, n: usize) {
+    let at = center_of(app, label);
+    let mut events = press(at);
+    events.extend(frames(n));
+    run_on(app, events);
 }
 
 /// The first text at or under `id`.
@@ -124,8 +130,7 @@ fn label_text(app: &DrivenApp<super::Spectra>, label: &str) -> String {
 
 #[test]
 fn the_world_zooms_ten_thousand_times_and_still_draws() {
-    let mut script = settle();
-    let app = drive(&script);
+    let mut app = drive(&settle());
     shot(&app, "zoom-1");
     for (rung, name) in [
         ("10×", "zoom-10"),
@@ -133,11 +138,9 @@ fn the_world_zooms_ten_thousand_times_and_still_draws() {
         ("1 000×", "zoom-1000"),
         ("10 000×", "zoom-10000"),
     ] {
-        then_click(&mut script, rung, 40);
-        let app = drive(&script);
+        then_click(&mut app, rung, 40);
         shot(&app, name);
     }
-    let app = drive(&script);
     let viewer = find(app.store(), app.root().unwrap(), "Zoomable world").unwrap();
     let scale = app.store().viewer_scale(viewer).unwrap();
     assert!((scale - 10_000.0).abs() < 1.0, "zoomed to {scale}");
@@ -177,9 +180,8 @@ fn the_world_at_rest_matches_its_golden() {
 /// Opens `page` from the sidebar, and checks it shows `shows` in place of
 /// the zoom.
 fn opens(page: &str, shows: &str) -> DrivenApp<super::Spectra> {
-    let mut script = settle();
-    then_click(&mut script, page, 4);
-    let app = drive(&script);
+    let mut app = drive(&settle());
+    then_click(&mut app, page, 4);
     shot(&app, page);
     let root = app.root().expect("mounted");
     assert!(
@@ -217,34 +219,32 @@ fn the_glass_page_opens() {
 
 #[test]
 fn the_type_page_opens_and_its_words_move() {
-    let app = opens("Typography", "Typography");
+    let mut app = opens("Typography", "Typography");
     let root = app.root().unwrap();
     for part in ["Letter ring", "Glyph", "Scripts", "In motion"] {
         assert!(find(app.store(), root, part).is_some(), "{part}");
     }
     // The ring turns and the glyph breathes on their own, and each beat
     // swings the words into their other pose.
-    let ring = find(app.store(), root, "Letter ring").unwrap();
-    let glyph = find(app.store(), root, "Glyph").unwrap();
-    let mut script = settle();
-    then_click(&mut script, "Typography", 4);
-    script.extend(frames(170));
-    let later = drive(&script);
-    shot(&later, "Typography later");
-    let (store, root2) = (later.store(), later.root().unwrap());
-    let ring2 = find(store, root2, "Letter ring").unwrap();
-    let glyph2 = find(store, root2, "Glyph").unwrap();
     let turned = |store: &NodeStore, id: NodeId| {
         let t = store.world_transform(id);
         (t.b.atan2(t.a), (t.a * t.a + t.b * t.b).sqrt())
     };
+    let ring = find(app.store(), root, "Letter ring").unwrap();
+    let glyph = find(app.store(), root, "Glyph").unwrap();
     let (ring_then, _) = turned(app.store(), ring);
+    let (_, glyph_then) = turned(app.store(), glyph);
+    run_on(&mut app, frames(170));
+    let later = &app;
+    shot(later, "Typography later");
+    let (store, root2) = (later.store(), later.root().unwrap());
+    let ring2 = find(store, root2, "Letter ring").unwrap();
+    let glyph2 = find(store, root2, "Glyph").unwrap();
     let (ring_now, _) = turned(store, ring2);
     assert!(
         (ring_now - ring_then).abs() > 0.2,
         "the ring turns: {ring_then} to {ring_now}"
     );
-    let (_, glyph_then) = turned(app.store(), glyph);
     let (_, glyph_now) = turned(store, glyph2);
     assert!(
         (glyph_now - glyph_then).abs() > 0.02,
@@ -274,28 +274,27 @@ fn lit(app: &DrivenApp<super::Spectra>) -> usize {
 
 #[test]
 fn the_swarm_moves_and_reports_its_frame_rate_both_ways() {
-    let mut script = settle();
-    then_click(&mut script, "Stress", 40);
-    let rebuilt = drive(&script);
-    shot(&rebuilt, "stress-rebuilt");
-    let rate = label_text(&rebuilt, "Frame rate");
+    let mut app = drive(&settle());
+    then_click(&mut app, "Stress", 40);
+    shot(&app, "stress-rebuilt");
+    let rate = label_text(&app, "Frame rate");
     let fps: f32 = rate.parse().unwrap_or_else(|_| panic!("a rate: {rate:?}"));
     assert!(fps > 30.0, "{fps} frames a second");
-    assert!(lit(&rebuilt) > 5_000, "the shapes draw");
+    assert!(lit(&app) > 5_000, "the shapes draw");
 
     // A frame later, the shapes have moved.
-    script.extend(frames(1));
-    let later = drive(&script);
-    assert_ne!(rebuilt.pixels(), later.pixels(), "rebuilt shapes move");
+    let before = app.pixels();
+    run_on(&mut app, frames(1));
+    assert_ne!(before, app.pixels(), "rebuilt shapes move");
+    let rebuilt = app.recompute();
 
-    then_click(&mut script, "Spun by place", 8);
-    let spun = drive(&script);
-    shot(&spun, "stress-spun");
-    assert!(lit(&spun) > 5_000, "the rings draw");
-    script.extend(frames(1));
-    let turned = drive(&script);
-    assert_ne!(spun.pixels(), turned.pixels(), "the rings turn");
-    let (rebuilt, turned) = (later.recompute(), turned.recompute());
+    then_click(&mut app, "Spun by place", 8);
+    shot(&app, "stress-spun");
+    assert!(lit(&app) > 5_000, "the rings draw");
+    let before = app.pixels();
+    run_on(&mut app, frames(1));
+    assert_ne!(before, app.pixels(), "the rings turn");
+    let turned = app.recompute();
     assert!(
         rebuilt.painted >= 10_000,
         "a rebuilt frame paints every shape: {rebuilt:?}"
@@ -324,11 +323,8 @@ fn brush_param(app: &DrivenApp<super::Spectra>, label: &str, name: &str) -> f32 
 
 #[test]
 fn a_slider_turns_its_brush_parameter() {
-    let mut script = settle();
-    let at = center_of(&drive(&script), "Shader art");
-    script.extend(press(at));
-    script.extend(frames(2));
-    let app = drive(&script);
+    let mut app = drive(&settle());
+    then_click(&mut app, "Shader art", 2);
     assert_eq!(brush_param(&app, "Toxic grove", "spores"), 28.0);
     // Pressed at the far end of its track, the spores slider reaches 48.
     let store = app.store();
@@ -336,23 +332,24 @@ fn a_slider_turns_its_brush_parameter() {
     let slider = find_slider(store, root, "Spores").expect("a spores slider");
     let r = store.world(slider);
     let plasma = center_of(&app, "Plasma");
-    script.extend(press((r.x + r.w - 1.0, r.y + r.h * 0.5)));
-    script.extend(frames(1));
-    let app = drive(&script);
+    let mut events = press((r.x + r.w - 1.0, r.y + r.h * 0.5));
+    events.extend(frames(1));
+    run_on(&mut app, events);
     let spores = brush_param(&app, "Toxic grove", "spores");
     assert!(spores > 46.0, "the slider moved the brush to {spores}");
 
     // Another brush, its own knobs.
-    script.extend(press(plasma));
-    script.extend(frames(3));
-    let app = drive(&script);
+    let mut events = press(plasma);
+    events.extend(frames(3));
+    run_on(&mut app, events);
     assert_eq!(brush_param(&app, "Plasma", "scale"), 6.0);
     let store = app.store();
     let slider = find_slider(store, app.root().unwrap(), "Scale").expect("a scale slider");
     let r = store.world(slider);
-    script.extend(press((r.x + r.w * 0.8, r.y + r.h * 0.5)));
-    script.extend(frames(1));
-    let scale = brush_param(&drive(&script), "Plasma", "scale");
+    let mut events = press((r.x + r.w * 0.8, r.y + r.h * 0.5));
+    events.extend(frames(1));
+    run_on(&mut app, events);
+    let scale = brush_param(&app, "Plasma", "scale");
     assert!(
         (12.0..18.0).contains(&scale),
         "the slider moved the brush to {scale}"

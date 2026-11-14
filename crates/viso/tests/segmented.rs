@@ -211,8 +211,10 @@ fn a_release_or_an_arrow_selects_and_the_thumb_slides_there() {
 
 // --- golden screenshot -------------------------------------------------------
 
-mod golden {
+mod screenshot {
     use std::path::PathBuf;
+
+    use viso::__test_support::golden;
 
     use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle, TextureDesc, TextureFormat};
     use viso::render::{GlyphInstanceData, Rect, Renderer, Rgba, test_glyphs};
@@ -345,24 +347,7 @@ mod golden {
             [W as f32, H as f32],
         );
         let actual = gpu.read_pixels_bgra8(surface);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/segmented.bgra8");
-        if std::env::var("BLESS").is_ok() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &actual).unwrap();
-            return;
-        }
-        let expected = std::fs::read(&path)
-            .unwrap_or_else(|_| panic!("missing golden {}; run with BLESS=1", path.display()));
-        assert_eq!(actual.len(), expected.len());
-        let worst = actual
-            .iter()
-            .zip(&expected)
-            .map(|(a, e)| a.abs_diff(*e))
-            .max()
-            .unwrap_or(0);
-        assert!(
-            worst <= TOL,
-            "golden mismatch: max per-channel diff {worst}"
-        );
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/segmented.png");
+        golden::check_bgra8(&path, W, H, &actual, TOL);
     }
 }

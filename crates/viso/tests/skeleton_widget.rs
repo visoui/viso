@@ -7,6 +7,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use viso::__test_support::golden;
 
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
 use viso::render::{Rect, Renderer};
@@ -111,35 +112,11 @@ fn skeleton_blocks_under_a_band_of_light_match_golden() {
     let actual = gpu.read_pixels_bgra8(surface);
 
     let path = golden_path();
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-    let expected = std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing golden {}; run with BLESS=1 to generate it",
-            path.display()
-        )
-    });
-    assert_eq!(actual.len(), expected.len(), "golden size mismatch");
-    let (worst, at) = actual
-        .iter()
-        .zip(&expected)
-        .enumerate()
-        .map(|(i, (&a, &e))| (a.abs_diff(e), i))
-        .max()
-        .unwrap();
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst} at pixel {} exceeds {TOL}",
-        at / 4
-    );
+    golden::check_bgra8(&path, W, H, &actual, TOL);
 }
 
 fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/skeleton_widget.bgra8")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/skeleton_widget.png")
 }
 
 // --- allocation profile ---------------------------------------------------

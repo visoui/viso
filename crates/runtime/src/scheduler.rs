@@ -119,6 +119,24 @@ impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> {
         self.state.driver
     }
 
+    /// Run the pump until it returns, keeping the scheduler: a headless pump
+    /// returns once its queue drains, and a later call resumes the same app
+    /// with what was queued since. Headless testing only, like
+    /// [`run_returning`](Self::run_returning).
+    pub fn pump(&mut self) {
+        self.app.run(&mut self.state);
+    }
+
+    /// The frame driver, between pumps.
+    pub fn driver(&self) -> &D {
+        &self.state.driver
+    }
+
+    /// The frame driver, mutably, between pumps.
+    pub fn driver_mut(&mut self) -> &mut D {
+        &mut self.state.driver
+    }
+
     /// Run under a pump that returns before the app ends — the browser's event
     /// loop cannot block, so its [`PlatformApp::run`] installs callbacks and
     /// returns at once, and the app and handler must outlive that call. The

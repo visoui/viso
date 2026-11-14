@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::__test_support::{DrivenApp, drive_scripted, golden};
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
 use viso::platform::{
     KeyCode as Key, Modifiers as RawModifiers, PointerButtons as RawButtons,
@@ -390,23 +390,6 @@ fn a_calendar_marks_its_picked_day_and_today_and_matches_golden() {
     renderer.upload(&mut gpu, &primitives);
     renderer.submit(&mut gpu, surface, CLEAR, [GW as f32, GH as f32]);
     let actual = gpu.read_pixels_bgra8(surface);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/calendar.bgra8");
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("missing golden {}; run with BLESS=1", path.display()));
-    assert_eq!(actual.len(), expected.len());
-    let worst = actual
-        .iter()
-        .zip(&expected)
-        .map(|(a, e)| a.abs_diff(*e))
-        .max()
-        .unwrap_or(0);
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst}"
-    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/calendar.png");
+    golden::check_bgra8(&path, GW, GH, &actual, TOL);
 }

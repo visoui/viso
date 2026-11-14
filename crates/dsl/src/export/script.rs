@@ -1559,7 +1559,7 @@ mod tests {
 #[cfg(test)]
 fn controls_table() -> String {
     let mut out = String::from(
-        "// The control kinds, generated from the schema. Do not edit; rerun with VISO_BLESS=1.\n\
+        "// The control kinds, generated from the schema. Do not edit; rerun with BLESS=1.\n\
          const CONTROL = Object.freeze({",
     );
     for (at, kind) in ControlKind::ALL.iter().enumerate() {
@@ -1576,14 +1576,14 @@ mod control_table {
     fn the_runtime_names_the_schema_control_kinds() {
         let table = super::controls_table();
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/export/controls.js");
-        if std::env::var_os("VISO_BLESS").is_some() {
+        if std::env::var_os("BLESS").is_some() {
             std::fs::write(path, &table).expect("writes the table");
             return;
         }
         assert_eq!(
             include_str!("controls.js"),
             table,
-            "src/export/controls.js is stale: rerun with VISO_BLESS=1"
+            "src/export/controls.js is stale: rerun with BLESS=1"
         );
     }
 }

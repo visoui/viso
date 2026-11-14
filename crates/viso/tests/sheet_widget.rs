@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::__test_support::{DrivenApp, drive_scripted, golden};
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
 use viso::platform::{
     KeyCode, Modifiers, PointerButtons as RawButtons, PointerPhase as RawPhase, RawEvent, RawKey,
@@ -263,24 +263,8 @@ fn a_press_opens_the_sheet_to_its_detent_and_matches_golden() {
     renderer.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
     let actual = gpu.read_pixels_bgra8(surface);
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/sheet_widget.bgra8");
-    if std::env::var("BLESS").is_ok() {
-        std::fs::write(&path, &actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("missing golden {}; run with BLESS=1", path.display()));
-    assert_eq!(actual.len(), expected.len());
-    let worst = actual
-        .iter()
-        .zip(&expected)
-        .map(|(a, e)| a.abs_diff(*e))
-        .max()
-        .unwrap_or(0);
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst}"
-    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/sheet_widget.png");
+    golden::check_bgra8(&path, W, H, &actual, TOL);
 }
 
 #[test]

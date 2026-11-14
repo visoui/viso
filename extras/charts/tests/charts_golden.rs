@@ -1,8 +1,7 @@
 //! Charts drawn by the CPU rasterizer, matching blessed goldens: a smooth
 //! line chart with its crosshair readout mark, and stacked bars.
 
-use std::path::PathBuf;
-
+use viso::__test_support::golden;
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
 use viso::render::{Rect, Renderer};
 use viso::ui::{
@@ -123,26 +122,11 @@ fn charts_match_golden() {
     renderer.upload(&mut gpu, &primitives);
     renderer.submit(&mut gpu, surface, CLEAR, [GW as f32, GH as f32]);
     let actual = gpu.read_pixels_bgra8(surface);
-    if let Ok(dump) = std::env::var("DUMP") {
-        std::fs::write(dump, &actual).unwrap();
-    }
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/charts.bgra8");
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("missing golden {}; run with BLESS=1", path.display()));
-    assert_eq!(actual.len(), expected.len());
-    let worst = actual
-        .iter()
-        .zip(&expected)
-        .map(|(a, e)| a.abs_diff(*e))
-        .max()
-        .unwrap_or(0);
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst}"
+    golden::check_bgra8(
+        &golden::path(env!("CARGO_MANIFEST_DIR"), "charts"),
+        GW,
+        GH,
+        &actual,
+        TOL,
     );
 }

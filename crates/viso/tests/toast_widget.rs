@@ -54,7 +54,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use viso::ui::Instant;
 
-use viso::__test_support::drive_scripted;
+use viso::__test_support::{drive_scripted, golden};
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
 use viso::platform::{
     Modifiers as RawModifiers, PointerButtons as RawButtons, PointerPhase as RawPhase, RawEvent,
@@ -189,47 +189,11 @@ fn shown_toast_paints_the_panel_pinned_to_the_top_edge_and_matches_golden() {
     let actual = gpu.read_pixels_bgra8(surface);
 
     let path = golden_path();
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-
-    let expected = std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing golden {}; run with BLESS=1 to generate it",
-            path.display()
-        )
-    });
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "golden size mismatch: {} vs {}",
-        actual.len(),
-        expected.len()
-    );
-
-    let mut worst = 0u8;
-    let mut worst_at = 0usize;
-    for (i, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
-        let diff = a.abs_diff(e);
-        if diff > worst {
-            worst = diff;
-            worst_at = i;
-        }
-    }
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst} at byte {worst_at} \
-         (pixel {}, channel {}) exceeds tolerance {TOL}",
-        worst_at / 4,
-        worst_at % 4,
-    );
+    golden::check_bgra8(&path, W, H, &actual, TOL);
 }
 
 fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/toast_widget.bgra8")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/toast_widget.png")
 }
 
 // --- facade-loop input tape (the timer dimension, end to end) ----------------

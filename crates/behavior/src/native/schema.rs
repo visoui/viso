@@ -1112,7 +1112,7 @@ fn unlinked(_: &mut NativeCx<'_>, _: &[Value]) -> Result<Value, NativeError> {
 
 /// Fails unless the schema at `path` is `libraries`, written as [`write()`]
 /// writes them, and they register beside the standard libraries; with
-/// `VISO_WRITE_NATIVES` set it writes the schema instead. A relative `path`
+/// `BLESS` set it writes the schema instead. A relative `path`
 /// is the package's: beside its manifest (`CARGO_MANIFEST_DIR`).
 ///
 /// A native package's test:
@@ -1139,7 +1139,7 @@ pub fn check(libraries: &[&'static NativeLibrary], path: impl AsRef<Path>) {
         panic!("the libraries do not register beside the standard ones: {conflict}");
     }
     let text = write(libraries).unwrap_or_else(|e| panic!("{e}"));
-    if std::env::var_os("VISO_WRITE_NATIVES").is_some() {
+    if std::env::var_os("BLESS").is_some() {
         if let Err(e) = std::fs::write(&path, &text) {
             panic!("`{}`: {e}", path.display());
         }
@@ -1148,13 +1148,10 @@ pub fn check(libraries: &[&'static NativeLibrary], path: impl AsRef<Path>) {
     match std::fs::read_to_string(&path) {
         Ok(found) if found == text => {}
         Ok(_) => panic!(
-            "`{}` is not the libraries' schema: rerun with `VISO_WRITE_NATIVES=1`",
+            "`{}` is not the libraries' schema: rerun with `BLESS=1`",
             path.display()
         ),
-        Err(e) => panic!(
-            "`{}`: {e}: write it with `VISO_WRITE_NATIVES=1`",
-            path.display()
-        ),
+        Err(e) => panic!("`{}`: {e}: write it with `BLESS=1`", path.display()),
     }
 }
 

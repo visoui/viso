@@ -2,10 +2,7 @@
 //! retained tree with a text leaf and a textured-image leaf, run measure +
 //! layout, paint through the UI `paint_tree` path (which lowers `Content::Text`
 //! and `Content::Image` to renderer primitives), rasterize on the headless
-//! backend, and compare the pixels against a baseline. The baseline is a
-//! `BLESS=1`-regenerated raw dump kept out of version control (`*.bgra*` is
-//! gitignored, same as the render crate's `quad_scene` golden), so a fresh
-//! checkout regenerates it on first `BLESS=1` run.
+//! backend, and compare the pixels against a tracked PNG baseline.
 //!
 //! This is the counterpart to `crates/render/tests/golden.rs`, but driven from
 //! the *UI* side: the render golden hand-assembles a `test_scene`, whereas this
@@ -18,6 +15,7 @@
 //! small tolerance so it survives rounding and, later, the Metal readback.
 
 use std::path::PathBuf;
+use viso::__test_support::golden;
 
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle, TextureDesc, TextureFormat};
 use viso::render::{GlyphInstanceData, Rect, Renderer, Rgba, test_glyphs, test_texture};
@@ -187,7 +185,7 @@ fn build(store: &mut NodeStore) -> (NodeId, NodeId, NodeId) {
 }
 
 fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/content_scene.bgra8")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/content_scene.png")
 }
 
 #[test]
@@ -195,41 +193,5 @@ fn content_scene_matches_golden() {
     let actual = render_scene();
     let path = golden_path();
 
-    if std::env::var("BLESS").is_ok() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-
-    let expected = std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing golden {}; run with BLESS=1 to generate it",
-            path.display()
-        )
-    });
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "golden size mismatch: {} vs {}",
-        actual.len(),
-        expected.len()
-    );
-
-    let mut worst = 0u8;
-    let mut worst_at = 0usize;
-    for (i, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
-        let diff = a.abs_diff(e);
-        if diff > worst {
-            worst = diff;
-            worst_at = i;
-        }
-    }
-    assert!(
-        worst <= TOL,
-        "golden mismatch: max per-channel diff {worst} at byte {worst_at} \
-         (pixel {}, channel {}) exceeds tolerance {TOL}",
-        worst_at / 4,
-        worst_at % 4,
-    );
+    golden::check_bgra8(&path, W, H, &actual, TOL);
 }

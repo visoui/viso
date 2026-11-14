@@ -254,6 +254,251 @@ pub fn diff(expected: &Image, actual: &Image, threshold: f32) -> Image {
     }
 }
 
+/// Image goldens: PNG baselines a test holds a rendering to, channel by channel.
+///
+/// [`golden::check`] compares a rendering with the PNG at a path, allowing each
+/// channel to differ by a tolerance. With `BLESS=1` it writes the rendering as
+/// the golden instead. A mismatch names the rows that changed and the largest
+/// difference, and writes `<name>.actual.png` and `<name>.diff.png` beside the
+/// golden.
+pub mod golden {
+    use super::Image;
+    use std::path::{Path, PathBuf};
+
+    /// How a rendering departs from its golden, channel by channel.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct ChannelDiff {
+        /// Rows with a channel over the tolerance.
+        pub rows: u32,
+        /// The first such row.
+        pub first_row: Option<u32>,
+        /// Pixels with a channel over the tolerance.
+        pub pixels: u64,
+        /// The largest channel difference, and where: `(x, y, channel)`.
+        pub largest: u8,
+        pub at: (u32, u32, u8),
+    }
+
+    impl ChannelDiff {
+        /// Compares two images of one size.
+        pub fn of(expected: &Image, actual: &Image, tolerance: u8) -> ChannelDiff {
+            let mut diff = ChannelDiff::default();
+            let stride = expected.width as usize * 4;
+            if stride == 0 {
+                return diff;
+            }
+            for (y, (e, a)) in expected
+                .rgba
+                .chunks_exact(stride)
+                .zip(actual.rgba.chunks_exact(stride))
+                .enumerate()
+            {
+                if e == a {
+                    continue;
+                }
+                let mut row = false;
+                for (x, (pe, pa)) in e
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(a.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    let mut over = false;
+                    for c in 0..4 {
+                        let d = pe[c].abs_diff(pa[c]);
+                        if d > diff.largest {
+                            diff.largest = d;
+                            diff.at = (x as u32, y as u32, c as u8);
+                        }
+                        over |= d > tolerance;
+                    }
+                    if over {
+                        diff.pixels += 1;
+                        row = true;
+                    }
+                }
+                if row {
+                    diff.rows += 1;
+                    diff.first_row.get_or_insert(y as u32);
+                }
+            }
+            diff
+        }
+    }
+
+    /// Whether goldens are being rewritten: `BLESS` set to anything but `0`.
+    pub fn blessing() -> bool {
+        std::env::var_os("BLESS").is_some_and(|v| !v.is_empty() && v != "0")
+    }
+
+    /// The golden `name` of the package at `manifest_dir`:
+    /// `tests/golden/<name>.png`.
+    pub fn path(manifest_dir: &str, name: &str) -> PathBuf {
+        Path::new(manifest_dir)
+            .join("tests/golden")
+            .join(format!("{name}.png"))
+    }
+
+    /// Holds `actual` to the golden at `path`, each channel within `tolerance`;
+    /// with `BLESS=1`, writes it. Panics with the departure otherwise.
+    #[track_caller]
+    pub fn check(path: &Path, actual: &Image, tolerance: u8) {
+        if let Err(message) = compare(path, actual, tolerance) {
+            panic!("{message}");
+        }
+    }
+
+    /// [`check`] for a BGRA8 readback.
+    #[track_caller]
+    pub fn check_bgra8(path: &Path, width: u32, height: u32, bgra: &[u8], tolerance: u8) {
+        check(path, &Image::from_bgra8(width, height, bgra), tolerance);
+    }
+
+    /// [`check`], returning the departure instead of panicking.
+    ///
+    /// # Errors
+    ///
+    /// The departure from the golden, or why the golden cannot be read or
+    /// written.
+    pub fn compare(path: &Path, actual: &Image, tolerance: u8) -> Result<(), String> {
+        let actual_path = sibling(path, "actual");
+        let diff_path = sibling(path, "diff");
+        if blessing() {
+            write(path, actual).map_err(|e| format!("writing {}: {e}", path.display()))?;
+            let _ = std::fs::remove_file(&actual_path);
+            let _ = std::fs::remove_file(&diff_path);
+            return Ok(());
+        }
+        migrate_raw(path, actual);
+        let expected = match std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| Image::from_png(&bytes))
+        {
+            Ok(image) => image,
+            Err(e) => {
+                let _ = write(&actual_path, actual);
+                return Err(format!(
+                    "golden {}: {e}; BLESS=1 writes it (the rendering is at {})",
+                    path.display(),
+                    actual_path.display()
+                ));
+            }
+        };
+        if (expected.width, expected.height) != (actual.width, actual.height) {
+            let _ = write(&actual_path, actual);
+            return Err(format!(
+                "golden {} is {}x{}, the rendering {}x{} (at {})",
+                path.display(),
+                expected.width,
+                expected.height,
+                actual.width,
+                actual.height,
+                actual_path.display()
+            ));
+        }
+        let diff = ChannelDiff::of(&expected, actual, tolerance);
+        if diff.pixels == 0 {
+            let _ = std::fs::remove_file(&actual_path);
+            let _ = std::fs::remove_file(&diff_path);
+            return Ok(());
+        }
+        let _ = write(&actual_path, actual);
+        let _ = write(&diff_path, &super::diff(&expected, actual, 0.0));
+        let (x, y, c) = diff.at;
+        Err(format!(
+            "golden {} departs: {} of {} rows, {} pixels over {tolerance} (first row {}); \
+             largest difference {} at ({x}, {y}) channel {}; rendering {}, diff {}; \
+             BLESS=1 rewrites the golden",
+            path.display(),
+            diff.rows,
+            expected.height,
+            diff.pixels,
+            diff.first_row.unwrap_or(0),
+            diff.largest,
+            ["r", "g", "b", "a"][c as usize],
+            actual_path.display(),
+            diff_path.display()
+        ))
+    }
+
+    fn write(path: &Path, image: &Image) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, image.to_png())
+    }
+
+    /// Converts a raw BGRA8 golden of the rendering's size, written before
+    /// goldens were PNG, once.
+    fn migrate_raw(path: &Path, actual: &Image) {
+        let raw = path.with_extension("bgra8");
+        if path.exists() {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(&raw)
+            && bytes.len() == actual.rgba.len()
+            && write(
+                path,
+                &Image::from_bgra8(actual.width, actual.height, &bytes),
+            )
+            .is_ok()
+        {
+            let _ = std::fs::remove_file(&raw);
+        }
+    }
+
+    fn sibling(path: &Path, tag: &str) -> PathBuf {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        path.with_file_name(format!("{stem}.{tag}.png"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_diff_names_rows_and_the_largest_difference() {
+            let a = Image {
+                width: 4,
+                height: 4,
+                rgba: [10, 10, 10, 255].repeat(16),
+            };
+            let mut b = a.clone();
+            b.rgba[(2 * 4 + 1) * 4 + 1] = 40;
+            b.rgba[3 * 4 * 4] = 12;
+            let d = ChannelDiff::of(&a, &b, 2);
+            assert_eq!((d.rows, d.first_row, d.pixels), (1, Some(2), 1));
+            assert_eq!((d.largest, d.at), (30, (1, 2, 1)));
+            assert_eq!(ChannelDiff::of(&a, &b, 30).pixels, 0);
+        }
+
+        #[test]
+        fn a_golden_is_checked_and_departures_are_written_beside_it() {
+            let dir = std::env::temp_dir().join(format!("viso-golden-{}", std::process::id()));
+            let path = dir.join("g.png");
+            let image = Image {
+                width: 2,
+                height: 1,
+                rgba: vec![1, 2, 3, 255, 4, 5, 6, 255],
+            };
+            write(&path, &image).unwrap();
+            assert!(compare(&path, &image, 0).is_ok());
+            let mut other = image.clone();
+            other.rgba[4] = 9;
+            let message = compare(&path, &other, 0).unwrap_err();
+            assert!(message.contains("1 of 1 rows"), "{message}");
+            assert!(dir.join("g.actual.png").exists() && dir.join("g.diff.png").exists());
+            assert!(compare(&path, &other, 5).is_ok());
+            assert!(!dir.join("g.actual.png").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// The largest squared YIQ distance: black against white.
 const LARGEST: f32 = 35215.0;
 

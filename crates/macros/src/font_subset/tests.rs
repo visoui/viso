@@ -639,7 +639,7 @@ fn a_startup_subset_maps_every_character_but_draws_only_the_kept_ones() {
 
 /// The startup subset of the text fixture the facade's tests draw with:
 /// `A`, `B` and space keep their outlines, every other glyph waits for the
-/// whole face. `VISO_BLESS=1` writes it again.
+/// whole face. `BLESS=1` writes it again.
 #[test]
 fn the_facade_s_startup_fixture_is_current() {
     let path = concat!(
@@ -647,12 +647,9 @@ fn the_facade_s_startup_fixture_is_current() {
         "/../viso/fixtures/DejaVuSans-startup.ttf"
     );
     let file = subset_file(DEJAVU, &kept("AB"), Mapped::All).unwrap();
-    if std::env::var_os("VISO_BLESS").is_some() {
+    if std::env::var_os("BLESS").is_some() {
         std::fs::write(path, &file.bytes).unwrap();
     }
-    let committed = std::fs::read(path).expect("the fixture; VISO_BLESS=1 writes it");
-    assert!(
-        committed == file.bytes,
-        "stale: VISO_BLESS=1 writes it again"
-    );
+    let committed = std::fs::read(path).expect("the fixture; BLESS=1 writes it");
+    assert!(committed == file.bytes, "stale: BLESS=1 writes it again");
 }
