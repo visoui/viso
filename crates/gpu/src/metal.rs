@@ -338,7 +338,18 @@ struct MetalSurface {
     /// The drawable acquired by `begin_frame`, consumed by `present`. Metal's
     /// `nextDrawable` is per-frame; we hold it across encode.
     current: Option<Retained<ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>>>,
+    /// The drawables the layer may hold: two while frames keep up, so input
+    /// reaches the screen a frame sooner, three after a frame waited on its
+    /// drawable, so one late frame does not halve the rate.
+    drawables: usize,
+    /// Frames in a row that found a drawable without waiting.
+    on_time: u32,
 }
+
+/// A drawable wait at least this long means the frames fell behind.
+const DRAWABLE_WAIT: std::time::Duration = std::time::Duration::from_millis(4);
+/// Frames on time before the layer drops back to two drawables.
+const ON_TIME_FRAMES: u32 = 120;
 
 /// The native Metal backend.
 pub struct MetalBackend {
@@ -1710,6 +1721,8 @@ impl GpuBackend for MetalBackend {
                 height,
                 format: TextureFormat::Bgra8UnormSrgb,
                 current: None,
+                drawables: 3,
+                on_time: 0,
             })
             .into()
     }
@@ -1775,8 +1788,22 @@ impl GpuBackend for MetalBackend {
         // exhausted — not an error. Return `None` and, crucially, leave the epoch
         // where it is: advancing it here would park a frame that `present` never
         // completes, stalling the fence and the retire queue behind it.
+        let asked = std::time::Instant::now();
         let drawable = s.layer.nextDrawable()?;
         s.current = Some(drawable);
+        if asked.elapsed() >= DRAWABLE_WAIT {
+            s.on_time = 0;
+            if s.drawables != 3 {
+                s.drawables = 3;
+                s.layer.setMaximumDrawableCount(3);
+            }
+        } else {
+            s.on_time = s.on_time.saturating_add(1);
+            if s.on_time >= ON_TIME_FRAMES && s.drawables != 2 {
+                s.drawables = 2;
+                s.layer.setMaximumDrawableCount(2);
+            }
+        }
 
         // A drawable is in hand: this is a real frame, so open its epoch. Any
         // `destroy_*` during it parks against this epoch and reclaims once the

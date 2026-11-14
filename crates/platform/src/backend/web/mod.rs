@@ -92,6 +92,11 @@ struct Loop {
     frame: Cell<Option<i32>>,
     timeout: Cell<Option<i32>>,
     on_frame: Closure<dyn FnMut(f64)>,
+    /// The last animation frame's timestamp and the interval measured
+    /// between frames, in milliseconds.
+    vsync: Cell<(f64, f64)>,
+    /// When the frame of the beat last delivered will be shown.
+    timing: Cell<Option<crate::FrameTiming>>,
     on_timeout: Closure<dyn FnMut()>,
     /// A [`LoopWaker`](crate::LoopWaker) kick is queued as a zero-delay
     /// timeout; later kicks before it runs add nothing.
@@ -117,7 +122,9 @@ thread_local! {
         focused: Cell::new(false),
         frame: Cell::new(None),
         timeout: Cell::new(None),
-        on_frame: Closure::new(|_: f64| animation_frame()),
+        on_frame: Closure::new(animation_frame),
+        vsync: Cell::new((0.0, 1000.0 / 60.0)),
+        timing: Cell::new(None),
         on_timeout: Closure::new(wake),
         kicked: Cell::new(false),
         on_kick: Closure::new(kicked),
@@ -304,8 +311,25 @@ fn request_frame() {
     LOOP.with(|l| l.frame.set(handle.ok()));
 }
 
-fn animation_frame() {
-    LOOP.with(|l| l.frame.set(None));
+fn animation_frame(timestamp: f64) {
+    LOOP.with(|l| {
+        l.frame.set(None);
+        // The interval between consecutive frames; a gap (an idle spell)
+        // keeps the last one. The callback runs just after the display's
+        // beat, so its frame shows about one interval from now.
+        let (last, interval) = l.vsync.get();
+        let gap = timestamp - last;
+        let interval = if last > 0.0 && (4.0..=50.0).contains(&gap) {
+            (interval * 3.0 + gap) / 4.0
+        } else {
+            interval
+        };
+        l.vsync.set((timestamp, interval));
+        l.timing.set(Some(crate::FrameTiming::ahead(
+            interval / 1000.0,
+            interval / 1000.0,
+        )));
+    });
     if LOOP.with(|l| l.redraw.replace(false)) && current_page().is_some() {
         push(RawEvent::RedrawRequested { window: WINDOW });
         drive();
@@ -968,6 +992,10 @@ impl WebApp {
 }
 
 impl PlatformApp for WebApp {
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        LOOP.with(|l| l.timing.get())
+    }
+
     fn create_window(&mut self, config: WindowConfig) -> Result<WindowId, PlatformError> {
         if self.window.is_some() {
             return Err(PlatformError::WindowCreation(

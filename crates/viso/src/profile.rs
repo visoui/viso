@@ -182,6 +182,9 @@ mod live {
         origin: Instant,
         /// When the frame being sampled ran its first phase.
         began: Option<Instant>,
+        /// The present the frame being sampled targets, when the backend
+        /// reports one.
+        target: Option<Instant>,
         frame: u64,
         /// What the frame being sampled counted so far.
         counts: [Option<u64>; Count::COUNT],
@@ -273,6 +276,7 @@ mod live {
                 stream,
                 origin,
                 began: None,
+                target: None,
                 frame: 0,
                 counts: [None; Count::COUNT],
                 presented: 0,
@@ -321,6 +325,14 @@ mod live {
         pub(crate) fn begin_frame(&mut self) {
             if let Some(capture) = &mut self.capture {
                 capture.began = Some(Instant::now());
+            }
+        }
+
+        /// The frame being sampled targets the present at `target`.
+        #[inline]
+        pub(crate) fn targets(&mut self, target: Instant) {
+            if let Some(capture) = &mut self.capture {
+                capture.target = Some(target);
             }
         }
 
@@ -396,6 +408,14 @@ mod live {
             let began_at = nanos(began.saturating_duration_since(capture.origin));
             let input = spans[Span::Input as usize];
             let at = input.map_or(began_at, |t| t.start.min(began_at));
+            if let Some(target) = capture.target.take() {
+                let target_at = nanos(target.saturating_duration_since(capture.origin));
+                if let Some(input) = input {
+                    capture.counts[Count::InputToPresentMicros as usize] =
+                        Some(target_at.saturating_sub(input.start) / 1_000);
+                }
+                capture.counts[Count::MissedPresents as usize] = Some(u64::from(end > target));
+            }
             let mut sample = FrameSample {
                 frame: capture.frame,
                 at,
@@ -538,11 +558,14 @@ mod live {
         }
 
         /// Begins sampling a frame, the launch window's GPU timing it.
-        pub(crate) fn begin_profiled_frame(&mut self) {
+        pub(crate) fn begin_profiled_frame(&mut self, cx: &RuntimeCx<'_>) {
             if !self.profiler.is_on() {
                 return;
             }
             self.profiler.begin_frame();
+            if let Some(timing) = cx.frame_timing() {
+                self.profiler.targets(timing.target_present);
+            }
             if let Some(gpu) = self.windows.first_mut().and_then(|ws| ws.gpu.as_mut()) {
                 gpu.backend.time_frames(true);
             }

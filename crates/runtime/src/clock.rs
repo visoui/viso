@@ -28,6 +28,14 @@ pub trait FrameClock {
     /// consuming a read. An out-of-frame check (is a timer due?) reads this so
     /// it does not step a clock that advances per read.
     fn peek(&self) -> Instant;
+
+    /// The instant a frame shown at `target` samples: the display's present,
+    /// for a clock that follows the display. A deterministic clock keeps its
+    /// own steps and ignores it.
+    fn at_present(&mut self, target: Instant) -> Instant {
+        let _ = target;
+        self.now()
+    }
 }
 
 /// The production clock: reads the real monotonic clock. Zero state, one
@@ -44,6 +52,12 @@ impl FrameClock for WallClock {
     #[inline]
     fn peek(&self) -> Instant {
         Instant::now()
+    }
+
+    /// The display's present: animation then lands on its grid.
+    #[inline]
+    fn at_present(&mut self, target: Instant) -> Instant {
+        target.max(Instant::now())
     }
 }
 

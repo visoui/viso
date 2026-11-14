@@ -170,6 +170,24 @@ pub fn configure(threads: usize) {
     if POOL.get().is_none() {
         THREADS.store(threads, Ordering::Relaxed);
     }
+    viso_render::fork::install(&RenderFork);
+}
+
+/// The pool as the renderer forks its frame work onto it.
+struct RenderFork;
+
+impl viso_render::fork::Fork for RenderFork {
+    fn parallel(&self) -> bool {
+        threads() > 0
+    }
+
+    fn join(&self, jobs: &mut [&mut (dyn FnMut() + Send)]) {
+        scope(|s| {
+            for job in jobs.iter_mut() {
+                s.spawn(move || job());
+            }
+        });
+    }
 }
 
 /// The worker threads the pool runs; `0` when jobs run inline.

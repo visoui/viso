@@ -19,6 +19,7 @@ pub mod cull;
 pub mod damage;
 pub mod effect_cost;
 pub mod effect_plan;
+pub mod fork;
 pub mod frame;
 pub mod glyph_atlas;
 pub mod gradient_lut;

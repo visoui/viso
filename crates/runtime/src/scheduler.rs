@@ -168,14 +168,20 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
         self.poll_gamepads(app);
         // Sample the clock at the frame head and diff against the previous
         // frame; the first frame has no predecessor, so its delta is ZERO.
-        let now = self.clock.now();
+        // Where the display reports when the frame will be shown, animation
+        // samples that instant: motion lands on the display's grid.
+        let timing = app.frame_timing();
+        let now = match timing {
+            Some(t) => self.clock.at_present(t.target_present),
+            None => self.clock.now(),
+        };
         let delta = self
             .last_frame
             .map(|prev| now.saturating_duration_since(prev))
             .unwrap_or(Duration::ZERO);
         self.last_frame = Some(now);
         let (created, state_dirty, posted) = {
-            let mut cx = RuntimeCx::new(app, delta, now);
+            let mut cx = RuntimeCx::new(app, delta, now).with_timing(timing);
             run_frame(&mut self.driver, &mut cx);
             (
                 cx.windows_created(),

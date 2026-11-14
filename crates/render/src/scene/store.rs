@@ -1382,17 +1382,134 @@ pub struct PathEntry {
 pub struct VectorPathStore {
     entries: Vec<PathEntry>,
     cursor: usize,
+    /// Tessellations made ahead of the walk, sorted by key; the walk takes
+    /// each one it meets.
+    prepared: Vec<(GeometryKey, Option<PathGeometry>)>,
+    /// Commands the last walk tessellated: a store that churned keeps
+    /// preparing.
+    churned: usize,
+    /// Commands this walk tessellated so far.
+    churning: usize,
 }
+
+/// Commands of the paths a frame misses above which their tessellation is
+/// forked across the pool. Below it a fork costs more than it saves.
+pub const PARALLEL_PATH_COMMANDS: usize = 4096;
+
+/// Commands one forked job takes at least.
+const JOB_COMMANDS: usize = 1024;
 
 impl VectorPathStore {
     /// Reset the cursor for a new frame, keeping entries (and their cached
     /// tessellations) to diff against.
     pub fn begin_frame(&mut self) {
         self.cursor = 0;
+        self.churning = 0;
+    }
+
+    /// Whether a walk over paths of `commands` commands in all should
+    /// tessellate its misses ahead: a cold store or one that churned last
+    /// frame, with enough work to share.
+    pub fn worth_preparing(&self, commands: usize) -> bool {
+        commands >= PARALLEL_PATH_COMMANDS
+            && (self.entries.is_empty() || self.churned >= PARALLEL_PATH_COMMANDS)
+    }
+
+    /// Tessellate ahead, through `join`, every path of `paths` whose geometry
+    /// no entry holds. Returns the jobs it forked.
+    pub fn prepare<'a>(
+        &mut self,
+        paths: impl Iterator<Item = &'a Path>,
+        join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]),
+    ) -> u32 {
+        self.prepared.clear();
+        let bucket = quality_bucket(1.0, DEFAULT_QUALITY);
+        let mut held: Vec<u64> = self
+            .entries
+            .iter()
+            .filter(|e| e.geom_key.quality_bucket == bucket)
+            .map(|e| e.geom_key.fingerprint)
+            .collect();
+        held.sort_unstable();
+        let mut misses: Vec<(GeometryKey, &Path)> = Vec::new();
+        for path in paths {
+            let fingerprint = path.geometry_fingerprint();
+            if held.binary_search(&fingerprint).is_err() {
+                let key = GeometryKey {
+                    fingerprint,
+                    quality_bucket: bucket,
+                };
+                misses.push((key, path));
+            }
+        }
+        misses.sort_unstable_by_key(|(key, _)| key.fingerprint);
+        misses.dedup_by_key(|(key, _)| key.fingerprint);
+        let commands: usize = misses.iter().map(|(_, p)| p.cmds.len()).sum();
+        if misses.len() < 2 || commands < PARALLEL_PATH_COMMANDS {
+            return 0;
+        }
+        let mut made: Vec<Option<PathGeometry>> = vec![None; misses.len()];
+        // Contiguous runs of about equal work, one job each.
+        let jobs = (commands / JOB_COMMANDS).clamp(2, misses.len());
+        let per = commands.div_ceil(jobs);
+        let mut runs: Vec<(&[(GeometryKey, &Path)], &mut [Option<PathGeometry>])> = Vec::new();
+        let (mut rest, mut out) = (&misses[..], &mut made[..]);
+        while !rest.is_empty() {
+            let mut take = 0;
+            let mut work = 0;
+            while take < rest.len() && (take == 0 || work < per) {
+                work += rest[take].1.cmds.len();
+                take += 1;
+            }
+            let (run, tail) = rest.split_at(take);
+            let (slots, tail_out) = std::mem::take(&mut out).split_at_mut(take);
+            runs.push((run, slots));
+            rest = tail;
+            out = tail_out;
+        }
+        let mut closures: Vec<_> = runs
+            .iter_mut()
+            .map(|(run, slots)| {
+                move || {
+                    for ((key, path), slot) in run.iter().zip(slots.iter_mut()) {
+                        *slot = Some(path.tessellate_geometry_at(key.quality_bucket));
+                    }
+                }
+            })
+            .collect();
+        let forked = closures.len() as u32;
+        let mut jobs: Vec<&mut (dyn FnMut() + Send)> = closures
+            .iter_mut()
+            .map(|c| c as &mut (dyn FnMut() + Send))
+            .collect();
+        join(&mut jobs);
+        drop(jobs);
+        drop(closures);
+        drop(runs);
+        self.prepared
+            .extend(misses.iter().map(|(key, _)| *key).zip(made));
+        forked
+    }
+
+    /// The geometry of `path` at `bucket`: made ahead when it was, else
+    /// tessellated now.
+    fn geometry(&mut self, path: &Path, key: GeometryKey) -> PathGeometry {
+        self.churning += path.cmds.len();
+        if let Ok(at) = self
+            .prepared
+            .binary_search_by_key(&key.fingerprint, |(k, _)| k.fingerprint)
+            && self.prepared[at].0 == key
+            && let Some(geometry) = self.prepared[at].1.take()
+        {
+            return geometry;
+        }
+        path.tessellate_geometry_at(key.quality_bucket)
     }
 
     /// Trim entries the frame did not revisit. Returns whether a trim ran.
     pub fn finish_frame(&mut self) -> bool {
+        self.prepared.clear();
+        self.churned = self.churning;
         if self.cursor < self.entries.len() {
             self.entries.truncate(self.cursor);
             true
@@ -1431,12 +1548,13 @@ impl VectorPathStore {
                 // current bucket. The new geometry defines a fresh local space,
                 // so the transform resets to identity and paint is re-read from
                 // the source.
-                let geo = path.tessellate_geometry_at(bucket);
+                let geom_key = GeometryKey {
+                    fingerprint,
+                    quality_bucket: bucket,
+                };
+                let geo = self.geometry(path, geom_key);
                 self.entries[index] = PathEntry {
-                    geom_key: GeometryKey {
-                        fingerprint,
-                        quality_bucket: bucket,
-                    },
+                    geom_key,
                     geometry: geo,
                     paint: PathPaint::from_path(path),
                     xform: PathTransform::IDENTITY,
@@ -1477,12 +1595,13 @@ impl VectorPathStore {
             // Cold append: no cached bucket to hold, so the bucket is chosen
             // from the identity (bucket 0) baseline for this device scale.
             let bucket = quality_bucket(device_scale, DEFAULT_QUALITY);
-            let geo = path.tessellate_geometry_at(bucket);
+            let geom_key = GeometryKey {
+                fingerprint: path.geometry_fingerprint(),
+                quality_bucket: bucket,
+            };
+            let geo = self.geometry(path, geom_key);
             self.entries.push(PathEntry {
-                geom_key: GeometryKey {
-                    fingerprint: path.geometry_fingerprint(),
-                    quality_bucket: bucket,
-                },
+                geom_key,
                 geometry: geo,
                 paint: PathPaint::from_path(path),
                 xform: PathTransform::IDENTITY,
@@ -2191,6 +2310,57 @@ mod tests {
             bucket = quality_bucket(s, bucket);
             assert_eq!(bucket, 0, "in-band wobble at {s} must hold bucket 0");
         }
+    }
+
+    #[test]
+    fn paths_tessellated_ahead_build_what_the_walk_would_have() {
+        // Many distinct outlines, enough commands to fork.
+        let paths: Vec<Path> = (0..64)
+            .map(|i| {
+                let mut path = curved_path();
+                let mut cmds = vec![PathCmd::MoveTo(Point::new(0.0, 0.0))];
+                for k in 0..80 {
+                    let x = (k + 1) as f32 * 3.0;
+                    cmds.push(PathCmd::LineTo(Point::new(x, ((k * 7 + i) % 13) as f32)));
+                }
+                cmds.push(PathCmd::Close);
+                path.cmds = cmds;
+                path
+            })
+            .collect();
+        let mut inline = VectorPathStore::default();
+        inline.begin_frame();
+        for path in &paths {
+            inline.ingest(path, 1.0);
+        }
+        let mut ahead = VectorPathStore::default();
+        ahead.begin_frame();
+        let commands = paths.iter().map(|p| p.cmds.len()).sum();
+        assert!(ahead.worth_preparing(commands));
+        let mut ran = 0;
+        let jobs = ahead.prepare(paths.iter(), |jobs| {
+            for job in jobs.iter_mut() {
+                ran += 1;
+                job();
+            }
+        });
+        assert!(jobs >= 2);
+        assert_eq!(ran, jobs);
+        for path in &paths {
+            ahead.ingest(path, 1.0);
+        }
+        assert!(ahead.prepared.iter().all(|(_, g)| g.is_none()));
+        for (a, b) in inline.entries.iter().zip(&ahead.entries) {
+            assert_eq!(a.geometry, b.geometry);
+        }
+        // A settled store prepares nothing the next frame.
+        ahead.finish_frame();
+        ahead.begin_frame();
+        for path in &paths {
+            ahead.ingest(path, 1.0);
+        }
+        ahead.finish_frame();
+        assert!(!ahead.worth_preparing(commands));
     }
 
     #[test]

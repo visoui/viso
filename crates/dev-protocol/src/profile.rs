@@ -173,10 +173,18 @@ pub enum Count {
     Allocations,
     /// The bytes they asked for.
     AllocatedBytes,
+    /// Microseconds from the frame's first input to the present it targets,
+    /// on a backend that reports presentation timing.
+    InputToPresentMicros,
+    /// `1` for a frame whose UI-thread work ended after the present it
+    /// targeted.
+    MissedPresents,
+    /// Jobs the frame forked onto the worker pool.
+    ParallelJobs,
 }
 
 impl Count {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 28;
 
     /// Every count, in the order metrics list them.
     pub const ALL: [Count; Count::COUNT] = [
@@ -205,6 +213,9 @@ impl Count {
         Count::ResourceLoads,
         Count::Allocations,
         Count::AllocatedBytes,
+        Count::InputToPresentMicros,
+        Count::MissedPresents,
+        Count::ParallelJobs,
     ];
 
     /// The count as metrics and traces name it.
@@ -235,6 +246,9 @@ impl Count {
             Count::ResourceLoads => "resource_loads",
             Count::Allocations => "allocations",
             Count::AllocatedBytes => "allocated_bytes",
+            Count::InputToPresentMicros => "input_to_present_us",
+            Count::MissedPresents => "missed_presents",
+            Count::ParallelJobs => "parallel_jobs",
         }
     }
 }

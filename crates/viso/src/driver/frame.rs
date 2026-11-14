@@ -1266,7 +1266,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         // (we iterate all windows, never key one).
         #[cfg(any(feature = "hot-reload", feature = "headless"))]
         if phase == FramePhase::CollectInput {
-            self.begin_profiled_frame();
+            self.begin_profiled_frame(cx);
             if let Some(recorder) = &mut self.recorder {
                 recorder.frame(cx.frame_delta());
             }
@@ -1289,7 +1289,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         match phase {
             FramePhase::RunContinuations => {
                 // The frame earns its share of inline work.
-                self.pace.begin_frame(cx.frame_delta());
+                self.pace.begin_frame(
+                    cx.frame_delta(),
+                    cx.frame_timing().map(|t| t.refresh_interval),
+                );
                 // The faults the sessions raised last frame: to `viso run` when
                 // it is attached, to stderr otherwise.
                 let faults = viso_view::take_session_faults();
@@ -2128,6 +2131,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                                 (Count::Batches, stats.batches as u64),
                                 (Count::PipelineSwitches, u64::from(stats.pipeline_switches)),
                                 (Count::Instances, stats.instances as u64),
+                                (Count::ParallelJobs, u64::from(stats.path_jobs)),
                                 // The renderer's count is of the last upload: a
                                 // frame that uploaded nothing uploaded no bytes.
                                 (

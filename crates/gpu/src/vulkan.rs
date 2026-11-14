@@ -201,6 +201,9 @@ struct VulkanSurface {
     stale: bool,
     /// Presents so far.
     presents: u64,
+    /// The presents before the current swapchain: a present id is waited on
+    /// only once the swapchain it was given to presented it.
+    swapchain_from: u64,
 }
 
 /// A host-visible buffer texture uploads are copied out of.
@@ -299,6 +302,10 @@ pub struct VulkanBackend {
     swapchain_fn: Option<khr::swapchain::Device>,
     /// `VK_KHR_incremental_present` is on: a present names its damage.
     incremental_present: bool,
+    /// `VK_KHR_present_id` and `VK_KHR_present_wait` are on: each present
+    /// carries its number, and a frame begins once the present before the last
+    /// has reached the screen — one frame queued, not the swapchain's depth.
+    present_wait: Option<khr::present_wait::Device>,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pipeline_cache: vk::PipelineCache,
@@ -598,6 +605,30 @@ impl VulkanBackend {
         if incremental_present {
             device_enabled.push(vk::KHR_INCREMENTAL_PRESENT_NAME.as_ptr());
         }
+        // Presents paced by their completion, where the device both numbers
+        // and waits on them.
+        let present_wait = has_swapchain
+            && api_version >= vk::API_VERSION_1_1
+            && has_device_ext(khr::present_id::NAME)
+            && has_device_ext(khr::present_wait::NAME)
+            && {
+                let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+                let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+                let mut all = vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut id)
+                    .push_next(&mut wait);
+                // SAFETY: `physical` is a device of the live `instance`; the
+                // chained locals outlive the call.
+                unsafe { instance.get_physical_device_features2(physical, &mut all) };
+                id.present_id == vk::TRUE && wait.present_wait == vk::TRUE
+            };
+        if present_wait {
+            device_enabled.push(khr::present_id::NAME.as_ptr());
+            device_enabled.push(khr::present_wait::NAME.as_ptr());
+        }
+        let mut present_id_on = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+        let mut present_wait_on =
+            vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
         let priorities = [1.0f32];
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family)
@@ -654,6 +685,11 @@ impl VulkanBackend {
         if ycbcr {
             device_info = device_info.push_next(&mut conversion);
         }
+        if present_wait {
+            device_info = device_info
+                .push_next(&mut present_id_on)
+                .push_next(&mut present_wait_on);
+        }
         // SAFETY: `queue_family` has a graphics queue on `physical`, and every
         // extension was enumerated as supported by it.
         let device = unsafe { instance.create_device(physical, &device_info, None) }
@@ -672,6 +708,7 @@ impl VulkanBackend {
 
         let surface_fn = has_surface.then(|| khr::surface::Instance::new(&entry, &instance));
         let swapchain_fn = has_swapchain.then(|| khr::swapchain::Device::new(&instance, &device));
+        let present_wait = present_wait.then(|| khr::present_wait::Device::new(&instance, &device));
 
         let (set_layout, pipeline_layout, pipeline_cache) = create_layouts(&device);
         let slots = std::array::from_fn(|_| create_frame_slot(&device, queue_family));
@@ -719,6 +756,7 @@ impl VulkanBackend {
             queue_family,
             swapchain_fn,
             incremental_present,
+            present_wait,
             set_layout,
             pipeline_layout,
             pipeline_cache,
@@ -2501,7 +2539,9 @@ impl VulkanBackend {
             if old != vk::SwapchainKHR::null() {
                 self.swapchain_fn().destroy_swapchain(old, None);
             }
-            self.surface_mut(id).swapchain = swapchain;
+            let s = self.surface_mut(id);
+            s.swapchain = swapchain;
+            s.swapchain_from = s.presents;
             self.swapchain_fn()
                 .get_swapchain_images(swapchain)
                 .expect("query swapchain images")
@@ -3661,6 +3701,7 @@ impl GpuBackend for VulkanBackend {
                 extent: vk::Extent2D::default(),
                 stale: true,
                 presents: 0,
+                swapchain_from: 0,
             })
             .into()
     }
@@ -3726,6 +3767,19 @@ impl GpuBackend for VulkanBackend {
         self.ensure_recording();
         let acquire = self.slots[self.slot].acquire;
         let swapchain = self.surface(surface).swapchain;
+        // One frame queued: wait until the present before the last is on
+        // screen, so input read for this frame is shown a frame later, not
+        // the swapchain's depth later. Bounded, so a stalled compositor
+        // degrades to the acquire's own blocking.
+        if let Some(wait) = &self.present_wait {
+            let s = self.surface(surface);
+            let id = s.presents.saturating_sub(1);
+            if id > s.swapchain_from {
+                // SAFETY: `swapchain` is live and `id` was given to it with
+                // its present.
+                let _ = unsafe { wait.wait_for_present(swapchain, id, 100_000_000) };
+            }
+        }
         // SAFETY: the slot's acquire semaphore is unsignalled — its last wait
         // completed before the slot was reopened — and the swapchain is live.
         let result = unsafe {
@@ -3852,12 +3906,17 @@ impl GpuBackend for VulkanBackend {
         let rects = &rects[..named];
         let region = [vk::PresentRegionKHR::default().rectangles(rects)];
         let mut regions = vk::PresentRegionsKHR::default().regions(&region);
+        let ids = [self.surface(frame.surface).presents];
+        let mut present_id = vk::PresentIdKHR::default().present_ids(&ids);
         let mut info = vk::PresentInfoKHR::default()
             .wait_semaphores(&wait)
             .swapchains(&swapchains)
             .image_indices(&indices);
         if self.incremental_present && !rects.is_empty() {
             info = info.push_next(&mut regions);
+        }
+        if self.present_wait.is_some() {
+            info = info.push_next(&mut present_id);
         }
         // SAFETY: the image was acquired from `swapchain` and the submission
         // just made signals `finished` once it is in PRESENT_SRC_KHR.

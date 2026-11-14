@@ -47,6 +47,8 @@ pub struct RuntimeCx<'a> {
     /// [`frame_delta`](Self::frame_delta), so timer expiry and animation advance
     /// agree on "now".
     frame_now: Instant,
+    /// The display beat this frame runs on, where the backend reports it.
+    frame_timing: Option<viso_platform::FrameTiming>,
     /// Events the driver posted, which the scheduler handles once this
     /// callback returns.
     posted: Vec<RawEvent>,
@@ -68,8 +70,22 @@ impl<'a> RuntimeCx<'a> {
             state_dirty_requested: false,
             frame_delta: delta,
             frame_now: now,
+            frame_timing: None,
             posted: Vec::new(),
         }
+    }
+
+    /// Tags the frame with the display beat it runs on.
+    pub(crate) fn with_timing(mut self, timing: Option<viso_platform::FrameTiming>) -> Self {
+        self.frame_timing = timing;
+        self
+    }
+
+    /// The display beat this frame runs on: when it will be shown and the
+    /// display's interval. `None` where the backend reports no timing (the
+    /// headless backend, a beat without feedback).
+    pub fn frame_timing(&self) -> Option<viso_platform::FrameTiming> {
+        self.frame_timing
     }
 
     /// The events posted through this context, in order.

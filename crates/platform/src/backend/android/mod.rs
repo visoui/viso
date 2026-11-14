@@ -358,6 +358,11 @@ struct Loop {
     frame_posted: Cell<bool>,
     /// A redraw is due at the next frame.
     redraw: Cell<bool>,
+    /// The vsync time of the last choreographer frame, on the monotonic
+    /// clock, and the interval measured between vsyncs.
+    vsync: Cell<(i64, i64)>,
+    /// When the frame of the beat last delivered will be shown.
+    timing: Cell<Option<crate::FrameTiming>>,
     surface: RefCell<Option<Surface>>,
     /// A surface taken away, released once its loss has been delivered.
     retired: RefCell<Option<Surface>>,
@@ -427,6 +432,8 @@ thread_local! {
         post_frame64: Cell::new(None),
         frame_posted: Cell::new(false),
         redraw: Cell::new(false),
+        vsync: Cell::new((0, 16_666_667)),
+        timing: Cell::new(None),
         surface: RefCell::new(None),
         retired: RefCell::new(None),
         size: Cell::new((0, 0)),
@@ -545,22 +552,51 @@ fn post_frame() {
     });
 }
 
-fn frame() {
+fn frame(vsync_nanos: i64) {
     LOOP.with(|l| {
         l.frame_posted.set(false);
+        // The interval between consecutive vsyncs; a gap (an idle spell)
+        // keeps the last one.
+        let (last, interval) = l.vsync.get();
+        let gap = vsync_nanos - last;
+        let interval = if last > 0 && (4_000_000..=50_000_000).contains(&gap) {
+            (interval * 3 + gap) / 4
+        } else {
+            interval
+        };
+        l.vsync.set((vsync_nanos, interval));
         let ready = l.window_open.get() && l.surface.borrow().is_some();
         if ready && l.redraw.replace(false) {
+            // The frame drawn at this vsync shows at the next one.
+            let present = vsync_nanos + interval;
+            let ahead = (present - monotonic_nanos()) as f64 / 1e9;
+            l.timing.set(Some(crate::FrameTiming::ahead(
+                ahead,
+                interval as f64 / 1e9,
+            )));
             push(RawEvent::RedrawRequested { window: WINDOW });
         }
     });
 }
 
-unsafe extern "C" fn on_frame(_frame_time_nanos: c_long, _data: *mut c_void) {
-    frame();
+/// `CLOCK_MONOTONIC` in nanoseconds: the clock Choreographer's frame times
+/// and `Instant` both read.
+fn monotonic_nanos() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid out-pointer; CLOCK_MONOTONIC always exists.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as i64 * 1_000_000_000 + ts.tv_nsec as i64
 }
 
-unsafe extern "C" fn on_frame64(_frame_time_nanos: i64, _data: *mut c_void) {
-    frame();
+unsafe extern "C" fn on_frame(frame_time_nanos: c_long, _data: *mut c_void) {
+    frame(frame_time_nanos as i64);
+}
+
+unsafe extern "C" fn on_frame64(frame_time_nanos: i64, _data: *mut c_void) {
+    frame(frame_time_nanos);
 }
 
 /// Queue the copy handshake for the window.
@@ -1096,6 +1132,10 @@ impl AndroidApp {
 }
 
 impl PlatformApp for AndroidApp {
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        LOOP.with(|l| l.timing.get())
+    }
+
     fn create_window(&mut self, config: WindowConfig) -> Result<WindowId, PlatformError> {
         if self.window.is_some() {
             return Err(PlatformError::WindowCreation(

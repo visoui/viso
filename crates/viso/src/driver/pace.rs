@@ -40,10 +40,15 @@ impl Default for FramePace {
 
 impl FramePace {
     /// Start a frame that came `delta` after the last one: fold `delta` into
-    /// the interval and earn its share, up to one interval's worth.
-    pub(crate) fn begin_frame(&mut self, delta: Duration) {
-        if !delta.is_zero() && delta <= IDLE_GAP {
-            self.interval = (self.interval * 7 + delta) / 8;
+    /// the interval and earn its share, up to one interval's worth. A display
+    /// that reports its `refresh` interval sets the interval outright.
+    pub(crate) fn begin_frame(&mut self, delta: Duration, refresh: Option<Duration>) {
+        match refresh.filter(|r| !r.is_zero() && *r <= IDLE_GAP) {
+            Some(refresh) => self.interval = refresh,
+            None if !delta.is_zero() && delta <= IDLE_GAP => {
+                self.interval = (self.interval * 7 + delta) / 8;
+            }
+            None => {}
         }
         let earned = nanos(delta / SHARE);
         self.credit = self.credit.saturating_add(earned).min(self.cap());
@@ -104,7 +109,7 @@ mod tests {
         let mut pace = FramePace::default();
         let mut total = Duration::ZERO;
         for _ in 0..120 * seconds * windows {
-            pace.begin_frame(HZ_120 / windows);
+            pace.begin_frame(HZ_120 / windows, None);
             for _ in 0..windows * 3 {
                 if let Some(slice) = pace.slice() {
                     let spent = slice + job;
@@ -120,10 +125,10 @@ mod tests {
     fn the_interval_follows_the_frames_and_ignores_idle_gaps() {
         let mut pace = FramePace::default();
         for _ in 0..64 {
-            pace.begin_frame(HZ_120);
+            pace.begin_frame(HZ_120, None);
         }
         assert!(pace.interval().abs_diff(HZ_120) < Duration::from_micros(50));
-        pace.begin_frame(Duration::from_secs(3));
+        pace.begin_frame(Duration::from_secs(3), None);
         assert!(pace.interval().abs_diff(HZ_120) < Duration::from_micros(50));
         let slice = pace.slice().unwrap();
         assert!(
@@ -161,7 +166,7 @@ mod tests {
     fn a_frame_after_a_spent_share_runs_nothing_inline() {
         let mut pace = FramePace::default();
         pace.charge(Duration::from_millis(20));
-        pace.begin_frame(HZ_120);
+        pace.begin_frame(HZ_120, None);
         assert_eq!(pace.slice(), None);
         assert_eq!(pace.run(|slice| slice), None);
     }

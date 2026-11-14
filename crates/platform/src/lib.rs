@@ -101,7 +101,7 @@ pub use handler::AppHandler;
 pub use launch::launch_var;
 pub use menu::{Accel, Menu, MenuCommandId, SystemAction};
 pub use shell::{AppBadge, IconImage, Tray, TrayEvent};
-pub use time::Instant;
+pub use time::{FrameTiming, Instant};
 pub use wake::LoopWaker;
 // The native window handle lives in the `viso-handle` leaf crate so `viso-gpu`
 // can name it without depending on `viso-platform` (the DAG rule). Re-exported here
@@ -334,6 +334,15 @@ pub trait PlatformApp {
     /// [`RawEvent::Wakeup`]. Inert on a backend without a cross-thread wake.
     fn loop_waker(&self) -> LoopWaker {
         LoopWaker::inert()
+    }
+
+    /// The timing of the display beat last delivered as a
+    /// [`RawEvent::RedrawRequested`]: when its frame will be shown, and the
+    /// display's interval. `None` where the backend's beat reports neither,
+    /// or no beat came yet; the runtime then samples the clock at the frame's
+    /// start.
+    fn frame_timing(&self) -> Option<FrameTiming> {
+        None
     }
 
     /// Reads the gamepads, appending to `events` what changed since the

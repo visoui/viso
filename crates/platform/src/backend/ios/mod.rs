@@ -85,6 +85,8 @@ struct Loop {
     events: RefCell<VecDeque<RawEvent>>,
     /// A redraw is due at the next display beat.
     redraw: Cell<bool>,
+    /// When the frame of the beat last delivered will be shown.
+    timing: Cell<Option<crate::FrameTiming>>,
     /// The app and the runtime's handler, installed by `run` and never
     /// removed: `UIApplicationMain` does not return, so the borrows they came
     /// from live for the rest of the process.
@@ -115,6 +117,7 @@ thread_local! {
     static LOOP: Loop = Loop {
         events: RefCell::new(VecDeque::new()),
         redraw: Cell::new(false),
+        timing: Cell::new(None),
         drive: Cell::new(None),
         driving: Cell::new(false),
         appearance: Cell::new(Appearance::default()),
@@ -493,6 +496,10 @@ impl IosApp {
 }
 
 impl PlatformApp for IosApp {
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        LOOP.with(|l| l.timing.get())
+    }
+
     fn create_window(&mut self, config: WindowConfig) -> Result<WindowId, PlatformError> {
         if self.window.is_some() {
             return Err(PlatformError::WindowCreation(
@@ -809,6 +816,14 @@ define_class!(
         fn tick(&self, link: &CADisplayLink) {
             guarded(|| {
                 if LOOP.with(|l| l.redraw.replace(false)) {
+                    // The link's target is when this beat's frame reaches
+                    // the screen, on the media clock.
+                    let target = link.targetTimestamp();
+                    let timing = crate::FrameTiming::ahead(
+                        target - objc2_quartz_core::CACurrentMediaTime(),
+                        target - link.timestamp(),
+                    );
+                    LOOP.with(|l| l.timing.set(Some(timing)));
                     push(RawEvent::RedrawRequested { window: WINDOW });
                     drive();
                 }

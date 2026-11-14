@@ -961,6 +961,8 @@ pub struct FrameStats {
     /// Paths (re-)tessellated this frame — a geometry/paint change or a cold
     /// append; a cache hit does not count.
     pub path_tessellations: u32,
+    /// Jobs the frame forked onto the pool to tessellate its paths ahead.
+    pub path_jobs: u32,
     /// Order-safe batches the planner emitted this frame: the count
     /// of contiguous draws after adjacent compatible primitives merged. One
     /// batch is one draw command today, so this equals `draw_calls`; the two
@@ -1353,6 +1355,8 @@ pub struct Renderer {
     /// The backend fills paths as scanline coverage ([`viso_gpu::Caps::coverage_paths`]),
     /// so every solid fill takes the mask lane, convex or not.
     coverage_paths: bool,
+    /// Jobs this frame forked to tessellate its paths ahead.
+    path_jobs: u32,
     /// The programs this renderer compiled.
     program_compiles: u64,
     /// Scratch analytic soft-shadow instance data, reused each frame.
@@ -2267,6 +2271,7 @@ impl Renderer {
             gradient_scratch: Vec::with_capacity(64),
             programs: ProgramTable::new(backend.caps().program_instance_align),
             coverage_paths: backend.caps().coverage_paths,
+            path_jobs: 0,
             program_compiles: 0,
             lang,
             analytic_shadow_scratch: Vec::with_capacity(256),
@@ -2636,6 +2641,44 @@ impl Renderer {
         bind_group
     }
 
+    /// Tessellate ahead, across the pool, the paths this walk will tessellate
+    /// and the store does not hold, when there are enough of them to share.
+    /// The walk takes each result where it would have tessellated, so what it
+    /// builds is the same either way.
+    fn prepare_paths(&mut self, primitives: &[Primitive]) {
+        self.path_jobs = 0;
+        if !crate::fork::parallel() {
+            return;
+        }
+        let coverage = self.coverage_paths;
+        fn tessellated(prim: &Primitive, coverage: bool) -> Option<&crate::Path> {
+            match prim {
+                Primitive::Path(path)
+                    if !(path.fill.is_some()
+                        && path.stroke.is_none()
+                        && (coverage || !path_is_convex(&path.cmds))) =>
+                {
+                    Some(&**path)
+                }
+                _ => None,
+            }
+        }
+        let commands: usize = primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Path(path) => Some(path.cmds.len()),
+                _ => None,
+            })
+            .sum();
+        if !self.scene.paths.worth_preparing(commands) {
+            return;
+        }
+        self.path_jobs = self.scene.paths.prepare(
+            primitives.iter().filter_map(|p| tessellated(p, coverage)),
+            crate::fork::join,
+        );
+    }
+
     /// Lower a solid-fill-only [`Primitive::Path`] as a self-masked solid fill:
     /// rasterize its own coverage into an R8 mask-page slot and emit one
     /// masked draw — the ROI world rect as geometry, the slot as UV, the fill as
@@ -2900,6 +2943,7 @@ impl Renderer {
         self.graph.begin_frame();
         self.transient.begin_frame();
         self.scene.begin_frame();
+        self.prepare_paths(primitives);
         // Reclaim the masks the last walk left unreferenced before this one
         // resolves any: a repack moves the survivors' slots and may give back
         // pages, and nothing is recorded yet that could still sample them. A
@@ -4483,6 +4527,7 @@ impl Renderer {
             quad_instances: ingest.quad_instances,
             glyph_instances: ingest.glyph_instances,
             path_tessellations: ingest.path_tessellations,
+            path_jobs: self.path_jobs,
             batches: self.draws.len(),
             render_chunks: self.draws.len(),
             pipeline_switches,

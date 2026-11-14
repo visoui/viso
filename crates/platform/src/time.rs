@@ -12,6 +12,32 @@
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use std::time::Instant;
 
+/// When the frame a display beat starts will reach the screen, and how often
+/// the display shows a frame: what the backend's beat reports
+/// (`CADisplayLink`'s target timestamp, Choreographer's frame time, the
+/// browser's animation frame).
+///
+/// Animation samples its time at `target_present`, not at the moment the
+/// frame starts, so motion lands on the display's grid however early or late
+/// within its interval the frame ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameTiming {
+    pub target_present: Instant,
+    pub refresh_interval: std::time::Duration,
+}
+
+impl FrameTiming {
+    /// A beat whose present is `ahead` from now, at `interval`, from a source
+    /// that reports both in seconds on its own clock.
+    pub fn ahead(ahead_secs: f64, interval_secs: f64) -> FrameTiming {
+        let ahead = std::time::Duration::from_secs_f64(ahead_secs.clamp(0.0, 1.0));
+        FrameTiming {
+            target_present: Instant::now() + ahead,
+            refresh_interval: std::time::Duration::from_secs_f64(interval_secs.clamp(0.0, 1.0)),
+        }
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::Instant;
 

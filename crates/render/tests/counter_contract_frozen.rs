@@ -46,6 +46,7 @@ fn frame_stats_roster_is_frozen() {
         quad_instances: 10,
         glyph_instances: 11,
         path_tessellations: 12,
+        path_jobs: 48,
         // User programs.
         shader_instances: 43,
         program_draws_dropped: 44,
@@ -104,6 +105,7 @@ fn frame_stats_roster_is_frozen() {
     assert_eq!(s.quad_instances, 10);
     assert_eq!(s.glyph_instances, 11);
     assert_eq!(s.path_tessellations, 12);
+    assert_eq!(s.path_jobs, 48);
     assert_eq!(s.uploaded_ranges, 13);
     assert_eq!(s.instance_rebuilds, 14);
     assert_eq!(s.clip_mask_builds, 15);
@@ -155,6 +157,7 @@ fn frame_stats_roster_is_frozen() {
     assert_eq!(z.quad_instances, 0);
     assert_eq!(z.glyph_instances, 0);
     assert_eq!(z.path_tessellations, 0);
+    assert_eq!(z.path_jobs, 0);
     assert_eq!(z.uploaded_ranges, 0);
     assert_eq!(z.instance_rebuilds, 0);
     assert_eq!(z.clip_mask_builds, 0);

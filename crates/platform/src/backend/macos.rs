@@ -5,7 +5,8 @@
 //! `nextEventMatchingMask:untilDate:inMode:dequeue:` and `sendEvent:`. The
 //! `untilDate` is `distantFuture` when the runtime returns [`ControlFlow::Wait`]
 //! (block, zero CPU), `distantPast` when it returns [`ControlFlow::Poll`]
-//! (spin so the next display beat arrives promptly), and the timer's remaining
+//! (spin so the next display beat arrives promptly) unless the windows waiting
+//! on a frame are paced by their display link, and the timer's remaining
 //! seconds when it returns [`ControlFlow::WaitUntil`] (block until a one-shot
 //! timer is due, then synthesize a [`RawEvent::Wakeup`] so the scheduler fires
 //! it in one frame). This keeps the frame loop fully under Viso's control — no
@@ -17,6 +18,14 @@
 //!   responder methods (mouse/scroll/key) and implements `NSTextInputClient`
 //!   for IME. The view is *also* the GPU surface (`raw_handle` returns it), so
 //!   there is one view per window doing both jobs.
+//!
+//! Frames are paced by the display on macOS 14 and later: each window's
+//! content view vends a `CADisplayLink` for the screen it is on, which runs
+//! only while the window waits on a frame. A redraw the runtime asks for waits
+//! for the window's next beat, the pump blocks until then, and the beat reports
+//! when its frame reaches the screen ([`PlatformApp::frame_timing`]). The link
+//! runs in the common run loop modes, so it also beats a live resize's modal
+//! loop. Older systems take the redraw at once, paced by the drawable.
 //!
 //! Both objects hold a raw `Rc<RefCell<..>>` to the pump's shared state and wrap
 //! each callback in `catch_unwind` so a panic in Rust never unwinds across the
@@ -67,6 +76,7 @@ use objc2_foundation::{
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
     NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
 };
+use objc2_quartz_core::CADisplayLink;
 
 use crate::RawWindowHandle;
 use crate::clipboard::{ClipboardData, ClipboardKinds, ClipboardReply, PasteReply};
@@ -92,6 +102,17 @@ struct PumpQueue {
     events: VecDeque<RawEvent>,
     /// Windows asked to redraw; converted to `RedrawRequested` beats.
     redraws: VecDeque<WindowId>,
+    /// Windows whose frames their display link paces.
+    paced: Vec<WindowId>,
+    /// Paced windows asked to redraw, waiting on their next beat.
+    waiting: Vec<WindowId>,
+    /// Occluded windows: their link stops beating, and frames still run for
+    /// what they hold (tasks, timers), so their redraws are taken at once.
+    occluded: Vec<WindowId>,
+    /// When the frame of the beat last delivered will be shown.
+    timing: Option<crate::FrameTiming>,
+    /// A window's live resize runs AppKit's modal loop.
+    live_resize: bool,
     /// Set true once a window has been asked to close and accepted.
     should_exit: bool,
     /// The pump's app and handler, exposed to delegates only while a pump
@@ -734,6 +755,10 @@ impl PlatformApp for MacApp {
                 });
         }
 
+        let link = display_link(self.mtm, &view, id, &self.shared);
+        if link.is_some() {
+            self.shared.borrow_mut().paced.push(id);
+        }
         self.windows.push(MacWindow {
             id,
             window,
@@ -743,6 +768,7 @@ impl PlatformApp for MacApp {
             access,
             pixels,
             material,
+            link,
         });
         // The first frame is scheduled by the runtime after launch (paired with a
         // FirstFrame redraw reason), keeping a single beat source across backends.
@@ -811,7 +837,15 @@ impl PlatformApp for MacApp {
             // a pool draining them `nextEventMatchingMask:` degenerates into a
             // busy spin (it returns immediately instead of blocking on
             // `distantFuture`).
-            let block = !yielding && matches!(flow, ControlFlow::Wait | ControlFlow::WaitUntil(_));
+            // A poll whose frames wait on display links blocks: the beat
+            // wakes the pump.
+            let beat_paced = flow == ControlFlow::Poll && {
+                let q = self.shared.borrow();
+                q.redraws.is_empty() && !q.waiting.is_empty()
+            };
+            let flow_now = if beat_paced { ControlFlow::Wait } else { flow };
+            let block =
+                !yielding && matches!(flow_now, ControlFlow::Wait | ControlFlow::WaitUntil(_));
             // AppKit may re-enter during the turn (a live resize drives frames
             // from `windowDidResize:`), reaching the app and handler through
             // the drive alone: the turn touches neither, only its own handle
@@ -820,7 +854,7 @@ impl PlatformApp for MacApp {
             queue.borrow_mut().drive = Some(Drive::new(self, handler));
             IN_TURN.set(true);
             let got_event = autoreleasepool(|_| {
-                let until = match flow {
+                let until = match flow_now {
                     // After a beat: only what is already queued.
                     _ if yielding => NSDate::distantPast(),
                     // A one-shot timer's deadline: block only until it is due, so
@@ -898,9 +932,29 @@ impl PlatformApp for MacApp {
     fn request_redraw(&mut self, window: WindowId) {
         // One beat a window: asked again before it came, it is the same beat.
         let mut shared = self.shared.borrow_mut();
+        if shared.paced.contains(&window) && !shared.occluded.contains(&window) {
+            // The window's display link delivers it: wake the link.
+            if !shared.waiting.contains(&window) {
+                shared.waiting.push(window);
+            }
+            drop(shared);
+            if let Some((link, _)) = self
+                .windows
+                .iter()
+                .find(|w| w.id == window)
+                .and_then(|w| w.link.as_ref())
+            {
+                link.setPaused(false);
+            }
+            return;
+        }
         if !shared.redraws.contains(&window) {
             shared.redraws.push_back(window);
         }
+    }
+
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        self.shared.borrow().timing
     }
 
     fn loop_waker(&self) -> LoopWaker {
@@ -1031,6 +1085,13 @@ impl PlatformApp for MacApp {
             return; // Unknown id: no-op, matching headless.
         };
         let closed = self.windows.remove(pos);
+        if let Some((link, _)) = &closed.link {
+            link.invalidate();
+            let mut shared = self.shared.borrow_mut();
+            shared.paced.retain(|&w| w != window);
+            shared.waiting.retain(|&w| w != window);
+            shared.occluded.retain(|&w| w != window);
+        }
         closed.content_view.set_cursor_icon(CursorIcon::Default);
         closed.content_view.release_pointer_lock();
         closed.window.close();
@@ -1128,6 +1189,9 @@ pub struct MacWindow {
     access: MacAccess,
     /// The frames of a CPU-drawn window.
     pixels: Option<Rc<LayerScanout>>,
+    /// The display link beating the window's frames, and its target; `None`
+    /// before macOS 14.
+    link: Option<(Retained<CADisplayLink>, Retained<BeatTarget>)>,
 }
 
 /// The scale a window reports and its surface's size in pixels: the screen's
@@ -1296,6 +1360,101 @@ struct DelegateIvars {
     live_beat: RefCell<Option<Retained<NSTimer>>>,
 }
 
+/// What a window's display link calls on each beat.
+struct BeatIvars {
+    window: WindowId,
+    shared: Shared,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VisoBeatTarget"]
+    #[ivars = BeatIvars]
+    struct BeatTarget;
+
+    impl BeatTarget {
+        /// A beat of the window's display: the frame it waits on, if any, at
+        /// the time the link says it will be shown. A beat nothing waits on
+        /// pauses the link.
+        #[unsafe(method(beat:))]
+        fn beat(&self, link: &CADisplayLink) {
+            let ivars = self.ivars();
+            let window = ivars.window;
+            let shared = ivars.shared.clone();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let Ok(mut q) = shared.try_borrow_mut() else {
+                    return;
+                };
+                let Some(at) = q.waiting.iter().position(|&w| w == window) else {
+                    drop(q);
+                    link.setPaused(true);
+                    return;
+                };
+                q.waiting.swap_remove(at);
+                if !q.redraws.contains(&window) {
+                    q.redraws.push_back(window);
+                }
+                let target = link.targetTimestamp();
+                q.timing = Some(crate::FrameTiming::ahead(
+                    target - objc2_quartz_core::CACurrentMediaTime(),
+                    target - link.timestamp(),
+                ));
+                let drive = q.drive;
+                let live = q.live_resize;
+                drop(q);
+                match drive {
+                    // A live resize's modal loop holds the thread: draw the
+                    // frame inside it.
+                    // SAFETY: `drive` is what `MacApp::run` installed for
+                    // the AppKit turn the modal loop runs inside, on the
+                    // main thread, while the pump holds no borrow of the app
+                    // or handler. See `drain_and_drive`.
+                    Some(drive) if live => unsafe { drain_and_drive(drive, &shared) },
+                    // The pump blocks in `nextEventMatchingMask:`, which
+                    // returns only for an event.
+                    _ => wake_pump(),
+                }
+            }));
+        }
+    }
+
+    unsafe impl NSObjectProtocol for BeatTarget {}
+);
+
+impl BeatTarget {
+    fn new(mtm: MainThreadMarker, window: WindowId, shared: Shared) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(BeatIvars { window, shared });
+        // SAFETY: `this` is freshly allocated with its ivars set; `NSObject`'s
+        // `init` is its designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// A paused display link for `view`'s screen beating window `window`, in the
+/// main run loop's common modes; `None` before macOS 14, where views vend
+/// none.
+fn display_link(
+    mtm: MainThreadMarker,
+    view: &NSView,
+    window: WindowId,
+    shared: &Shared,
+) -> Option<(Retained<CADisplayLink>, Retained<BeatTarget>)> {
+    if !view.respondsToSelector(sel!(displayLinkWithTarget:selector:)) {
+        return None;
+    }
+    let target = BeatTarget::new(mtm, window, shared.clone());
+    // SAFETY: the view answers the selector (checked above); the target
+    // answers `beat:` with the `(&self, &CADisplayLink)` signature the link
+    // calls, and is kept alive beside the link, which it outlives.
+    let link = unsafe { view.displayLinkWithTarget_selector(&target, sel!(beat:)) };
+    link.setPaused(true);
+    // SAFETY: the main run loop on the main thread; the common modes include
+    // the default one the pump runs and the live-resize tracking one.
+    unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+    Some((link, target))
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -1351,6 +1510,15 @@ define_class!(
         #[unsafe(method(windowWillStartLiveResize:))]
         fn window_will_start_live_resize(&self, notification: &NSNotification) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
+                // A display-linked window's link beats the modal loop itself.
+                let window = self.ivars().window;
+                {
+                    let mut q = self.ivars().shared.borrow_mut();
+                    q.live_resize = true;
+                    if q.paced.contains(&window) {
+                        return;
+                    }
+                }
                 let nswin = notification
                     .object()
                     .and_then(|o| o.downcast::<NSWindow>().ok());
@@ -1378,6 +1546,9 @@ define_class!(
 
         #[unsafe(method(windowDidEndLiveResize:))]
         fn window_did_end_live_resize(&self, _notification: &NSNotification) {
+            if let Ok(mut q) = self.ivars().shared.try_borrow_mut() {
+                q.live_resize = false;
+            }
             if let Some(timer) = self.ivars().live_beat.take() {
                 timer.invalidate();
             }
@@ -1488,11 +1659,19 @@ define_class!(
                     let visible = nswin
                         .occlusionState()
                         .contains(NSWindowOcclusionState::Visible);
-                    ivars
-                        .shared
-                        .borrow_mut()
-                        .events
-                        .push_back(RawEvent::WindowVisible { window, visible });
+                    let mut q = ivars.shared.borrow_mut();
+                    q.occluded.retain(|&w| w != window);
+                    if !visible {
+                        q.occluded.push(window);
+                        // A frame waiting on the stopped link is taken now.
+                        if let Some(at) = q.waiting.iter().position(|&w| w == window) {
+                            q.waiting.swap_remove(at);
+                            if !q.redraws.contains(&window) {
+                                q.redraws.push_back(window);
+                            }
+                        }
+                    }
+                    q.events.push_back(RawEvent::WindowVisible { window, visible });
                 }
             }));
         }
