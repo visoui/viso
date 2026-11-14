@@ -30,6 +30,7 @@
 //! highlight is a `PAINT` of one row's look.
 
 use crate::ColorToken;
+use crate::theme::LengthToken;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -99,7 +100,8 @@ impl Default for SearchFieldStyle {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Surface.rgba()).with_radius(8.0)
+                ..BoxStyle::solid(ColorToken::Surface.rgba())
+                    .with_radius(LengthToken::RadiusMedium.dp())
             },
             shadow: Some(Shadow::FLOATING),
             padding: Inset::all(5.0),

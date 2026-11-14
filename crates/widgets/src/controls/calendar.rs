@@ -55,6 +55,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::adaptive::EnvField;
 use viso_ui::calendar::{Date, Days, NO_DATE, Weekday, first_weekday};
@@ -814,7 +815,7 @@ impl Calendar {
         let root = cx.flex(
             FlexStyle {
                 axis: Axis::Column,
-                gap: 4.0,
+                gap: LengthToken::SpacingSmall.dp(),
                 align: Align::Stretch,
                 size: fit,
                 ..FlexStyle::default()

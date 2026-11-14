@@ -48,6 +48,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use viso_ui::LengthToken;
 
 use viso_ui::adaptive::{AnchorId, EnvField, SizeClass};
 use viso_ui::{
@@ -511,7 +512,7 @@ impl Component for AdaptiveNavigation {
                             let button = cx.flex(
                                 FlexStyle {
                                     axis: Axis::Column,
-                                    gap: 4.0,
+                                    gap: LengthToken::SpacingSmall.dp(),
                                     padding: style.item_padding,
                                     align: Align::Center,
                                     justify: Justify::Center,

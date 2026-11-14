@@ -32,6 +32,7 @@
 //! a highlight is a `PAINT` of one option's look.
 
 use crate::ColorToken;
+use crate::theme::LengthToken;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -168,7 +169,8 @@ impl Default for ComboBoxStyle {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Surface.rgba()).with_radius(8.0)
+                ..BoxStyle::solid(ColorToken::Surface.rgba())
+                    .with_radius(LengthToken::RadiusMedium.dp())
             },
             shadow: Some(Shadow::FLOATING),
             padding: Inset::all(5.0),
@@ -242,7 +244,7 @@ fn build(
             let field = cx.flex(
                 FlexStyle {
                     axis: Axis::Row,
-                    gap: 4.0,
+                    gap: LengthToken::SpacingSmall.dp(),
                     padding: style.field_padding,
                     align: Align::Center,
                     justify: Justify::Start,

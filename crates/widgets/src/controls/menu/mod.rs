@@ -63,6 +63,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::{
     Anchoring, BoxStyle, BuildCx, Component, ControlHandle, EventCx, Inset, Key, Modifiers, Rgba,
@@ -359,7 +360,8 @@ impl Default for MenuStyle {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Surface.rgba()).with_radius(8.0)
+                ..BoxStyle::solid(ColorToken::Surface.rgba())
+                    .with_radius(LengthToken::RadiusMedium.dp())
             },
             shadow: Some(Shadow::FLOATING),
             padding: Inset::all(5.0),

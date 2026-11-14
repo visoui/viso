@@ -33,6 +33,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::{
     Align, AnchorAlign, Anchoring, Axis, BoxRules, BoxStyle, BuildCx, Component, Controls,
@@ -187,7 +188,8 @@ impl Default for SelectStyle {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Surface.rgba()).with_radius(8.0)
+                ..BoxStyle::solid(ColorToken::Surface.rgba())
+                    .with_radius(LengthToken::RadiusMedium.dp())
             },
             shadow: Some(Shadow::FLOATING),
             padding: Inset::all(5.0),

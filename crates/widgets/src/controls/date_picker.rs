@@ -45,6 +45,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::calendar::{Date, NO_DATE, Weekday};
 use viso_ui::{
@@ -330,7 +331,7 @@ impl Component for DatePicker {
                 let field = cx.flex(
                     FlexStyle {
                         axis: Axis::Row,
-                        gap: 8.0,
+                        gap: LengthToken::SpacingMedium.dp(),
                         padding: style.field_padding,
                         align: Align::Center,
                         justify: Justify::Start,

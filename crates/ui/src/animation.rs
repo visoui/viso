@@ -31,6 +31,25 @@ pub enum Pace {
     /// the spring, not a duration, says how long it takes, and a move
     /// retargeted mid-flight carries its velocity on.
     Spring(Spring),
+    /// Over the theme's duration `duration`, following its curve `easing`:
+    /// read from the store's theme as the move starts.
+    Themed {
+        duration: crate::theme::MotionToken,
+        easing: crate::theme::EasingToken,
+    },
+}
+
+impl Pace {
+    /// This pace with a theme's motion read in.
+    pub fn resolved(self, motion: &crate::theme::MotionScale) -> Pace {
+        match self {
+            Pace::Themed { duration, easing } => Pace::Eased {
+                duration: motion.duration(duration),
+                easing: motion.easing(easing),
+            },
+            pace => pace,
+        }
+    }
 }
 
 /// What becomes of a move while motion is reduced
@@ -577,7 +596,7 @@ impl LookTransition {
         let Some(moving) = self.elapsed.checked_sub(self.timing.delay) else {
             return (self.from, false);
         };
-        match self.timing.pace {
+        match self.timing.pace.resolved(&Default::default()) {
             Pace::Eased { duration, easing } => {
                 if moving >= duration {
                     return (self.to, true);
@@ -585,6 +604,7 @@ impl LookTransition {
                 let t = moving.as_secs_f32() / duration.as_secs_f32();
                 (self.from.lerp(self.to, easing.apply(t)), false)
             }
+            Pace::Themed { .. } => (self.to, true),
             Pace::Spring(spring) => {
                 if !self.from.same_property(&self.to) {
                     return (self.to, true);
@@ -617,7 +637,7 @@ impl LookTransition {
             return [0.0; 4];
         }
         let (from, to) = (self.from.parts(), self.to.parts());
-        match self.timing.pace {
+        match self.timing.pace.resolved(&Default::default()) {
             Pace::Eased { duration, easing } => {
                 if moving >= duration {
                     return [0.0; 4];
@@ -629,6 +649,7 @@ impl LookTransition {
                 let slope = (easing.apply(t) - easing.apply(t - h)) / (h * span);
                 core::array::from_fn(|i| (to[i] - from[i]) * slope)
             }
+            Pace::Themed { .. } => [0.0; 4],
             Pace::Spring(spring) => {
                 let t = moving.as_secs_f32();
                 core::array::from_fn(|i| spring.at(from[i] - to[i], self.velocity[i], t).1)

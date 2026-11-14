@@ -114,7 +114,26 @@ impl NodeStore {
     /// Makes node `id` cast `shadows`, painted in order: the outer ones
     /// under its box, the inset ones over its fill. A change repaints it.
     pub fn set_shadows(&mut self, id: NodeId, shadows: &[Shadow]) {
-        if !self.arena().is_live(id) || self.shadows(id) == shadows {
+        if !self.arena().is_live(id) {
+            return;
+        }
+        let i = self.arena().slot(id);
+        if shadows
+            .iter()
+            .any(|s| crate::theme::ElevationToken::of(s).is_some())
+            || !self.tokens_empty()
+        {
+            let mut resolved = shadows.to_vec();
+            self.tokens.shadows(i, &mut resolved);
+            self.write_shadows(id, &resolved);
+        } else {
+            self.write_shadows(id, shadows);
+        }
+    }
+
+    /// Writes `shadows` as they are, repainting on a change.
+    pub(crate) fn write_shadows(&mut self, id: NodeId, shadows: &[Shadow]) {
+        if self.shadows(id) == shadows {
             return;
         }
         let index = id.index();

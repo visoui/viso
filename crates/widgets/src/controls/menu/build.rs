@@ -2,6 +2,7 @@
 
 use std::cell::OnceCell;
 use std::rc::Rc;
+use viso_ui::LengthToken;
 
 use viso_ui::{
     Align, AnchorAlign, Anchoring, Axis, BoxStyle, BuildCx, Component, DispatchPhase, FlexStyle,
@@ -387,7 +388,7 @@ fn row(
     let node = cx.flex(
         FlexStyle {
             axis: Axis::Row,
-            gap: 8.0,
+            gap: LengthToken::SpacingMedium.dp(),
             padding: style.item_padding,
             align: Align::Center,
             justify: Justify::Start,

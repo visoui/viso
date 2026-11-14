@@ -59,6 +59,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::{
     Align, Axis, Border, BoxStyle, BuildCx, Component, DispatchPhase, EventCx, FlexStyle, Handle,
@@ -112,28 +113,32 @@ impl Default for TabsStyle {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Surface.rgba()).with_radius(4.0)
+                ..BoxStyle::solid(ColorToken::Surface.rgba())
+                    .with_radius(LengthToken::RadiusSmall.dp())
             },
             hover: BoxStyle {
                 border: Border {
                     width: 1.0,
                     color: ColorToken::Muted.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::OnSurface.alpha(0.08)).with_radius(4.0)
+                ..BoxStyle::solid(ColorToken::OnSurface.alpha(0.08))
+                    .with_radius(LengthToken::RadiusSmall.dp())
             },
             selected: BoxStyle {
                 border: Border {
                     width: 1.0,
                     color: ColorToken::Primary.rgba(),
                 },
-                ..BoxStyle::solid(ColorToken::Primary.alpha(0.2)).with_radius(4.0)
+                ..BoxStyle::solid(ColorToken::Primary.alpha(0.2))
+                    .with_radius(LengthToken::RadiusSmall.dp())
             },
             padding: Inset::all(6.0),
             gap: 4.0,
             area_gap: 8.0,
             caption: ColorToken::Foreground.rgba(),
             close: ColorToken::Muted.rgba(),
-            close_hover: BoxStyle::solid(ColorToken::OnSurface.alpha(0.16)).with_radius(4.0),
+            close_hover: BoxStyle::solid(ColorToken::OnSurface.alpha(0.16))
+                .with_radius(LengthToken::RadiusSmall.dp()),
         }
     }
 }
@@ -584,7 +589,7 @@ impl Component for Tabs {
                                     let button = cx.flex(
                                         FlexStyle {
                                             axis: Axis::Row,
-                                            gap: 4.0,
+                                            gap: LengthToken::SpacingSmall.dp(),
                                             padding: style.padding,
                                             align: Align::Center,
                                             justify: Justify::Start,

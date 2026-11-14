@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use viso_ui::ColorToken;
+use viso_ui::LengthToken;
 
 use viso_ui::{
     Access, Align, BoxStyle, BuildCx, Component, DirtyClass, FlexStyle, Inset, Justify, Key,
@@ -418,7 +419,7 @@ fn build_tabs(
                 let strip_handle = cx.flex(
                     FlexStyle {
                         axis: viso_ui::Axis::Row,
-                        gap: 4.0,
+                        gap: LengthToken::SpacingSmall.dp(),
                         padding: Inset::all(0.0),
                         align: Align::Center,
                         justify: Justify::Start,

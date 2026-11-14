@@ -32,6 +32,7 @@
 //! scrubber's thumb a `PAINT`; the time, once a second, its text; a glyph
 //! only when it changes.
 
+use crate::theme::LengthToken;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -306,7 +307,7 @@ fn build_parts(cx: &mut BuildCx<'_>, style: &VideoControlsStyle, b: &mut Built) 
     let bar = cx.flex(
         FlexStyle {
             axis: Axis::Column,
-            gap: 2.0,
+            gap: LengthToken::SpacingXSmall.dp(),
             padding: Inset {
                 left: 10.0,
                 top: 4.0,

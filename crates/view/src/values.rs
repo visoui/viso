@@ -2793,7 +2793,7 @@ fn edge_insets(value: &Value) -> viso_ui::Inset {
 }
 
 /// A `Shadow` value as the shadow the node casts, none for `None`.
-fn cast(value: &Value) -> Option<Shadow> {
+pub(crate) fn cast(value: &Value) -> Option<Shadow> {
     let Value::Agg(shadow) = value else {
         return None;
     };

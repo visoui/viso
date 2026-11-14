@@ -36,6 +36,7 @@
 //! a `SEMANTICS` of the parts, and the hex re-seeded.
 
 use crate::ColorToken;
+use crate::theme::LengthToken;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -584,7 +585,7 @@ impl ColorPickerParts {
                 cx.flex(
                     FlexStyle {
                         axis: Axis::Row,
-                        gap: 8.0,
+                        gap: LengthToken::SpacingMedium.dp(),
                         align: Align::Center,
                         ..FlexStyle::default()
                     },

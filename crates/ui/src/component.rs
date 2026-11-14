@@ -783,6 +783,8 @@ pub struct NodeStore {
     themed: SlotBits,
     /// The tokens the themed nodes' colors name, by slot and color.
     theme_refs: BTreeMap<(u32, ColorSlot), Rgba>,
+    /// The theme's other token families and the slots that name them.
+    pub(crate) tokens: crate::theme::Tokens,
     /// Hot: each node's yes/no properties, one byte a node (see
     /// [`NodeFlags`]).
     flags: Vec<NodeFlags>,
@@ -1212,6 +1214,7 @@ impl NodeStore {
         self.laid.clear();
         self.themed.clear();
         self.theme_refs.clear();
+        self.tokens.clear();
         self.row_lane.clear();
         self.disabled_count = 0;
         self.box_rules.clear();
@@ -1377,6 +1380,7 @@ impl NodeStore {
         let cold = cold
             + self.themed.held_bytes()
             + self.theme_refs.len() * size_of::<((u32, ColorSlot), Rgba)>()
+            + self.tokens.heap_bytes()
             + boxed_bytes(&self.content_payload)
             + boxed_bytes(&self.text_request)
             + self.control_parts.held_bytes();
@@ -2867,7 +2871,15 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
-        match &mut self.layout[self.arena.slot(id)] {
+        let i = self.arena.slot(id);
+        let (mut value, mut row) = (value, value);
+        self.tokens
+            .length(i, crate::theme::LengthSlot::Gap, &mut value);
+        if matches!(self.layout[i], LayoutInput::Grid { .. }) {
+            self.tokens
+                .length(i, crate::theme::LengthSlot::RowGap, &mut row);
+        }
+        match &mut self.layout[i] {
             LayoutInput::Flex { gap, .. } | LayoutInput::Flow { gap, .. } => {
                 if *gap == value {
                     return;
@@ -2879,11 +2891,11 @@ impl NodeStore {
                 row_gap,
                 ..
             } => {
-                if *column_gap == value && *row_gap == value {
+                if *column_gap == value && *row_gap == row {
                     return;
                 }
                 *column_gap = value;
-                *row_gap = value;
+                *row_gap = row;
             }
             _ => return,
         }
@@ -2900,7 +2912,11 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
-        let LayoutInput::Flow { line_gap, .. } = &mut self.layout[self.arena.slot(id)] else {
+        let i = self.arena.slot(id);
+        let mut value = value;
+        self.tokens
+            .length(i, crate::theme::LengthSlot::LineGap, &mut value);
+        let LayoutInput::Flow { line_gap, .. } = &mut self.layout[i] else {
             return;
         };
         if *line_gap == value {
@@ -2948,7 +2964,10 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
-        match &mut self.layout[self.arena.slot(id)] {
+        let i = self.arena.slot(id);
+        let mut inset = inset;
+        self.tokens.inset(i, &mut inset);
+        match &mut self.layout[i] {
             LayoutInput::Flex { padding, .. }
             | LayoutInput::Flow { padding, .. }
             | LayoutInput::Grid { padding, .. }
@@ -3436,6 +3455,8 @@ impl NodeStore {
         .into_iter()
         .enumerate()
         {
+            self.tokens
+                .length(i, crate::theme::LengthSlot::Box(k as u8), &mut b.radius);
             let k = k as u8 * 2;
             self.theme_box(i, ColorSlot::Box(k), ColorSlot::Box(k + 1), b);
         }
@@ -5167,6 +5188,16 @@ impl NodeStore {
         self.write_fill(id, fill);
     }
 
+    /// Node slot `i`'s box style, for a token swap to rewrite.
+    pub(crate) fn style_mut(&mut self, i: usize) -> &mut BoxStyle {
+        &mut self.style[i]
+    }
+
+    /// Node slot `i`'s interaction boxes, if it has any.
+    pub(crate) fn interaction_mut(&mut self, i: usize) -> Option<&mut InteractionStyle> {
+        self.interaction.get_mut(i)
+    }
+
     fn write_fill(&mut self, id: NodeId, fill: Rgba) {
         let style = &mut self.style[self.arena.slot(id)];
         if style.fill != fill {
@@ -5348,6 +5379,7 @@ impl NodeStore {
     /// [`transition`](Self::transition) on a live node, a move from rest
     /// beginning at `velocity` when one is given.
     fn move_look(&mut self, id: NodeId, to: LookValue, timing: Timing, velocity: Option<Parts>) {
+        let timing = self.themed_timing(timing);
         let mut to = to;
         self.theme_look(id, &mut to);
         let from = self.shown(id, &to);
@@ -5547,6 +5579,7 @@ impl NodeStore {
         timing: Timing,
         on_end: Option<AnimationEndHandler>,
     ) -> Option<AnimationId> {
+        let timing = self.themed_timing(timing);
         let instant = self.lands(&timing);
         self.run_animation(
             id,
@@ -6470,10 +6503,15 @@ impl NodeStore {
         self.grid_tracks[i] = None;
         self.drop_placement(i);
         self.dirty[i] = DirtyClass::EMPTY;
-        self.layout[i] = input;
         self.forget_theme(i);
+        self.tokens.forget(i);
+        let mut input = input;
+        self.tokens.layout(i, &mut input);
+        self.layout[i] = input;
         let mut style = style;
         self.theme_box(i, ColorSlot::Fill, ColorSlot::Border, &mut style);
+        self.tokens
+            .length(i, crate::theme::LengthSlot::Radius, &mut style.radius);
         self.style[i] = style;
         self.measured[i] = Measured::default();
         self.settled.set(i, false);
@@ -9450,6 +9488,9 @@ impl NodeStore {
         match value {
             LookValue::Fill(fill) => self.theme_color(i, ColorSlot::Fill, fill),
             LookValue::TextColor(ink) => self.theme_color(i, ColorSlot::Text, ink),
+            LookValue::Radius { dp, .. } => {
+                self.tokens.length(i, crate::theme::LengthSlot::Radius, dp)
+            }
             _ => {}
         }
     }

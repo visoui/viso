@@ -150,7 +150,8 @@ impl PageTransition {
         };
         // Toward the trailing edge.
         let on = if rtl { -1.0 } else { 1.0 };
-        let fade = Timing::eased(Duration::from_millis(200), Easing::EASE_IN_OUT)
+        let fade = crate::theme::MotionToken::Medium
+            .timing(crate::theme::EasingToken::Emphasized)
             .reduced(crate::animation::ReducedMotion::Keep);
         Some(match kind {
             PageTransition::Slide => {
@@ -472,6 +473,7 @@ impl NodeStore {
     /// Flies `hero` from where `left` stands, scaled to its width, to its own
     /// place over `timing`, hiding `left` meanwhile.
     fn fly(&mut self, left: NodeId, hero: NodeId, timing: Timing) {
+        let timing = self.themed_timing(timing);
         let source = self.world(left);
         let bounds = self.bounds(hero);
         if bounds.w <= 0.0 || bounds.h <= 0.0 || source.w <= 0.0 {
@@ -514,6 +516,7 @@ impl NodeStore {
             + match timing.pace {
                 Pace::Eased { duration, .. } => duration,
                 Pace::Spring(spring) => Duration::from_secs_f32(spring.settle_time(1e-3)),
+                Pace::Themed { duration, .. } => self.theme_motion().duration(duration),
             };
         let shown = self.presented(left, &LookValue::Opacity(1.0));
         let held = Keyframes::new(
@@ -674,6 +677,7 @@ impl NodeStore {
         timing: Timing,
         mut hides: Option<NodeId>,
     ) -> bool {
+        let timing = self.themed_timing(timing);
         let mut hiding = false;
         let rest = self.shown(page, &LookValue::Translate(Vec2::ZERO));
         let LookValue::Translate(at) = rest else {
