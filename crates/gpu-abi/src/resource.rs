@@ -488,7 +488,8 @@ bitflags::bitflags! {
         const UNIFORM = 1 << 3;
         /// Written by the CPU each frame (ring / staging).
         const CPU_WRITE = 1 << 4;
-        /// Read or written by a compute kernel.
+        /// Bound to a compute kernel. Without [`CPU_WRITE`](Self::CPU_WRITE)
+        /// the device alone writes it: a kernel, never `write_buffer`.
         const STORAGE = 1 << 5;
         /// The arguments an indirect draw reads its counts from.
         const INDIRECT = 1 << 6;
@@ -496,17 +497,25 @@ bitflags::bitflags! {
 }
 
 /// Descriptor for `GpuBackend::create_compute_pipeline`: a kernel in the
-/// backend's shading language, run in groups of `threads` along x.
+/// backend's shading language, run in groups of `threads` along x, over
+/// the four storage buffers a dispatch binds at slots `0..4`.
+///
+/// `writes` has bit `k` set for each slot the kernel writes. A slot it
+/// writes is bound to a buffer made with [`BufferUsage::STORAGE`] and not
+/// [`BufferUsage::CPU_WRITE`] — the device alone writes it, so it may live
+/// where the CPU cannot reach; a slot it only reads may be any buffer.
 #[derive(Debug, Clone, Copy)]
-pub struct ComputePipelineDesc<'a> {
+pub struct ComputePipelineDesc {
     /// A debug label.
     pub label: &'static str,
-    /// The kernel's source, in the backend's `SHADER_LANG`.
-    pub code: &'a str,
+    /// The kernel, in the backend's `SHADER_LANG`.
+    pub code: ShaderCode,
     /// The kernel's entry point.
-    pub entry: &'a str,
+    pub entry: &'static str,
     /// The threads of one group, along x.
     pub threads: u32,
+    /// The slots the kernel writes, a bit each.
+    pub writes: u8,
 }
 
 /// Descriptor for `GpuBackend::create_buffer`.

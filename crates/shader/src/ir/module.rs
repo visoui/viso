@@ -4607,8 +4607,9 @@ if (mode.x > 1.5) {
     float4 screen = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
         gradient2d(float2(0.0), float2(0.0)));
     float screen_ao = screen.x;
-    float occlusion = (1.0 + params.w * (occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
-        gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy))).x - 1.0))
+    float4 occ_map = occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
+        gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy)));
+    float occlusion = (1.0 + params.w * (occ_map.x - 1.0))
         * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
     float3 emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
         gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz
@@ -4693,6 +4694,10 @@ if (mode.x > 1.5) {
                 }
                 shadow = 1.0 - sp.x * (1.0 - visible);
             }
+        }
+        // A lightmap's baked sun, past the cascades' reach as well.
+        if ((bits & 256u) != 0u) {
+            shadow = min(shadow, occ_map.y);
         }
         float3 h = normalize(l + v);
         float nh = max(dot(n, h), 0.0);

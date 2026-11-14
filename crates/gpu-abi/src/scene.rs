@@ -928,6 +928,10 @@ pub const MATERIAL_UV1: u32 = 4;
 /// vertex's baked ambient occlusion, which the ambient light takes, and the
 /// vertex is opaque.
 pub const MATERIAL_VERTEX_OCCLUSION: u32 = 128;
+/// [`MaterialUniforms::mode`]`[3]` flag: the occlusion map's green is the
+/// sun's baked visibility (a lightmap), and the directional light takes the
+/// lesser of it and the shadow map's share.
+pub const MATERIAL_BAKED_SUN: u32 = 256;
 
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per

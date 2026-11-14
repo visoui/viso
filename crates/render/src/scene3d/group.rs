@@ -63,6 +63,41 @@ pub struct SceneMesh {
     pub(crate) vertices: Vec<SceneVertex>,
     pub(crate) extras: Vec<VertexExtra>,
     pub(crate) indices: Vec<u32>,
+    pub(crate) lightmap: Option<Lightmap>,
+}
+
+/// The sun's baked visibility over a still mesh, `width × height` texels
+/// row by row, each 0 (in shadow) to 255 (in the sun), read at the mesh's
+/// second texture coordinates (`(0, 0)` the first texel's centre side,
+/// `(1, 1)` the last's). A mesh lit by one takes the directional light as
+/// the lesser of its shadow map's share and the lightmap's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lightmap {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) sun: Vec<u8>,
+}
+
+impl Lightmap {
+    /// The lightmap of `sun`, `width × height` texels; `None` where they
+    /// do not fill it or it holds none.
+    pub fn new(width: u32, height: u32, sun: Vec<u8>) -> Option<Lightmap> {
+        (width > 0 && height > 0 && sun.len() == (width * height) as usize).then_some(Lightmap {
+            width,
+            height,
+            sun,
+        })
+    }
+
+    /// Its texels a row and its rows.
+    pub fn size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    /// Its texels, row by row.
+    pub fn sun(&self) -> &[u8] {
+        &self.sun
+    }
 }
 
 impl SceneMesh {
@@ -88,7 +123,23 @@ impl SceneMesh {
             vertices,
             extras,
             indices,
+            lightmap: None,
         }
+    }
+
+    /// The mesh lit by `lightmap`, each vertex reading it at `uv1` (its
+    /// first texture coordinates past them).
+    pub fn lit_by(mut self, lightmap: Lightmap, uv1: &[[f32; 2]]) -> SceneMesh {
+        for (extra, uv) in self.extras.iter_mut().zip(uv1) {
+            extra.uv1 = *uv;
+        }
+        self.lightmap = Some(lightmap);
+        self
+    }
+
+    /// The lightmap it is lit by.
+    pub fn lightmap(&self) -> Option<&Lightmap> {
+        self.lightmap.as_ref()
     }
 
     /// Its vertices.
@@ -109,7 +160,13 @@ impl SceneMesh {
         } else {
             4
         };
-        self.vertices.len() * (SceneVertex::SIZE + VertexExtra::SIZE) + self.indices.len() * index
+        let lightmap = self
+            .lightmap
+            .as_ref()
+            .map_or(0, |l| (l.width * l.height) as usize * 4);
+        self.vertices.len() * (SceneVertex::SIZE + VertexExtra::SIZE)
+            + self.indices.len() * index
+            + lightmap
     }
 }
 

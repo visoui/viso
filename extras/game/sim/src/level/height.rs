@@ -9,7 +9,10 @@ use alloc::vec::Vec;
 use viso_ende::{DecodeError, Decoder, Encoder};
 
 use super::Bounds;
-use super::light::{CONTACT_REACH, contact_visibility, horizon_visibility};
+use super::light::{
+    CONTACT_REACH, SUN_REACH, contact_visibility, horizon_visibility, sun_over_field, sun_past,
+    sun_rays,
+};
 
 /// The layers a height tile's ground is painted with.
 pub const LAYERS: usize = 4;
@@ -38,6 +41,19 @@ pub struct HeightTile {
     pub occlusion: Vec<u8>,
     /// The layers' colors, straight linear RGBA.
     pub layers: [[f32; 4]; LAYERS],
+    /// The fixed sun's baked light over it, for a terrain that declares one.
+    pub sun: Option<SunMap>,
+}
+
+/// A tile's lightmap of a fixed sun: which of the sun's rays reach the
+/// ground past the whole field's rises, at twice the samples' density
+/// ([`HeightTile::sun_size`]), row by row from the tile's origin, each 0
+/// (in shadow) to 255 (in the sun).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SunMap {
+    /// The unit direction toward the sun.
+    pub toward: [f32; 3],
+    pub texels: Vec<u8>,
 }
 
 /// The default ground layers: grass, earth, rock and snow, straight linear.
@@ -84,6 +100,22 @@ impl HeightTile {
         rows: core::ops::Range<u32>,
         relief: f32,
     ) -> HeightTile {
+        Self::of_field_lit(heights, side, spacing, origin, cols, rows, relief, None)
+    }
+
+    /// As [`of_field`](Self::of_field), its ground lit by a fixed sun
+    /// `toward` where one is given: a [`SunMap`] baked over the whole field.
+    #[allow(clippy::too_many_arguments)]
+    pub fn of_field_lit(
+        heights: &[f32],
+        side: u32,
+        spacing: f32,
+        origin: [f32; 2],
+        cols: core::ops::Range<u32>,
+        rows: core::ops::Range<u32>,
+        relief: f32,
+        toward: Option<[f32; 3]>,
+    ) -> HeightTile {
         let (columns, n_rows) = (cols.len() as u32, rows.len() as u32);
         let mut tile = HeightTile {
             origin: [
@@ -98,6 +130,7 @@ impl HeightTile {
             normals: Vec::new(),
             occlusion: Vec::new(),
             layers: GROUND_LAYERS,
+            sun: None,
         };
         for j in rows.clone() {
             for i in cols.clone() {
@@ -116,6 +149,7 @@ impl HeightTile {
             normals: Vec::new(),
             occlusion: Vec::new(),
             layers: GROUND_LAYERS,
+            sun: None,
         };
         let at = |i: u32, j: u32| heights[(j.min(side - 1) * side + i.min(side - 1)) as usize];
         let within = |i: i32, j: i32| {
@@ -133,7 +167,72 @@ impl HeightTile {
                 tile.occlusion.push((sky * 255.0 + 0.5) as u8);
             }
         }
+        if let Some(toward) = toward.filter(|t| t[1] > 0.0) {
+            let field = HeightTile {
+                heights: heights.to_vec(),
+                ..whole
+            };
+            let rays = sun_rays(toward);
+            let [w, h] = tile.sun_size();
+            let mut texels = Vec::with_capacity((w * h) as usize);
+            for b in 0..h {
+                for a in 0..w {
+                    let p = tile.texel_point(a, b);
+                    let at = |x: f32, z: f32| field.height_at(x, z);
+                    texels.push(sun_over_field(at, p, &rays, spacing * 0.5));
+                }
+            }
+            tile.sun = Some(SunMap { toward, texels });
+        }
         tile
+    }
+
+    /// The texels of its [`SunMap`] a row and its rows: two a sample
+    /// spacing, from its first sample to its last.
+    pub fn sun_size(&self) -> [u32; 2] {
+        [(self.columns - 1) * 2 + 1, (self.rows - 1) * 2 + 1]
+    }
+
+    /// The ground under texel `(a, b)` of its [`SunMap`].
+    fn texel_point(&self, a: u32, b: u32) -> [f32; 3] {
+        let x = self.origin[0] + a as f32 * self.spacing * 0.5;
+        let z = self.origin[1] + b as f32 * self.spacing * 0.5;
+        [x, self.height_at(x, z).unwrap_or(0.0), z]
+    }
+
+    /// Its [`SunMap`]'s texels with the sun `occluders` standing on or over
+    /// the ground take from it, `None` without a fixed sun.
+    pub fn sun_by(&self, occluders: &[Bounds]) -> Option<Vec<u8>> {
+        let map = self.sun.as_ref()?;
+        let end = self.end();
+        let low = self.heights.iter().copied().fold(f32::MAX, f32::min);
+        // How far a box casts along the ground for each metre it stands
+        // over the tile's lowest ground.
+        let horizontal = (map.toward[0] * map.toward[0] + map.toward[2] * map.toward[2]).sqrt();
+        let per_metre = horizontal / map.toward[1].max(0.05);
+        let near: Vec<&Bounds> = occluders
+            .iter()
+            .filter(|b| {
+                let reach = ((b.max[1] - low).max(0.0) * per_metre).min(SUN_REACH);
+                b.max[0] >= self.origin[0] - reach
+                    && b.max[2] >= self.origin[1] - reach
+                    && b.min[0] <= end[0] + reach
+                    && b.min[2] <= end[1] + reach
+            })
+            .collect();
+        let mut out = map.texels.clone();
+        if near.is_empty() {
+            return Some(out);
+        }
+        let rays = sun_rays(map.toward);
+        let [w, h] = self.sun_size();
+        for b in 0..h {
+            for a in 0..w {
+                let k = (b * w + a) as usize;
+                out[k] = sun_past(out[k], self.texel_point(a, b), &rays, &near);
+            }
+        }
+        Some(out)
     }
 
     /// The height of sample `(i, j)`.
@@ -396,6 +495,14 @@ impl HeightTile {
             .for_each(|&v| enc.write_u8(v as u8));
         self.occlusion.iter().for_each(|&v| enc.write_u8(v));
         self.layers.iter().flatten().for_each(|&v| enc.write_f32(v));
+        match &self.sun {
+            None => enc.write_u8(0),
+            Some(map) => {
+                enc.write_u8(1);
+                map.toward.iter().for_each(|&v| enc.write_f32(v));
+                map.texels.iter().for_each(|&v| enc.write_u8(v));
+            }
+        }
     }
 
     pub(super) fn read(dec: &mut Decoder<'_>) -> Result<HeightTile, DecodeError> {
@@ -437,7 +544,7 @@ impl HeightTile {
         for v in layers.iter_mut().flatten() {
             *v = dec.read_f32()?;
         }
-        Ok(HeightTile {
+        let mut tile = HeightTile {
             origin,
             spacing,
             columns,
@@ -447,6 +554,51 @@ impl HeightTile {
             normals,
             occlusion,
             layers,
-        })
+            sun: None,
+        };
+        match dec.read_u8()? {
+            0 => {}
+            1 => {
+                let toward = [dec.read_f32()?, dec.read_f32()?, dec.read_f32()?];
+                let [w, h] = tile.sun_size();
+                let mut texels = Vec::with_capacity((w * h) as usize);
+                for _ in 0..w * h {
+                    texels.push(dec.read_u8()?);
+                }
+                tile.sun = Some(SunMap { toward, texels });
+            }
+            _ => return Err(DecodeError::Malformed { offset: at }),
+        }
+        Ok(tile)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sun_map_comes_back_as_it_was_written() {
+        let side = 9u32;
+        let heights: Vec<f32> = (0..side * side).map(|k| (k % side) as f32 * 0.5).collect();
+        for toward in [None, Some([0.6, 0.8, 0.0])] {
+            let tile = HeightTile::of_field_lit(
+                &heights,
+                side,
+                1.0,
+                [0.0, 0.0],
+                0..side,
+                0..side,
+                4.0,
+                toward,
+            );
+            assert_eq!(tile.sun.is_some(), toward.is_some());
+            let mut enc = Encoder::new();
+            tile.write(&mut enc);
+            let bytes = enc.into_bytes();
+            let back = HeightTile::read(&mut Decoder::new(&bytes)).unwrap();
+            assert_eq!(back.sun, tile.sun);
+            assert_eq!(back.occlusion, tile.occlusion);
+        }
     }
 }

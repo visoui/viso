@@ -56,15 +56,15 @@ use ash::{ext, khr};
 use viso_handle::{ExternalHold, ExternalImage, RawWindowHandle};
 
 use crate::backend::{
-    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, InlineUniforms, LoadOp,
-    RenderPass, RenderTarget,
+    DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
+    InlineUniforms, LoadOp, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
-    CompareFunction, CullMode, DepthState, FilterMode, PipelineDesc, SampledFormats, SamplerDesc,
-    ShaderCode, ShaderLang, TextureDesc, TextureFormat,
+    CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, PipelineDesc,
+    SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SceneInstance};
@@ -739,9 +739,9 @@ impl VulkanBackend {
             caps: Caps {
                 max_texture_size: limits.max_image_dimension2_d,
                 presents_to_display: has_swapchain,
-                compute_dispatch: false,
+                compute_dispatch: true,
                 bindless_texture_slots: 0,
-                indirect_draw: false,
+                indirect_draw: true,
                 program_instance_align: (limits.min_storage_buffer_offset_alignment.max(4) as u32)
                     .next_power_of_two(),
                 coverage_paths: false,
@@ -1933,7 +1933,7 @@ impl VulkanBackend {
         unsafe {
             if !self.staged.is_empty() {
                 // The staged copies land before any of this submission's
-                // draws read them.
+                // draws or dispatches read them.
                 let barrier = [vk::MemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(
@@ -1947,7 +1947,8 @@ impl VulkanBackend {
                     vk::PipelineStageFlags::TRANSFER,
                     vk::PipelineStageFlags::VERTEX_INPUT
                         | vk::PipelineStageFlags::VERTEX_SHADER
-                        | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        | vk::PipelineStageFlags::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags::COMPUTE_SHADER,
                     vk::DependencyFlags::empty(),
                     &barrier,
                     &[],
@@ -2570,6 +2571,147 @@ impl VulkanBackend {
     }
 
     /// Record one render pass into the draw command buffer.
+    /// Records `dispatches` outside any render pass, each after a barrier
+    /// that orders it after what came before it: the host's and the copies'
+    /// writes, the draws reading what it writes, and the dispatches before.
+    fn record_dispatches(&mut self, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        let cmd = self.slots[self.slot].draw;
+        for d in dispatches {
+            let Some((pipeline, layout, set_layout)) = self
+                .pipelines
+                .get(d.pipeline.into())
+                .and_then(|p| Some((p.pipeline, p.program.as_ref()?)))
+                .map(|(p, l)| (p, l.layout, l.sets[0]))
+            else {
+                continue;
+            };
+            let set = self.allocate_compute_set(set_layout);
+            let mut infos = [vk::DescriptorBufferInfo::default(); DISPATCH_BUFFERS];
+            let mut bound = 0;
+            for (slot, b) in d.buffers.iter().enumerate() {
+                let Some((id, offset)) = *b else { continue };
+                let buffer = self.bound(id);
+                infos[slot] = vk::DescriptorBufferInfo {
+                    buffer: buffer.buffer,
+                    offset: offset as u64,
+                    range: vk::WHOLE_SIZE,
+                };
+                bound |= 1 << slot;
+            }
+            let writes: Vec<vk::WriteDescriptorSet<'_>> = (0..DISPATCH_BUFFERS)
+                .filter(|k| bound & (1 << k) != 0)
+                .map(|k| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(k as u32)
+                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .buffer_info(core::slice::from_ref(&infos[k]))
+                })
+                .collect();
+            let barrier = vk::MemoryBarrier::default()
+                .src_access_mask(
+                    vk::AccessFlags::HOST_WRITE
+                        | vk::AccessFlags::TRANSFER_WRITE
+                        | vk::AccessFlags::SHADER_WRITE,
+                )
+                .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+            // SAFETY: the set was just allocated with the pipeline's layout
+            // and is not yet in use; every write names a live buffer. `cmd`
+            // is recording outside a render pass.
+            unsafe {
+                self.device.update_descriptor_sets(&writes, &[]);
+                self.device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::HOST
+                        | vk::PipelineStageFlags::TRANSFER
+                        | vk::PipelineStageFlags::ALL_GRAPHICS
+                        | vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[barrier],
+                    &[],
+                    &[],
+                );
+                self.device
+                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+                self.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+                self.device.cmd_dispatch(
+                    cmd,
+                    d.groups[0].max(1),
+                    d.groups[1].max(1),
+                    d.groups[2].max(1),
+                );
+            }
+        }
+        // What the dispatches wrote is read by the draws after them: as their
+        // arguments, their instances, or a shader's storage.
+        let barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::INDIRECT_COMMAND_READ
+                    | vk::AccessFlags::INDEX_READ
+                    | vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                    | vk::AccessFlags::SHADER_READ,
+            );
+        // SAFETY: `cmd` is recording outside a render pass.
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::DRAW_INDIRECT
+                    | vk::PipelineStageFlags::VERTEX_INPUT
+                    | vk::PipelineStageFlags::VERTEX_SHADER
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::DependencyFlags::empty(),
+                &[barrier],
+                &[],
+                &[],
+            );
+        }
+    }
+
+    /// One set of a kernel's `layout` from the current slot's program pools.
+    fn allocate_compute_set(&mut self, layout: vk::DescriptorSetLayout) -> vk::DescriptorSet {
+        let layouts = [layout];
+        loop {
+            let slot = &mut self.slots[self.slot];
+            if let Some(&pool) = slot.program_pools.get(slot.program_pool) {
+                let info = vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&layouts);
+                // SAFETY: `pool` and the layout are live objects of this device.
+                match unsafe { self.device.allocate_descriptor_sets(&info) } {
+                    Ok(sets) => return sets[0],
+                    Err(_) => {
+                        slot.program_pool += 1;
+                        continue;
+                    }
+                }
+            }
+            let sizes = [vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::STORAGE_BUFFER,
+                descriptor_count: SETS_PER_POOL * DISPATCH_BUFFERS as u32,
+            }];
+            let info = vk::DescriptorPoolCreateInfo::default()
+                .max_sets(SETS_PER_POOL)
+                .pool_sizes(&sizes);
+            // SAFETY: `info` describes a plain pool on a live device.
+            let pool = unsafe { self.device.create_descriptor_pool(&info, None) }
+                .expect("failed to create a kernel descriptor pool");
+            slot.program_pools.push(pool);
+        }
+    }
+
     fn record_pass(&mut self, pass: &RenderPass, commands: &[DrawCommand]) {
         let cmd = self.slots[self.slot].draw;
         let clear = matches!(pass.load, LoadOp::Clear(_));
@@ -2894,7 +3036,37 @@ impl VulkanBackend {
                     self.device.cmd_draw_indexed(cmd, index_count, 1, 0, 0, 0);
                 }
                 // Not sent here: this backend's caps have no indirect draw.
-                Geometry::InstancedMeshIndirect { .. } => {}
+                Geometry::InstancedMeshIndirect {
+                    vertex_buffer,
+                    index_buffer,
+                    index_format,
+                    args,
+                    args_offset,
+                } => {
+                    let vtx = self.bound(vertex_buffer);
+                    let inst = self.bound(c.instance_buffer);
+                    let idx = self.bound(index_buffer);
+                    let arguments = self.bound(args);
+                    let index_type = match index_format {
+                        IndexFormat::U16 => vk::IndexType::UINT16,
+                        IndexFormat::U32 => vk::IndexType::UINT32,
+                    };
+                    self.device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        &[vtx.buffer, inst.buffer],
+                        &[0, c.instance_offset as u64],
+                    );
+                    self.device
+                        .cmd_bind_index_buffer(cmd, idx.buffer, 0, index_type);
+                    self.device.cmd_draw_indexed_indirect(
+                        cmd,
+                        arguments.buffer,
+                        args_offset as u64,
+                        1,
+                        Geometry::INDIRECT_ARGS as u32,
+                    );
+                }
                 Geometry::InstancedMesh {
                     vertex_buffer,
                     index_buffer,
@@ -2963,6 +3135,7 @@ impl GpuBackend for VulkanBackend {
                 | vk::BufferUsageFlags::INDEX_BUFFER
                 | vk::BufferUsageFlags::UNIFORM_BUFFER
                 | vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::INDIRECT_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST,
         );
@@ -3267,6 +3440,78 @@ impl GpuBackend for VulkanBackend {
         }
     }
 
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
+        let ShaderCode::SpirV(spirv) = desc.code else {
+            return None;
+        };
+        let words = ash::util::read_spv(&mut Cursor::new(spirv)).ok()?;
+        let bindings: [vk::DescriptorSetLayoutBinding<'_>; DISPATCH_BUFFERS] =
+            core::array::from_fn(|k| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(k as u32)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            });
+        let entry = CString::new(desc.entry).ok()?;
+        let device = &self.device;
+        // SAFETY: plain object creation on a live device; what is made here
+        // is destroyed on each failure path, or owned by the pipeline.
+        unsafe {
+            let module = device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
+                .ok()?;
+            let set = device
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )
+                .expect("failed to create a kernel descriptor set layout");
+            let sets = [set];
+            let layout = device
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets),
+                    None,
+                )
+                .expect("failed to create a kernel pipeline layout");
+            let stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .module(module)
+                .name(&entry);
+            let info = vk::ComputePipelineCreateInfo::default()
+                .stage(stage)
+                .layout(layout);
+            let made = device.create_compute_pipelines(self.pipeline_cache, &[info], None);
+            device.destroy_shader_module(module, None);
+            let pipeline = match made {
+                Ok(p) => p[0],
+                Err(_) => {
+                    device.destroy_pipeline_layout(layout, None);
+                    device.destroy_descriptor_set_layout(set, None);
+                    return None;
+                }
+            };
+            Some(
+                self.pipelines
+                    .insert(VulkanPipeline {
+                        pipeline,
+                        program: Some(ProgramLayout {
+                            layout,
+                            sets: [set, vk::DescriptorSetLayout::null()],
+                            textures: 0,
+                            samplers: 0,
+                            uniform_size: 0,
+                        }),
+                    })
+                    .into(),
+            )
+        }
+    }
+
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        self.destroy_pipeline(id);
+    }
+
     fn destroy_pipeline(&mut self, id: PipelineId) {
         if self.pipelines.get(id.into()).is_some() {
             self.retire_queue
@@ -3526,9 +3771,11 @@ impl GpuBackend for VulkanBackend {
             return;
         }
         self.ensure_recording();
-        for pass in list.passes {
+        for (i, pass) in list.passes.iter().enumerate() {
+            self.record_dispatches(list.dispatches_before(i));
             self.record_pass(pass, &list.commands[pass.command_range()]);
         }
+        self.record_dispatches(list.dispatches_before(list.passes.len()));
         if self.acquired.is_none() {
             // Offscreen-only work never reaches `begin_frame`, so reclaim here too.
             self.submit(None, None);

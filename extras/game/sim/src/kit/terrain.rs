@@ -83,6 +83,8 @@ pub struct Terrain {
     step: f32,
     feature: f32,
     seed: u64,
+    /// The unit direction toward a fixed sun its ground is baked lit by.
+    sun: Option<[f32; 3]>,
 }
 
 impl Terrain {
@@ -98,6 +100,7 @@ impl Terrain {
             step: 0.5,
             feature: 24.0,
             seed: 0,
+            sun: None,
         }
     }
 
@@ -127,6 +130,17 @@ impl Terrain {
     /// With hills about `feature` metres apart.
     pub fn feature(self, feature: f32) -> Terrain {
         Terrain { feature, ..self }
+    }
+
+    /// Its ground baked lit by a sun that stays `toward` (the direction to
+    /// it, from above the horizon): each tile keeps a lightmap of where the
+    /// field's rises shade it, and what stands on it shades it too. The
+    /// game keeps its atmosphere's sun the same. A direction below the
+    /// horizon or of no length bakes none.
+    pub fn sun(self, toward: [f32; 3]) -> Terrain {
+        let len = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+        let sun = (len > 1e-6 && toward[1] > 0.0).then(|| toward.map(|v| v / len));
+        Terrain { sun, ..self }
     }
 
     /// The blocks that build it: the ground, then each terrace level's
@@ -290,7 +304,7 @@ impl Terrain {
     pub fn surface(&self) -> Result<HeightTile, NativeError> {
         let (heights, side, spacing) = self.field()?;
         let o = -self.size * 0.5;
-        Ok(HeightTile::of_field(
+        Ok(HeightTile::of_field_lit(
             &heights,
             side,
             spacing,
@@ -298,6 +312,7 @@ impl Terrain {
             0..side,
             0..side,
             self.height,
+            self.sun,
         ))
     }
 
@@ -331,8 +346,18 @@ impl Terrain {
         } else {
             heights.iter().copied().fold(self.height, f32::max)
         };
-        let tile =
-            |cols, rows| HeightTile::of_field(&heights, side, spacing, [o, o], cols, rows, relief);
+        let tile = |cols, rows| {
+            HeightTile::of_field_lit(
+                &heights,
+                side,
+                spacing,
+                [o, o],
+                cols,
+                rows,
+                relief,
+                self.sun,
+            )
+        };
         let Some(size) = cell_size else {
             return Ok(vec![((0, 0), tile(0..side, 0..side))]);
         };
@@ -476,10 +501,11 @@ impl NativeValue for Terrain {
         let Value::Agg(agg) = value else {
             return None;
         };
-        let [size, height, cell, step, feature, seed] = &agg.fields[..] else {
+        let [size, height, cell, step, feature, seed, sx, sy, sz] = &agg.fields[..] else {
             return None;
         };
         let f = |v: &Value| v.as_float().map(|v| v as f32);
+        let toward = [f(sx)?, f(sy)?, f(sz)?];
         Some(Terrain {
             size: f(size)?,
             height: f(height)?,
@@ -487,6 +513,7 @@ impl NativeValue for Terrain {
             step: f(step)?,
             feature: f(feature)?,
             seed: seed.as_int()? as u64,
+            sun: (toward != [0.0; 3]).then_some(toward),
         })
     }
 
@@ -501,6 +528,9 @@ impl NativeValue for Terrain {
                 f(self.step),
                 f(self.feature),
                 Value::Int(self.seed as i64),
+                f(self.sun.map_or(0.0, |s| s[0])),
+                f(self.sun.map_or(0.0, |s| s[1])),
+                f(self.sun.map_or(0.0, |s| s[2])),
             ]),
         ))
     }

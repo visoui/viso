@@ -47,7 +47,7 @@ pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
 pub use environment::Environment;
 use group::GroupRef;
-pub use group::{SceneGroup, SceneMesh};
+pub use group::{Lightmap, SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use model::AlphaMode;

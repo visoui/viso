@@ -18,6 +18,7 @@
 
 pub mod code;
 pub mod ir;
+pub mod kernel;
 pub mod manifest;
 pub mod msl;
 pub mod program;

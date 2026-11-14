@@ -388,6 +388,8 @@ pub struct Stage {
     atmosphere: Option<Atmosphere>,
     /// What the picture goes through.
     post: PostLevel,
+    /// Whether a big crowd of one mesh is culled on the GPU.
+    gpu_cull: bool,
     /// What muffles a sound.
     occlusion: SoundOcclusion,
     /// What falls round the camera.
@@ -411,6 +413,18 @@ impl Stage {
 
     pub fn set_post(&mut self, post: PostLevel) {
         self.post = post;
+    }
+
+    /// Whether a big crowd of one mesh is culled on the GPU, a row at a
+    /// time, rather than by pages on the CPU; held until set again. Off by
+    /// default: it pays where a crowd is scattered wide and its mesh is
+    /// heavy, and a device that cannot culls on the CPU anyway.
+    pub fn gpu_cull(&self) -> bool {
+        self.gpu_cull
+    }
+
+    pub fn set_gpu_cull(&mut self, on: bool) {
+        self.gpu_cull = on;
     }
 
     /// What muffles a sound, held until set again.

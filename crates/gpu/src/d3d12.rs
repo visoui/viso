@@ -80,17 +80,17 @@ use windows::Win32::System::Threading::{
 use windows::core::{Interface, PCSTR, PCWSTR};
 
 use crate::backend::{
-    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, InlineUniforms, LoadOp,
-    RenderPass, RenderTarget,
+    DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
+    InlineUniforms, LoadOp, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{
     PROGRAM_SAMPLERS, PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc,
 };
 use crate::resource::{
-    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
-    CompareFunction, CullMode, DepthState, FilterMode, PipelineDesc, SampledFormats, SamplerDesc,
-    ShaderCode, ShaderLang, TextureDesc, TextureFormat,
+    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
+    CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, PipelineDesc,
+    SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SceneInstance};
@@ -130,6 +130,16 @@ const BUILTIN_SAMPLERS: u32 = 1;
 /// Compile targets and the attribute semantic of the HLSL the shader crate emits.
 const VERTEX_PROFILE: &CStr = c"vs_5_1";
 const PIXEL_PROFILE: &CStr = c"ps_5_1";
+const COMPUTE_PROFILE: &CStr = c"cs_5_1";
+
+/// The states a buffer a kernel wrote is read in: indirect arguments,
+/// indices, instances, and a later kernel's input.
+const DEVICE_READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
+    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT.0
+        | D3D12_RESOURCE_STATE_INDEX_BUFFER.0
+        | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER.0
+        | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0,
+);
 const ATTR_SEMANTIC: &CStr = c"ATTR";
 /// Placement alignment of a texture copy's footprint in a buffer.
 const PLACEMENT_ALIGN: u64 = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as u64;
@@ -165,6 +175,10 @@ struct D3D12Buffer {
     spares: Vec<Spare>,
     /// The buffer's bytes, kept once it has been moved (empty before).
     shadow: Vec<u8>,
+    /// For a buffer only the device writes, in the default heap and never
+    /// mapped: the submission it was last moved in and the state it was left
+    /// in. A buffer decays to the common state when a submission ends.
+    device: Option<Cell<(u64, D3D12_RESOURCE_STATES)>>,
 }
 
 /// A mapping a buffer was moved off.
@@ -211,6 +225,9 @@ struct D3D12Pipeline {
     /// A user program's own root signature; `None` for a built-in, drawn under
     /// the shared one.
     program: Option<ProgramRoot>,
+    /// A compute kernel's root signature: its four buffers, each a root
+    /// shader-resource or unordered-access view.
+    compute: Option<ID3D12RootSignature>,
 }
 
 /// The root signature a user program is drawn under.
@@ -467,6 +484,8 @@ pub struct D3D12Backend {
     /// The scene built-in's root signature: the shared one with its uniforms
     /// a constant-buffer view on the bind group's uniform buffer.
     scene_root_signature: ID3D12RootSignature,
+    /// The command signature an indirect indexed draw executes through.
+    draw_indexed: ID3D12CommandSignature,
     srv_heap: GpuHeap,
     sampler_heap: GpuHeap,
     /// Both shader-visible heaps, as `SetDescriptorHeaps` takes them.
@@ -613,6 +632,7 @@ impl D3D12Backend {
         let scene_root_signature = serialize_scene_root_signature(&device).unwrap_or_else(|e| {
             panic!("failed to create the Direct3D 12 scene root signature: {e}")
         });
+        let draw_indexed = create_draw_indexed_signature(&device)?;
         let srv_heap = create_gpu_heap(
             &device,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -655,6 +675,7 @@ impl D3D12Backend {
             lost: false,
             root_signature,
             scene_root_signature,
+            draw_indexed,
             srv_heap,
             sampler_heap,
             heaps,
@@ -691,9 +712,9 @@ impl D3D12Backend {
             caps: Caps {
                 max_texture_size: D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
                 presents_to_display: true,
-                compute_dispatch: false,
+                compute_dispatch: true,
                 bindless_texture_slots: 0,
-                indirect_draw: false,
+                indirect_draw: true,
                 program_instance_align: 4,
                 coverage_paths: false,
                 encodes_packed: false,
@@ -928,6 +949,17 @@ impl D3D12Backend {
         state: D3D12_RESOURCE_STATES,
         size: u64,
     ) -> ID3D12Resource {
+        self.create_buffer_resource_with(heap, state, size, D3D12_RESOURCE_FLAG_NONE)
+    }
+
+    /// As [`create_buffer_resource`](Self::create_buffer_resource), with `flags`.
+    fn create_buffer_resource_with(
+        &self,
+        heap: D3D12_HEAP_TYPE,
+        state: D3D12_RESOURCE_STATES,
+        size: u64,
+        flags: D3D12_RESOURCE_FLAGS,
+    ) -> ID3D12Resource {
         let props = D3D12_HEAP_PROPERTIES {
             Type: heap,
             ..Default::default()
@@ -943,6 +975,7 @@ impl D3D12Backend {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: flags,
             ..Default::default()
         };
         let mut resource: Option<ID3D12Resource> = None;
@@ -1772,6 +1805,97 @@ impl D3D12Backend {
     }
 
     /// Record one draw against the bound render target.
+    /// Moves `buffer`, if only the device writes it, into `want`: a
+    /// transition from the state it was left in, or between two writes an
+    /// unordered-access barrier. A mapped buffer stays as it is.
+    fn settle(
+        &self,
+        cmd: &ID3D12GraphicsCommandList,
+        buffer: &D3D12Buffer,
+        want: D3D12_RESOURCE_STATES,
+    ) {
+        let Some(state) = &buffer.device else {
+            return;
+        };
+        let recording = self.fence_value + 1;
+        let (at, left) = state.get();
+        let now = if at == recording {
+            left
+        } else {
+            D3D12_RESOURCE_STATE_COMMON
+        };
+        // SAFETY: `cmd` is recording; the resource outlives the recording.
+        unsafe {
+            if now == want {
+                if want == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+                    cmd.ResourceBarrier(&[uav_barrier(&buffer.resource)]);
+                }
+            } else {
+                cmd.ResourceBarrier(&[transition(&buffer.resource, now, want)]);
+            }
+        }
+        state.set((recording, want));
+    }
+
+    /// Records `dispatches` on the draw list, each kernel's buffers moved
+    /// into the states it reads and writes them in, and what they wrote
+    /// left readable by the passes after.
+    fn record_dispatches(&mut self, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        let cmd = self.slots[self.slot].draw.clone();
+        for d in dispatches {
+            let Some(p) = self.pipelines.get(d.pipeline.into()) else {
+                continue;
+            };
+            let Some(root) = &p.compute else {
+                continue;
+            };
+            let writes = p.stride as u8;
+            // SAFETY: `cmd` is the open draw list; the pipeline, its root
+            // signature and every bound buffer live past the recording.
+            unsafe {
+                cmd.SetComputeRootSignature(root);
+                cmd.SetPipelineState(&p.pso);
+            }
+            for (k, b) in d.buffers.iter().enumerate() {
+                let Some((id, offset)) = *b else {
+                    continue;
+                };
+                let buf = self.bound(id);
+                let address = buf.gpu_va + offset as u64;
+                if writes & (1 << k) != 0 {
+                    self.settle(&cmd, buf, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    // SAFETY: as above; parameter `k` is a root UAV.
+                    unsafe { cmd.SetComputeRootUnorderedAccessView(k as u32, address) };
+                } else {
+                    self.settle(&cmd, buf, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    // SAFETY: as above; parameter `k` is a root SRV.
+                    unsafe { cmd.SetComputeRootShaderResourceView(k as u32, address) };
+                }
+            }
+            // SAFETY: the kernel's root parameters are all set.
+            unsafe {
+                cmd.Dispatch(d.groups[0].max(1), d.groups[1].max(1), d.groups[2].max(1));
+            }
+        }
+        // What the kernels wrote, readable by the draws after them.
+        for d in dispatches {
+            let writes = self
+                .pipelines
+                .get(d.pipeline.into())
+                .map_or(0, |p| p.stride as u8);
+            for (k, b) in d.buffers.iter().enumerate() {
+                if let Some((id, _)) = *b
+                    && writes & (1 << k) != 0
+                {
+                    self.settle(&cmd, self.bound(id), DEVICE_READ);
+                }
+            }
+        }
+    }
+
     fn record_command(
         &self,
         cmd: &ID3D12GraphicsCommandList,
@@ -1949,8 +2073,44 @@ impl D3D12Backend {
                     }));
                     cmd.DrawIndexedInstanced(index_count, 1, 0, 0, 0);
                 }
-                // Not sent here: this backend's caps have no indirect draw.
-                Geometry::InstancedMeshIndirect { .. } => {}
+                Geometry::InstancedMeshIndirect {
+                    vertex_buffer,
+                    index_buffer,
+                    index_format,
+                    args,
+                    args_offset,
+                } => {
+                    let vtx = self.bound(vertex_buffer);
+                    let inst = self.bound(c.instance_buffer);
+                    let idx = self.bound(index_buffer);
+                    let args = self.bound(args);
+                    self.settle(cmd, inst, DEVICE_READ);
+                    self.settle(cmd, idx, DEVICE_READ);
+                    self.settle(cmd, args, DEVICE_READ);
+                    cmd.IASetVertexBuffers(
+                        0,
+                        Some(&[
+                            vertex_view(vtx, 0, stride),
+                            vertex_view(inst, c.instance_offset, SceneInstance::SIZE as u32),
+                        ]),
+                    );
+                    cmd.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                        BufferLocation: idx.gpu_va,
+                        SizeInBytes: idx.len as u32,
+                        Format: match index_format {
+                            IndexFormat::U16 => DXGI_FORMAT_R16_UINT,
+                            IndexFormat::U32 => DXGI_FORMAT_R32_UINT,
+                        },
+                    }));
+                    cmd.ExecuteIndirect(
+                        &self.draw_indexed,
+                        1,
+                        &args.resource,
+                        args_offset as u64,
+                        None,
+                        0,
+                    );
+                }
                 Geometry::InstancedMesh {
                     vertex_buffer,
                     index_buffer,
@@ -2043,6 +2203,31 @@ impl GpuBackend for D3D12Backend {
 
     fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId {
         let len = desc.size.max(1);
+        if desc.usage.contains(BufferUsage::STORAGE) && !desc.usage.contains(BufferUsage::CPU_WRITE)
+        {
+            // Only a kernel writes it: unordered access in the default heap.
+            let resource = self.create_buffer_resource_with(
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+                len as u64,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            );
+            // SAFETY: `resource` is a live buffer.
+            let gpu_va = unsafe { resource.GetGPUVirtualAddress() };
+            return self
+                .buffers
+                .insert(D3D12Buffer {
+                    resource,
+                    ptr: core::ptr::null_mut(),
+                    len,
+                    gpu_va,
+                    read_at: Cell::new(0),
+                    spares: Vec::new(),
+                    shadow: Vec::new(),
+                    device: Some(Cell::new((0, D3D12_RESOURCE_STATE_COMMON))),
+                })
+                .into();
+        }
         let heap = self.buffer_heap();
         let (resource, ptr) = self.create_mapped(heap, len as u64);
         // SAFETY: `resource` is a live buffer.
@@ -2056,6 +2241,7 @@ impl GpuBackend for D3D12Backend {
                 read_at: Cell::new(0),
                 spares: Vec::new(),
                 shadow: Vec::new(),
+                device: None,
             })
             .into()
     }
@@ -2371,8 +2557,44 @@ impl GpuBackend for D3D12Backend {
                 stride: layout.stride as u32,
                 scene,
                 program: None,
+                compute: None,
             })
             .into())
+    }
+
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
+        let ShaderCode::Hlsl(source) = desc.code else {
+            return None;
+        };
+        let cs = compile_profile(source, desc.entry, COMPUTE_PROFILE).ok()?;
+        let root = serialize_compute_root_signature(&self.device, desc.writes).ok()?;
+        let pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            // SAFETY: a borrowed copy of the root signature pointer, wrapped
+            // in `ManuallyDrop` so the description never releases it; the
+            // signature outlives the call.
+            pRootSignature: unsafe { core::mem::transmute_copy(&root) },
+            CS: bytecode(&cs),
+            ..Default::default()
+        };
+        // SAFETY: the description borrows the blob and signature for the call.
+        let pso: ID3D12PipelineState =
+            unsafe { self.device.CreateComputePipelineState(&pso_desc) }.ok()?;
+        Some(
+            self.pipelines
+                .insert(D3D12Pipeline {
+                    pso,
+                    // A kernel has no vertex stride: it keeps its written slots.
+                    stride: u32::from(desc.writes),
+                    scene: false,
+                    program: None,
+                    compute: Some(root),
+                })
+                .into(),
+        )
+    }
+
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        self.destroy_pipeline(id);
     }
 
     fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId {
@@ -2472,6 +2694,7 @@ impl GpuBackend for D3D12Backend {
                 stride: 0,
                 scene: false,
                 program: Some(program.root),
+                compute: None,
             })
             .into()
     }
@@ -2521,6 +2744,10 @@ impl GpuBackend for D3D12Backend {
             buf.len
         );
         if bytes.is_empty() {
+            return;
+        }
+        if buf.device.is_some() {
+            debug_assert!(false, "write_buffer on a buffer only the device writes");
             return;
         }
         // SAFETY: reading a live fence's value has no preconditions.
@@ -2773,9 +3000,11 @@ impl GpuBackend for D3D12Backend {
             return;
         }
         self.ensure_recording();
-        for pass in list.passes {
+        for (i, pass) in list.passes.iter().enumerate() {
+            self.record_dispatches(list.dispatches_before(i));
             self.record_pass(pass, &list.commands[pass.command_range()]);
         }
+        self.record_dispatches(list.dispatches_before(list.passes.len()));
         if self.acquired.is_none() {
             // Offscreen-only work never reaches `begin_frame`, so reclaim here too.
             self.submit();
@@ -3191,8 +3420,16 @@ fn serialize_scene_root_signature(device: &ID3D12Device) -> Result<ID3D12RootSig
 /// `source`'s `entry` compiled for the vertex or the `pixel` stage, or the
 /// compiler's log.
 fn compile_stage(source: &str, entry: &str, pixel: bool) -> Result<ID3DBlob, String> {
+    compile_profile(
+        source,
+        entry,
+        if pixel { PIXEL_PROFILE } else { VERTEX_PROFILE },
+    )
+}
+
+/// `source`'s `entry` compiled for `profile`, or the compiler's log.
+fn compile_profile(source: &str, entry: &str, profile: &CStr) -> Result<ID3DBlob, String> {
     let entry_c = CString::new(entry).map_err(|_| format!("entry name `{entry}` holds a NUL"))?;
-    let profile = if pixel { PIXEL_PROFILE } else { VERTEX_PROFILE };
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source pointer and length describe `source`; the entry and
@@ -3468,6 +3705,98 @@ fn vertex_view(buffer: &D3D12Buffer, offset: usize, stride: u32) -> D3D12_VERTEX
 }
 
 /// A whole-resource state transition.
+/// The root signature of a kernel over [`DISPATCH_BUFFERS`] buffers: slot
+/// `k` the root unordered-access view `u{k}` where `writes` has bit `k`,
+/// else the root shader-resource view `t{k}`.
+fn serialize_compute_root_signature(
+    device: &ID3D12Device,
+    writes: u8,
+) -> Result<ID3D12RootSignature, String> {
+    let params: Vec<D3D12_ROOT_PARAMETER> = (0..DISPATCH_BUFFERS as u32)
+        .map(|k| D3D12_ROOT_PARAMETER {
+            ParameterType: if writes & (1 << k) != 0 {
+                D3D12_ROOT_PARAMETER_TYPE_UAV
+            } else {
+                D3D12_ROOT_PARAMETER_TYPE_SRV
+            },
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR {
+                    ShaderRegister: k,
+                    RegisterSpace: 0,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        })
+        .collect();
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
+        NumStaticSamplers: 0,
+        pStaticSamplers: core::ptr::null(),
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+    };
+    let mut blob: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: the description and the parameters it points at are live
+    // locals; the serialized blob is read within its own size.
+    unsafe {
+        if let Err(e) = D3D12SerializeRootSignature(
+            &desc,
+            D3D_ROOT_SIGNATURE_VERSION_1,
+            &mut blob,
+            Some(&mut errors),
+        ) {
+            let log = errors.map(|b| blob_bytes(&b).to_vec()).unwrap_or_default();
+            return Err(format!(
+                "compute root signature serialization failed: {e}\n{}",
+                String::from_utf8_lossy(&log)
+            ));
+        }
+        let blob = blob.ok_or("root signature serialization returned no blob")?;
+        device
+            .CreateRootSignature(0, blob_bytes(&blob))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The command signature of one indexed draw whose arguments a buffer holds.
+fn create_draw_indexed_signature(device: &ID3D12Device) -> Option<ID3D12CommandSignature> {
+    let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+        Type: D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
+        ..Default::default()
+    };
+    let desc = D3D12_COMMAND_SIGNATURE_DESC {
+        ByteStride: Geometry::INDIRECT_ARGS as u32,
+        NumArgumentDescs: 1,
+        pArgumentDescs: &argument,
+        NodeMask: 0,
+    };
+    let mut signature: Option<ID3D12CommandSignature> = None;
+    // SAFETY: the description borrows a local for the call; a signature of
+    // draw arguments alone takes no root signature.
+    unsafe {
+        device
+            .CreateCommandSignature(&desc, None, &mut signature)
+            .ok()?;
+    }
+    signature
+}
+
+/// A barrier between two unordered-access writes of `resource`.
+fn uav_barrier(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: a borrowed copy of the resource pointer that the
+                // barrier never releases; the resource outlives the recording.
+                pResource: unsafe { core::mem::transmute_copy(resource) },
+            }),
+        },
+    }
+}
+
 fn transition(
     resource: &ID3D12Resource,
     before: D3D12_RESOURCE_STATES,

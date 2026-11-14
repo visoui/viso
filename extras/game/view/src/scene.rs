@@ -27,7 +27,7 @@ use viso_ui::scene3d::{
     Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneBodies, SceneFrame,
     SceneGroup, SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, Vec3, affine, vec3,
 };
-use viso_ui::scene3d::{Mat4, SceneModel};
+use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
 use viso_ui::{Asset, NodeStore, Rgba, SceneTarget};
 
@@ -554,6 +554,8 @@ pub struct WorldScene {
     camera: Option<CameraView>,
     /// What the picture went through.
     post: PostLevel,
+    /// Whether big crowds were culled on the GPU.
+    gpu_cull: bool,
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
     cells: Vec<CellDraw>,
@@ -766,8 +768,9 @@ impl CellDraw {
         };
         for tile in &data.terrain {
             let sky = tile.occlusion_by(&occluders);
-            let near = Arc::new(terrain_mesh(tile, &sky, 1));
-            let far = Arc::new(terrain_mesh(tile, &sky, FAR_STRIDE));
+            let sun = tile.sun_by(&occluders);
+            let near = Arc::new(terrain_mesh(tile, &sky, sun.as_deref(), 1));
+            let far = Arc::new(terrain_mesh(tile, &sky, sun.as_deref(), FAR_STRIDE));
             draw.bytes += near.bytes() + SceneInstance::SIZE;
             draw.far_bytes += far.bytes() + SceneInstance::SIZE;
             draw.terrain.push(near);
@@ -895,8 +898,10 @@ fn ground(material: MaterialId) -> MaterialId {
 
 /// The mesh of `tile`, every `stride`th sample a side and its last: in the
 /// world, lit by the tile's normals, colored by its layers, its vertex
-/// colors' alpha the sky each sample sees (`sky`, in 255ths).
-fn terrain_mesh(tile: &HeightTile, sky: &[u8], stride: u32) -> SceneMesh {
+/// colors' alpha the sky each sample sees (`sky`, in 255ths), and lit by
+/// the lightmap of a fixed sun (`sun`, the tile's sun map's texels) where
+/// it has one.
+fn terrain_mesh(tile: &HeightTile, sky: &[u8], sun: Option<&[u8]>, stride: u32) -> SceneMesh {
     let along = |n: u32| {
         let mut at: Vec<u32> = (0..n).step_by(stride.max(1) as usize).collect();
         if at.last() != Some(&(n - 1)) {
@@ -935,7 +940,28 @@ fn terrain_mesh(tile: &HeightTile, sky: &[u8], stride: u32) -> SceneMesh {
             indices.extend_from_slice(&[a, c, b, d, b, c]);
         }
     }
-    SceneMesh::new(vertices, &colors, &indices)
+    let [w, h] = tile.sun_size();
+    let lightmap = sun.and_then(|texels| Lightmap::new(w, h, texels.to_vec()));
+    let uv1: Vec<[f32; 2]> = match lightmap {
+        // Sample `(i, j)` sits on texel `(2i, 2j)`'s centre.
+        Some(_) => rows
+            .iter()
+            .flat_map(|&j| {
+                cols.iter().map(move |&i| {
+                    [
+                        (2 * i) as f32 / w as f32 + 0.5 / w as f32,
+                        (2 * j) as f32 / h as f32 + 0.5 / h as f32,
+                    ]
+                })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let mesh = SceneMesh::new(vertices, &colors, &indices);
+    match lightmap {
+        Some(l) => mesh.lit_by(l, &uv1),
+        None => mesh,
+    }
 }
 
 /// How many columns a side a cell's stand-in has.
@@ -1154,6 +1180,7 @@ impl WorldScene {
             && same_sockets
             && same_statics
             && self.post == stage.post()
+            && self.gpu_cull == stage.gpu_cull()
             && !self.waiting
             && self.camera == Some(view)
         {
@@ -1202,6 +1229,8 @@ impl WorldScene {
         (frame.lighting, frame.background) = lighting(view.flat, stage.atmosphere());
         self.post = stage.post();
         frame.post = post_of(view.flat, self.post);
+        self.gpu_cull = stage.gpu_cull();
+        frame.gpu_cull = self.gpu_cull;
         for drawn in &mut self.models {
             drawn.seen = false;
         }
@@ -1987,6 +2016,38 @@ mod tests {
         }
     }
 
+    /// The game's word on culling on the GPU reaches the frame, and a change
+    /// of it draws anew.
+    #[test]
+    fn the_game_turns_gpu_culling_on_for_its_frames() {
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let mut game = Scheduler::new(vm).expect("a game");
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(!frame.gpu_cull, "off unless the game asks");
+        assert!(!scene.fill(&game, None, &mut frame));
+        game.stage_mut().set_gpu_cull(true);
+        assert!(scene.fill(&game, None, &mut frame), "a change draws anew");
+        assert!(frame.gpu_cull);
+    }
+
     /// The resident static cells draw with the bodies, once each change: a
     /// still World with the same cells draws no new frame.
     #[test]
@@ -2275,6 +2336,30 @@ system Idle implements FixedUpdate {
         );
     }
 
+    /// A tile baked lit by a fixed sun draws lit by its lightmap, each
+    /// sample reading its own texel, near and far; one without draws plain.
+    #[test]
+    fn a_tile_lit_by_a_fixed_sun_draws_lit_by_its_lightmap() {
+        let terrain = viso_game::kit::Terrain::hills(32.0, 4.0).seed(5);
+        let lit = terrain.sun([-0.6, 0.8, 0.0]).surface().expect("a surface");
+        let plain = terrain.surface().expect("a surface");
+        assert!(plain.sun.is_none() && lit.sun.is_some());
+        let sky = lit.occlusion.clone();
+        let sun = lit.sun_by(&[]).expect("a sun map");
+        let [w, h] = lit.sun_size();
+        for stride in [1, FAR_STRIDE] {
+            let mesh = terrain_mesh(&lit, &sky, Some(&sun), stride);
+            let map = mesh.lightmap().expect("lit by its lightmap");
+            assert_eq!(map.size(), [w, h]);
+            assert_eq!(map.sun(), &sun[..]);
+        }
+        assert!(
+            terrain_mesh(&plain, &plain.occlusion, None, 1)
+                .lightmap()
+                .is_none()
+        );
+    }
+
     /// A cell's terrain draws as a mesh its group owns, every sample a
     /// vertex colored by its layers; past the proxy distance, a coarser one.
     #[test]
@@ -2312,6 +2397,7 @@ system Idle implements FixedUpdate {
             normals: vec![[0, 0]; n],
             occlusion: vec![255; n],
             layers: viso_game::level::GROUND_LAYERS,
+            sun: None,
         };
         game.world().load_static(
             Some((0, 0)),

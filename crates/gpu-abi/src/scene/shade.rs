@@ -4,10 +4,10 @@
 use core::f32::consts::PI;
 
 use super::{
-    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms,
-    SHADOW_CASCADES, SPOT_SHADOWS, Shading, TILE_LIGHTS, add, cross, dither_keeps, dot, length,
-    light_tile, normalize, scale, sub, tile_light,
+    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading, TILE_LIGHTS, add,
+    cross, dither_keeps, dot, length, light_tile, normalize, scale, sub, tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -724,7 +724,8 @@ pub fn shade_mesh(
                 [0.0; 2],
             );
             let ambient_occlusion = 1.0 - frame.occlusion[0] * (1.0 - screen[0]);
-            let occlusion = (1.0 + params[3] * (sample(3)[0] - 1.0))
+            let occ_map = sample(3);
+            let occlusion = (1.0 + params[3] * (occ_map[0] - 1.0))
                 * ambient_occlusion
                 * f.vertex_occlusion(material);
             let glow = sample(4);
@@ -741,7 +742,11 @@ pub fn shade_mesh(
             let nl = dot(n, l).max(0.0);
             let mut color = [0.0f32; 3];
             if nl > 0.0 {
-                let shadow = shadow_visibility(frame, f.world, scale(n_geom, side), tex);
+                let mut shadow = shadow_visibility(frame, f.world, scale(n_geom, side), tex);
+                // A lightmap's baked sun, past the cascades' reach as well.
+                if material.flags() & MATERIAL_BAKED_SUN != 0 {
+                    shadow = shadow.min(occ_map[1]);
+                }
                 let h = normalize(add(l, v));
                 let nh = dot(n, h).max(0.0);
                 let vh = dot(v, h).max(0.0);

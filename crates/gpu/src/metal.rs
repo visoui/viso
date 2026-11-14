@@ -51,8 +51,8 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
 
 use crate::backend::{
-    DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
-    LoadOp, RenderPass, RenderTarget,
+    Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp, RenderPass,
+    RenderTarget,
 };
 use crate::instance::InstanceLayout;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
@@ -1198,11 +1198,14 @@ impl GpuBackend for MetalBackend {
             .into()
     }
 
-    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc<'_>) -> Option<PipelineId> {
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
+        let ShaderCode::Msl(msl) = desc.code else {
+            return None;
+        };
         let options = MTLCompileOptions::new();
         let library = self
             .device
-            .newLibraryWithSource_options_error(&NSString::from_str(desc.code), Some(&options))
+            .newLibraryWithSource_options_error(&NSString::from_str(msl), Some(&options))
             .ok()?;
         self.library_compiles.fetch_add(1, Ordering::Relaxed);
         let function = library.newFunctionWithName(&NSString::from_str(desc.entry))?;
@@ -1678,13 +1681,6 @@ impl MetalBackend {
                     // kernel's `DISPATCH_BUFFERS` buffer slots.
                     unsafe { encoder.setBuffer_offset_atIndex(Some(&b.buffer), offset, slot) };
                 }
-            }
-            let uniforms = d.uniforms.as_bytes();
-            if !uniforms.is_empty() {
-                let ptr = NonNull::new(uniforms.as_ptr() as *mut c_void).unwrap();
-                // SAFETY: `ptr` points at `uniforms.len()` valid bytes for the
-                // call; Metal copies them.
-                unsafe { encoder.setBytes_length_atIndex(ptr, uniforms.len(), DISPATCH_BUFFERS) };
             }
             let size = |n: u32| n.max(1) as usize;
             encoder.dispatchThreadgroups_threadsPerThreadgroup(

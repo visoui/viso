@@ -142,7 +142,7 @@ impl GpuBackend for WebBackend {
 
     fn create_compute_pipeline(
         &mut self,
-        desc: &crate::resource::ComputePipelineDesc<'_>,
+        desc: &crate::resource::ComputePipelineDesc,
     ) -> Option<PipelineId> {
         each!(self, b => b.create_compute_pipeline(desc))
     }

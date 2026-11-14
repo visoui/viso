@@ -265,7 +265,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 62] = [
+static KIT_METHODS: [NativeFunction; 63] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             let blocks = terrain.blocks()?;
@@ -544,6 +544,11 @@ static KIT_METHODS: [NativeFunction; 62] = [
         Ok(())
     })
     .presentation(),
+    viso_behavior::native!(action "gpu_cull" |_cx, this: Obj<Kit>, on: bool| -> () {
+        this.stage().set_gpu_cull(on);
+        Ok(())
+    })
+    .presentation(),
     viso_behavior::native!(action "sound_occlusion" |_cx, this: Obj<Kit>, occlusion: alloc::string::String| -> () {
         let occlusion = SoundOcclusion::named(&occlusion).ok_or_else(|| {
             NativeError::new(format!(
@@ -734,7 +739,7 @@ static CAMERA_RIG_METHODS: [NativeFunction; 12] = [
     .pure(),
 ];
 
-static TERRAIN_METHODS: [NativeFunction; 8] = [
+static TERRAIN_METHODS: [NativeFunction; 9] = [
     viso_behavior::native!(fn "flat" |_cx, size: f64| -> Terrain { Ok(Terrain::flat(size as f32)) })
         .constant(),
     viso_behavior::native!(fn "hills" |_cx, size: f64, height: f64| -> Terrain {
@@ -755,6 +760,10 @@ static TERRAIN_METHODS: [NativeFunction; 8] = [
     .pure(),
     viso_behavior::native!(fn "feature" |_cx, this: Terrain, metres: f64| -> Terrain {
         Ok(this.feature(metres as f32))
+    })
+    .pure(),
+    viso_behavior::native!(fn "sun" |_cx, this: Terrain, toward: Vec3| -> Terrain {
+        Ok(this.sun(toward.to_array()))
     })
     .pure(),
     viso_behavior::native!(fn "height_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {

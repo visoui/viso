@@ -230,19 +230,17 @@ pub const DISPATCH_BUFFERS: usize = 4;
 /// A compute kernel run over `groups` thread groups, before pass `before` of
 /// its [`DrawList`] (after the last when `before` is the passes' count).
 ///
-/// Its buffers are bound in order at the kernel's buffer slots `0..`, each
-/// from its offset; its inline uniforms at the slot after the last buffer
-/// ([`DISPATCH_BUFFERS`]). Dispatches run in list order, each after every pass
-/// and dispatch listed ahead of it and before every one listed after; the
-/// backend places what barriers that takes. Sent only to a backend with
-/// [`Caps::compute_dispatch`].
+/// Its buffers are bound in order at the kernel's storage slots `0..`, each
+/// from its byte offset (a multiple of 256). Dispatches run in list order,
+/// each after every pass and dispatch listed ahead of it and before every
+/// one listed after; the backend places what barriers that takes. Sent only
+/// to a backend with [`Caps::compute_dispatch`].
 #[derive(Debug, Clone, Copy)]
 pub struct Dispatch {
     /// A pipeline [`GpuBackend::create_compute_pipeline`] made.
     pub pipeline: PipelineId,
     /// The buffers bound, each with its byte offset.
     pub buffers: [Option<(BufferId, usize)>; DISPATCH_BUFFERS],
-    pub uniforms: InlineUniforms,
     /// Thread groups along x, y and z.
     pub groups: [u32; 3],
     /// The pass it runs ahead of.
@@ -380,7 +378,7 @@ pub trait GpuBackend {
     /// `None` where [`Caps::compute_dispatch`] is `false`, or the kernel does
     /// not build. Retire it with
     /// [`destroy_compute_pipeline`](Self::destroy_compute_pipeline).
-    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc<'_>) -> Option<PipelineId> {
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
         let _ = desc;
         None
     }

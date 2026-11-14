@@ -238,6 +238,7 @@ fn a_character_stands_on_a_static_cells_terrain() {
         normals: vec![[0, 0]; (side * side) as usize],
         occlusion: vec![255; (side * side) as usize],
         layers: viso_game::level::GROUND_LAYERS,
+        sun: None,
     };
     let cell = Arc::new(StaticCell {
         terrain: vec![tile.clone()],

@@ -452,6 +452,57 @@ fn a_terrain_bakes_the_sky_each_sample_sees() {
 }
 
 #[test]
+fn a_fixed_sun_bakes_where_the_field_and_what_stands_on_it_shade_the_ground() {
+    let side = 49u32;
+    // A wall six metres high along `z` at `x` = 16, the sun low in the west.
+    let heights: Vec<f32> = (0..side * side)
+        .map(|k| if k % side == 16 { 6.0 } else { 0.0 })
+        .collect();
+    let toward = [-0.894, 0.447, 0.0];
+    let lit = |heights: &[f32]| {
+        level::HeightTile::of_field_lit(
+            heights,
+            side,
+            1.0,
+            [0.0, 0.0],
+            0..side,
+            0..side,
+            8.0,
+            Some(toward),
+        )
+    };
+    let wall = lit(&heights);
+    let map = wall.sun.as_ref().expect("a sun map");
+    let [w, h] = wall.sun_size();
+    assert_eq!([w, h], [97, 97]);
+    assert_eq!(map.texels.len(), (w * h) as usize);
+    // At `x` metres, two texels a metre.
+    let at =
+        |texels: &[u8], x: f32, z: f32| texels[((z * 2.0) as u32 * w + (x * 2.0) as u32) as usize];
+    assert_eq!(at(&map.texels, 8.0, 24.0), 255, "the sun side");
+    assert_eq!(at(&map.texels, 20.0, 24.0), 0, "under the wall's shadow");
+    assert_eq!(
+        at(&map.texels, 30.0, 24.0),
+        255,
+        "past its length, twelve metres"
+    );
+
+    let flat = lit(&vec![0.0; (side * side) as usize]);
+    assert!(flat.sun.as_ref().unwrap().texels.iter().all(|&t| t == 255));
+    let post = level::Bounds {
+        min: [23.5, 0.0, 23.5],
+        max: [24.5, 3.0, 24.5],
+    };
+    let shaded = flat.sun_by(&[post]).expect("a sun map");
+    assert_eq!(at(&shaded, 26.0, 24.0), 0, "behind the post");
+    assert_eq!(at(&shaded, 21.0, 24.0), 255, "before it");
+    assert_eq!(at(&shaded, 26.0, 30.0), 255, "beside its shadow");
+    // A tile without a fixed sun bakes none.
+    let plain = level::HeightTile::of_field(&heights, side, 1.0, [0.0, 0.0], 0..side, 0..side, 8.0);
+    assert!(plain.sun.is_none() && plain.sun_by(&[post]).is_none());
+}
+
+#[test]
 fn a_terrain_bakes_into_tiles_of_its_smooth_surface_by_cell() {
     let level = baked(HILLS, &mut BTreeMap::new()).level;
     let terrain = viso_game::kit::Terrain::hills(64.0, 8.0).seed(3);

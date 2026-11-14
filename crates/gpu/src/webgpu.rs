@@ -59,8 +59,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::backend::{
-    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, InlineUniforms, LoadOp,
-    RenderPass, RenderTarget,
+    DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
+    InlineUniforms, LoadOp, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{
@@ -68,8 +68,8 @@ use crate::program::{
 };
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
-    CompareFunction, CullMode, DepthState, FilterMode, PipelineDesc, SampledFormats, SamplerDesc,
-    ShaderCode, ShaderLang, TextureDesc, TextureFormat,
+    CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, PipelineDesc,
+    SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SAMPLER_SLOTS, SceneInstance, TEXTURE_SLOTS, UNIFORM_SLOTS};
@@ -89,6 +89,7 @@ const BUFFER_INDEX: u32 = 0x0010;
 const BUFFER_VERTEX: u32 = 0x0020;
 const BUFFER_UNIFORM: u32 = 0x0040;
 const BUFFER_STORAGE: u32 = 0x0080;
+const BUFFER_INDIRECT: u32 = 0x0100;
 const BUFFER_QUERY_RESOLVE: u32 = 0x0200;
 // GPUTextureUsage bits.
 const TEXTURE_COPY_SRC: u32 = 0x01;
@@ -98,6 +99,7 @@ const TEXTURE_RENDER_ATTACHMENT: u32 = 0x10;
 // GPUShaderStage bits.
 const STAGE_VERTEX: u32 = 0x1;
 const STAGE_FRAGMENT: u32 = 0x2;
+const STAGE_COMPUTE: u32 = 0x4;
 // GPUMapMode bits.
 const MAP_READ: u32 = 0x1;
 /// `copyTextureToBuffer` row-pitch alignment.
@@ -164,6 +166,8 @@ extern "C" {
     fn create_render_pipeline(this: &GpuDevice, desc: &Object) -> GpuRenderPipeline;
     #[wasm_bindgen(method, js_name = createBindGroup)]
     fn create_bind_group(this: &GpuDevice, desc: &Object) -> GpuBindGroup;
+    #[wasm_bindgen(method, js_name = createComputePipeline)]
+    fn create_compute_pipeline(this: &GpuDevice, desc: &Object) -> GpuComputePipeline;
     #[wasm_bindgen(method, js_name = createCommandEncoder)]
     fn create_command_encoder(this: &GpuDevice) -> GpuCommandEncoder;
     #[wasm_bindgen(method, js_name = createQuerySet)]
@@ -216,10 +220,23 @@ extern "C" {
     type GpuRenderPipeline;
     type GpuBindGroup;
     type GpuCommandBuffer;
+    type GpuComputePipeline;
+
+    type GpuComputePassEncoder;
+    #[wasm_bindgen(method, js_name = setPipeline)]
+    fn set_compute_pipeline(this: &GpuComputePassEncoder, pipeline: &GpuComputePipeline);
+    #[wasm_bindgen(method, js_name = setBindGroup)]
+    fn set_compute_bind_group(this: &GpuComputePassEncoder, index: u32, group: &GpuBindGroup);
+    #[wasm_bindgen(method, js_name = dispatchWorkgroups)]
+    fn dispatch_workgroups(this: &GpuComputePassEncoder, x: u32, y: u32, z: u32);
+    #[wasm_bindgen(method, js_name = end)]
+    fn end_compute(this: &GpuComputePassEncoder);
 
     type GpuCommandEncoder;
     #[wasm_bindgen(method, js_name = beginRenderPass)]
     fn begin_render_pass(this: &GpuCommandEncoder, desc: &Object) -> GpuRenderPassEncoder;
+    #[wasm_bindgen(method, js_name = beginComputePass)]
+    fn begin_compute_pass(this: &GpuCommandEncoder) -> GpuComputePassEncoder;
     #[wasm_bindgen(method, js_name = copyTextureToBuffer)]
     fn copy_texture_to_buffer(this: &GpuCommandEncoder, src: &Object, dst: &Object, size: &Object);
     #[wasm_bindgen(method, js_name = copyBufferToBuffer)]
@@ -278,6 +295,8 @@ extern "C" {
         base_vertex: i32,
         first_inst: u32,
     );
+    #[wasm_bindgen(method, js_name = drawIndexedIndirect)]
+    fn draw_indexed_indirect(this: &GpuRenderPassEncoder, args: &GpuBuffer, offset: f64);
     #[wasm_bindgen(method, js_name = setScissorRect)]
     fn set_scissor_rect(this: &GpuRenderPassEncoder, x: u32, y: u32, w: u32, h: u32);
     #[wasm_bindgen(method)]
@@ -454,6 +473,12 @@ struct WebGpuTexture {
 }
 
 /// A registered pipeline.
+/// A compute pipeline and the layout of the group its dispatches bind.
+struct WebGpuCompute {
+    pipeline: GpuComputePipeline,
+    layout: GpuBindGroupLayout,
+}
+
 struct WebGpuPipeline {
     pipeline: GpuRenderPipeline,
     /// Whether the pipeline declares a vertex buffer at slot 0.
@@ -830,6 +855,7 @@ pub struct WebGpuBackend {
     samplers: SlotMap<GpuSampler>,
     bind_groups: SlotMap<WebGpuBindGroup>,
     pipelines: SlotMap<WebGpuPipeline>,
+    computes: SlotMap<WebGpuCompute>,
     program_groups: Vec<ProgramGroup>,
     /// The device's `maxStorageBufferBindingSize`.
     max_storage_binding: usize,
@@ -1057,9 +1083,9 @@ impl WebGpuBackend {
         let caps = Caps {
             max_texture_size: limits.max_texture_dimension_2d(),
             presents_to_display: true,
-            compute_dispatch: false,
+            compute_dispatch: true,
             bindless_texture_slots: 0,
-            indirect_draw: false,
+            indirect_draw: true,
             program_instance_align: limits.min_storage_buffer_offset_alignment().max(4),
             coverage_paths: false,
             encodes_packed: false,
@@ -1094,6 +1120,7 @@ impl WebGpuBackend {
             samplers: SlotMap::new(),
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
+            computes: SlotMap::new(),
             program_groups: Vec::new(),
             max_storage_binding: limits.max_storage_buffer_binding_size() as usize,
             surfaces: SlotMap::new(),
@@ -1744,8 +1771,6 @@ impl WebGpuBackend {
                     );
                     rp.draw_indexed(index_count, 1, 0, 0, 0);
                 }
-                // Not sent here: this backend's caps have no indirect draw.
-                Geometry::InstancedMeshIndirect { .. } => {}
                 Geometry::InstancedMesh {
                     vertex_buffer,
                     index_buffer,
@@ -1771,9 +1796,70 @@ impl WebGpuBackend {
                     );
                     rp.draw_indexed(index_count, count, 0, 0, 0);
                 }
+                Geometry::InstancedMeshIndirect {
+                    vertex_buffer,
+                    index_buffer,
+                    index_format,
+                    args,
+                    args_offset,
+                } => {
+                    rp.set_vertex_buffer(0, &self.buffer(vertex_buffer).buffer, 0.0);
+                    rp.set_vertex_buffer(
+                        1,
+                        &self.buffer(c.instance_buffer).buffer,
+                        c.instance_offset as f64,
+                    );
+                    let format = match index_format {
+                        IndexFormat::U16 => "uint16",
+                        IndexFormat::U32 => "uint32",
+                    };
+                    rp.set_index_buffer(&self.buffer(index_buffer).buffer, format, 0.0);
+                    rp.draw_indexed_indirect(&self.buffer(args).buffer, args_offset as f64);
+                }
             }
         }
         rp.end();
+    }
+
+    /// Records `dispatches` in one compute pass, each over a group of its
+    /// buffers made for it; WebGPU orders the passes and their writes.
+    fn record_dispatches(&self, encoder: &GpuCommandEncoder, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        let cp = encoder.begin_compute_pass();
+        for d in dispatches {
+            let Some(kernel) = self.computes.get(d.pipeline.into()) else {
+                continue;
+            };
+            let entries: Vec<JsValue> = d
+                .buffers
+                .iter()
+                .enumerate()
+                .filter_map(|(k, b)| {
+                    let (id, offset) = (*b)?;
+                    let resource = obj(&[
+                        ("buffer", self.buffer(id).buffer.clone()),
+                        ("offset", (offset as f64).into()),
+                    ]);
+                    Some(
+                        obj(&[
+                            ("binding", (k as u32).into()),
+                            ("resource", resource.into()),
+                        ])
+                        .into(),
+                    )
+                })
+                .collect();
+            let group = self.device.create_bind_group(&obj(&[
+                ("layout", kernel.layout.clone()),
+                ("entries", arr(&entries).into()),
+            ]));
+            cp.set_compute_pipeline(&kernel.pipeline);
+            cp.set_compute_bind_group(0, &group);
+            cp.dispatch_workgroups(d.groups[0].max(1), d.groups[1].max(1), d.groups[2].max(1));
+        }
+        cp.end_compute();
     }
 }
 
@@ -1988,7 +2074,12 @@ impl GpuBackend for WebGpuBackend {
             ("size", (len as f64).into()),
             (
                 "usage",
-                (BUFFER_VERTEX | BUFFER_INDEX | BUFFER_UNIFORM | BUFFER_STORAGE | BUFFER_COPY_DST)
+                (BUFFER_VERTEX
+                    | BUFFER_INDEX
+                    | BUFFER_UNIFORM
+                    | BUFFER_STORAGE
+                    | BUFFER_INDIRECT
+                    | BUFFER_COPY_DST)
                     .into(),
             ),
         ]));
@@ -2228,6 +2319,55 @@ impl GpuBackend for WebGpuBackend {
                 program: None,
             })
             .into())
+    }
+
+    fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
+        let ShaderCode::Wgsl(source) = desc.code else {
+            return None;
+        };
+        let entries: Vec<JsValue> = (0..DISPATCH_BUFFERS)
+            .map(|k| {
+                let ty = if desc.writes & (1 << k) != 0 {
+                    "storage"
+                } else {
+                    "read-only-storage"
+                };
+                obj(&[
+                    ("binding", (k as u32).into()),
+                    ("visibility", STAGE_COMPUTE.into()),
+                    ("buffer", obj(&[("type", ty.into())]).into()),
+                ])
+                .into()
+            })
+            .collect();
+        let layout = self
+            .device
+            .create_bind_group_layout(&obj(&[("entries", arr(&entries).into())]));
+        let module = self
+            .device
+            .create_shader_module(&obj(&[("code", source.into())]));
+        let pipeline_layout = self.device.create_pipeline_layout(&obj(&[(
+            "bindGroupLayouts",
+            arr(std::slice::from_ref(&*layout)).into(),
+        )]));
+        let pipeline = self.device.create_compute_pipeline(&obj(&[
+            ("label", desc.label.into()),
+            ("layout", pipeline_layout.into()),
+            (
+                "compute",
+                obj(&[("module", module.into()), ("entryPoint", desc.entry.into())]).into(),
+            ),
+        ]));
+        Some(
+            self.computes
+                .insert(WebGpuCompute { pipeline, layout })
+                .into(),
+        )
+    }
+
+    fn destroy_compute_pipeline(&mut self, id: PipelineId) {
+        // The pipeline is kept by the work that used it until that finishes.
+        self.computes.remove(id.into());
     }
 
     fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId {
@@ -2557,9 +2697,11 @@ impl GpuBackend for WebGpuBackend {
         // uniforms still binds one) bounds this encode's ring use.
         self.reserve_uniform_slots(list.commands.len() + list.passes.len());
         let encoder = self.device.create_command_encoder();
-        for pass in list.passes {
+        for (i, pass) in list.passes.iter().enumerate() {
+            self.record_dispatches(&encoder, list.dispatches_before(i));
             self.record_pass(&encoder, pass, &list.commands[pass.command_range()]);
         }
+        self.record_dispatches(&encoder, list.dispatches_before(list.passes.len()));
         self.submit(&encoder);
         if self.acquired.is_none() {
             // Offscreen-only work never reaches `begin_frame`, so reclaim here too.

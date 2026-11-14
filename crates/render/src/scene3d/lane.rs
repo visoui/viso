@@ -10,10 +10,10 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms, PostUniforms,
-    SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
-    TaaUniforms, VertexExtra,
+    Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MAX_JOINTS, MotionUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS,
+    SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -21,9 +21,10 @@ use viso_gpu::{
     GpuBackend, GpuPod, LoadOp, PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc,
     TextureFormat, TextureId,
 };
+use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
 use viso_shader::scene_program_code;
 
-use super::cull::{self, CullJob};
+use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{self, BLOOM_LEVELS, OUTPUT, PREVIOUS, RESOLVED, Step, StepKind, TAA_KEEP};
 use super::shadow::{self, Cascade, SpotShadow};
@@ -152,8 +153,10 @@ pub struct SceneStats {
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
     pub lights: u32,
-    /// Body buckets culled on the GPU, and the dispatches that culled them.
+    /// Body buckets culled on the GPU, placements of a large mesh culled
+    /// by clusters on the GPU, and the dispatches that culled them.
     pub gpu_culled_buckets: u32,
+    pub gpu_clustered_draws: u32,
     pub compute_dispatches: u32,
 }
 
@@ -172,6 +175,8 @@ struct GpuMesh {
     /// The joints a skinned mesh's vertices follow with some weight, a bit
     /// each.
     joints: [u64; MAX_JOINTS / 64],
+    /// A large still mesh's clusters on the device, and how many.
+    clusters: Option<(BufferId, u32)>,
 }
 
 /// How a draw's placement turns the winding of its mesh's triangles.
@@ -229,6 +234,8 @@ impl Winding {
 #[derive(Debug, Clone, Copy)]
 struct GpuMaterial {
     buffer: BufferId,
+    /// Its uniforms as written.
+    uniforms: MaterialUniforms,
     /// Base color, metallic-roughness, normal, occlusion and emission;
     /// `None` reads white.
     maps: [Option<TextureId>; 5],
@@ -306,9 +313,17 @@ struct Draw {
     /// Some of its instances moved in the latest step: a view with TAA
     /// draws it into its motion target.
     moves: bool,
-    /// The slot's cull job it is drawn through: its instances are the
-    /// job's kept rows, counted in the job's arguments.
-    indirect: Option<u32>,
+    /// The slot's cull job it is drawn through.
+    indirect: Option<Indirect>,
+}
+
+/// How a draw is drawn through a slot's cull job, by the job's index.
+#[derive(Debug, Clone, Copy)]
+enum Indirect {
+    /// Its instances are the job's kept rows, counted in its arguments.
+    Rows(u32),
+    /// Its one instance draws the indices the job kept of its mesh.
+    Clusters(u32),
 }
 
 /// Whether `instance` moved in the latest step.
@@ -323,6 +338,8 @@ struct GpuGroup {
     buffer: Option<BufferId>,
     /// The meshes it owns, uploaded with it.
     meshes: Vec<MeshId>,
+    /// The materials over its meshes' lightmaps, and the lightmaps.
+    lightmaps: Vec<(MaterialId, TextureId)>,
     runs: Vec<GroupRun>,
     centre: [f32; 3],
     half: [f32; 3],
@@ -413,33 +430,26 @@ struct GroupCaster {
 }
 
 /// The box around two boxes, each its centre and half extents.
-/// `held`, or buffers made anew where it holds fewer than `rows` kept rows
-/// or `jobs.len()` arguments.
+/// `held`, or buffers made anew where it holds fewer than `rows` kept rows,
+/// `indices` kept indices or `jobs` jobs.
 fn cull_buffers<B: GpuBackend>(
     backend: &mut B,
     held: Option<CullBuffers>,
     rows: u32,
-    jobs: &[CullJob],
+    indices: u32,
+    jobs: u32,
 ) -> CullBuffers {
-    let jobs = jobs.len() as u32;
     let made = |backend: &mut B, size: usize, usage: BufferUsage, label| {
         backend.create_buffer(&BufferDesc { size, usage, label })
     };
-    let mut cull = match held {
-        Some(c) => c,
-        None => CullBuffers {
-            kept: made(backend, 0, BufferUsage::STORAGE, "scene-cull-kept"),
-            kept_rows: 0,
-            args: made(backend, 0, BufferUsage::STORAGE, "scene-cull-args"),
-            args_jobs: 0,
-            view: made(
-                backend,
-                cull::VIEW_BYTES,
-                BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
-                "scene-cull-view",
-            ),
-        },
-    };
+    let mut cull = held.unwrap_or(CullBuffers {
+        kept: made(backend, 0, BufferUsage::STORAGE, "scene-cull-kept"),
+        kept_rows: 0,
+        args: made(backend, 0, BufferUsage::STORAGE, "scene-cull-args"),
+        jobs: made(backend, 0, BufferUsage::STORAGE, "scene-cull-jobs"),
+        jobs_cap: 0,
+        indices_cap: 0,
+    });
     if cull.kept_rows < rows {
         backend.destroy_buffer(cull.kept);
         let rows = rows.next_power_of_two();
@@ -451,16 +461,28 @@ fn cull_buffers<B: GpuBackend>(
         );
         cull.kept_rows = rows;
     }
-    if cull.args_jobs < jobs {
+    if cull.jobs_cap < jobs || cull.indices_cap < indices {
         backend.destroy_buffer(cull.args);
-        let jobs = jobs.next_power_of_two();
+        backend.destroy_buffer(cull.jobs);
+        let jobs = jobs.max(cull.jobs_cap).next_power_of_two();
+        let indices = match indices.max(cull.indices_cap) {
+            0 => 0,
+            n => n.next_power_of_two(),
+        };
         cull.args = made(
             backend,
-            jobs as usize * Geometry::INDIRECT_ARGS,
-            BufferUsage::STORAGE | BufferUsage::INDIRECT | BufferUsage::CPU_WRITE,
+            jobs as usize * Geometry::INDIRECT_ARGS + indices as usize * 4,
+            BufferUsage::STORAGE | BufferUsage::INDIRECT | BufferUsage::INDEX,
             "scene-cull-args",
         );
-        cull.args_jobs = jobs;
+        cull.jobs = made(
+            backend,
+            jobs as usize * JOB_BYTES,
+            BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+            "scene-cull-jobs",
+        );
+        cull.jobs_cap = jobs;
+        cull.indices_cap = indices;
     }
     cull
 }
@@ -712,15 +734,25 @@ struct Slot {
     gi_on: bool,
 }
 
-/// A slot's buffers for its buckets culled on the GPU: the rows kept, and
-/// how many, and the view they are culled against.
+/// A slot's buffers for what it culls on the GPU: the rows kept, the
+/// draws' arguments then the indices kept, both the device's alone, and the
+/// jobs, a record each.
 #[derive(Debug, Clone, Copy)]
 struct CullBuffers {
     kept: BufferId,
     kept_rows: u32,
     args: BufferId,
-    args_jobs: u32,
-    view: BufferId,
+    jobs: BufferId,
+    jobs_cap: u32,
+    indices_cap: u32,
+}
+
+impl CullBuffers {
+    /// The word of `args` the kept indices start at, past every job's
+    /// arguments.
+    fn index_base(&self) -> u32 {
+        self.jobs_cap * (Geometry::INDIRECT_ARGS / 4) as u32
+    }
 }
 
 #[derive(Debug, Default)]
@@ -789,8 +821,9 @@ pub(crate) struct SceneLane {
     /// it has uploaded.
     upload_budget: Budget,
     spent: usize,
-    /// The cull kernel, once made (`Some(None)`: it could not be).
-    cull_kernel: Option<Option<PipelineId>>,
+    /// The cull and reset kernels, once made (`Some(None)`: they could not
+    /// be).
+    cull_kernels: Option<Option<[PipelineId; 3]>>,
 }
 
 /// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
@@ -885,7 +918,7 @@ impl SceneLane {
             backend.destroy_buffer(buffer);
         }
         if let Some(cull) = state.cull {
-            for buffer in [cull.kept, cull.args, cull.view] {
+            for buffer in [cull.kept, cull.args, cull.jobs] {
                 backend.destroy_buffer(buffer);
             }
         }
@@ -928,11 +961,43 @@ impl SceneLane {
                 id
             })
             .collect();
+        // A mesh lit by a lightmap draws in its material over the lightmap.
+        let mut lightmaps = Vec::new();
+        let materials: Vec<MaterialId> = group
+            .owned
+            .iter()
+            .map(|o| {
+                let Some(l) = &o.mesh.lightmap else {
+                    return o.material;
+                };
+                let texture = backend.create_texture(&TextureDesc {
+                    width: l.width,
+                    height: l.height,
+                    format: TextureFormat::Rgba8Unorm,
+                    render_target: false,
+                    label: "scene-lightmap",
+                });
+                let texels: Vec<u8> = l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect();
+                backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
+                let mut uniforms = self.material(o.material).1.uniforms;
+                let flags = uniforms.flags() | MATERIAL_BAKED_SUN | (MATERIAL_UV1 << 3);
+                uniforms.mode[3] = flags as f32;
+                let id = self.create_material(
+                    backend,
+                    &uniforms,
+                    [None, None, None, Some(texture), None],
+                    SamplerDesc::LINEAR_CLAMP,
+                );
+                lightmaps.push((id, texture));
+                id
+            })
+            .collect();
         let owned = group
             .owned
             .iter()
             .zip(&meshes)
-            .map(|(o, &id)| (o.material, id, o.instances.as_slice()));
+            .zip(materials)
+            .map(|((o, &id), material)| (material, id, o.instances.as_slice()));
         for (material, mesh_id, batch) in group.batches.iter().chain(owned) {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
@@ -978,7 +1043,7 @@ impl SceneLane {
         let buffer = (!bytes.is_empty()).then(|| {
             let buffer = backend.create_buffer(&BufferDesc {
                 size: bytes.len(),
-                usage: BufferUsage::INSTANCE | BufferUsage::CPU_WRITE,
+                usage: BufferUsage::INSTANCE | BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
                 label: "scene-group",
             });
             backend.write_buffer(buffer, 0, &bytes);
@@ -989,6 +1054,7 @@ impl SceneLane {
         GpuGroup {
             buffer,
             meshes,
+            lightmaps,
             runs,
             centre,
             half,
@@ -1067,6 +1133,10 @@ impl SceneLane {
             }
             for mesh in gone.gpu.meshes {
                 self.release_mesh(backend, mesh);
+            }
+            for (material, texture) in gone.gpu.lightmaps {
+                self.release_material(backend, material);
+                backend.destroy_texture(texture);
             }
             if let Some(moved) = self.retained.get(k) {
                 self.retained_at.insert(moved.group.key, k as u32);
@@ -1148,7 +1218,8 @@ impl SceneLane {
                 let capacity = need.next_power_of_two();
                 let buffer = backend.create_buffer(&BufferDesc {
                     size: capacity,
-                    usage: BufferUsage::INSTANCE | BufferUsage::CPU_WRITE,
+                    // A kernel may cull its rows.
+                    usage: BufferUsage::INSTANCE | BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
                     label: "scene-bodies",
                 });
                 gpu.buffer = Some((buffer, capacity));
@@ -1272,7 +1343,39 @@ impl SceneLane {
             v.write_to(out);
         }
         let bounds = Bounds::around(vertices.iter().map(|v| v.position));
-        self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None)
+        let id = self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None);
+        self.cluster(backend, id, vertices, indices);
+        id
+    }
+
+    /// Cut still mesh `id` into clusters on the device, when it is large
+    /// enough to be culled by them.
+    fn cluster<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: MeshId,
+        vertices: &[SceneVertex],
+        indices: &[u32],
+    ) {
+        if indices.len() / 3 < CLUSTER_MESH_TRIANGLES {
+            return;
+        }
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+        let clusters = super::cull::clusters(&positions, indices);
+        let bytes: Vec<u8> = clusters
+            .words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: bytes.len(),
+            usage: BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+            label: "scene-mesh-clusters",
+        });
+        backend.write_buffer(buffer, 0, &bytes);
+        if let Some(Some(mesh)) = self.meshes.get_mut(id.index()) {
+            mesh.clusters = Some((buffer, clusters.count));
+        }
     }
 
     /// Upload a mesh of `vertices`, each with its extra in `extras` (the
@@ -1298,6 +1401,7 @@ impl SceneLane {
         let bounds = Bounds::around(vertices.iter().map(|v| v.position));
         let id = self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None);
         self.mark_extra(id);
+        self.cluster(backend, id, vertices, indices);
         id
     }
 
@@ -1418,6 +1522,9 @@ impl SceneLane {
         if let Some(m) = self.meshes.get_mut(mesh.index()).and_then(Option::take) {
             backend.destroy_buffer(m.vertices);
             backend.destroy_buffer(m.indices);
+            if let Some((clusters, _)) = m.clusters {
+                backend.destroy_buffer(clusters);
+            }
             self.free.push(mesh.0);
         }
     }
@@ -1572,6 +1679,7 @@ impl SceneLane {
         let sprite = uniforms.shading() == Shading::Sprite;
         GpuMaterial {
             buffer,
+            uniforms,
             maps,
             sampler,
             alpha: uniforms.alpha(),
@@ -1834,20 +1942,34 @@ impl SceneLane {
     /// palettes and environment, fit its shadow, and record its draws, for a
     /// target `size` pixels large on a device whose textures are at most
     /// `max_size` texels wide.
-    /// The cull kernel, made at its first use where the backend dispatches,
-    /// draws indirectly and the lane has the kernel in its language.
-    fn cull_kernel<B: GpuBackend>(&mut self, backend: &mut B) -> Option<PipelineId> {
-        *self.cull_kernel.get_or_insert_with(|| {
+    /// The row cull, cluster cull and reset kernels, made at their first
+    /// use where the backend dispatches, draws indirectly and has them in
+    /// its language.
+    fn cull_kernels<B: GpuBackend>(&mut self, backend: &mut B) -> Option<[PipelineId; 3]> {
+        *self.cull_kernels.get_or_insert_with(|| {
             let caps = backend.caps();
             if !(caps.compute_dispatch && caps.indirect_draw) {
                 return None;
             }
-            backend.create_compute_pipeline(&ComputePipelineDesc {
-                label: "scene-cull",
-                code: cull::kernel(backend.shader_lang())?,
-                entry: cull::ENTRY,
-                threads: cull::THREADS,
-            })
+            let lang = backend.shader_lang();
+            let mut made = [Kernel::CullRows, Kernel::CullClusters, Kernel::ResetArgs].map(|k| {
+                backend.create_compute_pipeline(&ComputePipelineDesc {
+                    label: k.entry(),
+                    code: k.code(lang)?,
+                    entry: k.entry(),
+                    threads: k.threads(),
+                    writes: k.writes(),
+                })
+            });
+            match made {
+                [Some(rows), Some(clusters), Some(reset)] => Some([rows, clusters, reset]),
+                _ => {
+                    for id in made.iter_mut().filter_map(Option::take) {
+                        backend.destroy_compute_pipeline(id);
+                    }
+                    None
+                }
+            }
         })
     }
 
@@ -2082,9 +2204,11 @@ impl SceneLane {
             }
             let (id, buffer, _) = morphs[k];
             backend.write_buffer(buffer, 0, bytes);
+            // A morph moves its vertices out of the base's clusters.
             let mesh = GpuMesh {
                 vertices: buffer,
                 bounds: d.bounds,
+                clusters: None,
                 ..base
             };
             self.meshes[id.index()] = Some(mesh);
@@ -2229,7 +2353,7 @@ impl SceneLane {
         body_pages.clear();
         self.hold_bodies(backend, i as u32, &slot.frame, &mut held_bodies);
         slot.cull_jobs.clear();
-        let gpu_cull = slot.frame.gpu_cull && self.cull_kernel(backend).is_some();
+        let gpu_cull = slot.frame.gpu_cull && self.cull_kernels(backend).is_some();
         let mut kept_rows = 0u32;
         for (k, (set, &at)) in slot.frame.bodies().zip(&held_bodies).enumerate() {
             for (b, bucket) in set.buckets.iter().enumerate() {
@@ -2270,7 +2394,7 @@ impl SceneLane {
                 };
                 // A large bucket is culled row by row on the GPU, drawn
                 // through what the kernel counts.
-                let on_gpu = gpu_cull && len as u32 >= cull::GPU_CULL_ROWS;
+                let on_gpu = gpu_cull && len as u32 >= GPU_CULL_ROWS;
                 if on_gpu {
                     let gb = &self.bodies[at as usize].buckets[b];
                     let (centre, half) = gb.pages[1..pages]
@@ -2310,13 +2434,15 @@ impl SceneLane {
                             skin: None,
                             buffer: Some(buffer),
                             moves,
-                            indirect: Some(slot.cull_jobs.len() as u32),
+                            indirect: Some(Indirect::Rows(slot.cull_jobs.len() as u32)),
                         });
                         slot.cull_jobs.push(CullJob {
-                            source: buffer,
-                            rows: len as u32,
-                            sphere: [c[0], c[1], c[2], radius],
-                            first,
+                            source: Some(buffer),
+                            cull: Cull::Rows {
+                                rows: len as u32,
+                                first,
+                                sphere: [c[0], c[1], c[2], radius],
+                            },
                             indices: mesh.count,
                         });
                         body_pages.push(of(0, pages));
@@ -2399,17 +2525,68 @@ impl SceneLane {
             }
         }
         self.evict_bodies(backend);
-        if !slot.cull_jobs.is_empty() {
-            let cull = cull_buffers(backend, slot.cull.take(), kept_rows, &slot.cull_jobs);
-            let mut args = Vec::with_capacity(slot.cull_jobs.len() * Geometry::INDIRECT_ARGS);
-            for job in &slot.cull_jobs {
-                for word in [job.indices, 0, 0, 0, 0] {
-                    args.extend_from_slice(&word.to_le_bytes());
-                }
+        // A large still mesh placed a few times is culled by its clusters,
+        // each placement a job and an indirect draw of its own.
+        let mut kept_indices = 0u32;
+        for d in (0..draws.len()).filter(|_| gpu_cull) {
+            let draw = draws[d];
+            let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()).copied() else {
+                continue;
+            };
+            let Some((clusters, count)) = mesh.clusters else {
+                continue;
+            };
+            if draw.indirect.is_some() || draw.skin.is_some() || draw.count > CLUSTER_ROWS {
+                continue;
             }
-            backend.write_buffer(cull.args, 0, &args);
-            let view = cull::view_bytes(&frustum.planes, slot.frame.lag);
-            backend.write_buffer(cull.view, 0, &view);
+            let cone = !self.material(draw.material).1.double_sided;
+            for r in 0..draw.count {
+                let placed = Draw {
+                    first: draw.first + r,
+                    count: 1,
+                    indirect: Some(Indirect::Clusters(slot.cull_jobs.len() as u32)),
+                    ..draw
+                };
+                if r == 0 {
+                    draws[d] = placed;
+                } else {
+                    draws.push(placed);
+                }
+                slot.cull_jobs.push(CullJob {
+                    source: draw.buffer,
+                    cull: Cull::Clusters {
+                        mesh: clusters,
+                        clusters: count,
+                        row: draw.first + r,
+                        out: kept_indices,
+                        cone,
+                    },
+                    indices: mesh.count,
+                });
+                kept_indices += mesh.count;
+                self.stats.gpu_clustered_draws += 1;
+            }
+        }
+        if !slot.cull_jobs.is_empty() {
+            let cull = cull_buffers(
+                backend,
+                slot.cull.take(),
+                kept_rows,
+                kept_indices,
+                slot.cull_jobs.len() as u32,
+            );
+            let eye = [eye.x, eye.y, eye.z];
+            let mut jobs = Vec::with_capacity(slot.cull_jobs.len() * JOB_BYTES);
+            for (k, job) in slot.cull_jobs.iter().enumerate() {
+                jobs.extend_from_slice(&job.record(
+                    &frustum.planes,
+                    slot.frame.lag,
+                    eye,
+                    k as u32,
+                    cull.index_base(),
+                ));
+            }
+            backend.write_buffer(cull.jobs, 0, &jobs);
             slot.cull = Some(cull);
         }
         let opaque = draws.len();
@@ -2576,7 +2753,9 @@ impl SceneLane {
                     let capacity = scratch.len().next_power_of_two();
                     let buffer = backend.create_buffer(&BufferDesc {
                         size: capacity,
-                        usage: BufferUsage::INSTANCE | BufferUsage::CPU_WRITE,
+                        usage: BufferUsage::INSTANCE
+                            | BufferUsage::STORAGE
+                            | BufferUsage::CPU_WRITE,
                         label: "scene-instances",
                     });
                     slot.instances = Some((buffer, capacity));
@@ -3239,25 +3418,43 @@ impl SceneLane {
             let Some((instances, _)) = slot.instances else {
                 continue;
             };
-            // The buckets culled on the GPU, ahead of every pass of the slot.
+            // The buckets culled on the GPU, ahead of every pass of the slot:
+            // their arguments started over, then each bucket's rows.
             let cull = slot.cull.filter(|_| !slot.cull_jobs.is_empty());
-            if let (Some(c), Some(Some(kernel))) = (cull, self.cull_kernel) {
+            if let (Some(c), Some(Some([rows, clusters, reset]))) = (cull, self.cull_kernels) {
                 let before = passes.len() as u32;
+                dispatches.push(Dispatch {
+                    pipeline: reset,
+                    buffers: [
+                        Some((c.jobs, 0)),
+                        Some((c.jobs, 0)),
+                        Some((c.args, 0)),
+                        Some((c.jobs, 0)),
+                    ],
+                    groups: [slot.cull_jobs.len() as u32, 1, 1],
+                    before,
+                });
                 for (k, job) in slot.cull_jobs.iter().enumerate() {
+                    let source = job.source.unwrap_or(instances);
+                    let (pipeline, read, threads) = match job.cull {
+                        Cull::Rows { rows: n, .. } => (rows, c.kept, n),
+                        Cull::Clusters {
+                            mesh, clusters: n, ..
+                        } => (clusters, mesh, n),
+                    };
                     dispatches.push(Dispatch {
-                        pipeline: kernel,
+                        pipeline,
                         buffers: [
-                            Some((job.source, 0)),
-                            Some((c.kept, 0)),
+                            Some((source, 0)),
+                            Some((read, 0)),
                             Some((c.args, 0)),
-                            Some((c.view, 0)),
+                            Some((c.jobs, k * JOB_BYTES)),
                         ],
-                        uniforms: InlineUniforms::new(&job.uniforms(k as u32)),
-                        groups: [job.rows.div_ceil(cull::THREADS), 1, 1],
+                        groups: [threads.div_ceil(CULL_THREADS), 1, 1],
                         before,
                     });
-                    self.stats.compute_dispatches += 1;
                 }
+                self.stats.compute_dispatches += slot.cull_jobs.len() as u32 + 1;
             }
             let instanced = |mesh: &GpuMesh, first: u32, count: u32| {
                 (
@@ -3275,7 +3472,7 @@ impl SceneLane {
             // A draw's geometry, instance buffer and offset: through its cull
             // job's arguments and kept rows, or its own.
             let drawn = |mesh: &GpuMesh, draw: &Draw| match (draw.indirect, cull) {
-                (Some(k), Some(c)) => (
+                (Some(Indirect::Rows(k)), Some(c)) => (
                     Geometry::InstancedMeshIndirect {
                         vertex_buffer: mesh.vertices,
                         index_buffer: mesh.indices,
@@ -3284,6 +3481,17 @@ impl SceneLane {
                         args_offset: k as usize * Geometry::INDIRECT_ARGS,
                     },
                     c.kept,
+                    draw.first as usize * SceneInstance::SIZE,
+                ),
+                (Some(Indirect::Clusters(k)), Some(c)) => (
+                    Geometry::InstancedMeshIndirect {
+                        vertex_buffer: mesh.vertices,
+                        index_buffer: c.args,
+                        index_format: IndexFormat::U32,
+                        args: c.args,
+                        args_offset: k as usize * Geometry::INDIRECT_ARGS,
+                    },
+                    draw.buffer.unwrap_or(instances),
                     draw.first as usize * SceneInstance::SIZE,
                 ),
                 _ => {
@@ -4122,6 +4330,7 @@ fn upload<B: GpuBackend>(
         skinned: false,
         extra: false,
         joints: [0; MAX_JOINTS / 64],
+        clusters: None,
     }
 }
 
