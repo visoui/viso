@@ -469,10 +469,7 @@ mod tests {
         let zoom = Affine2::translate(-20.0, -20.0).then(&Affine2::scale(3.0, 3.0));
         assert_eq!(t.set(&[zoom]), TransformUpdate::Moved, "no upload");
         let rect_now = rect(10.0, 10.0, 20.0, 20.0).transform_bounds(&zoom);
-        assert_eq!(
-            t.clip(space, None),
-            Some(rect_now.intersect(viewport))
-        );
+        assert_eq!(t.clip(space, None), Some(rect_now.intersect(viewport)));
         assert_eq!(t.rounds(space, true)[0], Some((rect_now, [12.0; 4])));
 
         // Stretched, a round corner is no longer round.

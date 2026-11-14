@@ -11,7 +11,6 @@
 //! `semantics.role` names, else its widget's; the name its `semantics.label`
 //! gives, else the text it shows.
 
-
 use viso_behavior::{Fault, FaultKind, Value};
 
 use viso_ui::{

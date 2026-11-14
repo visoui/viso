@@ -107,10 +107,9 @@ impl JsonValue {
     /// The first member `key` of an object, to change.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut JsonValue> {
         match self {
-            JsonValue::Object(members) => members
-                .iter_mut()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v),
+            JsonValue::Object(members) => {
+                members.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+            }
             _ => None,
         }
     }

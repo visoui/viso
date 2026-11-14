@@ -189,7 +189,10 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
         rewritten.contains(".at(Vec3F32::new(1.0f32, 0.9f32, 1.0f32)), SceneKey::new(\"hero\"))"),
         "{rewritten}"
     );
-    assert!(!editor.command(Command::Undo, world), "nothing more to undo");
+    assert!(
+        !editor.command(Command::Undo, world),
+        "nothing more to undo"
+    );
     viso_view::source_edit::open(false);
 
     // The selection's twelve edges and the gizmo's lines.
@@ -292,7 +295,13 @@ fn a_placing_tool_adds_to_the_scene_where_a_press_meets_the_ground() {
     let ground = vec3(4.0, 0.0, 2.0);
     assert!(!editor.pointer(&at(Press::Down, ground), world, &view(), &bodies));
     let placed = editor.take_placements();
-    let [Placement::Prefab { prefab: "hero", at: put }] = placed[..] else {
+    let [
+        Placement::Prefab {
+            prefab: "hero",
+            at: put,
+        },
+    ] = placed[..]
+    else {
         panic!("{placed:?}");
     };
     assert!((put - vec3(4.0, 0.9, 2.0)).length() < 1e-3, "{put:?}");

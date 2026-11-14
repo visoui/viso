@@ -30,7 +30,6 @@ mod control;
 #[cfg(feature = "hot-reload")]
 pub mod dev;
 mod effects;
-pub mod source_edit;
 mod env;
 mod host;
 mod input;
@@ -49,6 +48,7 @@ mod route;
 mod scope;
 mod session;
 mod shaders;
+pub mod source_edit;
 mod tasks;
 mod text_style;
 mod theme;
