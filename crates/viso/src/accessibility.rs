@@ -5,12 +5,14 @@
 //! A window holds an [`AccessBridge`] only while an assistive technology
 //! listens on a backend with a bridge. The first delta carries the whole tree;
 //! later ones carry only the nodes that differ from the last publication. The
-//! bridge keeps what it last published and, on a frame that dirtied only
-//! semantics, re-derives just the SEMANTICS-marked branches: a label change
-//! re-derives the node and its ancestors, not the tree. A frame that moved
-//! or restructured nodes re-derives the whole tree and diffs it. With no
-//! assistive technology running the cost is the `Option` check in the frame
-//! loop.
+//! bridge keeps what it last published and re-derives only what the frame
+//! touched: the SEMANTICS- and STRUCTURE-marked branches, the nodes whose box
+//! moved, and the whole subtree of a node that scrolled, translated or
+//! turned, each with its ancestors. A label change re-derives the node and
+//! its ancestors, not the tree. A new root, a new device scale, or so many
+//! moved boxes that the store stopped listing them re-derives the whole tree
+//! and diffs it. With no assistive technology running the cost is the
+//! `Option` check in the frame loop.
 
 use std::collections::HashMap;
 
@@ -26,14 +28,6 @@ use viso_ui::{
     ScrollRequest, SemanticState, SemanticsNode,
 };
 
-/// The dirty classes after which the whole tree is re-derived: they move
-/// nodes (LAYOUT, TRANSFORM), or add and take them away (STRUCTURE), without
-/// a SEMANTICS mark on each. A SEMANTICS mark alone re-derives the marked
-/// branches; a frame with neither publishes at most a moved focus.
-fn whole() -> DirtyClass {
-    DirtyClass::LAYOUT | DirtyClass::TRANSFORM | DirtyClass::STRUCTURE
-}
-
 /// One window's published semantics tree.
 pub(crate) struct AccessBridge {
     /// Every node last sent, by id: the base the next delta is taken against.
@@ -44,6 +38,11 @@ pub(crate) struct AccessBridge {
     /// The root and focus last sent; `None` until the first publication.
     root: Option<SemanticsId>,
     focus: Option<SemanticsId>,
+    /// The device scale the published bounds are in.
+    scale: f32,
+    /// By slot, the nodes this update re-derives beside the marked ones:
+    /// `true` when their whole subtree is. Reused between updates.
+    wanted: HashMap<u32, bool>,
     /// The rows the last update derived.
     #[cfg(test)]
     derived: u32,
@@ -56,6 +55,8 @@ impl AccessBridge {
             targets: HashMap::new(),
             root: None,
             focus: None,
+            scale: 0.0,
+            wanted: HashMap::new(),
             #[cfg(test)]
             derived: 0,
         }
@@ -93,7 +94,15 @@ impl AccessBridge {
             return None;
         }
         let mut changed = Vec::new();
-        if new_root || whole_tree || store.any_dirty_class(whole()) {
+        self.wanted.clear();
+        let moved = store.boxes_moved().map(|moved| {
+            for (id, subtree) in moved {
+                want(&mut self.wanted, store, id, subtree);
+            }
+        });
+        let rescaled = self.scale != scale;
+        self.scale = scale;
+        if new_root || whole_tree || rescaled || moved.is_none() {
             let mut sync = Sync {
                 store,
                 root,
@@ -101,6 +110,7 @@ impl AccessBridge {
                 before: Some(std::mem::take(&mut self.published)),
                 published: &mut self.published,
                 targets: &mut self.targets,
+                wanted: &self.wanted,
                 changed: &mut changed,
                 derived: 0,
             };
@@ -110,7 +120,9 @@ impl AccessBridge {
             {
                 self.derived = sync.derived;
             }
-        } else if store.any_dirty_class(DirtyClass::SEMANTICS) {
+        } else if !self.wanted.is_empty()
+            || store.any_dirty_class(DirtyClass::SEMANTICS | DirtyClass::STRUCTURE)
+        {
             let mut sync = Sync {
                 store,
                 root,
@@ -118,6 +130,7 @@ impl AccessBridge {
                 before: None,
                 published: &mut self.published,
                 targets: &mut self.targets,
+                wanted: &self.wanted,
                 changed: &mut changed,
                 derived: 0,
             };
@@ -284,6 +297,25 @@ pub(crate) fn semantics_id(id: NodeId) -> SemanticsId {
     SemanticsId(u64::from(id.index()) | u64::from(id.generation()) << 32)
 }
 
+/// Note `id` in `wanted`, its whole subtree when `subtree`, and each of its
+/// ancestors, so the walk from the root reaches it. Stops at an ancestor
+/// already noted: its own ancestors are too.
+fn want(wanted: &mut HashMap<u32, bool>, store: &NodeStore, id: NodeId, subtree: bool) {
+    let known = wanted.contains_key(&id.index());
+    *wanted.entry(id.index()).or_insert(false) |= subtree;
+    if known {
+        return;
+    }
+    let mut at = id;
+    while let Some(parent) = store.arena().parent(at) {
+        if wanted.contains_key(&parent.index()) {
+            break;
+        }
+        wanted.insert(parent.index(), false);
+        at = parent;
+    }
+}
+
 /// The published id of link `link` of a retained node: the top bit set, the
 /// link in the 15 bits below it, then the generation's low 16 bits and the
 /// index. A node's generation never reaches the top bit.
@@ -383,15 +415,19 @@ struct Sync<'a> {
     before: Option<HashMap<SemanticsId, AccessNode>>,
     published: &'a mut HashMap<SemanticsId, AccessNode>,
     targets: &'a mut HashMap<SemanticsId, Target>,
+    /// The nodes re-derived beside the marked ones, by slot: `true` when
+    /// their whole subtree is.
+    wanted: &'a HashMap<u32, bool>,
     changed: &'a mut Vec<AccessNode>,
     derived: u32,
 }
 
 impl Sync<'_> {
     /// Re-derive node `id` and publish it with the children the tree reads.
-    /// A child is re-derived too when `all`, when it is SEMANTICS-marked,
-    /// when it was not published, or when `id`'s `disabled`, which it
-    /// inherits, changed; any other keeps its published subtree. `inert` is
+    /// A child is re-derived too when `all`, when it is SEMANTICS- or
+    /// STRUCTURE-marked, when it is wanted, when it was not published, or
+    /// when `id`'s `disabled`, which it inherits, changed; any other keeps
+    /// its published subtree. A child wanted whole re-derives its subtree. `inert` is
     /// whether an ancestor is disabled, `scrolled` whether one is a viewport.
     fn visit(&mut self, id: NodeId, inert: bool, all: bool, scrolled: bool) {
         let store = self.store;
@@ -404,11 +440,15 @@ impl Sync<'_> {
         let within = scrolled || store.scroll_axis(id).is_some();
         for c in store.read_children(id) {
             let child = semantics_id(c);
+            let wanted = self.wanted.get(&c.index()).copied();
             if all
-                || store.dirty(c).intersects(DirtyClass::SEMANTICS)
+                || wanted.is_some()
+                || store
+                    .dirty(c)
+                    .intersects(DirtyClass::SEMANTICS | DirtyClass::STRUCTURE)
                 || !self.published.contains_key(&child)
             {
-                self.visit(c, disabled, all, within);
+                self.visit(c, disabled, all || wanted == Some(true), within);
             }
             children.push(child);
         }
@@ -1109,6 +1149,115 @@ mod tests {
 
         let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
         assert_eq!((delta, derived), (None, 0), "a clean frame derives nothing");
+    }
+
+    #[test]
+    fn moves_and_structure_re_derive_what_they_touched_and_publish_what_a_whole_re_derive_would() {
+        let (mut store, root, groups, leaves) = wide(4, 6);
+        let (mut kept, mut whole) = (AccessBridge::new(), AccessBridge::new());
+        publish_both(&mut store, root, &mut kept, &mut whole);
+        let all = 1 + 4 + 4 * 6;
+        let relayout = move |s: &mut NodeStore| {
+            let (mut scratch, mut redo) = (Vec::new(), Vec::new());
+            s.relayout_dirty(
+                root,
+                Rect::new(0.0, 0.0, 400.0, 400.0),
+                &mut scratch,
+                &mut redo,
+            );
+        };
+        type Change<'a> = (&'a str, Box<dyn Fn(&mut NodeStore) + 'a>);
+        let changes: Vec<Change> = vec![
+            (
+                "a group translated",
+                Box::new(|s| s.set_translate(groups[1], viso_ui::Vec2 { x: 3.0, y: 4.0 })),
+            ),
+            (
+                "a leaf turned",
+                Box::new(|s| s.set_scale(leaves[2][2], 2.0)),
+            ),
+            (
+                "a leaf resized",
+                Box::new(|s| {
+                    s.set_fixed_size(leaves[0][1], Sizing::fixed(5.0, 5.0));
+                    relayout(s);
+                }),
+            ),
+            (
+                "a leaf taken out",
+                Box::new(|s| {
+                    s.arena_detach(leaves[3][4]);
+                    s.mark_dirty(groups[3], DirtyClass::MEASURE | DirtyClass::LAYOUT);
+                    relayout(s);
+                }),
+            ),
+            (
+                "put back",
+                Box::new(|s| {
+                    s.arena_insert_before(groups[3], leaves[3][4], Some(leaves[3][0]));
+                    relayout(s);
+                }),
+            ),
+        ];
+        for (what, change) in changes {
+            change(&mut store);
+            let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
+            assert!(delta.is_some(), "{what} is published");
+            assert!(derived < all, "{what} re-derived {derived} of {all} rows");
+        }
+    }
+
+    #[test]
+    fn a_scroll_re_derives_the_viewport_and_its_content_alone() {
+        let mut store = NodeStore::new();
+        let rows = Rc::new(RefCell::new(Vec::new()));
+        let (root, viewport) = {
+            let mut cx = BuildCx::new(&mut store);
+            let sink = rows.clone();
+            let viewport = Rc::new(RefCell::new(None));
+            let into = viewport.clone();
+            cx.flex(FlexStyle::default(), |cx| {
+                for _ in 0..10 {
+                    let label = cx.leaf(LeafStyle {
+                        size: Sizing::fixed(10.0, 10.0),
+                        ..Default::default()
+                    });
+                    sink.borrow_mut().push(label.id());
+                }
+                let scroll = cx.scroll(
+                    viso_ui::ScrollStyle {
+                        size: Sizing::fixed(100.0, 50.0),
+                        ..Default::default()
+                    },
+                    |cx| {
+                        cx.flex(FlexStyle::default(), |cx| {
+                            for _ in 0..20 {
+                                let row = cx.leaf(LeafStyle {
+                                    size: Sizing::fixed(100.0, 10.0),
+                                    ..Default::default()
+                                });
+                                sink.borrow_mut().push(row.id());
+                            }
+                        });
+                    },
+                );
+                *into.borrow_mut() = Some(scroll.id());
+            });
+            (cx.root().unwrap(), viewport.take().unwrap())
+        };
+        for (i, &row) in rows.borrow().iter().enumerate() {
+            store.set_semantics(row, Semantics::role(Role::Label).with_label(format!("{i}")));
+        }
+        store.layout(root, Rect::new(0.0, 0.0, 400.0, 400.0), &mut Vec::new());
+        let (mut kept, mut whole) = (AccessBridge::new(), AccessBridge::new());
+        let (_, all) = publish_both(&mut store, root, &mut kept, &mut whole);
+
+        store.scroll_by(viewport, viso_ui::Vec2 { x: 0.0, y: 30.0 });
+        let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
+        let delta = delta.expect("the scroll is published");
+        assert!(delta.nodes.len() > 20, "the rows moved");
+        assert!(derived < all, "re-derived {derived} of {all} rows");
+        assert!(derived < all - 9, "the labels beside the viewport kept");
     }
 
     #[test]

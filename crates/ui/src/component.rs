@@ -555,6 +555,9 @@ fn within(part: Rect, own: Rect) -> bool {
 
 /// A node no template instance built.
 pub(crate) const NO_OWNER: u32 = u32::MAX;
+
+/// The tag on a [`NodeStore::boxes_moved`] slot whose subtree moved with it.
+const SUBTREE_MOVED: u32 = 1 << 31;
 /// Tags an owner whose node sits in the instance's block.
 pub(crate) const OWNER_KEPT: u32 = 1 << 31;
 
@@ -1113,6 +1116,12 @@ pub struct NodeStore {
     painting: crate::paint::PaintSlot,
     /// The slots of the nodes whose box moved since the last paint.
     moved: Vec<u32>,
+    /// The slots of the nodes whose box moved this frame, for a mirror of
+    /// the on-screen boxes; [`SUBTREE_MOVED`] tags one that turns, whose
+    /// subtree moved with it. Cleared with the dirty set.
+    boxes_moved: Vec<u32>,
+    /// So many boxes moved this frame that `boxes_moved` stopped listing them.
+    boxes_overflowed: bool,
     /// The next frame re-emits the whole tree: the device scale moved every
     /// snapped displacement, a transform root, a fade or an overlay started or
     /// stopped, or so many boxes moved that a splice would not pay.
@@ -1212,6 +1221,8 @@ impl NodeStore {
         self.flow_extents.clear();
         self.settled.clear();
         self.laid.clear();
+        self.boxes_moved.clear();
+        self.boxes_overflowed = false;
         self.themed.clear();
         self.theme_refs.clear();
         self.tokens.clear();
@@ -1808,6 +1819,40 @@ impl NodeStore {
         self.move_slot(i, |m| m.turn = turn);
         self.lift_reach(id, was);
         self.mark_moved(id);
+    }
+
+    /// The nodes whose on-screen box may have moved since the dirty set was
+    /// last cleared, for a mirror that keeps each node's box: `(node,
+    /// subtree)`, where `subtree` says every node under it moved too (it
+    /// scrolled, translated or turned). A node laid out again is listed even
+    /// when its box held, since what it lays inside may have moved. `None`
+    /// when so many moved that the mirror is better re-derived whole. A node
+    /// may be listed more than once.
+    pub fn boxes_moved(&self) -> Option<impl Iterator<Item = (NodeId, bool)> + '_> {
+        if self.boxes_overflowed {
+            return None;
+        }
+        let laid = [DirtyClass::MEASURE, DirtyClass::LAYOUT]
+            .into_iter()
+            .flat_map(|class| self.dirty_lists.of(class).iter().map(move |&i| (i, class)))
+            .filter(|&(i, class)| self.dirty[i as usize].intersects(class))
+            .map(|(i, _)| (i, false));
+        let shifted = self
+            .dirty_lists
+            .of(DirtyClass::TRANSFORM)
+            .iter()
+            .filter(|&&i| self.dirty[i as usize].intersects(DirtyClass::TRANSFORM))
+            .map(|&i| (i, true));
+        let boxes = self
+            .boxes_moved
+            .iter()
+            .map(|&i| (i & !SUBTREE_MOVED, i & SUBTREE_MOVED != 0));
+        Some(
+            boxes
+                .chain(laid)
+                .chain(shifted)
+                .filter_map(|(i, subtree)| Some((self.arena.live_id(i)?, subtree))),
+        )
     }
 
     /// Whether the transform roots need recomputing: a scroll, translate or
@@ -6187,6 +6232,8 @@ impl NodeStore {
     pub fn clear_dirty(&mut self) {
         self.dirty_lists.clear(&mut self.dirty);
         self.laid.clear();
+        self.boxes_moved.clear();
+        self.boxes_overflowed = false;
         self.clear_paint_logs();
         self.rewraps = 0;
     }
@@ -7455,8 +7502,15 @@ impl LayoutTree for NodeStore {
             return;
         }
         *slot = r;
-        self.turn_moved |= self.motion(index as usize).turn.turns();
+        let turns = self.motion(index as usize).turn.turns();
+        self.turn_moved |= turns;
         self.note_moved(index);
+        if self.boxes_moved.len() < self.bounds.len() / 2 + 16 {
+            self.boxes_moved
+                .push(index | if turns { SUBTREE_MOVED } else { 0 });
+        } else {
+            self.boxes_overflowed = true;
+        }
         // A segmented control's thumb and hairlines sit on its segments'
         // boxes: a segment that moves repaints them.
         let parent = self.arena.parent_of(NodeIndex::new(index));
