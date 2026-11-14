@@ -644,7 +644,8 @@ fn route_sample(
                 }
                 if blurs_on_press(contact, ev) {
                     store.take_focus_ask();
-                    blur_unasked(store, None);
+                    let focused = store.focused();
+                    blur_unasked(store, None, focused);
                 }
                 chain.clear();
                 return false;
@@ -689,6 +690,7 @@ fn route_sample(
         _ => {}
     }
     let blurs = blurs_on_press(contact, ev);
+    let focused = store.focused();
     if blurs {
         store.take_focus_ask();
     }
@@ -701,7 +703,7 @@ fn route_sample(
         })
     };
     if blurs {
-        blur_unasked(store, Some(target));
+        blur_unasked(store, Some(target), focused);
     }
     ran
 }
@@ -715,14 +717,17 @@ fn blurs_on_press(contact: PointerContact, ev: &PointerEvent) -> bool {
 }
 
 /// Takes the focus from a node the press at `target` did not land in, unless
-/// a handler on its way asked for the focus. Inside a focus scope the focus
+/// a handler on its way asked for the focus or the focus is no longer the
+/// one `before` the press. Inside a focus scope the focus
 /// goes to the scope itself, so the keyboard still reaches what holds it (a
 /// sheet's Escape, a dialog's Tab).
-fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>) {
+fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>, before: Option<NodeId>) {
     if store.take_focus_ask() {
         return;
     }
-    let Some(focused) = store.focused() else {
+    // The press already moved the focus: a dialog or sheet it opened took
+    // it into itself.
+    let Some(focused) = store.focused().filter(|&f| Some(f) == before) else {
         return;
     };
     let mut at = target;

@@ -432,6 +432,12 @@ pub trait LayoutTree {
     fn out_of_flow(&self, _index: u32) -> bool {
         false
     }
+    /// Whether a child takes no room in its parent's flow, not even a gap:
+    /// hidden, or laid out apart.
+    #[inline]
+    fn folded(&self, index: u32) -> bool {
+        self.hidden(index) || self.out_of_flow(index)
+    }
     /// Record that a child was assigned `width` (physical px) by its Flex
     /// parent, so a wrap-eligible text leaf can be reshaped at that width in a
     /// later pass. A pure data write: the implementation decides eligibility
@@ -660,7 +666,10 @@ fn measure_from<const KEEP: bool>(
     let mut count = 1;
     for i in 0..child_count {
         let child = scratch[start + i];
-        if KEEP && tree.measure_settled(child) {
+        // A child laid out apart keeps the size its own layout measured,
+        // which its parent must not fold in: it is measured to nothing here
+        // as a full measure does, settled or not.
+        if KEEP && tree.measure_settled(child) && !tree.out_of_flow(child) {
             continue;
         }
         count += measure_from::<KEEP>(tree, child, scratch);
@@ -692,7 +701,7 @@ fn measure_from<const KEEP: bool>(
             let mut shown = 0usize;
             for i in 0..child_count {
                 let child = scratch[start + i];
-                if tree.hidden(child) {
+                if tree.folded(child) {
                     continue;
                 }
                 shown += 1;
@@ -734,7 +743,7 @@ fn measure_from<const KEEP: bool>(
             let mut shown = 0usize;
             let children = &scratch[start..start + child_count];
             for &child in children {
-                if tree.hidden(child) {
+                if tree.folded(child) {
                     continue;
                 }
                 let m = tree.measured(child);
@@ -1021,7 +1030,7 @@ fn fill_share(
             let Length::Fill { weight } = tree.input(child).size().on(axis) else {
                 continue;
             };
-            if tree.hidden(child) {
+            if tree.folded(child) {
                 continue;
             }
             let weight = weight.max(0.0);
@@ -1313,7 +1322,7 @@ pub fn layout_on(
     let mut shown = 0usize;
     for i in 0..child_count {
         let child = scratch[start + i];
-        if tree.hidden(child) {
+        if tree.folded(child) {
             continue;
         }
         shown += 1;
@@ -1395,7 +1404,7 @@ pub fn layout_on(
     for i in 0..child_count {
         let child = scratch[start + i];
         let input = tree.input(child);
-        if tree.hidden(child) {
+        if tree.folded(child) {
             let at = if reverse {
                 2.0 * main_origin + main_extent - cursor
             } else {
@@ -1629,7 +1638,7 @@ fn layout_flow(
         let (mut last, mut used, mut thick, mut held) = (first, 0.0f32, 0.0f32, 0usize);
         while last < end {
             let child = scratch[last];
-            if tree.hidden(child) {
+            if tree.folded(child) {
                 last += 1;
                 continue;
             }
@@ -1666,7 +1675,7 @@ fn layout_flow(
                 (true, Axis::Column) => 2.0 * cross_origin + across - pos - len,
                 _ => pos,
             };
-            if tree.hidden(child) {
+            if tree.folded(child) {
                 let child_box = axis_rect(
                     axis,
                     reflect_main(cursor, 0.0),
@@ -1724,7 +1733,7 @@ fn flow_lines(
     let (mut lines, mut line_main, mut line_cross) = (0.0f32, 0.0f32, 0.0f32);
     let mut line_count = 0usize;
     for &child in children {
-        if tree.hidden(child) {
+        if tree.folded(child) {
             continue;
         }
         let item = flow_item(

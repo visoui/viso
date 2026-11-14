@@ -213,7 +213,6 @@ impl NodeStore {
         !(0.0..=b.w).contains(&at.x) || !(0.0..=b.h).contains(&at.y)
     }
 
-    /// Whether `node` is `ancestor` or lies under it.
     /// Whether `node` is `ancestor` or lies inside it.
     pub fn within(&self, node: NodeId, ancestor: NodeId) -> bool {
         let mut at = Some(node);

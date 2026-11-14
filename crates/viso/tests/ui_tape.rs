@@ -108,7 +108,12 @@ fn a_recorded_tape_replays_the_same_edits_at_the_same_frames() {
         .filter(|(_, f)| !f.inputs.is_empty())
         .map(|(at, _)| at)
         .collect();
-    assert_eq!(with_input.len(), 3, "the click, then each text: {tape:?}");
+    // The press redraws the field it lit before the release comes.
+    assert_eq!(
+        with_input.len(),
+        4,
+        "the press, the release, then each text: {tape:?}"
+    );
     assert_eq!(tape.frames[0].delta_us, 0, "the first frame has no delta");
 
     let bytes = tape.to_bytes();

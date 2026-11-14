@@ -496,6 +496,7 @@ fn build_item(
         let primary = p.buttons.contains(PointerButtons::PRIMARY);
         match p.phase {
             PointerPhase::Down if primary => {
+                ev.keep_focus();
                 ev.set(pressed, StateValue::Bool(true));
             }
             PointerPhase::Up if ev.get(pressed) == Some(StateValue::Bool(true)) => {

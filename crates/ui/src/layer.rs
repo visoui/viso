@@ -442,7 +442,7 @@ mod tests {
     use viso_render::Rect;
 
     use crate::component::{BuildCx, FlexStyle, LeafStyle, NodeStore};
-    use crate::layout::{Axis, Sizing};
+    use crate::layout::{Axis, Length, Sizing};
 
     const SURFACE: Rect = Rect {
         x: 0.0,
@@ -524,6 +524,76 @@ mod tests {
         store.layout(root, SURFACE, &mut Vec::new());
         assert_eq!(store.bounds(layer).w, 100.0, "back in the panel's flow");
         let _ = panel;
+    }
+
+    #[test]
+    fn a_layer_takes_no_room_when_its_parent_is_remeasured() {
+        // A column sized to its content: a field, then a layer anchored
+        // nowhere, as a drop-down's list hangs under its field.
+        let mut store = NodeStore::new();
+        let (mut field, mut layer, mut row) = (None, None, None);
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            let page = FlexStyle {
+                axis: Axis::Column,
+                ..FlexStyle::default()
+            };
+            cx.flex(page, |cx| {
+                let wrapper = FlexStyle {
+                    axis: Axis::Column,
+                    gap: 8.0,
+                    size: Sizing {
+                        width: Length::Fit,
+                        height: Length::Fit,
+                    },
+                    ..FlexStyle::default()
+                };
+                cx.flex(wrapper, |cx| {
+                    let leaf = LeafStyle {
+                        size: Sizing::fixed(100.0, 20.0),
+                        ..LeafStyle::default()
+                    };
+                    field = Some(cx.leaf(leaf).id());
+                    let list = FlexStyle {
+                        axis: Axis::Column,
+                        ..FlexStyle::default()
+                    };
+                    layer = Some(
+                        cx.flex(list, |cx| {
+                            let leaf = LeafStyle {
+                                size: Sizing::fixed(100.0, 120.0),
+                                ..LeafStyle::default()
+                            };
+                            cx.leaf(leaf);
+                        })
+                        .id(),
+                    );
+                });
+                let leaf = LeafStyle {
+                    size: Sizing::fixed(100.0, 20.0),
+                    ..LeafStyle::default()
+                };
+                row = Some(cx.leaf(leaf).id());
+            })
+            .id()
+        };
+        let (field, layer, row) = (field.unwrap(), layer.unwrap(), row.unwrap());
+        store.set_layer(layer, true);
+        store.layout(root, SURFACE, &mut Vec::new());
+        assert_eq!(
+            store.bounds(row).y,
+            20.0,
+            "no room, and no gap, for the layer"
+        );
+        let laid = store.bounds(layer);
+
+        // The field grows: its column is remeasured with the layer settled.
+        store.clear_dirty();
+        store.set_fixed_size(field, Sizing::fixed(100.0, 30.0));
+        let (mut scratch, mut roots) = (Vec::new(), Vec::new());
+        store.relayout_dirty(root, SURFACE, &mut scratch, &mut roots);
+        assert_eq!(store.bounds(row).y, 30.0, "still none");
+        assert_eq!(store.bounds(layer), laid, "the layer kept its own box");
     }
 
     #[test]

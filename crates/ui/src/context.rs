@@ -1706,6 +1706,19 @@ impl<'a> EventCx<'a> {
         self.focus_request = Some(Some(id));
     }
 
+    /// Leave the focus where it is for the press under dispatch. A mouse press
+    /// outside the focused node takes the focus from it; an option of a
+    /// field's list or an item of its menu acts on that field, so its press
+    /// keeps the field focused (and its popup open) instead.
+    #[inline]
+    pub fn keep_focus(&mut self) {
+        if self.focus_request.is_none()
+            && let Some(focused) = self.focused
+        {
+            self.focus_request = Some(Some(focused));
+        }
+    }
+
     /// Request that focus be cleared after this handler returns.
     #[inline]
     pub fn clear_focus(&mut self) {
