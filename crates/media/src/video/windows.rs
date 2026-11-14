@@ -20,9 +20,9 @@
 //! ([`SharedCanvas`]), into the same shared textures.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -191,7 +191,10 @@ impl Drop for SharedFence {
 pub(crate) struct Player {
     asks: Sender<Ask>,
     events: Receiver<VideoEvent>,
-    pictures: SharedPictures,
+    /// The pictures, once the engine is made; until then `opening` says
+    /// whether it was.
+    pictures: Option<SharedPictures>,
+    opening: Option<Receiver<Result<SharedPictures, VideoError>>>,
     /// Where the engine is, in nanoseconds, as the thread last read it.
     position: Arc<AtomicU64>,
     /// Whether it was asked to play and has not ended since.
@@ -200,10 +203,13 @@ pub(crate) struct Player {
     ended: bool,
     thread: Option<JoinHandle<()>>,
     /// The file bytes were written to, removed once the thread is gone.
-    _spilled: Option<Spilled>,
+    spilled: Option<Spilled>,
 }
 
 impl Player {
+    /// A player of `source`, returned at once: the engine is made on the
+    /// player's own thread, and a source that does not open is reported as
+    /// [`VideoEvent::Failed`] by [`poll`](Self::poll).
     pub(crate) fn open(source: &VideoSource) -> Result<Player, VideoError> {
         let (url, spilled) = match source {
             VideoSource::File(path) => (file_url(path), None),
@@ -254,30 +260,40 @@ impl Player {
                 unsafe { CoUninitialize() };
             })
             .map_err(|e| VideoError::Open(e.to_string()))?;
-        match open.recv() {
-            Ok(Ok(pictures)) => Ok(Player {
-                asks,
-                events,
-                pictures,
-                position,
-                wants_play: false,
-                looping: false,
-                ended: false,
-                thread: Some(thread),
-                _spilled: spilled,
-            }),
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                Err(error)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(VideoError::Open("the player's thread ended".to_owned()))
-            }
-        }
+        Ok(Player {
+            asks,
+            events,
+            pictures: None,
+            opening: Some(open),
+            position,
+            wants_play: false,
+            looping: false,
+            ended: false,
+            thread: Some(thread),
+            spilled,
+        })
     }
 
     pub(crate) fn poll(&mut self) -> Option<VideoEvent> {
+        if let Some(opening) = &self.opening {
+            match opening.try_recv() {
+                Ok(Ok(pictures)) => {
+                    self.pictures = Some(pictures);
+                    self.opening = None;
+                }
+                Ok(Err(error)) => {
+                    self.opening = None;
+                    return Some(VideoEvent::Failed(error));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.opening = None;
+                    return Some(VideoEvent::Failed(VideoError::Open(
+                        "the player's thread ended".to_owned(),
+                    )));
+                }
+                Err(mpsc::TryRecvError::Empty) => return None,
+            }
+        }
         let event = self.events.try_recv().ok()?;
         if event == VideoEvent::Ended {
             self.wants_play = false;
@@ -287,7 +303,7 @@ impl Player {
     }
 
     pub(crate) fn frame(&mut self) -> Option<Frame<'_>> {
-        self.pictures.frame()
+        self.pictures.as_mut()?.frame()
     }
 
     pub(crate) fn play(&mut self) {
@@ -336,12 +352,49 @@ impl Player {
 }
 
 impl Drop for Player {
+    /// Asks the thread to close and hands it to the reaper: the engine's
+    /// shutdown, Media Foundation's and COM's can take a while, and the loop
+    /// dropping a player does not wait on them.
     fn drop(&mut self) {
         let _ = self.asks.send(Ask::Close);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            reap(thread, self.spilled.take());
         }
     }
+}
+
+/// A player's thread done with, and the file it played from.
+type Gone = (JoinHandle<()>, Option<Spilled>);
+
+/// Join `thread` on the process's reaper thread, then remove `spilled`.
+/// Joined here, on the caller's thread, only where the reaper could not
+/// start.
+fn reap(thread: JoinHandle<()>, spilled: Option<Spilled>) {
+    static REAPER: Mutex<Option<Sender<Gone>>> = Mutex::new(None);
+    let mut reaper = REAPER.lock().unwrap_or_else(|e| e.into_inner());
+    if reaper.is_none() {
+        let (send, gone) = mpsc::channel::<Gone>();
+        let started = std::thread::Builder::new()
+            .name("viso-video-reaper".to_owned())
+            .spawn(move || {
+                for (thread, spilled) in gone {
+                    let _ = thread.join();
+                    drop(spilled);
+                }
+            });
+        if started.is_ok() {
+            *reaper = Some(send);
+        }
+    }
+    let gone = match reaper.as_ref() {
+        Some(send) => match send.send((thread, spilled)) {
+            Ok(()) => return,
+            Err(mpsc::SendError(gone)) => gone,
+        },
+        None => (thread, spilled),
+    };
+    drop(reaper);
+    let _ = gone.0.join();
 }
 
 /// The engine's notifications, posted to its thread.

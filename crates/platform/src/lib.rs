@@ -184,6 +184,15 @@ pub trait PlatformApp {
         let _ = (window, regions);
     }
 
+    /// Declare where `window`'s self-drawn caption draws its maximize
+    /// button, in logical points, or that it draws none. A backend whose OS
+    /// offers more over that button (Windows 11 shows its snap layouts on
+    /// hover) hit-tests it as the system's maximize button while the app
+    /// still draws it and hears its press. A no-op elsewhere.
+    fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>) {
+        let _ = (window, region);
+    }
+
     /// Enter or leave fullscreen for `window`. The backend reports the state it
     /// reached with [`RawEvent::FullscreenChanged`](crate::RawEvent). A no-op
     /// where windows are always fullscreen (mobile, a browser tab).
@@ -418,6 +427,14 @@ pub trait Window {
     /// default is `None` for backends with no self-drawn chrome (headless).
     fn chrome_geom(&self) -> Option<LogicalRect> {
         None
+    }
+
+    /// Whether the app's menu bar shows natively for this window, where the
+    /// backend has menus ([`PlatformCaps::menus`]). `false` where the menu
+    /// bar would sit in a frame the window does not draw (a self-drawn
+    /// caption on Windows): the app draws it under its caption instead.
+    fn shows_menu_bar(&self) -> bool {
+        true
     }
 
     /// The material the compositor shows behind this window: the one its

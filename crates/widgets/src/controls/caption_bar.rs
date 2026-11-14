@@ -323,7 +323,12 @@ impl CaptionBar {
 /// cells → interaction-style column → focusable → pointer + key handlers →
 /// `Button` semantics), but paints a vector glyph instead of a text caption and
 /// fires a window action instead of a generic click.
-fn window_button(cx: &mut BuildCx<'_>, kind: WindowButtonKind, height: f32, action: WindowAction) {
+fn window_button(
+    cx: &mut BuildCx<'_>,
+    kind: WindowButtonKind,
+    height: f32,
+    action: WindowAction,
+) -> viso_ui::Handle {
     // Pressed/hover cells drive the interaction-style column: flipping either
     // re-selects the painted box and repaints this button alone (targeted
     // invalidation, no rebuild), priority pressed > hover > resting.
@@ -424,6 +429,7 @@ fn window_button(cx: &mut BuildCx<'_>, kind: WindowButtonKind, height: f32, acti
         root,
         Semantics::role(Role::Button).with_label(kind.label().to_string()),
     );
+    root
 }
 
 impl CaptionBar {
@@ -563,7 +569,9 @@ impl CaptionBar {
                     |cx| {
                         if self_draw_buttons {
                             window_button(cx, WindowButtonKind::Minimize, height, on_minimize);
-                            window_button(cx, WindowButtonKind::Maximize, height, on_maximize);
+                            let maximize =
+                                window_button(cx, WindowButtonKind::Maximize, height, on_maximize);
+                            cx.register_maximize_button(maximize);
                             window_button(cx, WindowButtonKind::Close, height, on_close);
                         }
                     },

@@ -13,6 +13,7 @@
 
 mod access;
 mod badge;
+mod chrome;
 mod clipboard;
 mod drop;
 mod links;
@@ -204,6 +205,16 @@ struct WindowState {
     fullscreen: RefCell<Option<Restore>>,
     /// The context menu asked for, popped up from the message loop.
     context_menu: Cell<Option<(EditMenu, EditLabels)>>,
+    /// Who draws the caption; set before the window is made.
+    chrome: Cell<crate::WindowChrome>,
+    /// A self-drawn caption's draggable regions and maximize button, in
+    /// logical points of the client area.
+    drag: RefCell<Vec<LogicalRect>>,
+    maximize: Cell<Option<LogicalRect>>,
+    /// The mouse is over the maximize button, outside the client; the
+    /// non-client leave is tracked.
+    over_maximize: Cell<bool>,
+    nc_tracking: Cell<bool>,
 }
 
 impl WindowState {
@@ -232,6 +243,11 @@ impl WindowState {
             ime: RefCell::new(super::ime_text::ImeText::default()),
             fullscreen: RefCell::new(None),
             context_menu: Cell::new(None),
+            chrome: Cell::new(crate::WindowChrome::Native),
+            drag: RefCell::new(Vec::new()),
+            maximize: Cell::new(None),
+            over_maximize: Cell::new(false),
+            nc_tracking: Cell::new(false),
         }
     }
 
@@ -461,7 +477,9 @@ fn keep_on_monitors(hwnd: HWND) {
     }
 }
 
-fn fit_client(hwnd: HWND, width: i32, height: i32, dpi: u32) {
+/// Size `hwnd` so its client area is `width` × `height`: the frame added
+/// around it, less the caption a self-drawn window's client covers.
+fn fit_client(hwnd: HWND, width: i32, height: i32, dpi: u32, chrome: crate::WindowChrome) {
     // SAFETY: plain queries and a resize of a live window we own.
     unsafe {
         let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
@@ -474,6 +492,9 @@ fn fit_client(hwnd: HWND, width: i32, height: i32, dpi: u32) {
             bottom: height,
         };
         if AdjustWindowRectExForDpi(&mut rect, style, has_menu, ex_style, dpi).is_ok() {
+            if chrome == crate::WindowChrome::SelfDrawn {
+                rect.top = 0;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -661,6 +682,7 @@ impl PlatformApp for WinApp {
         self.next_window_id += 1;
 
         let state = Rc::new(WindowState::new(id, self.shared.clone()));
+        state.chrome.set(config.chrome);
         let title = translate::wide(&config.title);
         // The procedure adopts this count at `WM_NCCREATE` and releases it at
         // `WM_NCDESTROY`.
@@ -712,8 +734,13 @@ impl PlatformApp for WinApp {
         // SAFETY: `hwnd` was just created and is live.
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         state.dpi.set(dpi);
+        chrome::frame_changed(&state, hwnd);
+        // A self-drawn caption has no frame for the menu bar: the app draws
+        // it under the caption.
         let menu = self.shared.borrow().menu.clone();
-        if let Some(menu) = menu {
+        if let Some(menu) = menu
+            && config.chrome == crate::WindowChrome::Native
+        {
             menu.attach(hwnd);
         }
         let (w, h) = config.logical_size;
@@ -722,6 +749,7 @@ impl PlatformApp for WinApp {
             translate::to_physical(w, dpi),
             translate::to_physical(h, dpi),
             dpi,
+            config.chrome,
         );
         if config.position.is_some() {
             keep_on_monitors(hwnd);
@@ -868,13 +896,22 @@ impl PlatformApp for WinApp {
         let native = menu::NativeMenu::build(menu).map(Rc::new);
         let windows = self.shared.borrow().windows.clone();
         for state in &windows {
+            if state.chrome.get() != crate::WindowChrome::Native {
+                continue;
+            }
             let hwnd = state.hwnd.get();
             let (w, h) = state.client_size();
             match &native {
                 Some(native) => native.attach(hwnd),
                 None => menu::detach(hwnd),
             }
-            fit_client(hwnd, w as i32, h as i32, state.dpi.get());
+            fit_client(
+                hwnd,
+                w as i32,
+                h as i32,
+                state.dpi.get(),
+                state.chrome.get(),
+            );
         }
         // The previous menu's accelerator table goes with it, after every
         // window has moved to the new bar.
@@ -898,6 +935,18 @@ impl PlatformApp for WinApp {
             (q.badge.clone(), windows)
         };
         shown.set(badge.and_then(|b| b.text(true)).as_deref(), &windows);
+    }
+
+    fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect]) {
+        if let Some(win) = self.windows.iter().find(|w| w.state.id == window) {
+            *win.state.drag.borrow_mut() = regions.to_vec();
+        }
+    }
+
+    fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>) {
+        if let Some(win) = self.windows.iter().find(|w| w.state.id == window) {
+            win.state.maximize.set(region);
+        }
     }
 
     fn update_accessibility(&mut self, window: WindowId, delta: crate::SemanticsDelta) {
@@ -1023,6 +1072,10 @@ impl Window for WinWindow {
 
     fn material(&self) -> WindowMaterial {
         self.material
+    }
+
+    fn shows_menu_bar(&self) -> bool {
+        self.state.chrome.get() == crate::WindowChrome::Native
     }
 
     fn request_redraw(&self) {

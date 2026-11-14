@@ -34,6 +34,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_long, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -65,6 +66,24 @@ const WINDOW: WindowId = WindowId(1);
 pub(super) struct Surface {
     window: *mut ndk::ANativeWindow,
     size: (u32, u32),
+    /// Which surface the activity handed over, counting from 1.
+    serial: u64,
+}
+
+/// The serial of the last surface the activity handed over.
+static SURFACES: AtomicU64 = AtomicU64::new(0);
+/// The serial of the last surface the activity said is destroyed: no frame
+/// is drawn to it or to an earlier one, whether or not the loop has heard.
+static LOST: AtomicU64 = AtomicU64::new(0);
+
+/// The next surface's serial.
+pub(super) fn surface_serial() -> u64 {
+    SURFACES.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// The surface handed over last is destroyed: frames to it stop at once.
+pub(super) fn surface_lost() {
+    LOST.store(SURFACES.load(Ordering::Acquire), Ordering::Release);
 }
 
 // SAFETY: `ANativeWindow` references are thread-safe reference counts; the
@@ -244,19 +263,32 @@ pub(super) fn send(msg: Msg) {
     wake(&inbox);
 }
 
-/// Queue `msg` and wait (at most `timeout`) until the loop has handled it.
-pub(super) fn send_and_wait(msg: Msg, timeout: Duration) {
+/// Queue `msg` and wait (at most `timeout`) until the loop has handled it
+/// and delivered what it raised; whether it did in time (or the loop has
+/// ended).
+pub(super) fn send_and_wait(msg: Msg, timeout: Duration) -> bool {
     let mut inbox = inbox();
     if inbox.done {
-        return;
+        return true;
     }
     inbox.issued += 1;
     let ticket = inbox.issued;
     inbox.msgs.push_back((msg, Some(ticket)));
     wake(&inbox);
-    let _ = HANDLED
+    let (inbox, _) = HANDLED
         .wait_timeout_while(inbox, timeout, |i| i.handled < ticket && !i.done)
         .unwrap_or_else(|e| e.into_inner());
+    inbox.handled >= ticket || inbox.done
+}
+
+/// Wait (at most `timeout`) until the loop thread has ended: the app's
+/// `main` returned, so its teardown ran. Whether it did in time.
+pub(super) fn wait_done(timeout: Duration) -> bool {
+    let inbox = inbox();
+    let (inbox, _) = HANDLED
+        .wait_timeout_while(inbox, timeout, |i| !i.done)
+        .unwrap_or_else(|e| e.into_inner());
+    inbox.done
 }
 
 fn receive() -> Option<(Msg, Option<u64>)> {
@@ -565,7 +597,9 @@ fn frame(vsync_nanos: i64) {
             interval
         };
         l.vsync.set((vsync_nanos, interval));
-        let ready = l.window_open.get() && l.surface.borrow().is_some();
+        let lost = LOST.load(Ordering::Acquire);
+        let ready =
+            l.window_open.get() && l.surface.borrow().as_ref().is_some_and(|s| s.serial > lost);
         if ready && l.redraw.replace(false) {
             // The frame drawn at this vsync shows at the next one.
             let present = vsync_nanos + interval;
@@ -946,7 +980,7 @@ fn attach_access() {
 }
 
 fn apply_surface(surface: Surface) {
-    let size = surface.size;
+    let (size, serial) = (surface.size, surface.serial);
     let same = LOOP.with(|l| {
         l.surface
             .borrow()
@@ -959,6 +993,7 @@ fn apply_surface(surface: Surface) {
         LOOP.with(|l| {
             if let Some(s) = l.surface.borrow_mut().as_mut() {
                 s.size = size;
+                s.serial = serial;
             }
         });
     } else {

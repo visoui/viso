@@ -61,9 +61,10 @@ pub struct WindowConfig {
     /// (a fixed-height title band above a fill body) at build time. `true` — the
     /// default — gives every window a window-centered title with no authoring;
     /// `false` opts out, leaving the app's returned root as the window root
-    /// verbatim (the app draws its own chrome, or relies on the native title
-    /// bar). Orthogonal to `chrome`: `chrome` decides who draws the buttons,
-    /// `caption` decides whether the title band is wrapped at all.
+    /// verbatim (the app draws its own chrome). Only a
+    /// [`SelfDrawn`](WindowChrome::SelfDrawn) window is wrapped: a
+    /// [`Native`](WindowChrome::Native) one keeps the OS title bar, and a
+    /// second band under it would repeat the title.
     pub caption: bool,
     /// The name the window's size, position and maximized or fullscreen
     /// state are kept under across launches: a window opened under a name

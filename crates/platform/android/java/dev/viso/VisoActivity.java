@@ -331,6 +331,14 @@ public class VisoActivity extends Activity
     }
 
     @Override
+    protected void onPause() {
+        // A paused activity takes no input, even where it stays on screen
+        // (multi-window, a dialog over it).
+        nativeFocus(false);
+        super.onPause();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         // Accessibility settings have no change broadcast; re-read them when
@@ -373,11 +381,14 @@ public class VisoActivity extends Activity
         if (gamepads) {
             getSystemService(InputManager.class).unregisterInputDeviceListener(this);
         }
+        // The native side lets this activity go now; a recreated one has
+        // already taken its place.
+        nativeActivityGone(this);
         if (isFinishing()) {
-            // The app ends with its activity: stop the loop, then the process,
-            // so the next launch starts `main` afresh.
+            // The app ends with its activity: the loop stops, `main` tears
+            // down, and the process ends from native code once it has, so the
+            // next launch starts `main` afresh. Does not return.
             nativeDestroy();
-            System.exit(0);
         }
     }
 
@@ -806,7 +817,10 @@ public class VisoActivity extends Activity
     static native void nativeStart(VisoActivity activity, float density, int appearance,
             float fontScale, String locale, String[] launchExtras);
 
+    /** Stops the loop and, once the app has torn down, the process; never returns. */
     static native void nativeDestroy();
+
+    static native void nativeActivityGone(VisoActivity activity);
 
     static native void nativeSurfaceChanged(android.view.Surface surface, int width, int height);
 
@@ -814,6 +828,7 @@ public class VisoActivity extends Activity
 
     static native void nativeRedraw();
 
+    /** A stop waits until the app has suspended and its persisted state is durable. */
     static native void nativeLifecycle(boolean visible);
 
     static native void nativeFocus(boolean focused);

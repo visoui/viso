@@ -988,6 +988,8 @@ pub struct NodeStore {
     /// per caption), so a `Vec<NodeId>` beats a per-node flag column that the
     /// facade would have to sweep the whole arena to read.
     draggable_regions: Vec<NodeId>,
+    /// Cold: the maximize button a self-drawn caption drew, if any.
+    maximize_button: Option<NodeId>,
     /// Cold: the UI tasks handlers spawned, each owned by the node whose
     /// handler spawned it. Empty in the common tree, and then no free or frame
     /// touches it.
@@ -1305,6 +1307,7 @@ impl NodeStore {
         self.control_parts.clear();
         self.focus_scope = None;
         self.draggable_regions.clear();
+        self.maximize_button = None;
         self.tasks.clear();
         self.commits.clear();
         self.structure_hooks.clear();
@@ -3148,6 +3151,21 @@ impl NodeStore {
     #[inline]
     pub fn draggable_regions(&self) -> &[NodeId] {
         &self.draggable_regions
+    }
+
+    /// Note `id` as the maximize button a self-drawn caption drew.
+    pub fn set_maximize_button(&mut self, id: NodeId) {
+        if self.arena.is_live(id) {
+            self.maximize_button = Some(id);
+        }
+    }
+
+    /// The maximize button a self-drawn caption drew, while it lives and
+    /// shows. The facade hands its world box to the platform, which
+    /// hit-tests it as the system's maximize button.
+    pub fn maximize_button(&self) -> Option<NodeId> {
+        self.maximize_button
+            .filter(|&id| self.arena.is_live(id) && !self.concealed(self.arena.slot(id)))
     }
 
     /// The node the pointer is currently over, if any. The router reads this to
@@ -8776,6 +8794,15 @@ impl<'a> BuildCx<'a> {
     /// platform never drives with drag regions (native chrome, headless).
     pub fn register_draggable(&mut self, handle: Handle) -> Handle {
         self.store.push_draggable_region(handle.id);
+        handle
+    }
+
+    /// Declare an already-built node the self-drawn caption's maximize
+    /// button: the platform hit-tests its box as the system's maximize
+    /// button (Windows 11 shows its snap layouts over it), while the node
+    /// still draws it and hears its press.
+    pub fn register_maximize_button(&mut self, handle: Handle) -> Handle {
+        self.store.set_maximize_button(handle.id);
         handle
     }
 

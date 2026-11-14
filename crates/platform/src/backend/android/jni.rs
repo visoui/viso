@@ -12,6 +12,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{BufRead, BufReader};
 use std::os::fd::FromRawFd;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -67,8 +68,10 @@ struct Java {
     vm: Global<*mut JavaVM>,
     methods: Methods,
     /// The live activity, a global reference; replaced when the system
-    /// recreates the activity.
+    /// recreates the activity, null once it is destroyed.
     activity: Mutex<Global<jobject>>,
+    /// Bumped each time `activity` is replaced or let go.
+    generation: AtomicU64,
 }
 
 static JAVA: OnceLock<Java> = OnceLock::new();
@@ -725,6 +728,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
             vm: Global(vm),
             methods,
             activity: Mutex::new(Global(ptr::null_mut())),
+            generation: AtomicU64::new(0),
         });
     }
     JNI_VERSION_1_6
@@ -734,13 +738,18 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
 /// `env` must be the calling thread's environment and `class` the
 /// `VisoActivity` class.
 unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
-    let natives: [(&CStr, &CStr, *mut c_void); 28] = [
+    let natives: [(&CStr, &CStr, *mut c_void); 29] = [
         (
             c"nativeStart",
             c"(Ldev/viso/VisoActivity;FIFLjava/lang/String;[Ljava/lang/String;)V",
             native_start as *mut c_void,
         ),
         (c"nativeDestroy", c"()V", native_destroy as *mut c_void),
+        (
+            c"nativeActivityGone",
+            c"(Ldev/viso/VisoActivity;)V",
+            native_activity_gone as *mut c_void,
+        ),
         (
             c"nativeSurfaceChanged",
             c"(Landroid/view/Surface;II)V",
@@ -868,19 +877,19 @@ extern "system" fn native_start(
     // SAFETY: `extras` is a live `String[]` of names and values, or null.
     let vars = unsafe { read_pairs(env, extras) };
     // SAFETY: `activity` is a live local reference; the global reference
-    // made from it replaces (and deletes) the previous activity's. The
-    // context crates outside the framework read (`ndk-context`) names the
-    // live one: released before the old reference goes, set to the new.
+    // made from it replaces (and deletes) the previous activity's, under the
+    // lock every reader takes.
     unsafe {
         let global = env_call!(env, NewGlobalRef, activity);
         let mut slot = java.activity.lock().unwrap_or_else(|e| e.into_inner());
         if !slot.0.is_null() {
-            ndk_context::release_android_context();
             env_call!(env, DeleteGlobalRef, slot.0);
         }
         slot.0 = global;
-        ndk_context::initialize_android_context(java.vm.0.cast(), global.cast());
+        java.generation.fetch_add(1, Ordering::AcqRel);
     }
+    // SAFETY: as above; `activity` is a live `Context`.
+    unsafe { set_application_context(env, java, activity) };
     let first = LAUNCH
         .set(Launch {
             density: f64::from(density),
@@ -910,8 +919,104 @@ extern "system" fn native_start(
     }
 }
 
+/// The app ends with its activity: the loop closes the window, `main`
+/// returns and tears down (the GPU device, the persisted state, the JNI
+/// attachment), and only then the process ends, without the exit handlers
+/// that would race a thread still tearing down. Never returns.
 extern "system" fn native_destroy(_env: *mut JNIEnv, _class: jclass) {
     send_and_wait(Msg::Destroy, Duration::from_secs(2));
+    if !super::wait_done(Duration::from_secs(3)) {
+        log_warning("the app did not finish its teardown in time");
+    }
+    exit(0);
+}
+
+/// `activity` is destroyed: the slot lets it go now, not at the next start,
+/// unless a recreated activity already took the slot.
+extern "system" fn native_activity_gone(env: *mut JNIEnv, _class: jclass, activity: jobject) {
+    let Some(java) = JAVA.get() else { return };
+    let mut slot = java.activity.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: `env` is this thread's environment, `activity` a live local
+    // reference and the slot a live global one, deleted under the lock.
+    unsafe {
+        if !slot.0.is_null() && env_call!(env, IsSameObject, slot.0, activity) {
+            env_call!(env, DeleteGlobalRef, slot.0);
+            slot.0 = ptr::null_mut();
+            java.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Hand `ndk-context` the VM and the Application context of `activity`, the
+/// first time: a global reference kept for the process and never released,
+/// so a library on any thread may copy the raw context and keep it. The
+/// Activity, which recreation replaces, is reached through
+/// [`viso_android_activity`] instead.
+///
+/// # Safety
+/// `env` is the calling thread's environment and `activity` a live
+/// `Context`.
+unsafe fn set_application_context(env: *mut JNIEnv, java: &Java, activity: jobject) {
+    static SET: OnceLock<()> = OnceLock::new();
+    if SET.get().is_some() {
+        return;
+    }
+    // SAFETY: the caller's contract; the method is `Context`'s.
+    unsafe {
+        let class = env_call!(env, GetObjectClass, activity);
+        let method = env_call!(
+            env,
+            GetMethodID,
+            class,
+            c"getApplicationContext".as_ptr(),
+            c"()Landroid/content/Context;".as_ptr()
+        );
+        env_call!(env, DeleteLocalRef, class);
+        if !check(env) || method.is_null() {
+            return;
+        }
+        let app = env_call!(env, CallObjectMethodA, activity, method, ptr::null());
+        if !check(env) || app.is_null() {
+            return;
+        }
+        let global = env_call!(env, NewGlobalRef, app);
+        env_call!(env, DeleteLocalRef, app);
+        if SET.set(()).is_ok() {
+            ndk_context::initialize_android_context(java.vm.0.cast(), global.cast());
+        }
+    }
+}
+
+/// A local reference of the calling thread to the activity shown now, or
+/// null: what a library outside the framework calls to reach the Activity
+/// (`viso_android_env::with_activity`). The reference keeps the activity
+/// alive for the caller even if it is replaced meanwhile.
+///
+/// # Safety
+/// `env` is the calling thread's attached `JNIEnv`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn viso_android_activity(env: *mut JNIEnv) -> jobject {
+    let Some(java) = JAVA.get() else {
+        return ptr::null_mut();
+    };
+    if env.is_null() {
+        return ptr::null_mut();
+    }
+    let slot = java.activity.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.0.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: the caller's contract; the global reference is live while the
+    // lock is held.
+    unsafe { env_call!(env, NewLocalRef, slot.0) }
+}
+
+/// How many times the activity has been replaced or let go: a library
+/// caching something of one activity drops it when this moves.
+#[unsafe(no_mangle)]
+pub extern "C" fn viso_android_activity_generation() -> u64 {
+    JAVA.get()
+        .map_or(0, |java| java.generation.load(Ordering::Acquire))
 }
 
 extern "system" fn native_surface_changed(
@@ -928,19 +1033,38 @@ extern "system" fn native_surface_changed(
         return;
     }
     let size = (width.max(0) as u32, height.max(0) as u32);
-    send(Msg::Surface(Surface { window, size }));
+    let serial = super::surface_serial();
+    send(Msg::Surface(Surface {
+        window,
+        size,
+        serial,
+    }));
 }
 
+/// The surface goes once the loop has given up its swapchain. Past the
+/// deadline the surface is marked lost first, so the loop never presents to
+/// it: the queued loss is still handled, and the window it holds a
+/// reference to stays valid memory, refusing the frames.
 extern "system" fn native_surface_destroyed(_env: *mut JNIEnv, _class: jclass) {
-    send_and_wait(Msg::SurfaceDestroyed, Duration::from_secs(2));
+    super::surface_lost();
+    if !send_and_wait(Msg::SurfaceDestroyed, Duration::from_secs(2)) {
+        log_warning("the surface went before the loop let it go");
+    }
 }
 
 extern "system" fn native_redraw(_env: *mut JNIEnv, _class: jclass) {
     send(Msg::Redraw);
 }
 
+/// The activity starts or stops. A stop waits until the app heard it and
+/// made its persisted state durable: the last save point the system
+/// guarantees.
 extern "system" fn native_lifecycle(_env: *mut JNIEnv, _class: jclass, visible: jboolean) {
-    send(Msg::Visible(visible));
+    if visible {
+        send(Msg::Visible(true));
+    } else if !send_and_wait(Msg::Visible(false), Duration::from_secs(2)) {
+        log_warning("the app did not finish suspending in time");
+    }
 }
 
 extern "system" fn native_focus(_env: *mut JNIEnv, _class: jclass, focused: jboolean) {

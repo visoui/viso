@@ -179,6 +179,12 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_draggable_regions(window, regions);
     }
 
+    /// Declare where `window`'s self-drawn caption draws its maximize button
+    /// (see [`PlatformApp::set_maximize_region`]). Cold path.
+    pub fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>) {
+        self.app.set_maximize_region(window, region);
+    }
+
     /// Publish a semantics delta for `window` to the OS bridge. A no-op on
     /// backends without one. Called only while an assistive technology
     /// listens.
@@ -254,6 +260,12 @@ impl<'a> RuntimeCx<'a> {
     /// caption can decide at build time whether to yield to the OS overlay.
     pub fn window_chrome_geom(&self, window: WindowId) -> Option<LogicalRect> {
         self.app.window(window).and_then(|w| w.chrome_geom())
+    }
+
+    /// Whether the app's menu bar shows natively for `window`: the backend
+    /// has menus and the window keeps the frame they sit in.
+    pub fn window_shows_menu_bar(&self, window: WindowId) -> bool {
+        self.app.capabilities().menus && self.app.window(window).is_none_or(|w| w.shows_menu_bar())
     }
 
     /// The material the compositor shows behind `window`: none when the

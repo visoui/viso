@@ -30,11 +30,13 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_REQUEST, WM_IME_SETCONTEXT,
     WM_IME_STARTCOMPOSITION, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_POINTERCAPTURECHANGED,
-    WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED,
-    WM_TIMER, WM_UNICHAR, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RENDERALLFORMATS,
+    WM_RENDERFORMAT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_TIMER, WM_UNICHAR, WM_XBUTTONDOWN,
+    WM_XBUTTONUP,
 };
 
 use super::translate::{self, MenuAction};
@@ -142,6 +144,10 @@ fn handle(
         return Some(LRESULT(0));
     }
     match msg {
+        WM_NCCALCSIZE => super::chrome::calc_size(state, hwnd, wparam, lparam),
+        WM_NCHITTEST => super::chrome::hit_test(state, hwnd, wparam, lparam),
+        WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP
+        | WM_NCLBUTTONDBLCLK => super::chrome::nc_mouse(state, hwnd, msg, wparam, lparam),
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
             // SAFETY: validating our own live window's update region.
@@ -573,7 +579,13 @@ fn track_leave(state: &WindowState, hwnd: HWND) {
     }
 }
 
-fn mouse(state: &WindowState, x: i32, y: i32, buttons: PointerButtons, phase: PointerPhase) {
+pub(super) fn mouse(
+    state: &WindowState,
+    x: i32,
+    y: i32,
+    buttons: PointerButtons,
+    phase: PointerPhase,
+) {
     let (x, y) = state.logical_point(x, y);
     state.last_mouse.set((x, y));
     state.push(RawEvent::Pointer(RawPointer::mouse(
@@ -588,7 +600,14 @@ fn mouse(state: &WindowState, x: i32, y: i32, buttons: PointerButtons, phase: Po
 
 /// A press captures the mouse so the release arrives even outside the
 /// window; the last release lets it go.
-fn button(state: &WindowState, hwnd: HWND, x: i32, y: i32, b: PointerButtons, down: bool) {
+pub(super) fn button(
+    state: &WindowState,
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    b: PointerButtons,
+    down: bool,
+) {
     let before = state.buttons.get();
     if down {
         let after = PointerButtons(before.0 | b.0);

@@ -72,6 +72,7 @@ impl WindowState {
             dpi: 1.0,
             chrome_buttons: None,
             draggable_cache: Vec::new(),
+            maximize_cache: None,
             chrome: WindowChrome::Native,
             see_through: false,
             system_appearance: viso_platform::Appearance::default(),
@@ -1535,6 +1536,19 @@ impl WindowState {
         }
     }
 
+    /// The box of the caption's maximize button, when it moved since the
+    /// platform last heard: `Some(None)` once it is gone.
+    pub(crate) fn maximize_region_changed(&mut self) -> Option<Option<LogicalRect>> {
+        let next = self.store.maximize_button().map(|id| {
+            let b = self.store.world(id);
+            LogicalRect::new(b.x as f64, b.y as f64, b.w as f64, b.h as f64)
+        });
+        (next != self.maximize_cache).then(|| {
+            self.maximize_cache = next;
+            next
+        })
+    }
+
     pub(crate) fn draggable_regions_changed(&mut self) -> bool {
         let regions = self.store.draggable_regions();
         // Fast exit shared by every window without a self-drawn caption: nothing
@@ -1778,7 +1792,7 @@ pub(crate) fn drawn_menu_bar(
     window: WindowId,
     caption: bool,
 ) -> Option<viso_widgets::MenuBar> {
-    if super::PANEL_ONLY || !caption || cx.capabilities().menus {
+    if super::PANEL_ONLY || !caption || cx.window_shows_menu_bar(window) {
         return None;
     }
     app_menu::bar(menu?, window, picks)

@@ -232,6 +232,8 @@ pub(crate) struct WindowState {
     /// nothing (the back-channel is a cold path). Empty until a
     /// caption first lays out; a window with no caption never fills it.
     pub(crate) draggable_cache: Vec<LogicalRect>,
+    /// The caption's maximize button box the platform last heard.
+    pub(crate) maximize_cache: Option<LogicalRect>,
     /// Who draws this window's chrome, known when the window opens (from its
     /// `WindowConfig`). Seeded into every (re)build's [`ChromeContext`] so a
     /// caption widget can decide whether self-drawn min/max/close buttons are

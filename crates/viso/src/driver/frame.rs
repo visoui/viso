@@ -97,7 +97,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         let ui_chrome = cfg.chrome;
         let title = cfg.title.clone();
         let framed = !PANEL_ONLY && cx.framed_windows();
-        let caption = cfg.caption && framed;
+        // A native title bar is the caption: none is drawn under it.
+        let caption = cfg.caption && framed && cfg.chrome == viso_ui::WindowChrome::SelfDrawn;
         let bar = drawn_menu_bar(self.app_menu.as_ref(), &self.menu_picks, cx, id, caption);
         let app = self.app.as_mut();
         // Read the native traffic-light box the instant the window exists, so the
@@ -1696,7 +1697,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // in the default caption band, exactly as the launch path does.
                     let title = req.config.title.clone();
                     let framed = !PANEL_ONLY && cx.framed_windows();
-                    let caption = req.config.caption && framed;
+                    let caption = req.config.caption
+                        && framed
+                        && req.config.chrome == viso_ui::WindowChrome::SelfDrawn;
                     let build = req.build;
                     let id_slot = req.id_slot;
                     if let Ok(id) = cx.create_window(config) {
@@ -1885,6 +1888,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // back-channel entirely.
                     if ws.draggable_regions_changed() {
                         cx.set_draggable_regions(ws.window, &ws.draggable_cache);
+                    }
+                    if let Some(region) = ws.maximize_region_changed() {
+                        cx.set_maximize_region(ws.window, region);
                     }
                     ws.update_field_marks(cx.frame_now());
                     // Tell the platform where text entry is, so an IME candidate
