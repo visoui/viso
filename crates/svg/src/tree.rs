@@ -590,4 +590,16 @@ impl Tree {
         let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
         Tree::parse(std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?)
     }
+
+    /// [`from_data`](Self::from_data) spending `budget`, left with what it
+    /// did not spend: a document nested in another shares its budget.
+    pub(crate) fn from_data_within(
+        data: &[u8],
+        budget: &mut crate::convert::Budget,
+    ) -> Result<Tree, ParseError> {
+        let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+        let text = std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?;
+        let sd = crate::style::StyledDoc::new(crate::xml::parse(text)?);
+        crate::convert::convert_doc_within(&sd, budget)
+    }
 }

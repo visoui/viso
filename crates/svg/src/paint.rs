@@ -187,7 +187,7 @@ pub(crate) fn pattern(
     let content = *chain
         .iter()
         .find(|&&n| c.sd.doc.element_children(n).next().is_some())?;
-    if c.stack.contains(&content) {
+    if !c.can_expand(content) {
         return None;
     }
     let obb_units = chain_attr(c, &chain, "patternUnits") != Some("userSpaceOnUse");

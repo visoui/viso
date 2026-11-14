@@ -1911,15 +1911,17 @@ impl StrokeAlign {
     }
 }
 
-/// The maximum number of dash on/off lengths carried inline.
-pub const DASH_SEGMENTS_MAX: usize = 4;
+/// The maximum number of dash on/off lengths carried inline: an odd list of
+/// up to four repeated twice fits.
+pub const DASH_SEGMENTS_MAX: usize = 8;
 
 /// A dash pattern: alternating on/off run lengths (in points) that the
 /// stroke is chopped into, plus a phase offset.
 ///
 /// Lengths are kept inline (up to [`DASH_SEGMENTS_MAX`]) so [`Stroke`] stays
 /// `Copy`; `len` is how many of `segments` are used (`1..=DASH_SEGMENTS_MAX`).
-/// A single-entry pattern is treated as `[on, on]`.
+/// An odd-length list dashes as itself twice, so `[a]` is `[a, a]` and
+/// `[a, b, c]` is `[a, b, c, a, b, c]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DashPattern {
     /// On/off run lengths; the first is an "on" run.
@@ -1931,12 +1933,16 @@ pub struct DashPattern {
 }
 
 impl DashPattern {
-    /// Build a dash pattern from a slice of run lengths (clamped to
-    /// [`DASH_SEGMENTS_MAX`]) and a phase offset.
+    /// Build a dash pattern from a slice of run lengths and a phase offset.
+    ///
+    /// A list longer than [`DASH_SEGMENTS_MAX`] keeps one pass of the shortest
+    /// list it repeats when that fits, which dashes the same; otherwise it
+    /// keeps its first [`DASH_SEGMENTS_MAX`] lengths, whole on/off pairs.
     pub fn new(lengths: &[f32], offset: f32) -> Self {
+        let lengths = fit_dash(lengths, DASH_SEGMENTS_MAX);
         let mut segments = [0.0; DASH_SEGMENTS_MAX];
-        let len = lengths.len().min(DASH_SEGMENTS_MAX);
-        segments[..len].copy_from_slice(&lengths[..len]);
+        let len = lengths.len();
+        segments[..len].copy_from_slice(lengths);
         DashPattern {
             segments,
             len: len as u8,
@@ -1948,6 +1954,20 @@ impl DashPattern {
     fn runs(&self) -> &[f32] {
         &self.segments[..self.len as usize]
     }
+}
+
+/// The lengths of `lengths` a pattern of at most `max` entries keeps: all of
+/// them when they fit; else one pass of the shortest list they repeat, when it
+/// fits (an odd pass dashes as itself twice, so the pattern is unchanged); else
+/// the longest prefix of whole on/off pairs.
+fn fit_dash(lengths: &[f32], max: usize) -> &[f32] {
+    let n = lengths.len();
+    if n <= max {
+        return lengths;
+    }
+    let pass = (1..=max)
+        .find(|&p| n.is_multiple_of(p) && lengths[p..].iter().zip(lengths).all(|(a, b)| a == b));
+    &lengths[..pass.unwrap_or(max & !1)]
 }
 
 /// A stroke (outline) applied to a [`Path`].
@@ -3504,18 +3524,20 @@ fn dash_runs(ring: &[Point], closed: bool, dash: &DashPattern) -> Vec<Vec<Point>
     }
 
     // Phase within the pattern; `on` tracks whether the current run paints.
-    let mut phase = dash.offset.rem_euclid(period);
+    // An odd list swaps on and off each pass, so its phase spans two passes.
+    let laps = 1 + runs.len() % 2;
+    let mut phase = dash.offset.rem_euclid(period * laps as f32);
     let (mut idx, mut on) = {
         let mut acc = 0.0;
         let mut i = 0;
         let mut painting = true;
-        while acc + runs[i] <= phase && i + 1 < runs.len() {
-            acc += runs[i];
+        while acc + runs[i % runs.len()] <= phase && i + 1 < runs.len() * laps {
+            acc += runs[i % runs.len()];
             i += 1;
             painting = !painting;
         }
         phase -= acc;
-        (i, painting)
+        (i % runs.len(), painting)
     };
     let mut remaining = runs[idx] - phase;
 
@@ -4964,6 +4986,38 @@ mod tests {
             ..Stroke::new(2.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
         });
         assert_ne!(a.geometry_fingerprint(), b.geometry_fingerprint());
+    }
+
+    #[test]
+    fn a_dash_list_past_capacity_keeps_whole_passes() {
+        // SVG's doubled `5 3 2` fits whole.
+        let six = [5.0, 3.0, 2.0, 5.0, 3.0, 2.0];
+        assert_eq!(DashPattern::new(&six, 0.0).runs(), &six);
+        // A doubled odd list too long to fit keeps one pass, which dashes the
+        // same: from 17 into the 30 of `1 2 3 4 5 1 2 3 4 5`.
+        let ten = [1.0, 2.0, 3.0, 4.0, 5.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let folded = DashPattern::new(&ten, 17.0);
+        assert_eq!(folded.runs(), &ten[..5]);
+        let line = [Point::new(0.0, 0.0), Point::new(40.0, 0.0)];
+        let spans: Vec<(f32, f32)> = dash_runs(&line, false, &folded)
+            .iter()
+            .map(|run| (run[0].x, run[run.len() - 1].x))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (0.0, 1.0),
+                (4.0, 8.0),
+                (13.0, 14.0),
+                (16.0, 19.0),
+                (23.0, 28.0),
+                (29.0, 31.0),
+                (34.0, 38.0)
+            ]
+        );
+        // A list repeating nothing shorter keeps whole on/off pairs.
+        let distinct: Vec<f32> = (1..=10).map(|n| n as f32).collect();
+        assert_eq!(DashPattern::new(&distinct, 0.0).runs(), &distinct[..8]);
     }
 
     #[test]

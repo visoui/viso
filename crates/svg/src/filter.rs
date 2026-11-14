@@ -386,7 +386,7 @@ fn url_filter(
             primitives: Vec::new(),
         });
     };
-    if c.stack.contains(&content) {
+    if !c.can_expand(content) {
         return None;
     }
     c.stack.push(content);
@@ -713,7 +713,7 @@ fn convolve(c: &Converter, k: NodeId, input: &dyn Fn(&str) -> FilterInput) -> Fi
         .attr(k, "kernelMatrix")
         .map(syntax::parse_number_list)
         .unwrap_or_default();
-    if kernel.len() != (ox * oy) as usize {
+    if ox.checked_mul(oy).map(|n| n as usize) != Some(kernel.len()) {
         return FilterKind::Empty;
     }
     let sum: f32 = kernel.iter().sum();
@@ -795,7 +795,7 @@ fn fe_image(c: &mut Converter, k: NodeId, st: &State) -> FilterKind {
         let Some(target) = c.sd.by_id(id) else {
             return FilterKind::Empty;
         };
-        if c.stack.contains(&target) {
+        if !c.can_expand(target) {
             return FilterKind::Empty;
         }
         let parent_style = match c.sd.doc.nodes[target].parent {

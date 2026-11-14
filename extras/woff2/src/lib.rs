@@ -25,6 +25,9 @@ const ONE_MORE_BYTE_CODE1: u8 = 255;
 const ONE_MORE_BYTE_CODE2: u8 = 254;
 const WORD_CODE: u8 = 253;
 
+/// The most table bytes a file may decompress to.
+const MAX_FONT_DATA: usize = 128 << 20;
+
 /// Decompress a WOFF2 file into the equivalent sfnt (TTF/OTF) bytes.
 ///
 /// Returns `None` if `data` is not a WOFF2 file, uses an unsupported feature
@@ -64,8 +67,16 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     }
 
     // ── Compressed font data: one brotli stream over all table data ──
+    // It holds the tables back to back; nothing past them is decompressed.
+    let mut tables_len = 0usize;
+    for e in &entries {
+        tables_len = tables_len.checked_add(e.transform_length.unwrap_or(e.orig_length) as usize)?;
+    }
+    if tables_len > MAX_FONT_DATA {
+        return None;
+    }
     let compressed = r.read_bytes(total_compressed_size)?;
-    let font_data = brotli_decompress(compressed)?;
+    let font_data = brotli_decompress(compressed, tables_len)?;
 
     // Slice the decompressed stream into per-table byte ranges, in directory
     // order (the stream stores tables back-to-back with no padding).
@@ -394,7 +405,13 @@ fn reconstruct_glyf(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         for _ in 0..n_contours {
             let p = read_255u16(&mut np)? as usize;
             total_points += p;
-            end_pts.push(total_points as u16 - 1);
+            // The last point's index, `0xFFFF` before any point; a glyph
+            // past 65536 points is malformed.
+            let end = match total_points {
+                0 => u16::MAX,
+                n => u16::try_from(n - 1).ok()?,
+            };
+            end_pts.push(end);
         }
 
         // Decode flags + coordinates (flagStream + glyphStream) into a standard
@@ -438,8 +455,9 @@ fn reconstruct_glyf(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut loca = Vec::new();
     if index_format == 0 {
         for off in &loca_offsets {
-            // short loca stores offset/2.
-            loca.extend_from_slice(&((off / 2) as u16).to_be_bytes());
+            // short loca stores offset/2; a glyf past its reach is refused.
+            let half = u16::try_from(off / 2).ok()?;
+            loca.extend_from_slice(&half.to_be_bytes());
         }
     } else {
         for off in &loca_offsets {
@@ -673,10 +691,11 @@ fn table_checksum(data: &[u8]) -> u32 {
     sum
 }
 
-/// Decompress a raw brotli stream to a `Vec<u8>`.
-fn brotli_decompress(input: &[u8]) -> Option<Vec<u8>> {
+/// Decompress a raw brotli stream to a `Vec<u8>`, at most its first
+/// `limit` bytes.
+fn brotli_decompress(input: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let mut dec = brotli_decompressor::Decompressor::new(input, 4096);
+    let mut dec = brotli_decompressor::Decompressor::new(input, 4096).take(limit as u64);
     dec.read_to_end(&mut out).ok()?;
     Some(out)
 }
@@ -825,6 +844,57 @@ mod tests {
         for info in out.glyph_infos() {
             assert_ne!(info.glyph_id, 0, "no glyph should shape to .notdef");
         }
+    }
+
+    /// A transformed `glyf` of one simple glyph whose contours hold `points`
+    /// points each, every point a unit above the last, its loca in
+    /// `index_format`.
+    fn transformed_glyf(points: &[u16], index_format: u16) -> Vec<u8> {
+        let n_contour = (points.len() as i16).to_be_bytes();
+        let mut n_points = Vec::new();
+        for &p in points {
+            n_points.extend_from_slice(&[WORD_CODE, (p >> 8) as u8, p as u8]);
+        }
+        let total: usize = points.iter().map(|&p| usize::from(p)).sum();
+        // Triplet 1: no x delta, a one-byte positive y delta.
+        let flags = vec![1u8; total];
+        let mut glyphs = vec![1u8; total];
+        // No instructions.
+        glyphs.push(0);
+        // The bbox bitmap: no explicit bbox.
+        let bbox = [0u8];
+        let streams: [&[u8]; 7] = [&n_contour, &n_points, &flags, &glyphs, &[], &bbox, &[]];
+        let mut out = Vec::new();
+        for field in [0u16, 0, 1, index_format] {
+            out.extend_from_slice(&field.to_be_bytes());
+        }
+        for stream in streams {
+            out.extend_from_slice(&(stream.len() as u32).to_be_bytes());
+        }
+        for stream in streams {
+            out.extend_from_slice(stream);
+        }
+        out
+    }
+
+    #[test]
+    fn a_contour_without_points_ends_before_the_first_point() {
+        let (glyf, _) = reconstruct_glyf(&transformed_glyf(&[0], 1)).expect("reconstructs");
+        // numberOfContours and the bbox, then the one endpoint.
+        assert_eq!(glyf[10..12], [0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn a_glyph_past_65536_points_is_refused() {
+        assert!(reconstruct_glyf(&transformed_glyf(&[65535, 1], 1)).is_some());
+        assert!(reconstruct_glyf(&transformed_glyf(&[65535, 2], 1)).is_none());
+    }
+
+    #[test]
+    fn a_glyf_past_the_short_loca_reach_is_refused() {
+        // 65536 points of two bytes each pass 131070 bytes.
+        assert!(reconstruct_glyf(&transformed_glyf(&[65535, 1], 0)).is_none());
+        assert!(reconstruct_glyf(&transformed_glyf(&[65535, 1], 1)).is_some());
     }
 
     #[test]

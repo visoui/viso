@@ -9,6 +9,10 @@
 //!   Apple-Silicon UMA this avoids explicit-flush bookkeeping. A write into a
 //!   buffer a frame in flight still reads is staged in a shared upload buffer
 //!   and blitted in ahead of the next pass, so the CPU never waits for it.
+//! - **Color textures use `StorageModePrivate`**: every CPU write is staged
+//!   the same way and blitted in ahead of the next pass, in the order made,
+//!   so a frame in flight keeps sampling the texels it was encoded against.
+//!   A fresh texture is cleared to zero; read-back blits into a shared buffer.
 //! - **No `MTLVertexDescriptor`.** The Quad vertex shader generates the four
 //!   corner positions from `vertex_id` and reads per-instance data from a raw
 //!   buffer bound at index 1 (the same convention as the RHI's `DrawCommand`).
@@ -41,11 +45,11 @@ use objc2_metal::{
     MTLCommandQueue, MTLCompareFunction, MTLCompileOptions, MTLComputeCommandEncoder,
     MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor,
     MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction,
-    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter,
-    MTLSamplerMipFilter, MTLSamplerState, MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport, MTLWinding,
+    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSamplerAddressMode,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
+    MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLViewport, MTLWinding,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
@@ -91,19 +95,45 @@ fn instances_end(offset: usize, stride: Option<usize>, count: u32) -> usize {
 struct Staging {
     buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
     len: usize,
-    /// The latest epoch whose copies read it.
-    epoch: Cell<u64>,
+    /// The latest epoch whose copies read it; `None` once a wait saw every
+    /// command before it complete.
+    epoch: Cell<Option<u64>>,
+}
+
+impl Staging {
+    /// Whether no command the GPU may still run reads it, the frames up to
+    /// `done` finished.
+    fn free(&self, done: u64) -> bool {
+        self.epoch.get().is_none_or(|epoch| epoch < done)
+    }
 }
 
 /// A staged write: `len` bytes from staging buffer `staging` at `from`, to
-/// be copied into buffer `id` at `to` before the next pass.
+/// be copied into `to` before the next pass.
 struct StagedCopy {
     staging: usize,
     from: usize,
-    id: BufferId,
-    dst: Retained<ProtocolObject<dyn MTLBuffer>>,
-    to: usize,
     len: usize,
+    to: CopyTo,
+}
+
+/// Where a staged write lands.
+enum CopyTo {
+    /// Buffer `id` at byte `offset`.
+    Buffer {
+        id: BufferId,
+        dst: Retained<ProtocolObject<dyn MTLBuffer>>,
+        offset: usize,
+    },
+    /// The `size` texels at `origin` of mip `level` of `dst`, read from rows
+    /// `pitch` bytes apart.
+    Texture {
+        dst: Retained<ProtocolObject<dyn MTLTexture>>,
+        level: usize,
+        origin: MTLOrigin,
+        size: MTLSize,
+        pitch: usize,
+    },
 }
 
 /// The smallest staging buffer made.
@@ -111,6 +141,13 @@ const STAGING_MIN: usize = 256 * 1024;
 
 /// The largest staging buffer kept once no frame reads it.
 const STAGING_KEEP: usize = 4 * 1024 * 1024;
+
+/// The most bytes of staging buffers kept once no frame reads them.
+const STAGING_IDLE: usize = 8 * 1024 * 1024;
+
+/// The bytes of the zeroed buffer a fresh sampled texture is cleared from,
+/// a strip of rows at a time: two rows of the widest texture at least.
+const ZEROS: usize = 1024 * 1024;
 
 /// A GPU texture: the `MTLTexture` plus its format (to compute the row stride
 /// on `write_texture`), and the IOSurface it samples when imported.
@@ -349,12 +386,15 @@ pub struct MetalBackend {
     /// The command buffer the current frame's passes encode into, committed
     /// with its present: one submission a frame rather than one a pass.
     open: RefCell<Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>>,
-    /// Upload buffers for writes into buffers a frame in flight reads.
+    /// Upload buffers for every texture write, and for writes into buffers a
+    /// frame in flight reads.
     staging: Vec<Staging>,
     /// The staging buffer the current writes fill, and how far.
     staging_at: Cell<Option<(usize, usize)>>,
     /// The staged writes not yet encoded, in the order they were made.
     copies: RefCell<Vec<StagedCopy>>,
+    /// [`ZEROS`] zero bytes, made on the first sampled texture cleared.
+    zeros: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
@@ -449,6 +489,7 @@ impl MetalBackend {
             staging: Vec::new(),
             staging_at: Cell::new(None),
             copies: RefCell::new(Vec::new()),
+            zeros: None,
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
                 slots: Default::default(),
@@ -491,26 +532,31 @@ impl MetalBackend {
         }
     }
 
-    /// Copy `bytes` into a staging buffer and note the copy into buffer
-    /// `id` at `offset`, for the next pass to encode first. A buffer a
-    /// frame in flight reads is so written without waiting for the frame.
-    fn stage(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
+    /// Room for `len` bytes in a staging buffer no command the GPU may run
+    /// reads: the buffer and the offset, a multiple of 16, the bytes start at.
+    fn staging_room(&mut self, len: usize) -> (usize, usize) {
         let epoch = self.current_epoch.0;
         let done = self.completed.load(Ordering::Acquire);
-        let len = bytes.len();
         let fits = |s: &Staging, at: usize| at + len <= s.len;
         let (staging, from) = match self.staging_at.get() {
             Some((s, at)) if fits(&self.staging[s], at) => (s, at),
             _ => {
+                self.trim_staging();
                 let copies = self.copies.get_mut();
                 let free = (0..self.staging.len()).find(|&s| {
                     let st = &self.staging[s];
-                    st.epoch.get() < done && fits(st, 0) && !copies.iter().any(|c| c.staging == s)
+                    st.free(done) && fits(st, 0) && !copies.iter().any(|c| c.staging == s)
                 });
                 let s = match free {
                     Some(s) => s,
                     None => {
-                        let size = (len * 2).max(STAGING_MIN).next_power_of_two();
+                        // One larger than is kept is let go once read: it
+                        // holds this write alone.
+                        let size = if len > STAGING_KEEP {
+                            len
+                        } else {
+                            (len * 2).max(STAGING_MIN).next_power_of_two()
+                        };
                         let buffer = self
                             .device
                             .newBufferWithLength_options(
@@ -521,7 +567,7 @@ impl MetalBackend {
                         self.staging.push(Staging {
                             buffer,
                             len: size,
-                            epoch: Cell::new(0),
+                            epoch: Cell::new(None),
                         });
                         self.staging.len() - 1
                     }
@@ -529,18 +575,59 @@ impl MetalBackend {
                 (s, 0)
             }
         };
-        let st = &self.staging[staging];
-        st.epoch.set(epoch);
-        // SAFETY: a shared-storage buffer's bytes are CPU-visible through
-        // `contents()`; `from + len` lies within it (checked by `fits`), and
-        // no frame reads this region: it was free, or past what this frame
-        // staged so far.
-        unsafe {
-            let base = st.buffer.contents().as_ptr() as *mut u8;
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(from), len);
-        }
+        self.staging[staging].epoch.set(Some(epoch));
         self.staging_at
             .set(Some((staging, (from + len).next_multiple_of(16))));
+        (staging, from)
+    }
+
+    /// The `len` bytes at `from` of staging buffer `staging`, for the CPU to
+    /// fill.
+    fn staging_bytes(&mut self, staging: usize, from: usize, len: usize) -> &mut [u8] {
+        let st = &self.staging[staging];
+        debug_assert!(from + len <= st.len);
+        // SAFETY: a shared-storage buffer's bytes are CPU-visible through
+        // `contents()`; `from + len` lies within it (checked by
+        // `staging_room`), and no command reads this region: it was free, or
+        // past what this frame staged so far. The slice borrows `self`
+        // mutably, so no other view of the bytes outlives it.
+        unsafe {
+            let base = st.buffer.contents().as_ptr().cast::<u8>();
+            core::slice::from_raw_parts_mut(base.add(from), len)
+        }
+    }
+
+    /// Let go of the staging buffers no command reads past what is worth
+    /// keeping: each larger than [`STAGING_KEEP`], and the rest past
+    /// [`STAGING_IDLE`] bytes. Nothing goes while a staged write is pending:
+    /// its copy names its staging buffer by index.
+    fn trim_staging(&mut self) {
+        if !self.copies.get_mut().is_empty() {
+            return;
+        }
+        let done = self.completed.load(Ordering::Acquire);
+        let mut idle = 0;
+        self.staging.retain(|s| {
+            if !s.free(done) {
+                return true;
+            }
+            if s.len > STAGING_KEEP {
+                return false;
+            }
+            idle += s.len;
+            idle <= STAGING_IDLE
+        });
+    }
+
+    /// Copy `bytes` into a staging buffer and note the copy into buffer
+    /// `id` at `offset`, for the next pass to encode first. A buffer a
+    /// frame in flight reads is so written without waiting for the frame.
+    fn stage(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
+        let len = bytes.len();
+        let (staging, from) = self.staging_room(len);
+        self.staging_bytes(staging, from, len)
+            .copy_from_slice(bytes);
+        let epoch = self.current_epoch.0;
         let dst = self.buffer(id);
         self.reach(dst, offset + len);
         dst.read_at.set(epoch);
@@ -549,10 +636,58 @@ impl MetalBackend {
         self.copies.get_mut().push(StagedCopy {
             staging,
             from,
-            id,
-            dst,
-            to: offset,
             len,
+            to: CopyTo::Buffer { id, dst, offset },
+        });
+    }
+
+    /// Copy the `w × h` region at `(x, y)` that `bytes` hold, in rows
+    /// `stride` bytes apart, into a staging buffer and note its copy into mip
+    /// `level` of `texture`, for the next pass to encode first: behind every
+    /// draw encoded before it, which keeps sampling the texels it was encoded
+    /// against, and ahead of every draw after.
+    fn stage_texture(
+        &mut self,
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        format: TextureFormat,
+        level: usize,
+        (x, y, w, h): (u32, u32, u32, u32),
+        stride: usize,
+        bytes: &[u8],
+    ) {
+        let row = format.row_bytes(w);
+        let rows = format.block_rows(h) as usize;
+        // A blit reads rows a whole number of words apart.
+        let pitch = row.next_multiple_of(4);
+        let len = pitch * rows;
+        let (staging, from) = self.staging_room(len);
+        let dst = self.staging_bytes(staging, from, len);
+        if pitch == stride {
+            dst.copy_from_slice(&bytes[..len]);
+        } else {
+            for (r, out) in dst.chunks_exact_mut(pitch).enumerate() {
+                out[..row].copy_from_slice(&bytes[r * stride..r * stride + row]);
+            }
+        }
+        self.copies.get_mut().push(StagedCopy {
+            staging,
+            from,
+            len,
+            to: CopyTo::Texture {
+                dst: texture,
+                level,
+                origin: MTLOrigin {
+                    x: x as usize,
+                    y: y as usize,
+                    z: 0,
+                },
+                size: MTLSize {
+                    width: w as usize,
+                    height: h as usize,
+                    depth: 1,
+                },
+                pitch,
+            },
         });
     }
 
@@ -564,7 +699,9 @@ impl MetalBackend {
         if !buf.used.get() {
             return false;
         }
-        if self.copies.borrow().iter().any(|c| c.id == id) {
+        let staged =
+            |c: &StagedCopy| matches!(c.to, CopyTo::Buffer { id: target, .. } if target == id);
+        if self.copies.borrow().iter().any(staged) {
             return true;
         }
         let at = buf.read_at.get();
@@ -600,21 +737,54 @@ impl MetalBackend {
         let epoch = self.current_epoch.0;
         self.staging_at.set(None);
         for c in copies.drain(..) {
-            self.staging[c.staging].epoch.set(epoch);
-            if let Some(dst) = self.buffers.get(c.id.into()) {
-                self.reach(dst, c.to + c.len);
-                dst.read_at.set(epoch);
-            }
-            // SAFETY: both ranges lie within their buffers: the staged one by
-            // `stage`, the destination by `write_buffer`'s range check.
-            unsafe {
-                blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-                    &self.staging[c.staging].buffer,
-                    c.from,
-                    &c.dst,
-                    c.to,
-                    c.len,
-                );
+            let staging = &self.staging[c.staging];
+            staging.epoch.set(Some(epoch));
+            match c.to {
+                CopyTo::Buffer { id, dst, offset } => {
+                    if let Some(b) = self.buffers.get(id.into()) {
+                        self.reach(b, offset + c.len);
+                        b.read_at.set(epoch);
+                    }
+                    // SAFETY: both ranges lie within their buffers: the staged
+                    // one by `staging_room`, the destination by
+                    // `write_buffer`'s range check.
+                    unsafe {
+                        blit.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                            &staging.buffer,
+                            c.from,
+                            &dst,
+                            offset,
+                            c.len,
+                        );
+                    }
+                }
+                CopyTo::Texture {
+                    dst,
+                    level,
+                    origin,
+                    size,
+                    pitch,
+                } => {
+                    // SAFETY: the staged rows, `pitch` bytes apart (a
+                    // multiple of the texel or block size, as is `from`),
+                    // lie within the staging buffer by `staging_room`; the
+                    // region lies within the level by `write_texture`'s clamp
+                    // and `create_texture_mipped`'s level sizes. 0 bytes per
+                    // image: a 2D texture has one.
+                    unsafe {
+                        blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                            &staging.buffer,
+                            c.from,
+                            pitch,
+                            0,
+                            size,
+                            &dst,
+                            0,
+                            level,
+                            origin,
+                        );
+                    }
+                }
             }
         }
         blit.endEncoding();
@@ -691,6 +861,102 @@ impl MetalBackend {
         }
     }
 
+    /// Clear `texture`, a fresh render target, to transparent black ahead of
+    /// whatever the frame encodes next: a target reads zero until drawn, as
+    /// on every backend.
+    fn clear_target(&self, texture: &ProtocolObject<dyn MTLTexture>) {
+        if self.is_lost() {
+            return;
+        }
+        autoreleasepool(|_| {
+            let rpd = MTLRenderPassDescriptor::renderPassDescriptor();
+            // SAFETY: a render pass descriptor always has color attachment 0.
+            let attach = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
+            attach.setTexture(Some(texture));
+            attach.setLoadAction(MTLLoadAction::Clear);
+            attach.setClearColor(MTLClearColor {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 0.0,
+            });
+            attach.setStoreAction(MTLStoreAction::Store);
+            let cmd = self.frame_cmd();
+            cmd.renderCommandEncoderWithDescriptor(&rpd)
+                .expect("failed to create a render command encoder")
+                .endEncoding();
+        });
+    }
+
+    /// Zero mip `level` of `texture`, `w × h` texels of `format`, ahead of
+    /// whatever the frame encodes next: a sampled texture reads zero until
+    /// written, as on every backend. Copies a strip of rows at a time out of
+    /// [`ZEROS`] zero bytes.
+    fn zero_level(
+        &mut self,
+        texture: &ProtocolObject<dyn MTLTexture>,
+        format: TextureFormat,
+        level: usize,
+        (w, h): (u32, u32),
+    ) {
+        if self.is_lost() || w == 0 || h == 0 {
+            return;
+        }
+        let device = &self.device;
+        let zeros = self.zeros.get_or_insert_with(|| {
+            let zeros = device
+                .newBufferWithLength_options(ZEROS, MTLResourceOptions::StorageModeShared)
+                .expect("failed to allocate a Metal buffer");
+            // SAFETY: a shared-storage buffer's `ZEROS` bytes are CPU-visible
+            // through `contents()`, and no command reads the new buffer yet.
+            unsafe { core::ptr::write_bytes(zeros.contents().as_ptr().cast::<u8>(), 0, ZEROS) };
+            zeros
+        });
+        let zeros = zeros.clone();
+        // A blit reads rows a whole number of words apart.
+        let pitch = format.row_bytes(w).next_multiple_of(4);
+        let (rows, block) = (format.block_rows(h), format.block().height);
+        let strip = (ZEROS / pitch).max(1) as u32;
+        autoreleasepool(|_| {
+            let cmd = self.frame_cmd();
+            let blit = cmd
+                .blitCommandEncoder()
+                .expect("failed to create a blit command encoder");
+            let mut row = 0;
+            while row < rows {
+                let n = strip.min(rows - row);
+                let y = row * block;
+                // SAFETY: `n` rows `pitch` bytes apart lie within the `ZEROS`
+                // bytes (`strip` of them fit, and two of the widest row do);
+                // the region lies within the level, its last strip cut at the
+                // level's edge.
+                unsafe {
+                    blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                        &zeros,
+                        0,
+                        pitch,
+                        0,
+                        MTLSize {
+                            width: w as usize,
+                            height: (n * block).min(h - y) as usize,
+                            depth: 1,
+                        },
+                        texture,
+                        0,
+                        level,
+                        MTLOrigin {
+                            x: 0,
+                            y: y as usize,
+                            z: 0,
+                        },
+                    );
+                }
+                row += n;
+            }
+            blit.endEncoding();
+        });
+    }
+
     /// Lets go of the IOSurfaces no frame in flight samples any more.
     fn let_go_completed(&mut self) {
         let completed = Epoch(self.completed.load(Ordering::Acquire));
@@ -756,6 +1022,47 @@ impl MetalBackend {
         self.textures
             .get(id.into())
             .expect("texture handle does not resolve")
+    }
+
+    /// A 2D texture as `desc` describes, its texels not yet defined. It lives
+    /// in GPU memory alone: the CPU writes it by blit from a staging buffer
+    /// and reads it back by blit into a shared one, which keeps a render
+    /// target's lossless compression on Apple GPUs and is the storage a
+    /// discrete GPU permits. Sampled in the shaders; a render target also
+    /// gets render usage.
+    fn new_texture(&self, desc: &TextureDesc) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let td = MTLTextureDescriptor::new();
+        td.setTextureType(objc2_metal::MTLTextureType::Type2D);
+        td.setPixelFormat(pixel_format(desc.format));
+        // A pass's depth is transient, so on a tile GPU it is memoryless: it
+        // exists in tile memory only, for the pass.
+        let depth = desc.format == TextureFormat::Depth32Float;
+        let memoryless =
+            depth && desc.render_target && self.device.supportsFamily(MTLGPUFamily::Apple1);
+        td.setStorageMode(if memoryless {
+            objc2_metal::MTLStorageMode::Memoryless
+        } else {
+            objc2_metal::MTLStorageMode::Private
+        });
+        let mut usage = if memoryless {
+            MTLTextureUsage::empty()
+        } else {
+            MTLTextureUsage::ShaderRead
+        };
+        if desc.render_target {
+            usage |= MTLTextureUsage::RenderTarget;
+        }
+        td.setUsage(usage);
+        // SAFETY: setting positive, in-range dimensions and a single mip level on
+        // a freshly-created descriptor upholds `MTLTextureDescriptor`'s invariants.
+        unsafe {
+            td.setWidth(desc.width as usize);
+            td.setHeight(desc.height as usize);
+            td.setMipmapLevelCount(1);
+        }
+        self.device
+            .newTextureWithDescriptor(&td)
+            .expect("failed to create a Metal texture")
     }
 
     /// Resolve a sampler handle (see [`buffer`](Self::buffer)).
@@ -838,6 +1145,46 @@ impl MetalBackend {
                 }
             }
         }
+    }
+}
+
+/// CoreGraphics' opaque color space, which a `CGColorSpaceRef` points at.
+#[repr(C)]
+#[allow(dead_code, reason = "opaque: only pointed at, never made")]
+struct CGColorSpace {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: a `CGColorSpaceRef` is a pointer to the C struct `CGColorSpace`,
+// which the Objective-C runtime encodes `^{CGColorSpace=}`, as the layer's
+// `setColorspace:` declares its argument.
+unsafe impl objc2::encode::RefEncode for CGColorSpace {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColorSpace", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    static kCGColorSpaceSRGB: *const c_void;
+    fn CGColorSpaceCreateWithName(name: *const c_void) -> *mut CGColorSpace;
+    fn CGColorSpaceRelease(space: *mut CGColorSpace);
+}
+
+/// Tag the frames of `layer` as sRGB, what its `BGRA8Unorm_sRGB` drawables
+/// hold: the compositor then converts them to the display's color space
+/// rather than showing their values in it unconverted, too saturated on a
+/// wide-gamut display.
+fn tag_srgb(layer: &CAMetalLayer) {
+    // SAFETY: `kCGColorSpaceSRGB` is CoreGraphics' name of a color space it
+    // always has; the space is created at +1 and released once the layer,
+    // which retains what it is given, holds it.
+    unsafe {
+        let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if space.is_null() {
+            return;
+        }
+        let _: () = msg_send![layer, setColorspace: space.cast_const()];
+        CGColorSpaceRelease(space);
     }
 }
 
@@ -959,46 +1306,14 @@ impl GpuBackend for MetalBackend {
     }
 
     fn create_texture(&mut self, desc: &TextureDesc) -> TextureId {
-        // 2D, shared storage (CPU-writable on UMA via `replaceRegion`), sampled
-        // in the fragment shader; render-target textures also get render usage.
-        let td = MTLTextureDescriptor::new();
-        td.setTextureType(objc2_metal::MTLTextureType::Type2D);
-        td.setPixelFormat(pixel_format(desc.format));
-        // A depth attachment lives in GPU memory alone: Metal stores no depth
-        // format where the CPU reads it, and nothing reads it back. A pass's
-        // depth is transient, so on a tile GPU it is memoryless: it exists in
-        // tile memory only, for the pass.
-        let depth = desc.format == TextureFormat::Depth32Float;
-        let memoryless =
-            depth && desc.render_target && self.device.supportsFamily(MTLGPUFamily::Apple1);
-        td.setStorageMode(if memoryless {
-            objc2_metal::MTLStorageMode::Memoryless
-        } else if depth {
-            objc2_metal::MTLStorageMode::Private
-        } else {
-            objc2_metal::MTLStorageMode::Shared
-        });
-        let mut usage = if memoryless {
-            MTLTextureUsage::empty()
-        } else {
-            MTLTextureUsage::ShaderRead
-        };
-        if desc.render_target {
-            usage |= MTLTextureUsage::RenderTarget;
+        let texture = self.new_texture(desc);
+        if desc.format != TextureFormat::Depth32Float {
+            if desc.render_target {
+                self.clear_target(&texture);
+            } else {
+                self.zero_level(&texture, desc.format, 0, (desc.width, desc.height));
+            }
         }
-        td.setUsage(usage);
-        // SAFETY: setting positive, in-range dimensions and a single mip level on
-        // a freshly-created descriptor upholds `MTLTextureDescriptor`'s invariants.
-        unsafe {
-            td.setWidth(desc.width as usize);
-            td.setHeight(desc.height as usize);
-            td.setMipmapLevelCount(1);
-        }
-
-        let texture = self
-            .device
-            .newTextureWithDescriptor(&td)
-            .expect("failed to create a Metal texture");
         self.textures
             .insert(MetalTexture {
                 texture,
@@ -1008,11 +1323,27 @@ impl GpuBackend for MetalBackend {
             .into()
     }
 
+    fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId {
+        // Every texel is written: nothing to clear first.
+        let texture = self.new_texture(desc);
+        let id: TextureId = self
+            .textures
+            .insert(MetalTexture {
+                texture,
+                format: desc.format,
+                external: None,
+            })
+            .into();
+        self.write_texture(id, 0, 0, desc.width, desc.height, texels);
+        id
+    }
+
     fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId {
         let td = MTLTextureDescriptor::new();
         td.setTextureType(objc2_metal::MTLTextureType::Type2D);
         td.setPixelFormat(pixel_format(desc.format));
-        td.setStorageMode(objc2_metal::MTLStorageMode::Shared);
+        // GPU memory alone: each level is blitted in from a staging buffer.
+        td.setStorageMode(objc2_metal::MTLStorageMode::Private);
         td.setUsage(MTLTextureUsage::ShaderRead);
         let count = levels.len().max(1);
         // SAFETY: positive dimensions and a level count no larger than the
@@ -1028,32 +1359,21 @@ impl GpuBackend for MetalBackend {
             .newTextureWithDescriptor(&td)
             .expect("failed to create a Metal texture");
         let (mut w, mut h) = (desc.width.max(1), desc.height.max(1));
-        for (k, bytes) in levels.iter().enumerate() {
+        // Levels from the first one short of its bytes on read zero.
+        let mut whole = true;
+        for k in 0..count {
             if k > 0 {
                 (w, h) = ((w / 2).max(1), (h / 2).max(1));
             }
-            if bytes.len() < desc.format.data_size(w, h) {
-                break;
-            }
-            let region = MTLRegion {
-                origin: MTLOrigin { x: 0, y: 0, z: 0 },
-                size: MTLSize {
-                    width: w as usize,
-                    height: h as usize,
-                    depth: 1,
-                },
-            };
-            let ptr = NonNull::new(bytes.as_ptr() as *mut c_void).unwrap();
-            // SAFETY: `ptr` points at a whole level's bytes (checked above);
-            // Metal copies them synchronously into level `k` of the
-            // shared-storage texture.
-            unsafe {
-                texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                    region,
-                    k,
-                    ptr,
-                    desc.format.row_bytes(w),
-                );
+            let row = desc.format.row_bytes(w);
+            match levels.get(k) {
+                Some(bytes) if whole && bytes.len() >= desc.format.data_size(w, h) => {
+                    self.stage_texture(texture.clone(), desc.format, k, (0, 0, w, h), row, bytes);
+                }
+                _ => {
+                    whole = false;
+                    self.zero_level(&texture, desc.format, k, (w, h));
+                }
             }
         }
         self.textures
@@ -1299,39 +1619,39 @@ impl GpuBackend for MetalBackend {
 
     fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
         let tex = self.texture(id);
+        let format = tex.format;
         // A block format's rows are rows of blocks, and the region whole blocks.
-        let bytes_per_row = tex.format.row_bytes(w);
         assert!(
-            bytes.len() >= tex.format.data_size(w, h),
+            bytes.len() >= format.data_size(w, h),
             "write_texture: {} bytes < a {}x{} region of {:?}",
             bytes.len(),
             w,
             h,
-            tex.format
+            format
         );
-        let region = MTLRegion {
-            origin: MTLOrigin {
-                x: x as usize,
-                y: y as usize,
-                z: 0,
-            },
-            size: MTLSize {
-                width: w as usize,
-                height: h as usize,
-                depth: 1,
-            },
-        };
-        let ptr = NonNull::new(bytes.as_ptr() as *mut c_void).unwrap();
-        // SAFETY: `ptr` points at ≥ `bytes_per_row * h` valid bytes (asserted);
-        // Metal copies them synchronously into the shared-storage texture.
-        unsafe {
-            tex.texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                region,
-                0,
-                ptr,
-                bytes_per_row,
-            );
+        let (tw, th) = (tex.texture.width() as u32, tex.texture.height() as u32);
+        debug_assert!(
+            u64::from(x) + u64::from(w) <= u64::from(tw)
+                && u64::from(y) + u64::from(h) <= u64::from(th),
+            "write_texture out of range: {w}x{h} at ({x}, {y}) in a {tw}x{th} texture"
+        );
+        // What lies past the texture's edge is dropped; the rows keep their
+        // stride.
+        let (cw, ch) = (w.min(tw.saturating_sub(x)), h.min(th.saturating_sub(y)));
+        if cw == 0 || ch == 0 {
+            return;
         }
+        // A frame in flight may sample the texture: the bytes go in on the
+        // GPU, behind it.
+        let texture = tex.texture.clone();
+        self.stage_texture(
+            texture,
+            format,
+            0,
+            (x, y, cw, ch),
+            format.row_bytes(w),
+            bytes,
+        );
     }
 
     fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId {
@@ -1346,6 +1666,7 @@ impl GpuBackend for MetalBackend {
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(&self.device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
+        tag_srgb(&layer);
         layer.setPresentsWithTransaction(false);
         layer.setMaximumDrawableCount(3);
         #[cfg(target_os = "macos")]
@@ -1445,11 +1766,8 @@ impl GpuBackend for MetalBackend {
         // gated by the completion fence, not the epoch, so it is safe to do before
         // knowing whether this acquire succeeds.)
         self.reclaim_completed();
-        // No staged write is pending once the open passes went: a large
-        // staging buffer no frame reads is let go.
-        let done = self.completed.load(Ordering::Acquire);
-        self.staging
-            .retain(|s| s.epoch.get() >= done || s.len <= STAGING_KEEP);
+        // A large staging buffer no frame reads is let go.
+        self.trim_staging();
 
         let s = self.surface_mut(surface);
         // Acquire the next drawable; hold it for encode + present. A nil drawable
@@ -1611,51 +1929,90 @@ impl MetalBackend {
     /// has finished any prior work on this queue.
     ///
     /// This is a synchronous, allocating read used by offscreen verification and
-    /// golden tests — never a steady-state frame path. It commits an empty
-    /// command buffer as a serial-queue barrier and waits for it, which
-    /// guarantees a preceding `encode` (whose command buffer committed on the
-    /// same queue) has completed before `getBytes` copies out of the
-    /// shared-storage texture.
+    /// golden tests — never a steady-state frame path. It blits the texture
+    /// into a shared buffer in a command buffer committed after every earlier
+    /// one, the staged writes and open passes included, and waits for it: a
+    /// serial queue completes it only after all earlier command buffers.
     pub fn read_texture(&self, id: TextureId) -> Vec<u8> {
         let tex = self.texture(id);
-        let w = tex.texture.width();
-        let h = tex.texture.height();
-        let bpr = tex.format.row_bytes(w as u32);
+        let (w, h) = (tex.texture.width(), tex.texture.height());
+        let row = tex.format.row_bytes(w as u32);
+        let rows = tex.format.block_rows(h as u32) as usize;
+        // A blit writes rows a whole number of words apart.
+        let pitch = row.next_multiple_of(4);
+        let read = self
+            .device
+            .newBufferWithLength_options(
+                (pitch * rows).max(1),
+                MTLResourceOptions::StorageModeShared,
+            )
+            .expect("failed to allocate a Metal read-back buffer");
 
-        // The passes still open go first, then a serial-queue barrier: an
-        // empty command buffer completes only after all earlier command
-        // buffers on this queue have, so the offscreen render is guaranteed
-        // done when this returns.
-        if !self.copies.borrow().is_empty() {
-            self.frame_cmd();
-        }
-        if let Some(cmd) = self.open.borrow_mut().take() {
+        autoreleasepool(|_| {
+            if !self.copies.borrow().is_empty() {
+                self.frame_cmd();
+            }
+            let open = self.open.borrow_mut().take();
+            if let Some(cmd) = &open {
+                cmd.commit();
+            }
+            let cmd = self
+                .queue
+                .commandBuffer()
+                .expect("failed to create a read-back command buffer");
+            let blit = cmd
+                .blitCommandEncoder()
+                .expect("failed to create a blit command encoder");
+            // SAFETY: the region is the whole of mip 0; `read` holds its
+            // `rows` rows `pitch` bytes apart, a multiple of the texel or
+            // block size. 0 bytes per image: a 2D texture has one.
+            unsafe {
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                    &tex.texture,
+                    0,
+                    0,
+                    MTLOrigin { x: 0, y: 0, z: 0 },
+                    MTLSize {
+                        width: w,
+                        height: h,
+                        depth: 1,
+                    },
+                    &read,
+                    0,
+                    pitch,
+                    0,
+                );
+            }
+            blit.endEncoding();
             cmd.commit();
+            cmd.waitUntilCompleted();
+            if let Some(open) = open {
+                open.waitUntilCompleted();
+            }
+        });
+        // Every command buffer committed so far has completed: no staged
+        // copy reads a staging buffer any more, though no frame epoch ends
+        // where nothing presents.
+        for s in &self.staging {
+            s.epoch.set(None);
         }
-        let barrier = self
-            .queue
-            .commandBuffer()
-            .expect("failed to create a read-back barrier command buffer");
-        barrier.commit();
-        barrier.waitUntilCompleted();
 
-        let mut out = vec![0u8; tex.format.data_size(w as u32, h as u32)];
-        let region = MTLRegion {
-            origin: MTLOrigin { x: 0, y: 0, z: 0 },
-            size: MTLSize {
-                width: w,
-                height: h,
-                depth: 1,
-            },
+        // SAFETY: the blit that wrote `read`'s `pitch * rows` shared bytes
+        // has completed, and nothing else writes them.
+        let staged = unsafe {
+            core::slice::from_raw_parts(read.contents().as_ptr().cast::<u8>(), pitch * rows)
         };
-        let ptr = NonNull::new(out.as_mut_ptr() as *mut c_void).unwrap();
-        // SAFETY: `ptr` addresses `bpr * h` writable bytes (asserted by the
-        // Vec allocation); the region is the whole texture at mip 0.
-        unsafe {
-            tex.texture
-                .getBytes_bytesPerRow_fromRegion_mipmapLevel(ptr, bpr, region, 0);
+        let mut out = vec![0u8; row * rows];
+        for (dst, src) in out.chunks_exact_mut(row).zip(staged.chunks_exact(pitch)) {
+            dst.copy_from_slice(&src[..row]);
         }
         out
+    }
+
+    /// How many staging buffers the backend keeps for its staged writes.
+    /// Instrumentation for the bounded-upload test, not a hot-path value.
+    pub fn staging_buffers(&self) -> usize {
+        self.staging.len()
     }
 
     /// Encodes `dispatches` into one compute encoder of the frame's command

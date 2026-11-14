@@ -730,6 +730,12 @@ pub(crate) struct TextShaper {
     fields_wanted: Vec<GlyphKey>,
     /// A field page was reclaimed since the last [`Self::represent`].
     fields_reclaimed: bool,
+    /// Slots whose drawn text sampled a coverage or color page reclaimed
+    /// since the last pump: redrawn so they ask for their glyphs again rather
+    /// than sample the page's new residents.
+    lost: Vec<ParagraphSlot>,
+    /// The glyphs a reclaim dropped, reused across reclaims.
+    lost_glyphs: HashSet<(FontFaceId, GlyphId)>,
     /// The slots with a look, and the count of frames that resolved them.
     looks: Vec<ParagraphSlot>,
     look_frame: u64,
@@ -837,6 +843,8 @@ impl TextShaper {
             field_size,
             fields_wanted: Vec::new(),
             fields_reclaimed: false,
+            lost: Vec::new(),
+            lost_glyphs: HashSet::new(),
             looks: Vec::new(),
             look_frame: 0,
             // Each pool is budgeted from the geometry of the plane that holds it,
@@ -2261,6 +2269,7 @@ impl TextShaper {
             || !self.raster_wanted.is_empty()
             || !self.fields_wanted.is_empty()
             || !self.startup.redraw.is_empty()
+            || !self.lost.is_empty()
             || self.representation_waiting()
     }
 
@@ -2300,6 +2309,12 @@ impl TextShaper {
             }
         }
         for at in std::mem::take(&mut self.startup.redraw) {
+            if let Some(mut entry) = self.slots.remove(&at) {
+                self.report(&mut entry, at, updated);
+                self.slots.insert(at, entry);
+            }
+        }
+        for at in std::mem::take(&mut self.lost) {
             if let Some(mut entry) = self.slots.remove(&at) {
                 self.report(&mut entry, at, updated);
                 self.slots.insert(at, entry);
@@ -2861,20 +2876,31 @@ impl TextShaper {
         }
         for reclaimed in reclaims.drain(..) {
             self.counters.record_eviction();
+            let lost = &mut self.lost_glyphs;
             match reclaimed.kind {
                 GlyphImageKind::MaskA8 => {
                     if let Some(atlas) = self.coverage_atlas.as_mut() {
                         atlas.reset_page(reclaimed.page);
                     }
-                    self.coverage_uv
-                        .retain(|_, placement| placement.page != reclaimed.page);
+                    self.coverage_uv.retain(|key, placement| {
+                        let keep = placement.page != reclaimed.page;
+                        if !keep {
+                            lost.insert((key.face, key.glyph));
+                        }
+                        keep
+                    });
                 }
                 GlyphImageKind::ColorRgba8 => {
                     if let Some(atlas) = self.color_atlas.as_mut() {
                         atlas.reset_page(reclaimed.page);
                     }
-                    self.color_uv
-                        .retain(|_, placement| placement.page != reclaimed.page);
+                    self.color_uv.retain(|key, placement| {
+                        let keep = placement.page != reclaimed.page;
+                        if !keep {
+                            lost.insert((key.face, key.glyph));
+                        }
+                        keep
+                    });
                 }
                 GlyphImageKind::ScalableMtsdf => {
                     if let Some(atlas) = self.mtsdf_atlas.as_mut() {
@@ -2890,6 +2916,37 @@ impl TextShaper {
             }
         }
         self.reclaims = reclaims;
+        self.redraw_lost();
+    }
+
+    /// Queue for redraw every slot whose retained text draws a glyph a
+    /// reclaim just dropped: its instances still point into the page, which
+    /// now holds other glyphs. Text that is not repainted touches no page, so
+    /// page age alone does not keep a reclaim off it.
+    fn redraw_lost(&mut self) {
+        if self.lost_glyphs.is_empty() {
+            return;
+        }
+        let lost = &self.lost_glyphs;
+        for (&at, entry) in self.slots.iter() {
+            let draws_lost = [
+                entry.drawn.as_ref(),
+                entry.prior.as_ref().and_then(Option::as_ref),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|committed| {
+                committed
+                    .placed
+                    .glyphs
+                    .iter()
+                    .any(|glyph| lost.contains(&(glyph.face, glyph.glyph)))
+            });
+            if draws_lost {
+                self.lost.push(at);
+            }
+        }
+        self.lost_glyphs.clear();
     }
 
     /// Undo an admission the packer refused, counting the failure.
@@ -4332,6 +4389,34 @@ mod tests {
         assert!(
             uploaded > 0 && uploaded < (TINY_PAGE * TINY_PAGE) as u64,
             "re-admission uploaded {uploaded} bytes",
+        );
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn a_reclaim_redraws_the_text_still_drawing_from_the_page() {
+        let mut gpu = headless();
+        let mut shaper = tiny_shaper();
+        // Drawn once and never repainted: its quads keep pointing into its
+        // page however long the page sits idle.
+        let probe = request("q", 26.0);
+        settle(&mut shaper, &mut gpu, slot(2), &probe, None);
+        settle(&mut shaper, &mut gpu, slot(3), &request("aceo", 26.0), None);
+        shaper.end_frame();
+        let mut redrawn = Vec::new();
+        let mut evictions = 0;
+        for size in [27.0, 28.0, 29.0, 31.0, 32.0, 33.0, 34.0] {
+            shaper.shape_at(&mut gpu, slot(0), &request(PAIR, 30.0), 1.0, None);
+            shaper.shape_at(&mut gpu, slot(1), &request(PAIR, size), 1.0, None);
+            redrawn.extend(drain(&mut shaper, &mut gpu));
+            evictions += shaper.counters().evictions();
+            shaper.end_frame();
+        }
+        assert!(evictions > 0, "the flood turns pages over");
+        assert!(
+            redrawn.contains(&slot(2)),
+            "the probe's page was reclaimed: it is redrawn rather than left sampling \
+             the glyphs packed there since"
         );
     }
 

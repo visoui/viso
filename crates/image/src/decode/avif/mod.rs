@@ -182,6 +182,10 @@ fn grid(parser: &AvifParser<'_>) -> Result<(Vec<u8>, usize, usize), AssetError> 
             canvas = vec![0u8; cw as usize * ch as usize * 4];
         }
         let (x0, y0) = ((i % columns) * tw, (i / columns) * th);
+        // A tile placed wholly past the output's right edge shows nothing.
+        if x0 >= w {
+            continue;
+        }
         for y in 0..th.min(h.saturating_sub(y0)) {
             let n = tw.min(w.saturating_sub(x0)) * 4;
             let at = ((y0 + y) * w + x0) * 4;

@@ -11,10 +11,12 @@
 //!
 //! [`Self::reset_page`] resets that page's packer and nothing else. No other
 //! page's placements move, no pixels are zeroed, and no dirty rect is grown — the
-//! stale texels are simply unreachable, because the glyph placements that pointed
-//! at them are dropped in the same step by the caller, and the next glyph
-//! admitted onto the page overwrites them. A full atlas is therefore a steady
-//! state: pages turn over one at a time and a frame uploads only what it packed.
+//! stale texels are unreachable, because the glyph placements that pointed at
+//! them are dropped in the same step by the caller. Each box placed on a reset
+//! page is zeroed whole before it is handed out, so the gutter around the glyph
+//! blitted into it reads zero rather than a reclaimed glyph's texels. A full
+//! atlas is therefore a steady state: pages turn over one at a time and a frame
+//! uploads only what it packed.
 //!
 //! # Pages are independently packed, with a gutter at every edge
 //!
@@ -43,6 +45,8 @@ pub struct AtlasPlane {
     packers: Vec<RectPacker>,
     /// Row-major pixels, `size² × bytes_per_texel` bytes.
     pixels: Vec<u8>,
+    /// Per page, whether it was reset and may still hold reclaimed texels.
+    stale: Vec<bool>,
     /// Accumulated dirty rect since the last [`Self::take_dirty`].
     dirty: Option<TexelRect>,
 }
@@ -65,6 +69,7 @@ impl AtlasPlane {
             bytes_per_texel,
             packers: (0..pages).map(|_| RectPacker::new(page_size)).collect(),
             pixels: vec![0u8; (size as usize) * (size as usize) * bytes_per_texel as usize],
+            stale: vec![false; pages],
             dirty: None,
         }
     }
@@ -102,22 +107,40 @@ impl AtlasPlane {
     }
 
     /// Place a `w × h` box on `page`, returning its atlas-space texel origin, or
-    /// `None` when that page has no room left for it.
+    /// `None` when that page has no room left for it. Every texel of the box
+    /// reads zero: on a reset page it is cleared (and its rows dirtied) first.
     pub fn place(&mut self, page: usize, w: u32, h: u32) -> Option<(u32, u32)> {
         let (ox, oy) = self.page_origin(page)?;
         let (lx, ly) = self.packers.get_mut(page)?.allocate(w, h)?;
-        Some((ox + lx, oy + ly))
+        let (x, y) = (ox + lx, oy + ly);
+        if self.stale[page] && w > 0 && h > 0 {
+            self.clear(x, y, w, h);
+        }
+        Some((x, y))
     }
 
     /// Reopen `page` for packing after residency reclaimed it.
     ///
     /// Only this page's packer is reset: other pages keep their placements, the
-    /// pixels are left as they are (the next glyph overwrites them), and no
-    /// upload is triggered.
+    /// pixels are left as they are (each box placed on the page from now on is
+    /// cleared before use), and no upload is triggered.
     pub fn reset_page(&mut self, page: usize) {
         if let Some(packer) = self.packers.get_mut(page) {
             packer.reset();
+            self.stale[page] = true;
         }
+    }
+
+    /// Zero `w × h` texels at atlas texel `(x, y)` and grow the dirty rect to
+    /// cover them.
+    fn clear(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let bpt = self.bytes_per_texel as usize;
+        let row_bytes = w as usize * bpt;
+        for row in 0..h {
+            let to = ((y + row) as usize * self.size as usize + x as usize) * bpt;
+            self.pixels[to..to + row_bytes].fill(0);
+        }
+        self.grow_dirty(TexelRect { x, y, w, h });
     }
 
     /// Blit `w × h` texels of tightly-packed `src` into the backing at atlas
@@ -247,6 +270,37 @@ mod tests {
             plane.take_dirty().is_none(),
             "a reclaim uploads nothing: no clear, no whole-texture dirty"
         );
+    }
+
+    #[test]
+    fn a_box_placed_on_a_reset_page_reads_zero_around_its_blit() {
+        let mut plane = AtlasPlane::new(32, 16, 1);
+        let (x, y) = plane.place(0, 16, 16).expect("fits");
+        plane.blit(x, y, 16, 16, &[200u8; 256]);
+        plane.take_dirty();
+
+        plane.reset_page(0);
+        // A padded 4×4 glyph: a 6×6 box, the glyph one texel in.
+        let (px, py) = plane.place(0, 6, 6).expect("page 0 reopened");
+        plane.blit(px + 1, py + 1, 4, 4, &[9u8; 16]);
+        let size = plane.size() as usize;
+        for row in 0..6 {
+            for col in 0..6 {
+                let texel = plane.pixels()[(py as usize + row) * size + px as usize + col];
+                let inside = (1..5).contains(&row) && (1..5).contains(&col);
+                assert_eq!(texel, if inside { 9 } else { 0 }, "({col}, {row})");
+            }
+        }
+        // The cleared gutter is uploaded with the glyph.
+        let (dx, dy, dw, dh, _) = plane.take_dirty().expect("dirty");
+        assert_eq!((dx, dy, dw, dh), (px, py, 6, 6));
+    }
+
+    #[test]
+    fn a_box_placed_on_a_fresh_page_dirties_nothing_before_its_blit() {
+        let mut plane = AtlasPlane::new(32, 16, 1);
+        assert!(plane.place(0, 6, 6).is_some());
+        assert!(plane.take_dirty().is_none());
     }
 
     #[test]

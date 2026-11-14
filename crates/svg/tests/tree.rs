@@ -214,6 +214,28 @@ fn filters_parse() {
 }
 
 #[test]
+fn a_convolve_order_whose_kernel_size_overflows_is_empty() {
+    let t = tree(&format!(
+        r##"<svg {NS}><filter id="f"><feConvolveMatrix order="65536 65536"/>
+        <feConvolveMatrix order="3 3" kernelMatrix="0 0 0 0 1 0 0 0 0"/></filter>
+        <rect width="10" height="10" filter="url(#f)"/><rect width="1" height="1"/></svg>"##
+    ));
+    let Node::Group(g) = &t.root.children[0] else {
+        panic!()
+    };
+    let primitives = &g.filters[0].primitives;
+    assert!(matches!(primitives[0].kind, FilterKind::Empty));
+    assert!(matches!(
+        primitives[1].kind,
+        FilterKind::ConvolveMatrix {
+            order_x: 3,
+            order_y: 3,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn data_url_images() {
     let inner = "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='4' height='4'/%3E%3C/svg%3E";
     let t = tree(&format!(

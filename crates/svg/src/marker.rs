@@ -222,7 +222,7 @@ pub(crate) fn convert_markers(
     for (id, range, which) in jobs {
         let Some(id) = id else { continue };
         let Some(m) = c.sd.by_id(&id) else { continue };
-        if c.name(m) != Some("marker") || c.stack.contains(&m) {
+        if c.name(m) != Some("marker") || !c.can_expand(m) {
             continue;
         }
         for i in range {

@@ -179,6 +179,45 @@ fn dashes_chop_the_stroke() {
 }
 
 #[test]
+fn an_odd_dash_list_dashes_as_itself_twice() {
+    // Which of a 40-long line's pixels a dash covers, `1` for covered.
+    let line = |dasharray: &str, offset: f32| {
+        let body = format!(
+            r#"<path d="M0 10 H40" stroke="black" stroke-width="2"
+                stroke-dasharray="{dasharray}" stroke-dashoffset="{offset}"/>"#
+        );
+        let image = square(40, &body);
+        (0..40)
+            .map(|x| {
+                if alpha(&image, 40, x, 10) == 255 {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect::<String>()
+    };
+    // `5 3 2` is `5 3 2 5 3 2`: dashes and gaps swap on the second pass.
+    assert_eq!(
+        line("5 3 2", 0.0),
+        "1111100011000001110011111000110000011100"
+    );
+    assert_eq!(
+        line("5 3 2", 12.0),
+        "0001110011111000110000011100111110001100"
+    );
+    // Doubled, `1 2 3 4 5` is past the pattern's capacity, yet dashes whole.
+    assert_eq!(
+        line("1 2 3 4 5", 0.0),
+        "1001110000111110110001111000001001110000"
+    );
+    assert_eq!(
+        line("1 2 3 4 5", 17.0),
+        "1000111100000100111000011111011000111100"
+    );
+}
+
+#[test]
 fn a_stroke_over_itself_does_not_blend_twice() {
     let image = square(
         16,

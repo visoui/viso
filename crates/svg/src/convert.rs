@@ -20,6 +20,42 @@ use crate::xml::NodeId;
 /// document exponentially.
 const ELEMENT_BUDGET: usize = 1_000_000;
 
+/// Upper bound on the `data:` URL bytes images decode while converting; a
+/// `<use>` chain can decode one image many times.
+const DATA_BUDGET: usize = 256 << 20;
+
+/// Upper bound on references expanded inside one another (`<use>` targets,
+/// clip paths, masks, patterns, markers, filters): each link of a chain
+/// recurses, so a reference deeper than this resolves to nothing.
+const REFERENCE_DEPTH: usize = 256;
+
+/// Upper bound on elements converted inside one another, through references
+/// and nested documents alike: conversion recurses once per level, and a
+/// reference chain multiplies the nesting the parser bounds. It matches the
+/// parser's own bound, so a document drawn without references never meets it.
+const NESTING_DEPTH: usize = 1024;
+
+/// What converting a document may still spend, shared with the documents its
+/// images nest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Budget {
+    /// Elements converted.
+    pub elements: usize,
+    /// `data:` URL bytes decoded.
+    pub data: usize,
+    /// Levels of element nesting left below the element being converted.
+    pub depth: usize,
+}
+
+impl Budget {
+    /// A whole document's budget.
+    pub(crate) const FULL: Budget = Budget {
+        elements: ELEMENT_BUDGET,
+        data: DATA_BUDGET,
+        depth: NESTING_DEPTH,
+    };
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Axis {
     X,
@@ -61,9 +97,9 @@ pub(crate) enum Ref<T> {
 
 pub(crate) struct Converter<'a> {
     pub sd: &'a StyledDoc,
-    /// Elements being expanded (`use` targets, resources) for cycle detection.
+    /// Elements being expanded (`use` targets, resources), innermost last.
     pub stack: Vec<NodeId>,
-    budget: usize,
+    budget: Budget,
 }
 
 /// The transform mapping the unit square onto `r`.
@@ -73,6 +109,12 @@ pub(crate) fn bbox_transform(r: Rect) -> Affine2 {
 
 /// Convert a styled document into a render tree.
 pub(crate) fn convert_doc(sd: &StyledDoc) -> Result<Tree, ParseError> {
+    let mut budget = Budget::FULL;
+    convert_doc_within(sd, &mut budget)
+}
+
+/// [`convert_doc`] spending `budget`, left with what it did not spend.
+pub(crate) fn convert_doc_within(sd: &StyledDoc, budget: &mut Budget) -> Result<Tree, ParseError> {
     let root = sd.doc.root;
     if sd.doc.element_name(root) != Some("svg") {
         return Err(ParseError::NotSvg);
@@ -121,7 +163,7 @@ pub(crate) fn convert_doc(sd: &StyledDoc) -> Result<Tree, ParseError> {
     let mut c = Converter {
         sd,
         stack: Vec::new(),
-        budget: ELEMENT_BUDGET,
+        budget: *budget,
     };
     let mut out = Vec::new();
     c.with_group(root, &st, Affine2::IDENTITY, &mut out, |c, st, kids| {
@@ -132,6 +174,7 @@ pub(crate) fn convert_doc(sd: &StyledDoc) -> Result<Tree, ParseError> {
         c.convert_children(root, st, &mut inner.children);
         push_group(kids, inner);
     });
+    *budget = c.budget;
     let root_group = match out.len() {
         1 if matches!(out[0], Node::Group(_)) => match out.pop() {
             Some(Node::Group(g)) => *g,
@@ -202,6 +245,13 @@ impl<'a> Converter<'a> {
         Some(st.resolve(l, axis))
     }
 
+    /// Whether `target` can be expanded inside the references being
+    /// expanded: it is none of them (no cycle) and the chain is shorter than
+    /// [`REFERENCE_DEPTH`].
+    pub(crate) fn can_expand(&self, target: NodeId) -> bool {
+        self.stack.len() < REFERENCE_DEPTH && !self.stack.contains(&target)
+    }
+
     pub(crate) fn convert_children(&mut self, parent: NodeId, st: &State, out: &mut Vec<Node>) {
         let kids: Vec<NodeId> = self.sd.doc.element_children(parent).collect();
         for k in kids {
@@ -232,10 +282,10 @@ impl<'a> Converter<'a> {
         if !matches!(name, "g" | "a" | "switch" | "svg" | "use" | "image") && !is_shape(name) {
             return;
         }
-        if !self.conditions_pass(node) || self.budget == 0 {
+        if !self.conditions_pass(node) || self.budget.elements == 0 || self.budget.depth == 0 {
             return;
         }
-        self.budget -= 1;
+        self.budget.elements -= 1;
         let style = Style::compute(&parent.style, self.sd, node);
         if !style.display {
             return;
@@ -244,6 +294,7 @@ impl<'a> Converter<'a> {
             style,
             ..parent.clone()
         };
+        self.budget.depth -= 1;
         match name {
             "g" | "a" => self.with_group(node, &st, Affine2::IDENTITY, out, |c, st, kids| {
                 c.convert_children(node, st, kids)
@@ -264,6 +315,7 @@ impl<'a> Converter<'a> {
                 c.convert_shape(node, name, st, kids)
             }),
         }
+        self.budget.depth += 1;
     }
 
     /// The element's own transform (`transform` + `transform-origin`).
@@ -405,7 +457,7 @@ impl<'a> Converter<'a> {
         let Some(target) = self.sd.href(node) else {
             return;
         };
-        if self.stack.contains(&target) || self.is_ancestor(target, node) {
+        if !self.can_expand(target) || self.is_ancestor(target, node) {
             return;
         }
         let Some(tname) = self.name(target) else {
@@ -478,6 +530,11 @@ impl<'a> Converter<'a> {
         let Some(href) = self.attr(node, "href") else {
             return;
         };
+        // Each drawing of the image decodes its URL again.
+        if href.len() > self.budget.data {
+            return;
+        }
+        self.budget.data -= href.len();
         let Some(data) = crate::data_url::decode(href) else {
             return;
         };
@@ -490,7 +547,7 @@ impl<'a> Converter<'a> {
 
         if data.mime.contains("svg") || data.bytes.trim_ascii_start().starts_with(b"<") {
             // Nested SVG documents are fully converted and inlined.
-            let Ok(tree) = Tree::from_data(&data.bytes) else {
+            let Ok(tree) = Tree::from_data_within(&data.bytes, &mut self.budget) else {
                 return;
             };
             let (iw, ih) = tree.size;
@@ -800,7 +857,7 @@ impl<'a> Converter<'a> {
         if self.name(cp) != Some("clipPath") {
             return Ref::None;
         }
-        if self.stack.contains(&cp) {
+        if !self.can_expand(cp) {
             return Ref::Invalid;
         }
         let cstyle = self.sd.style_from_ancestors(cp);
@@ -850,7 +907,7 @@ impl<'a> Converter<'a> {
         if self.name(m) != Some("mask") {
             return Ref::None;
         }
-        if self.stack.contains(&m) {
+        if !self.can_expand(m) {
             return Ref::Invalid;
         }
         let mstyle = self.sd.style_from_ancestors(m);
@@ -972,5 +1029,117 @@ fn fold_opacity(g: &mut Group) {
             _ => return,
         }
         g.opacity = 1.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A document drawing, as a `data:` URL image, one holding three rects.
+    fn nesting() -> String {
+        let inner = "<svg xmlns='http://www.w3.org/2000/svg'>\
+                     <rect width='1' height='1'/><rect width='1' height='1'/>\
+                     <rect width='1' height='1'/></svg>"
+            .replace('<', "%3C")
+            .replace('>', "%3E");
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image width="10" height="10" href="data:image/svg+xml,{inner}"/></svg>"#
+        )
+    }
+
+    /// The paths `outer` draws within `budget`, and the budget left.
+    fn drawn(outer: &str, mut budget: Budget) -> (usize, Budget) {
+        let tree = Tree::from_data_within(outer.as_bytes(), &mut budget).unwrap();
+        let mut paths = 0;
+        tree.root
+            .for_each_path(&Affine2::IDENTITY, &mut |_, _| paths += 1);
+        (paths, budget)
+    }
+
+    #[test]
+    fn a_nested_document_spends_the_budget_of_the_one_drawing_it() {
+        let outer = nesting();
+        let (paths, left) = drawn(
+            &outer,
+            Budget {
+                elements: 100,
+                ..Budget::FULL
+            },
+        );
+        assert_eq!(paths, 3);
+        // The image and its three rects.
+        assert_eq!(left.elements, 96);
+        let (paths, left) = drawn(
+            &outer,
+            Budget {
+                elements: 3,
+                ..Budget::FULL
+            },
+        );
+        assert_eq!(paths, 2, "the image and two rects fit");
+        assert_eq!(left.elements, 0);
+    }
+
+    #[test]
+    fn an_image_past_the_data_budget_is_not_decoded() {
+        let outer = nesting();
+        let (paths, left) = drawn(
+            &outer,
+            Budget {
+                data: 16,
+                ..Budget::FULL
+            },
+        );
+        assert_eq!(paths, 0);
+        assert_eq!(left.data, 16);
+    }
+
+    #[test]
+    fn nesting_past_the_depth_left_is_not_converted_and_the_depth_comes_back() {
+        let mut outer = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+        for _ in 0..5 {
+            outer.push_str("<g><rect width='1' height='1'/>");
+        }
+        outer.push_str(&"</g>".repeat(5));
+        outer.push_str("</svg>");
+        let depth = |depth| Budget {
+            depth,
+            ..Budget::FULL
+        };
+        // Each group takes a level and its rect the next.
+        let (paths, left) = drawn(&outer, depth(3));
+        assert_eq!(paths, 2);
+        assert_eq!(left.depth, 3, "a converted level gives its depth back");
+        assert_eq!(drawn(&outer, Budget::FULL).0, 5);
+        // A nested document starts at the depth its image is drawn at.
+        assert_eq!(drawn(&nesting(), depth(1)).0, 0);
+        assert_eq!(drawn(&nesting(), depth(2)).0, 3);
+    }
+
+    /// A document whose `<use>` expands a chain of `links` groups, each
+    /// drawing a rect and using the next.
+    fn use_chain(links: usize) -> String {
+        let mut doc = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><defs>"#);
+        for i in 0..links {
+            doc.push_str(&format!(
+                r##"<g id="g{i}"><rect width="1" height="1"/><use href="#g{}"/></g>"##,
+                i + 1
+            ));
+        }
+        doc.push_str(r##"</defs><use href="#g0"/></svg>"##);
+        doc
+    }
+
+    #[test]
+    fn a_use_chain_past_the_reference_depth_draws_only_the_links_within_it() {
+        // On a stack far short of what expanding all ten thousand links takes.
+        let counts = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| [3, 10_000].map(|links| drawn(&use_chain(links), Budget::FULL).0))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(counts, [3, REFERENCE_DEPTH]);
     }
 }

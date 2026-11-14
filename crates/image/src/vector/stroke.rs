@@ -11,8 +11,9 @@ use viso_svg::tree::LineCap;
 use super::coverage::Outline;
 use super::flatten::Polylines;
 
-/// The most dash lengths a pattern keeps, as the renderer's dash pattern does.
-const DASH_RUNS_MAX: usize = 4;
+/// The most dash lengths a pattern keeps, as the renderer's dash pattern does:
+/// an odd list of up to four repeated twice fits.
+const DASH_RUNS_MAX: usize = 8;
 
 /// Turns sharper than this cross product (of unit directions) get a join.
 const STRAIGHT: f32 = 1e-4;
@@ -26,7 +27,7 @@ pub(super) enum Join {
 }
 
 /// A dash pattern in device pixels: on/off lengths from an "on" run, and the
-/// phase it starts at.
+/// phase it starts at. An odd-length list dashes as itself twice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Dash {
     runs: [f32; DASH_RUNS_MAX],
@@ -35,11 +36,15 @@ pub(super) struct Dash {
 }
 
 impl Dash {
-    /// The first [`DASH_RUNS_MAX`] of `lengths`, each times `scale`, starting
-    /// `offset` into the pattern.
+    /// `lengths`, each times `scale`, starting `offset` into the pattern.
+    ///
+    /// A list longer than [`DASH_RUNS_MAX`] keeps one pass of the shortest
+    /// list it repeats when that fits, which dashes the same; otherwise it
+    /// keeps its first [`DASH_RUNS_MAX`] lengths, whole on/off pairs.
     pub(super) fn new(lengths: &[f32], offset: f32, scale: f32) -> Dash {
+        let lengths = fit_dash(lengths, DASH_RUNS_MAX);
         let mut runs = [0.0; DASH_RUNS_MAX];
-        let len = lengths.len().min(DASH_RUNS_MAX);
+        let len = lengths.len();
         for (run, &length) in runs.iter_mut().zip(lengths) {
             *run = length * scale;
         }
@@ -53,6 +58,20 @@ impl Dash {
     fn runs(&self) -> &[f32] {
         &self.runs[..self.len]
     }
+}
+
+/// The lengths of `lengths` a pattern of at most `max` entries keeps: all of
+/// them when they fit; else one pass of the shortest list they repeat, when it
+/// fits (an odd pass dashes as itself twice, so the pattern is unchanged); else
+/// the longest prefix of whole on/off pairs.
+fn fit_dash(lengths: &[f32], max: usize) -> &[f32] {
+    let n = lengths.len();
+    if n <= max {
+        return lengths;
+    }
+    let pass = (1..=max)
+        .find(|&p| n.is_multiple_of(p) && lengths[p..].iter().zip(lengths).all(|(a, b)| a == b));
+    &lengths[..pass.unwrap_or(max & !1)]
 }
 
 /// The shape a stroke draws with, in device pixels.
@@ -283,13 +302,16 @@ fn dash_runs(
     }
     let at = |i: usize| ring[i % ring.len()];
 
-    let mut phase = dash.offset.rem_euclid(period);
+    // An odd list swaps on and off each pass, so its phase spans two passes.
+    let laps = 1 + runs.len() % 2;
+    let mut phase = dash.offset.rem_euclid(period * laps as f32);
     let (mut idx, mut on) = (0, true);
-    let mut acc = 0.0;
-    while acc + runs[idx] <= phase && idx + 1 < runs.len() {
+    let (mut acc, mut step) = (0.0, 0);
+    while acc + runs[idx] <= phase && step + 1 < runs.len() * laps {
         acc += runs[idx];
-        idx += 1;
+        idx = (idx + 1) % runs.len();
         on = !on;
+        step += 1;
     }
     phase -= acc;
     let mut remaining = runs[idx] - phase;

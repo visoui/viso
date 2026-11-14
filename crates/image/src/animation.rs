@@ -239,7 +239,8 @@ impl Animation {
         // The last frame's region goes as it said.
         match self.pending.take() {
             Some((r, Dispose::Clear)) => self.each_row(r, |row| row.fill(0)),
-            Some((r, Dispose::Restore)) => {
+            // A region cut to nothing at the canvas edge kept nothing to restore.
+            Some((r, Dispose::Restore)) if r.w > 0 => {
                 let w = self.width;
                 for (i, row) in self.under.chunks_exact(r.w * 4).enumerate() {
                     let at = ((r.y + i) * w + r.x) * 4;
@@ -416,6 +417,40 @@ mod tests {
         let mut dst = [1, 2, 3, 255];
         draw(&mut dst, &[9, 9, 9, 0], Blend::Replace);
         assert_eq!(dst, [9, 9, 9, 0]);
+    }
+
+    /// A 4 × 4 GIF: a frame over the whole screen, then one placed wholly
+    /// past its right edge that restores what was under it.
+    fn gif_with_a_frame_past_the_screen() -> Vec<u8> {
+        let palette = [255, 0, 0, 0, 0, 255];
+        let mut encoder = gif::Encoder::new(Vec::new(), 4, 4, &palette).unwrap();
+        let whole = gif::Frame {
+            width: 4,
+            height: 4,
+            buffer: vec![0; 16].into(),
+            ..gif::Frame::default()
+        };
+        encoder.write_frame(&whole).unwrap();
+        let past = gif::Frame {
+            left: 8,
+            width: 2,
+            height: 2,
+            buffer: vec![1; 4].into(),
+            dispose: gif::DisposalMethod::Previous,
+            ..gif::Frame::default()
+        };
+        encoder.write_frame(&past).unwrap();
+        encoder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn a_frame_past_the_screen_draws_and_restores_nothing() {
+        let bytes = AssetBytes::Shared(gif_with_a_frame_past_the_screen().into());
+        let mut animation = Animation::open(&bytes).unwrap().unwrap();
+        let first = animation.next_frame().unwrap().unwrap().pixels.to_vec();
+        let second = animation.next_frame().unwrap().unwrap().pixels.to_vec();
+        assert_eq!(first, second);
+        assert!(animation.next_frame().unwrap().is_none());
     }
 
     #[test]
