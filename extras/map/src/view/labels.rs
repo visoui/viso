@@ -49,6 +49,8 @@ const MOVING_PASS_MS: u128 = 300;
 const MARGIN: f64 = 48.0;
 /// The side of the collision grid's cells, in points.
 const CELL: f32 = 64.0;
+/// The boxes a grid cell has room for before it grows.
+const CELL_BOXES: usize = 16;
 /// How long a label takes to fade in or out, in seconds.
 const FADE: f64 = 0.2;
 /// How near (points) a label must be to the one showing its text to be
@@ -142,40 +144,71 @@ struct Place {
     angle: f64,
 }
 
-/// The label boxes taken so far, by grid cell.
-#[derive(Default)]
+/// The label boxes taken so far, by cell of a grid over the view and its
+/// margin. A box past the grid files under its edge cells, as does every
+/// box it could overlap, so the grid only narrows the search. Its cells
+/// keep their room from pass to pass.
 struct Taken {
     boxes: Vec<[f32; 4]>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
+    cells: Vec<Vec<u32>>,
+    cols: i32,
+    rows: i32,
+}
+
+impl Default for Taken {
+    fn default() -> Self {
+        let mut taken = Taken {
+            boxes: Vec::new(),
+            cells: Vec::new(),
+            cols: 0,
+            rows: 0,
+        };
+        taken.clear([0.0, 0.0], 0);
+        taken
+    }
 }
 
 impl Taken {
-    fn clear(&mut self) {
+    /// Empties the grid for a view `size` points across, with room for
+    /// `boxes` boxes.
+    fn clear(&mut self, size: [f64; 2], boxes: usize) {
         self.boxes.clear();
-        for v in self.cells.values_mut() {
+        self.boxes.reserve(boxes);
+        let span = |extent: f64| ((extent + 2.0 * MARGIN) as f32 / CELL).ceil().max(1.0) as i32 + 1;
+        (self.cols, self.rows) = (span(size[0]), span(size[1]));
+        let cells = (self.cols * self.rows) as usize;
+        if self.cells.len() < cells {
+            // Room for the few boxes a cell holds, so a pan that moves them
+            // between cells grows none.
+            self.cells
+                .resize_with(cells, || Vec::with_capacity(CELL_BOXES));
+        }
+        for v in &mut self.cells {
             v.clear();
         }
     }
 
-    fn range(b: [f32; 4]) -> (i32, i32, i32, i32) {
+    /// The cells box `b` covers, clamped to the grid: first and last column,
+    /// first and last row.
+    fn range(&self, b: [f32; 4]) -> (i32, i32, i32, i32) {
+        let cell =
+            |v: f32, last: i32| (((v + MARGIN as f32) / CELL).floor() as i32).clamp(0, last - 1);
         (
-            (b[0] / CELL).floor() as i32,
-            (b[1] / CELL).floor() as i32,
-            (b[2] / CELL).floor() as i32,
-            (b[3] / CELL).floor() as i32,
+            cell(b[0], self.cols),
+            cell(b[1], self.rows),
+            cell(b[2], self.cols),
+            cell(b[3], self.rows),
         )
     }
 
     fn free(&self, b: [f32; 4]) -> bool {
-        let (x0, y0, x1, y1) = Self::range(b);
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                if let Some(v) = self.cells.get(&(x, y)) {
-                    for &i in v {
-                        let o = self.boxes[i as usize];
-                        if b[0] < o[2] && o[0] < b[2] && b[1] < o[3] && o[1] < b[3] {
-                            return false;
-                        }
+        let (x0, y0, x1, y1) = self.range(b);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &i in &self.cells[(y * self.cols + x) as usize] {
+                    let o = self.boxes[i as usize];
+                    if b[0] < o[2] && o[0] < b[2] && b[1] < o[3] && o[1] < b[3] {
+                        return false;
                     }
                 }
             }
@@ -186,10 +219,10 @@ impl Taken {
     fn take(&mut self, b: [f32; 4]) {
         let i = self.boxes.len() as u32;
         self.boxes.push(b);
-        let (x0, y0, x1, y1) = Self::range(b);
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                self.cells.entry((x, y)).or_default().push(i);
+        let (x0, y0, x1, y1) = self.range(b);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.cells[(y * self.cols + x) as usize].push(i);
             }
         }
     }
@@ -241,6 +274,13 @@ pub(crate) struct Labels {
     screen: Vec<[f64; 2]>,
     along: Along,
     places: Vec<Place>,
+    /// Scratch of a pass, kept for the next: a bent label's line in the
+    /// world and the ground under it, the labels that won and those of them
+    /// new to the view.
+    points: Vec<WorldPoint>,
+    meters: Vec<f64>,
+    winners: Vec<(Candidate, WorldPoint, [f64; 2], f64)>,
+    fresh: Vec<(Candidate, WorldPoint, f64)>,
     pub reduced_motion: bool,
     /// The last pass's counts, for tests and tuning.
     pub last: (usize, usize),
@@ -553,6 +593,10 @@ impl Labels {
             screen: Vec::new(),
             along: Along::default(),
             places: Vec::new(),
+            points: Vec::new(),
+            meters: Vec::new(),
+            winners: Vec::new(),
+            fresh: Vec::new(),
             reduced_motion: false,
             last: (0, 0),
         }
@@ -707,7 +751,7 @@ impl Labels {
         &mut self,
         s: &mut StructureCx<'_>,
         view: &View,
-        tiles: &[(Slot, &Built)],
+        tiles: &[(Slot, Rc<Built>)],
         lift: Option<&Lift<'_>>,
     ) {
         self.due = false;
@@ -728,15 +772,16 @@ impl Labels {
         }
         self.candidates
             .sort_unstable_by(|a, b| b.layer.cmp(&a.layer).then(a.rank.total_cmp(&b.rank)));
-        self.taken.clear();
+        self.taken.clear(view.size, self.candidates.len());
         for v in self.placed.values_mut() {
             v.clear();
         }
         let cam = view.camera.center.to_world();
         let size = view.size;
-        let mut winners: Vec<(Candidate, WorldPoint, [f64; 2], f64)> = Vec::new();
-        let mut points: Vec<WorldPoint> = Vec::new();
-        let mut meters: Vec<f64> = Vec::new();
+        let mut winners = std::mem::take(&mut self.winners);
+        let mut points = std::mem::take(&mut self.points);
+        let mut meters = std::mem::take(&mut self.meters);
+        winners.clear();
         let mut tried = 0usize;
         let candidates = std::mem::take(&mut self.candidates);
         for (n, c) in candidates.iter().enumerate() {
@@ -744,7 +789,7 @@ impl Labels {
                 break;
             }
             tried += 1;
-            let (slot, built) = tiles[c.tile as usize];
+            let (slot, ref built) = tiles[c.tile as usize];
             let l = &built.labels[c.index as usize];
             let (nw, side) = slot.square();
             let k = side / f64::from(crate::build::EXTENT);
@@ -847,14 +892,17 @@ impl Labels {
             winners.push((*c, w, p, m));
         }
         self.candidates = candidates;
+        self.points = points;
+        self.meters = meters;
         self.last = (tried, winners.len());
         // Keep the nodes of labels that stay, near where they showed.
         for sh in &mut self.shown {
             sh.target = 0.0;
         }
-        let mut fresh: Vec<(Candidate, WorldPoint, f64)> = Vec::new();
-        for (c, w, p, m) in winners {
-            let (slot, built) = tiles[c.tile as usize];
+        let mut fresh = std::mem::take(&mut self.fresh);
+        fresh.clear();
+        for &(c, w, p, m) in &winners {
+            let (slot, ref built) = tiles[c.tile as usize];
             let l = &built.labels[c.index as usize];
             let near = self.shown.iter_mut().find(|sh| {
                 sh.key == l.key && sh.target == 0.0 && {
@@ -878,8 +926,9 @@ impl Labels {
                 None => fresh.push((c, w, m)),
             }
         }
-        for (c, w, m) in fresh {
-            let (slot, built) = tiles[c.tile as usize];
+        self.winners = winners;
+        for &(c, w, m) in &fresh {
+            let (slot, ref built) = tiles[c.tile as usize];
             let l = &built.labels[c.index as usize];
             let (node, curve) = match &l.curve {
                 Some(curve) => {
@@ -913,6 +962,7 @@ impl Labels {
                 turned: None,
             });
         }
+        self.fresh = fresh;
         if self.reduced_motion {
             self.fade(s, f64::INFINITY);
         }
@@ -1192,8 +1242,15 @@ mod tests {
         t.take([0.0, 0.0, 10.0, 10.0]);
         assert!(!t.free([5.0, 5.0, 200.0, 7.0]));
         assert!(t.free([10.0, 0.0, 20.0, 10.0]));
-        t.clear();
+        // Past the grid, on its edge cells.
+        t.take([5000.0, -900.0, 5010.0, -890.0]);
+        assert!(!t.free([5005.0, -895.0, 5020.0, -880.0]));
+        assert!(t.free([6000.0, -895.0, 6010.0, -880.0]));
+        assert!(!t.free([-1e9, -1e9, 1e9, 1e9]));
+        t.clear([800.0, 600.0], 4);
         assert!(t.free([5.0, 5.0, 6.0, 6.0]));
+        t.take([700.0, 500.0, 900.0, 700.0]);
+        assert!(!t.free([850.0, 650.0, 860.0, 660.0]));
     }
 
     /// Five glyphs ten points wide.

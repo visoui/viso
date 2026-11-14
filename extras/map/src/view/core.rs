@@ -819,9 +819,8 @@ impl Core {
         }
         let still = !self.held && !self.moving();
         if self.labels.wants_pass(still, Instant::now()) {
-            let tiles: Vec<(Slot, &Built)> =
-                self.labeled.iter().map(|(slot, b)| (*slot, &**b)).collect();
-            self.labels.pass(s, &self.view, &tiles, lift.as_ref());
+            self.labels
+                .pass(s, &self.view, &self.labeled, lift.as_ref());
         }
         self.labels.follow(s, &self.view, lift.as_ref());
         if self.settle_due && !self.held && !self.moving() {
