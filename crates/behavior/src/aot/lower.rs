@@ -96,12 +96,14 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
         let Some(code) = chunk.body.code() else {
             continue;
         };
+        let types = scalar_types(code, chunk);
         let lower = Lower {
             module,
             c,
             code,
             frame: false,
             resumable: &resumable,
+            types: &types,
         };
         if compiled.contains(&c) {
             lower.chunk(&mut out, chunk);
@@ -109,6 +111,7 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
         if resumable.contains(&c) {
             Lower {
                 frame: true,
+                types: &[],
                 ..lower
             }
             .chunk(&mut out, chunk);
@@ -336,6 +339,191 @@ fn reachable(module: &Module) -> BTreeSet<u32> {
     seen
 }
 
+/// What a register holds over its whole chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ty {
+    /// Any `Value`.
+    Dyn,
+    /// Only integers (and booleans, which are integers).
+    I64,
+    /// Only floats.
+    F64,
+}
+
+/// What each register of `chunk` holds: [`Ty::I64`] or [`Ty::F64`] when
+/// every op writing it makes that scalar (a literal, a typed arithmetic or
+/// comparison op, or a move of such a register), [`Ty::Dyn`] otherwise.
+/// Parameters, captures, registers written in place (a list, a path's
+/// root, a native's argument) and registers never written are `Dyn`. A
+/// scalar register lowers to a Rust local of its type, boxed only where a
+/// `Value` is read.
+fn scalar_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Made {
+        Scalar(Ty),
+        Copy(u16),
+        Value,
+    }
+    let regs = usize::from(chunk.regs);
+    let mut writes: Vec<Vec<Made>> = alloc::vec![Vec::new(); regs];
+    let mut dynamic = alloc::vec![false; regs];
+    for p in 0..usize::from(chunk.params) {
+        if p < regs {
+            dynamic[p] = true;
+        }
+    }
+    for &x in chunk.captures.iter() {
+        if let Some(d) = dynamic.get_mut(usize::from(x)) {
+            *d = true;
+        }
+    }
+    let ext = |at: u32| &code.ext[at as usize..];
+    let value = |r: u16, writes: &mut Vec<Vec<Made>>| {
+        if let Some(w) = writes.get_mut(usize::from(r)) {
+            w.push(Made::Value);
+        }
+    };
+    for op in code.ops.iter() {
+        let (dst, made) = match *op {
+            Op::Int { dst, .. } => (dst, Made::Scalar(Ty::I64)),
+            Op::Const { dst, index } => (
+                dst,
+                match code.consts[index as usize] {
+                    Value::Int(_) => Made::Scalar(Ty::I64),
+                    Value::Float(_) => Made::Scalar(Ty::F64),
+                    _ => Made::Value,
+                },
+            ),
+            Op::Move { dst, src } => (dst, Made::Copy(src)),
+            Op::AddI64 { dst, .. }
+            | Op::SubI64 { dst, .. }
+            | Op::MulI64 { dst, .. }
+            | Op::LtI64 { dst, .. }
+            | Op::LeI64 { dst, .. }
+            | Op::LtF64 { dst, .. }
+            | Op::LeF64 { dst, .. }
+            | Op::Eq { dst, .. }
+            | Op::Ne { dst, .. }
+            | Op::Not { dst, .. } => (dst, Made::Scalar(Ty::I64)),
+            Op::AddF64 { dst, .. }
+            | Op::SubF64 { dst, .. }
+            | Op::MulF64 { dst, .. }
+            | Op::DivF64 { dst, .. } => (dst, Made::Scalar(Ty::F64)),
+            Op::Nil { dst }
+            | Op::LoadState { dst, .. }
+            | Op::LoadInput { dst, .. }
+            | Op::Arith { dst, .. }
+            | Op::Neg { dst, .. }
+            | Op::BitNot { dst, .. }
+            | Op::Cast { dst, .. }
+            | Op::Call { dst, .. }
+            | Op::CallValue { dst, .. }
+            | Op::Closure { dst, .. }
+            | Op::Make { dst, .. }
+            | Op::List { dst, .. }
+            | Op::Concat { dst, .. }
+            | Op::Translate { dst, .. }
+            | Op::Field { dst, .. }
+            | Op::Index { dst, .. }
+            | Op::Len { dst, .. }
+            | Op::Str { dst, .. }
+            | Op::Tag { dst, .. }
+            | Op::IsNil { dst, .. }
+            | Op::Node { dst, .. }
+            | Op::Display { dst, .. }
+            | Op::DisplayDim { dst, .. } => (dst, Made::Value),
+            Op::Native { dst, ext: at } => {
+                // A native may write its arguments in place.
+                let e = ext(at);
+                for &x in &e[2..2 + e[1] as usize] {
+                    value(x as u16, &mut writes);
+                }
+                (dst, Made::Value)
+            }
+            Op::Remove { dst, list, .. } => {
+                value(list, &mut writes);
+                (dst, Made::Value)
+            }
+            Op::Push { list, .. } | Op::Insert { list, .. } | Op::Truncate { list, .. } => {
+                value(list, &mut writes);
+                continue;
+            }
+            Op::SetPath { root, .. } => {
+                value(root, &mut writes);
+                continue;
+            }
+            Op::StoreState { .. }
+            | Op::Jump { .. }
+            | Op::JumpIf { .. }
+            | Op::JumpUnless { .. }
+            | Op::Switch { .. }
+            | Op::Return { .. }
+            | Op::Emit { .. }
+            | Op::Start { .. }
+            | Op::Unreachable => continue,
+        };
+        if let Some(w) = writes.get_mut(usize::from(dst)) {
+            w.push(made);
+        }
+    }
+    let mut types: Vec<Option<Ty>> = (0..regs)
+        .map(|x| {
+            if dynamic[x] || writes[x].is_empty() || writes[x].contains(&Made::Value) {
+                Some(Ty::Dyn)
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Settle the moves: a register is the join of what writes it.
+    loop {
+        let mut moved = false;
+        for x in 0..regs {
+            if types[x] == Some(Ty::Dyn) {
+                continue;
+            }
+            let mut ty: Option<Ty> = None;
+            let mut open = false;
+            for made in &writes[x] {
+                let t = match *made {
+                    Made::Scalar(t) => Some(t),
+                    Made::Copy(src) => match types.get(usize::from(src)).copied().flatten() {
+                        Some(t) => Some(t),
+                        None if usize::from(src) < regs => {
+                            open = true;
+                            None
+                        }
+                        None => Some(Ty::Dyn),
+                    },
+                    Made::Value => Some(Ty::Dyn),
+                };
+                ty = match (ty, t) {
+                    (None, t) => t,
+                    (t, None) => t,
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    _ => Some(Ty::Dyn),
+                };
+            }
+            let settled = if open && ty != Some(Ty::Dyn) {
+                None
+            } else {
+                ty
+            };
+            if settled.is_some() && types[x] != settled {
+                types[x] = settled;
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    // A cycle of moves with nothing else feeding it stays open: it holds
+    // whatever the scalars that reach it hold, which settles above, or
+    // nothing, which is a `Value`.
+    types.into_iter().map(|t| t.unwrap_or(Ty::Dyn)).collect()
+}
+
 /// Whether control does not fall through `op` to the next.
 fn ends_block(op: &Op) -> bool {
     matches!(
@@ -386,17 +574,148 @@ struct Lower<'a> {
     code: &'a Code,
     frame: bool,
     resumable: &'a BTreeSet<u32>,
+    /// What each register holds; all [`Ty::Dyn`] in a resumable chunk.
+    types: &'a [Ty],
 }
 
 impl Lower<'_> {
-    /// Register `n`.
+    /// What register `n` holds.
+    fn ty(&self, n: u32) -> Ty {
+        self.types.get(n as usize).copied().unwrap_or(Ty::Dyn)
+    }
+
+    /// Register `n` read as a `Value`: a scalar local boxed.
     fn r(&self, n: impl Into<u32>) -> String {
         let n = n.into();
+        match self.ty(n) {
+            Ty::Dyn if self.frame => format!("f.regs[{n}]"),
+            Ty::Dyn => format!("r{n}"),
+            Ty::I64 => format!("(Value::Int(r{n}))"),
+            Ty::F64 => format!("(Value::Float(r{n}))"),
+        }
+    }
+
+    /// Register `n` written as a `Value`: never a scalar local, which only
+    /// the scalar ops write.
+    fn w(&self, n: impl Into<u32>) -> String {
+        let n = n.into();
+        assert_eq!(
+            self.ty(n),
+            Ty::Dyn,
+            "scalar register r{n} written as a Value"
+        );
         if self.frame {
             format!("f.regs[{n}]")
         } else {
             format!("r{n}")
         }
+    }
+
+    /// Register `n` read as an `i64` by op `i`: the local itself, or the
+    /// `Value`'s integer.
+    fn int_of(&self, n: u32, i: usize) -> String {
+        match self.ty(n) {
+            Ty::I64 => format!("r{n}"),
+            _ => format!("t!(vm, {}, {}, rt::int(&{}))", self.c, i + 1, self.r(n)),
+        }
+    }
+
+    /// Register `n` read as an `f64` by op `i`.
+    fn float_of(&self, n: u32, i: usize) -> String {
+        match self.ty(n) {
+            Ty::F64 => format!("r{n}"),
+            _ => format!("t!(vm, {}, {}, rt::float(&{}))", self.c, i + 1, self.r(n)),
+        }
+    }
+
+    /// Op `i` as plain Rust on scalar locals, when it writes one.
+    fn scalar(&self, i: usize) -> Option<String> {
+        let op = self.code.ops[i];
+        let t = |e: String| format!("t!(vm, {}, {}, {e})", self.c, i + 1);
+        let (dst, expr) = match op {
+            Op::Int { dst, value } => (dst, format!("{value}")),
+            Op::Const { dst, index } => (
+                dst,
+                match self.code.consts[index as usize] {
+                    Value::Int(i64::MIN) => "i64::MIN".to_owned(),
+                    Value::Int(n) => format!("{n}"),
+                    Value::Float(x) => format!("f64::from_bits({:#x})", x.to_bits()),
+                    _ => return None,
+                },
+            ),
+            Op::Move { dst, src } => (dst, format!("r{src}")),
+            Op::AddI64 { dst, a, b } | Op::SubI64 { dst, a, b } | Op::MulI64 { dst, a, b } => {
+                let method = match op {
+                    Op::AddI64 { .. } => "checked_add",
+                    Op::SubI64 { .. } => "checked_sub",
+                    _ => "checked_mul",
+                };
+                let (a, b) = (self.int_of(a.into(), i), self.int_of(b.into(), i));
+                (
+                    dst,
+                    t(format!("{a}.{method}({b}).ok_or(FaultKind::Overflow)")),
+                )
+            }
+            Op::LtI64 { dst, a, b } | Op::LeI64 { dst, a, b } => {
+                let cmp = if matches!(op, Op::LtI64 { .. }) {
+                    "<"
+                } else {
+                    "<="
+                };
+                let (a, b) = (self.int_of(a.into(), i), self.int_of(b.into(), i));
+                (dst, format!("i64::from({a} {cmp} {b})"))
+            }
+            Op::LtF64 { dst, a, b } | Op::LeF64 { dst, a, b } => {
+                let cmp = if matches!(op, Op::LtF64 { .. }) {
+                    "<"
+                } else {
+                    "<="
+                };
+                let (a, b) = (self.float_of(a.into(), i), self.float_of(b.into(), i));
+                (dst, format!("i64::from({a} {cmp} {b})"))
+            }
+            Op::AddF64 { dst, a, b }
+            | Op::SubF64 { dst, a, b }
+            | Op::MulF64 { dst, a, b }
+            | Op::DivF64 { dst, a, b } => {
+                let sym = match op {
+                    Op::AddF64 { .. } => "+",
+                    Op::SubF64 { .. } => "-",
+                    Op::MulF64 { .. } => "*",
+                    _ => "/",
+                };
+                let (a, b) = (self.float_of(a.into(), i), self.float_of(b.into(), i));
+                (dst, format!("{a} {sym} {b}"))
+            }
+            Op::Eq { dst, a, b } | Op::Ne { dst, a, b } => {
+                let cmp = if matches!(op, Op::Eq { .. }) {
+                    "=="
+                } else {
+                    "!="
+                };
+                let (ta, tb) = (self.ty(a.into()), self.ty(b.into()));
+                let test = if ta == tb && ta != Ty::Dyn {
+                    // Equal as `Value`s: integers by value, floats by
+                    // `Value`'s own equality.
+                    match ta {
+                        Ty::I64 => format!("r{a} {cmp} r{b}"),
+                        _ => format!("{} {cmp} {}", self.r(a), self.r(b)),
+                    }
+                } else {
+                    format!("{} {cmp} {}", self.r(a), self.r(b))
+                };
+                (dst, format!("i64::from({test})"))
+            }
+            Op::Not { dst, src } => (
+                dst,
+                format!("i64::from({} == 0)", self.int_of(src.into(), i)),
+            ),
+            _ => return None,
+        };
+        if self.ty(dst.into()) == Ty::Dyn {
+            return None;
+        }
+        Some(format!("r{dst} = {expr};"))
     }
 
     /// The clones of the registers `regs`, comma-separated.
@@ -419,12 +738,12 @@ impl Lower<'_> {
             );
         } else {
             let mut signature: Vec<String> = (0..params)
-                .map(|p| format!("mut {}: Value", self.r(p)))
+                .map(|p| format!("mut {}: Value", self.w(p)))
                 .collect();
             signature.extend(
                 captures
                     .iter()
-                    .map(|&x| format!("mut {}: Value", self.r(x))),
+                    .map(|&x| format!("mut {}: Value", self.w(x))),
             );
             let _ = write!(
                 out,
@@ -435,7 +754,11 @@ impl Lower<'_> {
             );
             for x in 0..u32::from(chunk.regs) {
                 if x >= params && !captures.contains(&x) {
-                    let _ = writeln!(out, "    let mut {} = Value::Nil;", self.r(x));
+                    let _ = match self.ty(x) {
+                        Ty::Dyn => writeln!(out, "    let mut r{x} = Value::Nil;"),
+                        Ty::I64 => writeln!(out, "    let mut r{x}: i64 = 0;"),
+                        Ty::F64 => writeln!(out, "    let mut r{x}: f64 = 0.0;"),
+                    };
                 }
             }
         }
@@ -531,6 +854,7 @@ impl Lower<'_> {
         // A fault of the op itself, with the interpreter's cursor past it.
         let t = |e: &str| format!("t!(vm, {c}, {}, {e})", i + 1);
         let r = |n: u32| self.r(n);
+        let w = |n: u32| self.w(n);
         let mut line = |s: String| {
             let _ = writeln!(out, "                {s}");
         };
@@ -539,28 +863,32 @@ impl Lower<'_> {
         if !(self.frame && self.suspends(&op)) {
             line(tick.clone());
         }
+        if let Some(s) = self.scalar(i) {
+            line(s);
+            return;
+        }
         match op {
             Op::Const { dst, index } => {
                 let value = &code.consts[index as usize];
                 let expr = literal(value).unwrap_or_else(|| format!("k[{index}].clone()"));
                 line(format!(
                     "{{ let v = {expr}; rt::put(&mut {0}, v); }}",
-                    r(dst.into())
+                    w(dst.into())
                 ));
             }
             Op::Int { dst, value } => line(format!(
                 "{{ let v = Value::Int({value}); rt::put(&mut {0}, v); }}",
-                r(dst.into())
+                w(dst.into())
             )),
             Op::Nil { dst } => line(format!(
                 "{{ let v = Value::Nil; rt::put(&mut {0}, v); }}",
-                r(dst.into())
+                w(dst.into())
             )),
             Op::Move { dst, src } => {
                 if dst != src {
                     line(format!(
                         "{{ let v = {1}.clone(); rt::put(&mut {0}, v); }}",
-                        r(dst.into()),
+                        w(dst.into()),
                         r(src.into())
                     ));
                 }
@@ -568,7 +896,7 @@ impl Lower<'_> {
             Op::LoadState { dst, slot } => {
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!("rt::load_state(vm, inst, {slot})"))
                 ));
             }
@@ -582,7 +910,7 @@ impl Lower<'_> {
             Op::LoadInput { dst, slot } => {
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!("rt::load_input(vm, inst, {slot})"))
                 ));
             }
@@ -594,11 +922,11 @@ impl Lower<'_> {
                 };
                 line(format!(
                     "{{ let v = Value::Int({1}); rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "{}.{method}({}).ok_or(FaultKind::Overflow)",
-                        t(&format!("rt::int(&{})", r(a.into()))),
-                        t(&format!("rt::int(&{})", r(b.into())))
+                        self.int_of(a.into(), i),
+                        self.int_of(b.into(), i)
                     ))
                 ));
             }
@@ -610,9 +938,9 @@ impl Lower<'_> {
                 };
                 line(format!(
                     "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
-                    t(&format!("rt::int(&{})", r(a.into()))),
-                    t(&format!("rt::int(&{})", r(b.into())))
+                    w(dst.into()),
+                    self.int_of(a.into(), i),
+                    self.int_of(b.into(), i)
                 ));
             }
             Op::AddF64 { dst, a, b }
@@ -627,9 +955,9 @@ impl Lower<'_> {
                 };
                 line(format!(
                     "{{ let v = Value::Float({1} {sym} {2}); rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
-                    t(&format!("rt::float(&{})", r(a.into()))),
-                    t(&format!("rt::float(&{})", r(b.into())))
+                    w(dst.into()),
+                    self.float_of(a.into(), i),
+                    self.float_of(b.into(), i)
                 ));
             }
             Op::LtF64 { dst, a, b } | Op::LeF64 { dst, a, b } => {
@@ -640,14 +968,14 @@ impl Lower<'_> {
                 };
                 line(format!(
                     "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
-                    t(&format!("rt::float(&{})", r(a.into()))),
-                    t(&format!("rt::float(&{})", r(b.into())))
+                    w(dst.into()),
+                    self.float_of(a.into(), i),
+                    self.float_of(b.into(), i)
                 ));
             }
             Op::Arith { op, dst, a, b } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!(
                     "rt::arith(ArithOp::new(Arith::{:?}, Num::{:?}), &{}, &{})",
                     op.op(),
@@ -658,34 +986,34 @@ impl Lower<'_> {
             )),
             Op::Eq { dst, a, b } => line(format!(
                 "{{ let v = Value::bool({1} == {2}); rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 r(a.into()),
                 r(b.into())
             )),
             Op::Ne { dst, a, b } => line(format!(
                 "{{ let v = Value::bool({1} != {2}); rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 r(a.into()),
                 r(b.into())
             )),
             Op::Neg { num, dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!("rt::neg(Num::{num:?}, &{})", r(src.into())))
             )),
             Op::Not { dst, src } => line(format!(
                 "{{ let v = Value::bool({1} == 0); rt::put(&mut {0}, v); }}",
-                r(dst.into()),
-                t(&format!("rt::int(&{})", r(src.into())))
+                w(dst.into()),
+                self.int_of(src.into(), i)
             )),
             Op::BitNot { num, dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!("rt::bit_not(Num::{num:?}, &{})", r(src.into())))
             )),
             Op::Cast { from, to, dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!(
                     "rt::cast(Num::{from:?}, Num::{to:?}, &{})",
                     r(src.into())
@@ -705,7 +1033,7 @@ impl Lower<'_> {
                     line(format!(
                         "    match {} {{ Some(v) => {{ {} = v; f.pc = {}; continue; }} None => {{}} }}",
                         t(&format!("rt::memo_enter(vm, inst, {func})")),
-                        r(dst.into()),
+                        w(dst.into()),
                         i + 1
                     ));
                     line(format!(
@@ -716,14 +1044,14 @@ impl Lower<'_> {
                     line("}".to_owned());
                     line(format!(
                         "match t{func}(vm, inst, depth + 1, f.child.as_deref_mut().unwrap())? {{ Poll::Ready(v) => {{ f.child = None; {} = v; }} Poll::Pending => return Ok(Poll::Pending) }}",
-                        r(dst.into())
+                        w(dst.into())
                     ));
                     line(format!("f.pc = {};\n                continue;", i + 1));
                     return;
                 }
                 line(format!(
                     "{} = match {} {{",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!("rt::memo_enter(vm, inst, {func})"))
                 ));
                 line("    Some(v) => v,".to_owned());
@@ -757,7 +1085,7 @@ impl Lower<'_> {
                     line(format!(
                         "    match {} {{ Some(child) => f.child = Some(Box::new(child)), None => {{ {} = {}; f.pc = {}; continue; }} }}",
                         t(&format!("rt::closure_frame(vm, &{callee}, vec![{args}])")),
-                        r(dst.into()),
+                        w(dst.into()),
                         t(&format!(
                             "rt::call_value(vm, inst, depth, &{callee}, &[{args}])"
                         )),
@@ -767,14 +1095,14 @@ impl Lower<'_> {
                     line(format!(
                         "match {} {{ Poll::Ready(v) => {{ f.child = None; {} = v; }} Poll::Pending => return Ok(Poll::Pending) }}",
                         t("rt::resume_frame(vm, inst, depth + 1, f.child.as_deref_mut().unwrap())"),
-                        r(dst.into())
+                        w(dst.into())
                     ));
                     line(format!("f.pc = {};\n                continue;", i + 1));
                     return;
                 }
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::call_value(vm, inst, depth, &{}, &[{}])",
                         r(e[0]),
@@ -788,7 +1116,7 @@ impl Lower<'_> {
                 if !self.frame {
                     line(format!(
                         "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                        r(dst.into()),
+                        w(dst.into()),
                         t(&format!(
                             "rt::native_fixed(vm, {}, [{}])",
                             e[0],
@@ -805,7 +1133,7 @@ impl Lower<'_> {
                     s,
                     "let (v, awaits) = {}; {} = v; if awaits {{ f.dst = {dst}; f.pc = {}; return Ok(Poll::Pending); }} }}",
                     t(&format!("rt::native_task(vm, {}, a)", e[0])),
-                    r(dst.into()),
+                    w(dst.into()),
                     i + 1
                 );
                 line(s);
@@ -815,7 +1143,7 @@ impl Lower<'_> {
                 let n = e[1] as usize;
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::closure(vm, {}, Box::from([{}]))",
                         e[0],
@@ -828,7 +1156,7 @@ impl Lower<'_> {
                 let n = e[1] as usize;
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::make(vm, {}, [{}])",
                         e[0],
@@ -841,7 +1169,7 @@ impl Lower<'_> {
                 let n = e[0] as usize;
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::list(vm, vec![{}])",
                         self.clones(&e[1..1 + n])
@@ -855,7 +1183,7 @@ impl Lower<'_> {
                     e[1..1 + n].iter().map(|&x| format!("&{}", r(x))).collect();
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!("rt::concat(vm, &[{}])", parts.join(", ")))
                 ));
             }
@@ -869,22 +1197,22 @@ impl Lower<'_> {
                 let _ = write!(
                     s,
                     "{{ let v = {1}; rt::put(&mut {0}, v); }} }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!("rt::translate(vm, &{}, &{}, a)", r(e[0]), r(e[1])))
                 );
                 line(s);
             }
             Op::Field { dst, src, index } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!("rt::field(&{}, {index})", r(src.into())))
             )),
             Op::Index { dst, list, index } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!(
                     "rt::index(vm, &{}, &{})",
-                    r(list.into()),
+                    w(list.into()),
                     r(index.into())
                 ))
             )),
@@ -913,7 +1241,7 @@ impl Lower<'_> {
                     r(e[0]),
                     t(&format!(
                         "rt::set_path(vm, &mut {}, &[{}], src)",
-                        r(root.into()),
+                        w(root.into()),
                         steps.join(", ")
                     ))
                 ));
@@ -921,7 +1249,7 @@ impl Lower<'_> {
             Op::Push { list, item } => line(format!(
                 "{{ let item = {}.clone(); {}; }}",
                 r(item.into()),
-                t(&format!("rt::push(vm, &mut {}, item)", r(list.into())))
+                t(&format!("rt::push(vm, &mut {}, item)", w(list.into())))
             )),
             Op::Insert { list, index, item } => line(format!(
                 "{{ let index = {}.clone(); let item = {}.clone(); {}; }}",
@@ -929,28 +1257,28 @@ impl Lower<'_> {
                 r(item.into()),
                 t(&format!(
                     "rt::insert(vm, &mut {}, &index, item)",
-                    r(list.into())
+                    w(list.into())
                 ))
             )),
             Op::Remove { dst, list, index } => line(format!(
                 "{{ let index = {}.clone(); {} = {}; }}",
                 r(index.into()),
-                r(dst.into()),
-                t(&format!("rt::remove(vm, &mut {}, &index)", r(list.into())))
+                w(dst.into()),
+                t(&format!("rt::remove(vm, &mut {}, &index)", w(list.into())))
             )),
             Op::Truncate { list, len } => line(format!(
                 "{{ let len = {}.clone(); {}; }}",
                 r(len.into()),
-                t(&format!("rt::truncate(vm, &mut {}, &len)", r(list.into())))
+                t(&format!("rt::truncate(vm, &mut {}, &len)", w(list.into())))
             )),
             Op::Len { dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!("rt::len(&{})", r(src.into())))
             )),
             Op::Str { op, dst, a, b } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!(
                     "rt::string(vm, rt::StrOp::{op:?}, &{}, &{})",
                     r(a.into()),
@@ -959,12 +1287,12 @@ impl Lower<'_> {
             )),
             Op::Tag { dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!("rt::tag(&{})", r(src.into())))
             )),
             Op::IsNil { dst, src } => line(format!(
                 "{{ let v = Value::bool({1}.is_nil()); rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 r(src.into())
             )),
             Op::Jump { target } => line(format!("{pc} = {target};\n                continue;")),
@@ -976,7 +1304,7 @@ impl Lower<'_> {
                 };
                 line(format!(
                     "{pc} = if {} {cmp} 0 {{ {target} }} else {{ {} }};\n                continue;",
-                    t(&format!("rt::int(&{})", r(cond.into()))),
+                    self.int_of(cond.into(), i),
                     i + 1
                 ));
             }
@@ -986,7 +1314,7 @@ impl Lower<'_> {
                 let (default, n) = (e[2], e[3] as usize);
                 let mut s = format!(
                     "{pc} = match {}.checked_sub({}) {{ ",
-                    t(&format!("rt::int(&{})", r(src.into()))),
+                    self.int_of(src.into(), i),
                     if first == i64::MIN {
                         "i64::MIN".to_owned()
                     } else {
@@ -1000,10 +1328,11 @@ impl Lower<'_> {
                 line(s);
             }
             Op::Return { src } => {
-                let value = format!(
-                    "rt::ret(vm, inst, {c}, std::mem::take(&mut {}))",
-                    r(src.into())
-                );
+                let taken = match self.ty(src.into()) {
+                    Ty::Dyn => format!("std::mem::take(&mut {})", r(src.into())),
+                    _ => r(src.into()),
+                };
+                let value = format!("rt::ret(vm, inst, {c}, {taken})");
                 if self.frame {
                     line(format!("return Ok(Poll::Ready({value}));"));
                 } else {
@@ -1027,7 +1356,7 @@ impl Lower<'_> {
                 let n = e[2] as usize;
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::node(vm, {}, &{}, Box::from([{}]))",
                         e[0],
@@ -1063,7 +1392,7 @@ impl Lower<'_> {
             }
             Op::Display { kind, dst, src } => line(format!(
                 "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                r(dst.into()),
+                w(dst.into()),
                 t(&format!(
                     "rt::display(vm, DisplayKind::{kind:?}, &{})",
                     r(src.into())
@@ -1075,7 +1404,7 @@ impl Lower<'_> {
                     .unwrap_or_default();
                 line(format!(
                     "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    r(dst.into()),
+                    w(dst.into()),
                     t(&format!(
                         "rt::display_dim(vm, &{}, {suffix:?})",
                         r(src.into())
