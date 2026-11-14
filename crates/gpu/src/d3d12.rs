@@ -701,7 +701,9 @@ impl D3D12Backend {
                 sampled,
             },
             retire_queue: RetireQueue::new(),
-            current_epoch: Epoch::START,
+            // Work recorded before the first frame belongs to epoch 1, so
+            // "done through epoch 0" never covers work still in flight.
+            current_epoch: Epoch::START.next(),
             reclaim_scratch: Vec::new(),
             clock: None,
             opened: Vec::new(),

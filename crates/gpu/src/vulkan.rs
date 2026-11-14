@@ -750,7 +750,9 @@ impl VulkanBackend {
                 sampled,
             },
             retire_queue: RetireQueue::new(),
-            current_epoch: Epoch::START,
+            // Work recorded before the first frame belongs to epoch 1, so
+            // "done through epoch 0" never covers work still in flight.
+            current_epoch: Epoch::START.next(),
             reclaim_scratch: Vec::new(),
             storage_align: limits.min_storage_buffer_offset_alignment.max(1),
             uniform_align: limits.min_uniform_buffer_offset_alignment.max(16),
