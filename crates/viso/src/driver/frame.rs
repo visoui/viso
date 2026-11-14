@@ -1808,6 +1808,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         // sizes to its run. A no-op when nothing declared text
                         // (the steady case).
                         ws.shape_pending_text();
+                        // What that asked of the worker comes back within
+                        // the frame's deadline and draws in this frame.
+                        ws.join_text_work(&mut self.pace);
                     }
                     // Incrementally re-place invalidated subtrees; a clean frame
                     // touches nothing.

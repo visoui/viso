@@ -145,6 +145,25 @@ pub struct FaceMetrics {
     /// The face's PostScript name, when present, for binding a platform font
     /// handle (a color rasterizer keys its cache on the concrete OS font).
     pub postscript_name: Option<String>,
+    /// The mean advance of the face's common letters, as a fraction of the
+    /// em: what a run not yet shaped is measured by.
+    pub average_advance_em: f32,
+}
+
+/// The letters a face's mean advance is taken over, weighted as they occur
+/// in running text.
+const SAMPLE: &str = "etaoinsrhldcum eta";
+
+/// The mean advance of `face`'s sample letters it maps, in design units;
+/// half an em for a face that maps none.
+fn average_advance(face: &ttf_parser::Face<'_>, upem: f32) -> f32 {
+    let (sum, n) = SAMPLE
+        .chars()
+        .filter_map(|c| face.glyph_hor_advance(face.glyph_index(c)?))
+        .fold((0.0f32, 0u32), |(sum, n), advance| {
+            (sum + f32::from(advance), n + 1)
+        });
+    if n == 0 { upem * 0.5 } else { sum / n as f32 }
 }
 
 /// The thickness of an underline or strikethrough a face records none for,
@@ -189,6 +208,7 @@ pub fn inspect_instance(sfnt: &[u8], index: u32, variations: &Variations) -> Opt
         units_per_em: face.units_per_em(),
         glyph_count: face.number_of_glyphs(),
         postscript_name,
+        average_advance_em: average_advance(&face, upem) / upem,
     })
 }
 

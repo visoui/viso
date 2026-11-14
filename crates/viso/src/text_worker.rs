@@ -31,7 +31,7 @@ use viso_text::paragraph::{
     LineLayout, LineScratch, Paragraph, ShapedSegment, ShapedSpan, StyleRun,
 };
 #[cfg(feature = "rasterizer")]
-use viso_text::rasterize_coverage_at;
+use viso_text::rasterize_coverage_phased;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
 use viso_text::{
     BakedFace, BaseDirection, Coverage, CoverageBitmap, Direction, FontFaceId, FontRevision,
@@ -830,6 +830,7 @@ impl WorkerState {
                     glyph: glyph.glyph_id,
                     bucket: bucket(job.px, scale),
                     kind: GlyphImageKind::MaskA8,
+                    phase: 0,
                 };
                 if self.sent.insert(key) {
                     glyphs.push(self.raster(key));
@@ -869,7 +870,8 @@ impl WorkerState {
     /// The coverage of `key`: decoded from the face's baked pages when it
     /// baked the size, otherwise rasterized from the outline.
     fn raster(&mut self, key: GlyphKey) -> Rastered {
-        let baked = self.baked.get(&key.face);
+        // Pages bake the glyph on whole pixels only.
+        let baked = self.baked.get(&key.face).filter(|_| key.phase == 0);
         if let Some(bitmap) = baked.and_then(|baked| baked.coverage(key.glyph.0, key.bucket)) {
             return (key, Some(bitmap));
         }
@@ -900,12 +902,13 @@ impl WorkerState {
     #[cfg(feature = "rasterizer")]
     fn unbaked(&mut self, key: GlyphKey) -> Option<CoverageBitmap> {
         let face = self.faces.get(&key.face)?;
-        rasterize_coverage_at(
+        rasterize_coverage_phased(
             &face.bytes,
             face.index,
             face.variations.as_slice(),
             key.glyph.0,
             f32::from(key.bucket),
+            f32::from(key.phase) / f32::from(viso_text::SUBPIXEL_PHASES),
         )
     }
 
@@ -1268,6 +1271,16 @@ impl TextWorker {
     /// means the worker is gone.
     pub(crate) fn try_recv(&self) -> Result<FromWorker, TryRecvError> {
         self.from.try_recv()
+    }
+
+    /// Block for the next reply until `deadline`; `None` past it, or with
+    /// the worker gone.
+    pub(crate) fn recv_until(&self, deadline: viso_platform::Instant) -> Option<FromWorker> {
+        let left = deadline.saturating_duration_since(viso_platform::Instant::now());
+        if left.is_zero() {
+            return self.from.try_recv().ok();
+        }
+        self.from.recv_timeout(left).ok()
     }
 
     /// Block for the next reply.

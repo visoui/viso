@@ -1172,6 +1172,7 @@ impl TextShaper {
                         glyph: glyph.glyph,
                         bucket: glyph.bucket,
                         kind: GlyphImageKind::MaskA8,
+                        phase: 0,
                     };
                     // A color glyph the color plane refused draws from coverage,
                     // so both planes are asked.
@@ -1803,7 +1804,7 @@ impl TextShaper {
         dpi_factor: f32,
     ) -> Content {
         let Some(drawn) = &entry.drawn else {
-            return empty_content(request, entry.bound);
+            return self.estimated(request, entry);
         };
         // Once per draw, not per glyph, and folded into recency once per face
         // at the frame boundary.
@@ -1826,6 +1827,7 @@ impl TextShaper {
                     glyph: glyph.glyph,
                     bucket: glyph.bucket,
                     kind: GlyphImageKind::ColorRgba8,
+                    phase: 0,
                 };
                 let packed = match self.color_uv.get(&key) {
                     Some(&placement) => {
@@ -1877,6 +1879,21 @@ impl TextShaper {
                     }
                 })
             } else {
+                // Coverage at the glyph's own bucket draws texel for pixel:
+                // its pen steps to a whole device pixel plus a subpixel phase
+                // the raster is offset by, its baseline to a whole pixel.
+                let (key, pen) = if key.bucket == glyph.bucket {
+                    let phases = subpixel_phases(dpi_factor, glyph.bucket);
+                    let x = glyph.origin[0] * dpi_factor;
+                    let steps = (x * f32::from(phases)).round();
+                    let whole = (steps / f32::from(phases)).floor();
+                    let phase = (steps - whole * f32::from(phases)) as u8
+                        * (viso_text::SUBPIXEL_PHASES / phases);
+                    let y = (glyph.origin[1] * dpi_factor).round();
+                    (GlyphKey { phase, ..key }, Some([whole, y]))
+                } else {
+                    (key, None)
+                };
                 let packed = match self.coverage_uv.get(&key) {
                     Some(&cached) => {
                         self.residency
@@ -1888,18 +1905,32 @@ impl TextShaper {
                 packed.map(
                     |Placement {
                          uv, bearing, size, ..
-                     }| {
-                        // Coverage at another bucket than the glyph's own is drawn
-                        // at the size the run is laid out at.
-                        let inv = f32::from(glyph.bucket) / f32::from(key.bucket) / dpi_factor;
-                        GlyphInstanceData {
-                            rect: Rect {
-                                x: glyph.origin[0] + bearing[0] * inv,
-                                y: glyph.origin[1] - bearing[1] * inv,
-                                w: size[0] as f32 * inv,
-                                h: size[1] as f32 * inv,
-                            },
-                            uv,
+                     }| match pen {
+                        Some([x, y]) => {
+                            let inv = 1.0 / dpi_factor;
+                            GlyphInstanceData {
+                                rect: Rect {
+                                    x: (x + bearing[0]) * inv,
+                                    y: (y - bearing[1]) * inv,
+                                    w: size[0] as f32 * inv,
+                                    h: size[1] as f32 * inv,
+                                },
+                                uv,
+                            }
+                        }
+                        None => {
+                            // Coverage at another bucket than the glyph's own is
+                            // drawn at the size the run is laid out at.
+                            let inv = f32::from(glyph.bucket) / f32::from(key.bucket) / dpi_factor;
+                            GlyphInstanceData {
+                                rect: Rect {
+                                    x: glyph.origin[0] + bearing[0] * inv,
+                                    y: glyph.origin[1] - bearing[1] * inv,
+                                    w: size[0] as f32 * inv,
+                                    h: size[1] as f32 * inv,
+                                },
+                                uv,
+                            }
                         }
                     },
                 )
@@ -2010,6 +2041,76 @@ impl TextShaper {
         None
     }
 
+    /// What a run not yet shaped measures: its clusters at the advances its
+    /// face gives common letters (an em for a wide one), its lines at the
+    /// face's line height, wrapped at the width it is bound to. It draws
+    /// nothing; when its layout lands only a size that differs relayouts.
+    fn estimated(&self, request: &TextRequest, entry: &TextSlot) -> Content {
+        let metrics = self
+            .resolver
+            .face_metrics(entry.target.base)
+            .unwrap_or(&DEFAULT_METRICS);
+        let size = entry.placing.font_size;
+        let ascent = metrics.ascender_em * size;
+        let line = match entry.placing.line_height {
+            Some(height) if height.is_finite() => height.max(0.0),
+            _ => metrics.line_height_em.max(1.0) * size,
+        };
+        let advance = |c: char| {
+            if crate::text_worker::is_emoji(c) || is_wide(c) {
+                size
+            } else {
+                metrics.average_advance_em * size
+            }
+        };
+        let (mut widest, mut word, mut longest) = (0.0f32, 0.0f32, 0.0f32);
+        let mut lines = 1u32;
+        let mut width = 0.0f32;
+        for c in request.text.chars() {
+            if c == '\n' {
+                widest = widest.max(width);
+                width = 0.0;
+                lines += 1;
+                word = 0.0;
+                continue;
+            }
+            let a = advance(c);
+            width += a;
+            if c.is_whitespace() {
+                word = 0.0;
+            } else {
+                word += a;
+                longest = longest.max(word);
+            }
+        }
+        widest = widest.max(width);
+        let wrap = request.soft_wrap.then_some(entry.bound).flatten();
+        let (natural_w, lines) = match wrap {
+            Some(bound) if bound > 0.0 && widest > bound => {
+                (bound, lines + (widest / bound).ceil() as u32 - 1)
+            }
+            _ => (widest, lines),
+        };
+        let mut content = empty_content(request, entry.bound);
+        if let Content::Text {
+            natural,
+            baseline,
+            min_content,
+            max_content,
+            ..
+        } = &mut content
+        {
+            *natural = Vec2 {
+                x: natural_w,
+                y: line * lines as f32,
+            };
+            *baseline = ascent + (line - ascent + metrics.descender_em * size) / 2.0;
+            *min_content = longest;
+            *max_content = widest;
+        }
+        content
+    }
+
     /// A coverage glyph the atlas does not hold: rasterized here when only
     /// the platform can, otherwise asked of the worker, with `at` redrawn when
     /// it arrives.
@@ -2090,6 +2191,7 @@ impl TextShaper {
                 glyph: glyph.glyph,
                 bucket: glyph.bucket,
                 kind: GlyphImageKind::MaskA8,
+                phase: 0,
             };
             if self.coverage_uv.contains_key(&key) {
                 continue;
@@ -2364,6 +2466,26 @@ impl TextShaper {
         self.upload_dirty(backend);
         self.dispatch();
         shaping
+    }
+
+    /// Send what is pending and wait, until `deadline`, for every job in
+    /// flight, keeping the results for [`Self::pump`] to commit this frame.
+    /// Whether anything came back. A worker running on this thread runs in
+    /// [`Self::pump`] instead.
+    pub(crate) fn join(&mut self, deadline: Instant) -> bool {
+        self.dispatch();
+        if self.worker.is_inline() {
+            return false;
+        }
+        let mut any = false;
+        while self.in_flight > 0 {
+            let Some(message) = self.worker.recv_until(deadline) else {
+                break;
+            };
+            self.receive(message);
+            any = true;
+        }
+        any
     }
 
     fn receive(&mut self, message: FromWorker) {
@@ -3051,6 +3173,26 @@ fn posix_to_bcp47(value: &str) -> String {
     tag.replace('_', "-")
 }
 
+/// Whether `c` takes a full em: East Asian wide and fullwidth letters.
+fn is_wide(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
+}
+
+/// The subpixel phases a coverage glyph of `ppem` device pixels steps its
+/// pen by: a quarter pixel on a low-density display at a small size, where a
+/// whole-pixel step shows in the spacing; whole pixels on a dense one. Only
+/// a build that rasterizes can make a phase its pages did not bake.
+fn subpixel_phases(dpi: f32, ppem: u16) -> u8 {
+    if cfg!(feature = "rasterizer") && dpi < 2.0 && ppem < 20 {
+        viso_text::SUBPIXEL_PHASES
+    } else {
+        1
+    }
+}
+
 fn empty_content(request: &TextRequest, shaped_at_width: Option<f32>) -> Content {
     Content::Text {
         glyphs: Vec::new(),
@@ -3095,6 +3237,7 @@ static DEFAULT_METRICS: viso_text::FaceMetrics = viso_text::FaceMetrics {
     units_per_em: 1000,
     glyph_count: 0,
     postscript_name: None,
+    average_advance_em: 0.5,
 };
 
 #[cfg(test)]
@@ -3212,6 +3355,7 @@ mod tests {
                 glyph: glyph.glyph,
                 bucket: glyph.bucket,
                 kind: GlyphImageKind::MaskA8,
+                phase: 0,
             })
             .collect()
     }
@@ -3651,6 +3795,7 @@ mod tests {
                 glyph,
                 bucket: 30,
                 kind: GlyphImageKind::MaskA8,
+                phase: 0,
             };
             let bitmap = rasterize_coverage(TEST_FONT, 0, glyph.0, 30.0).expect("outline");
             assert!(shaper.admit_coverage(&mut gpu, key, &bitmap).is_some());
@@ -4086,6 +4231,7 @@ mod tests {
             glyph: GlyphId(glyph),
             bucket,
             kind: GlyphImageKind::MaskA8,
+            phase: 0,
         };
         assert_eq!(
             shaper.coverage_uv[&key(b, 30)].size,
@@ -4128,6 +4274,7 @@ mod tests {
             glyph: GlyphId(b),
             bucket,
             kind: GlyphImageKind::MaskA8,
+            phase: 0,
         };
         assert_eq!(worker.coverage_of(key(30)).unwrap().coverage, [77; 9]);
         let other = worker.coverage_of(key(15)).unwrap();

@@ -107,6 +107,21 @@ pub fn rasterize_coverage_at(
     glyph: u16,
     px_per_em: f32,
 ) -> Option<CoverageBitmap> {
+    rasterize_coverage_phased(sfnt, index, variations, glyph, px_per_em, 0.0)
+}
+
+/// [`rasterize_coverage_at`] with the pen `x_offset` device pixels (a
+/// fraction, `[0, 1)`) right of the pixel grid. The bitmap's box is whole
+/// pixels — `left` and `top` are integers — so a glyph drawn with its pen on
+/// a whole device pixel lands texel for pixel.
+pub fn rasterize_coverage_phased(
+    sfnt: &[u8],
+    index: u32,
+    variations: &[([u8; 4], f32)],
+    glyph: u16,
+    px_per_em: f32,
+    x_offset: f32,
+) -> Option<CoverageBitmap> {
     let mut face = Face::parse(sfnt, index).ok()?;
     for &(tag, value) in variations {
         face.set_variation(ttf_parser::Tag::from_bytes(&tag), value);
@@ -140,11 +155,18 @@ pub fn rasterize_coverage_at(
         return Some(CoverageBitmap::empty(0.0, 0.0));
     };
 
-    let width = ((x_max - x_min) * scale).ceil().max(0.0) as u32;
-    let height = ((y_max - y_min) * scale).ceil().max(0.0) as u32;
-    if width == 0 || height == 0 {
-        return Some(CoverageBitmap::empty(x_min * scale, y_max * scale));
+    // The box in device pixels from the pen, grown out to whole pixels.
+    let left = (x_min * scale + x_offset).floor();
+    let right = (x_max * scale + x_offset).ceil();
+    let top = (y_max * scale).ceil();
+    let bottom = (y_min * scale).floor();
+    let width = (right - left).max(0.0) as u32;
+    let height = (top - bottom).max(0.0) as u32;
+    if x_max <= x_min || y_max <= y_min || width == 0 || height == 0 {
+        return Some(CoverageBitmap::empty(left, top));
     }
+    // The design-unit point drawn at the box's corner.
+    let (x_min, y_max) = ((left - x_offset) / scale, top / scale);
 
     // The rasterizer sums its cells in one run over the whole grid, row after
     // row. An edge along the box's left side whose end rounds a hair past it
@@ -180,8 +202,8 @@ pub fn rasterize_coverage_at(
     Some(CoverageBitmap {
         width,
         height,
-        left: x_min * scale,
-        top: y_max * scale,
+        left,
+        top,
         coverage,
     })
 }

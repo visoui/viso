@@ -392,6 +392,28 @@ impl WindowState {
         }
     }
 
+    /// Wait, within a quarter of the refresh interval, for the layouts and
+    /// glyphs this frame asked of the text worker and commit what came back,
+    /// so a run declared or edited this frame measures and draws in it. Two
+    /// rounds: the layouts, then the glyphs their placing found missing. A
+    /// worker on the loop thread runs in the commit instead, and a headless
+    /// build already finished it all where it was sent.
+    pub(crate) fn join_text_work(&mut self, pace: &mut super::pace::FramePace) {
+        if cfg!(feature = "headless") {
+            return;
+        }
+        let deadline = viso_platform::Instant::now() + pace.interval() / 4;
+        for _ in 0..2 {
+            let Some(text) = self.text.as_mut() else {
+                return;
+            };
+            if !text.has_pending_work() || !text.join(deadline) {
+                return;
+            }
+            self.commit_text_work(pace);
+        }
+    }
+
     /// Serve `bytes` for the packaged font file `file` from now on and shape
     /// again each paragraph that laid out with a face of it, pushing its node
     /// to `reshaped`. Until the new face's layout is committed a paragraph

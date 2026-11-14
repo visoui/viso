@@ -649,6 +649,7 @@ mod tests {
                 glyph: crate::GlyphId(self.glyph),
                 kind: representation.kind,
                 bucket: representation.bucket,
+                phase: 0,
             };
             self.residency.get_or_admit(key, bytes);
         }

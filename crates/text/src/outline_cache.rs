@@ -176,6 +176,7 @@ impl OutlineCache {
                         glyph: req.glyph,
                         kind: GlyphImageKind::OutlineVector,
                         bucket: 0,
+                        phase: 0,
                     },
                     outline.byte_len(),
                 );

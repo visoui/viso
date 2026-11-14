@@ -73,7 +73,14 @@ pub struct GlyphKey {
     pub kind: GlyphImageKind,
     /// Resolution / size bucket the representation was resolved into.
     pub bucket: u16,
+    /// Where the pen sits right of the device pixel grid, in quarters of a
+    /// pixel ([`SUBPIXEL_PHASES`]); `0` for a glyph drawn on whole pixels and
+    /// for every representation but A8 coverage.
+    pub phase: u8,
 }
+
+/// The horizontal subpixel phases an A8 coverage glyph is rasterized at.
+pub const SUBPIXEL_PHASES: u8 = 4;
 
 /// How many glyph slots one page holds.
 ///
@@ -985,6 +992,7 @@ mod tests {
             glyph: GlyphId(glyph),
             kind,
             bucket,
+            phase: 0,
         }
     }
 

@@ -97,6 +97,7 @@ pub(super) fn representation_key(
         glyph: glyph.glyph,
         bucket,
         kind: representation.kind,
+        phase: 0,
     }
 }
 

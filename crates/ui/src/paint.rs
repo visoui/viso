@@ -650,6 +650,21 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         }
         // Its content lies in its box less its padding.
         let inner = crate::content_inset::inset_rect(world, store.content_inset(node));
+        // Text starts on a device pixel, so its glyphs, placed on whole
+        // pixels from there, land texel for pixel.
+        let inner = if matches!(content, Content::Text { .. }) {
+            let at = store.snap_shift(Vec2 {
+                x: inner.x,
+                y: inner.y,
+            });
+            Rect {
+                x: at.x,
+                y: at.y,
+                ..inner
+            }
+        } else {
+            inner
+        };
         let ring = if let Some(marks) = store.field_marks(node) {
             paint_field(
                 marks,

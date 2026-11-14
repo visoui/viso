@@ -93,7 +93,7 @@ pub use font_provider::{
 };
 pub use font_request::{FontRequest, FontRole, FontSlant, FontTarget, FontWeight, FontWidth};
 pub use glyph_cache::{
-    Admission, DEFAULT_PAGE_BYTES, GlyphKey, GlyphResidency, PoolBudget, Reclaimed,
+    Admission, DEFAULT_PAGE_BYTES, GlyphKey, GlyphResidency, PoolBudget, Reclaimed, SUBPIXEL_PHASES,
 };
 pub use glyph_representation::{
     GlyphImageKind, Representation, RepresentationState, Resolution, RunClass, TransformSample,
@@ -110,7 +110,9 @@ pub use mtsdf::{
 pub use outline_cache::{OUTLINE_POOL, OutlineCache, OutlineGlyph, OutlineRequest};
 pub use packaged::{PackagedFace, PackagedFirst, PackagedFonts, PackagedSource, ReplacedFiles};
 pub use progressive::{FontRevision, ParagraphId, Progressive, ReflowScope, RevisionEffect, RunId};
-pub use raster_a8::{BakedFace, CoverageBitmap, rasterize_coverage, rasterize_coverage_at};
+pub use raster_a8::{
+    BakedFace, CoverageBitmap, rasterize_coverage, rasterize_coverage_at, rasterize_coverage_phased,
+};
 pub use resolver::{FaceData, FaceMetrics, FontResolver, Resolved, inspect_face, inspect_instance};
 pub use segment::{GraphemeCheckpoint, Segmenter};
 pub use shaping::{Direction, LigatureCarets, ShapedGlyph, ShapedRun, Shaper};
