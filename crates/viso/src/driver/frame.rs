@@ -289,17 +289,6 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     direct: p.kind != viso_runtime::PointerKind::Mouse,
                 };
                 environment::note_pointer(&mut ws.states, p.kind);
-                // A press away from the drawn menu and its field closes it.
-                if ev.phase == PointerPhase::Down
-                    && ws.drawn_menu.shown().is_some()
-                    && !ws.drawn_menu.holds(&ws.store, ev.x, ev.y)
-                    && !ws.focused_text_node().is_some_and(|id| {
-                        let r = ws.store.world(id);
-                        r.x <= ev.x && ev.x < r.x + r.w && r.y <= ev.y && ev.y < r.y + r.h
-                    })
-                {
-                    ws.close_drawn_menu();
-                }
                 // A press outside a menu, a list or a popover dismisses it
                 // before it goes on to what it landed on.
                 if ev.phase == PointerPhase::Down {

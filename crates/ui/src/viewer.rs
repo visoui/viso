@@ -1201,13 +1201,10 @@ mod tests {
             y: f32,
             phase: crate::input::PointerPhase,
         ) {
-            use crate::input::{PointerButtons, PointerContact, PointerEvent, PointerPhase};
+            use crate::input::{PointerButtons, PointerContact, PointerEvent};
             self.tick();
-            let buttons = if phase == PointerPhase::Up {
-                PointerButtons::NONE
-            } else {
-                PointerButtons::PRIMARY
-            };
+            // A release carries the button it lets go, as the scheduler hands it on.
+            let buttons = PointerButtons::PRIMARY;
             crate::input::route_contact(
                 &mut self.store,
                 &mut self.states,

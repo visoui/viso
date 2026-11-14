@@ -876,7 +876,6 @@ impl SelectState {
                 self.light(ev, Some(row));
             }
             PointerPhase::Down if p.buttons.contains(PointerButtons::PRIMARY) => {
-                ev.keep_focus();
                 self.pressed.set(Some(row));
             }
             PointerPhase::Up if p.buttons.contains(PointerButtons::PRIMARY) => {

@@ -22,7 +22,7 @@ use viso_ui::anchored::{AnchorAlign, Anchoring, Side};
 use viso_ui::context::UpdateCx;
 use viso_ui::{
     Axis, Border, BoxStyle, BuildCx, Continuation, EventCx, FlexStyle, Handle, Inset, Key,
-    KeyEvent, LeafStyle, Length, NodeId, PointerPhase, Role, Semantics, Sizing, StateWriter,
+    KeyEvent, LeafStyle, Length, NodeId, PointerButtons, Role, Semantics, Sizing, StateWriter,
     StructureCx, TaskFuture, Vec2,
 };
 
@@ -238,7 +238,10 @@ pub(super) fn build_popups(shared: &Rc<Shared>, cx: &mut BuildCx<'_>, root: Hand
                 cx.semantics(row, Semantics::role(Role::ListOption));
                 let sh = Rc::clone(shared);
                 cx.on_pointer(row, move |ev| {
-                    if ev.pointer().is_some_and(|p| p.phase == PointerPhase::Up) {
+                    if ev
+                        .pointer()
+                        .is_some_and(|p| p.released(PointerButtons::PRIMARY))
+                    {
                         choose_row(&sh, ev, i);
                     }
                     ev.stop_propagation();

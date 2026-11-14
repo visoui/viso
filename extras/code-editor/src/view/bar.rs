@@ -15,7 +15,7 @@ use std::rc::Rc;
 use viso_ui::text_edit::EditIntent;
 use viso_ui::{
     Align, Axis, Border, BoxStyle, BuildCx, EventCx, FieldLook, FlexStyle, FontSize, Inset, Key,
-    LeafStyle, Length, LiveRegion, NodeId, PointerPhase, Rgba, Role, Semantics, Sizing,
+    LeafStyle, Length, LiveRegion, NodeId, PointerButtons, Rgba, Role, Semantics, Sizing,
     StructureCx, TextRequest, TextStyle, field_input,
 };
 
@@ -458,8 +458,9 @@ fn button(
         Semantics::role(Role::Button).with_label(label.to_owned()),
     );
     cx.on_pointer(node, move |ev| {
-        if let Some(p) = ev.pointer()
-            && p.phase == PointerPhase::Up
+        if ev
+            .pointer()
+            .is_some_and(|p| p.released(PointerButtons::PRIMARY))
         {
             act(ev);
         }

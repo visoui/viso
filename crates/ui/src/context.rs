@@ -1164,6 +1164,14 @@ impl<'a> EventCx<'a> {
     pub fn link(&self) -> Option<&'a str> {
         self.link
     }
+    /// Whether this sample ends a click: the primary button released by a
+    /// mouse or pen, or by a finger that stayed put (a finger that moved was
+    /// scrolling).
+    pub fn clicked(&self) -> bool {
+        self.pointer().is_some_and(|p| {
+            p.released(crate::input::PointerButtons::PRIMARY) && (!self.direct() || self.still())
+        })
+    }
 
     /// Whether this dispatch tells a light-dismiss layer
     /// ([`NodeStore::set_light_dismiss`]) that a press landed outside it.

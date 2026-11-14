@@ -1320,7 +1320,8 @@ fn pointer(ev: &mut EventCx<'_>, core: &Rc<RefCell<Core>>, hand: &mut Hand, on: 
                 return;
             }
             let pressed = core.borrow_mut().overlays.pressed.take();
-            if hand.used {
+            // A secondary release is not a tap on what it lands on.
+            if hand.used || !sample.released(viso_ui::PointerButtons::PRIMARY) {
                 return;
             }
             match pressed {

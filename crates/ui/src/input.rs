@@ -73,6 +73,20 @@ pub struct PointerEvent {
     pub modifiers: Modifiers,
 }
 
+impl PointerEvent {
+    /// Whether this sample presses `button`: a `Down` holding it.
+    pub fn pressed(&self, button: PointerButtons) -> bool {
+        self.phase == PointerPhase::Down && self.buttons.contains(button)
+    }
+
+    /// Whether this sample releases `button`: an `Up` letting it go. A
+    /// release carries the buttons it let go, so a secondary release is not
+    /// a primary one.
+    pub fn released(&self, button: PointerButtons) -> bool {
+        self.phase == PointerPhase::Up && self.buttons.contains(button)
+    }
+}
+
 /// Which pointer a sample belongs to: stable from its `Down` to its `Up` (or
 /// cancel). The mouse is always [`PointerId::MOUSE`]; each finger or pen
 /// contact gets its own id from the platform.
@@ -721,6 +735,11 @@ fn blurs_on_press(contact: PointerContact, ev: &PointerEvent) -> bool {
 /// one `before` the press. Inside a focus scope the focus
 /// goes to the scope itself, so the keyboard still reaches what holds it (a
 /// sheet's Escape, a dialog's Tab).
+///
+/// An anchored layer counts as inside its anchor: a press on a combo box's
+/// list, a search field's suggestions or a field's edit menu keeps the field
+/// focused, and so does one on a submenu anchored in such a layer. No control
+/// has to ask for it.
 fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>, before: Option<NodeId>) {
     if store.take_focus_ask() {
         return;
@@ -730,15 +749,50 @@ fn blur_unasked(store: &mut NodeStore, target: Option<NodeId>, before: Option<No
     let Some(focused) = store.focused().filter(|&f| Some(f) == before) else {
         return;
     };
-    let mut at = target;
-    while let Some(id) = at {
-        if id == focused {
-            return;
-        }
-        at = store.parent(id);
+    if pressed_within(store, target, focused) {
+        return;
     }
     let scope = store.focus_scope().filter(|&s| store.arena().is_live(s));
     apply_focus(store, Some(focused), scope, false);
+}
+
+/// Whether a press at `target` lands in `focused`, taking each anchored layer
+/// on the way up as inside its anchor: the walk jumps from the layer to its
+/// anchor, and a layer anchored at `focused` or at a node holding it counts.
+fn pressed_within(store: &NodeStore, target: Option<NodeId>, focused: NodeId) -> bool {
+    let holds_focus = |anchor: NodeId| {
+        let mut at = Some(focused);
+        while let Some(id) = at {
+            if id == anchor {
+                return true;
+            }
+            at = store.parent(id);
+        }
+        false
+    };
+    let mut at = target;
+    // Each jump goes to an anchor; a chain of anchors is short, and a cycle
+    // (a layer anchored inside itself) ends at the bound.
+    let mut jumps = 0;
+    while let Some(id) = at {
+        if id == focused {
+            return true;
+        }
+        if jumps < 16
+            && store.is_layer(id)
+            && let Some((anchor, _)) = store.anchor_of(id)
+            && store.arena().is_live(anchor)
+        {
+            if holds_focus(anchor) {
+                return true;
+            }
+            jumps += 1;
+            at = Some(anchor);
+            continue;
+        }
+        at = store.parent(id);
+    }
+    false
 }
 
 /// A pinch started with `fingers`: it captures both, each one's press is
@@ -4427,6 +4481,97 @@ mod tests {
     }
 
     #[test]
+    fn a_press_in_a_layer_anchored_at_the_focus_keeps_it() {
+        use crate::anchored::{Anchoring, Side};
+        // A field and, far from it, another box; a list anchored under the
+        // field, a submenu anchored beside the list, and a panel anchored
+        // under the other box. None of them asks for the focus.
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let fixed = |w: f32| LeafStyle {
+            size: Sizing::fixed(w, 10.0),
+            ..Default::default()
+        };
+        let (mut field, mut list, mut sub, mut panel) = (None, None, None, None);
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(
+                FlexStyle {
+                    axis: Axis::Row,
+                    ..Default::default()
+                },
+                |cx| {
+                    let f = cx.leaf(fixed(10.0));
+                    let id = f.id();
+                    cx.on_pointer(f, move |cx: &mut EventCx<'_>| cx.request_focus(id));
+                    cx.focusable(f, true);
+                    cx.leaf(fixed(30.0));
+                    let other = cx.leaf(fixed(10.0));
+                    let l = cx.leaf(fixed(10.0));
+                    cx.anchored(l, f, Anchoring::default());
+                    let s = cx.leaf(fixed(10.0));
+                    cx.anchored(
+                        s,
+                        l,
+                        Anchoring {
+                            side: Side::End,
+                            ..Anchoring::default()
+                        },
+                    );
+                    let p = cx.leaf(fixed(10.0));
+                    cx.anchored(p, other, Anchoring::default());
+                    (field, list, sub, panel) =
+                        (Some(id), Some(l.id()), Some(s.id()), Some(p.id()));
+                },
+            );
+            cx.root().unwrap()
+        };
+        let (field, list, sub, panel) =
+            (field.unwrap(), list.unwrap(), sub.unwrap(), panel.unwrap());
+        store.layout(
+            root,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 80.0,
+                h: 60.0,
+            },
+            &mut Vec::new(),
+        );
+        let mut chain = Vec::new();
+        let mut press = |store: &mut NodeStore, at: NodeId| {
+            let r = store.world(at);
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            let contact = PointerContact::MOUSE;
+            route_contact(
+                store,
+                &mut states,
+                &bindings,
+                root,
+                contact,
+                down(x, y),
+                &mut chain,
+            );
+            let mut up = down(x, y);
+            up.phase = PointerPhase::Up;
+            route_contact(store, &mut states, &bindings, root, contact, up, &mut chain);
+        };
+        press(&mut store, field);
+        assert_eq!(store.focused(), Some(field));
+        press(&mut store, list);
+        assert_eq!(store.focused(), Some(field), "the field's list keeps it");
+        press(&mut store, sub);
+        assert_eq!(
+            store.focused(),
+            Some(field),
+            "a submenu of the list keeps it"
+        );
+        press(&mut store, panel);
+        assert_eq!(store.focused(), None, "a layer anchored elsewhere blurs");
+    }
+
+    #[test]
     fn hidden_request_from_a_pointer_handler_flips_the_node_via_the_router() {
         // A tab-strip in miniature: a click on the strip hides a panel. The
         // handler holds no store, so it records the flip on the cx; the router
@@ -4823,11 +4968,8 @@ mod contact_tests {
 
     impl Scene {
         fn touch(&mut self, finger: u64, x: f32, y: f32, phase: PointerPhase) {
-            let buttons = if phase == PointerPhase::Up {
-                PointerButtons::NONE
-            } else {
-                PointerButtons::PRIMARY
-            };
+            // A release carries the button it lets go, as the scheduler hands it on.
+            let buttons = PointerButtons::PRIMARY;
             route_contact(
                 &mut self.store,
                 &mut self.states,

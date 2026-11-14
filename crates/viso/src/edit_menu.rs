@@ -6,12 +6,15 @@
 //! ([`FieldMarks::context`]). Where the platform draws neither, the window
 //! draws them: a dark bar of the edits centred above the selection (below it
 //! when there is no room above), and a list of them at the point, flipped to
-//! stay inside the window. Both are top-layer nodes mounted under the root the
-//! first time one shows and hidden while none does; a panel shows only once
-//! it is laid out for what it offers, so it never flashes at a stale place.
+//! stay inside the window. Both are light-dismiss layers anchored at the
+//! field — the bar at its selection, the list at the point — mounted under
+//! the root the first time one shows and hidden while none does, so placing,
+//! keeping inside the window, a press away and Escape are every anchored
+//! layer's. A press on the field keeps the bar, and so does its focus.
 //! The bar leaves out the edits that cannot apply and the list dims them. A
-//! pick reaches the window through [`DrawnMenu::take_pick`]; the list also
-//! answers Up, Down, Home, End, Enter, Space and Escape while it shows.
+//! pick reaches the window through [`DrawnMenu::take_pick`] and a dismissal
+//! through [`DrawnMenu::take_dismissed`]; the list also answers Up, Down,
+//! Home, End, Enter, Space and Escape while it shows.
 //!
 //! [`FieldMarks::menu`]: viso_ui::FieldMarks::menu
 //! [`FieldMarks::context`]: viso_ui::FieldMarks::context
@@ -22,10 +25,11 @@ use viso_ui::ColorToken;
 
 use viso_platform::{EditLabels, EditMenu};
 use viso_runtime::Key;
+use viso_ui::anchored::{AnchorAlign, Anchoring, Side};
 use viso_ui::{
-    AbsoluteStyle, Align, Axis, BindingTable, Border, BoxStyle, BuildCx, Component, FlexStyle,
-    Inset, InteractionStyle, Justify, Length, NodeId, NodeStore, PointerButtons, PointerPhase,
-    Rect, Rgba, Role, Semantics, Sizing, StateId, StateStore, StateValue, Vec2,
+    Align, Axis, BindingTable, Border, BoxStyle, BuildCx, Component, FlexStyle, Inset,
+    InteractionStyle, Justify, Length, NodeId, NodeStore, PointerButtons, PointerPhase, Rect, Rgba,
+    Role, Semantics, Sizing, StateId, StateStore, StateValue,
 };
 use viso_widgets::label;
 
@@ -116,8 +120,6 @@ struct Panel {
 
 /// The drawn menus of one window.
 pub(crate) struct DrawnMenu {
-    /// The box of no size under the root that the panels hang from.
-    anchor: Option<NodeId>,
     bar: Option<Panel>,
     list: Option<Panel>,
     /// What shows, and the menu it shows.
@@ -128,6 +130,9 @@ pub(crate) struct DrawnMenu {
     highlight: Option<usize>,
     /// The edit an item's press picked, until the window takes it.
     picked: Rc<Cell<Option<Edit>>>,
+    /// A press away or Escape dismissed the shown panel, until the window
+    /// takes it.
+    dismissed: Rc<Cell<bool>>,
 }
 
 /// The shown panel as it is seen: whether it is the list, its box, and each
@@ -148,13 +153,13 @@ pub(crate) enum MenuKey {
 impl DrawnMenu {
     pub(crate) fn new() -> Self {
         DrawnMenu {
-            anchor: None,
             bar: None,
             list: None,
             shown: None,
             placed: false,
             highlight: None,
             picked: Rc::new(Cell::new(None)),
+            dismissed: Rc::new(Cell::new(false)),
         }
     }
 
@@ -170,12 +175,10 @@ impl DrawnMenu {
         Some((edit, self.shown()?))
     }
 
-    /// Whether window point `(x, y)` falls on the shown panel.
-    pub(crate) fn holds(&self, store: &NodeStore, x: f32, y: f32) -> bool {
-        self.panel().is_some_and(|p| {
-            let r = store.world(p.root);
-            r.x <= x && x < r.x + r.w && r.y <= y && y < r.y + r.h
-        })
+    /// Whether a press away or Escape dismissed the shown panel since the
+    /// last call.
+    pub(crate) fn take_dismissed(&self) -> bool {
+        self.dismissed.take() && self.shown.is_some()
     }
 
     /// The shown panel as it is seen: whether it is the list, its box, and
@@ -203,16 +206,18 @@ impl DrawnMenu {
     }
 
     /// Show `want` (or nothing) in the window whose tree hangs from
-    /// `window_root`,
-    /// titled by `labels`: mount the panel the first time, lay it
-    /// out for what it offers, then place it. Returns whether it waits for a
-    /// layout, so the window draws another frame.
+    /// `window_root`, against `field`, titled by `labels`: mount the panel
+    /// the first time, lay it out for what it offers, and anchor it at the
+    /// field. Returns whether it waits for a layout, so the window draws
+    /// another frame.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(
         &mut self,
         store: &mut NodeStore,
         states: &mut StateStore,
         bindings: &mut BindingTable,
         window_root: NodeId,
+        field: Option<NodeId>,
         want: Option<(MenuLook, EditMenu)>,
         labels: &EditLabels,
     ) -> bool {
@@ -226,27 +231,17 @@ impl DrawnMenu {
             self.placed = false;
         }
         let Some((look, menu)) = want else {
+            self.dismissed.set(false);
             return false;
         };
-        let anchor = *self.anchor.get_or_insert_with(|| {
-            let mut cx = BuildCx::with_parent(store, states, bindings, window_root);
-            cx.absolute(
-                AbsoluteStyle {
-                    padding: Inset::default(),
-                    size: Sizing::fixed(0.0, 0.0),
-                    style: BoxStyle::NONE,
-                },
-                |_| {},
-            )
-            .id()
-        });
         let slot = match look {
             MenuLook::Bar => &mut self.bar,
             MenuLook::List => &mut self.list,
         };
+        let dismissed = &self.dismissed;
         let panel = slot.get_or_insert_with(|| {
-            let mut cx = BuildCx::with_parent(store, states, bindings, anchor);
-            build_panel(&mut cx, look, labels, &self.picked)
+            let mut cx = BuildCx::with_parent(store, states, bindings, window_root);
+            build_panel(&mut cx, look, labels, &self.picked, dismissed)
         });
         let offers = EDITS.map(|edit| edit.offered(&menu));
         if panel.offers != Some(offers) {
@@ -260,35 +255,37 @@ impl DrawnMenu {
                 }
             }
             panel.offers = Some(offers);
-            self.placed = false;
         }
         let root = panel.root;
-        let moved = self.shown.is_none_or(|(_, was)| was.at != menu.at);
+        let anchor = field
+            .filter(|&f| store.arena().is_live(f))
+            .unwrap_or(window_root);
+        if store.anchor_of(root).map(|(a, _)| a) != Some(anchor) {
+            store.set_anchor(root, Some((anchor, anchoring(look))));
+            store.set_light_dismiss(root, true);
+        }
+        let at = Rect {
+            x: menu.at.x as f32,
+            y: menu.at.y as f32,
+            w: menu.at.width as f32,
+            h: menu.at.height as f32,
+        };
+        // Below the selection the bar keeps clear of the handles' knobs.
+        let part = match look {
+            MenuLook::Bar => Rect {
+                h: at.h + BELOW - GAP,
+                ..at
+            },
+            MenuLook::List => at,
+        };
+        store.set_anchor_part(root, Some(part));
         self.shown = Some((look, menu));
         if !self.placed {
-            // Laid out on the frame after it was shown or changed: till
-            // then it shows nothing, wherever its box last was.
-            let laid_out = !store.hidden(root) && store.world(root).w > 0.0;
             store.set_hidden(root, false);
-            if !laid_out {
-                store.set_opacity(root, 0.0);
-                return true;
-            }
-            store.set_opacity(root, 1.0);
             self.placed = true;
-        } else if !moved {
-            return false;
+            // Laid out where it goes on the next layout.
+            return true;
         }
-        let origin = store.world(anchor);
-        let panel = store.world(root);
-        let window = store.world(window_root);
-        let at = place(
-            look,
-            &menu,
-            Vec2::new(panel.w, panel.h),
-            Vec2::new(window.w, window.h),
-        );
-        store.set_translate(root, Vec2::new(at.x - origin.x, at.y - origin.y));
         false
     }
 
@@ -351,39 +348,27 @@ impl DrawnMenu {
     }
 }
 
-/// Where a panel of `size` showing `menu` sits in a window of `window`.
-fn place(look: MenuLook, menu: &EditMenu, size: Vec2, window: Vec2) -> Vec2 {
-    let at = Rect {
-        x: menu.at.x as f32,
-        y: menu.at.y as f32,
-        w: menu.at.width as f32,
-        h: menu.at.height as f32,
-    };
-    let keep = |v: f32, extent: f32, room: f32| v.min(room - extent - MARGIN).max(MARGIN);
+/// How a panel of `look` sits against what it points at: the bar centred
+/// above the selection (below it when there is no room), the list at the
+/// point, flipped and slid to stay inside the window.
+fn anchoring(look: MenuLook) -> Anchoring {
     match look {
-        MenuLook::Bar => {
-            let x = at.x + at.w * 0.5 - size.x * 0.5;
-            let above = at.y - size.y - GAP;
-            let y = if above >= MARGIN {
-                above
-            } else {
-                at.y + at.h + BELOW
-            };
-            Vec2::new(keep(x, size.x, window.x), keep(y, size.y, window.y))
-        }
-        MenuLook::List => {
-            let x = if at.x + size.x > window.x - MARGIN {
-                at.x - size.x
-            } else {
-                at.x
-            };
-            let y = if at.y + size.y > window.y - MARGIN {
-                at.y - size.y
-            } else {
-                at.y
-            };
-            Vec2::new(keep(x, size.x, window.x), keep(y, size.y, window.y))
-        }
+        MenuLook::Bar => Anchoring {
+            side: Side::Top,
+            align: AnchorAlign::Center,
+            gap: GAP,
+            margin: MARGIN,
+            fit: false,
+            ..Anchoring::default()
+        },
+        MenuLook::List => Anchoring {
+            side: Side::Bottom,
+            align: AnchorAlign::Start,
+            gap: 0.0,
+            margin: MARGIN,
+            fit: false,
+            ..Anchoring::default()
+        },
     }
 }
 
@@ -394,6 +379,7 @@ fn build_panel(
     look: MenuLook,
     labels: &EditLabels,
     picked: &Rc<Cell<Option<Edit>>>,
+    dismissed: &Rc<Cell<bool>>,
 ) -> Panel {
     let (axis, fill, radius, border, padding) = match look {
         MenuLook::Bar => (Axis::Row, BAR_FILL, 8.0, Border::NONE, Inset::all(0.0)),
@@ -438,6 +424,12 @@ fn build_panel(
     cx.semantics(root, Semantics::role(Role::Menu));
     cx.set_overlay(root, true);
     cx.set_hidden(root, true);
+    let dismissed = Rc::clone(dismissed);
+    cx.on_key(root, move |ev| {
+        if ev.dismissed() {
+            dismissed.set(true);
+        }
+    });
     Panel {
         root: root.id(),
         items: items.try_into().expect("an item per edit"),
@@ -496,7 +488,6 @@ fn build_item(
         let primary = p.buttons.contains(PointerButtons::PRIMARY);
         match p.phase {
             PointerPhase::Down if primary => {
-                ev.keep_focus();
                 ev.set(pressed, StateValue::Bool(true));
             }
             PointerPhase::Up if ev.get(pressed) == Some(StateValue::Bool(true)) => {

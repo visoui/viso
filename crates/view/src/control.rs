@@ -232,7 +232,7 @@ fn chip(
         return None;
     }
     let removes = match (cx.pointer(), cx.key()) {
-        (Some(p), _) if p.phase == PointerPhase::Up => cx.removes_at(p.x, p.y),
+        (Some(p), _) if p.released(PointerButtons::PRIMARY) => cx.removes_at(p.x, p.y),
         (Some(_), _) => return None,
         (_, Some(k)) if k.pressed && !k.repeat && matches!(k.key, Key::Delete | Key::Backspace) => {
             if read(host, control.removable, scope, cx)
@@ -360,7 +360,7 @@ fn disclose(
 ) -> Option<(EventRoute, Value)> {
     let on_header = cx.phase() == DispatchPhase::Bubble && cx.child_index() == Some(0);
     let flips = match (cx.pointer(), cx.key()) {
-        (Some(p), _) => p.phase == PointerPhase::Up && on_header,
+        (Some(p), _) => p.released(PointerButtons::PRIMARY) && on_header,
         (_, Some(k)) => activates(k) && (on_header || cx.phase() == DispatchPhase::Target),
         _ => false,
     };

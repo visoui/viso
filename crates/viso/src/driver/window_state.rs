@@ -1130,6 +1130,11 @@ impl WindowState {
         if let Some((edit, look)) = self.drawn_menu.take_pick() {
             self.apply_menu_edit(cx, edit, look);
         }
+        // A press away or Escape dismissed the panel as any light-dismiss
+        // layer: the field drops its menu.
+        if self.drawn_menu.take_dismissed() {
+            self.close_drawn_menu();
+        }
         let caps = cx.capabilities();
         let want = self
             .focused_text_node()
@@ -1154,11 +1159,13 @@ impl WindowState {
             return;
         }
         let labels = viso_platform::EditLabels::for_locale(&self.states.env().environment().locale);
+        let field = self.focused_text_node();
         let waits = self.drawn_menu.update(
             &mut self.store,
             &mut self.states,
             &mut self.bindings,
             root,
+            field,
             want,
             &labels,
         );

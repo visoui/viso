@@ -909,11 +909,8 @@ mod tests {
                 x: 95.0,
                 y,
                 phase,
-                buttons: if phase == PointerPhase::Up {
-                    PointerButtons::NONE
-                } else {
-                    PointerButtons::PRIMARY
-                },
+                // A release carries the button it lets go, as the scheduler hands it on.
+                buttons: PointerButtons::PRIMARY,
                 modifiers,
             };
             route_pointer(

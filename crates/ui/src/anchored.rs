@@ -247,9 +247,10 @@ struct Entry {
     how: Anchoring,
     /// The node moved to where the arrow goes.
     arrow: Option<NodeId>,
-    /// The point of the anchor the layer sits against instead of its box,
-    /// from the anchor's top-left.
-    point: Option<Vec2>,
+    /// The part of the anchor the layer sits against instead of its box,
+    /// from the anchor's top-left: a point (no size), or a span such as a
+    /// selection.
+    part: Option<Rect>,
     /// The node of the layer put level with the anchor, over it.
     over: Option<NodeId>,
     placed: Option<AnchorPlacement>,
@@ -303,7 +304,7 @@ impl NodeStore {
                     anchor,
                     how,
                     arrow: None,
-                    point: None,
+                    part: None,
                     over: None,
                     placed: None,
                 });
@@ -330,19 +331,27 @@ impl NodeStore {
     /// for it — or, `None`, against the box again. The point moves with the
     /// anchor.
     pub fn set_anchor_point(&mut self, id: NodeId, at: Option<Vec2>) {
+        self.set_anchor_part(id, at.map(|p| Rect::new(p.x, p.y, 0.0, 0.0)));
+    }
+
+    /// Sets anchored layer `id` against the window rect `part` of its
+    /// anchor rather than its box — a selection's edit bar over the selected
+    /// text — or, `None`, against the box again. The part moves with the
+    /// anchor.
+    pub fn set_anchor_part(&mut self, id: NodeId, part: Option<Rect>) {
         let Some(entry) = self.anchors.entries.iter().find(|e| e.layer == id) else {
             return;
         };
         let origin = self.world(entry.anchor);
-        let point = at.map(|p| Vec2::new(p.x - origin.x, p.y - origin.y));
+        let part = part.map(|p| Rect::new(p.x - origin.x, p.y - origin.y, p.w, p.h));
         let entry = self
             .anchors
             .entries
             .iter_mut()
             .find(|e| e.layer == id)
             .expect("found above");
-        if entry.point != point {
-            entry.point = point;
+        if entry.part != part {
+            entry.part = part;
             self.place_anchored_layer(id);
         }
     }
@@ -361,9 +370,13 @@ impl NodeStore {
         }
     }
 
-    /// Whether anchored layer `id` sits against a point of its anchor.
+    /// Whether anchored layer `id` sits against a point of its anchor, not
+    /// its box or a span of it.
     pub(crate) fn anchored_at_point(&self, id: NodeId) -> bool {
-        self.anchors.entry(id).is_some_and(|e| e.point.is_some())
+        self.anchors
+            .entry(id)
+            .and_then(|e| e.part)
+            .is_some_and(|p| p.w <= 0.0 && p.h <= 0.0)
     }
 
     /// The anchor of layer `id`, and how it sits against it.
@@ -426,8 +439,8 @@ impl NodeStore {
             natural(size.height, measured.h, bounds.h),
         );
         let mut anchor = self.world(entry.anchor);
-        if let Some(p) = entry.point {
-            anchor = Rect::new(anchor.x + p.x, anchor.y + p.y, 0.0, 0.0);
+        if let Some(p) = entry.part {
+            anchor = Rect::new(anchor.x + p.x, anchor.y + p.y, p.w, p.h);
         }
         let mut placed = place(anchor, natural, bounds, &entry.how, self.anchors.rtl);
         if let Some(top) = entry.over.and_then(|over| {

@@ -357,8 +357,11 @@ pub fn number_input(cx: &mut EventCx<'_>) -> Option<FieldEvent> {
             PointerPhase::Down if held && !direct => cx.capture_pointer(node),
             PointerPhase::Up if !direct || cx.still() => {
                 cx.release_pointer();
-                cx.request_focus(node);
-                cx.record_edit(EditIntent::SelectAll);
+                // A primary release: a secondary one only ends the press.
+                if held {
+                    cx.request_focus(node);
+                    cx.record_edit(EditIntent::SelectAll);
+                }
             }
             _ => {}
         }
