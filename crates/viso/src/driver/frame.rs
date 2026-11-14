@@ -40,6 +40,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             loaded: self.cx.__take_fonts(),
             packaged: self.cx.__packaged_fonts(),
         };
+        self.font_files.use_packaged(&self.fonts.packaged);
         #[cfg(feature = "hot-reload")]
         {
             self.hot_reload.set_dev_states(self.cx.__take_dev_states());
@@ -940,6 +941,12 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         if self.places.deadline().is_some_and(|at| at <= now) {
             self.places.store_due(now);
         }
+        // A font file that arrived frames every window, to serve it.
+        if self.font_files.poll() {
+            for ws in &self.windows {
+                cx.request_redraw(ws.window);
+            }
+        }
         // A decoded asset frames the windows that show assets.
         let decoded = self.assets.receive();
         let played = self.assets.playback.receive();
@@ -1572,6 +1579,12 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     }
                 }
                 self.sweep_assets();
+                // The whole font files the windows' startup subsets wait for:
+                // fetched once, served to each shaper still waiting.
+                self.font_files.serve(
+                    self.windows.iter_mut().filter_map(|ws| ws.text.as_mut()),
+                    &|| cx.loop_waker(),
+                );
                 self.play_animations(cx.frame_now(), &|| cx.loop_waker());
                 self.play_videos(cx.frame_now());
                 for ws in &mut self.windows {

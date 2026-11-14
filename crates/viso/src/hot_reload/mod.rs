@@ -4135,6 +4135,8 @@ mod tests {
             mono: false,
             scripts: &["Latn"],
             baked: &[],
+            full: "",
+            outlined: &[],
         }];
         let mut ws = counter();
         let mut assets = Assets::default();

@@ -19,7 +19,7 @@ fn kept(text: &str) -> BTreeSet<char> {
 }
 
 fn subset(data: &[u8], text: &str) -> Vec<u8> {
-    let file = subset_file(data, &kept(text)).unwrap();
+    let file = subset_file(data, &kept(text), Mapped::Kept).unwrap();
     assert!(file.whole.is_empty(), "{:?}", file.whole);
     file.bytes
 }
@@ -441,7 +441,7 @@ fn a_collection_stores_equal_tables_once() {
 
 #[test]
 fn a_color_face_is_kept_whole() {
-    let file = subset_file(COLR, &kept("O")).unwrap();
+    let file = subset_file(COLR, &kept("O"), Mapped::Kept).unwrap();
     assert_eq!(file.bytes, COLR);
     assert_eq!(file.whole.len(), 1);
     assert!(file.whole[0].1.contains("COLR"), "{:?}", file.whole);
@@ -463,7 +463,7 @@ fn the_drawn_glyphs_hold_ligatures_but_not_borrowed_components() {
         })
         .unwrap();
     let text = format!("fi{ch}");
-    let file = subset_file(NOTO, &kept(&text)).unwrap();
+    let file = subset_file(NOTO, &kept(&text), Mapped::Kept).unwrap();
     let drawn = file.drawn[0].as_ref().unwrap();
     assert!(drawn.windows(2).all(|pair| pair[0] < pair[1]), "ascending");
     for needed in [0, f, i, fi, id] {
@@ -481,7 +481,7 @@ fn the_drawn_glyphs_hold_ligatures_but_not_borrowed_components() {
         assert_eq!(drawn.contains(&part), mapped, "component {part}");
     }
     assert!(
-        subset_file(COLR, &kept("O")).unwrap().drawn[0].is_none(),
+        subset_file(COLR, &kept("O"), Mapped::Kept).unwrap().drawn[0].is_none(),
         "kept whole"
     );
 }
@@ -605,4 +605,54 @@ fn the_text_file_adds_characters_and_requires_the_visible_ones() {
 
     let missing = Request::new(None, Some(path.clone())).unwrap_err();
     assert!(missing.contains("VISO_FONT_TEXT"), "{missing}");
+}
+
+#[test]
+fn a_startup_subset_maps_every_character_but_draws_only_the_kept_ones() {
+    let original = Face::parse(NOTO, 0).unwrap();
+    let file = subset_file(NOTO, &kept("Ab"), Mapped::All).unwrap();
+    assert!(file.whole.is_empty(), "{:?}", file.whole);
+    let startup = Face::parse(&file.bytes, 0).unwrap();
+    for ch in ['A', 'b', 'Z', 'é', 'ñ'] {
+        let id = glyph(&original, ch);
+        assert_eq!(glyph(&startup, ch), id, "{ch} shapes to its glyph");
+        let id = GlyphId(id.unwrap());
+        assert_eq!(
+            startup.glyph_hor_advance(id),
+            original.glyph_hor_advance(id),
+            "{ch} keeps its advance"
+        );
+    }
+    assert!(bounds(&startup, glyph(&startup, 'A').unwrap()).is_some());
+    assert!(bounds(&startup, glyph(&startup, 'b').unwrap()).is_some());
+    assert!(
+        bounds(&startup, glyph(&startup, 'Z').unwrap()).is_none(),
+        "an outline beyond the kept characters waits for the whole file"
+    );
+    assert!(
+        file.bytes.len() < NOTO.len() / 2,
+        "{} bytes",
+        file.bytes.len()
+    );
+    assert_checksums(&file.bytes);
+}
+
+/// The startup subset of the text fixture the facade's tests draw with:
+/// `A`, `B` and space keep their outlines, every other glyph waits for the
+/// whole face. `VISO_BLESS=1` writes it again.
+#[test]
+fn the_facade_s_startup_fixture_is_current() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../viso/fixtures/DejaVuSans-startup.ttf"
+    );
+    let file = subset_file(DEJAVU, &kept("AB"), Mapped::All).unwrap();
+    if std::env::var_os("VISO_BLESS").is_some() {
+        std::fs::write(path, &file.bytes).unwrap();
+    }
+    let committed = std::fs::read(path).expect("the fixture; VISO_BLESS=1 writes it");
+    assert!(
+        committed == file.bytes,
+        "stale: VISO_BLESS=1 writes it again"
+    );
 }

@@ -220,7 +220,15 @@ fn convert_catalog(
     let mut written = BTreeSet::new();
     for (path, format) in catalog.files() {
         if format == AssetFormat::Gltf {
-            convert_model(catalog, path, conversion, cache, &into, &mut converted, &mut written)?;
+            convert_model(
+                catalog,
+                path,
+                conversion,
+                cache,
+                &into,
+                &mut converted,
+                &mut written,
+            )?;
             continue;
         }
         // A video embeds as written.
@@ -287,7 +295,8 @@ fn convert_model(
     written: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
     let source = catalog.dir().join(path);
-    let bytes = fs::read(&source).map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
+    let bytes =
+        fs::read(&source).map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
     let key = cache_key(conversion, Some(-1.0), &bytes);
     let cached = cache.join(&key);
     let out = match fs::read(&cached) {

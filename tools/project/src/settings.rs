@@ -134,6 +134,8 @@ pub const KEYS: &[&str] = &[
     "profile.dev.web.gzip",
     "profile.dev.web.split",
     "profile.dev.web.threads",
+    "profile.dev.web.fonts",
+    "profile.dev.web.font_prefetch",
     "profile.release.opt_level",
     "profile.release.source_maps",
     "profile.release.strip",
@@ -144,6 +146,8 @@ pub const KEYS: &[&str] = &[
     "profile.release.web.gzip",
     "profile.release.web.split",
     "profile.release.web.threads",
+    "profile.release.web.fonts",
+    "profile.release.web.font_prefetch",
     "profile.shipping.opt_level",
     "profile.shipping.source_maps",
     "profile.shipping.strip",
@@ -154,6 +158,8 @@ pub const KEYS: &[&str] = &[
     "profile.shipping.web.gzip",
     "profile.shipping.web.split",
     "profile.shipping.web.threads",
+    "profile.shipping.web.fonts",
+    "profile.shipping.web.font_prefetch",
     "web.default_target",
     "web.serve.port",
     "web.serve.open",
@@ -375,6 +381,12 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             keys[9],
             text(&web.threads.value.as_str()),
             web.threads.origin,
+        );
+        push(keys[10], text(&web.fonts.value.as_str()), web.fonts.origin);
+        push(
+            keys[11],
+            Value::Bool(web.font_prefetch.value),
+            web.font_prefetch.origin,
         );
     }
 
@@ -619,7 +631,7 @@ pub fn setting(project: &Project, config: &ResolvedConfig, env: &Env, key: &str)
 }
 
 /// The keys of each profile's table, in [`Profile::ALL`] order.
-const PROFILE_KEYS: [[&str; 10]; 3] = [
+const PROFILE_KEYS: [[&str; 12]; 3] = [
     [
         "profile.dev.opt_level",
         "profile.dev.source_maps",
@@ -631,6 +643,8 @@ const PROFILE_KEYS: [[&str; 10]; 3] = [
         "profile.dev.web.gzip",
         "profile.dev.web.split",
         "profile.dev.web.threads",
+        "profile.dev.web.fonts",
+        "profile.dev.web.font_prefetch",
     ],
     [
         "profile.release.opt_level",
@@ -643,6 +657,8 @@ const PROFILE_KEYS: [[&str; 10]; 3] = [
         "profile.release.web.gzip",
         "profile.release.web.split",
         "profile.release.web.threads",
+        "profile.release.web.fonts",
+        "profile.release.web.font_prefetch",
     ],
     [
         "profile.shipping.opt_level",
@@ -655,6 +671,8 @@ const PROFILE_KEYS: [[&str; 10]; 3] = [
         "profile.shipping.web.gzip",
         "profile.shipping.web.split",
         "profile.shipping.web.threads",
+        "profile.shipping.web.fonts",
+        "profile.shipping.web.font_prefetch",
     ],
 ];
 

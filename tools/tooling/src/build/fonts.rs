@@ -24,6 +24,127 @@ use viso_text::line_break::{is_complex_script, is_complex_script_locale};
 /// The variable naming the static text file.
 pub const FONT_TEXT_ENV: &str = "VISO_FONT_TEXT";
 
+/// The variable naming the characters a subset keeps beside the static
+/// text.
+pub const FONT_CHARSET_ENV: &str = "VISO_FONT_CHARSET";
+
+/// What a web build's startup subsets keep beside the static text: printable
+/// ASCII, which numbers, times and most dynamic Latin text draw from, for a
+/// few kilobytes of outlines.
+pub const WEB_STARTUP_CHARSET: &str = "ascii";
+
+/// The variable naming a web build's list of the font files its bundle
+/// carries whole, each embedded as its startup subset.
+pub const FONT_LAZY_ENV: &str = "VISO_FONT_LAZY";
+
+/// The variable that, `0`, keeps a web app from fetching the whole files
+/// before a glyph needs one.
+pub const FONT_PREFETCH_ENV: &str = "VISO_FONT_PREFETCH";
+
+/// The font file extensions `packaged_fonts!()` embeds.
+const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
+
+/// The directory of a project's assets, its packaged fonts among them.
+const ASSETS: &str = "assets";
+
+/// Digits of a file's SHA-256 its name in the bundle carries.
+const FONT_FINGERPRINT: usize = 16;
+
+/// A font file a web bundle carries whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeFont {
+    /// Where it is in the project.
+    pub source: PathBuf,
+    /// Its name in the bundle: `<stem>.<hash>.<extension>`, by its content,
+    /// so a server can cache it forever.
+    pub name: String,
+}
+
+/// Every font file below `project`'s `assets/`, where `packaged_fonts!()`
+/// reads them, hidden entries left out, named as a web bundle carries it, in
+/// path order. A font directory outside `assets/` is embedded whole.
+///
+/// # Errors
+///
+/// A font file that cannot be read.
+pub fn whole_fonts(project: &Project) -> Result<Vec<WholeFont>, String> {
+    whole_fonts_in(&project.root)
+}
+
+fn whole_fonts_in(root: &Path) -> Result<Vec<WholeFont>, String> {
+    let mut found = Vec::new();
+    font_files(&root.join(ASSETS), &mut found);
+    found.sort();
+    found
+        .into_iter()
+        .map(|source| {
+            let (_, sum) = super::file_hash(&source)
+                .map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
+            let digest: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+            let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+            let extension = source.extension().unwrap_or_default().to_string_lossy();
+            let name = format!(
+                "{stem}.{}.{}",
+                &digest[..FONT_FINGERPRINT],
+                extension.to_ascii_lowercase()
+            );
+            let source = source.canonicalize().unwrap_or(source);
+            Ok(WholeFont { source, name })
+        })
+        .collect()
+}
+
+fn font_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            font_files(&path, out);
+        } else if path.extension().is_some_and(|ext| {
+            FONT_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        }) {
+            out.push(path);
+        }
+    }
+}
+
+/// Writes the list of `fonts` a web build of `target` reads under the
+/// generated sources of `layout` — each file's path, a tab and its bundle
+/// name — and returns the list's absolute path. Rewritten only when it
+/// changes, so the build reading it is not invalidated by a run that changed
+/// nothing.
+///
+/// # Errors
+///
+/// The file that cannot be written.
+pub fn write_whole_fonts(
+    fonts: &[WholeFont],
+    layout: &Layout,
+    target: &str,
+) -> Result<PathBuf, String> {
+    let mut list = String::new();
+    for font in fonts {
+        list.push_str(&font.source.to_string_lossy());
+        list.push('\t');
+        list.push_str(&font.name);
+        list.push('\n');
+    }
+    let dir = layout.generated().join("fonts");
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
+    let path = dir.join(format!("{target}.whole"));
+    if fs::read_to_string(&path).ok().as_deref() != Some(list.as_str()) {
+        fs::write(&path, list).map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+    }
+    Ok(path.canonicalize().unwrap_or(path))
+}
+
 /// The facade feature that keeps the line-break models of Thai, Lao, Khmer
 /// and Myanmar.
 pub const COMPLEX_LINE_BREAK: &str = "viso/complex-line-break";
@@ -410,6 +531,46 @@ fn unescape(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_fonts_are_every_font_file_named_by_its_content() {
+        let root = std::env::temp_dir().join(format!("viso-whole-fonts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (path, bytes) in [
+            ("assets/fonts/Sans.ttf", &b"sans"[..]),
+            ("assets/fonts/cjk/Han.OTF", b"han"),
+            ("assets/fonts/README.md", b"not a font"),
+            ("assets/.cache/hidden.ttf", b"hidden"),
+            ("dist/web/Sans.098e337b8d4e2770.ttf", b"sans"),
+            ("target/copied.ttf", b"built"),
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let fonts = whole_fonts_in(&root).unwrap();
+        let names: Vec<&str> = fonts.iter().map(|font| font.name.as_str()).collect();
+        // SHA-256 of "sans" and "han", 16 digits.
+        assert_eq!(
+            names,
+            ["Sans.098e337b8d4e2770.ttf", "Han.c10688a28512e155.otf"],
+            "path order, lowercase extensions"
+        );
+        assert!(fonts[1].source.ends_with("assets/fonts/cjk/Han.OTF"));
+
+        let layout = viso_project::Layout::new(&root);
+        let list = write_whole_fonts(&fonts, &layout, "web-gpu").unwrap();
+        let text = fs::read_to_string(&list).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{}\tSans.098e337b8d4e2770.ttf\n{}\tHan.c10688a28512e155.otf\n",
+                fonts[0].source.display(),
+                fonts[1].source.display()
+            )
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_view_gives_its_string_literals() {

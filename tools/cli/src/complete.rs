@@ -175,6 +175,8 @@ mod tests {
                 "profile.release.web.gzip",
                 "profile.release.web.split",
                 "profile.release.web.threads",
+                "profile.release.web.fonts",
+                "profile.release.web.font_prefetch",
             ]
         );
     }

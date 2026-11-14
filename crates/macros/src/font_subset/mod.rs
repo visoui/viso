@@ -13,6 +13,11 @@
 //! faces are embedded as they are. A subset keeps glyph ids: dropped glyphs
 //! become empty, so `GSUB`, `GPOS`, `kern`, `hmtx` and every other table
 //! indexed by glyph stay valid byte for byte.
+//!
+//! A web build's startup subset ([`Mapped::All`]) keeps the face's `cmap`
+//! too: every character shapes to the glyph and advance it has in the whole
+//! face, and only the outlines of the glyphs beyond the kept characters are
+//! missing until the whole file is fetched.
 
 mod cff;
 mod charset;
@@ -32,6 +37,13 @@ use sfnt::{Tag, read_u16, read_u32};
 
 pub(crate) const CHARSET_VAR: &str = "VISO_FONT_CHARSET";
 pub(crate) const TEXT_VAR: &str = "VISO_FONT_TEXT";
+/// A web build's list of the font files its bundle carries whole: one line
+/// per file, its path, a tab, and the name the bundle serves it under. Each
+/// listed file is embedded as its startup subset ([`Mapped::All`]).
+pub(crate) const LAZY_VAR: &str = "VISO_FONT_LAZY";
+/// `0` when the whole files are fetched only once a glyph needs them, not
+/// also ahead of that once the app is idle.
+pub(crate) const PREFETCH_VAR: &str = "VISO_FONT_PREFETCH";
 
 /// Code points every subset keeps where the face maps them.
 const ALWAYS_KEPT: [char; 3] = [' ', '\u{A0}', '\u{FFFD}'];
@@ -52,6 +64,17 @@ const KEPT_WHOLE: [(Tag, &str); 5] = [
 /// Offset of `indexToLocFormat` in `head`.
 const HEAD_LOCA_FORMAT: usize = 50;
 
+/// What a subset's `cmap` maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mapped {
+    /// The kept characters alone: any other falls back to another face.
+    Kept,
+    /// Every character the face maps, as the face maps it: the startup subset
+    /// of a face whose whole file is fetched once a glyph without an outline
+    /// draws, which shapes the same before and after.
+    All,
+}
+
 /// What a build asks the packaged faces to keep.
 #[derive(Debug)]
 pub(crate) struct Request {
@@ -59,12 +82,62 @@ pub(crate) struct Request {
     pub kept: BTreeSet<char>,
     /// The static text file and the characters of it that need a glyph.
     pub text: Option<(PathBuf, BTreeSet<char>)>,
+    /// The files a web bundle carries whole, the startup subset of each
+    /// embedded in their place.
+    pub lazy: Option<Lazy>,
+}
+
+/// A web build's whole font files ([`LAZY_VAR`]).
+#[derive(Debug)]
+pub(crate) struct Lazy {
+    /// The list's own path, which the expansion tracks.
+    pub list: PathBuf,
+    /// Each file's canonical path and the name the bundle serves it under.
+    pub files: Vec<(PathBuf, String)>,
+    /// Whether the files are fetched once the app is idle too.
+    pub prefetch: bool,
+}
+
+impl Lazy {
+    /// Reads the list at `list`.
+    pub fn read(list: PathBuf, prefetch: bool) -> Result<Self, String> {
+        let text = std::fs::read_to_string(&list)
+            .map_err(|error| format!("{LAZY_VAR}: cannot read `{}`: {error}", list.display()))?;
+        let mut files = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let (path, name) = line.split_once('\t').ok_or_else(|| {
+                format!(
+                    "{LAZY_VAR}: `{}`: a line without a tab: `{line}`",
+                    list.display()
+                )
+            })?;
+            let path = Path::new(path);
+            files.push((
+                path.canonicalize().unwrap_or_else(|_| path.to_owned()),
+                name.to_owned(),
+            ));
+        }
+        Ok(Self {
+            list,
+            files,
+            prefetch,
+        })
+    }
+
+    /// The name the bundle serves the file at `path` under, if it carries it.
+    pub fn name_of(&self, path: &Path) -> Option<&str> {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        self.files
+            .iter()
+            .find(|(file, _)| *file == path)
+            .map(|(_, name)| name.as_str())
+    }
 }
 
 impl Request {
-    /// The request the build environment makes: `None` when neither variable
-    /// is set (or both are empty). A relative text path is taken from
-    /// `manifest_dir`.
+    /// The request the build environment makes: `None` when none of the
+    /// charset, text and lazy variables is set (or each is empty). A relative
+    /// path is taken from `manifest_dir`.
     pub fn from_env(manifest_dir: &Path) -> Result<Option<Self>, String> {
         let var = |name: &str| match std::env::var(name) {
             Ok(value) if value.trim().is_empty() => Ok(None),
@@ -74,11 +147,26 @@ impl Request {
         };
         let charset = var(CHARSET_VAR)?;
         let text = var(TEXT_VAR)?.map(|path| manifest_dir.join(path));
-        Self::new(charset.as_deref(), text)
+        let prefetch = var(PREFETCH_VAR)?.is_none_or(|value| value.trim() != "0");
+        let lazy = var(LAZY_VAR)?
+            .map(|list| Lazy::read(manifest_dir.join(list), prefetch))
+            .transpose()?;
+        Self::with_lazy(charset.as_deref(), text, lazy)
     }
 
+    #[cfg(test)]
     pub fn new(charset: Option<&str>, text: Option<PathBuf>) -> Result<Option<Self>, String> {
-        if charset.is_none() && text.is_none() {
+        Self::with_lazy(charset, text, None)
+    }
+
+    /// The request for `charset` and the static text at `text`, embedding
+    /// the files `lazy` lists as their startup subsets.
+    pub fn with_lazy(
+        charset: Option<&str>,
+        text: Option<PathBuf>,
+        lazy: Option<Lazy>,
+    ) -> Result<Option<Self>, String> {
+        if charset.is_none() && text.is_none() && lazy.is_none() {
             return Ok(None);
         }
         let mut kept = match charset {
@@ -100,7 +188,7 @@ impl Request {
             }
             None => None,
         };
-        Ok(Some(Self { kept, text }))
+        Ok(Some(Self { kept, text, lazy }))
     }
 }
 
@@ -204,10 +292,15 @@ pub(crate) fn kept_whole(data: &[u8], index: u32) -> Result<Option<String>, Stri
     Ok(None)
 }
 
-/// Subset every face of `data` to `kept`.
-pub(crate) fn subset_file(data: &[u8], kept: &BTreeSet<char>) -> Result<SubsetFile, String> {
+/// Subset every face of `data` to `kept`, its `cmap` mapping what `mapped`
+/// says.
+pub(crate) fn subset_file(
+    data: &[u8],
+    kept: &BTreeSet<char>,
+    mapped: Mapped,
+) -> Result<SubsetFile, String> {
     if !sfnt::is_collection(data) {
-        return Ok(match subset_face(data, 0, kept)? {
+        return Ok(match subset_face(data, 0, kept, mapped)? {
             Outcome::Subset { bytes, drawn } => SubsetFile {
                 bytes,
                 whole: Vec::new(),
@@ -227,7 +320,7 @@ pub(crate) fn subset_file(data: &[u8], kept: &BTreeSet<char>) -> Result<SubsetFi
     let mut whole = Vec::new();
     let mut drawn = Vec::with_capacity(count as usize);
     for index in 0..count {
-        match subset_face(data, index, kept)? {
+        match subset_face(data, index, kept, mapped)? {
             Outcome::Subset {
                 bytes,
                 drawn: glyphs,
@@ -262,7 +355,12 @@ pub(crate) fn subset_file(data: &[u8], kept: &BTreeSet<char>) -> Result<SubsetFi
     })
 }
 
-fn subset_face(data: &[u8], index: u32, kept: &BTreeSet<char>) -> Result<Outcome, String> {
+fn subset_face(
+    data: &[u8],
+    index: u32,
+    kept: &BTreeSet<char>,
+    mapped: Mapped,
+) -> Result<Outcome, String> {
     if let Some(reason) = kept_whole(data, index)? {
         return Ok(Outcome::Whole(reason));
     }
@@ -332,7 +430,7 @@ fn subset_face(data: &[u8], index: u32, kept: &BTreeSet<char>) -> Result<Outcome
                 head
             }
             (b"CFF ", _, Some(cff)) => cff.clone(),
-            (b"cmap", _, _) => cmap::build(&mappings, variations),
+            (b"cmap", _, _) if mapped == Mapped::Kept => cmap::build(&mappings, variations),
             _ => table.to_vec(),
         };
         written.push((tag, bytes));

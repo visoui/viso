@@ -315,6 +315,16 @@ pub(super) fn stage_loaded(
     {
         return Err(out.failure(ENV_BUILD_WRITE, &why, &[]));
     }
+    let web_target = delivery.as_ref().map_or(target, |delivery| delivery.target);
+    if let Err(why) = build::add_web_fonts(
+        &mut plan,
+        web_target,
+        &config.settings.web,
+        &project,
+        &layout,
+    ) {
+        return Err(out.failure(ENV_BUILD_WRITE, &why, &[]));
+    }
     crate::delivery::metadata::add_schemes(&mut plan, &project);
     let image_target = delivery.as_ref().map_or(target, |delivery| delivery.target);
     build::add_android_gpu(&mut plan, image_target, &project);
@@ -435,6 +445,7 @@ pub(super) fn stage_loaded(
         declared,
         delivery,
         page,
+        whole_fonts: plan.whole_fonts,
     };
     let doing = if packaging { "packaging" } else { "building" };
     out.progress("build", &format!("{doing} {target} ({profile})"));

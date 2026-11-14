@@ -319,8 +319,8 @@ impl TextShaper {
                 continue;
             }
             match self.fate.get(&key) {
-                // Nothing to draw, or coverage the platform draws.
-                Some(Fate::Blank) => {}
+                // Nothing to draw yet or ever, or coverage the platform draws.
+                Some(Fate::Blank | Fate::Awaiting) => {}
                 Some(Fate::Platform | Fate::Refused) if !field => {}
                 Some(Fate::Platform | Fate::Refused) => return Readiness::Failed,
                 Some(Fate::Requested) => readiness = Readiness::Missing,
@@ -401,7 +401,12 @@ impl TextShaper {
             }
             match field {
                 Some((glyph, _)) if glyph.is_empty() => {
-                    self.fate.insert(key, Fate::Blank);
+                    let fate = if self.awaits_whole_file(key.face, key.glyph.0) {
+                        Fate::Awaiting
+                    } else {
+                        Fate::Blank
+                    };
+                    self.fate.insert(key, fate);
                 }
                 Some((glyph, texels)) => {
                     if self.admit_field(backend, key, &glyph, &texels) {

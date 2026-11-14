@@ -28,7 +28,9 @@ use crate::diag::{ConfigCode, ConfigDiagnostic, Span};
 use crate::discovery::Project;
 use crate::fingerprint::{BuildId, Hash128, Hasher, ProjectFingerprint, Toolchain};
 use crate::manifest::{DeviceTarget, Manifest, Spanned, nearest};
-use crate::target::{ArtifactKind, Auto, DevRuntime, OptLevel, Profile, Target, WebOptimize};
+use crate::target::{
+    ArtifactKind, Auto, DevRuntime, OptLevel, Profile, Target, WebFonts, WebOptimize,
+};
 
 /// Where a resolved value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +225,11 @@ pub struct WebSettings {
     pub split: Sourced<Auto>,
     /// Whether the module is built shared-memory and threaded.
     pub threads: Sourced<Auto>,
+    /// Whether the packaged fonts are embedded whole or as startup subsets.
+    pub fonts: Sourced<WebFonts>,
+    /// Whether the whole files of startup subsets are fetched once the first
+    /// frame is drawn.
+    pub font_prefetch: Sourced<bool>,
 }
 
 impl WebSettings {
@@ -272,6 +279,20 @@ impl WebSettings {
                 None,
                 Auto::Auto,
             ),
+            fonts: pick(
+                None,
+                None,
+                from_profile(profile, table.fonts),
+                None,
+                profile.default_web_fonts(),
+            ),
+            font_prefetch: pick(
+                None,
+                None,
+                from_profile(profile, table.font_prefetch),
+                None,
+                true,
+            ),
         }
     }
 
@@ -283,6 +304,8 @@ impl WebSettings {
         hasher.u64(u64::from(self.gzip.value));
         hasher.str(self.split.value.as_str());
         hasher.str(self.threads.value.as_str());
+        hasher.str(self.fonts.value.as_str());
+        hasher.u64(u64::from(self.font_prefetch.value));
     }
 }
 

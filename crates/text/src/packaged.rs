@@ -55,12 +55,35 @@ pub struct PackagedFace {
     /// The face's glyphs rasterized at build time for the sizes the build
     /// declared ([`BakedFace`] pages); empty when it baked none.
     pub baked: &'static [u8],
+    /// Where the whole file is fetched from, relative to the page, when the
+    /// build embedded only its startup subset: `bytes` maps every character
+    /// the file maps, with the same glyphs and advances, but only the glyphs
+    /// of the build's static text have outlines. Empty when `bytes` is the
+    /// file as it is.
+    pub full: &'static str,
+    /// For a startup subset, the glyphs whose outlines it holds, one bit per
+    /// glyph id (bit `id % 8` of byte `id / 8`): a glyph among them that draws
+    /// nothing has no ink, any other waits for the whole file. Empty
+    /// otherwise.
+    pub outlined: &'static [u8],
+}
+
+impl PackagedFace {
+    /// Whether this startup subset holds glyph `glyph`'s outline.
+    pub fn outlines(&self, glyph: u16) -> bool {
+        self.outlined
+            .get(usize::from(glyph / 8))
+            .is_some_and(|byte| byte & (1 << (glyph % 8)) != 0)
+    }
 }
 
 /// The application's packaged faces, as emitted by `packaged_fonts!`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PackagedFonts {
     faces: &'static [PackagedFace],
+    /// Whether the whole files of startup subsets are fetched once the app is
+    /// idle, not only once a glyph needs one.
+    no_prefetch: bool,
 }
 
 impl PackagedFonts {
@@ -71,7 +94,49 @@ impl PackagedFonts {
     /// The table `packaged_fonts!` emits; not for use by hand.
     #[doc(hidden)]
     pub const fn __new(faces: &'static [PackagedFace]) -> Self {
-        Self { faces }
+        Self {
+            faces,
+            no_prefetch: false,
+        }
+    }
+
+    /// The table, its whole files fetched only once a glyph needs one; not
+    /// for use by hand.
+    #[doc(hidden)]
+    pub const fn __without_prefetch(self) -> Self {
+        Self {
+            no_prefetch: true,
+            ..self
+        }
+    }
+
+    /// Each file embedded as its startup subset, once: its index and where
+    /// its whole file is fetched from.
+    pub fn startup_files(&self) -> impl Iterator<Item = (u32, &'static str)> + '_ {
+        self.faces
+            .iter()
+            .enumerate()
+            .filter(|(at, face)| {
+                !face.full.is_empty()
+                    && !self.faces[..*at]
+                        .iter()
+                        .any(|earlier| earlier.file_index == face.file_index)
+            })
+            .map(|(_, face)| (face.file_index, face.full))
+    }
+
+    /// Whether the whole files are fetched once the app is idle too.
+    pub fn prefetch(&self) -> bool {
+        !self.no_prefetch
+    }
+
+    /// The baked pages of face `face_index` of file `file_index`.
+    pub fn baked_of(&self, file_index: u32, face_index: u32) -> Option<BakedFace<'static>> {
+        self.faces
+            .iter()
+            .find(|face| face.file_index == file_index && face.face_index == face_index)
+            .filter(|face| !face.baked.is_empty())
+            .and_then(|face| BakedFace::parse(face.baked))
     }
 
     pub fn faces(&self) -> &'static [PackagedFace] {
@@ -340,6 +405,8 @@ mod tests {
             mono: false,
             scripts,
             baked: &[],
+            full: "",
+            outlined: &[],
         }
     }
 

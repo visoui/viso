@@ -6,7 +6,10 @@
 //! the module and its glue named by their content (`<bin>_bg.<hash>.wasm`, `<bin>.<hash>.js`)
 //! so a server can cache them forever, and the page that loads them, which
 //! keeps its name; and a Brotli and a gzip copy of each file beside it, for a
-//! server to hand out precompressed.
+//! server to hand out precompressed. The font files a build embedded as
+//! startup subsets are carried whole too, named by their content
+//! (`<stem>.<hash>.ttf`), for the app to fetch once a glyph beyond its
+//! startup text draws.
 //!
 //! `wasm-opt` is optional where the profile can ship without it: missing, a
 //! dev or release bundle stays unoptimized with a warning, and a shipping
@@ -145,6 +148,7 @@ fn kind(path: &Path) -> Option<&'static str> {
         "html" => Some("html"),
         "css" => Some("css"),
         "vsb" => Some("view"),
+        "ttf" | "otf" | "ttc" | "otc" => Some("font"),
         "br" => Some("brotli"),
         "gz" => Some("gzip"),
         _ => None,
@@ -160,9 +164,10 @@ pub struct WebPage {
 }
 
 /// Writes the bundle of the module `wasm`, the app `bin`, into `dir`, which
-/// is empty, with the service worker `worker` when it has one, and the page
-/// `page` of a `web-dom` build in place of the canvas page; each file it
-/// wrote with its kind, by name.
+/// is empty, with the service worker `worker` when it has one, the page
+/// `page` of a `web-dom` build in place of the canvas page, and the font
+/// files `fonts` the build embedded as startup subsets; each file it wrote
+/// with its kind, by name.
 #[allow(clippy::too_many_arguments)]
 pub fn bundle(
     wasm: &Path,
@@ -172,6 +177,7 @@ pub fn bundle(
     web: &WebSettings,
     worker: Option<&str>,
     page: Option<&WebPage>,
+    fonts: &[super::fonts::WholeFont],
     cancelled: &mpsc::Receiver<()>,
     sink: &Sink,
 ) -> Result<Vec<(&'static str, PathBuf)>, BuildFailure> {
@@ -224,6 +230,16 @@ pub fn bundle(
 
     let lazy = super::split::split(dir, bin, page, profile, web, threaded(web), cancelled, sink)?;
     fingerprint(dir, bin, worker, page, profile, lazy)?;
+    for font in fonts {
+        let to = dir.join(&font.name);
+        std::fs::copy(&font.source, &to).map_err(|error| {
+            BuildFailure::Package(format!(
+                "cannot copy `{}` to `{}`: {error}",
+                font.source.display(),
+                to.display()
+            ))
+        })?;
+    }
 
     let mut files = listed(dir)?;
     let compress: Vec<(&str, bool)> = vec![("br", web.brotli.value), ("gz", web.gzip.value)];

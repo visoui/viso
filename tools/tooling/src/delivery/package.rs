@@ -41,6 +41,8 @@ pub struct Built<'a> {
     pub fragments: &'a Fragments,
     /// A `web-dom` build's page.
     pub page: Option<&'a crate::build::web::WebPage>,
+    /// The font files a web bundle carries whole.
+    pub whole_fonts: &'a [crate::build::fonts::WholeFont],
 }
 
 /// Makes `plan`'s package of `built` in `out`, returning each artifact's
@@ -321,6 +323,7 @@ pub fn make(
                 built.web,
                 worker.as_deref(),
                 built.page,
+                built.whole_fonts,
                 cancelled,
                 sink,
             )?;
@@ -533,6 +536,7 @@ mod tests {
             android: None,
             fragments: &Fragments::default(),
             page: None,
+            whole_fonts: &[],
         };
         let out = dir.join("dist");
         std::fs::create_dir_all(&out).unwrap();

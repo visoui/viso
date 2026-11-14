@@ -445,6 +445,16 @@ impl Profile {
         }
     }
 
+    /// How the profile's web build embeds its packaged fonts by default:
+    /// whole in a dev build, which a `.vs` edit may give any text, and as
+    /// startup subsets in release and shipping.
+    pub const fn default_web_fonts(self) -> WebFonts {
+        match self {
+            Profile::Dev => WebFonts::Full,
+            Profile::Release | Profile::Shipping => WebFonts::Subset,
+        }
+    }
+
     /// Whether the profile writes precompressed copies of a web bundle by
     /// default.
     pub const fn default_web_precompress(self) -> bool {
@@ -538,6 +548,30 @@ impl Auto {
 
     /// Every value, for parsing and messages.
     pub const ALL: [Auto; 3] = [Auto::Auto, Auto::On, Auto::Off];
+}
+
+/// How a web build embeds its packaged fonts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebFonts {
+    /// Each file whole.
+    Full,
+    /// Each file as its startup subset, the glyphs of the app's static text,
+    /// the whole file carried beside the page and fetched when a glyph
+    /// beyond them draws.
+    Subset,
+}
+
+impl WebFonts {
+    /// The name `[profile.X.web] fonts` takes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WebFonts::Full => "full",
+            WebFonts::Subset => "subset",
+        }
+    }
+
+    /// Every value, for parsing and messages.
+    pub const ALL: [WebFonts; 2] = [WebFonts::Full, WebFonts::Subset];
 }
 
 /// Optimization level, mapping onto the backend's own scale.

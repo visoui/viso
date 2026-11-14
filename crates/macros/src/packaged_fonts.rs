@@ -16,6 +16,13 @@
 //! A face the subsetter keeps whole (CFF2, color glyph tables) is embedded as
 //! it is, with a warning at the macro call.
 //!
+//! When the build sets `VISO_FONT_LAZY` (a web build, see
+//! [`font_subset::LAZY_VAR`]), each file it lists is embedded as its startup
+//! subset instead, which keeps the face's whole `cmap` so shaping does not
+//! change, and its face records the name the bundle serves the whole file
+//! under; the runtime fetches it once a glyph without an outline draws. A
+//! file the list leaves out is embedded whole, with a warning.
+//!
 //! When the build sets `VISO_FONT_BAKE` (see [`font_bake`](crate::font_bake)),
 //! each face's drawable glyphs are also rasterized at those sizes and embedded
 //! as an aligned static of baked A8 pages beside the font. With
@@ -34,7 +41,7 @@ use ttf_parser::{Face, name_id};
 use unicode_script::{Script, UnicodeScript};
 
 use crate::font_bake::{BAKE_VAR, Bake, RASTERIZER_VAR};
-use crate::font_subset::{self, CHARSET_VAR, Request, TEXT_VAR};
+use crate::font_subset::{self, CHARSET_VAR, LAZY_VAR, Mapped, PREFETCH_VAR, Request, TEXT_VAR};
 
 const DEFAULT_DIR: &str = "assets/fonts";
 const SFNT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
@@ -92,7 +99,19 @@ fn expand_dir(
         const _: ::core::option::Option<&str> = ::core::option_env!(#TEXT_VAR);
         const _: ::core::option::Option<&str> = ::core::option_env!(#BAKE_VAR);
         const _: ::core::option::Option<&str> = ::core::option_env!(#RASTERIZER_VAR);
+        const _: ::core::option::Option<&str> = ::core::option_env!(#LAZY_VAR);
+        const _: ::core::option::Option<&str> = ::core::option_env!(#PREFETCH_VAR);
     }];
+    let lazy = request.and_then(|request| request.lazy.as_ref());
+    if let Some(lazy) = lazy {
+        let list = lazy.list.to_str().ok_or_else(|| {
+            syn::Error::new(
+                span,
+                format!("packaged_fonts!: the {LAZY_VAR} path is not UTF-8"),
+            )
+        })?;
+        statics.push(quote! { const _: &[u8] = include_bytes!(#list); });
+    }
     // Faces the build does not bake, with why; with no rasterizer each is an
     // error, so the list only ever reaches the rasterizer assertion empty.
     let mut unbaked: Vec<String> = Vec::new();
@@ -137,12 +156,34 @@ fn expand_dir(
         let absolute = path
             .to_str()
             .ok_or_else(|| fail("the path is not UTF-8".into()))?;
-        let subset = match request {
-            Some(request) => Some(
-                font_subset::subset_file(&data, &request.kept)
+        // A web build fetches what its startup subset leaves out; a file its
+        // bundle does not carry is embedded whole.
+        let full = lazy.map(|lazy| lazy.name_of(path));
+        let mapped = match full {
+            Some(Some(_)) => Some(Mapped::All),
+            Some(None) => {
+                let note = format!(
+                    "packaged_fonts!: `{shown}` is embedded whole: the web bundle does not \
+                     carry it ({LAZY_VAR}); a web build carries the fonts below `assets/`"
+                );
+                statics.push(quote! {
+                    const _: () = {
+                        #[deprecated(note = #note)]
+                        struct NotInBundle;
+                        let _ = NotInBundle;
+                    };
+                });
+                None
+            }
+            None => request.map(|_| Mapped::Kept),
+        };
+        let full = full.flatten().unwrap_or_default();
+        let subset = match (request, mapped) {
+            (Some(request), Some(mapped)) => Some(
+                font_subset::subset_file(&data, &request.kept, mapped)
                     .map_err(|error| fail(format!("cannot subset: {error}")))?,
             ),
-            None => None,
+            _ => None,
         };
         let source: &[u8] = subset.as_ref().map_or(&data, |subset| &subset.bytes);
         let mut baked = Vec::with_capacity(count as usize);
@@ -233,6 +274,11 @@ fn expand_dir(
         }
         let file_index = file_index as u32;
         for ((face_index, face), baked) in (0..count).zip(&originals).zip(&baked) {
+            // A face embedded whole has nothing to fetch.
+            let embedded_whole = subset
+                .as_ref()
+                .is_some_and(|subset| subset.whole.iter().any(|(index, _)| *index == face_index));
+            let full = if embedded_whole { "" } else { full };
             missing.retain(|&ch| !font_subset::maps(face, ch));
             let family = family(face).unwrap_or_else(|| file_stem(path));
             let weight = face.weight().to_number();
@@ -261,6 +307,20 @@ fn expand_dir(
                 }
                 None => scripts(face),
             };
+            // Which glyphs a startup subset has outlines for.
+            let outlined = match (&subset, full.is_empty()) {
+                (Some(subset), false) => {
+                    let mut bits = vec![0u8; usize::from(face.number_of_glyphs()).div_ceil(8)];
+                    for &glyph in subset.drawn[face_index as usize].iter().flatten() {
+                        if let Some(byte) = bits.get_mut(usize::from(glyph / 8)) {
+                            *byte |= 1 << (glyph % 8);
+                        }
+                    }
+                    let bits = Literal::byte_string(&bits);
+                    quote!(#bits)
+                }
+                _ => quote!(&[]),
+            };
             let baked = match baked {
                 Some(blob) => {
                     let name = format_ident!("BAKED_{file_index}_{face_index}");
@@ -288,6 +348,8 @@ fn expand_dir(
                     mono: #mono,
                     scripts: &[#(#scripts),*],
                     baked: #baked,
+                    full: #full,
+                    outlined: #outlined,
                 }
             });
         }
@@ -316,11 +378,17 @@ fn expand_dir(
         });
     }
     let count = faces.len();
+    let fonts = match lazy {
+        Some(lazy) if !lazy.prefetch => {
+            quote!(::viso::fonts::PackagedFonts::__new(&FACES).__without_prefetch())
+        }
+        _ => quote!(::viso::fonts::PackagedFonts::__new(&FACES)),
+    };
     Ok(quote! {
         {
             #(#statics)*
             static FACES: [::viso::fonts::PackagedFace; #count] = [#(#faces),*];
-            ::viso::fonts::PackagedFonts::__new(&FACES)
+            #fonts
         }
     })
 }
@@ -708,5 +776,73 @@ mod tests {
             tokens.contains("deprecated") && tokens.contains("`Colr.ttf` face 0 is embedded whole"),
             "{tokens}"
         );
+    }
+
+    #[test]
+    fn a_web_build_embeds_startup_subsets_and_names_the_whole_files() {
+        let scratch = Scratch::new("lazy", &[("a.ttf", DEJAVU), ("b.ttf", DEJAVU)]);
+        let list = TextFile::new(
+            "lazy",
+            &format!(
+                "{}\ta.0123456789abcdef.ttf\n",
+                scratch.0.join("a.ttf").display()
+            ),
+        );
+        let lazy = |prefetch| font_subset::Lazy::read(list.0.clone(), prefetch).unwrap();
+        let request = Request::with_lazy(None, None, Some(lazy(true))).unwrap();
+        let tokens = scratch.expand_with(request.as_ref()).unwrap().to_string();
+        assert!(
+            tokens.contains("full : \"a.0123456789abcdef.ttf\""),
+            "{tokens}"
+        );
+        assert!(
+            tokens.contains("static FILE_0 : & [u8] = b\""),
+            "a's startup subset"
+        );
+        assert!(
+            tokens.contains("static FILE_1 : & [u8] = include_bytes !"),
+            "b is not in the bundle: embedded whole"
+        );
+        assert!(
+            tokens.contains("`b.ttf` is embedded whole: the web bundle does not carry it"),
+            "{tokens}"
+        );
+        assert!(tokens.contains("full : \"\""), "b fetches nothing");
+        assert!(
+            tokens.contains("outlined : b\""),
+            "a records its outlined glyphs"
+        );
+        assert!(
+            tokens.contains("outlined : & []"),
+            "b has nothing to record"
+        );
+        let tracked = format!("include_bytes ! ({:?})", list.0.display().to_string());
+        assert!(tokens.contains(&tracked), "the list is tracked");
+        assert!(!tokens.contains("__without_prefetch"), "{tokens}");
+
+        let request = Request::with_lazy(None, None, Some(lazy(false))).unwrap();
+        let tokens = scratch.expand_with(request.as_ref()).unwrap().to_string();
+        assert!(tokens.contains("__without_prefetch ()"), "{tokens}");
+    }
+
+    #[test]
+    fn a_face_kept_whole_in_a_web_build_fetches_nothing() {
+        let scratch = Scratch::new("lazycolr", &[("Colr.ttf", COLR)]);
+        let list = TextFile::new(
+            "lazycolr",
+            &format!(
+                "{}\tColr.0123456789abcdef.ttf\n",
+                scratch.0.join("Colr.ttf").display()
+            ),
+        );
+        let lazy = font_subset::Lazy::read(list.0.clone(), true).unwrap();
+        let request = Request::with_lazy(Some("ascii"), None, Some(lazy)).unwrap();
+        let tokens = scratch.expand_with(request.as_ref()).unwrap().to_string();
+        assert!(
+            tokens.contains("`Colr.ttf` face 0 is embedded whole"),
+            "{tokens}"
+        );
+        assert!(tokens.contains("full : \"\""), "{tokens}");
+        assert!(!tokens.contains("Colr.0123456789abcdef.ttf"), "{tokens}");
     }
 }

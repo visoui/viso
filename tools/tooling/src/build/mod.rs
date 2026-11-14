@@ -61,6 +61,9 @@ pub struct RustPlan {
     pub rustc_args: Vec<String>,
     /// The variables Cargo runs with.
     pub env: Vec<(String, OsString)>,
+    /// The font files a web bundle carries whole beside the startup subsets
+    /// the build embeds.
+    pub whole_fonts: Vec<fonts::WholeFont>,
 }
 
 /// How the app is compiled for `target` with `profile`; an Android build
@@ -153,6 +156,48 @@ pub fn add_text_data(
     Ok(())
 }
 
+/// Embeds `project`'s packaged fonts in a web build of `target` as its
+/// `[profile.X.web] fonts` says: as startup subsets, the static text's
+/// glyphs, with each whole file carried in the bundle (and fetched once a
+/// glyph beyond them draws, or once the first frame is drawn unless
+/// `font_prefetch` is off); whole, as other targets do.
+///
+/// # Errors
+///
+/// A source or font that cannot be read, a file that cannot be written.
+pub fn add_web_fonts(
+    plan: &mut RustPlan,
+    target: Target,
+    web: &viso_project::WebSettings,
+    project: &viso_project::Project,
+    layout: &viso_project::Layout,
+) -> Result<(), String> {
+    if !target.is_web() || web.fonts.value != viso_project::WebFonts::Subset {
+        return Ok(());
+    }
+    let whole = fonts::whole_fonts(project)?;
+    if whole.is_empty() {
+        return Ok(());
+    }
+    let shipped = fonts::Shipped::of(project)?;
+    let text = fonts::write(&shipped, layout, target.as_str())?;
+    let list = fonts::write_whole_fonts(&whole, layout, target.as_str())?;
+    plan.env
+        .push((fonts::FONT_TEXT_ENV.to_owned(), text.into_os_string()));
+    plan.env
+        .push((fonts::FONT_LAZY_ENV.to_owned(), list.into_os_string()));
+    plan.env.push((
+        fonts::FONT_CHARSET_ENV.to_owned(),
+        fonts::WEB_STARTUP_CHARSET.into(),
+    ));
+    if !web.font_prefetch.value {
+        plan.env
+            .push((fonts::FONT_PREFETCH_ENV.to_owned(), "0".into()));
+    }
+    plan.whole_fonts = whole;
+    Ok(())
+}
+
 /// How the app is compiled for the board `device` describes with `profile`:
 /// for its triple, the host's when it names none, so its output lies apart
 /// from the host build's; with its footprint profile's features, and for an
@@ -176,6 +221,7 @@ fn device_plan(device: &DeviceTarget) -> RustPlan {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value.into()))
             .collect(),
+        whole_fonts: Vec::new(),
     }
 }
 
@@ -291,6 +337,8 @@ pub struct Job {
     pub delivery: Option<Plan>,
     /// A `web-dom` build's page.
     pub page: Option<web::WebPage>,
+    /// The font files a web build's bundle carries whole.
+    pub whole_fonts: Vec<fonts::WholeFont>,
 }
 
 /// A build compiled and packaged, not yet published.
@@ -524,6 +572,7 @@ pub fn produce(
                 android: job.android.as_ref(),
                 fragments: &job.declared.fragments,
                 page: job.page.as_ref(),
+                whole_fonts: &job.whole_fonts,
             };
             let artifacts = delivery::package::make(plan, &built, &out, cancelled, sink)?;
             stages.push(("package", started.elapsed()));
@@ -594,6 +643,7 @@ pub fn produce(
                     &job.web,
                     worker.as_deref(),
                     job.page.as_ref(),
+                    &job.whole_fonts,
                     cancelled,
                     sink,
                 )?;

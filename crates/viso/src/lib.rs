@@ -44,6 +44,7 @@ pub use assets::ImageLoader;
 pub mod cursor;
 mod edit_menu;
 mod environment;
+mod font_files;
 mod footprint;
 #[cfg(feature = "headless")]
 mod headless;

@@ -1,10 +1,13 @@
 //! What the browser does for a page that the web build carries no code of:
-//! decoding the image formats it links no decoder for (AVIF).
+//! decoding the image formats it links no decoder for (AVIF), fetching a
+//! file of the page's bundle, and waiting.
 
-use js_sys::{Array, Uint8Array};
+use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
+use web_sys::{
+    Blob, BlobPropertyBag, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Response,
+};
 
 /// A picture the browser decoded: `width × height` straight-alpha sRGB RGBA8
 /// pixels, rows top first.
@@ -36,6 +39,35 @@ pub async fn decode_image(bytes: &[u8], mime: &str) -> Result<DecodedImage, Stri
         height,
         rgba: pixels?,
     })
+}
+
+/// The bytes at `url`, relative to the page, as the server sends them once
+/// decoded (a `Content-Encoding` the browser undoes), or why they did not
+/// come: a network error or a status other than 2xx.
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let response: Response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(error)?
+        .unchecked_into();
+    if !response.ok() {
+        return Err(format!("{url}: HTTP {}", response.status()));
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(error)?)
+        .await
+        .map_err(error)?;
+    Ok(Uint8Array::new(&buffer).to_vec())
+}
+
+/// Resolves after `millis` milliseconds, on the page's timer.
+pub async fn sleep(millis: i32) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let timer = Promise::new(&mut |resolve, _| {
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, millis);
+    });
+    let _ = JsFuture::from(timer).await;
 }
 
 /// The pixels of `bitmap`, read back through a canvas of its size.

@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use toml_edit::{Document, Item, TableLike};
 
 use crate::diag::{ConfigCode, ConfigDiagnostic, Span};
-use crate::target::{Auto, Footprint, OptLevel, Profile, ShaderLanguage, Target, WebOptimize};
+use crate::target::{
+    Auto, Footprint, OptLevel, Profile, ShaderLanguage, Target, WebFonts, WebOptimize,
+};
 
 /// A value together with the position in `Viso.toml` it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +303,11 @@ pub struct WebProfileConfig {
     pub split: Option<Spanned<Auto>>,
     /// `threads`: a shared-memory, threaded module.
     pub threads: Option<Spanned<Auto>>,
+    /// `fonts`: the packaged fonts embedded `full` or as startup `subset`s.
+    pub fonts: Option<Spanned<WebFonts>>,
+    /// `font_prefetch`: the whole files of the startup subsets fetched once
+    /// the first frame is drawn, not only when a glyph needs one.
+    pub font_prefetch: Option<Spanned<bool>>,
 }
 
 /// The three `[profile.X]` tables.
@@ -2229,11 +2236,14 @@ impl<'a> Reader<'a> {
                         "gzip",
                         "split",
                         "threads",
+                        "fonts",
+                        "font_prefetch",
                     ],
                     &label,
                 );
                 let optimize = WebOptimize::ALL.map(|o| (o.as_str(), o));
                 let auto = Auto::ALL.map(|a| (a.as_str(), a));
+                let fonts = WebFonts::ALL.map(|f| (f.as_str(), f));
                 WebProfileConfig {
                     optimize: self.choice(w, "optimize", &label, &optimize),
                     strip: self.boolean(w, "strip", &label),
@@ -2242,6 +2252,8 @@ impl<'a> Reader<'a> {
                     gzip: self.boolean(w, "gzip", &label),
                     split: self.choice(w, "split", &label, &auto),
                     threads: self.choice(w, "threads", &label, &auto),
+                    fonts: self.choice(w, "fonts", &label, &fonts),
+                    font_prefetch: self.boolean(w, "font_prefetch", &label),
                 }
             }
             None => WebProfileConfig::default(),

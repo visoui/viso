@@ -381,6 +381,35 @@ impl FontResolver {
         retired
     }
 
+    /// Serve `bytes` for every face of the application asset `asset` and their
+    /// instances, keeping each id: the asset's startup subset was replaced by
+    /// its whole file, which maps and shapes the same. Returns the faces whose
+    /// bytes changed.
+    pub fn refill_asset(&mut self, asset: AssetRef, bytes: &Arc<[u8]>) -> Vec<FontFaceId> {
+        let mut refilled: Vec<FontFaceId> = self
+            .interned
+            .iter()
+            .filter(|(key, _)| matches!(key, FaceKey::App { asset: of, .. } if *of == asset))
+            .map(|(_, &id)| id)
+            .collect();
+        for (&(base, ..), &instance) in &self.instances {
+            if instance != base && refilled.contains(&base) && !refilled.contains(&instance) {
+                refilled.push(instance);
+            }
+        }
+        refilled.retain(|id| {
+            let Some(face) = self.faces.get_mut(id.0 as usize) else {
+                return false;
+            };
+            if face.bytes.is_none() {
+                return false;
+            }
+            face.bytes = Some(Arc::clone(bytes));
+            true
+        });
+        refilled
+    }
+
     /// Drop the bytes of `id`, a face no resolution hands out any more.
     pub fn release(&mut self, id: FontFaceId) {
         if let Some(face) = self.faces.get_mut(id.0 as usize) {

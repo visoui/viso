@@ -58,7 +58,7 @@ pub use manifest::{
 pub use settings::{Entry, KEYS, Value, setting, settings};
 pub use target::{
     ArtifactKind, Auto, DevRuntime, Footprint, HostOs, OptLevel, Profile, ShaderLanguage, Target,
-    WebOptimize,
+    WebFonts, WebOptimize,
 };
 
 /// Locates a project and resolves its configuration in one step.

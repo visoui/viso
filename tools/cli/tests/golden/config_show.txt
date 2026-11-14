@@ -35,6 +35,8 @@ profile.dev.web.brotli              false        default
 profile.dev.web.gzip                false        default
 profile.dev.web.split               auto         default
 profile.dev.web.threads             auto         default
+profile.dev.web.fonts               full         default
+profile.dev.web.font_prefetch       true         default
 profile.release.opt_level           3            default
 profile.release.source_maps         true         Viso.toml [profile.release]:6:15
 profile.release.strip               false        default
@@ -45,6 +47,8 @@ profile.release.web.brotli          false        default
 profile.release.web.gzip            false        default
 profile.release.web.split           auto         default
 profile.release.web.threads         auto         default
+profile.release.web.fonts           subset       default
+profile.release.web.font_prefetch   true         default
 profile.shipping.opt_level          s            default
 profile.shipping.source_maps        false        default
 profile.shipping.strip              true         default
@@ -55,6 +59,8 @@ profile.shipping.web.brotli         true         default
 profile.shipping.web.gzip           true         default
 profile.shipping.web.split          auto         default
 profile.shipping.web.threads        auto         default
+profile.shipping.web.fonts          subset       default
+profile.shipping.web.font_prefetch  true         default
 web.default_target                  (unset)      default
 web.serve.port                      9000         Viso.toml:9:8
 web.serve.open                      false        default

@@ -46,12 +46,14 @@ use viso_ui::{
 use crate::system_fonts::{LiveFontRegistry, PlatformColorRaster, PlatformFontProvider};
 
 mod represent;
+mod startup;
 
 use crate::text_worker::{
     ClusterKey, ContentWidths, FaceStyle, FromWorker, LayoutDone, LayoutJob, Rastered, RichShape,
     SpanStats, TextWorker, ToWorker, bucket, starts_emoji,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
+use startup::StartupFiles;
 
 const ATLAS_SIZE: u32 = 1024;
 /// Page edge length: the atlas plane is cut into `256 × 256` pages, and the page
@@ -620,6 +622,9 @@ enum Fate {
     /// The atlas could not place it; it is tried again once a page is
     /// reclaimed.
     Refused,
+    /// Its face is a startup subset without its outline: it draws nothing,
+    /// keeping its advance, until the whole file arrives.
+    Awaiting,
 }
 
 /// Where one glyph's pixels live, as the pixel owner records it.
@@ -642,8 +647,12 @@ pub(crate) struct TextShaper {
     /// The faces packaged from `assets/fonts/`: the manifest's source, and
     /// tried ahead of the platform in fallback.
     packaged: PackagedFonts,
-    /// Packaged files a development session replaced since the build.
+    /// Packaged files a development session replaced since the build, and
+    /// the whole files of startup subsets that arrived.
     replaced: ReplacedFiles,
+    /// Packaged files embedded as their startup subsets, and what each waits
+    /// for.
+    startup: StartupFiles,
     /// Faces of replaced files that layouts still draw with: no resolution
     /// hands them out, and each is dropped once nothing draws with it.
     retired: Vec<FontFaceId>,
@@ -789,6 +798,7 @@ impl TextShaper {
             manifest: FontManifest::default(),
             packaged: PackagedFonts::default(),
             replaced: ReplacedFiles::default(),
+            startup: StartupFiles::default(),
             retired: Vec::new(),
             primary: None,
             styled: HashMap::new(),
@@ -873,6 +883,7 @@ impl TextShaper {
             return;
         }
         self.manifest = fonts.manifest();
+        self.startup = StartupFiles::of(&fonts);
         self.packaged = fonts;
         self.styled.clear();
     }
@@ -2003,6 +2014,10 @@ impl TextShaper {
         match self.fate.get(&key) {
             Some(Fate::Platform) => self.platform_coverage(backend, key),
             Some(Fate::Blank | Fate::Refused) => None,
+            Some(Fate::Awaiting) => {
+                self.startup.wait(at);
+                None
+            }
             Some(Fate::Requested) => {
                 self.wait_for_raster(at);
                 None
@@ -2072,7 +2087,9 @@ impl TextShaper {
                 continue;
             }
             match self.fate.get(&key) {
-                Some(Fate::Platform | Fate::Blank | Fate::Refused) => {}
+                // A glyph waiting for its whole file does not hold the
+                // rest of the paragraph back.
+                Some(Fate::Platform | Fate::Blank | Fate::Refused | Fate::Awaiting) => {}
                 Some(Fate::Requested) => ready = false,
                 None => {
                     self.request_raster(key);
@@ -2243,6 +2260,7 @@ impl TextShaper {
             || !self.outbox.is_empty()
             || !self.raster_wanted.is_empty()
             || !self.fields_wanted.is_empty()
+            || !self.startup.redraw.is_empty()
             || self.representation_waiting()
     }
 
@@ -2279,6 +2297,12 @@ impl TextShaper {
                     self.in_flight = 0;
                     break;
                 }
+            }
+        }
+        for at in std::mem::take(&mut self.startup.redraw) {
+            if let Some(mut entry) = self.slots.remove(&at) {
+                self.report(&mut entry, at, updated);
+                self.slots.insert(at, entry);
             }
         }
         if self.ready.is_empty() {
@@ -2550,7 +2574,12 @@ impl TextShaper {
                     }
                 }
                 _ => {
-                    self.fate.insert(key, Fate::Platform);
+                    let fate = if self.awaits_whole_file(key.face, key.glyph.0) {
+                        Fate::Awaiting
+                    } else {
+                        Fate::Platform
+                    };
+                    self.fate.insert(key, fate);
                 }
             }
         }
@@ -3075,7 +3104,237 @@ mod tests {
         mono: false,
         scripts: &["Latn"],
         baked: &[],
+        full: "",
+        outlined: &[],
     }];
+
+    /// [`TEST_FONT`]'s startup subset: it maps every character the face maps,
+    /// but only `A`, `B` and space keep their outlines.
+    const STARTUP_FONT: &[u8] = include_bytes!("../fixtures/DejaVuSans-startup.ttf");
+
+    /// The test font packaged as its startup subset, the whole file fetched
+    /// from beside the page, with the glyphs it holds outlines for as
+    /// `packaged_fonts!` records them: `.notdef`, space, `A` and `B`.
+    fn startup() -> PackagedFonts {
+        static FACES: OnceLock<[viso_text::PackagedFace; 1]> = OnceLock::new();
+        let faces = FACES.get_or_init(|| {
+            let face = ttf_parser::Face::parse(STARTUP_FONT, 0).unwrap();
+            let mut bits = vec![0u8; usize::from(face.number_of_glyphs()).div_ceil(8)];
+            for glyph in [0, glyph_of(' '), glyph_of('A'), glyph_of('B')] {
+                bits[usize::from(glyph / 8)] |= 1 << (glyph % 8);
+            }
+            [viso_text::PackagedFace {
+                file: "DejaVuSans-subset.ttf",
+                file_index: 0,
+                bytes: STARTUP_FONT,
+                face_index: 0,
+                family: "DejaVu Sans",
+                weight: 400,
+                width: 5,
+                slant: viso_text::FontSlant::Normal,
+                color: false,
+                mono: false,
+                scripts: &["Latn"],
+                baked: &[],
+                full: "DejaVuSans-subset.0123456789abcdef.ttf",
+                outlined: Box::leak(bits.into_boxed_slice()),
+            }]
+        });
+        PackagedFonts::__new(faces)
+    }
+
+    /// The coverage key of each glyph `at` draws, in order.
+    fn drawn_keys(shaper: &TextShaper, at: ParagraphSlot) -> Vec<GlyphKey> {
+        let drawn = shaper.slots[&at].drawn.as_ref().expect("drawn");
+        drawn
+            .placed
+            .glyphs
+            .iter()
+            .map(|glyph| GlyphKey {
+                face: glyph.face,
+                glyph: glyph.glyph,
+                bucket: glyph.bucket,
+                kind: GlyphImageKind::MaskA8,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_startup_subset_lays_out_as_the_whole_face_and_draws_the_rest_once_it_arrives() {
+        let text = request("ABC", 30.0);
+        let mut gpu = headless();
+        let mut whole = TextShaper::new();
+        whole.use_packaged_fonts(PackagedFonts::__new(&PACKAGED));
+        settle(&mut whole, &mut gpu, slot(0), &text, None);
+        let mut shaper = TextShaper::new();
+        shaper.use_packaged_fonts(startup());
+        settle(&mut shaper, &mut gpu, slot(0), &text, None);
+        for offset in 0..=3 {
+            let at = TextPosition::downstream(TextOffset(offset));
+            let (expected, got) = (
+                whole.caret(slot(0), &text, at).unwrap(),
+                shaper.caret(slot(0), &text, at).unwrap(),
+            );
+            assert_eq!(got.x, expected.x, "the pen at {offset} is the whole face's");
+        }
+
+        let keys = drawn_keys(&shaper, slot(0));
+        let [a, b, c] = keys[..] else {
+            panic!("three glyphs: {keys:?}")
+        };
+        assert!(shaper.coverage_uv.contains_key(&a) && shaper.coverage_uv.contains_key(&b));
+        assert_eq!(
+            shaper.fate.get(&c),
+            Some(&Fate::Awaiting),
+            "C has no outline yet"
+        );
+        let mut wanted = Vec::new();
+        shaper.take_wanted_files(&mut wanted);
+        assert_eq!(wanted, [0], "the file is wanted");
+        shaper.take_wanted_files(&mut wanted);
+        assert_eq!(wanted, [0], "and told once");
+
+        assert!(
+            !shaper.serve_whole_file(0, &Arc::from(&b"not a font"[..])),
+            "bytes that are not the face change nothing"
+        );
+        assert!(shaper.wants_whole_file(0));
+
+        let placed = shaper.coverage_uv[&a];
+        let shaped = (
+            shaper.counters().reshapes(),
+            shaper.slots[&slot(0)].shape_calls,
+        );
+        assert!(shaper.serve_whole_file(0, &Arc::from(TEST_FONT)));
+        assert!(!shaper.wants_whole_file(0));
+        let updated = drain(&mut shaper, &mut gpu);
+        assert_eq!(updated, [slot(0)], "the paragraph drawing C is redrawn");
+        assert!(shaper.coverage_uv.contains_key(&c), "C draws");
+        assert_eq!(
+            drawn_keys(&shaper, slot(0)),
+            keys,
+            "the same glyphs of the same face"
+        );
+        assert_eq!(
+            shaper.coverage_uv[&a], placed,
+            "A keeps its place in the atlas"
+        );
+        assert_eq!(
+            (
+                shaper.counters().reshapes(),
+                shaper.slots[&slot(0)].shape_calls
+            ),
+            shaped,
+            "nothing is shaped again"
+        );
+        assert!(
+            !shaper.serve_whole_file(0, &Arc::from(TEST_FONT)),
+            "served once"
+        );
+    }
+
+    /// The asks a [`logged_fetch`] saw: each url with its attempt.
+    type FetchLog = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, u32)>>>;
+
+    /// A fetch of whole font files that logs each ask and answers from
+    /// `answer(attempt)`.
+    fn logged_fetch(
+        answer: fn(u32) -> Result<Vec<u8>, String>,
+    ) -> (crate::font_files::FontFetch, FetchLog) {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = std::rc::Rc::clone(&asked);
+        let fetch: crate::font_files::FontFetch = std::rc::Rc::new(move |url, attempt| {
+            log.borrow_mut().push((url, attempt));
+            Box::pin(std::future::ready(answer(attempt)))
+        });
+        (fetch, asked)
+    }
+
+    #[test]
+    fn a_wanted_file_is_fetched_once_retried_after_a_failure_and_served_to_every_shaper() {
+        use crate::font_files::FontFiles;
+        use viso_platform::LoopWaker;
+        let (fetch, asked) = logged_fetch(|attempt| match attempt {
+            0 => Err("offline".to_owned()),
+            _ => Ok(TEST_FONT.to_vec()),
+        });
+        let fonts = startup().__without_prefetch();
+        let url = fonts.faces()[0].full;
+        let mut files = FontFiles::new(Some(fetch));
+        files.use_packaged(&fonts);
+        let mut gpu = headless();
+        let (mut first, mut second) = (TextShaper::new(), TextShaper::new());
+        first.use_packaged_fonts(fonts);
+        second.use_packaged_fonts(fonts);
+        settle(&mut first, &mut gpu, slot(0), &request("AB", 30.0), None);
+        files.serve([&mut first, &mut second].into_iter(), &LoopWaker::inert);
+        files.serve([&mut first, &mut second].into_iter(), &LoopWaker::inert);
+        assert!(asked.borrow().is_empty(), "nothing wants it");
+
+        settle(&mut first, &mut gpu, slot(1), &request("ABC", 30.0), None);
+        files.serve([&mut first, &mut second].into_iter(), &LoopWaker::inert);
+        assert_eq!(
+            *asked.borrow(),
+            [(url, 0), (url, 1)],
+            "one retry after the failure"
+        );
+        assert!(!first.wants_whole_file(0) && !second.wants_whole_file(0));
+        drain(&mut first, &mut gpu);
+        let c = drawn_keys(&first, slot(1))[2];
+        assert!(first.coverage_uv.contains_key(&c), "C draws");
+
+        let mut later = TextShaper::new();
+        later.use_packaged_fonts(fonts);
+        files.serve(std::iter::once(&mut later), &LoopWaker::inert);
+        assert!(
+            !later.wants_whole_file(0),
+            "a shaper made later is served too"
+        );
+        assert_eq!(asked.borrow().len(), 2, "and nothing fetched again");
+    }
+
+    #[test]
+    fn files_are_prefetched_after_the_first_frame_unless_the_build_turned_it_off() {
+        use crate::font_files::FontFiles;
+        use viso_platform::LoopWaker;
+        for (fonts, fetched) in [(startup(), 1), (startup().__without_prefetch(), 0)] {
+            let (fetch, asked) = logged_fetch(|_| Ok(TEST_FONT.to_vec()));
+            let mut files = FontFiles::new(Some(fetch));
+            files.use_packaged(&fonts);
+            let mut shaper = TextShaper::new();
+            shaper.use_packaged_fonts(fonts);
+            files.serve(std::iter::once(&mut shaper), &LoopWaker::inert);
+            assert!(
+                asked.borrow().is_empty(),
+                "not before the first frame is drawn"
+            );
+            files.serve(std::iter::once(&mut shaper), &LoopWaker::inert);
+            assert_eq!(asked.borrow().len(), fetched);
+            assert_eq!(shaper.wants_whole_file(0), fetched == 0);
+        }
+    }
+
+    #[test]
+    fn a_startup_subset_that_draws_only_its_own_glyphs_wants_nothing() {
+        let mut gpu = headless();
+        let mut shaper = TextShaper::new();
+        shaper.use_packaged_fonts(startup());
+        settle(
+            &mut shaper,
+            &mut gpu,
+            slot(0),
+            &request("AB BA", 30.0),
+            None,
+        );
+        let mut wanted = Vec::new();
+        shaper.take_wanted_files(&mut wanted);
+        assert!(wanted.is_empty(), "{wanted:?}");
+        assert!(
+            drawn_keys(&shaper, slot(0))
+                .iter()
+                .all(|key| shaper.fate.get(key) != Some(&Fate::Awaiting))
+        );
+    }
 
     #[test]
     fn a_packaged_ui_family_becomes_the_primary_on_first_use() {
@@ -3756,6 +4015,8 @@ mod tests {
                 mono: false,
                 scripts: &["Latn"],
                 baked: baked_test_font(30, b),
+                full: "",
+                outlined: &[],
             }]));
         let mut gpu = headless();
         let mut shaper = TextShaper::new();

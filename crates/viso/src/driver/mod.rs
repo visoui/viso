@@ -104,6 +104,9 @@ pub(crate) struct AppDriver<A: Application> {
     pub(crate) services: Option<Rc<dyn Any>>,
     /// The assets the windows show, decoded once for all of them.
     pub(crate) assets: assets::Assets,
+    /// The whole font files the startup subsets of a web build wait for,
+    /// fetched once for all the windows.
+    pub(crate) font_files: crate::font_files::FontFiles,
     /// The measured frame interval, and the share of it every window's
     /// inline work draws from.
     pub(crate) pace: pace::FramePace,
@@ -621,6 +624,7 @@ impl<A: Application> AppDriver<A> {
             fonts: SessionFonts::default(),
             services: services.map(|s| Rc::new(s) as Rc<dyn Any>),
             assets: assets::Assets::with_loader(A::image_loader()),
+            font_files: crate::font_files::FontFiles::new(None),
             pace: pace::FramePace::default(),
             budget_watch: footprint::BudgetWatch::default(),
             accessibility: true,

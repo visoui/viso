@@ -435,6 +435,31 @@ impl FontFallback {
         self.interned.retain(|_, interned| *interned != face);
     }
 
+    /// Serve `bytes` for every face resolved from `old`, keeping each id: a
+    /// startup subset replaced by its whole file, which maps and shapes the
+    /// same. A later resolution of `bytes` finds the same faces. Returns them.
+    pub fn refill(&mut self, old: &[u8], bytes: &Arc<[u8]>) -> Vec<FontFaceId> {
+        let (from, to) = (fnv1a(old), fnv1a(bytes));
+        let keys: Vec<_> = self
+            .interned
+            .keys()
+            .filter(|(hash, ..)| *hash == from)
+            .copied()
+            .collect();
+        let mut refilled = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(id) = self.interned.remove(&key) else {
+                continue;
+            };
+            if let Some(candidate) = self.faces.get_mut(&id) {
+                candidate.bytes = Arc::clone(bytes);
+            }
+            self.interned.insert((to, key.1, key.2), id);
+            refilled.push(id);
+        }
+        refilled
+    }
+
     /// The faces resolved from `bytes`, one per collection index.
     pub fn faces_of(&self, bytes: &[u8]) -> Vec<FontFaceId> {
         let hash = fnv1a(bytes);
