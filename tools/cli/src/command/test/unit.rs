@@ -14,7 +14,6 @@ use std::thread;
 use std::time::Duration;
 
 use viso_ende::JsonValue;
-use viso_project::Profile;
 
 use super::{Run, report};
 use crate::build::cargo::{self, RustDiagnostic};
@@ -76,8 +75,9 @@ pub(super) fn run(ctx: &Context<'_>, checked: &Checked, run: &Run<'_>, out: &mut
     if let Some(dir) = ctx.target_dir() {
         command.env("CARGO_TARGET_DIR", dir);
     }
+    // Unset means dev, as for a plain `cargo test`, which shares its artifacts.
     command
-        .env("VISO_PROFILE", Profile::Dev.as_str())
+        .env_remove("VISO_PROFILE")
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

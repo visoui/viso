@@ -24,7 +24,7 @@ use super::snapshot::component;
 use crate::args::{ExportHtmlArgs, ExportSolidArgs};
 use crate::context::Context;
 use crate::error::{
-    CLI_USAGE, Code, DIAGNOSTICS, EXPORT_CONFLICT, EXPORT_HTML_DYNAMIC_REQUIRED,
+    CLI_USAGE, Code, DIAGNOSTICS, EXPORT_BUDGET, EXPORT_CONFLICT, EXPORT_HTML_DYNAMIC_REQUIRED,
     EXPORT_HTML_GPU_ONLY_NODE, EXPORT_NO_VIEW, EXPORT_SOLID_GPU_ONLY_NODE, EXPORT_UNSUPPORTED,
     EXPORT_WRITE, SUCCESS,
 };
@@ -320,6 +320,7 @@ impl View {
                 Need::Dynamic => EXPORT_HTML_DYNAMIC_REQUIRED,
                 Need::GpuOnly => gpu_only,
                 Need::Unsupported => EXPORT_UNSUPPORTED,
+                Need::Budget => EXPORT_BUDGET,
             };
             out.source(Some(&source), &[], &diagnostic(code, finding));
         }

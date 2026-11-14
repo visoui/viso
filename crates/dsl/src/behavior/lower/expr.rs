@@ -50,7 +50,10 @@ impl Lowerer<'_, '_> {
         let methods: Vec<FuncId> = coercion
             .methods
             .iter()
-            .map(|m| self.b.instance(m.symbol, &m.args, "method"))
+            .map(|m| {
+                let site = (self.module, self.at);
+                self.b.instance(m.symbol, &m.args, "method", site)
+            })
             .collect();
         let vtable_fn = self.b.vtable(&methods);
         let vtable = self.reg();
@@ -130,7 +133,8 @@ impl Lowerer<'_, '_> {
             .callee()
             .map(|c| c.syntax().text().to_string())
             .unwrap_or_default();
-        let func = self.b.instance(target.symbol, &target.args, &name);
+        let site = (self.module, call.syntax().text_range());
+        let func = self.b.instance(target.symbol, &target.args, &name, site);
         self.emit(Inst::Call {
             dst,
             func,

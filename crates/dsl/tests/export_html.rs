@@ -2673,3 +2673,26 @@ export component Roomy {
     let script = page.script.as_deref().expect("a script");
     assert!(script.contains("const env = new Env(["), "{script}");
 }
+
+#[test]
+fn a_view_nested_past_the_budget_is_refused_where_it_went_past() {
+    let depth = 300;
+    let source = format!(
+        "export component Deep {{\n    view {{\n{}Text(\"leaf\"){}\n    }}\n}}\n",
+        "Column {\n".repeat(depth),
+        "\n}".repeat(depth)
+    );
+    let findings = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || export(&source, true).expect_err("past the budget"))
+        .unwrap()
+        .join()
+        .unwrap();
+    let budget: Vec<_> = findings
+        .iter()
+        .filter(|(need, ..)| *need == Need::Budget)
+        .collect();
+    assert_eq!(budget.len(), 1, "{findings:?}");
+    assert!(budget[0].2.contains("nest deeper than 256"), "{findings:?}");
+    assert!(budget[0].1.starts_with("Column"), "{findings:?}");
+}

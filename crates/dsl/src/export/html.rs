@@ -352,6 +352,12 @@ pub(super) struct Lower<'v, 'e, 'a> {
     /// The tree being lowered, whose spans of other files' components it
     /// reports where the page's source places them.
     tree: Option<&'v UiTree>,
+    /// What the walk may inline and nest.
+    budget: super::ExportBudget,
+    /// Nodes inlined so far.
+    inlined: u32,
+    /// Whether the walk went past the budget, which it reported once.
+    over: bool,
 }
 
 impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
@@ -379,7 +385,40 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             summary: false,
             away: false,
             tree: None,
+            budget: super::ExportBudget::default(),
+            inlined: 0,
+            over: false,
         }
+    }
+
+    /// Whether `node`, at `depth`, is past the budget: reported once, where
+    /// it went past, and its subtree counted and left out.
+    fn past_budget(&mut self, node: &UiNode, depth: u32) -> bool {
+        self.inlined += 1;
+        let limit = if depth > self.budget.depth {
+            Some(format!("nest deeper than {} nodes", self.budget.depth))
+        } else if self.inlined > self.budget.nodes {
+            Some(format!("inline more than {} nodes", self.budget.nodes))
+        } else {
+            None
+        };
+        let Some(limit) = limit.or(self.over.then(String::new)) else {
+            return false;
+        };
+        if !self.over {
+            self.over = true;
+            self.need(
+                Need::Budget,
+                self.own(node.instance, node.origin),
+                format!("the exported view would {limit} here"),
+                vec!["split the view into components the page does not inline everywhere, or flatten this nesting".to_owned()],
+            );
+        }
+        self.key += 1;
+        for child in &node.children {
+            self.skip(child);
+        }
+        true
     }
 
     /// Lowers for a page whose script calls the VM.
@@ -454,17 +493,19 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
 
     /// Counts the nodes of an item no element shows past.
     fn skip(&mut self, item: &UiItem) {
-        match item {
-            UiItem::Node(node) => {
-                self.key += 1;
-                for child in &node.children {
-                    self.skip(child);
+        // An explicit stack: a skipped subtree may nest past what the call
+        // stack holds.
+        let mut stack = vec![item];
+        while let Some(item) = stack.pop() {
+            match item {
+                UiItem::Node(node) => {
+                    self.key += 1;
+                    stack.extend(node.children.iter().rev());
                 }
-            }
-            _ => {
-                for items in crate::view_regions::arms(item) {
-                    for item in items {
-                        self.skip(item);
+                _ => {
+                    let arms = crate::view_regions::arms(item);
+                    for items in arms.into_iter().rev() {
+                        stack.extend(items.iter().rev());
                     }
                 }
             }
@@ -551,6 +592,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         templated: bool,
         out: &mut Content,
     ) {
+        if self.past_budget(node, depth) {
+            return;
+        }
         let key = self.key;
         self.key += 1;
         self.claim(node.instance, out);

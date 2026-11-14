@@ -79,6 +79,7 @@ pub fn component(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let (compiled, packages) = compile_linked(&root_dir, &report, |natives| {
             frontend::compile_component_for(&source.text, &origin, natives, profile.target.clone())
         })?;
+        let catalogs = with_schemas(catalogs, &packages);
         report.check(&compiled)?;
         let Mounted {
             component,
@@ -194,6 +195,7 @@ pub fn view(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         let (compiled, packages) = compile_linked(&root_dir, &report, |natives| {
             frontend::compile_file_for(&text, &origin, natives, profile.target.clone())
         })?;
+        let catalogs = with_schemas(catalogs, &packages);
         let statics = viso_dsl::aot::static_shape(&compiled.tree);
         // The asset directory the dev session compiles the file's edits
         // against, and what the build embedded, which a patch need not send.
@@ -497,6 +499,16 @@ fn profile_dependencies(profile: &package::Profile) -> TokenStream {
     let catalogs = profile.catalogs.as_ref().map_or(&[][..], |c| &c.files[..]);
     let files = profile.manifest.iter().chain(catalogs);
     quote! { #(const _: &str = ::core::include_str!(#files);)* }
+}
+
+/// `dependencies` and the schema file of each native package the form was
+/// checked against: a changed native signature re-expands it.
+fn with_schemas(dependencies: TokenStream, packages: &[NativePackage]) -> TokenStream {
+    let schemas = packages.iter().filter_map(|p| p.schema.to_str());
+    quote! {
+        #dependencies
+        #(const _: &str = ::core::include_str!(#schemas);)*
+    }
 }
 
 /// Where a form's diagnostics are reported.

@@ -33,6 +33,31 @@ pub enum Need {
     GpuOnly,
     /// A construct the exporter has no form for.
     Unsupported,
+    /// A view past a limit of the [`ExportBudget`].
+    Budget,
+}
+
+/// What one export may inline, nest and write. A view past a limit is a
+/// [`Need::Budget`] finding where it went past, and the walk stops there,
+/// so no view exhausts the exporter's stack or memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportBudget {
+    /// Nodes inlined in all.
+    pub nodes: u32,
+    /// How deep the nodes nest.
+    pub depth: u32,
+    /// Bytes of markup written.
+    pub bytes: usize,
+}
+
+impl Default for ExportBudget {
+    fn default() -> Self {
+        ExportBudget {
+            nodes: 200_000,
+            depth: 256,
+            bytes: 64 << 20,
+        }
+    }
 }
 
 /// Something in the view the export cannot write, where it is written.
@@ -137,12 +162,30 @@ pub fn html(compiled: &Compiled, options: &HtmlOptions) -> Result<HtmlExport, Ve
         }
         _ => None,
     };
-    Ok(HtmlExport {
+    let export = HtmlExport {
         index: index(&page, options, script.is_some()),
         styles: styles(&page),
         script,
         assets: page.assets.values().cloned().collect(),
-    })
+    };
+    let bytes =
+        export.index.len() + export.styles.len() + export.script.as_ref().map_or(0, String::len);
+    let budget = ExportBudget::default();
+    if bytes > budget.bytes {
+        return Err(vec![Finding {
+            need: Need::Budget,
+            at: TextRange::empty(0.into()),
+            message: format!(
+                "the exported page would be {bytes} bytes, past the export budget of {}",
+                budget.bytes
+            ),
+            notes: vec![
+                "split the view into pages, or into components the page does not inline everywhere"
+                    .to_owned(),
+            ],
+        }]);
+    }
+    Ok(export)
 }
 
 /// How a `web-dom` page is made.

@@ -343,9 +343,14 @@ fn cargo(
     sink: &Sink,
 ) -> Result<Messages, BuildFailure> {
     let mut cargo = Command::new(&command.cargo);
+    cargo.args(command.args(check));
+    // Unset means dev, the same as a plain `cargo` run, so the two share
+    // artifacts; the facade tracks the variable only with `hot-reload` on.
+    match command.profile {
+        Profile::Dev => cargo.env_remove("VISO_PROFILE"),
+        profile => cargo.env("VISO_PROFILE", profile.as_str()),
+    };
     cargo
-        .args(command.args(check))
-        .env("VISO_PROFILE", command.profile.as_str())
         .envs(command.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped());

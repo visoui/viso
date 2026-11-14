@@ -54,6 +54,11 @@ pub struct NativePackage {
     pub own: Option<OwnLibraries>,
     /// Their schemas.
     pub libraries: Vec<&'static NativeLibrary>,
+    /// The schema file they were read from, which an expansion that checks
+    /// against them makes a compile dependency.
+    pub schema: std::path::PathBuf,
+    /// When that file was last changed as it was read.
+    pub schema_read: Option<SystemTime>,
     /// The item beside them implementing their Rust widgets, `WIDGETS`,
     /// where they declare any.
     pub widgets: Option<String>,
@@ -205,7 +210,18 @@ fn stamp(manifest: &Path) -> Stamp {
 fn known(manifest: &Path, deps: Deps, stamp: Stamp) -> Option<Arc<[NativePackage]>> {
     let found = found().lock().unwrap_or_else(PoisonError::into_inner);
     let (was, packages) = found.get(&(manifest.to_owned(), deps))?;
-    (*was == stamp).then(|| packages.clone())
+    (*was == stamp && packages.iter().all(NativePackage::schema_unchanged))
+        .then(|| packages.clone())
+}
+
+impl NativePackage {
+    /// Whether its schema file is as it was read.
+    fn schema_unchanged(&self) -> bool {
+        std::fs::metadata(&self.schema)
+            .and_then(|m| m.modified())
+            .ok()
+            == self.schema_read
+    }
 }
 
 /// The manifest of the Cargo package `file` belongs to: the nearest
@@ -332,7 +348,7 @@ fn link_in<T>(
 type Declared = (
     String,
     String,
-    Vec<&'static NativeLibrary>,
+    (Vec<&'static NativeLibrary>, PathBuf),
     (Option<String>, Option<String>),
 );
 
@@ -411,10 +427,10 @@ fn packages(
             None => Ok(None),
         };
         let beside = (item("widgets")?, item("sessions")?);
-        Ok(Some((name, library, libraries, beside)))
+        Ok(Some((name, library, (libraries, file), beside)))
     };
     let mut found = Vec::new();
-    if let Some((name, item, libraries, (widgets, sessions))) = declared(root)? {
+    if let Some((name, item, (libraries, schema), (widgets, sessions))) = declared(root)? {
         // The crate of its library target, which its other targets name.
         let krate = package(root)
             .and_then(|p| p.get("targets"))
@@ -437,6 +453,8 @@ fn packages(
             },
             own: Some(OwnLibraries { krate, item }),
             libraries,
+            schema_read: std::fs::metadata(&schema).and_then(|m| m.modified()).ok(),
+            schema,
             widgets,
             sessions,
         });
@@ -468,7 +486,7 @@ fn packages(
         if !normal {
             continue;
         }
-        let Some((name, item, libraries, (widgets, sessions))) = declared(id)? else {
+        let Some((name, item, (libraries, schema), (widgets, sessions))) = declared(id)? else {
             continue;
         };
         found.push(NativePackage {
@@ -476,6 +494,8 @@ fn packages(
             library: format!("::{extern_name}::{item}"),
             own: None,
             libraries,
+            schema_read: std::fs::metadata(&schema).and_then(|m| m.modified()).ok(),
+            schema,
             widgets,
             sessions,
         });

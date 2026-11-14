@@ -710,7 +710,7 @@ impl Checked {
                 for finding in &findings {
                     let code = match finding.need {
                         Need::GpuOnly => WEB_GPU_ONLY_NODE,
-                        Need::Dynamic | Need::Unsupported => WEB_DOM_UNSUPPORTED,
+                        Need::Dynamic | Need::Unsupported | Need::Budget => WEB_DOM_UNSUPPORTED,
                     };
                     let mut diagnostic =
                         Diagnostic::error(code.name, finding.at, finding.message.clone());

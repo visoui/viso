@@ -137,6 +137,7 @@ pub(super) fn lower_instances(
     per_module: &mut [Vec<Diagnostic>],
 ) {
     let mut reported = std::collections::HashSet::new();
+    let mut unbounded = std::collections::HashSet::new();
     let mut lowered = 0usize;
     loop {
         let pending = behavior.borrow_mut().take_pending();
@@ -180,7 +181,7 @@ pub(super) fn lower_instances(
                 || lowered > MAX_INSTANCES
                 || size > MAX_INSTANCE_SIZE
             {
-                if reported.insert(instance.symbol)
+                if unbounded.insert(instance.symbol)
                     && let Some(out) = per_module.get_mut(body.module)
                 {
                     let at =
@@ -232,17 +233,50 @@ pub(super) fn lower_instances(
                 module: body.module,
                 into: Some(instance.func),
             };
+            let named = def.name.clone();
             behavior.borrow_mut().set_depth(instance.depth);
-            // The generic body reported its diagnostics when it was typed once.
+            let mut found = Vec::new();
             super::check_signature(
                 &module.refs,
                 env,
                 &callable,
-                &mut Vec::new(),
+                &mut found,
                 &mut PercentSources::default(),
                 Some(def),
                 &subst,
             );
+            // The generic body reported what holds for every instance when it
+            // was typed once; what only this instance breaks is reported at
+            // the call that made it, the instance named.
+            let (site_module, site) = instance.site;
+            for diagnostic in found {
+                if diagnostic.severity != crate::diag::Severity::Error {
+                    continue;
+                }
+                let generic = per_module.get(body.module).is_some_and(|out| {
+                    out.iter()
+                        .any(|d| d.code == diagnostic.code && d.primary == diagnostic.primary)
+                });
+                if generic || !reported.insert((instance.func, diagnostic.code, diagnostic.primary))
+                {
+                    continue;
+                }
+                let mut at_call = Diagnostic {
+                    primary: site,
+                    message: format!("in `{named}`: {}", diagnostic.message),
+                    ..diagnostic.clone()
+                }
+                .with_note(format!("instantiated here as `{named}`"));
+                if site_module == body.module {
+                    at_call = at_call.with_related(crate::diag::Related::new(
+                        diagnostic.primary,
+                        "inside the generic body",
+                    ));
+                }
+                if let Some(out) = per_module.get_mut(site_module) {
+                    out.push(at_call);
+                }
+            }
         }
     }
     behavior.borrow_mut().set_depth(0);

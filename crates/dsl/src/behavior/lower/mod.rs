@@ -92,6 +92,8 @@ pub(crate) struct Instance {
     pub args: Vec<Ty>,
     pub func: FuncId,
     pub depth: u32,
+    /// The module and the span of the call that first instantiated it.
+    pub site: (usize, TextRange),
 }
 
 /// What a lowered function is.
@@ -174,7 +176,13 @@ impl ProgramBuilder {
     /// The function of the instantiation of `symbol` at `args`, reserving it
     /// (to lower once every body is typed) the first time; the declaration's
     /// own function when it takes no arguments.
-    pub(crate) fn instance(&mut self, symbol: SymbolId, args: &[Ty], name: &str) -> FuncId {
+    pub(crate) fn instance(
+        &mut self,
+        symbol: SymbolId,
+        args: &[Ty],
+        name: &str,
+        site: (usize, TextRange),
+    ) -> FuncId {
         if args.is_empty() {
             return self.func_of(symbol, name);
         }
@@ -199,6 +207,7 @@ impl ProgramBuilder {
             args: key.1.clone(),
             func: id,
             depth: self.depth + 1,
+            site,
         });
         self.instances.insert(key, id);
         id
@@ -1659,7 +1668,10 @@ impl<'l, 'a> Lowerer<'l, 'a> {
     /// `dst = value` into a fresh register.
     /// The result of the converter function `target` applied to `value`.
     fn convert(&mut self, target: &crate::hir::generic::CallTarget, value: Reg) -> Reg {
-        let func = self.b.instance(target.symbol, &target.args, "convert");
+        let site = (self.module, self.at);
+        let func = self
+            .b
+            .instance(target.symbol, &target.args, "convert", site);
         let dst = self.reg();
         self.emit(Inst::Call {
             dst,

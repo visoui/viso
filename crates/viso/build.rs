@@ -19,6 +19,8 @@
 //! build the CLI marks as a release or shipping artifact (`VISO_PROFILE`)
 //! refuses the feature. Cargo's own profile is not the gate — an optimized
 //! dev build (the `edit_to_pixels` measurement) is still a dev artifact.
+//! Unset means dev, and only a `hot-reload` build tracks the variable, so
+//! every other build shares its artifacts whichever tool started it.
 
 use std::fmt::Write as _;
 
@@ -55,8 +57,13 @@ fn size(text: &str) -> Option<u64> {
 }
 
 fn main() {
+    // The artifact profile matters only to a build that could break its
+    // gate: one with `hot-reload`. Every other build leaves it out of its
+    // fingerprint, so `cargo`, `viso build` and the xtasks share artifacts.
+    if feature("hot-reload") {
+        println!("cargo::rerun-if-env-changed=VISO_PROFILE");
+    }
     for var in [
-        "VISO_PROFILE",
         "VISO_FOOTPRINT",
         "VISO_BUDGET",
         "VISO_WORKERS",

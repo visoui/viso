@@ -354,6 +354,12 @@ codes! {
         fix: "Build for the browser instead, `viso build web-gpu`, or move the construct out of the exported view.",
         commands: ["viso build web-gpu"],
     }
+    EXPORT_BUDGET = DIAGNOSTICS {
+        summary: "The exported view is past a limit of the export budget.",
+        explanation: "An export inlines each component where it is used and writes the page in one walk; a view whose nodes nest deeper than the budget allows, or that inlines more nodes or writes more bytes than it allows, is refused where it went past the limit rather than exhausting the exporter.",
+        fix: "Split the view into smaller components the page does not inline everywhere, or flatten the nesting the diagnostic points at.",
+        commands: ["viso export html"],
+    }
     EXPORT_NO_VIEW = DIAGNOSTICS {
         summary: "The project has no view to export.",
         explanation: "An export starts from the component it is named, else from the one `src/app.vs` exports, the app's own; the project declares no such component.",
