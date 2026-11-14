@@ -5,14 +5,15 @@
 //! frame's lag; and a set no frame holds is let go of.
 
 mod devices;
+mod driven_pictures;
 
 use std::sync::Arc;
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BODY_PAGE, Camera, MaterialId, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneVertex,
-    Shadows, Shape, instance,
+    BODY_PAGE, Camera, MaterialId, SceneBodies, SceneFrame, SceneGroup, SceneInstance, Shadows,
+    Shape, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -384,196 +385,52 @@ fn a_set_lets_go_of_the_buckets_its_bodies_left() {
     assert_eq!(set.set().buckets(), 1);
 }
 
-/// A crowd of `n` cubes on a grid, most of them past the view's edges.
-#[cfg(target_vendor = "apple")]
-fn crowd(n: u32) -> SceneBodies {
-    let mut bodies = SceneBodies::new();
-    let side = (n as f32).sqrt().ceil() as u32;
-    for k in 0..n {
-        let (x, z) = ((k % side) as f32, (k / side) as f32);
-        let at = vec3(x * 0.5 - side as f32 * 0.25, 0.0, -z * 0.5 + 2.0);
-        let c = 0.3 + 0.6 * ((k * 37) % 11) as f32 / 10.0;
-        let color = LinearStraight::new(c, 0.4, 1.0 - c, 1.0);
-        let i = instance(at, Quat::IDENTITY, vec3(0.2, 0.2, 0.2), color);
-        bodies.put(k, Shape::Cube, MaterialId::LIT, 0, i);
-    }
-    bodies
+/// Reads each of `drawn`'s targets back.
+fn read_all<B: devices::Device>(gpu: &mut B, drawn: &driven_pictures::Drawn) -> Vec<Vec<u8>> {
+    drawn.targets.iter().map(|&t| gpu.read(t)).collect()
 }
 
-/// A crowd drawn culled by pages, then twice culled on the GPU, on one
-/// device: the pictures match and the second kernel run starts over.
 struct Crowd;
 
 impl devices::Draw for Crowd {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
-        use viso_gpu::{TextureDesc, TextureFormat};
-        if !gpu.caps().compute_dispatch || !gpu.caps().indirect_draw {
+        let Some(drawn) = driven_pictures::crowd(gpu) else {
             return Vec::new();
-        }
-        let side = 128.0;
-        let target = gpu.create_texture(&TextureDesc {
-            width: 128,
-            height: 128,
-            format: TextureFormat::Bgra8Unorm,
-            render_target: true,
-            label: "crowd",
-        });
-        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-        r.set_surface_size([side, side], 1.0);
-        let mut bodies = crowd(4096);
-        let mut draw = |r: &mut Renderer, gpu: &mut B, on: bool, revision: u64| {
-            let mut f = frame(Shadows::default());
-            f.gpu_cull = on;
-            f.push_bodies(&mut bodies);
-            r.swap_scene(SLOT, &mut f);
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: side,
-                h: side,
-            };
-            r.upload(
-                gpu,
-                &[Primitive::Scene(SceneDraw {
-                    rect,
-                    slot: SLOT,
-                    revision,
-                    mask: None,
-                })],
-            );
-            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
-            gpu.read(target)
         };
-        let pages = draw(&mut r, gpu, false, 1);
-        let stats = r.take_scene_stats();
-        assert_eq!(stats.compute_dispatches, 0);
-        assert!(stats.bodies_culled > 0, "most of the crowd is out of view");
-        let kernel = draw(&mut r, gpu, true, 2);
-        let stats = r.take_scene_stats();
-        assert_eq!(stats.gpu_culled_buckets, 1, "{stats:?}");
-        // The arguments' reset, then the bucket's cull.
-        assert_eq!(stats.compute_dispatches, 2);
-        // Drawn again on the GPU, unchanged: the arguments start over.
-        let again = draw(&mut r, gpu, true, 3);
-        let off = |a: &[u8], b: &[u8]| {
-            a.chunks(4)
-                .zip(b.chunks(4))
-                .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
-                .count()
-        };
-        assert!(pages.chunks(4).any(|p| p[2] > 60), "the crowd shows");
-        assert_eq!(off(&pages, &kernel), 0);
-        assert_eq!(off(&kernel, &again), 0);
-        kernel
+        let pixels = read_all(gpu, &drawn);
+        driven_pictures::check_crowd(&drawn.stats, &pixels);
+        pixels.concat()
     }
 }
 
-/// A sphere of `rings × segments` quads about the origin, radius one.
-fn dense_sphere(rings: u32, segments: u32) -> (Vec<SceneVertex>, Vec<u32>) {
-    let mut vertices = Vec::new();
-    for r in 0..=rings {
-        let v = r as f32 / rings as f32;
-        let (sp, cp) = (v * core::f32::consts::PI).sin_cos();
-        for g in 0..=segments {
-            let u = g as f32 / segments as f32;
-            let (st, ct) = (u * core::f32::consts::TAU).sin_cos();
-            let n = [sp * ct, cp, sp * st];
-            vertices.push(SceneVertex {
-                position: n,
-                normal: n,
-                uv: [u, v],
-                tangent: [-st, 0.0, ct, 1.0],
-            });
-        }
-    }
-    let at = |r: u32, g: u32| r * (segments + 1) + g;
-    let mut indices = Vec::new();
-    for r in 0..rings {
-        for g in 0..segments {
-            let (a, b, c, d) = (at(r, g), at(r + 1, g), at(r + 1, g + 1), at(r, g + 1));
-            indices.extend([a, c, b, a, d, c]);
-        }
-    }
-    (vertices, indices)
-}
-
-/// A dense sphere placed twice, one in view and one across the view's edge,
-/// drawn whole, then culled by clusters on the GPU: the pictures match.
 struct Clustered;
 
 impl devices::Draw for Clustered {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
-        use viso_gpu::{TextureDesc, TextureFormat};
-        if !gpu.caps().compute_dispatch || !gpu.caps().indirect_draw {
+        let Some(drawn) = driven_pictures::clustered(gpu) else {
             return Vec::new();
-        }
-        let side = 128.0;
-        let target = gpu.create_texture(&TextureDesc {
-            width: 128,
-            height: 128,
-            format: TextureFormat::Bgra8Unorm,
-            render_target: true,
-            label: "clustered",
-        });
-        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-        r.set_surface_size([side, side], 1.0);
-        let (vertices, indices) = dense_sphere(64, 128);
-        assert!(indices.len() / 3 >= 4096, "large enough to cluster");
-        let mesh = r.create_scene_mesh(gpu, &vertices, &indices);
-        let color = LinearStraight::new(0.9, 0.5, 0.2, 1.0);
-        let draw = |r: &mut Renderer, gpu: &mut B, on: bool, revision: u64| {
-            let mut f = frame(Shadows::default());
-            f.gpu_cull = on;
-            f.push(
-                mesh,
-                instance(vec3(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::splat(1.5), color),
-            );
-            f.push(
-                mesh,
-                instance(vec3(3.2, 0.5, 0.0), Quat::IDENTITY, Vec3::splat(1.5), color),
-            );
-            r.swap_scene(SLOT, &mut f);
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: side,
-                h: side,
-            };
-            r.upload(
-                gpu,
-                &[Primitive::Scene(SceneDraw {
-                    rect,
-                    slot: SLOT,
-                    revision,
-                    mask: None,
-                })],
-            );
-            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
-            gpu.read(target)
         };
-        let whole = draw(&mut r, gpu, false, 1);
-        let stats = r.take_scene_stats();
-        assert_eq!(
-            (stats.gpu_clustered_draws, stats.compute_dispatches),
-            (0, 0)
-        );
-        let clustered = draw(&mut r, gpu, true, 2);
-        let stats = r.take_scene_stats();
-        // One placement a job: the arguments' reset, then each placement's.
-        assert_eq!(stats.gpu_clustered_draws, 2, "{stats:?}");
-        assert_eq!(stats.compute_dispatches, 3);
-        assert_eq!(stats.culled, 0, "{stats:?}");
-        let again = draw(&mut r, gpu, true, 3);
-        let off = |a: &[u8], b: &[u8]| {
-            a.chunks(4)
-                .zip(b.chunks(4))
-                .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
-                .count()
-        };
-        assert!(whole.chunks(4).any(|p| p[2] > 60), "the sphere shows");
-        assert_eq!(off(&whole, &clustered), 0);
-        assert_eq!(off(&clustered, &again), 0);
-        clustered
+        let pixels = read_all(gpu, &drawn);
+        driven_pictures::check_clustered(&drawn.stats, &pixels);
+        pixels.concat()
+    }
+}
+
+struct Lightmapped(&'static str);
+
+impl devices::Draw for Lightmapped {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let drawn = driven_pictures::lightmapped(gpu);
+        let pixels = read_all(gpu, &drawn);
+        driven_pictures::check_lightmapped(self.0, &pixels);
+        pixels.concat()
+    }
+}
+
+#[test]
+fn a_crowd_culled_on_the_gpu_draws_what_its_pages_draw() {
+    for (name, picture) in devices::on_devices(&Crowd) {
+        eprintln!("{name}: {} bytes", picture.len());
     }
 }
 
@@ -584,109 +441,10 @@ fn a_large_mesh_culled_by_its_clusters_draws_what_it_draws_whole() {
     }
 }
 
-/// A ground lit by a lightmap in shadow at `-x` and in the sun at `+x`,
-/// and the same ground without it: the left and right of each, drawn.
-struct Lightmapped;
-
-impl devices::Draw for Lightmapped {
-    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
-        use viso_gpu::{TextureDesc, TextureFormat};
-        use viso_render::scene3d::{Lightmap, SceneMesh};
-        let side = 128.0;
-        let target = gpu.create_texture(&TextureDesc {
-            width: 128,
-            height: 128,
-            format: TextureFormat::Bgra8Unorm,
-            render_target: true,
-            label: "lightmapped",
-        });
-        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-        r.set_surface_size([side, side], 1.0);
-        let corner = |x: f32, z: f32| SceneVertex {
-            position: [x, 0.0, z],
-            normal: [0.0, 1.0, 0.0],
-            uv: [0.0; 2],
-            tangent: [1.0, 0.0, 0.0, 1.0],
-        };
-        let vertices = vec![
-            corner(-3.0, -3.0),
-            corner(3.0, -3.0),
-            corner(-3.0, 3.0),
-            corner(3.0, 3.0),
-        ];
-        let plain = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]; 4], &[0, 2, 1, 1, 2, 3]);
-        let sun = Lightmap::new(4, 1, vec![0, 0, 255, 255]).expect("four texels");
-        let lit = plain
-            .clone()
-            .lit_by(sun, &[[0.0, 0.5], [1.0, 0.5], [0.0, 0.5], [1.0, 0.5]]);
-        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
-        let mut picture = Vec::new();
-        for (revision, mesh) in [plain, lit].into_iter().enumerate() {
-            let mut group = SceneGroup::new();
-            group.push_mesh(
-                &Arc::new(mesh),
-                MaterialId::LIT,
-                instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
-            );
-            let mut f = frame(Shadows::default());
-            f.push_group(&Arc::new(group));
-            r.swap_scene(SLOT, &mut f);
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: side,
-                h: side,
-            };
-            r.upload(
-                gpu,
-                &[Primitive::Scene(SceneDraw {
-                    rect,
-                    slot: SLOT,
-                    revision: revision as u64 + 1,
-                    mask: None,
-                })],
-            );
-            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [side, side]);
-            let px = gpu.read(target);
-            for x in [24u32, 104] {
-                let i = ((80 * 128 + x) * 4) as usize;
-                picture.extend_from_slice(&px[i..i + 4]);
-            }
-        }
-        picture
-    }
-}
-
 #[test]
 fn a_lightmap_s_baked_shadow_takes_the_sun_where_it_says() {
-    let sum = |p: &[u8]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
-    let check = |name: &str, p: &[u8]| {
-        let [plain_left, plain_right, left, right] = [0, 1, 2, 3].map(|k| &p[k * 4..k * 4 + 4]);
-        assert!(
-            sum(plain_left).abs_diff(sum(plain_right)) < 12,
-            "{name}: the plain ground is lit alike across: {plain_left:?} {plain_right:?}"
-        );
-        assert!(
-            sum(right).abs_diff(sum(plain_right)) < 12,
-            "{name}: in the sun as without it: {right:?} {plain_right:?}"
-        );
-        assert!(
-            sum(left) + 60 < sum(right),
-            "{name}: the shadow takes the sun: {left:?} {right:?}"
-        );
-    };
-    check(
-        "cpu",
-        &devices::Draw::draw(&Lightmapped, &mut CpuRaster::new()),
-    );
-    for (name, picture) in devices::on_devices(&Lightmapped) {
-        check(name, &picture);
-    }
-}
-
-#[test]
-fn a_crowd_culled_on_the_gpu_draws_what_its_pages_draw() {
-    for (name, picture) in devices::on_devices(&Crowd) {
-        eprintln!("{name}: {} bytes", picture.len());
+    devices::Draw::draw(&Lightmapped("cpu"), &mut CpuRaster::new());
+    for (name, _) in devices::on_devices(&Lightmapped("device")) {
+        eprintln!("{name}: lit by its lightmap");
     }
 }

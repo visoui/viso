@@ -11,6 +11,7 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
 mod devices;
+mod driven_pictures;
 mod golden_scenes;
 mod scene_pictures;
 
@@ -454,5 +455,50 @@ async fn the_scene_lane_draws_what_the_cpu_raster_draws_on_webgpu() {
             SIDE * SIDE
         );
     }
+    assert_no_validation_errors(&mut gpu).await;
+}
+
+/// Reads each of `drawn`'s targets back.
+async fn read_all(gpu: &mut WebGpuBackend, drawn: &driven_pictures::Drawn) -> Vec<Vec<u8>> {
+    let mut pixels = Vec::new();
+    for &target in &drawn.targets {
+        pixels.push(gpu.read_texture(target).await);
+    }
+    pixels
+}
+
+/// A crowd culled on the GPU draws on WebGPU what its pages draw.
+#[wasm_bindgen_test]
+async fn a_crowd_culled_on_the_gpu_draws_what_its_pages_draw_on_webgpu() {
+    let Some(mut gpu) = device().await else {
+        return;
+    };
+    let drawn = driven_pictures::crowd(&mut gpu).expect("WebGPU dispatches and draws indirect");
+    let pixels = read_all(&mut gpu, &drawn).await;
+    driven_pictures::check_crowd(&drawn.stats, &pixels);
+    assert_no_validation_errors(&mut gpu).await;
+}
+
+/// A large mesh culled by its clusters draws on WebGPU what it draws whole.
+#[wasm_bindgen_test]
+async fn a_large_mesh_culled_by_its_clusters_draws_what_it_draws_whole_on_webgpu() {
+    let Some(mut gpu) = device().await else {
+        return;
+    };
+    let drawn = driven_pictures::clustered(&mut gpu).expect("WebGPU dispatches and draws indirect");
+    let pixels = read_all(&mut gpu, &drawn).await;
+    driven_pictures::check_clustered(&drawn.stats, &pixels);
+    assert_no_validation_errors(&mut gpu).await;
+}
+
+/// A lightmap's baked shadow takes the sun on WebGPU where it says.
+#[wasm_bindgen_test]
+async fn a_lightmap_s_baked_shadow_takes_the_sun_where_it_says_on_webgpu() {
+    let Some(mut gpu) = device().await else {
+        return;
+    };
+    let drawn = driven_pictures::lightmapped(&mut gpu);
+    let pixels = read_all(&mut gpu, &drawn).await;
+    driven_pictures::check_lightmapped("webgpu", &pixels);
     assert_no_validation_errors(&mut gpu).await;
 }

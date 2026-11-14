@@ -268,6 +268,11 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
 static KIT_METHODS: [NativeFunction; 63] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
+            if terrain.fixed_sun().is_some() {
+                return Err(NativeError::new(
+                    "a fixed sun lights a scene's smooth terrain (`Scene.terrain`); `kit.terrain` lays terraces of blocks, shaded by the shadow cascades",
+                ));
+            }
             let blocks = terrain.blocks()?;
             Ok(this.world.place_statics(&blocks, [], [], [])? as i64)
         }),
@@ -763,7 +768,14 @@ static TERRAIN_METHODS: [NativeFunction; 9] = [
     })
     .pure(),
     viso_behavior::native!(fn "sun" |_cx, this: Terrain, toward: Vec3| -> Terrain {
-        Ok(this.sun(toward.to_array()))
+        let lit = this.sun(toward.to_array());
+        if lit.fixed_sun().is_none() {
+            return Err(NativeError::new(format!(
+                "a fixed sun is above the horizon: `toward` needs a positive y, not {:?}",
+                toward.to_array()
+            )));
+        }
+        Ok(lit)
     })
     .pure(),
     viso_behavior::native!(fn "height_at" |_cx, this: Terrain, x: f64, z: f64| -> f32 {

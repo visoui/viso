@@ -688,6 +688,8 @@ struct CellDraw {
     /// The bytes its group takes, and its centre, to rank it by distance.
     bytes: usize,
     centre: Vec3,
+    /// The way toward the fixed sun its terrain was baked under.
+    sun: Option<[f32; 3]>,
 }
 
 impl CellDraw {
@@ -705,6 +707,10 @@ impl CellDraw {
             far_bytes: 0,
             bytes: 0,
             centre: Vec3::ZERO,
+            sun: data
+                .terrain
+                .iter()
+                .find_map(|t| t.sun.as_ref().map(|m| m.toward)),
         };
         // An instance among those of its shape.
         let by_shape =
@@ -1227,6 +1233,11 @@ impl WorldScene {
         frame.lag = lag;
         frame.push_bodies(&mut self.rows);
         (frame.lighting, frame.background) = lighting(view.flat, stage.atmosphere());
+        // Ground baked under a fixed sun is lit from it, so the sun drawn
+        // casts where the baked one did.
+        if let Some(t) = self.cells.iter().find_map(|c| c.sun) {
+            frame.lighting.direction = vec3(t[0], t[1], t[2]);
+        }
         self.post = stage.post();
         frame.post = post_of(view.flat, self.post);
         self.gpu_cull = stage.gpu_cull();
@@ -2441,6 +2452,26 @@ system Idle implements FixedUpdate {
         assert!(scene.fill(&game, None, &mut frame));
         // Every fourth sample a side: 5 of 17.
         assert_eq!(meshes(&frame), [25]);
+
+        // Ground baked under a fixed sun lights the scene from it.
+        let default = viso_render::scene3d::Lighting::default().direction;
+        assert_eq!(frame.lighting.direction, default);
+        let toward = [-0.6, 0.8, 0.0];
+        let texels = vec![255; ((2 * side - 1) * (2 * side - 1)) as usize];
+        let lit = HeightTile {
+            sun: Some(viso_game::level::SunMap { toward, texels }),
+            ..tile
+        };
+        game.world().load_static(
+            Some((0, 0)),
+            Arc::new(StaticCell {
+                terrain: vec![lit],
+                ..StaticCell::default()
+            }),
+        );
+        scene.invalidate();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.lighting.direction, vec3(-0.6, 0.8, 0.0));
     }
 
     /// A cell's stand-in is a column a part of its plan the instances

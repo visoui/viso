@@ -10,8 +10,8 @@ use viso_ende::{DecodeError, Decoder, Encoder};
 
 use super::Bounds;
 use super::light::{
-    CONTACT_REACH, SUN_REACH, contact_visibility, horizon_visibility, sun_over_field, sun_past,
-    sun_rays,
+    CONTACT_REACH, SUN_LIFT, SUN_REACH, contact_visibility, hits, horizon_visibility,
+    sun_over_field, sun_rays,
 };
 
 /// The layers a height tile's ground is painted with.
@@ -226,11 +226,63 @@ impl HeightTile {
         }
         let rays = sun_rays(map.toward);
         let [w, h] = self.sun_size();
-        for b in 0..h {
-            for a in 0..w {
-                let k = (b * w + a) as usize;
-                out[k] = sun_past(out[k], self.texel_point(a, b), &rays, &near);
+        // A bit a ray, set while it reaches the sun; one pointing down never
+        // does.
+        let rising = rays
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d[1] > 0.0)
+            .fold(0u8, |m, (r, _)| m | 1 << r);
+        let mut open = vec![rising; out.len()];
+        let mut ground: Vec<Option<[f32; 3]>> = vec![None; out.len()];
+        let half = self.spacing * 0.5;
+        // The texel range `lo..=hi` metres cover past `origin`, a texel wide
+        // on each side, clamped to `0..n`.
+        let span = |lo: f32, hi: f32, origin: f32, n: u32| {
+            let a = ((lo - origin) / half).floor() as i64 - 1;
+            let b = ((hi - origin) / half).ceil() as i64 + 1;
+            (a.max(0) as u32, b.min(i64::from(n) - 1))
+        };
+        for bx in &near {
+            for (r, d) in rays.iter().enumerate() {
+                let bit = 1u8 << r;
+                if rising & bit == 0 {
+                    continue;
+                }
+                // A ray from ground at or above the tile's lowest meets the
+                // box no farther than where it climbs past the box's top:
+                // only ground within the box's run back along the ray can.
+                let reach = ((bx.max[1] - low) / d[1]).min(SUN_REACH);
+                if reach < 0.0 {
+                    continue;
+                }
+                let (x0, x1) = (
+                    bx.min[0].min(bx.min[0] - reach * d[0]),
+                    bx.max[0].max(bx.max[0] - reach * d[0]),
+                );
+                let (z0, z1) = (
+                    bx.min[2].min(bx.min[2] - reach * d[2]),
+                    bx.max[2].max(bx.max[2] - reach * d[2]),
+                );
+                let (a0, a1) = span(x0, x1, self.origin[0], w);
+                let (b0, b1) = span(z0, z1, self.origin[1], h);
+                for b in i64::from(b0)..=b1 {
+                    for a in i64::from(a0)..=a1 {
+                        let (a, b) = (a as u32, b as u32);
+                        let k = (b * w + a) as usize;
+                        if out[k] == 0 || open[k] & bit == 0 {
+                            continue;
+                        }
+                        let p = *ground[k].get_or_insert_with(|| self.texel_point(a, b));
+                        if hits([p[0], p[1] + SUN_LIFT, p[2]], *d, bx) {
+                            open[k] &= !bit;
+                        }
+                    }
+                }
             }
+        }
+        for (t, open) in out.iter_mut().zip(&open) {
+            *t = (u32::from(*t) * open.count_ones() / 4) as u8;
         }
         Some(out)
     }
@@ -576,6 +628,64 @@ impl HeightTile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_shade_the_texels_each_ray_of_theirs_meets_and_no_others() {
+        use super::super::light::{SUN_LIFT, hits, sun_rays};
+        let side = 33u32;
+        let heights: Vec<f32> = (0..side * side)
+            .map(|k| ((k % side) as f32 * 0.3).sin() * 2.0 + ((k / side) as f32 * 0.2).cos())
+            .collect();
+        let toward = [-0.6, 0.5, 0.3];
+        let tile = HeightTile::of_field_lit(
+            &heights,
+            side,
+            1.0,
+            [4.0, -2.0],
+            0..side,
+            0..side,
+            4.0,
+            Some(unit_of(toward)),
+        );
+        let boxes: Vec<Bounds> = (0..24u32)
+            .map(|k| {
+                let x = 4.0 + (k * 7 % 31) as f32 + 0.3;
+                let z = -2.0 + (k * 13 % 29) as f32 + 0.7;
+                Bounds {
+                    min: [x - 0.8, -1.0, z - 1.1],
+                    max: [x + 0.8, 1.0 + (k % 4) as f32 * 1.5, z + 1.1],
+                }
+            })
+            .collect();
+        let shaded = tile.sun_by(&boxes).expect("a sun map");
+        let map = tile.sun.as_ref().unwrap();
+        let rays = sun_rays(map.toward);
+        let [w, h] = tile.sun_size();
+        let mut differ = 0;
+        for b in 0..h {
+            for a in 0..w {
+                let k = (b * w + a) as usize;
+                let p = tile.texel_point(a, b);
+                let from = [p[0], p[1] + SUN_LIFT, p[2]];
+                let open = rays
+                    .iter()
+                    .filter(|d| d[1] > 0.0 && boxes.iter().all(|bx| !hits(from, **d, bx)))
+                    .count() as u32;
+                let want = (u32::from(map.texels[k]) * open / 4) as u8;
+                differ += usize::from(shaded[k] != want);
+            }
+        }
+        assert_eq!(differ, 0);
+        assert!(
+            shaded.iter().zip(&map.texels).any(|(s, t)| s < t),
+            "the boxes shade"
+        );
+    }
+
+    fn unit_of(v: [f32; 3]) -> [f32; 3] {
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        v.map(|c| c / len)
+    }
 
     #[test]
     fn a_sun_map_comes_back_as_it_was_written() {

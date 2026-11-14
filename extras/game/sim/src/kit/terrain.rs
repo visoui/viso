@@ -143,6 +143,11 @@ impl Terrain {
         Terrain { sun, ..self }
     }
 
+    /// The way toward its fixed sun, normalized; `None` without one.
+    pub fn fixed_sun(&self) -> Option<[f32; 3]> {
+        self.sun
+    }
+
     /// The blocks that build it: the ground, then each terrace level's
     /// rectangles, row by row.
     ///

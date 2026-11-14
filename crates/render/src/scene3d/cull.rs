@@ -20,12 +20,16 @@ use viso_gpu::BufferId;
 use viso_shader::kernel::{CLUSTER_TRIANGLES, CLUSTER_WORDS, JOB_BYTES};
 
 /// The rows a bucket holds at least before it is culled on the GPU: below
-/// it the pages' boxes cull it for less than a dispatch costs.
-pub const GPU_CULL_ROWS: u32 = 1024;
+/// it the pages' boxes cull it for less than a dispatch costs (the
+/// `scene_gpu_cull` bench: a frame of 1024 slower on the GPU, of 4096 on a
+/// par or faster).
+pub const GPU_CULL_ROWS: u32 = 4096;
 
 /// The triangles a mesh holds at least before it is cut into clusters:
-/// below it a draw of the whole costs less than a dispatch.
-pub const CLUSTER_MESH_TRIANGLES: usize = 4096;
+/// below it a draw of the whole costs no more than a dispatch (the
+/// `scene_gpu_cull` bench: a mesh of 4096 slower clustered, of 16 384 on a
+/// par, of 65 536 faster).
+pub const CLUSTER_MESH_TRIANGLES: usize = 65536;
 
 /// The most placements of a clustered mesh in one draw culled by clusters,
 /// each a job of its own; a draw placing it more is culled on the CPU.

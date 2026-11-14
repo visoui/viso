@@ -95,3 +95,7 @@ harness = false
 [[bench]]
 name = "game_crowd"
 harness = false
+
+[[bench]]
+name = "game_sun"
+harness = false

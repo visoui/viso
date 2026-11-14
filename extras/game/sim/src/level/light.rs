@@ -107,7 +107,7 @@ const SUN_SPREAD: f32 = 2.0 * core::f32::consts::PI / 180.0;
 
 /// How high over the ground a ray starts, in metres, so the ground it
 /// leaves does not shade it.
-const SUN_LIFT: f32 = 0.05;
+pub(super) const SUN_LIFT: f32 = 0.05;
 
 /// The four rays toward the sun from a point, unit vectors spread about
 /// `toward` (itself a unit vector) by [`SUN_SPREAD`].
@@ -161,23 +161,9 @@ pub(super) fn sun_over_field(
     (open * 255 / 4) as u8
 }
 
-/// The share of `rays` from ground point `p` that miss every box of
-/// `near`, scaling `sun` (0 to 255) by it.
-pub(super) fn sun_past(sun: u8, p: [f32; 3], rays: &[[f32; 3]; 4], near: &[&Bounds]) -> u8 {
-    if sun == 0 || near.is_empty() {
-        return sun;
-    }
-    let from = [p[0], p[1] + SUN_LIFT, p[2]];
-    let open = rays
-        .iter()
-        .filter(|d| d[1] > 0.0 && near.iter().all(|b| !hits(from, **d, b)))
-        .count() as u32;
-    (u32::from(sun) * open / 4) as u8
-}
-
 /// Whether the ray from `from` along `d` meets box `b` within
 /// [`SUN_REACH`], by the slab test.
-fn hits(from: [f32; 3], d: [f32; 3], b: &Bounds) -> bool {
+pub(super) fn hits(from: [f32; 3], d: [f32; 3], b: &Bounds) -> bool {
     let (mut near, mut far) = (0.0f32, SUN_REACH);
     for k in 0..3 {
         if d[k].abs() < 1e-8 {

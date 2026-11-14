@@ -484,6 +484,29 @@ fn an_orthographic_flat_rig_sees_the_world_side_on() {
 }
 
 #[test]
+fn a_fixed_sun_is_refused_on_terraces_and_below_the_horizon() {
+    for (to, why) in [
+        (
+            ".seed(5).sun(Vec3F32::new(0.4f32, 0.8f32, 0.3f32))",
+            "kit.terrain lays terraces: a fixed sun lights a scene's terrain",
+        ),
+        (
+            ".seed(5).sun(Vec3F32::new(0.4f32, -0.8f32, 0.3f32))",
+            "a fixed sun is above the horizon",
+        ),
+    ] {
+        let refused = arena().replacen(".seed(5)", to, 1);
+        assert_ne!(refused, arena());
+        let mut vm = Vm::new(
+            module_for(&refused, TargetProfile::default()),
+            Budget::default(),
+        );
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        assert!(Scheduler::new(vm).is_err(), "{why}");
+    }
+}
+
+#[test]
 fn a_module_that_cues_a_kit_sound_says_so() {
     assert!(viso_game::kit::plays_sound(&module_for(
         &arena(),
@@ -548,7 +571,10 @@ fn a_stage_light_bar_and_label_follow_their_entity_and_go_with_it() {
     let labels: Vec<_> = game.stage().labels().cloned().collect();
     assert_eq!(labels.len(), 2, "{labels:?}");
     assert!(labels[0].on < labels[1].on, "by entity");
-    let named = labels.iter().find(|l| &*l.text == "Hero").expect("the hero's label");
+    let named = labels
+        .iter()
+        .find(|l| &*l.text == "Hero")
+        .expect("the hero's label");
     assert!((named.at - (hero + Vec3::new(0.0, 1.6, 0.0))).length() < 1e-3);
     assert_eq!(named.size, 14.0);
     let spot = lights.iter().find_map(|l| l.cone).expect("the spot");
