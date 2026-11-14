@@ -832,7 +832,8 @@ fn pointer_at(state: &State, ev: &mut EventCx<'_>) {
             return;
         }
         PointerPhase::Up => {
-            if p.buttons == PointerButtons::NONE && (!ev.direct() || ev.still()) {
+            // A release carries the buttons it let go.
+            if p.buttons.contains(PointerButtons::PRIMARY) && (!ev.direct() || ev.still()) {
                 state.select(ev);
             }
             return;
