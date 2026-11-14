@@ -47,3 +47,7 @@ workspace = true
 [[bench]]
 name = "viewport_fill"
 harness = false
+
+[[bench]]
+name = "game_gpu_cull"
+harness = false

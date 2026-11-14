@@ -1,9 +1,17 @@
 //! Culling on the GPU against the CPU's, on a device: crowds of cubes (one
 //! bucket each, culled by pages or by the rows kernel) and a dense mesh
 //! placed four times (drawn whole or culled by its clusters), the camera
-//! turning each frame. For each, the CPU time of a frame (built, filled,
-//! encoded) and its time back to back (frames queued, then waited for: the
-//! slower of the CPU and the device), with `gpu_cull` off and on.
+//! turning each frame.
+//!
+//! Frames are drawn offscreen back to back, then waited for: the CPU's part
+//! of a frame (built, filled, encoded) is a small share of the device's, so
+//! the device never idles, keeps its clock up, and a batch's time a frame is
+//! the device's. Off and on each keep their own renderer and alternate batch
+//! by batch, so a drift in the machine's clock or heat falls on both alike;
+//! each reports the median and range of its batches and its CPU time, and
+//! how many of the pairs on won, with a sign test's p.
+//! Surface frames are not used: their GPU time runs from a frame's first
+//! pass to its last, waits for a drawable included.
 //!
 //! Run release on the device: `cargo bench -p viso-render --bench
 //! scene_gpu_cull` (Metal on Apple; add `--features vulkan` for Vulkan).
@@ -20,7 +28,8 @@ use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 const W: u32 = 1280;
 const H: u32 = 720;
 const WARM: u32 = 30;
-const FRAMES: u32 = 300;
+const BATCH: u32 = 100;
+const BATCHES: u32 = 12;
 const SLOT: SceneSlot = SceneSlot(0);
 
 /// A device whose textures read back, the read waiting for its work.
@@ -42,11 +51,22 @@ impl Device for viso_gpu::VulkanBackend {
     }
 }
 
-/// What a frame draws besides the camera.
-enum Content {
-    Crowd(SceneBodies),
-    /// The mesh's geometry, and its id on the renderer measuring it.
-    Mesh(Vec<SceneVertex>, Vec<u32>, Option<MeshId>),
+/// What a case draws besides the camera.
+#[derive(Clone, Copy)]
+enum Case {
+    /// A crowd of this many cubes.
+    Crowd(u32),
+    /// A dense sphere of `rings × segments` quads, placed four times.
+    Mesh(u32, u32),
+}
+
+impl Case {
+    fn label(self) -> String {
+        match self {
+            Case::Crowd(n) => format!("crowd {n:>6} cubes"),
+            Case::Mesh(rings, segments) => format!("mesh  {:>6} tris ×4", rings * segments * 2),
+        }
+    }
 }
 
 /// A crowd of `n` cubes on a grid about the origin, half a metre apart.
@@ -94,91 +114,135 @@ fn dense_sphere(rings: u32, segments: u32) -> (Vec<SceneVertex>, Vec<u32>) {
     (vertices, indices)
 }
 
-fn frame(t: u32, content: &mut Content, on: bool) -> SceneFrame {
-    let mut f = SceneFrame::new();
-    let a = t as f32 * 0.01;
-    f.camera = Camera {
-        eye: vec3(a.sin() * 8.0, 4.0, a.cos() * 8.0),
-        target: Vec3::ZERO,
-        ..Camera::default()
-    };
-    f.lighting.direction = vec3(-1.0, 1.2, 0.3);
-    f.gpu_cull = on;
-    match content {
-        Content::Crowd(bodies) => f.push_bodies(bodies),
-        Content::Mesh(_, _, mesh) => {
-            let mesh = mesh.expect("made on the renderer");
-            let color = LinearStraight::new(0.9, 0.5, 0.2, 1.0);
-            // Four placements about the camera's target, most across the
-            // view's edges, each turned half away.
-            for (x, z) in [(-5.0, 0.0), (5.0, 0.0), (0.0, -5.0), (0.0, 5.0)] {
-                let at = vec3(x, 1.0, z);
-                f.push(mesh, instance(at, Quat::IDENTITY, Vec3::splat(3.0), color));
-            }
-        }
-    }
-    f
+/// What a lane's frames draw.
+enum Content {
+    Crowd(SceneBodies),
+    Mesh(MeshId),
 }
 
-/// Per frame: the CPU's time and the time back to back.
-fn measure<B: Device>(gpu: &mut B, content: &mut Content, on: bool) -> (Duration, Duration) {
-    let target = gpu.create_texture(&TextureDesc {
-        width: W,
-        height: H,
-        format: TextureFormat::Bgra8Unorm,
-        render_target: true,
-        label: "gpu-cull-bench",
-    });
-    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-    let size = [W as f32, H as f32];
-    r.set_surface_size(size, 1.0);
-    if let Content::Mesh(vertices, indices, mesh) = content {
-        *mesh = Some(r.create_scene_mesh(gpu, vertices, indices));
+/// One path's renderer, target and content, and what its batches took.
+struct Lane {
+    r: Renderer,
+    target: TextureId,
+    content: Content,
+    on: bool,
+    t: u32,
+    /// Each batch's time a frame, in milliseconds.
+    batches: Vec<f64>,
+    cpu: Duration,
+    dispatched: bool,
+}
+
+impl Lane {
+    fn new<B: Device>(gpu: &mut B, case: Case, on: bool) -> Lane {
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "gpu-cull-bench",
+        });
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let content = match case {
+            Case::Crowd(n) => Content::Crowd(crowd(n)),
+            Case::Mesh(rings, segments) => {
+                let (vertices, indices) = dense_sphere(rings, segments);
+                Content::Mesh(r.create_scene_mesh(gpu, &vertices, &indices))
+            }
+        };
+        let mut lane = Lane {
+            r,
+            target,
+            content,
+            on,
+            t: 0,
+            batches: Vec::new(),
+            cpu: Duration::ZERO,
+            dispatched: false,
+        };
+        for _ in 0..WARM {
+            lane.draw(gpu);
+        }
+        gpu.wait(target);
+        lane.r.take_scene_stats();
+        lane
     }
-    let rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: size[0],
-        h: size[1],
-    };
-    let mut draw = |r: &mut Renderer, gpu: &mut B, t: u32| {
-        let mut f = frame(t, content, on);
-        r.swap_scene(SLOT, &mut f);
-        r.upload(
+
+    fn draw<B: Device>(&mut self, gpu: &mut B) {
+        let mut f = SceneFrame::new();
+        let a = self.t as f32 * 0.01;
+        f.camera = Camera {
+            eye: vec3(a.sin() * 8.0, 4.0, a.cos() * 8.0),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        f.lighting.direction = vec3(-1.0, 1.2, 0.3);
+        f.gpu_cull = self.on;
+        match &mut self.content {
+            Content::Crowd(bodies) => f.push_bodies(bodies),
+            Content::Mesh(mesh) => {
+                let color = LinearStraight::new(0.9, 0.5, 0.2, 1.0);
+                // Four placements about the camera's target, most across
+                // the view's edges, each turned half away.
+                for (x, z) in [(-5.0, 0.0), (5.0, 0.0), (0.0, -5.0), (0.0, 5.0)] {
+                    let at = vec3(x, 1.0, z);
+                    f.push(*mesh, instance(at, Quat::IDENTITY, Vec3::splat(3.0), color));
+                }
+            }
+        }
+        self.t += 1;
+        let size = [W as f32, H as f32];
+        self.r.swap_scene(SLOT, &mut f);
+        self.r.upload(
             gpu,
             &[Primitive::Scene(SceneDraw {
-                rect,
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: size[0],
+                    h: size[1],
+                },
                 slot: SLOT,
-                revision: u64::from(t) + 1,
+                revision: u64::from(self.t),
                 mask: None,
             })],
         );
-        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], size);
-    };
-    for t in 0..WARM {
-        draw(&mut r, gpu, t);
+        self.r
+            .render_to_texture(gpu, self.target, [0.0, 0.0, 0.0, 1.0], size);
     }
-    gpu.wait(target);
-    r.take_scene_stats();
-    let mut cpu = Duration::ZERO;
-    let start = Instant::now();
-    for t in WARM..WARM + FRAMES {
-        let at = Instant::now();
-        draw(&mut r, gpu, t);
-        cpu += at.elapsed();
+
+    fn batch<B: Device>(&mut self, gpu: &mut B) {
+        let start = Instant::now();
+        for _ in 0..BATCH {
+            let at = Instant::now();
+            self.draw(gpu);
+            self.cpu += at.elapsed();
+        }
+        gpu.wait(self.target);
+        self.batches
+            .push(start.elapsed().as_secs_f64() * 1e3 / f64::from(BATCH));
+        self.dispatched |= self.r.take_scene_stats().compute_dispatches > 0;
     }
-    gpu.wait(target);
-    let all = start.elapsed();
-    let stats = r.take_scene_stats();
-    if on {
-        assert!(stats.compute_dispatches > 0, "culled on the GPU: {stats:?}");
+
+    /// The median, least and most of its batches.
+    fn spread(&mut self) -> (f64, f64, f64) {
+        let b = &mut self.batches;
+        b.sort_by(f64::total_cmp);
+        (b[b.len() / 2], b[0], b[b.len() - 1])
     }
-    gpu.destroy_texture(target);
-    (cpu / FRAMES, all / FRAMES)
+
+    fn cpu_ms(&self) -> f64 {
+        self.cpu.as_secs_f64() * 1e3 / f64::from(BATCH * BATCHES)
+    }
 }
 
-fn ms(d: Duration) -> f64 {
-    d.as_secs_f64() * 1e3
+/// The two-sided sign test's p of `wins` of `n` fair coin flips.
+fn sign_test(wins: u32, n: u32) -> f64 {
+    let k = wins.min(n - wins);
+    let choose = |n: u32, k: u32| (0..k).fold(1.0, |c, i| c * f64::from(n - i) / f64::from(i + 1));
+    let tail: f64 = (0..=k).map(|i| choose(n, i)).sum::<f64>() / 2f64.powi(n as i32);
+    (2.0 * tail).min(1.0)
 }
 
 fn run<B: Device>(name: &str, gpu: &mut B) {
@@ -186,29 +250,57 @@ fn run<B: Device>(name: &str, gpu: &mut B) {
         println!("{name}: no dispatches or indirect draws; skipped");
         return;
     }
-    println!("{name}, {W}×{H}, {FRAMES} frames; per frame, ms: cpu / back to back");
-    let mut cases: Vec<(String, Content)> = [1024u32, 4096, 16384, 65536]
-        .into_iter()
-        .map(|n| (format!("crowd {n:>6} cubes"), Content::Crowd(crowd(n))))
-        .collect();
-    for (rings, segments) in [(32u32, 64u32), (64, 128), (128, 256)] {
-        let (vertices, indices) = dense_sphere(rings, segments);
-        cases.push((
-            format!("mesh  {:>6} tris ×4", rings * segments * 2),
-            Content::Mesh(vertices, indices, None),
-        ));
-    }
-    for (label, content) in &mut cases {
-        let (off_cpu, off_all) = measure(gpu, content, false);
-        let (on_cpu, on_all) = measure(gpu, content, true);
+    println!(
+        "{name}, {W}×{H}, {BATCHES} batches of {BATCH} frames each way; ms a frame: median [least – most], CPU"
+    );
+    let cases = [
+        Case::Crowd(1024),
+        Case::Crowd(4096),
+        Case::Crowd(16384),
+        Case::Crowd(65536),
+        Case::Mesh(32, 64),
+        Case::Mesh(64, 128),
+        Case::Mesh(128, 256),
+    ];
+    for case in cases {
+        let mut off = Lane::new(gpu, case, false);
+        let mut on = Lane::new(gpu, case, true);
+        // Each pair's first alternates, so neither runs on a warmer device.
+        for k in 0..BATCHES {
+            if k % 2 == 0 {
+                off.batch(gpu);
+                on.batch(gpu);
+            } else {
+                on.batch(gpu);
+                off.batch(gpu);
+            }
+        }
+        // Batches alternate, so each of on's pairs with the off one beside
+        // it: how many pairs on won, and the chance of so lopsided a count
+        // were the two alike (a two-sided sign test).
+        let wins = off
+            .batches
+            .iter()
+            .zip(&on.batches)
+            .filter(|(off, on)| on < off)
+            .count() as u32;
+        let p = sign_test(wins, BATCHES);
+        let ((m0, lo0, hi0), (m1, lo1, hi1)) = (off.spread(), on.spread());
         println!(
-            "  {label}   off {:>6.3} / {:>6.3}   on {:>6.3} / {:>6.3}   back to back on/off {:>4.2}×",
-            ms(off_cpu),
-            ms(off_all),
-            ms(on_cpu),
-            ms(on_all),
-            on_all.as_secs_f64() / off_all.as_secs_f64(),
+            "  {}   off {m0:>6.3} [{lo0:>6.3} – {hi0:>6.3}], {:>5.3}   on {m1:>6.3} [{lo1:>6.3} – {hi1:>6.3}], {:>5.3}   {:>4.2}×  on won {wins:>2}/{BATCHES} (p {p:.3}){}",
+            case.label(),
+            off.cpu_ms(),
+            on.cpu_ms(),
+            m1 / m0,
+            if on.dispatched {
+                ""
+            } else {
+                "; on stays on the CPU, under the threshold"
+            },
         );
+        for lane in [off, on] {
+            gpu.destroy_texture(lane.target);
+        }
     }
 }
 
