@@ -90,6 +90,8 @@ fn every_command_keeps_the_event_contract() {
         &["ios", "simulator", "start", "no-such-profile"],
         &["ios", "simulator", "stop", "no-such-profile"],
         &["ios", "simulator", "delete", "no-such-profile"],
+        &["game", "bake"],
+        &["game", "fetch"],
         &["game", "peek"],
         &["game", "record"],
         &["game", "replay"],

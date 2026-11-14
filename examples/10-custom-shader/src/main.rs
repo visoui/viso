@@ -306,6 +306,11 @@ mod tests {
     #[cfg(target_vendor = "apple")]
     #[test]
     fn the_ripples_match_the_reference_interpreter_on_metal() {
+        // A build drawn by the CPU raster (a workspace test run turns on the
+        // headless backend for every crate) packs no Metal code to compare.
+        if viso::gpu::shader_lang() != viso::gpu::ShaderLang::Msl {
+            return;
+        }
         let reference = Mounted::new().headless(0.75);
         // A store's images are resident in one device: Metal gets its own.
         let mut card = Mounted::new();

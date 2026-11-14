@@ -120,8 +120,13 @@ fn viso_lsp_reports_diagnostics_hovers_and_definitions_and_follows_edits() {
     };
     assert_eq!(&SOURCE[range.clone()], "count");
     assert!(range.start < SOURCE.find("computed").unwrap());
-    // No completions from a server that has none.
-    assert!(block_on(client.completions(&snapshot(&doc), 0)).is_none());
+    // Completions at the use offer the state in scope.
+    let offered = block_on(client.completions(&snapshot(&doc), use_at)).expect("completions");
+    assert!(
+        offered.iter().any(|c| c.label == "count"),
+        "{:?}",
+        offered.iter().map(|c| &c.label).collect::<Vec<_>>()
+    );
     // An edit fixing the name: the server gets the text, and the error goes.
     let before = doc.text().clone();
     let cs = ChangeSet::one(Change::replace(
