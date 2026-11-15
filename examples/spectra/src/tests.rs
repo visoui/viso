@@ -291,16 +291,24 @@ fn the_swarm_moves_and_reports_its_frame_rate_both_ways() {
     then_click(&mut app, "Spun by place", 8);
     shot(&app, "stress-spun");
     assert!(lit(&app) > 5_000, "the rings draw");
-    let before = app.pixels();
-    run_on(&mut app, frames(1));
-    assert_ne!(before, app.pixels(), "the rings turn");
-    let turned = app.recompute();
     assert!(
         rebuilt.painted >= 10_000,
         "a rebuilt frame paints every shape: {rebuilt:?}"
     );
+    // A text the worker answers late lays its line out again in the frame it
+    // lands; the turning is read off a frame none lands in.
+    let mut frame = || {
+        let before = app.pixels();
+        run_on(&mut app, frames(1));
+        (before != app.pixels(), app.recompute())
+    };
+    let (moved, turned) = (0..30)
+        .map(|_| frame())
+        .find(|(_, turned)| turned.laid_out == 0)
+        .expect("a turning frame lays nothing out");
+    assert!(moved, "the rings turn");
     assert!(
-        turned.laid_out == 0 && turned.painted < 100,
+        turned.painted < 100,
         "a turning frame moves places, not shapes: {turned:?}"
     );
 }

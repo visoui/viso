@@ -168,11 +168,11 @@ fn run(bless: bool) -> ExitCode {
             Target::Lib => command.arg("--lib"),
             Target::Test(name) => command.args(["--test", name]),
         };
+        // Cargo's `--quiet` reaches the harness too.
         command.arg("--");
         if !g.filter.is_empty() {
             command.arg(g.filter);
         }
-        command.arg("--quiet");
         if bless {
             command.env("BLESS", "1");
         } else {

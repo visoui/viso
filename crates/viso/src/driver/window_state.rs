@@ -327,6 +327,7 @@ impl WindowState {
             // trim prune freed nodes.
             self.text_sources.insert(id, request);
             self.store.set_content_payload(id, content);
+            self.store.set_text_estimated(id, text.is_estimated(slot));
         }
         if !resized {
             return;
@@ -343,6 +344,7 @@ impl WindowState {
             let width = text.box_width(slot);
             let content = text.shape(&mut gpu.backend, slot, request, sizing, dpi, width);
             self.store.set_reflowed_content(id, content);
+            self.store.set_text_estimated(id, text.is_estimated(slot));
         }
     }
 
@@ -390,6 +392,7 @@ impl WindowState {
             let content = text.shape(&mut gpu.backend, slot, request, sizing, dpi, width);
             // The request is unchanged, so its accessible name is too.
             self.store.set_reflowed_content(id, content);
+            self.store.set_text_estimated(id, text.is_estimated(slot));
         }
     }
 
@@ -446,6 +449,7 @@ impl WindowState {
             let width = text.box_width(slot);
             let content = text.shape(&mut gpu.backend, slot, request, sizing, dpi, width);
             self.store.set_reflowed_content(id, content);
+            self.store.set_text_estimated(id, text.is_estimated(slot));
             reshaped.push(id);
         }
     }
@@ -888,6 +892,7 @@ impl WindowState {
             let width = text.box_width(slot);
             let content = text.shape(&mut gpu.backend, slot, request, sizing, dpi, width);
             self.store.set_painted_content(id, content);
+            self.store.set_text_estimated(id, text.is_estimated(slot));
         }
     }
 
@@ -1646,9 +1651,10 @@ impl WindowState {
                 let Some(request) = self.text_sources.get(&id) else {
                     continue;
                 };
+                let slot = ParagraphSlot::from(id);
                 let content = text.shape(
                     &mut gpu.backend,
-                    ParagraphSlot::from(id),
+                    slot,
                     request,
                     self.store.text_sizing(id, request),
                     dpi,
@@ -1657,6 +1663,7 @@ impl WindowState {
                 // Width-only reshape: mark MEASURE|LAYOUT|PAINT but not
                 // SEMANTICS — the accessible name is unchanged by wrapping.
                 self.store.set_reflowed_content(id, content);
+                self.store.set_text_estimated(id, text.is_estimated(slot));
             }
             // Re-place the tree so a run whose height grew pushes its siblings;
             // the next pass's layout may assign a still-different width (nested

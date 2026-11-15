@@ -671,7 +671,7 @@ impl Labels {
             let shaped = matches!(
                 s.store.content_payload(*leaf),
                 Some(viso_ui::Content::Text { .. })
-            );
+            ) && !s.store.text_estimated(*leaf);
             let b = s.store.bounds(*leaf);
             let width = if shaped && b.h > 0.0 {
                 // A space shapes no ink and may lay out empty.

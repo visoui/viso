@@ -370,7 +370,6 @@ pub mod golden {
             let _ = std::fs::remove_file(&diff_path);
             return Ok(());
         }
-        migrate_raw(path, actual);
         let expected = match std::fs::read(path)
             .map_err(|e| e.to_string())
             .and_then(|bytes| Image::from_png(&bytes))
@@ -427,25 +426,6 @@ pub mod golden {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(path, image.to_png())
-    }
-
-    /// Converts a raw BGRA8 golden of the rendering's size, written before
-    /// goldens were PNG, once.
-    fn migrate_raw(path: &Path, actual: &Image) {
-        let raw = path.with_extension("bgra8");
-        if path.exists() {
-            return;
-        }
-        if let Ok(bytes) = std::fs::read(&raw)
-            && bytes.len() == actual.rgba.len()
-            && write(
-                path,
-                &Image::from_bgra8(actual.width, actual.height, &bytes),
-            )
-            .is_ok()
-        {
-            let _ = std::fs::remove_file(&raw);
-        }
     }
 
     fn sibling(path: &Path, tag: &str) -> PathBuf {

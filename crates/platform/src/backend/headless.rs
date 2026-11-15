@@ -920,7 +920,6 @@ mod tests {
         assert_eq!(
             rec.0,
             vec![
-                RawEvent::AppLaunched,
                 RawEvent::Paste {
                     window: id,
                     data: ClipboardData::text("héllo"),

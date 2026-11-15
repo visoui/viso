@@ -184,7 +184,7 @@ impl viso_render::fork::Fork for RenderFork {
     fn join(&self, jobs: &mut [&mut (dyn FnMut() + Send)]) {
         scope(|s| {
             for job in jobs.iter_mut() {
-                s.spawn(move || job());
+                s.spawn(job);
             }
         });
     }

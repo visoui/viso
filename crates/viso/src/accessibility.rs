@@ -1230,7 +1230,11 @@ mod tests {
                         ..Default::default()
                     },
                     |cx| {
-                        cx.flex(FlexStyle::default(), |cx| {
+                        let column = FlexStyle {
+                            axis: viso_ui::Axis::Column,
+                            ..Default::default()
+                        };
+                        cx.flex(column, |cx| {
                             for _ in 0..20 {
                                 let row = cx.leaf(LeafStyle {
                                     size: Sizing::fixed(100.0, 10.0),

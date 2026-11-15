@@ -921,8 +921,6 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Text in either default theme reads at WCAG AA: 4.5 to 1 against
-    /// what it sits on, muted text included.
     #[test]
     fn a_length_token_survives_as_a_length_and_names_its_token() {
         for token in LengthToken::ALL {
@@ -931,7 +929,9 @@ mod tests {
         }
         assert_eq!(LengthToken::of(8.0), None);
         assert_eq!(LengthToken::of(f32::NAN), None);
-        assert_eq!(LengthToken::of(LengthToken::SpacingLarge.dp() + 1.0), None);
+        // Arithmetic on a token keeps its payload: a token resolves only
+        // where it is written, never through a computed length.
+        assert!((LengthToken::SpacingLarge.dp() + 1.0).is_nan());
         let low = ElevationToken::Low.shadow();
         assert_eq!(ElevationToken::of(&low), Some(ElevationToken::Low));
         assert_eq!(ElevationToken::of(&ElevationScale::default().low), None);
@@ -1047,6 +1047,8 @@ mod tests {
         assert_eq!(gap, 5.0);
     }
 
+    /// Text in either default theme reads at WCAG AA: 4.5 to 1 against
+    /// what it sits on, muted text included.
     #[test]
     fn the_default_themes_text_reads_against_its_ground() {
         use ColorToken::*;

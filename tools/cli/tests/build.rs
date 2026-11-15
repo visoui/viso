@@ -42,8 +42,8 @@ fn a_dev_build_lands_in_dist_with_its_manifest() {
 
     assert_eq!(
         ran(&root, path),
-        "dev true",
-        "a dev build has the Dev Runtime"
+        "- true",
+        "a dev build has the Dev Runtime and, like a plain cargo build, no profile set"
     );
     let build_id = field(binary, "build_id").unwrap();
     assert_eq!(build_id.len(), 32);
@@ -203,7 +203,7 @@ fn a_headless_build_is_apart_from_the_host_build() {
     assert_eq!(path, "dist/headless/probe");
     assert_eq!(
         ran(&root, path),
-        "dev false true",
+        "- false true",
         "headless, and with nothing to reload"
     );
 
@@ -215,10 +215,10 @@ fn a_headless_build_is_apart_from_the_host_build() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .find(|name| name != "headless")
         .unwrap();
-    assert_eq!(ran(&root, &format!("dist/{host}/probe")), "dev true false");
+    assert_eq!(ran(&root, &format!("dist/{host}/probe")), "- true false");
     assert_eq!(
         ran(&root, path),
-        "dev false true",
+        "- false true",
         "the host build left it as it was"
     );
 }

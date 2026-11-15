@@ -4539,6 +4539,8 @@ mod tests {
             },
             &mut Vec::new(),
         );
+        // The layers take the pointer once a paint has drawn them on top.
+        store.repaint(root, &mut Vec::new());
         let mut chain = Vec::new();
         let mut press = |store: &mut NodeStore, at: NodeId| {
             let r = store.world(at);

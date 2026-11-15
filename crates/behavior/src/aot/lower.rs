@@ -367,10 +367,8 @@ fn scalar_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
     let regs = usize::from(chunk.regs);
     let mut writes: Vec<Vec<Made>> = alloc::vec![Vec::new(); regs];
     let mut dynamic = alloc::vec![false; regs];
-    for p in 0..usize::from(chunk.params) {
-        if p < regs {
-            dynamic[p] = true;
-        }
+    for d in dynamic.iter_mut().take(usize::from(chunk.params)) {
+        *d = true;
     }
     for &x in chunk.captures.iter() {
         if let Some(d) = dynamic.get_mut(usize::from(x)) {
@@ -590,8 +588,8 @@ impl Lower<'_> {
         match self.ty(n) {
             Ty::Dyn if self.frame => format!("f.regs[{n}]"),
             Ty::Dyn => format!("r{n}"),
-            Ty::I64 => format!("(Value::Int(r{n}))"),
-            Ty::F64 => format!("(Value::Float(r{n}))"),
+            Ty::I64 => format!("Value::Int(r{n})"),
+            Ty::F64 => format!("Value::Float(r{n})"),
         }
     }
 

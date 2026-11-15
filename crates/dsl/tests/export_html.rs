@@ -338,7 +338,7 @@ export component Pulsed {
                             Keyframe { at: 0.5f32, value: Animate::scale(2.0f32), easing: ease_out },
                             Keyframe { at: 1.0f32, value: Animate::scale(1.0f32) },
                         ],
-                        duration: 100ms,
+                        duration: 10000ms,
                         repeat: Repeat::times(3),
                         direction: PlayDirection::alternate,
                     };
@@ -2676,12 +2676,16 @@ export component Roomy {
 
 #[test]
 fn a_view_nested_past_the_budget_is_refused_where_it_went_past() {
-    let depth = 300;
-    let source = format!(
-        "export component Deep {{\n    view {{\n{}Text(\"leaf\"){}\n    }}\n}}\n",
-        "Column {\n".repeat(depth),
-        "\n}".repeat(depth)
-    );
+    // Nesting a parse refuses no source can write, so the depth comes from
+    // components inlined in one another, four levels each.
+    let mut source = String::from("component L0 { view { Text(\"leaf\") } }\n");
+    for i in 1..=100 {
+        source += &format!(
+            "component L{i} {{ view {{ Column {{ Column {{ Column {{ L{} {{ }} }} }} }} }} }}\n",
+            i - 1
+        );
+    }
+    source += "export component Deep { view { L100 { } } }\n";
     let findings = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || export(&source, true).expect_err("past the budget"))

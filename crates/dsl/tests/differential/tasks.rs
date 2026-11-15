@@ -56,10 +56,10 @@ pub static NATIVE: NativeCode = NativeCode {
 fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
     let mut r0 = Value::Nil;
     let mut r1 = Value::Nil;
-    let mut r2 = Value::Nil;
+    let mut r2: i64 = 0;
     let mut r3 = Value::Nil;
-    let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
+    let mut r4: i64 = 0;
+    let mut r5: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
@@ -71,17 +71,17 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind
                 t!(vm, 0, 2, rt::tick(vm));
                 t!(vm, 0, 3, rt::start(vm, 7, Box::from([r0.clone()]), Some(r1.clone()), None, 0, 0, 0));
                 t!(vm, 0, 3, rt::tick(vm));
-                { let v = Value::Int(1); rt::put(&mut r2, v); }
+                r2 = 1;
                 t!(vm, 0, 4, rt::tick(vm));
                 { let v = t!(vm, 0, 5, rt::load_state(vm, inst, 0)); rt::put(&mut r3, v); }
                 t!(vm, 0, 5, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 0, 6, t!(vm, 0, 6, rt::int(&r3)).checked_add(t!(vm, 0, 6, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r4, v); }
+                r4 = t!(vm, 0, 6, t!(vm, 0, 6, rt::int(&r3)).checked_add(r2).ok_or(FaultKind::Overflow));
                 t!(vm, 0, 6, rt::tick(vm));
-                t!(vm, 0, 7, rt::store_state(vm, inst, 0, r4.clone()));
+                t!(vm, 0, 7, rt::store_state(vm, inst, 0, Value::Int(r4).clone()));
                 t!(vm, 0, 7, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r5, v); }
+                r5 = 0;
                 t!(vm, 0, 8, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r5)));
+                return Ok(rt::ret(vm, inst, 0, Value::Int(r5)));
             }
             _ => return Err(rt::at(vm, 0, 0, FaultKind::Internal)),
         }
@@ -96,7 +96,7 @@ fn s0(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<Value, FaultKind> {
     let mut r1 = Value::Nil;
     let mut r2 = Value::Nil;
-    let mut r3 = Value::Nil;
+    let mut r3: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
@@ -112,9 +112,9 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 1, 4, rt::tick(vm));
                 t!(vm, 1, 5, rt::store_state(vm, inst, 2, r2.clone()));
                 t!(vm, 1, 5, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r3, v); }
+                r3 = 0;
                 t!(vm, 1, 6, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 1, std::mem::take(&mut r3)));
+                return Ok(rt::ret(vm, inst, 1, Value::Int(r3)));
             }
             _ => return Err(rt::at(vm, 1, 0, FaultKind::Internal)),
         }
@@ -127,15 +127,15 @@ fn s1(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Jobs.a" (chunk 2).
 fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
+    let mut r0: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 2, 0, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r0, v); }
+                r0 = 0;
                 t!(vm, 2, 1, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 2, std::mem::take(&mut r0)));
+                return Ok(rt::ret(vm, inst, 2, Value::Int(r0)));
             }
             _ => return Err(rt::at(vm, 2, 0, FaultKind::Internal)),
         }
@@ -148,15 +148,15 @@ fn s2(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Jobs.b" (chunk 3).
 fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
+    let mut r0: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 3, 0, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r0, v); }
+                r0 = 0;
                 t!(vm, 3, 1, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 3, std::mem::take(&mut r0)));
+                return Ok(rt::ret(vm, inst, 3, Value::Int(r0)));
             }
             _ => return Err(rt::at(vm, 3, 0, FaultKind::Internal)),
         }
@@ -344,15 +344,15 @@ fn t8(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Resu
 
 /// "Jobs.nested/closure" (chunk 9).
 fn c9(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Value) -> Result<Value, FaultKind> {
-    let mut r2 = Value::Nil;
+    let mut r2: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 9, 0, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 9, 1, t!(vm, 9, 1, rt::int(&r0)).checked_add(t!(vm, 9, 1, rt::int(&r1))).ok_or(FaultKind::Overflow))); rt::put(&mut r2, v); }
+                r2 = t!(vm, 9, 1, t!(vm, 9, 1, rt::int(&r0)).checked_add(t!(vm, 9, 1, rt::int(&r1))).ok_or(FaultKind::Overflow));
                 t!(vm, 9, 1, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 9, std::mem::take(&mut r2)));
+                return Ok(rt::ret(vm, inst, 9, Value::Int(r2)));
             }
             _ => return Err(rt::at(vm, 9, 0, FaultKind::Internal)),
         }
@@ -471,9 +471,9 @@ fn t12(vm: &mut Vm, inst: &mut Instance, depth: usize, f: &mut TaskFrame) -> Res
 fn c13(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<Value, FaultKind> {
     let mut r1 = Value::Nil;
     let mut r2 = Value::Nil;
-    let mut r3 = Value::Nil;
+    let mut r3: i64 = 0;
     let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
+    let mut r5: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
@@ -490,9 +490,9 @@ fn c13(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 13, 3, rt::tick(vm));
                 t!(vm, 13, 4, rt::store_state(vm, inst, 1, r2.clone()));
                 t!(vm, 13, 4, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r3, v); }
+                r3 = 0;
                 t!(vm, 13, 5, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 13, std::mem::take(&mut r3)));
+                return Ok(rt::ret(vm, inst, 13, Value::Int(r3)));
             }
             6 => {
                 t!(vm, 13, 6, rt::tick(vm));
@@ -500,9 +500,9 @@ fn c13(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 t!(vm, 13, 7, rt::tick(vm));
                 t!(vm, 13, 8, rt::store_state(vm, inst, 2, r4.clone()));
                 t!(vm, 13, 8, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r5, v); }
+                r5 = 0;
                 t!(vm, 13, 9, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 13, std::mem::take(&mut r5)));
+                return Ok(rt::ret(vm, inst, 13, Value::Int(r5)));
             }
             _ => return Err(rt::at(vm, 13, 0, FaultKind::Internal)),
         }
@@ -515,26 +515,26 @@ fn s13(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[V
 
 /// "Jobs.chain/done" (chunk 14).
 fn c14(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Value) -> Result<Value, FaultKind> {
-    let mut r2 = Value::Nil;
+    let mut r2: i64 = 0;
     let mut r3 = Value::Nil;
-    let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
+    let mut r4: i64 = 0;
+    let mut r5: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 14, 0, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 14, 1, t!(vm, 14, 1, rt::int(&r0)).checked_add(t!(vm, 14, 1, rt::int(&r1))).ok_or(FaultKind::Overflow))); rt::put(&mut r2, v); }
+                r2 = t!(vm, 14, 1, t!(vm, 14, 1, rt::int(&r0)).checked_add(t!(vm, 14, 1, rt::int(&r1))).ok_or(FaultKind::Overflow));
                 t!(vm, 14, 1, rt::tick(vm));
                 { let v = t!(vm, 14, 2, rt::load_state(vm, inst, 1)); rt::put(&mut r3, v); }
                 t!(vm, 14, 2, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 14, 3, t!(vm, 14, 3, rt::int(&r3)).checked_add(t!(vm, 14, 3, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r4, v); }
+                r4 = t!(vm, 14, 3, t!(vm, 14, 3, rt::int(&r3)).checked_add(r2).ok_or(FaultKind::Overflow));
                 t!(vm, 14, 3, rt::tick(vm));
-                t!(vm, 14, 4, rt::store_state(vm, inst, 1, r4.clone()));
+                t!(vm, 14, 4, rt::store_state(vm, inst, 1, Value::Int(r4).clone()));
                 t!(vm, 14, 4, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r5, v); }
+                r5 = 0;
                 t!(vm, 14, 5, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 14, std::mem::take(&mut r5)));
+                return Ok(rt::ret(vm, inst, 14, Value::Int(r5)));
             }
             _ => return Err(rt::at(vm, 14, 0, FaultKind::Internal)),
         }

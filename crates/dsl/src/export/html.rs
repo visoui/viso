@@ -356,6 +356,8 @@ pub(super) struct Lower<'v, 'e, 'a> {
     budget: super::ExportBudget,
     /// Nodes inlined so far.
     inlined: u32,
+    /// How many nodes the node being lowered sits in.
+    nesting: u32,
     /// Whether the walk went past the budget, which it reported once.
     over: bool,
 }
@@ -387,15 +389,16 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             tree: None,
             budget: super::ExportBudget::default(),
             inlined: 0,
+            nesting: 0,
             over: false,
         }
     }
 
-    /// Whether `node`, at `depth`, is past the budget: reported once, where
-    /// it went past, and its subtree counted and left out.
-    fn past_budget(&mut self, node: &UiNode, depth: u32) -> bool {
+    /// Whether `node` is past the budget: reported once, where it went
+    /// past, and its subtree counted and left out.
+    fn past_budget(&mut self, node: &UiNode) -> bool {
         self.inlined += 1;
-        let limit = if depth > self.budget.depth {
+        let limit = if self.nesting >= self.budget.depth {
             Some(format!("nest deeper than {} nodes", self.budget.depth))
         } else if self.inlined > self.budget.nodes {
             Some(format!("inline more than {} nodes", self.budget.nodes))
@@ -582,6 +585,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         Fixed::Changes
     }
 
+    /// Lowers `node`, `depth` regions deep, unless it is past the budget.
     #[allow(clippy::too_many_arguments)]
     fn node(
         &mut self,
@@ -592,9 +596,25 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         templated: bool,
         out: &mut Content,
     ) {
-        if self.past_budget(node, depth) {
+        if self.past_budget(node) {
             return;
         }
+        self.nesting += 1;
+        self.lower_node(node, parent, item, depth, templated, out);
+        self.nesting -= 1;
+    }
+
+    /// [`node`](Self::node) within the budget.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_node(
+        &mut self,
+        node: &UiNode,
+        parent: Parent,
+        item: Option<(Role, Option<bool>)>,
+        depth: u32,
+        templated: bool,
+        out: &mut Content,
+    ) {
         let key = self.key;
         self.key += 1;
         self.claim(node.instance, out);

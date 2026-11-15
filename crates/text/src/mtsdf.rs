@@ -49,7 +49,7 @@ pub const FIELD_PAD: u32 = 3;
 /// Revision of the generator and its error correction. A field carries
 /// it so a cached field from an older generator is recognizably stale rather
 /// than silently mixed with new ones.
-pub const GENERATOR_REVISION: u32 = 1;
+pub const GENERATOR_REVISION: u32 = 2;
 
 /// The resolution ladder: the px-per-em a field is ever generated at. Doubling
 /// steps, so the quality windows overlap and one step never leaves a gap.
@@ -159,10 +159,10 @@ pub struct MtsdfGlyph {
     /// Field height in texels, including [`FIELD_PAD`] on both sides.
     pub height: u32,
     /// Left edge of the field relative to the pen origin, in field texels
-    /// (the ink box's `x_min` less the pad).
+    /// (the ink box's `x_min` grown to a whole pixel, less the pad).
     pub left: f32,
     /// Top edge of the field relative to the pen origin, in field texels, y-up
-    /// (the ink box's `y_max` plus the pad).
+    /// (the ink box's `y_max` grown to a whole pixel, plus the pad).
     pub top: f32,
     /// The encoded signed-distance span in field texels — [`DISTANCE_RANGE`],
     /// recorded per field so a future ladder can vary it without reinterpreting
@@ -314,36 +314,33 @@ impl MtsdfGenerator {
         let inked = face
             .outline_glyph(GlyphId(req.glyph.0), &mut bounds)
             .and(bounds.bounds);
-        let Some((x_min, _, x_max, y_max)) = inked else {
+        let Some((x_min, y_min, x_max, y_max)) = inked else {
             return Some(meta(0, 0, 0.0, 0.0));
         };
         let pad = FIELD_PAD as f32;
-        let ink_w = ((x_max - x_min) * scale).ceil().max(0.0);
-        let ink_h = bounds
-            .bounds
-            .map(|(_, y0, _, y1)| ((y1 - y0) * scale).ceil().max(0.0))
-            .unwrap_or(0.0);
-        if ink_w == 0.0 || ink_h == 0.0 {
-            return Some(meta(0, 0, x_min * scale - pad, y_max * scale + pad));
+        // The ink box grown out to whole pixels, as the coverage path boxes
+        // it, so a field and a bitmap of one glyph cover the same texels.
+        let left = (x_min * scale).floor();
+        let top = (y_max * scale).ceil();
+        let ink_w = ((x_max * scale).ceil() - left).max(0.0);
+        let ink_h = (top - (y_min * scale).floor()).max(0.0);
+        if x_max <= x_min || y_max <= y_min || ink_w == 0.0 || ink_h == 0.0 {
+            return Some(meta(0, 0, left - pad, top + pad));
         }
         let width = ink_w as u32 + 2 * FIELD_PAD;
         let height = ink_h as u32 + 2 * FIELD_PAD;
 
-        self.build_outline(&face, req.glyph.0, scale, x_min, y_max)?;
+        // The design-unit point drawn at the box's corner.
+        self.build_outline(&face, req.glyph.0, scale, left / scale, top / scale)?;
         self.color_edges();
         self.flatten();
         if self.segs.is_empty() {
-            return Some(meta(0, 0, x_min * scale - pad, y_max * scale + pad));
+            return Some(meta(0, 0, left - pad, top + pad));
         }
         self.build_grid(width, height);
         self.encode(width, height, out);
 
-        Some(meta(
-            width,
-            height,
-            x_min * scale - pad,
-            y_max * scale + pad,
-        ))
+        Some(meta(width, height, left - pad, top + pad))
     }
 
     /// Walk the outline into `curves`/`contours`, mapping design units to the
@@ -950,7 +947,7 @@ impl OutlineBuilder for BoundsSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster_a8::rasterize_coverage;
+    use crate::raster_a8::{CoverageBitmap, rasterize_coverage};
 
     const DEJAVU: &[u8] = include_bytes!("../tests/fixtures/DejaVuSans-subset.ttf");
 
@@ -1002,23 +999,24 @@ mod tests {
     }
 
     /// Reconstruct coverage from the field exactly the way the sampling lane
-    /// does, over the pixel grid of a `rasterize_coverage` bitmap at
-    /// `ratio * meta.px_per_em`. `channels` selects the multi-channel median or
-    /// the true-distance channel alone.
+    /// does, over the pixel grid of `exact`, a `rasterize_coverage` bitmap at
+    /// `ratio * meta.px_per_em`: each pixel center, placed from the pen, maps
+    /// into the field placed from the pen. `multi_channel` selects the
+    /// multi-channel median or the true-distance channel alone.
     fn reconstruct(
         field: &[u8],
         meta: &MtsdfGlyph,
         ratio: f32,
-        width: u32,
-        height: u32,
+        exact: &CoverageBitmap,
         multi_channel: bool,
     ) -> Vec<f32> {
         let px_range = meta.distance_range * ratio;
+        let (width, height) = (exact.width, exact.height);
         let mut out = Vec::with_capacity((width * height) as usize);
         for py in 0..height {
             for px in 0..width {
-                let u = FIELD_PAD as f32 + (px as f32 + 0.5) / ratio;
-                let v = FIELD_PAD as f32 + (py as f32 + 0.5) / ratio;
+                let u = (exact.left + px as f32 + 0.5) / ratio - meta.left;
+                let v = meta.top - (exact.top - py as f32 - 0.5) / ratio;
                 let distance = if multi_channel {
                     median3(
                         sample(field, meta, 0, u, v),
@@ -1043,14 +1041,7 @@ mod tests {
             .generate(request(glyph, bucket), &mut field)
             .expect("fixture parses");
         let exact = rasterize_coverage(DEJAVU, 0, glyph, bucket * ratio).expect("fixture parses");
-        let got = reconstruct(
-            &field,
-            &meta,
-            ratio,
-            exact.width,
-            exact.height,
-            multi_channel,
-        );
+        let got = reconstruct(&field, &meta, ratio, &exact, multi_channel);
         let sum: f32 = got
             .iter()
             .zip(exact.coverage.iter())

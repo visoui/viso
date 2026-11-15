@@ -869,6 +869,9 @@ pub struct NodeStore {
     /// glyph-run/image/path primitive. Named `content_payload` to avoid the
     /// scroll `content` extent column above.
     content_payload: Vec<Option<Box<Content>>>,
+    /// By slot, whether the node's text run is measured ahead of its layout,
+    /// which has not landed: it has a size and draws nothing yet.
+    estimated: SlotBits,
     /// Cold: what each check draws beside its caption (its text content),
     /// and how far its mark shows moved toward checked; sparse, held by
     /// checks only.
@@ -1223,6 +1226,7 @@ impl NodeStore {
         self.flow_extents.clear();
         self.settled.clear();
         self.laid.clear();
+        self.estimated.clear();
         self.boxes_moved.clear();
         self.boxes_overflowed = false;
         self.themed.clear();
@@ -1384,6 +1388,7 @@ impl NodeStore {
         let warm = warm
             + log
             + self.settled.held_bytes()
+            + self.estimated.held_bytes()
             + self.laid.held_bytes()
             + self.choosers.held_bytes()
             + self.row_lane.held_bytes()
@@ -3759,6 +3764,21 @@ impl NodeStore {
         self.content_payload[self.arena.slot(id)].as_deref()
     }
 
+    /// Whether `id`'s text run is measured ahead of its layout: sized from
+    /// its face's average advance and drawing nothing until the layout lands.
+    /// A reader of a run's true extent waits while it is.
+    pub fn text_estimated(&self, id: NodeId) -> bool {
+        self.arena.is_live(id) && self.estimated.get(self.arena.slot(id))
+    }
+
+    /// Record whether `id`'s text content, as just set, is measured ahead
+    /// of its layout ([`text_estimated`](Self::text_estimated)).
+    pub fn set_text_estimated(&mut self, id: NodeId, estimated: bool) {
+        if self.arena.is_live(id) {
+            self.estimated.set(self.arena.slot(id), estimated);
+        }
+    }
+
     /// Set a node's drawable content, replacing any prior value, and mark it
     /// MEASURE | LAYOUT | PAINT dirty: content carries an intrinsic size, so a
     /// changed payload can resize a `Fit` node and must re-measure, re-lay-out,
@@ -4679,6 +4699,7 @@ impl NodeStore {
         self.leave_content(node);
         self.leave_background(node);
         self.content_payload[index] = None;
+        self.estimated.set(index, false);
         // The handlers and the controls' parts go with the node: a handle to a
         // control it rooted goes stale now.
         self.handlers.remove(index);

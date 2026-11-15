@@ -117,6 +117,29 @@ pub(crate) fn bucket(px: f32, scale: f32) -> u16 {
     (px * scale).round().clamp(1.0, f32::from(u16::MAX)) as u16
 }
 
+/// The subpixel phases a coverage glyph of `ppem` device pixels steps its
+/// pen by: a quarter pixel on a low-density display at a small size, where a
+/// whole-pixel step shows in the spacing; whole pixels on a dense one. Only
+/// a build that rasterizes can make a phase its pages did not bake.
+pub(crate) fn subpixel_phases(dpi: f32, ppem: u16) -> u8 {
+    if cfg!(feature = "rasterizer") && dpi < 2.0 && ppem < 20 {
+        viso_text::SUBPIXEL_PHASES
+    } else {
+        1
+    }
+}
+
+/// The pen `x` device pixels from a line's whole-pixel start, stepped to
+/// `phases` per pixel: the whole pixel it lands on and its phase, in
+/// [`viso_text::SUBPIXEL_PHASES`] steps, the coverage is rastered at.
+pub(crate) fn pen_step(x: f32, phases: u8) -> (f32, u8) {
+    let n = f32::from(phases);
+    let steps = (x * n).round();
+    let whole = (steps / n).floor();
+    let phase = (steps - whole * n) as u8 * (viso_text::SUBPIXEL_PHASES / phases);
+    (whole, phase)
+}
+
 /// Lay a paragraph out to a width.
 #[derive(Debug)]
 pub(crate) struct LayoutJob {
@@ -143,8 +166,11 @@ pub(crate) struct LayoutJob {
     /// could not cover has a face now.
     pub(crate) full: bool,
     /// The device pixels per em the lines will draw at. The coverage of
-    /// every glyph not yet rasterized at its bucket comes back with the lines.
+    /// every glyph not yet rasterized at its bucket, at the phase its pen
+    /// lands on, comes back with the lines.
     pub(crate) px: f32,
+    /// The device pixels per logical pixel, which choose the phases.
+    pub(crate) dpi: f32,
     pub(crate) priority: Priority,
 }
 
@@ -817,20 +843,27 @@ impl WorkerState {
             &[]
         };
         for run in runs.iter().flat_map(|line| &line.runs) {
+            let scale = RichShape::style(rich.as_deref(), own, run.style).scale;
+            let px = bucket(job.px, scale);
+            let phases = subpixel_phases(job.dpi, px);
+            let mut pen = run.visual_inline_range.0;
             for glyph in &run.glyphs {
+                // The pen as the lines are placed: from a line start on a
+                // whole device pixel.
+                let x = (pen + glyph.x_offset) * job.px;
+                pen += glyph.x_advance;
                 // Color glyphs rasterize on the main thread as they draw; an
                 // ellipsis, a run of no text of its own, never is one.
                 let cluster = glyph.cluster.from_run(run.logical_range.0).0;
                 if run.logical_range.0 < run.logical_range.1 && starts_emoji(&job.text, cluster) {
                     continue;
                 }
-                let scale = RichShape::style(rich.as_deref(), own, run.style).scale;
                 let key = GlyphKey {
                     face: run.face,
                     glyph: glyph.glyph_id,
-                    bucket: bucket(job.px, scale),
+                    bucket: px,
                     kind: GlyphImageKind::MaskA8,
-                    phase: 0,
+                    phase: pen_step(x, phases).1,
                 };
                 if self.sent.insert(key) {
                     glyphs.push(self.raster(key));

@@ -1452,7 +1452,12 @@ impl VectorPathStore {
         // Contiguous runs of about equal work, one job each.
         let jobs = (commands / JOB_COMMANDS).clamp(2, misses.len());
         let per = commands.div_ceil(jobs);
-        let mut runs: Vec<(&[(GeometryKey, &Path)], &mut [Option<PathGeometry>])> = Vec::new();
+        // Each job's misses and the slots its geometry lands in.
+        type Run<'r, 'p> = (
+            &'r [(GeometryKey, &'p Path)],
+            &'r mut [Option<PathGeometry>],
+        );
+        let mut runs: Vec<Run> = Vec::new();
         let (mut rest, mut out) = (&misses[..], &mut made[..]);
         while !rest.is_empty() {
             let mut take = 0;
@@ -2321,7 +2326,7 @@ mod tests {
                 let mut cmds = vec![PathCmd::MoveTo(Point::new(0.0, 0.0))];
                 for k in 0..80 {
                     let x = (k + 1) as f32 * 3.0;
-                    cmds.push(PathCmd::LineTo(Point::new(x, ((k * 7 + i) % 13) as f32)));
+                    cmds.push(PathCmd::LineTo(Point::new(x, ((k * 7) % 13 + i) as f32)));
                 }
                 cmds.push(PathCmd::Close);
                 path.cmds = cmds;

@@ -46,27 +46,27 @@ pub static NATIVE: NativeCode = NativeCode {
 /// "steer" (chunk 0).
 fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Value, mut r2: Value) -> Result<Value, FaultKind> {
     let mut r3 = Value::Nil;
-    let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
-    let mut r6 = Value::Nil;
+    let mut r4: f64 = 0.0;
+    let mut r5: f64 = 0.0;
+    let mut r6: f64 = 0.0;
     let mut r7 = Value::Nil;
-    let mut r8 = Value::Nil;
-    let mut r9 = Value::Nil;
-    let mut r10 = Value::Nil;
-    let mut r11 = Value::Nil;
+    let mut r8: i64 = 0;
+    let mut r9: i64 = 0;
+    let mut r10: i64 = 0;
+    let mut r11: i64 = 0;
     let mut r12 = Value::Nil;
     let mut r13 = Value::Nil;
-    let mut r14 = Value::Nil;
-    let mut r15 = Value::Nil;
-    let mut r16 = Value::Nil;
+    let mut r14: f64 = 0.0;
+    let mut r15: f64 = 0.0;
+    let mut r16: f64 = 0.0;
     let mut r17 = Value::Nil;
-    let mut r18 = Value::Nil;
-    let mut r19 = Value::Nil;
-    let mut r20 = Value::Nil;
-    let mut r21 = Value::Nil;
-    let mut r22 = Value::Nil;
+    let mut r18: f64 = 0.0;
+    let mut r19: f64 = 0.0;
+    let mut r20: f64 = 0.0;
+    let mut r21: f64 = 0.0;
+    let mut r22: f64 = 0.0;
     let mut r23 = Value::Nil;
-    let mut r24 = Value::Nil;
+    let mut r24: f64 = 0.0;
     let mut r25 = Value::Nil;
     let mut pc: u32 = 0;
     loop {
@@ -75,49 +75,49 @@ fn c0(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value, mut r1: Val
                 t!(vm, 0, 0, rt::tick(vm));
                 { let v = t!(vm, 0, 1, rt::field(&r0, 0)); rt::put(&mut r3, v); }
                 t!(vm, 0, 1, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 2, rt::float(&r1)) - t!(vm, 0, 2, rt::float(&r3))); rt::put(&mut r4, v); }
+                r4 = t!(vm, 0, 2, rt::float(&r1)) - t!(vm, 0, 2, rt::float(&r3));
                 t!(vm, 0, 2, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x3fa999999999999a)); rt::put(&mut r5, v); }
+                r5 = f64::from_bits(0x3fa999999999999a);
                 t!(vm, 0, 3, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 4, rt::float(&r4)) * t!(vm, 0, 4, rt::float(&r5))); rt::put(&mut r6, v); }
+                r6 = r4 * r5;
                 t!(vm, 0, 4, rt::tick(vm));
                 { let v = t!(vm, 0, 5, rt::field(&r0, 2)); rt::put(&mut r7, v); }
                 t!(vm, 0, 5, rt::tick(vm));
-                { let v = Value::Int(7); rt::put(&mut r8, v); }
+                r8 = 7;
                 t!(vm, 0, 6, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 0, 7, t!(vm, 0, 7, rt::int(&r7)).checked_mul(t!(vm, 0, 7, rt::int(&r8))).ok_or(FaultKind::Overflow))); rt::put(&mut r9, v); }
+                r9 = t!(vm, 0, 7, t!(vm, 0, 7, rt::int(&r7)).checked_mul(r8).ok_or(FaultKind::Overflow));
                 t!(vm, 0, 7, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 0, 8, t!(vm, 0, 8, rt::int(&r9)).checked_add(t!(vm, 0, 8, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r10, v); }
+                r10 = t!(vm, 0, 8, r9.checked_add(t!(vm, 0, 8, rt::int(&r2))).ok_or(FaultKind::Overflow));
                 t!(vm, 0, 8, rt::tick(vm));
-                { let v = Value::Int(17); rt::put(&mut r11, v); }
+                r11 = 17;
                 t!(vm, 0, 9, rt::tick(vm));
-                { let v = t!(vm, 0, 10, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r10, &r11)); rt::put(&mut r12, v); }
+                { let v = t!(vm, 0, 10, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r10), &Value::Int(r11))); rt::put(&mut r12, v); }
                 t!(vm, 0, 10, rt::tick(vm));
                 { let v = t!(vm, 0, 11, rt::field(&r0, 1)); rt::put(&mut r13, v); }
                 t!(vm, 0, 11, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x3feccccccccccccd)); rt::put(&mut r14, v); }
+                r14 = f64::from_bits(0x3feccccccccccccd);
                 t!(vm, 0, 12, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 13, rt::float(&r13)) * t!(vm, 0, 13, rt::float(&r14))); rt::put(&mut r15, v); }
+                r15 = t!(vm, 0, 13, rt::float(&r13)) * r14;
                 t!(vm, 0, 13, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 14, rt::float(&r15)) + t!(vm, 0, 14, rt::float(&r6))); rt::put(&mut r16, v); }
+                r16 = r15 + r6;
                 t!(vm, 0, 14, rt::tick(vm));
                 { let v = t!(vm, 0, 15, rt::cast(Num::I64, Num::F64, &r12)); rt::put(&mut r17, v); }
                 t!(vm, 0, 15, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x4020000000000000)); rt::put(&mut r18, v); }
+                r18 = f64::from_bits(0x4020000000000000);
                 t!(vm, 0, 16, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 17, rt::float(&r17)) - t!(vm, 0, 17, rt::float(&r18))); rt::put(&mut r19, v); }
+                r19 = t!(vm, 0, 17, rt::float(&r17)) - r18;
                 t!(vm, 0, 17, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x3f847ae147ae147b)); rt::put(&mut r20, v); }
+                r20 = f64::from_bits(0x3f847ae147ae147b);
                 t!(vm, 0, 18, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 19, rt::float(&r19)) * t!(vm, 0, 19, rt::float(&r20))); rt::put(&mut r21, v); }
+                r21 = r19 * r20;
                 t!(vm, 0, 19, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 20, rt::float(&r16)) + t!(vm, 0, 20, rt::float(&r21))); rt::put(&mut r22, v); }
+                r22 = r16 + r21;
                 t!(vm, 0, 20, rt::tick(vm));
                 { let v = t!(vm, 0, 21, rt::field(&r0, 0)); rt::put(&mut r23, v); }
                 t!(vm, 0, 21, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 0, 22, rt::float(&r23)) + t!(vm, 0, 22, rt::float(&r22))); rt::put(&mut r24, v); }
+                r24 = t!(vm, 0, 22, rt::float(&r23)) + r22;
                 t!(vm, 0, 22, rt::tick(vm));
-                { let v = t!(vm, 0, 23, rt::make(vm, 0, [r24.clone(), r22.clone(), r12.clone()])); rt::put(&mut r25, v); }
+                { let v = t!(vm, 0, 23, rt::make(vm, 0, [Value::Float(r24).clone(), Value::Float(r22).clone(), r12.clone()])); rt::put(&mut r25, v); }
                 t!(vm, 0, 23, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 0, std::mem::take(&mut r25)));
             }
@@ -133,47 +133,47 @@ fn s0(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 /// "Crowd.fixed_update" (chunk 1).
 fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<Value, FaultKind> {
     let mut r1 = Value::Nil;
-    let mut r2 = Value::Nil;
+    let mut r2: i64 = 0;
     let mut r3 = Value::Nil;
     let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
-    let mut r6 = Value::Nil;
-    let mut r7 = Value::Nil;
-    let mut r8 = Value::Nil;
-    let mut r9 = Value::Nil;
-    let mut r10 = Value::Nil;
+    let mut r5: i64 = 0;
+    let mut r6: i64 = 0;
+    let mut r7: i64 = 0;
+    let mut r8: i64 = 0;
+    let mut r9: i64 = 0;
+    let mut r10: i64 = 0;
     let mut r11 = Value::Nil;
     let mut r12 = Value::Nil;
-    let mut r13 = Value::Nil;
-    let mut r14 = Value::Nil;
-    let mut r15 = Value::Nil;
-    let mut r16 = Value::Nil;
-    let mut r17 = Value::Nil;
-    let mut r18 = Value::Nil;
-    let mut r19 = Value::Nil;
+    let mut r13: i64 = 0;
+    let mut r14: i64 = 0;
+    let mut r15: i64 = 0;
+    let mut r16: i64 = 0;
+    let mut r17: i64 = 0;
+    let mut r18: i64 = 0;
+    let mut r19: i64 = 0;
     let mut r20 = Value::Nil;
-    let mut r21 = Value::Nil;
+    let mut r21: i64 = 0;
     let mut r22 = Value::Nil;
-    let mut r23 = Value::Nil;
+    let mut r23: i64 = 0;
     let mut r24 = Value::Nil;
-    let mut r25 = Value::Nil;
-    let mut r26 = Value::Nil;
-    let mut r27 = Value::Nil;
+    let mut r25: i64 = 0;
+    let mut r26: f64 = 0.0;
+    let mut r27: f64 = 0.0;
     let mut r28 = Value::Nil;
-    let mut r29 = Value::Nil;
-    let mut r30 = Value::Nil;
-    let mut r31 = Value::Nil;
-    let mut r32 = Value::Nil;
+    let mut r29: f64 = 0.0;
+    let mut r30: f64 = 0.0;
+    let mut r31: f64 = 0.0;
+    let mut r32: i64 = 0;
     let mut r33 = Value::Nil;
     let mut r34 = Value::Nil;
-    let mut r35 = Value::Nil;
+    let mut r35: i64 = 0;
     let mut r36 = Value::Nil;
-    let mut r37 = Value::Nil;
+    let mut r37: i64 = 0;
     let mut r38 = Value::Nil;
-    let mut r39 = Value::Nil;
-    let mut r40 = Value::Nil;
+    let mut r39: i64 = 0;
+    let mut r40: i64 = 0;
     let mut r41 = Value::Nil;
-    let mut r42 = Value::Nil;
+    let mut r42: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
@@ -181,101 +181,101 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 1, 0, rt::tick(vm));
                 { let v = t!(vm, 1, 1, rt::native_fixed(vm, 0, [r0.clone()])); rt::put(&mut r1, v); }
                 t!(vm, 1, 1, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r2, v); }
+                r2 = 0;
                 t!(vm, 1, 2, rt::tick(vm));
                 { let v = t!(vm, 1, 3, rt::load_state(vm, inst, 2)); rt::put(&mut r3, v); }
                 t!(vm, 1, 3, rt::tick(vm));
                 { let v = t!(vm, 1, 4, rt::load_state(vm, inst, 1)); rt::put(&mut r4, v); }
                 t!(vm, 1, 4, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r5, v); }
+                r5 = 0;
                 t!(vm, 1, 5, rt::tick(vm));
-                { let v = Value::Int(128); rt::put(&mut r6, v); }
+                r6 = 128;
                 t!(vm, 1, 6, rt::tick(vm));
-                { let v = r5.clone(); rt::put(&mut r7, v); }
+                r7 = r5;
                 t!(vm, 1, 7, rt::tick(vm));
-                { let v = r6.clone(); rt::put(&mut r8, v); }
+                r8 = r6;
                 pc = 8;
                 continue;
             }
             8 => {
                 t!(vm, 1, 8, rt::tick(vm));
-                { let v = Value::bool(t!(vm, 1, 9, rt::int(&r7)) < t!(vm, 1, 9, rt::int(&r8))); rt::put(&mut r9, v); }
+                r9 = i64::from(r7 < r8);
                 t!(vm, 1, 9, rt::tick(vm));
-                pc = if t!(vm, 1, 10, rt::int(&r9)) == 0 { 45 } else { 10 };
+                pc = if r9 == 0 { 45 } else { 10 };
                 continue;
             }
             10 => {
                 t!(vm, 1, 10, rt::tick(vm));
-                { let v = r7.clone(); rt::put(&mut r10, v); }
+                r10 = r7;
                 t!(vm, 1, 11, rt::tick(vm));
                 { let v = t!(vm, 1, 12, rt::load_state(vm, inst, 0)); rt::put(&mut r11, v); }
                 t!(vm, 1, 12, rt::tick(vm));
-                { let v = t!(vm, 1, 13, rt::index(vm, &r11, &r10)); rt::put(&mut r12, v); }
+                { let v = t!(vm, 1, 13, rt::index(vm, &r11, &Value::Int(r10))); rt::put(&mut r12, v); }
                 t!(vm, 1, 13, rt::tick(vm));
-                { let v = Value::Int(1103); rt::put(&mut r13, v); }
+                r13 = 1103;
                 t!(vm, 1, 14, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 15, t!(vm, 1, 15, rt::int(&r12)).checked_mul(t!(vm, 1, 15, rt::int(&r13))).ok_or(FaultKind::Overflow))); rt::put(&mut r14, v); }
+                r14 = t!(vm, 1, 15, t!(vm, 1, 15, rt::int(&r12)).checked_mul(r13).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 15, rt::tick(vm));
-                { let v = Value::Int(7); rt::put(&mut r15, v); }
+                r15 = 7;
                 t!(vm, 1, 16, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 17, t!(vm, 1, 17, rt::int(&r1)).checked_mul(t!(vm, 1, 17, rt::int(&r15))).ok_or(FaultKind::Overflow))); rt::put(&mut r16, v); }
+                r16 = t!(vm, 1, 17, t!(vm, 1, 17, rt::int(&r1)).checked_mul(r15).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 17, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 18, t!(vm, 1, 18, rt::int(&r14)).checked_add(t!(vm, 1, 18, rt::int(&r16))).ok_or(FaultKind::Overflow))); rt::put(&mut r17, v); }
+                r17 = t!(vm, 1, 18, r14.checked_add(r16).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 18, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 19, t!(vm, 1, 19, rt::int(&r17)).checked_add(t!(vm, 1, 19, rt::int(&r10))).ok_or(FaultKind::Overflow))); rt::put(&mut r18, v); }
+                r18 = t!(vm, 1, 19, r17.checked_add(r10).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 19, rt::tick(vm));
-                { let v = Value::Int(9973); rt::put(&mut r19, v); }
+                r19 = 9973;
                 t!(vm, 1, 20, rt::tick(vm));
-                { let v = t!(vm, 1, 21, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r18, &r19)); rt::put(&mut r20, v); }
+                { let v = t!(vm, 1, 21, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r18), &Value::Int(r19))); rt::put(&mut r20, v); }
                 t!(vm, 1, 21, rt::tick(vm));
-                { let v = r10.clone(); rt::put(&mut r21, v); }
+                r21 = r10;
                 t!(vm, 1, 22, rt::tick(vm));
                 { let v = t!(vm, 1, 23, rt::load_state(vm, inst, 0)); rt::put(&mut r22, v); }
                 t!(vm, 1, 23, rt::tick(vm));
-                { let src = r20.clone(); let i0 = r21.clone(); t!(vm, 1, 24, rt::set_path(vm, &mut r22, &[PathStep::Index(&i0)], src)); }
+                { let src = r20.clone(); let i0 = Value::Int(r21).clone(); t!(vm, 1, 24, rt::set_path(vm, &mut r22, &[PathStep::Index(&i0)], src)); }
                 t!(vm, 1, 24, rt::tick(vm));
                 t!(vm, 1, 25, rt::store_state(vm, inst, 0, r22.clone()));
                 t!(vm, 1, 25, rt::tick(vm));
-                { let v = Value::Int(101); rt::put(&mut r23, v); }
+                r23 = 101;
                 t!(vm, 1, 26, rt::tick(vm));
-                { let v = t!(vm, 1, 27, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r20, &r23)); rt::put(&mut r24, v); }
+                { let v = t!(vm, 1, 27, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r20, &Value::Int(r23))); rt::put(&mut r24, v); }
                 t!(vm, 1, 27, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 28, t!(vm, 1, 28, rt::int(&r2)).checked_add(t!(vm, 1, 28, rt::int(&r24))).ok_or(FaultKind::Overflow))); rt::put(&mut r25, v); }
+                r25 = t!(vm, 1, 28, r2.checked_add(t!(vm, 1, 28, rt::int(&r24))).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 28, rt::tick(vm));
-                { let v = r25.clone(); rt::put(&mut r2, v); }
+                r2 = r25;
                 t!(vm, 1, 29, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x3feff7ced916872b)); rt::put(&mut r26, v); }
+                r26 = f64::from_bits(0x3feff7ced916872b);
                 t!(vm, 1, 30, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 1, 31, rt::float(&r3)) * t!(vm, 1, 31, rt::float(&r26))); rt::put(&mut r27, v); }
+                r27 = t!(vm, 1, 31, rt::float(&r3)) * r26;
                 t!(vm, 1, 31, rt::tick(vm));
                 { let v = t!(vm, 1, 32, rt::cast(Num::I64, Num::F64, &r20)); rt::put(&mut r28, v); }
                 t!(vm, 1, 32, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x3f50624dd2f1a9fc)); rt::put(&mut r29, v); }
+                r29 = f64::from_bits(0x3f50624dd2f1a9fc);
                 t!(vm, 1, 33, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 1, 34, rt::float(&r28)) * t!(vm, 1, 34, rt::float(&r29))); rt::put(&mut r30, v); }
+                r30 = t!(vm, 1, 34, rt::float(&r28)) * r29;
                 t!(vm, 1, 34, rt::tick(vm));
-                { let v = Value::Float(t!(vm, 1, 35, rt::float(&r27)) + t!(vm, 1, 35, rt::float(&r30))); rt::put(&mut r31, v); }
+                r31 = r27 + r30;
                 t!(vm, 1, 35, rt::tick(vm));
-                { let v = r31.clone(); rt::put(&mut r3, v); }
+                { let v = Value::Float(r31).clone(); rt::put(&mut r3, v); }
                 t!(vm, 1, 36, rt::tick(vm));
-                { let v = Value::Int(64); rt::put(&mut r32, v); }
+                r32 = 64;
                 t!(vm, 1, 37, rt::tick(vm));
-                { let v = t!(vm, 1, 38, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r20, &r32)); rt::put(&mut r33, v); }
+                { let v = t!(vm, 1, 38, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r20, &Value::Int(r32))); rt::put(&mut r33, v); }
                 t!(vm, 1, 38, rt::tick(vm));
                 { let v = t!(vm, 1, 39, rt::cast(Num::I64, Num::F64, &r33)); rt::put(&mut r34, v); }
                 t!(vm, 1, 39, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 40, t!(vm, 1, 40, rt::int(&r1)).checked_add(t!(vm, 1, 40, rt::int(&r10))).ok_or(FaultKind::Overflow))); rt::put(&mut r35, v); }
+                r35 = t!(vm, 1, 40, t!(vm, 1, 40, rt::int(&r1)).checked_add(r10).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 40, rt::tick(vm));
                 r36 = match t!(vm, 1, 41, rt::memo_enter(vm, inst, 0)) {
                     Some(v) => v,
-                    None => { t!(vm, 1, 41, rt::depth(vm, depth)); c0(vm, inst, depth + 1, r4.clone(), r34.clone(), r35.clone())? }
+                    None => { t!(vm, 1, 41, rt::depth(vm, depth)); c0(vm, inst, depth + 1, r4.clone(), r34.clone(), Value::Int(r35).clone())? }
                 };
                 t!(vm, 1, 41, rt::tick(vm));
                 { let v = r36.clone(); rt::put(&mut r4, v); }
                 t!(vm, 1, 42, rt::tick(vm));
-                { let v = Value::Int(1); rt::put(&mut r37, v); }
+                r37 = 1;
                 t!(vm, 1, 43, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 44, t!(vm, 1, 44, rt::int(&r7)).checked_add(t!(vm, 1, 44, rt::int(&r37))).ok_or(FaultKind::Overflow))); rt::put(&mut r7, v); }
+                r7 = t!(vm, 1, 44, r7.checked_add(r37).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 44, rt::tick(vm));
                 pc = 8;
                 continue;
@@ -284,11 +284,11 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 1, 45, rt::tick(vm));
                 { let v = t!(vm, 1, 46, rt::load_state(vm, inst, 3)); rt::put(&mut r38, v); }
                 t!(vm, 1, 46, rt::tick(vm));
-                { let v = Value::Int(t!(vm, 1, 47, t!(vm, 1, 47, rt::int(&r38)).checked_add(t!(vm, 1, 47, rt::int(&r2))).ok_or(FaultKind::Overflow))); rt::put(&mut r39, v); }
+                r39 = t!(vm, 1, 47, t!(vm, 1, 47, rt::int(&r38)).checked_add(r2).ok_or(FaultKind::Overflow));
                 t!(vm, 1, 47, rt::tick(vm));
-                { let v = Value::Int(1000003); rt::put(&mut r40, v); }
+                r40 = 1000003;
                 t!(vm, 1, 48, rt::tick(vm));
-                { let v = t!(vm, 1, 49, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &r39, &r40)); rt::put(&mut r41, v); }
+                { let v = t!(vm, 1, 49, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r39), &Value::Int(r40))); rt::put(&mut r41, v); }
                 t!(vm, 1, 49, rt::tick(vm));
                 t!(vm, 1, 50, rt::store_state(vm, inst, 3, r41.clone()));
                 t!(vm, 1, 50, rt::tick(vm));
@@ -296,9 +296,9 @@ fn c1(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<V
                 t!(vm, 1, 51, rt::tick(vm));
                 t!(vm, 1, 52, rt::store_state(vm, inst, 1, r4.clone()));
                 t!(vm, 1, 52, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r42, v); }
+                r42 = 0;
                 t!(vm, 1, 53, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 1, std::mem::take(&mut r42)));
+                return Ok(rt::ret(vm, inst, 1, Value::Int(r42)));
             }
             _ => return Err(rt::at(vm, 1, 0, FaultKind::Internal)),
         }
@@ -311,397 +311,397 @@ fn s1(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Crowd.seeds" (chunk 2).
 fn c2(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
-    let mut r1 = Value::Nil;
-    let mut r2 = Value::Nil;
-    let mut r3 = Value::Nil;
-    let mut r4 = Value::Nil;
-    let mut r5 = Value::Nil;
-    let mut r6 = Value::Nil;
-    let mut r7 = Value::Nil;
-    let mut r8 = Value::Nil;
-    let mut r9 = Value::Nil;
-    let mut r10 = Value::Nil;
-    let mut r11 = Value::Nil;
-    let mut r12 = Value::Nil;
-    let mut r13 = Value::Nil;
-    let mut r14 = Value::Nil;
-    let mut r15 = Value::Nil;
-    let mut r16 = Value::Nil;
-    let mut r17 = Value::Nil;
-    let mut r18 = Value::Nil;
-    let mut r19 = Value::Nil;
-    let mut r20 = Value::Nil;
-    let mut r21 = Value::Nil;
-    let mut r22 = Value::Nil;
-    let mut r23 = Value::Nil;
-    let mut r24 = Value::Nil;
-    let mut r25 = Value::Nil;
-    let mut r26 = Value::Nil;
-    let mut r27 = Value::Nil;
-    let mut r28 = Value::Nil;
-    let mut r29 = Value::Nil;
-    let mut r30 = Value::Nil;
-    let mut r31 = Value::Nil;
-    let mut r32 = Value::Nil;
-    let mut r33 = Value::Nil;
-    let mut r34 = Value::Nil;
-    let mut r35 = Value::Nil;
-    let mut r36 = Value::Nil;
-    let mut r37 = Value::Nil;
-    let mut r38 = Value::Nil;
-    let mut r39 = Value::Nil;
-    let mut r40 = Value::Nil;
-    let mut r41 = Value::Nil;
-    let mut r42 = Value::Nil;
-    let mut r43 = Value::Nil;
-    let mut r44 = Value::Nil;
-    let mut r45 = Value::Nil;
-    let mut r46 = Value::Nil;
-    let mut r47 = Value::Nil;
-    let mut r48 = Value::Nil;
-    let mut r49 = Value::Nil;
-    let mut r50 = Value::Nil;
-    let mut r51 = Value::Nil;
-    let mut r52 = Value::Nil;
-    let mut r53 = Value::Nil;
-    let mut r54 = Value::Nil;
-    let mut r55 = Value::Nil;
-    let mut r56 = Value::Nil;
-    let mut r57 = Value::Nil;
-    let mut r58 = Value::Nil;
-    let mut r59 = Value::Nil;
-    let mut r60 = Value::Nil;
-    let mut r61 = Value::Nil;
-    let mut r62 = Value::Nil;
-    let mut r63 = Value::Nil;
-    let mut r64 = Value::Nil;
-    let mut r65 = Value::Nil;
-    let mut r66 = Value::Nil;
-    let mut r67 = Value::Nil;
-    let mut r68 = Value::Nil;
-    let mut r69 = Value::Nil;
-    let mut r70 = Value::Nil;
-    let mut r71 = Value::Nil;
-    let mut r72 = Value::Nil;
-    let mut r73 = Value::Nil;
-    let mut r74 = Value::Nil;
-    let mut r75 = Value::Nil;
-    let mut r76 = Value::Nil;
-    let mut r77 = Value::Nil;
-    let mut r78 = Value::Nil;
-    let mut r79 = Value::Nil;
-    let mut r80 = Value::Nil;
-    let mut r81 = Value::Nil;
-    let mut r82 = Value::Nil;
-    let mut r83 = Value::Nil;
-    let mut r84 = Value::Nil;
-    let mut r85 = Value::Nil;
-    let mut r86 = Value::Nil;
-    let mut r87 = Value::Nil;
-    let mut r88 = Value::Nil;
-    let mut r89 = Value::Nil;
-    let mut r90 = Value::Nil;
-    let mut r91 = Value::Nil;
-    let mut r92 = Value::Nil;
-    let mut r93 = Value::Nil;
-    let mut r94 = Value::Nil;
-    let mut r95 = Value::Nil;
-    let mut r96 = Value::Nil;
-    let mut r97 = Value::Nil;
-    let mut r98 = Value::Nil;
-    let mut r99 = Value::Nil;
-    let mut r100 = Value::Nil;
-    let mut r101 = Value::Nil;
-    let mut r102 = Value::Nil;
-    let mut r103 = Value::Nil;
-    let mut r104 = Value::Nil;
-    let mut r105 = Value::Nil;
-    let mut r106 = Value::Nil;
-    let mut r107 = Value::Nil;
-    let mut r108 = Value::Nil;
-    let mut r109 = Value::Nil;
-    let mut r110 = Value::Nil;
-    let mut r111 = Value::Nil;
-    let mut r112 = Value::Nil;
-    let mut r113 = Value::Nil;
-    let mut r114 = Value::Nil;
-    let mut r115 = Value::Nil;
-    let mut r116 = Value::Nil;
-    let mut r117 = Value::Nil;
-    let mut r118 = Value::Nil;
-    let mut r119 = Value::Nil;
-    let mut r120 = Value::Nil;
-    let mut r121 = Value::Nil;
-    let mut r122 = Value::Nil;
-    let mut r123 = Value::Nil;
-    let mut r124 = Value::Nil;
-    let mut r125 = Value::Nil;
-    let mut r126 = Value::Nil;
-    let mut r127 = Value::Nil;
+    let mut r0: i64 = 0;
+    let mut r1: i64 = 0;
+    let mut r2: i64 = 0;
+    let mut r3: i64 = 0;
+    let mut r4: i64 = 0;
+    let mut r5: i64 = 0;
+    let mut r6: i64 = 0;
+    let mut r7: i64 = 0;
+    let mut r8: i64 = 0;
+    let mut r9: i64 = 0;
+    let mut r10: i64 = 0;
+    let mut r11: i64 = 0;
+    let mut r12: i64 = 0;
+    let mut r13: i64 = 0;
+    let mut r14: i64 = 0;
+    let mut r15: i64 = 0;
+    let mut r16: i64 = 0;
+    let mut r17: i64 = 0;
+    let mut r18: i64 = 0;
+    let mut r19: i64 = 0;
+    let mut r20: i64 = 0;
+    let mut r21: i64 = 0;
+    let mut r22: i64 = 0;
+    let mut r23: i64 = 0;
+    let mut r24: i64 = 0;
+    let mut r25: i64 = 0;
+    let mut r26: i64 = 0;
+    let mut r27: i64 = 0;
+    let mut r28: i64 = 0;
+    let mut r29: i64 = 0;
+    let mut r30: i64 = 0;
+    let mut r31: i64 = 0;
+    let mut r32: i64 = 0;
+    let mut r33: i64 = 0;
+    let mut r34: i64 = 0;
+    let mut r35: i64 = 0;
+    let mut r36: i64 = 0;
+    let mut r37: i64 = 0;
+    let mut r38: i64 = 0;
+    let mut r39: i64 = 0;
+    let mut r40: i64 = 0;
+    let mut r41: i64 = 0;
+    let mut r42: i64 = 0;
+    let mut r43: i64 = 0;
+    let mut r44: i64 = 0;
+    let mut r45: i64 = 0;
+    let mut r46: i64 = 0;
+    let mut r47: i64 = 0;
+    let mut r48: i64 = 0;
+    let mut r49: i64 = 0;
+    let mut r50: i64 = 0;
+    let mut r51: i64 = 0;
+    let mut r52: i64 = 0;
+    let mut r53: i64 = 0;
+    let mut r54: i64 = 0;
+    let mut r55: i64 = 0;
+    let mut r56: i64 = 0;
+    let mut r57: i64 = 0;
+    let mut r58: i64 = 0;
+    let mut r59: i64 = 0;
+    let mut r60: i64 = 0;
+    let mut r61: i64 = 0;
+    let mut r62: i64 = 0;
+    let mut r63: i64 = 0;
+    let mut r64: i64 = 0;
+    let mut r65: i64 = 0;
+    let mut r66: i64 = 0;
+    let mut r67: i64 = 0;
+    let mut r68: i64 = 0;
+    let mut r69: i64 = 0;
+    let mut r70: i64 = 0;
+    let mut r71: i64 = 0;
+    let mut r72: i64 = 0;
+    let mut r73: i64 = 0;
+    let mut r74: i64 = 0;
+    let mut r75: i64 = 0;
+    let mut r76: i64 = 0;
+    let mut r77: i64 = 0;
+    let mut r78: i64 = 0;
+    let mut r79: i64 = 0;
+    let mut r80: i64 = 0;
+    let mut r81: i64 = 0;
+    let mut r82: i64 = 0;
+    let mut r83: i64 = 0;
+    let mut r84: i64 = 0;
+    let mut r85: i64 = 0;
+    let mut r86: i64 = 0;
+    let mut r87: i64 = 0;
+    let mut r88: i64 = 0;
+    let mut r89: i64 = 0;
+    let mut r90: i64 = 0;
+    let mut r91: i64 = 0;
+    let mut r92: i64 = 0;
+    let mut r93: i64 = 0;
+    let mut r94: i64 = 0;
+    let mut r95: i64 = 0;
+    let mut r96: i64 = 0;
+    let mut r97: i64 = 0;
+    let mut r98: i64 = 0;
+    let mut r99: i64 = 0;
+    let mut r100: i64 = 0;
+    let mut r101: i64 = 0;
+    let mut r102: i64 = 0;
+    let mut r103: i64 = 0;
+    let mut r104: i64 = 0;
+    let mut r105: i64 = 0;
+    let mut r106: i64 = 0;
+    let mut r107: i64 = 0;
+    let mut r108: i64 = 0;
+    let mut r109: i64 = 0;
+    let mut r110: i64 = 0;
+    let mut r111: i64 = 0;
+    let mut r112: i64 = 0;
+    let mut r113: i64 = 0;
+    let mut r114: i64 = 0;
+    let mut r115: i64 = 0;
+    let mut r116: i64 = 0;
+    let mut r117: i64 = 0;
+    let mut r118: i64 = 0;
+    let mut r119: i64 = 0;
+    let mut r120: i64 = 0;
+    let mut r121: i64 = 0;
+    let mut r122: i64 = 0;
+    let mut r123: i64 = 0;
+    let mut r124: i64 = 0;
+    let mut r125: i64 = 0;
+    let mut r126: i64 = 0;
+    let mut r127: i64 = 0;
     let mut r128 = Value::Nil;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 2, 0, rt::tick(vm));
-                { let v = Value::Int(7411); rt::put(&mut r0, v); }
+                r0 = 7411;
                 t!(vm, 2, 1, rt::tick(vm));
-                { let v = Value::Int(9171); rt::put(&mut r1, v); }
+                r1 = 9171;
                 t!(vm, 2, 2, rt::tick(vm));
-                { let v = Value::Int(7629); rt::put(&mut r2, v); }
+                r2 = 7629;
                 t!(vm, 2, 3, rt::tick(vm));
-                { let v = Value::Int(7402); rt::put(&mut r3, v); }
+                r3 = 7402;
                 t!(vm, 2, 4, rt::tick(vm));
-                { let v = Value::Int(8320); rt::put(&mut r4, v); }
+                r4 = 8320;
                 t!(vm, 2, 5, rt::tick(vm));
-                { let v = Value::Int(9623); rt::put(&mut r5, v); }
+                r5 = 9623;
                 t!(vm, 2, 6, rt::tick(vm));
-                { let v = Value::Int(3111); rt::put(&mut r6, v); }
+                r6 = 3111;
                 t!(vm, 2, 7, rt::tick(vm));
-                { let v = Value::Int(3025); rt::put(&mut r7, v); }
+                r7 = 3025;
                 t!(vm, 2, 8, rt::tick(vm));
-                { let v = Value::Int(8387); rt::put(&mut r8, v); }
+                r8 = 8387;
                 t!(vm, 2, 9, rt::tick(vm));
-                { let v = Value::Int(7794); rt::put(&mut r9, v); }
+                r9 = 7794;
                 t!(vm, 2, 10, rt::tick(vm));
-                { let v = Value::Int(3050); rt::put(&mut r10, v); }
+                r10 = 3050;
                 t!(vm, 2, 11, rt::tick(vm));
-                { let v = Value::Int(1542); rt::put(&mut r11, v); }
+                r11 = 1542;
                 t!(vm, 2, 12, rt::tick(vm));
-                { let v = Value::Int(7316); rt::put(&mut r12, v); }
+                r12 = 7316;
                 t!(vm, 2, 13, rt::tick(vm));
-                { let v = Value::Int(4970); rt::put(&mut r13, v); }
+                r13 = 4970;
                 t!(vm, 2, 14, rt::tick(vm));
-                { let v = Value::Int(2323); rt::put(&mut r14, v); }
+                r14 = 2323;
                 t!(vm, 2, 15, rt::tick(vm));
-                { let v = Value::Int(1485); rt::put(&mut r15, v); }
+                r15 = 1485;
                 t!(vm, 2, 16, rt::tick(vm));
-                { let v = Value::Int(8825); rt::put(&mut r16, v); }
+                r16 = 8825;
                 t!(vm, 2, 17, rt::tick(vm));
-                { let v = Value::Int(686); rt::put(&mut r17, v); }
+                r17 = 686;
                 t!(vm, 2, 18, rt::tick(vm));
-                { let v = Value::Int(9755); rt::put(&mut r18, v); }
+                r18 = 9755;
                 t!(vm, 2, 19, rt::tick(vm));
-                { let v = Value::Int(6490); rt::put(&mut r19, v); }
+                r19 = 6490;
                 t!(vm, 2, 20, rt::tick(vm));
-                { let v = Value::Int(7421); rt::put(&mut r20, v); }
+                r20 = 7421;
                 t!(vm, 2, 21, rt::tick(vm));
-                { let v = Value::Int(2580); rt::put(&mut r21, v); }
+                r21 = 2580;
                 t!(vm, 2, 22, rt::tick(vm));
-                { let v = Value::Int(245); rt::put(&mut r22, v); }
+                r22 = 245;
                 t!(vm, 2, 23, rt::tick(vm));
-                { let v = Value::Int(8656); rt::put(&mut r23, v); }
+                r23 = 8656;
                 t!(vm, 2, 24, rt::tick(vm));
-                { let v = Value::Int(1034); rt::put(&mut r24, v); }
+                r24 = 1034;
                 t!(vm, 2, 25, rt::tick(vm));
-                { let v = Value::Int(975); rt::put(&mut r25, v); }
+                r25 = 975;
                 t!(vm, 2, 26, rt::tick(vm));
-                { let v = Value::Int(584); rt::put(&mut r26, v); }
+                r26 = 584;
                 t!(vm, 2, 27, rt::tick(vm));
-                { let v = Value::Int(3116); rt::put(&mut r27, v); }
+                r27 = 3116;
                 t!(vm, 2, 28, rt::tick(vm));
-                { let v = Value::Int(3963); rt::put(&mut r28, v); }
+                r28 = 3963;
                 t!(vm, 2, 29, rt::tick(vm));
-                { let v = Value::Int(9824); rt::put(&mut r29, v); }
+                r29 = 9824;
                 t!(vm, 2, 30, rt::tick(vm));
-                { let v = Value::Int(492); rt::put(&mut r30, v); }
+                r30 = 492;
                 t!(vm, 2, 31, rt::tick(vm));
-                { let v = Value::Int(7601); rt::put(&mut r31, v); }
+                r31 = 7601;
                 t!(vm, 2, 32, rt::tick(vm));
-                { let v = Value::Int(5345); rt::put(&mut r32, v); }
+                r32 = 5345;
                 t!(vm, 2, 33, rt::tick(vm));
-                { let v = Value::Int(7217); rt::put(&mut r33, v); }
+                r33 = 7217;
                 t!(vm, 2, 34, rt::tick(vm));
-                { let v = Value::Int(9682); rt::put(&mut r34, v); }
+                r34 = 9682;
                 t!(vm, 2, 35, rt::tick(vm));
-                { let v = Value::Int(3200); rt::put(&mut r35, v); }
+                r35 = 3200;
                 t!(vm, 2, 36, rt::tick(vm));
-                { let v = Value::Int(8505); rt::put(&mut r36, v); }
+                r36 = 8505;
                 t!(vm, 2, 37, rt::tick(vm));
-                { let v = Value::Int(3828); rt::put(&mut r37, v); }
+                r37 = 3828;
                 t!(vm, 2, 38, rt::tick(vm));
-                { let v = Value::Int(4819); rt::put(&mut r38, v); }
+                r38 = 4819;
                 t!(vm, 2, 39, rt::tick(vm));
-                { let v = Value::Int(8188); rt::put(&mut r39, v); }
+                r39 = 8188;
                 t!(vm, 2, 40, rt::tick(vm));
-                { let v = Value::Int(75); rt::put(&mut r40, v); }
+                r40 = 75;
                 t!(vm, 2, 41, rt::tick(vm));
-                { let v = Value::Int(1392); rt::put(&mut r41, v); }
+                r41 = 1392;
                 t!(vm, 2, 42, rt::tick(vm));
-                { let v = Value::Int(7492); rt::put(&mut r42, v); }
+                r42 = 7492;
                 t!(vm, 2, 43, rt::tick(vm));
-                { let v = Value::Int(4557); rt::put(&mut r43, v); }
+                r43 = 4557;
                 t!(vm, 2, 44, rt::tick(vm));
-                { let v = Value::Int(6664); rt::put(&mut r44, v); }
+                r44 = 6664;
                 t!(vm, 2, 45, rt::tick(vm));
-                { let v = Value::Int(9031); rt::put(&mut r45, v); }
+                r45 = 9031;
                 t!(vm, 2, 46, rt::tick(vm));
-                { let v = Value::Int(1363); rt::put(&mut r46, v); }
+                r46 = 1363;
                 t!(vm, 2, 47, rt::tick(vm));
-                { let v = Value::Int(4161); rt::put(&mut r47, v); }
+                r47 = 4161;
                 t!(vm, 2, 48, rt::tick(vm));
-                { let v = Value::Int(5165); rt::put(&mut r48, v); }
+                r48 = 5165;
                 t!(vm, 2, 49, rt::tick(vm));
-                { let v = Value::Int(3762); rt::put(&mut r49, v); }
+                r49 = 3762;
                 t!(vm, 2, 50, rt::tick(vm));
-                { let v = Value::Int(8403); rt::put(&mut r50, v); }
+                r50 = 8403;
                 t!(vm, 2, 51, rt::tick(vm));
-                { let v = Value::Int(4735); rt::put(&mut r51, v); }
+                r51 = 4735;
                 t!(vm, 2, 52, rt::tick(vm));
-                { let v = Value::Int(487); rt::put(&mut r52, v); }
+                r52 = 487;
                 t!(vm, 2, 53, rt::tick(vm));
-                { let v = Value::Int(1150); rt::put(&mut r53, v); }
+                r53 = 1150;
                 t!(vm, 2, 54, rt::tick(vm));
-                { let v = Value::Int(9226); rt::put(&mut r54, v); }
+                r54 = 9226;
                 t!(vm, 2, 55, rt::tick(vm));
-                { let v = Value::Int(1768); rt::put(&mut r55, v); }
+                r55 = 1768;
                 t!(vm, 2, 56, rt::tick(vm));
-                { let v = Value::Int(6560); rt::put(&mut r56, v); }
+                r56 = 6560;
                 t!(vm, 2, 57, rt::tick(vm));
-                { let v = Value::Int(1766); rt::put(&mut r57, v); }
+                r57 = 1766;
                 t!(vm, 2, 58, rt::tick(vm));
-                { let v = Value::Int(4766); rt::put(&mut r58, v); }
+                r58 = 4766;
                 t!(vm, 2, 59, rt::tick(vm));
-                { let v = Value::Int(6332); rt::put(&mut r59, v); }
+                r59 = 6332;
                 t!(vm, 2, 60, rt::tick(vm));
-                { let v = Value::Int(1094); rt::put(&mut r60, v); }
+                r60 = 1094;
                 t!(vm, 2, 61, rt::tick(vm));
-                { let v = Value::Int(276); rt::put(&mut r61, v); }
+                r61 = 276;
                 t!(vm, 2, 62, rt::tick(vm));
-                { let v = Value::Int(8); rt::put(&mut r62, v); }
+                r62 = 8;
                 t!(vm, 2, 63, rt::tick(vm));
-                { let v = Value::Int(3498); rt::put(&mut r63, v); }
+                r63 = 3498;
                 t!(vm, 2, 64, rt::tick(vm));
-                { let v = Value::Int(3436); rt::put(&mut r64, v); }
+                r64 = 3436;
                 t!(vm, 2, 65, rt::tick(vm));
-                { let v = Value::Int(857); rt::put(&mut r65, v); }
+                r65 = 857;
                 t!(vm, 2, 66, rt::tick(vm));
-                { let v = Value::Int(7700); rt::put(&mut r66, v); }
+                r66 = 7700;
                 t!(vm, 2, 67, rt::tick(vm));
-                { let v = Value::Int(6151); rt::put(&mut r67, v); }
+                r67 = 6151;
                 t!(vm, 2, 68, rt::tick(vm));
-                { let v = Value::Int(6511); rt::put(&mut r68, v); }
+                r68 = 6511;
                 t!(vm, 2, 69, rt::tick(vm));
-                { let v = Value::Int(6877); rt::put(&mut r69, v); }
+                r69 = 6877;
                 t!(vm, 2, 70, rt::tick(vm));
-                { let v = Value::Int(1196); rt::put(&mut r70, v); }
+                r70 = 1196;
                 t!(vm, 2, 71, rt::tick(vm));
-                { let v = Value::Int(9277); rt::put(&mut r71, v); }
+                r71 = 9277;
                 t!(vm, 2, 72, rt::tick(vm));
-                { let v = Value::Int(3252); rt::put(&mut r72, v); }
+                r72 = 3252;
                 t!(vm, 2, 73, rt::tick(vm));
-                { let v = Value::Int(4420); rt::put(&mut r73, v); }
+                r73 = 4420;
                 t!(vm, 2, 74, rt::tick(vm));
-                { let v = Value::Int(5519); rt::put(&mut r74, v); }
+                r74 = 5519;
                 t!(vm, 2, 75, rt::tick(vm));
-                { let v = Value::Int(1427); rt::put(&mut r75, v); }
+                r75 = 1427;
                 t!(vm, 2, 76, rt::tick(vm));
-                { let v = Value::Int(5098); rt::put(&mut r76, v); }
+                r76 = 5098;
                 t!(vm, 2, 77, rt::tick(vm));
-                { let v = Value::Int(5449); rt::put(&mut r77, v); }
+                r77 = 5449;
                 t!(vm, 2, 78, rt::tick(vm));
-                { let v = Value::Int(248); rt::put(&mut r78, v); }
+                r78 = 248;
                 t!(vm, 2, 79, rt::tick(vm));
-                { let v = Value::Int(6718); rt::put(&mut r79, v); }
+                r79 = 6718;
                 t!(vm, 2, 80, rt::tick(vm));
-                { let v = Value::Int(1933); rt::put(&mut r80, v); }
+                r80 = 1933;
                 t!(vm, 2, 81, rt::tick(vm));
-                { let v = Value::Int(2205); rt::put(&mut r81, v); }
+                r81 = 2205;
                 t!(vm, 2, 82, rt::tick(vm));
-                { let v = Value::Int(4036); rt::put(&mut r82, v); }
+                r82 = 4036;
                 t!(vm, 2, 83, rt::tick(vm));
-                { let v = Value::Int(1655); rt::put(&mut r83, v); }
+                r83 = 1655;
                 t!(vm, 2, 84, rt::tick(vm));
-                { let v = Value::Int(179); rt::put(&mut r84, v); }
+                r84 = 179;
                 t!(vm, 2, 85, rt::tick(vm));
-                { let v = Value::Int(981); rt::put(&mut r85, v); }
+                r85 = 981;
                 t!(vm, 2, 86, rt::tick(vm));
-                { let v = Value::Int(7617); rt::put(&mut r86, v); }
+                r86 = 7617;
                 t!(vm, 2, 87, rt::tick(vm));
-                { let v = Value::Int(7976); rt::put(&mut r87, v); }
+                r87 = 7976;
                 t!(vm, 2, 88, rt::tick(vm));
-                { let v = Value::Int(2911); rt::put(&mut r88, v); }
+                r88 = 2911;
                 t!(vm, 2, 89, rt::tick(vm));
-                { let v = Value::Int(9163); rt::put(&mut r89, v); }
+                r89 = 9163;
                 t!(vm, 2, 90, rt::tick(vm));
-                { let v = Value::Int(3086); rt::put(&mut r90, v); }
+                r90 = 3086;
                 t!(vm, 2, 91, rt::tick(vm));
-                { let v = Value::Int(7330); rt::put(&mut r91, v); }
+                r91 = 7330;
                 t!(vm, 2, 92, rt::tick(vm));
-                { let v = Value::Int(8337); rt::put(&mut r92, v); }
+                r92 = 8337;
                 t!(vm, 2, 93, rt::tick(vm));
-                { let v = Value::Int(3124); rt::put(&mut r93, v); }
+                r93 = 3124;
                 t!(vm, 2, 94, rt::tick(vm));
-                { let v = Value::Int(2145); rt::put(&mut r94, v); }
+                r94 = 2145;
                 t!(vm, 2, 95, rt::tick(vm));
-                { let v = Value::Int(6868); rt::put(&mut r95, v); }
+                r95 = 6868;
                 t!(vm, 2, 96, rt::tick(vm));
-                { let v = Value::Int(6287); rt::put(&mut r96, v); }
+                r96 = 6287;
                 t!(vm, 2, 97, rt::tick(vm));
-                { let v = Value::Int(1908); rt::put(&mut r97, v); }
+                r97 = 1908;
                 t!(vm, 2, 98, rt::tick(vm));
-                { let v = Value::Int(6469); rt::put(&mut r98, v); }
+                r98 = 6469;
                 t!(vm, 2, 99, rt::tick(vm));
-                { let v = Value::Int(6893); rt::put(&mut r99, v); }
+                r99 = 6893;
                 t!(vm, 2, 100, rt::tick(vm));
-                { let v = Value::Int(3487); rt::put(&mut r100, v); }
+                r100 = 3487;
                 t!(vm, 2, 101, rt::tick(vm));
-                { let v = Value::Int(7); rt::put(&mut r101, v); }
+                r101 = 7;
                 t!(vm, 2, 102, rt::tick(vm));
-                { let v = Value::Int(4420); rt::put(&mut r102, v); }
+                r102 = 4420;
                 t!(vm, 2, 103, rt::tick(vm));
-                { let v = Value::Int(9711); rt::put(&mut r103, v); }
+                r103 = 9711;
                 t!(vm, 2, 104, rt::tick(vm));
-                { let v = Value::Int(4983); rt::put(&mut r104, v); }
+                r104 = 4983;
                 t!(vm, 2, 105, rt::tick(vm));
-                { let v = Value::Int(321); rt::put(&mut r105, v); }
+                r105 = 321;
                 t!(vm, 2, 106, rt::tick(vm));
-                { let v = Value::Int(3452); rt::put(&mut r106, v); }
+                r106 = 3452;
                 t!(vm, 2, 107, rt::tick(vm));
-                { let v = Value::Int(3068); rt::put(&mut r107, v); }
+                r107 = 3068;
                 t!(vm, 2, 108, rt::tick(vm));
-                { let v = Value::Int(6459); rt::put(&mut r108, v); }
+                r108 = 6459;
                 t!(vm, 2, 109, rt::tick(vm));
-                { let v = Value::Int(9863); rt::put(&mut r109, v); }
+                r109 = 9863;
                 t!(vm, 2, 110, rt::tick(vm));
-                { let v = Value::Int(9452); rt::put(&mut r110, v); }
+                r110 = 9452;
                 t!(vm, 2, 111, rt::tick(vm));
-                { let v = Value::Int(1643); rt::put(&mut r111, v); }
+                r111 = 1643;
                 t!(vm, 2, 112, rt::tick(vm));
-                { let v = Value::Int(689); rt::put(&mut r112, v); }
+                r112 = 689;
                 t!(vm, 2, 113, rt::tick(vm));
-                { let v = Value::Int(2397); rt::put(&mut r113, v); }
+                r113 = 2397;
                 t!(vm, 2, 114, rt::tick(vm));
-                { let v = Value::Int(3493); rt::put(&mut r114, v); }
+                r114 = 3493;
                 t!(vm, 2, 115, rt::tick(vm));
-                { let v = Value::Int(7234); rt::put(&mut r115, v); }
+                r115 = 7234;
                 t!(vm, 2, 116, rt::tick(vm));
-                { let v = Value::Int(4231); rt::put(&mut r116, v); }
+                r116 = 4231;
                 t!(vm, 2, 117, rt::tick(vm));
-                { let v = Value::Int(156); rt::put(&mut r117, v); }
+                r117 = 156;
                 t!(vm, 2, 118, rt::tick(vm));
-                { let v = Value::Int(5389); rt::put(&mut r118, v); }
+                r118 = 5389;
                 t!(vm, 2, 119, rt::tick(vm));
-                { let v = Value::Int(4854); rt::put(&mut r119, v); }
+                r119 = 4854;
                 t!(vm, 2, 120, rt::tick(vm));
-                { let v = Value::Int(6327); rt::put(&mut r120, v); }
+                r120 = 6327;
                 t!(vm, 2, 121, rt::tick(vm));
-                { let v = Value::Int(1202); rt::put(&mut r121, v); }
+                r121 = 1202;
                 t!(vm, 2, 122, rt::tick(vm));
-                { let v = Value::Int(1217); rt::put(&mut r122, v); }
+                r122 = 1217;
                 t!(vm, 2, 123, rt::tick(vm));
-                { let v = Value::Int(1476); rt::put(&mut r123, v); }
+                r123 = 1476;
                 t!(vm, 2, 124, rt::tick(vm));
-                { let v = Value::Int(3419); rt::put(&mut r124, v); }
+                r124 = 3419;
                 t!(vm, 2, 125, rt::tick(vm));
-                { let v = Value::Int(9547); rt::put(&mut r125, v); }
+                r125 = 9547;
                 t!(vm, 2, 126, rt::tick(vm));
-                { let v = Value::Int(3981); rt::put(&mut r126, v); }
+                r126 = 3981;
                 t!(vm, 2, 127, rt::tick(vm));
-                { let v = Value::Int(254); rt::put(&mut r127, v); }
+                r127 = 254;
                 t!(vm, 2, 128, rt::tick(vm));
-                { let v = t!(vm, 2, 129, rt::list(vm, vec![r0.clone(), r1.clone(), r2.clone(), r3.clone(), r4.clone(), r5.clone(), r6.clone(), r7.clone(), r8.clone(), r9.clone(), r10.clone(), r11.clone(), r12.clone(), r13.clone(), r14.clone(), r15.clone(), r16.clone(), r17.clone(), r18.clone(), r19.clone(), r20.clone(), r21.clone(), r22.clone(), r23.clone(), r24.clone(), r25.clone(), r26.clone(), r27.clone(), r28.clone(), r29.clone(), r30.clone(), r31.clone(), r32.clone(), r33.clone(), r34.clone(), r35.clone(), r36.clone(), r37.clone(), r38.clone(), r39.clone(), r40.clone(), r41.clone(), r42.clone(), r43.clone(), r44.clone(), r45.clone(), r46.clone(), r47.clone(), r48.clone(), r49.clone(), r50.clone(), r51.clone(), r52.clone(), r53.clone(), r54.clone(), r55.clone(), r56.clone(), r57.clone(), r58.clone(), r59.clone(), r60.clone(), r61.clone(), r62.clone(), r63.clone(), r64.clone(), r65.clone(), r66.clone(), r67.clone(), r68.clone(), r69.clone(), r70.clone(), r71.clone(), r72.clone(), r73.clone(), r74.clone(), r75.clone(), r76.clone(), r77.clone(), r78.clone(), r79.clone(), r80.clone(), r81.clone(), r82.clone(), r83.clone(), r84.clone(), r85.clone(), r86.clone(), r87.clone(), r88.clone(), r89.clone(), r90.clone(), r91.clone(), r92.clone(), r93.clone(), r94.clone(), r95.clone(), r96.clone(), r97.clone(), r98.clone(), r99.clone(), r100.clone(), r101.clone(), r102.clone(), r103.clone(), r104.clone(), r105.clone(), r106.clone(), r107.clone(), r108.clone(), r109.clone(), r110.clone(), r111.clone(), r112.clone(), r113.clone(), r114.clone(), r115.clone(), r116.clone(), r117.clone(), r118.clone(), r119.clone(), r120.clone(), r121.clone(), r122.clone(), r123.clone(), r124.clone(), r125.clone(), r126.clone(), r127.clone()])); rt::put(&mut r128, v); }
+                { let v = t!(vm, 2, 129, rt::list(vm, vec![Value::Int(r0).clone(), Value::Int(r1).clone(), Value::Int(r2).clone(), Value::Int(r3).clone(), Value::Int(r4).clone(), Value::Int(r5).clone(), Value::Int(r6).clone(), Value::Int(r7).clone(), Value::Int(r8).clone(), Value::Int(r9).clone(), Value::Int(r10).clone(), Value::Int(r11).clone(), Value::Int(r12).clone(), Value::Int(r13).clone(), Value::Int(r14).clone(), Value::Int(r15).clone(), Value::Int(r16).clone(), Value::Int(r17).clone(), Value::Int(r18).clone(), Value::Int(r19).clone(), Value::Int(r20).clone(), Value::Int(r21).clone(), Value::Int(r22).clone(), Value::Int(r23).clone(), Value::Int(r24).clone(), Value::Int(r25).clone(), Value::Int(r26).clone(), Value::Int(r27).clone(), Value::Int(r28).clone(), Value::Int(r29).clone(), Value::Int(r30).clone(), Value::Int(r31).clone(), Value::Int(r32).clone(), Value::Int(r33).clone(), Value::Int(r34).clone(), Value::Int(r35).clone(), Value::Int(r36).clone(), Value::Int(r37).clone(), Value::Int(r38).clone(), Value::Int(r39).clone(), Value::Int(r40).clone(), Value::Int(r41).clone(), Value::Int(r42).clone(), Value::Int(r43).clone(), Value::Int(r44).clone(), Value::Int(r45).clone(), Value::Int(r46).clone(), Value::Int(r47).clone(), Value::Int(r48).clone(), Value::Int(r49).clone(), Value::Int(r50).clone(), Value::Int(r51).clone(), Value::Int(r52).clone(), Value::Int(r53).clone(), Value::Int(r54).clone(), Value::Int(r55).clone(), Value::Int(r56).clone(), Value::Int(r57).clone(), Value::Int(r58).clone(), Value::Int(r59).clone(), Value::Int(r60).clone(), Value::Int(r61).clone(), Value::Int(r62).clone(), Value::Int(r63).clone(), Value::Int(r64).clone(), Value::Int(r65).clone(), Value::Int(r66).clone(), Value::Int(r67).clone(), Value::Int(r68).clone(), Value::Int(r69).clone(), Value::Int(r70).clone(), Value::Int(r71).clone(), Value::Int(r72).clone(), Value::Int(r73).clone(), Value::Int(r74).clone(), Value::Int(r75).clone(), Value::Int(r76).clone(), Value::Int(r77).clone(), Value::Int(r78).clone(), Value::Int(r79).clone(), Value::Int(r80).clone(), Value::Int(r81).clone(), Value::Int(r82).clone(), Value::Int(r83).clone(), Value::Int(r84).clone(), Value::Int(r85).clone(), Value::Int(r86).clone(), Value::Int(r87).clone(), Value::Int(r88).clone(), Value::Int(r89).clone(), Value::Int(r90).clone(), Value::Int(r91).clone(), Value::Int(r92).clone(), Value::Int(r93).clone(), Value::Int(r94).clone(), Value::Int(r95).clone(), Value::Int(r96).clone(), Value::Int(r97).clone(), Value::Int(r98).clone(), Value::Int(r99).clone(), Value::Int(r100).clone(), Value::Int(r101).clone(), Value::Int(r102).clone(), Value::Int(r103).clone(), Value::Int(r104).clone(), Value::Int(r105).clone(), Value::Int(r106).clone(), Value::Int(r107).clone(), Value::Int(r108).clone(), Value::Int(r109).clone(), Value::Int(r110).clone(), Value::Int(r111).clone(), Value::Int(r112).clone(), Value::Int(r113).clone(), Value::Int(r114).clone(), Value::Int(r115).clone(), Value::Int(r116).clone(), Value::Int(r117).clone(), Value::Int(r118).clone(), Value::Int(r119).clone(), Value::Int(r120).clone(), Value::Int(r121).clone(), Value::Int(r122).clone(), Value::Int(r123).clone(), Value::Int(r124).clone(), Value::Int(r125).clone(), Value::Int(r126).clone(), Value::Int(r127).clone()])); rt::put(&mut r128, v); }
                 t!(vm, 2, 129, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 2, std::mem::take(&mut r128)));
             }
@@ -716,22 +716,22 @@ fn s2(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Crowd.lead" (chunk 3).
 fn c3(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
-    let mut r1 = Value::Nil;
-    let mut r2 = Value::Nil;
+    let mut r0: f64 = 0.0;
+    let mut r1: f64 = 0.0;
+    let mut r2: i64 = 0;
     let mut r3 = Value::Nil;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 3, 0, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x0)); rt::put(&mut r0, v); }
+                r0 = f64::from_bits(0x0);
                 t!(vm, 3, 1, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x0)); rt::put(&mut r1, v); }
+                r1 = f64::from_bits(0x0);
                 t!(vm, 3, 2, rt::tick(vm));
-                { let v = Value::Int(3); rt::put(&mut r2, v); }
+                r2 = 3;
                 t!(vm, 3, 3, rt::tick(vm));
-                { let v = t!(vm, 3, 4, rt::make(vm, 0, [r0.clone(), r1.clone(), r2.clone()])); rt::put(&mut r3, v); }
+                { let v = t!(vm, 3, 4, rt::make(vm, 0, [Value::Float(r0).clone(), Value::Float(r1).clone(), Value::Int(r2).clone()])); rt::put(&mut r3, v); }
                 t!(vm, 3, 4, rt::tick(vm));
                 return Ok(rt::ret(vm, inst, 3, std::mem::take(&mut r3)));
             }
@@ -746,15 +746,15 @@ fn s3(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Crowd.energy" (chunk 4).
 fn c4(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
+    let mut r0: f64 = 0.0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 4, 0, rt::tick(vm));
-                { let v = Value::Float(f64::from_bits(0x0)); rt::put(&mut r0, v); }
+                r0 = f64::from_bits(0x0);
                 t!(vm, 4, 1, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 4, std::mem::take(&mut r0)));
+                return Ok(rt::ret(vm, inst, 4, Value::Float(r0)));
             }
             _ => return Err(rt::at(vm, 4, 0, FaultKind::Internal)),
         }
@@ -767,15 +767,15 @@ fn s4(vm: &mut Vm, inst: &mut Instance, depth: usize, args: &[Value], caps: &[Va
 
 /// "Crowd.checksum" (chunk 5).
 fn c5(vm: &mut Vm, inst: &mut Instance, depth: usize) -> Result<Value, FaultKind> {
-    let mut r0 = Value::Nil;
+    let mut r0: i64 = 0;
     let mut pc: u32 = 0;
     loop {
         match pc {
             0 => {
                 t!(vm, 5, 0, rt::tick(vm));
-                { let v = Value::Int(0); rt::put(&mut r0, v); }
+                r0 = 0;
                 t!(vm, 5, 1, rt::tick(vm));
-                return Ok(rt::ret(vm, inst, 5, std::mem::take(&mut r0)));
+                return Ok(rt::ret(vm, inst, 5, Value::Int(r0)));
             }
             _ => return Err(rt::at(vm, 5, 0, FaultKind::Internal)),
         }

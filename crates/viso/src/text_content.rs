@@ -50,7 +50,7 @@ mod startup;
 
 use crate::text_worker::{
     ClusterKey, ContentWidths, FaceStyle, FromWorker, LayoutDone, LayoutJob, Rastered, RichShape,
-    SpanStats, TextWorker, ToWorker, bucket, starts_emoji,
+    SpanStats, TextWorker, ToWorker, bucket, pen_step, starts_emoji, subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
 use startup::StartupFiles;
@@ -299,6 +299,9 @@ struct PositionedGlyph {
     paint: u16,
     /// It starts an emoji of the text, and draws from the color atlas.
     emoji: bool,
+    /// The subpixel phase its coverage is rastered at at its own bucket, in
+    /// [`viso_text::SUBPIXEL_PHASES`] steps.
+    phase: u8,
     origin: [f32; 2],
 }
 
@@ -1172,7 +1175,7 @@ impl TextShaper {
                         glyph: glyph.glyph,
                         bucket: glyph.bucket,
                         kind: GlyphImageKind::MaskA8,
-                        phase: 0,
+                        phase: glyph.phase,
                     };
                     // A color glyph the color plane refused draws from coverage,
                     // so both planes are asked.
@@ -1180,6 +1183,7 @@ impl TextShaper {
                         coverage_pages.insert(placement.page);
                     }
                     key.kind = GlyphImageKind::ColorRgba8;
+                    key.phase = 0;
                     if let Some(placement) = self.color_uv.get(&key) {
                         color_pages.insert(placement.page);
                     }
@@ -1262,6 +1266,14 @@ impl TextShaper {
         self.slots.get(&slot).and_then(|entry| entry.bound)
     }
 
+    /// Whether `slot`'s run draws no layout yet and measures from its face's
+    /// average advance.
+    pub(crate) fn is_estimated(&self, slot: ParagraphSlot) -> bool {
+        self.slots
+            .get(&slot)
+            .is_some_and(|entry| entry.drawn.is_none())
+    }
+
     /// Makes `family` the one a text that names none draws with; `true` when
     /// it moved, so that every such text shapes anew.
     pub(crate) fn set_family(&mut self, family: &FontFamily) -> bool {
@@ -1328,6 +1340,8 @@ impl TextShaper {
         mut print: Option<&mut Vec<PrintGlyph>>,
     ) -> PreparedLayout {
         let size = placing.font_size;
+        // Device pixels per em, as the worker reckons its pens.
+        let device = size * placing.dpi;
         let rich = target.rich.as_deref();
         let own = target.own();
         let look_of = |at: u16| {
@@ -1394,6 +1408,9 @@ impl TextShaper {
                 (TextAlign::End, false) | (TextAlign::Start, true) => free,
                 (TextAlign::Center, _) => free / 2.0,
             };
+            // The line starts on a whole device pixel, so a pen's phase is
+            // its place along the line alone.
+            let offset = (offset * placing.dpi).round() / placing.dpi;
             offsets.push(offset);
             let (above, below) = if line.runs.is_empty() {
                 (own_look.top, own_look.bottom)
@@ -1410,6 +1427,7 @@ impl TextShaper {
                 let look = look(run.style);
                 let ground = baseline - look.raise;
                 let mut pen = run.visual_inline_range.0;
+                let phases = subpixel_phases(placing.dpi, look.bucket);
                 let (from, to) = run.logical_range;
                 let own_text = from < to;
                 let printed = print.as_deref().map_or(0, Vec::len);
@@ -1427,6 +1445,7 @@ impl TextShaper {
                         bucket: look.bucket,
                         paint: paint_at(paint, painted),
                         emoji: own_text && starts_emoji(&target.text, cluster),
+                        phase: pen_step((pen + glyph.x_offset) * device, phases).1,
                         origin: [
                             offset + (pen + glyph.x_offset) * size,
                             ground - glyph.y_offset * size,
@@ -1882,18 +1901,11 @@ impl TextShaper {
                 // Coverage at the glyph's own bucket draws texel for pixel:
                 // its pen steps to a whole device pixel plus a subpixel phase
                 // the raster is offset by, its baseline to a whole pixel.
-                let (key, pen) = if key.bucket == glyph.bucket {
-                    let phases = subpixel_phases(dpi_factor, glyph.bucket);
-                    let x = glyph.origin[0] * dpi_factor;
-                    let steps = (x * f32::from(phases)).round();
-                    let whole = (steps / f32::from(phases)).floor();
-                    let phase = (steps - whole * f32::from(phases)) as u8
-                        * (viso_text::SUBPIXEL_PHASES / phases);
-                    let y = (glyph.origin[1] * dpi_factor).round();
-                    (GlyphKey { phase, ..key }, Some([whole, y]))
-                } else {
-                    (key, None)
-                };
+                let pen = (key.bucket == glyph.bucket).then(|| {
+                    let fraction = f32::from(glyph.phase) / f32::from(viso_text::SUBPIXEL_PHASES);
+                    let whole = (glyph.origin[0] * dpi_factor - fraction).round();
+                    [whole, (glyph.origin[1] * dpi_factor).round()]
+                });
                 let packed = match self.coverage_uv.get(&key) {
                     Some(&cached) => {
                         self.residency
@@ -2191,7 +2203,7 @@ impl TextShaper {
                 glyph: glyph.glyph,
                 bucket: glyph.bucket,
                 kind: GlyphImageKind::MaskA8,
-                phase: 0,
+                phase: glyph.phase,
             };
             if self.coverage_uv.contains_key(&key) {
                 continue;
@@ -2317,6 +2329,7 @@ impl TextShaper {
                 direction: target.direction,
                 full: std::mem::take(&mut entry.full),
                 px: entry.placing.font_size * entry.placing.dpi,
+                dpi: entry.placing.dpi,
                 // A node with nothing drawn yet shows a hole until it lands.
                 priority: if entry.drawn.is_none() {
                     Priority::CriticalVisible
@@ -3181,18 +3194,6 @@ fn is_wide(c: char) -> bool {
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
 
-/// The subpixel phases a coverage glyph of `ppem` device pixels steps its
-/// pen by: a quarter pixel on a low-density display at a small size, where a
-/// whole-pixel step shows in the spacing; whole pixels on a dense one. Only
-/// a build that rasterizes can make a phase its pages did not bake.
-fn subpixel_phases(dpi: f32, ppem: u16) -> u8 {
-    if cfg!(feature = "rasterizer") && dpi < 2.0 && ppem < 20 {
-        viso_text::SUBPIXEL_PHASES
-    } else {
-        1
-    }
-}
-
 fn empty_content(request: &TextRequest, shaped_at_width: Option<f32>) -> Content {
     Content::Text {
         glyphs: Vec::new(),
@@ -3355,7 +3356,7 @@ mod tests {
                 glyph: glyph.glyph,
                 bucket: glyph.bucket,
                 kind: GlyphImageKind::MaskA8,
-                phase: 0,
+                phase: glyph.phase,
             })
             .collect()
     }
@@ -5057,9 +5058,10 @@ mod tests {
             assert_eq!(width_use, WidthUse::Any, "it reads its box");
             assert_eq!(unbounded, left, "a box as wide as the line");
             let (_, _, _, _, boxed) = laid(&mut shaper, &mut gpu, &aligned, Some(200.0));
+            // The line starts on a whole device pixel.
             let expected = left + (200.0 - natural.x) * share;
             assert!(
-                (boxed - expected).abs() < 0.01,
+                (boxed - expected).abs() <= 0.5,
                 "{align:?}: {boxed} vs {expected}"
             );
         }
@@ -5137,8 +5139,9 @@ mod tests {
             "{natural:?} {scaled:?}"
         );
         assert_eq!(scaled.y, 60.0);
+        // Each line starts on a whole device pixel.
         assert!(
-            (scaled_center - 100.0 - 2.0 * (center - 100.0)).abs() < 1.0,
+            (scaled_center - 100.0 - 2.0 * (center - 100.0)).abs() <= 1.5,
             "still centered in the box: {center} -> {scaled_center}"
         );
     }
