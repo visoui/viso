@@ -151,6 +151,12 @@ pub(crate) struct Shown {
 
 /// Starts a session on this thread: forgets what an earlier one asked.
 pub(crate) fn begin() {
+    end();
+}
+
+/// Ends the session on this thread: forgets what it asked and the loop it
+/// kicked.
+pub(crate) fn end() {
     ASKED.with(|asked| *asked.borrow_mut() = Asked::default());
 }
 

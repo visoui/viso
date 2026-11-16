@@ -217,6 +217,24 @@ pub fn submit_in(lane: Lane, job: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Drops the interactive and background jobs no worker has taken yet: a run
+/// that ended wants none of their results. A job a worker runs runs on,
+/// and scope jobs stay, their scope waiting on them.
+pub(crate) fn discard_queued() {
+    let Some(pool) = POOL.get() else {
+        return;
+    };
+    let dropped = {
+        let mut queues = lock(&pool.queues);
+        (
+            std::mem::take(&mut queues.interactive),
+            std::mem::take(&mut queues.background),
+        )
+    };
+    // The jobs' captures are dropped outside the lock.
+    drop(dropped);
+}
+
 /// Whether jobs wait for the loop thread to run them: a pool with no threads
 /// holding work.
 pub fn inline_pending() -> bool {

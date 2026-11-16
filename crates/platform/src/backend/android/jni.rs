@@ -4,17 +4,19 @@
 //! natives run on the UI thread and only translate their arguments into
 //! [`Msg`]s for the loop thread, except for the two handshakes the activity
 //! must wait on: a surface being destroyed and the activity finishing.
-//! [`nativeStart`](native_start) runs the app's `main` on the loop thread the
-//! first time an activity is created; later activities (after a recreation)
-//! only replace the activity the loop calls back into.
+//! [`nativeStart`](native_start) runs the app's `main` on a fresh loop thread
+//! when no run goes on: at the first launch, and at a launch into a process
+//! an earlier run left reusable. An activity recreated while a run goes on
+//! only replaces the activity the loop calls back into.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::{BufRead, BufReader};
 use std::os::fd::FromRawFd;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use jni_sys::{
     JNI_ERR, JNI_OK, JNI_VERSION_1_6, JNIEnv, JNINativeMethod, JavaVM, jboolean, jbyteArray,
@@ -62,6 +64,7 @@ struct Methods {
     host_view: Global<jmethodID>,
     start_gamepads: Global<jmethodID>,
     rumble_gamepad: Global<jmethodID>,
+    report_drawn: Global<jmethodID>,
 }
 
 struct Java {
@@ -76,7 +79,8 @@ struct Java {
 
 static JAVA: OnceLock<Java> = OnceLock::new();
 
-/// The launch parameters `nativeStart` received.
+/// The launch parameters of the run going on, from the `nativeStart` that
+/// started it.
 pub(super) struct Launch {
     pub density: f64,
     pub appearance: i32,
@@ -84,14 +88,28 @@ pub(super) struct Launch {
     pub locale: String,
     /// The launch intent's string extras, by name.
     pub vars: Vec<(String, String)>,
+    /// Which run of the process it is, from 1: a first is a cold start,
+    /// a later one a warm start.
+    pub run: u32,
+    /// When its activity started it.
+    pub started: Instant,
 }
 
-static LAUNCH: OnceLock<Launch> = OnceLock::new();
+static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
 
-pub(super) fn launch_parameters() -> &'static Launch {
-    LAUNCH
-        .get()
-        .expect("the loop thread starts after nativeStart")
+/// The runs the process has started.
+static RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// The loop thread of the run going on, or of the run that ended last.
+static LOOP_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `f` of the launch parameters of the run going on, once one started.
+pub(super) fn with_launch<R>(f: impl FnOnce(&Launch) -> R) -> Option<R> {
+    lock(&LAUNCH).as_ref().map(f)
 }
 
 /// The calling thread's `JNIEnv`, if it is attached to the VM.
@@ -273,12 +291,14 @@ unsafe fn read_strings(env: *mut JNIEnv, array: jobjectArray) -> Vec<String> {
 
 /// The launch intent's string extra `name`.
 pub(crate) fn launch_var(name: &str) -> Option<String> {
-    LAUNCH
-        .get()?
-        .vars
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, value)| value.clone())
+    with_launch(|launch| {
+        launch
+            .vars
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.clone())
+    })
+    .flatten()
 }
 
 pub(super) fn set_soft_keyboard(show: bool) {
@@ -518,6 +538,21 @@ pub(super) fn finish() {
     call_void(|m| m.finish, &[]);
 }
 
+/// The run drew its first frame: logs how long after its activity started
+/// that was, and whether the run is the process's first (a cold start) or a
+/// later one (warm), and tells the activity it is fully drawn, which the
+/// system times from the launch intent (`Fully drawn` in logcat).
+pub(super) fn report_drawn() {
+    if let Some((run, took)) = with_launch(|l| (l.run, l.started.elapsed())) {
+        let start = if run > 1 { "warm" } else { "cold" };
+        log_info(&format!(
+            "first frame {:.1} ms after the activity started ({start} start, run {run})",
+            took.as_secs_f64() * 1e3
+        ));
+    }
+    call_void(|m| m.report_drawn, &[]);
+}
+
 /// Asks the activity to report the gamepads.
 pub(super) fn start_gamepads() {
     call_void(|m| m.start_gamepads, &[]);
@@ -621,8 +656,14 @@ pub(super) fn exit(code: c_int) -> ! {
     unsafe { libc::_exit(code) }
 }
 
-/// Route stdout and stderr to logcat, so panics and prints are visible.
+/// Route stdout and stderr to logcat, so panics and prints are visible:
+/// once for the process, whatever runs it hosts.
 fn redirect_output_to_logcat() {
+    static REDIRECTED: Once = Once::new();
+    REDIRECTED.call_once(redirect_output);
+}
+
+fn redirect_output() {
     let mut fds = [0 as c_int; 2];
     // SAFETY: `pipe` fills `fds`; `dup2` replaces descriptors 1 and 2,
     // which the process owns, with the pipe's write end.
@@ -660,9 +701,18 @@ fn redirect_output_to_logcat() {
 
 /// Write a warning to logcat directly (usable before the redirect).
 pub(super) fn log_warning(text: &str) {
+    log(ndk::ANDROID_LOG_WARN, text);
+}
+
+/// Write a line of information to logcat directly.
+fn log_info(text: &str) {
+    log(ndk::ANDROID_LOG_INFO, text);
+}
+
+fn log(priority: c_int, text: &str) {
     if let Ok(text) = CString::new(text) {
         // SAFETY: both strings are NUL-terminated and live for the call.
-        unsafe { ndk::__android_log_write(ndk::ANDROID_LOG_WARN, c"viso".as_ptr(), text.as_ptr()) };
+        unsafe { ndk::__android_log_write(priority, c"viso".as_ptr(), text.as_ptr()) };
     }
 }
 
@@ -716,6 +766,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
             host_view: method(c"hostView", c"()Landroid/view/View;"),
             start_gamepads: method(c"startGamepads", c"()V"),
             rumble_gamepad: method(c"rumbleGamepad", c"(IFFI)Z"),
+            report_drawn: method(c"reportDrawn", c"()V"),
         };
         if !check(env) {
             return JNI_ERR;
@@ -872,6 +923,7 @@ extern "system" fn native_start(
     extras: jobjectArray,
 ) {
     let Some(java) = JAVA.get() else { return };
+    let started = Instant::now();
     // SAFETY: `locale` is a live string or null.
     let locale = unsafe { read_string(env, locale) }.unwrap_or_default();
     // SAFETY: `extras` is a live `String[]` of names and values, or null.
@@ -890,45 +942,61 @@ extern "system" fn native_start(
     }
     // SAFETY: as above; `activity` is a live `Context`.
     unsafe { set_application_context(env, java, activity) };
-    let first = LAUNCH
-        .set(Launch {
+    let recreated = vec![
+        Msg::Config {
             density: f64::from(density),
             appearance,
             font_scale,
             locale: locale.clone(),
-            vars,
-        })
-        .is_ok();
-    if !first {
-        send(Msg::Config {
-            density: f64::from(density),
-            appearance,
-            font_scale,
-            locale,
-        });
-        send(Msg::Recreated);
+        },
+        Msg::Recreated,
+    ];
+    if super::continue_run(recreated) {
         return;
     }
+    // No run goes on: this activity starts one, in a process an earlier run
+    // may have left. That run's thread has only its last calls to make; it
+    // is joined so none of them overlaps the new run.
+    if let Some(ended) = lock(&LOOP_THREAD).take() {
+        let _ = ended.join();
+    }
+    let run = RUNS.fetch_add(1, Ordering::AcqRel) + 1;
+    *lock(&LAUNCH) = Some(Launch {
+        density: f64::from(density),
+        appearance,
+        font_scale,
+        locale,
+        vars,
+        run,
+        started,
+    });
     redirect_output_to_logcat();
-    let spawned = std::thread::Builder::new()
+    match std::thread::Builder::new()
         .name("viso-main".into())
         .stack_size(8 << 20)
-        .spawn(super::loop_thread);
-    if spawned.is_err() {
-        log_warning("could not start the app thread");
+        .spawn(super::loop_thread)
+    {
+        Ok(thread) => *lock(&LOOP_THREAD) = Some(thread),
+        Err(_) => log_warning("could not start the app thread"),
     }
 }
 
 /// The app ends with its activity: the loop closes the window, `main`
 /// returns and tears down (the GPU device, the persisted state, the JNI
-/// attachment), and only then the process ends, without the exit handlers
-/// that would race a thread still tearing down. Never returns.
+/// attachment, the framework's per-run state). When the run left the
+/// process reusable, the process stays for the next launch, a warm start.
+/// Otherwise, or when `main` does not return in time, the process ends here,
+/// without the exit handlers that would race a thread still tearing down,
+/// and this does not return.
 extern "system" fn native_destroy(_env: *mut JNIEnv, _class: jclass) {
     send_and_wait(Msg::Destroy, Duration::from_secs(2));
     if !super::wait_done(Duration::from_secs(3)) {
         log_warning("the app did not finish its teardown in time");
+        exit(0);
     }
-    exit(0);
+    if !super::reusable() {
+        exit(0);
+    }
 }
 
 /// `activity` is destroyed: the slot lets it go now, not at the next start,

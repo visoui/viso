@@ -118,6 +118,12 @@ pub trait Application: Sized + 'static {
 /// exists — CI, tests), builds an `AppDriver` that bridges the runtime's
 /// UI-agnostic [`viso_runtime::FrameDriver`] to the user's [`Application`] and
 /// its [`AppCx`], and runs the scheduler until the last window closes.
+///
+/// When it returns, the run has reset what the framework keeps per run on
+/// its thread and in the process, so `run` may be called again in the same
+/// process and starts as the first call did; on Android the next launch of a
+/// finished app runs in the same process this way (a warm start). What the
+/// app keeps in its own statics stays.
 pub fn run<A: Application>() {
     // `viso run` executes a new build once before restarting on it, for the
     // OS to check the executable while the old app runs on.
@@ -131,6 +137,7 @@ pub fn run<A: Application>() {
     #[cfg(feature = "headless")]
     {
         crate::headless::run::<A>();
+        end_run();
         return;
     }
     // A page's DOM is the browser's: no window opens and no frame runs.
@@ -164,7 +171,40 @@ pub fn run<A: Application>() {
     #[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
     Scheduler::new(platform_app, driver).run_detached();
     #[cfg(not(target_arch = "wasm32"))]
-    Scheduler::new(platform_app, driver).run();
+    run_to_end(Scheduler::new(platform_app, driver));
+}
+
+/// Pumps `scheduler` until the last window closes, drops it with its
+/// driver, and ends the run.
+pub(crate) fn run_to_end<D: viso_runtime::FrameDriver, C: viso_runtime::FrameClock>(
+    scheduler: Scheduler<D, C>,
+) {
+    scheduler.run();
+    end_run();
+}
+
+/// Ends a run once its driver is gone (its windows' persisted states made
+/// durable, its devices and worker threads dropped): forgets what the
+/// framework keeps for a run on the loop thread and in the process, so the
+/// next run starts as the first did, and tells the platform the process
+/// may host it.
+///
+/// Kept across runs, as what they hold is the same for every run of the
+/// app: the process's caches of immutable data (natives registries, decoded
+/// embedded modules, shaders, system font lists), the worker pool and the
+/// timer thread, unique-id counters, the memory budget, and the platform's
+/// process-wide handles (the Android VM and Application context, the logcat
+/// redirect).
+pub(crate) fn end_run() {
+    crate::persist::report();
+    viso_view::end_run();
+    crate::places::install(None);
+    crate::shell::end();
+    crate::paged::end_run();
+    crate::profile::end_run();
+    viso_widgets::end_run();
+    viso_ui::end_run();
+    viso_platform::run_ended();
 }
 
 /// The version of Viso the app is built with, as its package names it.

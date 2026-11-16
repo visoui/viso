@@ -51,7 +51,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * The native library is named by the {@code dev.viso.lib_name} meta-data of
  * the activity (default {@code main}). It runs the app's {@code main} on a
  * thread of its own once {@link #nativeStart} is called, and keeps running
- * across activity instances until the activity finishes.
+ * across activity instances until the activity finishes. A finished app
+ * whose run left the process reusable keeps the process: the next launch
+ * runs {@code main} again in it, a warm start.
  */
 public class VisoActivity extends Activity
         implements SurfaceHolder.Callback2, InputManager.InputDeviceListener {
@@ -385,10 +387,14 @@ public class VisoActivity extends Activity
         // already taken its place.
         nativeActivityGone(this);
         if (isFinishing()) {
-            // The app ends with its activity: the loop stops, `main` tears
-            // down, and the process ends from native code once it has, so the
-            // next launch starts `main` afresh. Does not return.
+            // The app ends with its activity: the loop stops and `main` tears
+            // down. A run that left the process reusable returns here, and
+            // the next launch starts `main` afresh in this process; otherwise
+            // the process ends from native code and this does not return.
             nativeDestroy();
+            // What a recreation keeps belongs to the run that ended.
+            fullscreen = false;
+            gamepads = false;
         }
     }
 
@@ -807,6 +813,11 @@ public class VisoActivity extends Activity
         runOnUiThread(this::finish);
     }
 
+    /** The run drew its first frame: the system logs the launch's time to it. */
+    void reportDrawn() {
+        runOnUiThread(this::reportFullyDrawn);
+    }
+
     /** The view assistive technologies read the app's semantics through. */
     View hostView() {
         return view;
@@ -817,7 +828,10 @@ public class VisoActivity extends Activity
     static native void nativeStart(VisoActivity activity, float density, int appearance,
             float fontScale, String locale, String[] launchExtras);
 
-    /** Stops the loop and, once the app has torn down, the process; never returns. */
+    /**
+     * Stops the loop and waits until the app has torn down; ends the process
+     * unless the run left it reusable, and then does not return.
+     */
     static native void nativeDestroy();
 
     static native void nativeActivityGone(VisoActivity activity);

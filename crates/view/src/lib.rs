@@ -110,6 +110,27 @@ pub use values::{__mount_values, mount_values};
 pub use viso_behavior::{Fault, Module, Value};
 pub use viso_ui::shader::__per_backend;
 pub use widget::{RustWidget, WidgetEvents, WidgetImpl, check_widgets};
+/// Forgets what the app installed on this thread and what its views queued,
+/// so a later run on the thread starts as the first did: the persistence
+/// store (dropped here, which makes the writes it still holds durable), the
+/// clipboard, appearance and timers, the persist reports, session faults and
+/// view mounts nobody took, the development session's settings, and the
+/// sessions' leave to open devices.
+pub fn end_run() {
+    install_persistence(None);
+    drop(take_persist_reports());
+    install_clipboard(None);
+    install_appearance(None);
+    install_timers(None);
+    drop(take_session_faults());
+    session::end_run();
+    source_edit::open(false);
+    #[cfg(feature = "inspect")]
+    take_mounts(&mut Vec::new());
+    #[cfg(not(target_family = "wasm"))]
+    drop(close_tick_capture());
+}
+
 /// The stores a view's `@persist` states persist through.
 pub mod persist {
     #[cfg(not(target_family = "wasm"))]

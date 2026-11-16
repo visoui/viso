@@ -166,6 +166,11 @@ thread_local! {
     static TIPS: RefCell<Tips> = RefCell::default();
 }
 
+/// Forgets which tooltip showed and whether the next shows at once.
+pub(crate) fn end_run() {
+    TIPS.with(|t| *t.borrow_mut() = Tips::default());
+}
+
 type Shared = Rc<OnceCell<Rc<TipState>>>;
 
 fn with(shared: &Shared, f: impl FnOnce(&Rc<TipState>)) {

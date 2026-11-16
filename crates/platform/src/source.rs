@@ -372,6 +372,16 @@ mod imp {
     }
 }
 
+/// Adds the process's watch set, once one is open, to the calling thread's
+/// looper: each run's loop thread has a looper of its own, and the set made
+/// in an earlier run must wake this one.
+#[cfg(target_os = "android")]
+pub(crate) fn attach_to_loop() {
+    if let Some(fd) = imp::set_fd() {
+        android::attach(fd);
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use std::ffi::{c_int, c_void};

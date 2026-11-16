@@ -295,6 +295,13 @@ pub fn allow_session_devices() {
     DEVICES.set(true);
 }
 
+/// Takes back the leave [`allow_session_devices`] gave and the history
+/// [`keep_session_history`] asked for, as a thread starts without them.
+pub(crate) fn end_run() {
+    DEVICES.set(false);
+    HISTORY.with(|kept| kept.set(None));
+}
+
 /// Whether a session starting on this thread may open the app's devices.
 pub fn session_devices_allowed() -> bool {
     DEVICES.get()

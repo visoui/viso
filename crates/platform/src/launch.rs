@@ -26,6 +26,16 @@ pub fn launch_var(name: &str) -> Option<String> {
     }
 }
 
+/// Tells the platform the app's run has ended and left the process as it
+/// found it: the framework reset what it keeps per run, so a later launch
+/// may run in this process as the first did. On Android, finishing the
+/// activity then keeps the process, and the next launch is a warm start;
+/// elsewhere nothing changes.
+pub fn run_ended() {
+    #[cfg(target_os = "android")]
+    crate::backend::android::run_ended();
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

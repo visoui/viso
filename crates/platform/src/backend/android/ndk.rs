@@ -39,6 +39,7 @@ pub(super) type PostFrameCallback64 =
 unsafe extern "C" {
     pub(super) fn ALooper_prepare(opts: c_int) -> *mut ALooper;
     pub(super) fn ALooper_acquire(looper: *mut ALooper);
+    pub(super) fn ALooper_release(looper: *mut ALooper);
     pub(super) fn ALooper_wake(looper: *mut ALooper);
     pub(super) fn ALooper_pollOnce(
         timeout_millis: c_int,

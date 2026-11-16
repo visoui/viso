@@ -118,6 +118,18 @@ pub mod wheel;
 pub mod window;
 pub mod work;
 
+/// Forgets what this thread's run queued and numbered, so a later run on it
+/// starts as the first did: arenas are numbered from the first again, the
+/// state call sites queued for a development session are dropped, and so
+/// are the jobs no worker has taken yet.
+#[doc(hidden)]
+pub fn end_run() {
+    node::restart_owners();
+    #[cfg(feature = "hot-reload")]
+    state_origin::forget();
+    work::discard_queued();
+}
+
 pub use animation::{
     AnimationEnd, AnimationEndHandler, AnimationId, CubicBezier, Curve, Easing, Keyframe,
     Keyframes, LookTransition, LookValue, Pace, PlayDirection, ReducedMotion, Repeat, Spring,

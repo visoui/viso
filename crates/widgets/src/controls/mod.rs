@@ -43,7 +43,7 @@ mod text_input;
 mod time_picker;
 mod toast;
 mod toggle;
-mod tooltip;
+pub(crate) mod tooltip;
 
 pub use adaptive_navigation::{
     AdaptiveNavigation, AdaptiveNavigationStyle, DestinationHandle, NavigationLayout,

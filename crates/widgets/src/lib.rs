@@ -39,6 +39,13 @@ pub mod swipe_row;
 pub mod text;
 pub mod video;
 
+/// Forgets what the widgets keep on this thread between builds, so a later
+/// run on it starts as the first did.
+#[doc(hidden)]
+pub fn end_run() {
+    controls::tooltip::end_run();
+}
+
 pub use avatar::{Avatar, avatar};
 pub use badge::{Badge, badge, dot_badge};
 pub use camera_view::{CameraView, camera_view};

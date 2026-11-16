@@ -34,6 +34,12 @@ pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>) {
     SITES.with(|sites| out.append(&mut sites.borrow_mut()));
 }
 
+/// Drops what this thread queued and nobody took.
+pub(crate) fn forget() {
+    ALLOCATED.with(|cells| cells.borrow_mut().clear());
+    SITES.with(|sites| sites.borrow_mut().clear());
+}
+
 /// Queues the cell `id` under `key`.
 pub(crate) fn allocated(id: StateId, key: StateKey) {
     ALLOCATED.with(|cells| cells.borrow_mut().push((id, key)));

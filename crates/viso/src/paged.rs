@@ -394,6 +394,13 @@ pub(crate) fn launch(waker: LoopWaker) {
     ASKED.with(|asked| asked.borrow_mut().waker = Some(waker));
 }
 
+/// Forgets the captures asked for and not taken, the marks a build left,
+/// and the loop to kick.
+pub(crate) fn end_run() {
+    ASKED.with(|asked| *asked.borrow_mut() = Asked::default());
+    MARKS.with(|marks| *marks.borrow_mut() = Marks::default());
+}
+
 /// The captures asked for since the last call.
 pub(crate) fn take_asked() -> Vec<Box<dyn Job>> {
     ASKED.with(|asked| std::mem::take(&mut asked.borrow_mut().jobs))

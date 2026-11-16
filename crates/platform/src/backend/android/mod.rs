@@ -3,9 +3,10 @@
 //! The process is started by `dev.viso.VisoActivity` (`crates/platform/
 //! android/java`), which loads the app's shared library. The activity's UI
 //! thread only forwards: every callback becomes a [`Msg`] in a process-wide
-//! inbox and wakes the loop thread's `ALooper`. The loop thread is spawned on
-//! the first `nativeStart`, attaches to the VM and calls the app's `main`, so
-//! [`PlatformApp::run`] owns its loop like on the desktop:
+//! inbox and wakes the loop thread's `ALooper`. A loop thread is spawned by
+//! the `nativeStart` that finds no run going on, attaches to the VM and calls
+//! the app's `main`, so [`PlatformApp::run`] owns its loop like on the
+//! desktop:
 //! - frames come from `AChoreographer`, posted only while a redraw is pending
 //!   and a surface exists; [`ControlFlow::Poll`] asks for one, so a frame the
 //!   runtime holds pending is beaten even when nothing else asked;
@@ -21,6 +22,13 @@
 //! activity finishes the loop delivers `CloseRequested` and `WindowClosed`
 //! and returns from `run`; when the app's `main` returns first, the activity
 //! is finished for it.
+//!
+//! A run is the life of one loop thread, from `main`'s call to its return.
+//! When the run said it left the process as it found it ([`run_ended`]),
+//! the process outlives the activity, and the next launch starts a fresh
+//! loop thread and `main` in it: a warm start. Its thread-locals are the new
+//! thread's, and the inbox, the launch parameters and the activity slot are
+//! set afresh.
 
 mod access;
 mod clipboard;
@@ -34,7 +42,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_long, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -228,7 +236,10 @@ struct Inbox {
     /// finished.
     issued: u64,
     handled: u64,
-    /// The loop thread has ended; nothing will read the inbox again.
+    /// A run has started in the process.
+    started: bool,
+    /// The run's loop thread has ended; nothing reads the inbox until the
+    /// next run starts.
     done: bool,
 }
 
@@ -237,9 +248,14 @@ static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
     looper: None,
     issued: 0,
     handled: 0,
+    started: false,
     done: false,
 });
 static HANDLED: Condvar = Condvar::new();
+
+/// The run that ended last left the process as it found it, so the process
+/// may outlive the activity and host the next run.
+static REUSABLE: AtomicBool = AtomicBool::new(false);
 
 fn inbox() -> MutexGuard<'static, Inbox> {
     INBOX.lock().unwrap_or_else(|e| e.into_inner())
@@ -291,6 +307,40 @@ pub(super) fn wait_done(timeout: Duration) -> bool {
     inbox.done
 }
 
+/// Queue `recreated`, what a recreated activity tells the run going on,
+/// and say `true`; or, with no run going on, ready the inbox for a fresh one
+/// and say `false`. One decision under the inbox's lock, so a run that ends
+/// meanwhile is either handed the messages (and drops them) or not counted.
+pub(super) fn continue_run(recreated: Vec<Msg>) -> bool {
+    let mut inbox = inbox();
+    if inbox.started && !inbox.done {
+        inbox
+            .msgs
+            .extend(recreated.into_iter().map(|msg| (msg, None)));
+        wake(&inbox);
+        return true;
+    }
+    inbox.started = true;
+    inbox.done = false;
+    inbox.msgs.clear();
+    inbox.looper = None;
+    inbox.handled = inbox.issued;
+    REUSABLE.store(false, Ordering::Release);
+    DROP_ANSWER.store(0, Ordering::Release);
+    false
+}
+
+/// The app's run ended, leaving the process as it found it: finishing the
+/// activity keeps the process for the next launch.
+pub(crate) fn run_ended() {
+    REUSABLE.store(true, Ordering::Release);
+}
+
+/// Whether the run that ended last left the process reusable.
+pub(super) fn reusable() -> bool {
+    REUSABLE.load(Ordering::Acquire)
+}
+
 fn receive() -> Option<(Msg, Option<u64>)> {
     inbox().msgs.pop_front()
 }
@@ -330,12 +380,13 @@ fn find_main() -> Option<Main> {
     }
 }
 
-/// The body of the loop thread `nativeStart` spawns.
+/// The body of the loop thread of one run, which `nativeStart` spawns.
 pub(super) fn loop_thread() {
+    let mut looper = ptr::null_mut();
     if jni::attach_current_thread(c"viso-main") {
         // SAFETY: this thread has no looper yet; the one prepared here is
-        // acquired so the inbox may keep a pointer to it for the process.
-        let looper = unsafe {
+        // acquired so the inbox may keep a pointer to it until the run ends.
+        looper = unsafe {
             let looper = ndk::ALooper_prepare(ndk::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
             ndk::ALooper_acquire(looper);
             looper
@@ -346,6 +397,8 @@ pub(super) fn loop_thread() {
             inbox.looper = Some(Looper(looper));
             wake(&inbox);
         }
+        // The descriptors tasks wait on wake this run's looper.
+        crate::source::attach_to_loop();
         match find_main() {
             Some(main) => {
                 let argv: [*const c_char; 2] = [c"viso".as_ptr(), ptr::null()];
@@ -366,6 +419,7 @@ pub(super) fn loop_thread() {
     let leftover = {
         let mut inbox = inbox();
         inbox.done = true;
+        inbox.looper = None;
         HANDLED.notify_all();
         std::mem::take(&mut inbox.msgs)
     };
@@ -373,6 +427,21 @@ pub(super) fn loop_thread() {
     drop(leftover);
     if !LOOP.with(|l| l.finishing.get()) {
         jni::finish();
+    }
+    // What the loop state holds of the VM and the window goes while the
+    // thread is still attached, not with the thread-locals after it.
+    LOOP.with(|l| {
+        drop(l.access.borrow_mut().take());
+        drop(l.arrival.borrow_mut().take());
+        drop(l.surface.borrow_mut().take());
+        drop(l.retired.borrow_mut().take());
+        l.events.borrow_mut().clear();
+        l.looper.set(ptr::null_mut());
+    });
+    if !looper.is_null() {
+        // SAFETY: the reference acquired above; no other thread reaches the
+        // looper once the inbox let go of it.
+        unsafe { ndk::ALooper_release(looper) };
     }
     jni::detach_current_thread();
 }
@@ -431,6 +500,8 @@ struct Loop {
     /// The gamepads the activity reports, once asked for.
     pads: RefCell<crate::gamepad::android::Feed>,
     pads_started: Cell<bool>,
+    /// The run has drawn its first frame.
+    drawn: Cell<bool>,
 }
 
 /// The app's last answer to a drag from another app, for the UI thread: 0
@@ -489,6 +560,7 @@ thread_local! {
         early_urls: RefCell::new(Vec::new()),
         pads: RefCell::new(crate::gamepad::android::Feed::default()),
         pads_started: Cell::new(false),
+        drawn: Cell::new(false),
     };
 }
 
@@ -1084,7 +1156,11 @@ fn deliver(
         RawEvent::PasteRequested { window, reply } => Some(After::Paste(*window, reply.clone())),
         _ => None,
     };
+    let redraw = matches!(event, RawEvent::RedrawRequested { .. });
     let flow = handler.handle(app, event);
+    if redraw && !LOOP.with(|l| l.drawn.replace(true)) {
+        jni::report_drawn();
+    }
     match after {
         Some(After::Copy(reply)) => {
             if let Some(data) = reply.take() {
@@ -1138,7 +1214,16 @@ impl AndroidApp {
                 "AndroidApp must be created on the thread VisoActivity starts".into(),
             ));
         }
-        let launch = jni::launch_parameters();
+        let Some((density, appearance, font_scale, locale)) = jni::with_launch(|launch| {
+            (
+                launch.density,
+                launch.appearance,
+                launch.font_scale,
+                locale::bcp47(&launch.locale),
+            )
+        }) else {
+            return Err(PlatformError::Backend("no activity started the app".into()));
+        };
         // SAFETY: this thread has a looper, which the choreographer
         // requires. `dlsym` looks up an optional libandroid entry point
         // (API 29) whose signature `PostFrameCallback64` matches the NDK
@@ -1157,10 +1242,9 @@ impl AndroidApp {
         LOOP.with(|l| {
             l.choreographer.set(choreographer);
             l.post_frame64.set(post64);
-            l.density.set(launch.density);
-            l.appearance
-                .set(appearance_of(launch.appearance, launch.font_scale));
-            *l.locale.borrow_mut() = locale::bcp47(&launch.locale);
+            l.density.set(density);
+            l.appearance.set(appearance_of(appearance, font_scale));
+            *l.locale.borrow_mut() = locale;
         });
         Ok(Self { window: None })
     }

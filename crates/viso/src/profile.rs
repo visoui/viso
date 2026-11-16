@@ -12,7 +12,11 @@ use viso_view::profile::Span;
 #[cfg(feature = "hot-reload")]
 pub(crate) use live::Batch;
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
-pub(crate) use live::{Profiler, time};
+pub(crate) use live::{Profiler, end_run, time};
+
+/// Nothing to forget: the build captures nothing.
+#[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+pub(crate) fn end_run() {}
 
 /// Times nothing: the build has no tool to capture for.
 #[cfg(not(any(feature = "hot-reload", feature = "headless")))]
@@ -79,6 +83,12 @@ mod live {
     pub(crate) struct Timer {
         span: Span,
         started: Option<Instant>,
+    }
+
+    /// Ends the capture a run left running on this thread, and its spans.
+    pub(crate) fn end_run() {
+        ORIGIN.with(|o| o.set(None));
+        SPANS.with(|s| s.set([None; Span::COUNT]));
     }
 
     /// Times what the returned guard lives for as `span` of the frame being
