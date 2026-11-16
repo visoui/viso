@@ -1,4 +1,18 @@
-const fault = (m) => new Error("viso: " + m);
+// A fault of the page's script, with the stable code the Rust VM reports
+// for it.
+const fault = (m, code = "E7105") => {
+  const e = new Error("viso " + code + ": " + m);
+  e.code = code;
+  return e;
+};
+// The Rust VM's budget for one run of the script from the page:
+// instructions, nested calls and bytes allocated, each a fault with the
+// VM's code past its limit. The outermost call starts a fresh one, as does
+// a task going on after an await.
+const BUDGET = { fuel: 1 << 24, depth: 256, memory: 64 << 20 };
+let fuel = BUDGET.fuel;
+let depth = 0;
+let memory = BUDGET.memory;
 const LIM = {
   i8: [-128n, 127n], i16: [-32768n, 32767n], i32: [-2147483648n, 2147483647n],
   i64: [-(2n ** 63n), 2n ** 63n - 1n], u8: [0n, 255n], u16: [0n, 65535n],
@@ -22,9 +36,26 @@ const rec = (f) => ({ t: 0, f });
 const bool = (b) => (b ? 1n : 0n);
 const truth = (v) => v !== null && v !== 0n;
 const $ = {
+  enter() {
+    if (depth++ === 0) {
+      fuel = BUDGET.fuel;
+      memory = BUDGET.memory;
+    } else if (depth > BUDGET.depth) {
+      throw fault("calls nest deeper than " + BUDGET.depth, "E7101");
+    }
+  },
+  leave() {
+    depth--;
+  },
+  f(n) {
+    if ((fuel -= n) < 0) throw fault("the instruction budget ran out", "E7101");
+  },
+  mem(n) {
+    if ((memory -= n) < 0) throw fault("the memory budget ran out", "E7102");
+  },
   ck(t, v) {
     const l = LIM[t];
-    if (v < l[0] || v > l[1]) throw fault("an integer overflowed");
+    if (v < l[0] || v > l[1]) throw fault("an integer overflowed", "E7103");
     return t === "u64" ? BigInt.asIntN(64, v) : v;
   },
   wr(t, v) {
@@ -34,16 +65,16 @@ const $ = {
   },
   u: (v) => BigInt.asUintN(64, v),
   div(a, b) {
-    if (b === 0n) throw fault("a division by zero");
+    if (b === 0n) throw fault("a division by zero", "E7103");
     return a / b;
   },
   rem(t, a, b) {
-    if (b === 0n) throw fault("a division by zero");
+    if (b === 0n) throw fault("a division by zero", "E7103");
     $.ck(t, a / b);
     return a % b;
   },
   sh(t, b) {
-    if (b < 0n || b >= BigInt(BITS[t])) throw fault("a shift out of range");
+    if (b < 0n || b >= BigInt(BITS[t])) throw fault("a shift out of range", "E7103");
     return b;
   },
   sat(t, x) {
@@ -65,7 +96,7 @@ const $ = {
   },
   tag: (v) => (typeof v === "bigint" ? v : BigInt(v.t)),
   ix(l, i) {
-    if (i < 0n || i >= BigInt(l.length)) throw fault("an index out of bounds");
+    if (i < 0n || i >= BigInt(l.length)) throw fault("an index out of bounds", "E7104");
     return Number(i);
   },
   at: (l, i) => l[$.ix(l, i)],
@@ -75,7 +106,7 @@ const $ = {
     return c;
   },
   insert(l, i, v) {
-    if (i < 0n || i > BigInt(l.length)) throw fault("an index out of bounds");
+    if (i < 0n || i > BigInt(l.length)) throw fault("an index out of bounds", "E7104");
     const c = l.slice();
     c.splice(Number(i), 0, v);
     return c;

@@ -362,6 +362,25 @@ pub(super) struct Lower<'v, 'e, 'a> {
     over: bool,
 }
 
+/// An element [`Lower::open_node`] opened, which its children are lowered
+/// into before it closes.
+struct Opened {
+    el: Element,
+    mark: Option<usize>,
+    /// What the content held before the element, put back as it closes.
+    siblings: Vec<Piece>,
+    /// How the element places its children; `None` for an element whose
+    /// children are left out.
+    child_parent: Option<Parent>,
+    /// The role each child takes, and which of them is the selected one.
+    item_role: Option<Role>,
+    selected: Option<i64>,
+    kind: ControlKind,
+    /// The walk's flags before the element, put back as it closes.
+    segmented: bool,
+    stretch: bool,
+}
+
 impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
     pub(super) fn new(
         vb: Option<&'v ViewBehavior>,
@@ -482,6 +501,21 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     eval.apart.insert(id);
                 }
             }
+        }
+        // Evaluation past the budget is reported once, at the entry that
+        // went past it.
+        let over = self.eval.as_deref().and_then(|eval| eval.over.clone());
+        if let Some((entry, limit)) = over {
+            let at = self.site(entry).unwrap_or(TextRange::empty(0.into()));
+            self.need(
+                Need::Budget,
+                at,
+                format!("the exported view's evaluation would {limit} here"),
+                vec![
+                    "compute less as the page opens, or let the page's script compute it"
+                        .to_owned(),
+                ],
+            );
         }
     }
 
@@ -604,9 +638,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         self.nesting -= 1;
     }
 
-    /// [`node`](Self::node) within the budget.
+    /// What lowering `node` within the budget writes before its children:
+    /// `None` when it lowers none. Apart from the walk over the children,
+    /// so its frame is not on the stack while they are lowered.
     #[allow(clippy::too_many_arguments)]
-    fn lower_node(
+    #[inline(never)]
+    fn open_node(
         &mut self,
         node: &UiNode,
         parent: Parent,
@@ -614,7 +651,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         depth: u32,
         templated: bool,
         out: &mut Content,
-    ) {
+    ) -> Option<Box<Opened>> {
         let key = self.key;
         self.key += 1;
         self.claim(node.instance, out);
@@ -642,7 +679,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 for child in &node.children {
                     self.skip(child);
                 }
-                return;
+                return None;
             }
             (NodeKind::Component, _) | (_, ControlKind::Router | ControlKind::Rust) => {
                 self.need(
@@ -669,7 +706,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 for child in &node.children {
                     self.skip(child);
                 }
-                return;
+                return None;
             }
             _ => {}
         }
@@ -1003,21 +1040,53 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             &mut self.stretch,
             node.kind == NodeKind::Flex && node.style.align == Some(Align::Stretch),
         );
-        match child_parent.filter(|_| island.is_none()) {
+        Some(Box::new(Opened {
+            el,
+            mark,
+            siblings,
+            child_parent: child_parent.filter(|_| island.is_none()),
+            item_role,
+            selected,
+            kind,
+            segmented,
+            stretch,
+        }))
+    }
+
+    /// [`node`](Self::node) within the budget: its element opened, its
+    /// children lowered into it, and it closed. Only this small frame is on
+    /// the stack for each level the children nest.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_node(
+        &mut self,
+        node: &UiNode,
+        parent: Parent,
+        item: Option<(Role, Option<bool>)>,
+        depth: u32,
+        templated: bool,
+        out: &mut Content,
+    ) {
+        let Some(open) = self.open_node(node, parent, item, depth, templated, out) else {
+            return;
+        };
+        match open.child_parent {
             Some(child) => {
                 let mut index = 0i64;
                 for item in &node.children {
-                    let item_of = item_role.map(|role| (role, selected.map(|s| s == index)));
+                    let selected = open.selected;
+                    let item_of = open
+                        .item_role
+                        .map(|role| (role, selected.map(|s| s == index)));
                     match item {
                         UiItem::Node(n) => {
                             self.summary = index == 0 && node.type_name == "Disclosure";
-                            self.away =
-                                kind == ControlKind::Pages && selected.is_some_and(|s| s != index);
+                            self.away = open.kind == ControlKind::Pages
+                                && selected.is_some_and(|s| s != index);
                             self.node(n, child, item_of, depth, templated, out);
                             index += 1;
                         }
                         region => {
-                            let item_of = item_role.map(|role| (role, None));
+                            let item_of = open.item_role.map(|role| (role, None));
                             self.region(region, child, item_of, depth, out);
                         }
                     }
@@ -1029,6 +1098,21 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
             }
         }
+        self.close_node(open, out);
+    }
+
+    /// Closes the element [`open_node`](Self::open_node) opened, its
+    /// children lowered.
+    #[inline(never)]
+    fn close_node(&mut self, open: Box<Opened>, out: &mut Content) {
+        let Opened {
+            el,
+            mark,
+            siblings,
+            segmented,
+            stretch,
+            ..
+        } = *open;
         self.stretch = stretch;
         self.segmented = segmented;
         let children = std::mem::replace(&mut out.nodes, siblings);

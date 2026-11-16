@@ -49,6 +49,15 @@ pub(super) struct Eval<'a> {
     /// The instances the renderer runs apart from the page: an island's
     /// component and the components in it.
     pub(super) apart: std::collections::BTreeSet<u32>,
+    /// What evaluation may run and make.
+    budget: super::ExportBudget,
+    /// Instructions run so far.
+    spent: u64,
+    /// Bytes made so far.
+    made: usize,
+    /// The entry whose evaluation went past the budget, and which limit:
+    /// every evaluation after it faults.
+    pub(super) over: Option<(u32, String)>,
 }
 
 impl<'a> Eval<'a> {
@@ -115,6 +124,10 @@ impl<'a> Eval<'a> {
             picks_locale: false,
             props: false,
             apart: Default::default(),
+            budget: super::ExportBudget::default(),
+            spent: 0,
+            made: 0,
+            over: None,
         })
     }
 
@@ -207,10 +220,40 @@ impl<'a> Eval<'a> {
     }
 
     /// The value `entry` evaluates to now, with `args` as its region bindings.
+    /// Past the [`ExportBudget`](super::ExportBudget), it and every
+    /// evaluation after it fault.
     pub(super) fn value(&mut self, entry: u32, args: &[Value]) -> Result<Value, Fault> {
+        if let Some((_, limit)) = &self.over {
+            return Err(Fault {
+                kind: viso_behavior::FaultKind::InstructionBudget,
+                at: None,
+                message: format!("the export's evaluation would {limit}"),
+            });
+        }
         let chunk = self.func(entry).0;
         let outcome = self.vm.call(&mut self.instance, chunk, args);
         self.instance.clear_dirty();
+        self.spent += self.vm.cost().instructions;
+        if let Ok(outcome) = &outcome {
+            self.made += outcome.value.heap_bytes() as usize;
+        }
+        let limit = if self.spent > self.budget.instructions {
+            Some(format!(
+                "run more than {} instructions",
+                self.budget.instructions
+            ))
+        } else if self.made > self.budget.strings {
+            Some(format!(
+                "make more than {} bytes of values",
+                self.budget.strings
+            ))
+        } else {
+            None
+        };
+        if let Some(limit) = limit {
+            self.over = Some((entry, limit));
+            return self.value(entry, args);
+        }
         outcome.map(|outcome| outcome.value)
     }
 

@@ -48,6 +48,10 @@ pub struct ExportBudget {
     pub depth: u32,
     /// Bytes of markup written.
     pub bytes: usize,
+    /// Instructions the interpreter runs evaluating the view's entries.
+    pub instructions: u64,
+    /// Bytes of the strings, lists and records those evaluations make.
+    pub strings: usize,
 }
 
 impl Default for ExportBudget {
@@ -56,6 +60,8 @@ impl Default for ExportBudget {
             nodes: 200_000,
             depth: 256,
             bytes: 64 << 20,
+            instructions: 1 << 28,
+            strings: 16 << 20,
         }
     }
 }

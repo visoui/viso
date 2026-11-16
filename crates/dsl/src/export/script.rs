@@ -1044,6 +1044,30 @@ impl Dialect<'_> {
     }
 }
 
+/// `code`, the page script of `inst`, charging the bytes the Rust VM charges
+/// for what it allocates; an await leaves the call's depth while it waits.
+fn budget_js(inst: &Inst, code: String) -> String {
+    let words = |n: usize| 16 * n as u64;
+    let bytes = match inst {
+        Inst::Make { fields, .. } => Some(24 + words(fields.len())),
+        Inst::List { items, .. } => Some(16 + words(items.len())),
+        Inst::Closure { captures, .. } => Some(24 + words(captures.len())),
+        Inst::Emit { args, .. } => Some(16 + words(args.len())),
+        Inst::Start { args, .. } => Some(64 + words(args.len())),
+        _ => None,
+    };
+    let code = match (bytes, inst) {
+        (Some(n), _) => format!("$.mem({n}); {code}"),
+        (None, Inst::Concat { dst, .. }) => format!("{code} $.mem(16 + r{}.length);", dst.0),
+        (None, _) => code,
+    };
+    if code.contains("await ") {
+        format!("$.leave(); try {{ {code} }} finally {{ $.enter(); }}")
+    } else {
+        code
+    }
+}
+
 /// Function `id` as a JavaScript function, typed as TypeScript's `any` in
 /// the Solid dialect.
 pub(super) fn function(
@@ -1114,17 +1138,47 @@ pub(super) fn function(
         }
     }
     let branches = !targets.is_empty();
-    let indent = if branches { "    " } else { "  " };
+    // A page's function runs on the Rust VM's budget: each block spends its
+    // instructions as it starts, each call nests one deeper, each allocation
+    // charges the VM's bytes for it. A task leaves its depth while it awaits
+    // and comes back on a fresh budget, as the VM resumes it.
+    let budgeted = !dialect.solid();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(targets.iter().map(|&t| t as usize))
+        .filter(|&t| t < body.insts.len())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let block = |at: usize| {
+        let next = starts.iter().find(|&&s| s > at).copied();
+        next.unwrap_or(body.insts.len()) - at
+    };
+    if budgeted {
+        out.push_str("  $.enter();\n  try {\n");
+    }
+    let indent = match (branches, budgeted) {
+        (true, true) => "      ",
+        (true, false) | (false, true) => "    ",
+        (false, false) => "  ",
+    };
+    let outer = if budgeted { "    " } else { "  " };
     if branches {
-        out.push_str("  let pc = 0;\n  for (;;) switch (pc) {\n  case 0:\n");
+        let _ = write!(
+            out,
+            "{outer}let pc = 0;\n{outer}for (;;) switch (pc) {{\n{outer}case 0:\n"
+        );
     }
     let mut findings = Vec::new();
     for (at, inst) in body.insts.iter().enumerate() {
         if branches && at > 0 && targets.contains(&(at as u32)) {
-            let _ = writeln!(out, "  case {at}:");
+            let _ = writeln!(out, "{outer}case {at}:");
+        }
+        if budgeted && starts.binary_search(&at).is_ok() {
+            let _ = writeln!(out, "{indent}$.f({});", block(at));
         }
         match inst_js(program, inst, dialect, suspends, suspends_here) {
             Ok(code) => {
+                let code = if budgeted { budget_js(inst, code) } else { code };
                 let _ = writeln!(out, "{indent}{code}");
             }
             Err(why) => findings.push(Finding {
@@ -1138,9 +1192,18 @@ pub(super) fn function(
         }
     }
     if branches {
-        out.push_str("  default:\n    throw fault(\"a jump out of the function\");\n  }\n");
+        let _ = write!(
+            out,
+            "{outer}default:\n{outer}  throw fault(\"a jump out of the function\");\n{outer}}}\n"
+        );
     } else if !matches!(body.insts.last(), Some(Inst::Return { .. })) {
-        out.push_str("  throw fault(\"the end of a function that returns\");\n");
+        let _ = writeln!(
+            out,
+            "{outer}throw fault(\"the end of a function that returns\");"
+        );
+    }
+    if budgeted {
+        out.push_str("  } finally {\n    $.leave();\n  }\n");
     }
     out.push_str("}\n");
     if findings.is_empty() {
@@ -1184,11 +1247,31 @@ fn inst_js(
             format!("{} = {value};", r(*dst))
         }
         Inst::Move { dst, src } => format!("{} = {};", r(*dst), r(*src)),
-        Inst::LoadState { dst, slot } if solid => format!("{} = st.get({slot});", r(*dst)),
-        Inst::StoreState { slot, src } if solid => format!("st.set({slot}, {});", r(*src)),
+        Inst::LoadState { dst, slot } | Inst::TakeState { dst, slot } if solid => {
+            format!("{} = st.get({slot});", r(*dst))
+        }
+        Inst::StoreState { slot, src } | Inst::PutState { slot, src } if solid => {
+            format!("st.set({slot}, {});", r(*src))
+        }
         Inst::LoadInput { dst, slot } if solid => format!("{} = st.input({slot});", r(*dst)),
-        Inst::LoadState { dst, slot } => format!("{} = W[{slot}];", r(*dst)),
-        Inst::StoreState { slot, src } => format!("W[{slot}] = {};", r(*src)),
+        Inst::LoadState { dst, slot } | Inst::TakeState { dst, slot } => {
+            format!("{} = W[{slot}];", r(*dst))
+        }
+        Inst::StoreState { slot, src } | Inst::PutState { slot, src } => {
+            format!("W[{slot}] = {};", r(*src))
+        }
+        Inst::ReadState { dst, slot, path } => {
+            let base = if solid {
+                format!("st.get({slot})")
+            } else {
+                format!("W[{slot}]")
+            };
+            let read = path.iter().fold(base, |at, step| match step {
+                PathStep::Field(n) => format!("{at}.f[{n}]"),
+                PathStep::Index(i) => format!("$.at({at}, {})", r(*i)),
+            });
+            format!("{} = {read};", r(*dst))
+        }
         Inst::LoadInput { dst, slot } => format!("{} = I[{slot}];", r(*dst)),
         Inst::Unary { dst, op, src } => {
             let s = r(*src);
@@ -1585,5 +1668,37 @@ mod control_table {
             table,
             "src/export/controls.js is stale: rerun with BLESS=1"
         );
+    }
+}
+
+#[cfg(test)]
+mod value_helpers {
+    /// Every member of the page's `$` helper object is declared once: a
+    /// later key would silently replace an earlier one.
+    #[test]
+    fn the_value_helpers_have_one_member_per_name() {
+        let source = include_str!("values.js");
+        let body = source
+            .split_once("\nconst $ = {\n")
+            .and_then(|(_, rest)| rest.split_once("\n};\n"))
+            .map(|(body, _)| body)
+            .expect("the `$` object");
+        let mut names = std::collections::BTreeSet::new();
+        for line in body.lines() {
+            let Some(member) = line.strip_prefix("  ") else {
+                continue;
+            };
+            if member.starts_with(' ') || member.starts_with('}') || member.starts_with("//") {
+                continue;
+            }
+            let name: String = member
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !name.is_empty() {
+                assert!(names.insert(name.clone()), "`$.{name}` is declared twice");
+            }
+        }
+        assert!(names.contains("mem") && names.contains("m"), "{names:?}");
     }
 }

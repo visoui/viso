@@ -39,6 +39,7 @@ use viso_dsl::view_behavior::{
 };
 use viso_shader::program::Program;
 
+use crate::cache;
 use crate::emit::{Named, aligned_bytes, aligned_file, emit_view, overlay_dependency};
 use crate::package;
 use crate::source_text::SourceText;
@@ -157,8 +158,19 @@ pub fn component(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 }
 
 pub fn view(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let given = input.to_string();
+    let args = syn::parse::<ViewArgs>(input);
+    // A view given Rust inputs is not cached: their tokens keep the spans
+    // rustc reports a type error in them at, which a cached text would lose.
+    let key = match &args {
+        Ok(args) if args.inputs.is_empty() => cache::key("view", &given),
+        _ => None,
+    };
+    if let Some(hit) = key.and_then(cache::lookup) {
+        return hit.into();
+    }
     let expansion = (|| {
-        let ViewArgs { literal, inputs } = syn::parse(input)?;
+        let ViewArgs { literal, inputs } = args?;
         let span = literal.span();
         let root_dir = package::root()?;
         let base = package::invoking_file()
@@ -310,6 +322,9 @@ pub fn view(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             }
         })
     })();
+    if let (Some(key), Ok(tokens)) = (key, &expansion) {
+        cache::store(key, tokens);
+    }
     finish(expansion, true)
 }
 

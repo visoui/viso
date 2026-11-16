@@ -2686,6 +2686,8 @@ fn a_view_nested_past_the_budget_is_refused_where_it_went_past() {
         );
     }
     source += "export component Deep { view { L100 { } } }\n";
+    // Inlining a hundred nested components recurses through the compiler,
+    // which a debug build's default stack does not hold.
     let findings = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || export(&source, true).expect_err("past the budget"))

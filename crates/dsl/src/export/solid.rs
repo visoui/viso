@@ -559,7 +559,8 @@ impl Jsx<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// `el` with its `children` at `depth`. Only this small frame is on the
+    /// stack for each level the elements nest.
     fn element(
         &mut self,
         el: &Element,
@@ -569,6 +570,24 @@ impl Jsx<'_> {
         scope: &[String],
         depth: usize,
     ) {
+        if self.open_element(el, children.is_empty(), wires, scope, depth) {
+            self.pieces(children, content, scope, depth + 1);
+            self.line(depth, &format!("</{}>", el.tag));
+        }
+    }
+
+    /// Writes `el`'s opening tag and text at `depth`: whether it has a body
+    /// its children and closing tag follow.
+    #[allow(clippy::too_many_lines)]
+    #[inline(never)]
+    fn open_element(
+        &mut self,
+        el: &Element,
+        childless: bool,
+        wires: &[Wire],
+        scope: &[String],
+        depth: usize,
+    ) -> bool {
         let mut attrs: Vec<String> = Vec::new();
         let mut class = el.base.to_owned();
         for c in &el.classes {
@@ -899,7 +918,7 @@ impl Jsx<'_> {
         attrs.extend(events);
 
         let open = format!("<{} {}", el.tag, attrs.join(" "));
-        let empty = el.void() || (text.is_none() && children.is_empty());
+        let empty = el.void() || (text.is_none() && childless);
         let one_line = open.len() + depth * 2 < 100;
         let head = |this: &mut Self, close: &str| {
             if one_line {
@@ -914,14 +933,13 @@ impl Jsx<'_> {
         };
         if empty {
             head(self, " />");
-            return;
+            return false;
         }
         head(self, ">");
         if let Some(text) = &text {
             self.line(depth + 1, &format!("{{{text}}}"));
         }
-        self.pieces(children, content, scope, depth + 1);
-        self.line(depth, &format!("</{}>", el.tag));
+        true
     }
 
     fn region(&mut self, index: u32, scope: &[String], depth: usize) {

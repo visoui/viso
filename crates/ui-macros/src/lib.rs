@@ -17,6 +17,7 @@
 //! A compiler-known typed binding never silently falls back to dynamic tracking:
 //! each reactive read becomes a static `cx.bind` edge.
 
+mod cache;
 mod emit;
 mod expand;
 mod package;
