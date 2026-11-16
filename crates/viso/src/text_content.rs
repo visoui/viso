@@ -552,6 +552,68 @@ struct Committed {
     faces: Vec<FontFaceId>,
 }
 
+/// What a laid-out paragraph measures, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Measured {
+    natural: Vec2,
+    baseline: f32,
+    min_content: f32,
+    max_content: f32,
+}
+
+impl Measured {
+    fn of(placed: &PreparedLayout) -> Measured {
+        Measured {
+            natural: placed.natural,
+            baseline: placed.baseline,
+            min_content: placed.min_content,
+            max_content: placed.max_content,
+        }
+    }
+}
+
+/// The most sizes [`KnownSizes`] keeps; past it, it starts over.
+const KNOWN_SIZES: usize = 1024;
+
+/// The sizes of the paragraphs laid out lately, by their text and what they
+/// were laid out and placed for.
+#[derive(Debug, Default)]
+struct KnownSizes {
+    by_text: HashMap<Arc<str>, Vec<(LayoutTarget, Placing, Measured)>>,
+    len: usize,
+}
+
+impl KnownSizes {
+    fn learn(&mut self, target: &LayoutTarget, placing: &Placing, measured: Measured) {
+        if let Some(sizes) = self.by_text.get_mut(&target.text)
+            && let Some(known) = sizes
+                .iter_mut()
+                .find(|(t, p, _)| t == target && p == placing)
+        {
+            known.2 = measured;
+            return;
+        }
+        if self.len >= KNOWN_SIZES {
+            self.by_text.clear();
+            self.len = 0;
+        }
+        self.by_text.entry(target.text.clone()).or_default().push((
+            target.clone(),
+            placing.clone(),
+            measured,
+        ));
+        self.len += 1;
+    }
+
+    fn get(&self, target: &LayoutTarget, placing: &Placing) -> Option<Measured> {
+        let sizes = self.by_text.get(&target.text)?;
+        sizes
+            .iter()
+            .find(|(t, p, _)| t == target && p == placing)
+            .map(|&(_, _, measured)| measured)
+    }
+}
+
 /// One text node as the runtime retains it between frames.
 ///
 /// `drawn` is the last good layout and what draws until a newer one is
@@ -757,6 +819,9 @@ pub(crate) struct TextShaper {
     provider: PlatformFontProvider,
     color_raster: PlatformColorRaster,
     counters: TextCounters,
+    /// The sizes of text laid out lately, so a node asking for the same text
+    /// measures exactly before its own layout lands.
+    known: KnownSizes,
 }
 
 impl TextShaper {
@@ -866,6 +931,7 @@ impl TextShaper {
             provider: PlatformFontProvider::new(live.clone()),
             color_raster: PlatformColorRaster::new(live),
             counters: TextCounters::default(),
+            known: KnownSizes::default(),
         }
     }
 
@@ -1267,11 +1333,23 @@ impl TextShaper {
     }
 
     /// Whether `slot`'s run draws no layout yet and measures from its face's
-    /// average advance.
+    /// average advance: no layout of its text is known.
     pub(crate) fn is_estimated(&self, slot: ParagraphSlot) -> bool {
         self.slots
             .get(&slot)
-            .is_some_and(|entry| entry.drawn.is_none())
+            .is_some_and(|entry| entry.drawn.is_none() && self.exact(entry).is_none())
+    }
+
+    /// What `entry` measures before it draws, when a layout of what it asks
+    /// for is known: its own, waiting for its glyphs, or another node's.
+    fn exact(&self, entry: &TextSlot) -> Option<Measured> {
+        if let Some(staged) = &entry.staged
+            && staged.target == entry.target
+            && staged.placing == entry.placing
+        {
+            return Some(Measured::of(&staged.placed));
+        }
+        self.known.get(&entry.target, &entry.placing)
     }
 
     /// Makes `family` the one a text that names none draws with; `true` when
@@ -2053,11 +2131,30 @@ impl TextShaper {
         None
     }
 
-    /// What a run not yet shaped measures: its clusters at the advances its
-    /// face gives common letters (an em for a wide one), its lines at the
-    /// face's line height, wrapped at the width it is bound to. It draws
-    /// nothing; when its layout lands only a size that differs relayouts.
+    /// What a run not yet drawn measures: exactly, when a layout of what it
+    /// asks for is known (its own, waiting for its glyphs, or another node's
+    /// of the same text); else its clusters at the advances its face gives
+    /// common letters (an em for a wide one), its lines at the face's line
+    /// height, wrapped at the width it is bound to. It draws nothing; when its
+    /// layout lands only a size that differs relayouts.
     fn estimated(&self, request: &TextRequest, entry: &TextSlot) -> Content {
+        if let Some(measured) = self.exact(entry) {
+            let mut content = empty_content(request, entry.bound);
+            if let Content::Text {
+                natural,
+                baseline,
+                min_content,
+                max_content,
+                ..
+            } = &mut content
+            {
+                *natural = measured.natural;
+                *baseline = measured.baseline;
+                *min_content = measured.min_content;
+                *max_content = measured.max_content;
+            }
+            return content;
+        }
         let metrics = self
             .resolver
             .face_metrics(entry.target.base)
@@ -2696,6 +2793,7 @@ impl TextShaper {
             self.faces.pin(face);
         }
         let placed = self.place(&target, &lines, content_em, &placing, None);
+        self.known.learn(&target, &placing, Measured::of(&placed));
         Committed {
             target,
             lines,
@@ -4935,6 +5033,113 @@ mod tests {
             saw_cff2,
             "expected the macOS Devanagari fallback to be a CFF2 face",
         );
+    }
+
+    /// The coverage a page of UI text keeps resident at 1x and 2x: glyphs,
+    /// bytes and pages, and how many of the glyphs only their subpixel phase
+    /// tells apart. A measurement: `cargo test -p viso --release --lib
+    /// atlas_memory -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn atlas_memory_of_a_page_of_ui_text() {
+        let lines = [
+            "Settings",
+            "General",
+            "Appearance",
+            "Notifications and sounds",
+            "Privacy & security",
+            "Keyboard shortcuts",
+            "Search the documentation",
+            "The quick brown fox jumps over the lazy dog 0123456789",
+            "Account: someone@example.com — last synced 3 minutes ago",
+            "Cancel",
+            "Save changes",
+            "Delete 12 items?",
+        ];
+        for dpi in [1.0f32, 2.0] {
+            let mut gpu = CpuRaster::new();
+            let _ = gpu.create_surface(RawWindowHandle::Headless, 1024, 1024);
+            let mut shaper = shaper();
+            let mut at = 0;
+            for size in [13.0, 16.0, 20.0] {
+                for text in lines {
+                    let request = TextRequest {
+                        spans: Vec::new(),
+                        text: text.into(),
+                        font_size: FontSize::Fixed(size),
+                        color: WHITE,
+                        soft_wrap: false,
+                        locale: None,
+                        style: TextStyle::default(),
+                    };
+                    shaper.shape_at(&mut gpu, slot(at), &request, dpi, None);
+                    drain(&mut shaper, &mut gpu);
+                    shaper.shape_at(&mut gpu, slot(at), &request, dpi, None);
+                    at += 1;
+                }
+            }
+            let residency = shaper.residency();
+            let resident = residency.explain_resident();
+            let coverage: Vec<_> = resident
+                .iter()
+                .filter(|g| g.key.kind == GlyphImageKind::MaskA8)
+                .map(|g| g.key)
+                .collect();
+            let unphased: HashSet<_> = coverage
+                .iter()
+                .map(|k| (k.face, k.glyph, k.bucket))
+                .collect();
+            println!(
+                "dpi {dpi}: {} A8 glyphs ({} without phases), {} bytes, {} pages",
+                coverage.len(),
+                unphased.len(),
+                residency.pool_resident_bytes(GlyphImageKind::MaskA8),
+                residency.pool_page_count(GlyphImageKind::MaskA8),
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_label_of_known_text_measures_exactly_so_no_sibling_moves_twice() {
+        let mut gpu = CpuRaster::new();
+        let _ = gpu.create_surface(RawWindowHandle::Headless, 256, 256);
+        let mut shaper = shaper();
+        let request = TextRequest {
+            spans: Vec::new(),
+            text: "Settings and more".into(),
+            font_size: FontSize::Fixed(20.0),
+            color: WHITE,
+            soft_wrap: false,
+            locale: None,
+            style: TextStyle::default(),
+        };
+        let size = |content: Content| match content {
+            Content::Text {
+                natural,
+                baseline,
+                min_content,
+                max_content,
+                ..
+            } => (natural, baseline, min_content, max_content),
+            _ => panic!("text content"),
+        };
+        let shaped = size(settle(&mut shaper, &mut gpu, slot(0), &request, None));
+        // A new node of the same text, in a row before a sibling: its first
+        // size, before its own layout lands, is the one it keeps, so the
+        // sibling is placed once.
+        let first = size(shaper.shape_at(&mut gpu, slot(1), &request, 1.0, None));
+        assert!(!shaper.is_estimated(slot(1)));
+        assert_eq!(first, shaped);
+        drain(&mut shaper, &mut gpu);
+        let landed = size(shaper.shape_at(&mut gpu, slot(1), &request, 1.0, None));
+        assert_eq!(landed, shaped);
+        // A text never laid out still estimates.
+        let other = TextRequest {
+            text: "Never seen".into(),
+            ..request.clone()
+        };
+        let _ = shaper.shape_at(&mut gpu, slot(2), &other, 1.0, None);
+        assert!(shaper.is_estimated(slot(2)));
     }
 
     #[test]
