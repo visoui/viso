@@ -209,7 +209,7 @@ impl Component for Button {
                 gap: 0.0,
                 padding: Inset::all(PADDING),
                 align: Align::Center,
-                justify: Justify::Start,
+                justify: Justify::Center,
                 size: self.style.size,
                 style: resting,
             },
