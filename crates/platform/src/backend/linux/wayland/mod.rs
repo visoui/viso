@@ -1,6 +1,7 @@
 //! The Wayland backend over libwayland-client (loaded at runtime):
 //! `xdg-shell` toplevels with server-side decorations where offered, frame
-//! callbacks pacing redraws, `fractional-scale-v1` + `viewporter` (integer
+//! callbacks pacing redraws, `presentation-time` feedback telling when the
+//! next frame reaches the screen, `fractional-scale-v1` + `viewporter` (integer
 //! buffer scale otherwise), the seat's pointer/keyboard/touch with client-side
 //! key repeat, `text-input-v3` composition, the `wl_data_device` clipboard, and
 //! `cursor-shape-v1` cursors (theme cursors otherwise).
@@ -31,6 +32,10 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 };
 use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::{self, WpPresentation},
+    wp_presentation_feedback::{self, WpPresentationFeedback},
+};
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::{
@@ -287,6 +292,35 @@ impl PlatformApp for WaylandApp {
     fn rumble_gamepad(&mut self, id: crate::GamepadId, rumble: crate::Rumble) -> bool {
         self.gamepads.rumble(id, rumble)
     }
+
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        let wl = self.wl.borrow();
+        let state = &wl.state;
+        let (shown, refresh) = state.presented?;
+        let now = clock_now_ns(state.presentation_clock)?;
+        // The display's next refresh after now, on the grid of the last
+        // present.
+        let since = now.saturating_sub(shown);
+        let target = shown + (since / refresh + 1) * refresh;
+        Some(crate::FrameTiming::ahead(
+            (target - now) as f64 / 1e9,
+            refresh as f64 / 1e9,
+        ))
+    }
+}
+
+/// The time on clock `clock`, in nanoseconds; `None` if it cannot be read.
+fn clock_now_ns(clock: libc::clockid_t) -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a live timespec for the call to write; an unknown clock
+    // id only makes it fail.
+    if unsafe { libc::clock_gettime(clock, &mut ts) } != 0 {
+        return None;
+    }
+    Some(u64::try_from(ts.tv_sec).ok()? * 1_000_000_000 + u64::try_from(ts.tv_nsec).ok()?)
 }
 
 /// A Wayland toplevel.
@@ -369,6 +403,8 @@ struct Globals {
     /// while it is: pointer lock needs both.
     constraints: Option<ZwpPointerConstraintsV1>,
     relative: Option<ZwpRelativePointerManagerV1>,
+    /// When committed frames reach the screen.
+    presentation: Option<WpPresentation>,
 }
 
 struct Output {
@@ -402,6 +438,8 @@ pub(crate) struct Win {
     maximized: bool,
     /// A frame callback is outstanding: redraws wait for it.
     frame_pending: bool,
+    /// A presentation feedback is outstanding, for the next commit.
+    feedback_pending: bool,
     wants_redraw: bool,
     drag: Vec<LogicalRect>,
     cursor: CursorIcon,
@@ -444,6 +482,12 @@ pub(crate) struct State {
     outputs: Vec<Output>,
     seat: Option<Seat>,
     clipboard: Clipboard,
+    /// The clock presentation times are on, as the compositor names it.
+    presentation_clock: libc::clockid_t,
+    /// When the last presented frame reached the screen and the display's
+    /// refresh interval, in nanoseconds on `presentation_clock`; `None` while
+    /// unknown, or after a frame was discarded.
+    presented: Option<(u64, u64)>,
 }
 
 impl State {
@@ -476,6 +520,7 @@ impl State {
             gestures: globals.bind(&qh, 1..=3, ()).ok(),
             constraints: globals.bind(&qh, 1..=1, ()).ok(),
             relative: globals.bind(&qh, 1..=1, ()).ok(),
+            presentation: globals.bind(&qh, 1..=2, ()).ok(),
         };
         let mut state = Self {
             conn,
@@ -487,6 +532,8 @@ impl State {
             outputs: Vec::new(),
             seat: None,
             clipboard: Clipboard::new(data_device),
+            presentation_clock: libc::CLOCK_MONOTONIC,
+            presented: None,
         };
         globals.contents().with_list(|list| {
             for global in list {
@@ -608,6 +655,7 @@ impl State {
             fullscreen: false,
             maximized: false,
             frame_pending: false,
+            feedback_pending: false,
             wants_redraw: false,
             drag: Vec::new(),
             cursor: CursorIcon::Default,
@@ -887,6 +935,14 @@ impl Display for Wl {
                 win.surface.frame(&state.qh, window);
                 win.frame_pending = true;
             }
+            if !win.feedback_pending
+                && let Some(presentation) = &state.globals.presentation
+            {
+                // Attached to the same commit, which reports when the
+                // frame reached the screen.
+                presentation.feedback(&win.surface, &state.qh, window);
+                win.feedback_pending = true;
+            }
             win.wants_redraw = false;
         }
     }
@@ -1076,6 +1132,57 @@ impl Dispatch<WlCallback, WindowId> for State {
             if std::mem::take(&mut win.wants_redraw) {
                 state.pump.push_redraw(*id);
             }
+        }
+    }
+}
+
+impl Dispatch<WpPresentation, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentation,
+        event: wp_presentation::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            state.presentation_clock = clk_id as libc::clockid_t;
+            state.presented = None;
+        }
+    }
+}
+
+impl Dispatch<WpPresentationFeedback, WindowId> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        id: &WindowId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let shown = match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                ..
+            } => {
+                let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let at = secs
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(u64::from(tv_nsec));
+                // A zero refresh: the display has no fixed rate, or it is not
+                // known.
+                (refresh > 0).then_some((at, u64::from(refresh)))
+            }
+            wp_presentation_feedback::Event::Discarded => None,
+            _ => return,
+        };
+        state.presented = shown;
+        if let Some(i) = state.index(*id) {
+            state.windows[i].feedback_pending = false;
         }
     }
 }

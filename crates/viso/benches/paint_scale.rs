@@ -9,6 +9,10 @@
 //!   its glyph run changes length.
 //! - `mount/rows_N`: a virtual list showing about `N` rows scrolls by exactly
 //!   one row, so one row mounts and one unmounts.
+//! - `whole/cards_N/{paint,upload}`: every node of the page repaints (a theme
+//!   swap, a new scale): the full paint walk and the whole stream's packing
+//!   and upload, apart, which bound how much a parallel split of either could
+//!   save.
 //!
 //! Each frame runs Layout through UploadGpuChanges, as the facade does, but
 //! submits nothing: the raster cost is the damage's, measured elsewhere. Each
@@ -368,7 +372,7 @@ const FADES: [f32; 2] = [0.5, 0.75];
 const COLORS: [Rgba; 2] = [Rgba::new(0.3, 0.5, 0.8, 1.0), Rgba::new(0.9, 0.6, 0.2, 1.0)];
 
 fn bench_paint_scale(c: &mut Criterion) {
-    for cards in [100, 2000] {
+    for cards in [100, 2000, 10_000] {
         let (mut h, target) = page(cards);
         let mut flip = 0;
         h.store.set_fill(target, COLORS[1]);
@@ -412,6 +416,29 @@ fn bench_paint_scale(c: &mut Criterion) {
                 spent
             });
         });
+        for (name, timed_paint) in [("paint", true), ("upload", false)] {
+            c.bench_function(&format!("whole/cards_{cards}/{name}"), |b| {
+                b.iter_custom(|iters| {
+                    let mut spent = std::time::Duration::ZERO;
+                    let mut whole = Vec::new();
+                    for _ in 0..iters {
+                        whole.clear();
+                        let start = std::time::Instant::now();
+                        viso_ui::paint_tree(&h.store, h.root, &mut whole);
+                        if timed_paint {
+                            spent += start.elapsed();
+                        }
+                        let start = std::time::Instant::now();
+                        h.renderer
+                            .upload_with_transforms(&mut h.gpu, black_box(&whole), &[]);
+                        if !timed_paint {
+                            spent += start.elapsed();
+                        }
+                    }
+                    spent
+                });
+            });
+        }
         c.bench_function(&format!("hover/cards_{cards}"), |b| {
             b.iter(|| {
                 flip ^= 1;

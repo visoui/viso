@@ -108,6 +108,9 @@ struct PumpQueue {
     drag_out: Option<(WindowId, crate::DragOut)>,
     /// The badge on the windows' taskbar buttons.
     badge: Rc<badge::Badge>,
+    /// The window of the redraw last delivered, whose swapchain's report
+    /// times the frame it runs.
+    last_redraw: Option<WindowId>,
 }
 
 type Shared = Rc<RefCell<PumpQueue>>;
@@ -134,6 +137,7 @@ impl PumpQueue {
             return Some(RawEvent::Wakeup);
         }
         if let Some(window) = self.redraws.pop_front() {
+            self.last_redraw = Some(window);
             return Some(RawEvent::RedrawRequested { window });
         }
         self.events.pop_front()
@@ -150,6 +154,7 @@ impl PumpQueue {
         if let Some(at) = self.redraws.iter().position(|w| !drawn.contains(w)) {
             let window = self.redraws.remove(at)?;
             drawn.push(window);
+            self.last_redraw = Some(window);
             return Some(RawEvent::RedrawRequested { window });
         }
         self.events.pop_front()
@@ -215,6 +220,9 @@ struct WindowState {
     /// non-client leave is tracked.
     over_maximize: Cell<bool>,
     nc_tracking: Cell<bool>,
+    /// When the window's swapchain expects its next frame on screen, written
+    /// by the GPU backend after each present.
+    present: viso_handle::PresentFeedback,
 }
 
 impl WindowState {
@@ -248,6 +256,7 @@ impl WindowState {
             maximize: Cell::new(None),
             over_maximize: Cell::new(false),
             nc_tracking: Cell::new(false),
+            present: viso_handle::PresentFeedback::new(),
         }
     }
 
@@ -868,6 +877,24 @@ impl PlatformApp for WinApp {
         self.shared.borrow_mut().push_redraw(window);
     }
 
+    fn frame_timing(&self) -> Option<crate::FrameTiming> {
+        let q = self.shared.borrow();
+        let window = q.last_redraw?;
+        let (target, interval) = q.windows.iter().find(|w| w.id == window)?.present.read()?;
+        let now = qpc_now_ns()?;
+        // The report is from the last present: a frame starting later than
+        // the present it expected lands on a later beat of the same grid.
+        let target = if target > now {
+            target
+        } else {
+            target + ((now - target) / interval + 1) * interval
+        };
+        Some(crate::FrameTiming::ahead(
+            (target - now) as f64 * 1e-9,
+            interval as f64 * 1e-9,
+        ))
+    }
+
     fn poll_gamepads(&mut self, events: &mut Vec<crate::GamepadEvent>) {
         if !self.gamepads.started() {
             let waker = self.loop_waker();
@@ -1127,6 +1154,24 @@ impl Window for WinWindow {
         RawWindowHandle::Win32 {
             hwnd: hwnd.0,
             hinstance: hinstance as *mut std::ffi::c_void,
+            // The state sits in an `Rc` the window list holds while the
+            // window lives, so the report's address is stable that long.
+            present: &self.state.present as *const viso_handle::PresentFeedback,
         }
     }
+}
+
+/// Now on the performance counter, in nanoseconds: the clock DXGI's frame
+/// statistics are on.
+fn qpc_now_ns() -> Option<u64> {
+    use ::windows::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    let (mut now, mut freq) = (0i64, 0i64);
+    // SAFETY: both write one `i64` through a live pointer.
+    unsafe {
+        QueryPerformanceCounter(&mut now).ok()?;
+        QueryPerformanceFrequency(&mut freq).ok()?;
+    }
+    (freq > 0 && now > 0).then(|| (now as f64 * 1e9 / freq as f64) as u64)
 }

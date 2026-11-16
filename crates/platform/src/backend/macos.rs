@@ -5,7 +5,7 @@
 //! `nextEventMatchingMask:untilDate:inMode:dequeue:` and `sendEvent:`. The
 //! `untilDate` is `distantFuture` when the runtime returns [`ControlFlow::Wait`]
 //! (block, zero CPU), `distantPast` when it returns [`ControlFlow::Poll`]
-//! (spin so the next display beat arrives promptly) unless the windows waiting
+//! (spin, for a window no display link paces) unless the windows waiting
 //! on a frame are paced by their display link, and the timer's remaining
 //! seconds when it returns [`ControlFlow::WaitUntil`] (block until a one-shot
 //! timer is due, then synthesize a [`RawEvent::Wakeup`] so the scheduler fires
@@ -19,13 +19,17 @@
 //!   for IME. The view is *also* the GPU surface (`raw_handle` returns it), so
 //!   there is one view per window doing both jobs.
 //!
-//! Frames are paced by the display on macOS 14 and later: each window's
-//! content view vends a `CADisplayLink` for the screen it is on, which runs
-//! only while the window waits on a frame. A redraw the runtime asks for waits
-//! for the window's next beat, the pump blocks until then, and the beat reports
-//! when its frame reaches the screen ([`PlatformApp::frame_timing`]). The link
-//! runs in the common run loop modes, so it also beats a live resize's modal
-//! loop. Older systems take the redraw at once, paced by the drawable.
+//! Frames are paced by the display. On macOS 14 and later each window's
+//! content view vends a `CADisplayLink` for the screen it is on; older systems
+//! (or any, with `VISO_MACOS_CVDISPLAYLINK=1` in the environment, to exercise
+//! that path) run a `CVDisplayLink` on the window's screen whose beats
+//! CoreVideo's thread bounces to the main run loop (`macos_display_link.rs`).
+//! Either runs only while the window waits on a frame. A redraw the runtime
+//! asks for waits for the window's next beat, the pump blocks until then, and
+//! the beat reports when its frame reaches the screen
+//! ([`PlatformApp::frame_timing`]). Both beat in the common run loop modes, so
+//! they also drive a live resize's modal loop. A window with no link (no
+//! display at all) takes its redraws at once, paced by the drawable.
 //!
 //! Both objects hold a raw `Rc<RefCell<..>>` to the pump's shared state and wrap
 //! each callback in `catch_unwind` so a panic in Rust never unwinds across the
@@ -39,6 +43,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "macos_display_link.rs"]
+mod screen_link;
 #[path = "macos_shell.rs"]
 mod shell;
 
@@ -74,7 +80,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey,
     NSCurrentLocaleDidChangeNotification, NSDate, NSDefaultRunLoopMode, NSLocale, NSNotification,
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
-    NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
+    NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL,
 };
 use objc2_quartz_core::CADisplayLink;
 
@@ -206,6 +212,10 @@ pub struct MacApp {
     _memory_pressure: Option<MemoryPressure>,
     /// The game controllers, read from the first poll.
     gamepads: crate::gamepad::Gamepads,
+    /// Beat windows with a `CVDisplayLink` even where views vend a display
+    /// link: `VISO_MACOS_CVDISPLAYLINK=1`, read at launch, exercises the path
+    /// older systems take.
+    force_screen_link: bool,
 }
 
 impl MacApp {
@@ -302,6 +312,8 @@ impl MacApp {
             status_item: None,
             _memory_pressure: memory_pressure,
             gamepads: crate::gamepad::Gamepads::default(),
+            force_screen_link: std::env::var_os("VISO_MACOS_CVDISPLAYLINK")
+                .is_some_and(|v| v == "1"),
         })
     }
 
@@ -755,7 +767,16 @@ impl PlatformApp for MacApp {
                 });
         }
 
-        let link = display_link(self.mtm, &view, id, &self.shared);
+        let link = match self.force_screen_link {
+            false => display_link(self.mtm, &view, id, &self.shared)
+                .map(|(link, _target)| WindowBeat::View { link, _target }),
+            true => None,
+        }
+        .or_else(|| {
+            let link = screen_link::ScreenLink::new(window.screen().as_deref(), id, &self.shared)?;
+            delegate.ivars().screen_link.replace(Some(link.clone()));
+            Some(WindowBeat::Screen(link))
+        });
         if link.is_some() {
             self.shared.borrow_mut().paced.push(id);
         }
@@ -938,13 +959,13 @@ impl PlatformApp for MacApp {
                 shared.waiting.push(window);
             }
             drop(shared);
-            if let Some((link, _)) = self
+            if let Some(link) = self
                 .windows
                 .iter()
                 .find(|w| w.id == window)
                 .and_then(|w| w.link.as_ref())
             {
-                link.setPaused(false);
+                link.resume();
             }
             return;
         }
@@ -1085,7 +1106,7 @@ impl PlatformApp for MacApp {
             return; // Unknown id: no-op, matching headless.
         };
         let closed = self.windows.remove(pos);
-        if let Some((link, _)) = &closed.link {
+        if let Some(link) = &closed.link {
             link.invalidate();
             let mut shared = self.shared.borrow_mut();
             shared.paced.retain(|&w| w != window);
@@ -1189,9 +1210,39 @@ pub struct MacWindow {
     access: MacAccess,
     /// The frames of a CPU-drawn window.
     pixels: Option<Rc<LayerScanout>>,
-    /// The display link beating the window's frames, and its target; `None`
-    /// before macOS 14.
-    link: Option<(Retained<CADisplayLink>, Retained<BeatTarget>)>,
+    /// The display link beating the window's frames; `None` when no display
+    /// gives one.
+    link: Option<WindowBeat>,
+}
+
+/// What beats a window's frames.
+enum WindowBeat {
+    /// The content view's `CADisplayLink` (macOS 14+), and the target it
+    /// calls, kept alive beside it.
+    View {
+        link: Retained<CADisplayLink>,
+        _target: Retained<BeatTarget>,
+    },
+    /// A `CVDisplayLink` on the window's screen.
+    Screen(screen_link::ScreenLink),
+}
+
+impl WindowBeat {
+    /// Beat at the next refresh.
+    fn resume(&self) {
+        match self {
+            WindowBeat::View { link, .. } => link.setPaused(false),
+            WindowBeat::Screen(link) => link.resume(),
+        }
+    }
+
+    /// Stop beating for good.
+    fn invalidate(&self) {
+        match self {
+            WindowBeat::View { link, .. } => link.invalidate(),
+            WindowBeat::Screen(link) => link.invalidate(),
+        }
+    }
 }
 
 /// The scale a window reports and its surface's size in pixels: the screen's
@@ -1355,9 +1406,8 @@ struct DelegateIvars {
     features: RefCell<Vec<DisplayFeature>>,
     /// The frames of a CPU-drawn window, whose metrics it reports.
     pixels: RefCell<Option<Rc<LayerScanout>>>,
-    /// The beat that keeps an animating window drawing while a live resize's
-    /// modal loop has parked the pump and the pointer holds still.
-    live_beat: RefCell<Option<Retained<NSTimer>>>,
+    /// The window's `CVDisplayLink`, which follows it from screen to screen.
+    screen_link: RefCell<Option<screen_link::ScreenLink>>,
 }
 
 /// What a window's display link calls on each beat.
@@ -1383,37 +1433,15 @@ define_class!(
             let window = ivars.window;
             let shared = ivars.shared.clone();
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                let Ok(mut q) = shared.try_borrow_mut() else {
-                    return;
-                };
-                let Some(at) = q.waiting.iter().position(|&w| w == window) else {
-                    drop(q);
+                let waited = window_beat(&shared, window, || {
+                    let target = link.targetTimestamp();
+                    crate::FrameTiming::ahead(
+                        target - objc2_quartz_core::CACurrentMediaTime(),
+                        target - link.timestamp(),
+                    )
+                });
+                if !waited {
                     link.setPaused(true);
-                    return;
-                };
-                q.waiting.swap_remove(at);
-                if !q.redraws.contains(&window) {
-                    q.redraws.push_back(window);
-                }
-                let target = link.targetTimestamp();
-                q.timing = Some(crate::FrameTiming::ahead(
-                    target - objc2_quartz_core::CACurrentMediaTime(),
-                    target - link.timestamp(),
-                ));
-                let drive = q.drive;
-                let live = q.live_resize;
-                drop(q);
-                match drive {
-                    // A live resize's modal loop holds the thread: draw the
-                    // frame inside it.
-                    // SAFETY: `drive` is what `MacApp::run` installed for
-                    // the AppKit turn the modal loop runs inside, on the
-                    // main thread, while the pump holds no borrow of the app
-                    // or handler. See `drain_and_drive`.
-                    Some(drive) if live => unsafe { drain_and_drive(drive, &shared) },
-                    // The pump blocks in `nextEventMatchingMask:`, which
-                    // returns only for an event.
-                    _ => wake_pump(),
                 }
             }));
         }
@@ -1429,6 +1457,43 @@ impl BeatTarget {
         // `init` is its designated initializer.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// A beat of `window`'s display link, whose frame will be shown at
+/// `timing`: the frame the window waits on is queued, and drawn on the spot
+/// inside a live resize's modal loop, or the pump is woken to draw it.
+/// Whether the window waited on one; a link whose window did not pauses.
+fn window_beat(
+    shared: &Shared,
+    window: WindowId,
+    timing: impl FnOnce() -> crate::FrameTiming,
+) -> bool {
+    let Ok(mut q) = shared.try_borrow_mut() else {
+        return true;
+    };
+    let Some(at) = q.waiting.iter().position(|&w| w == window) else {
+        return false;
+    };
+    q.waiting.swap_remove(at);
+    if !q.redraws.contains(&window) {
+        q.redraws.push_back(window);
+    }
+    q.timing = Some(timing());
+    let drive = q.drive;
+    let live = q.live_resize;
+    drop(q);
+    match drive {
+        // A live resize's modal loop holds the thread: draw the frame inside
+        // it.
+        // SAFETY: `drive` is what `MacApp::run` installed for the AppKit turn
+        // the modal loop runs inside, on the main thread, while the pump holds
+        // no borrow of the app or handler. See `drain_and_drive`.
+        Some(drive) if live => unsafe { drain_and_drive(drive, shared) },
+        // The pump blocks in `nextEventMatchingMask:`, which returns only for
+        // an event.
+        _ => wake_pump(),
+    }
+    true
 }
 
 /// A paused display link for `view`'s screen beating window `window`, in the
@@ -1462,25 +1527,6 @@ define_class!(
     #[ivars = DelegateIvars]
     struct WindowDelegate;
 
-    impl WindowDelegate {
-        /// A beat of the live resize: the frames the window asked for since
-        /// the last, drawn inside the modal loop.
-        #[unsafe(method(liveBeat:))]
-        fn live_beat(&self, _timer: &NSTimer) {
-            let shared = self.ivars().shared.clone();
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                let drive = shared.try_borrow().ok().and_then(|q| q.drive);
-                if let Some(drive) = drive {
-                    // SAFETY: `drive` is what `MacApp::run` installed for the
-                    // AppKit turn the modal loop runs inside, on the main
-                    // thread, while the pump holds no borrow of the app or
-                    // handler. See `drain_and_drive`.
-                    unsafe { drain_and_drive(drive, &shared) };
-                }
-            }));
-        }
-    }
-
     unsafe impl NSObjectProtocol for WindowDelegate {}
 
     unsafe impl NSWindowDelegate for WindowDelegate {
@@ -1508,49 +1554,18 @@ define_class!(
         }
 
         #[unsafe(method(windowWillStartLiveResize:))]
-        fn window_will_start_live_resize(&self, notification: &NSNotification) {
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                // A display-linked window's link beats the modal loop itself.
-                let window = self.ivars().window;
-                {
-                    let mut q = self.ivars().shared.borrow_mut();
-                    q.live_resize = true;
-                    if q.paced.contains(&window) {
-                        return;
-                    }
-                }
-                let nswin = notification
-                    .object()
-                    .and_then(|o| o.downcast::<NSWindow>().ok());
-                let screen = nswin.and_then(|w| w.screen());
-                let fps = screen.map_or(60, |s| s.maximumFramesPerSecond());
-                let interval = 1.0 / fps.max(1) as f64;
-                // SAFETY: the target answers `liveBeat:`, which takes the
-                // timer; the timer runs on the main run loop it joins here.
-                let timer = unsafe {
-                    let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
-                        interval,
-                        self,
-                        sel!(liveBeat:),
-                        None,
-                        true,
-                    );
-                    NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
-                    timer
-                };
-                if let Some(old) = self.ivars().live_beat.replace(Some(timer)) {
-                    old.invalidate();
-                }
-            }));
+        fn window_will_start_live_resize(&self, _notification: &NSNotification) {
+            // The window's display link beats the modal loop, drawing the
+            // frames it asks for there.
+            if let Ok(mut q) = self.ivars().shared.try_borrow_mut() {
+                q.live_resize = true;
+            }
         }
 
         #[unsafe(method(windowDidEndLiveResize:))]
         fn window_did_end_live_resize(&self, _notification: &NSNotification) {
             if let Ok(mut q) = self.ivars().shared.try_borrow_mut() {
                 q.live_resize = false;
-            }
-            if let Some(timer) = self.ivars().live_beat.take() {
-                timer.invalidate();
             }
         }
 
@@ -1643,6 +1658,11 @@ define_class!(
                     .and_then(|o| o.downcast::<NSWindow>().ok())
                 {
                     self.report_features(&nswin);
+                    if let (Some(link), Some(screen)) =
+                        (&*self.ivars().screen_link.borrow(), nswin.screen())
+                    {
+                        link.set_screen(&screen);
+                    }
                 }
             }));
         }
@@ -1671,7 +1691,8 @@ define_class!(
                             }
                         }
                     }
-                    q.events.push_back(RawEvent::WindowVisible { window, visible });
+                    q.events
+                        .push_back(RawEvent::WindowVisible { window, visible });
                 }
             }));
         }
@@ -1764,7 +1785,7 @@ impl WindowDelegate {
             is_fullscreen: Cell::new(false),
             features: RefCell::new(Vec::new()),
             pixels: RefCell::new(None),
-            live_beat: RefCell::new(None),
+            screen_link: RefCell::new(None),
         });
         // SAFETY: `this` is freshly allocated with its ivars set; `NSObject`'s
         // `init` is its designated initializer.

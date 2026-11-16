@@ -3634,7 +3634,9 @@ impl GpuBackend for VulkanBackend {
                     khr::android_surface::Instance::new(&self.entry, &self.instance)
                         .create_android_surface(&info, None)
                 }
-                RawWindowHandle::Win32 { hwnd, hinstance } => {
+                RawWindowHandle::Win32 {
+                    hwnd, hinstance, ..
+                } => {
                     let info = vk::Win32SurfaceCreateInfoKHR::default()
                         .hinstance(hinstance as vk::HINSTANCE)
                         .hwnd(hwnd as vk::HWND);

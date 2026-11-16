@@ -25,7 +25,7 @@
 
 use core::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// An OS-native handle to a window's drawable surface.
 ///
@@ -56,6 +56,10 @@ pub enum RawWindowHandle {
         hwnd: *mut c_void,
         /// `HINSTANCE` of the module that registered the window class.
         hinstance: *mut c_void,
+        /// Where the swapchain reports when its next frame is expected on
+        /// screen, alive as long as the window; null when the window takes
+        /// no report.
+        present: *const PresentFeedback,
     },
 
     /// Linux/X11 through XCB: the connection and the window XID
@@ -103,6 +107,46 @@ pub enum RawWindowHandle {
 
     /// No native surface — the headless backend renders into a CPU framebuffer.
     Headless,
+}
+
+/// When a window's next frame is expected on screen, and the display's
+/// interval, as the swapchain presenting it measures them: written by the GPU
+/// backend after each present, read by the platform when the next frame
+/// starts. Both are nanoseconds on the system's high-resolution counter
+/// (`QueryPerformanceCounter` on Windows); zero is unknown.
+#[derive(Debug, Default)]
+pub struct PresentFeedback {
+    target_ns: AtomicU64,
+    interval_ns: AtomicU64,
+}
+
+impl PresentFeedback {
+    pub const fn new() -> Self {
+        Self {
+            target_ns: AtomicU64::new(0),
+            interval_ns: AtomicU64::new(0),
+        }
+    }
+
+    /// The next frame is expected at `target_ns`, the display showing one
+    /// every `interval_ns`.
+    pub fn publish(&self, target_ns: u64, interval_ns: u64) {
+        self.target_ns.store(target_ns, Ordering::Relaxed);
+        self.interval_ns.store(interval_ns, Ordering::Release);
+    }
+
+    /// The swapchain no longer knows when its frames are shown.
+    pub fn clear(&self) {
+        self.interval_ns.store(0, Ordering::Release);
+    }
+
+    /// The expected present and the interval, both in nanoseconds; `None`
+    /// while unknown.
+    pub fn read(&self) -> Option<(u64, u64)> {
+        let interval = self.interval_ns.load(Ordering::Acquire);
+        let target = self.target_ns.load(Ordering::Relaxed);
+        (interval > 0 && target > 0).then_some((target, interval))
+    }
 }
 
 /// A picture held in memory a GPU samples in place, as the framework that

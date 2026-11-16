@@ -62,7 +62,7 @@ use std::ffi::CString;
 
 use std::sync::Arc;
 
-use viso_handle::{ExternalHold, ExternalHolds, ExternalImage, RawWindowHandle};
+use viso_handle::{ExternalHold, ExternalHolds, ExternalImage, PresentFeedback, RawWindowHandle};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -314,6 +314,126 @@ struct D3D12Surface {
     /// The composition tree showing a window over a system material, kept
     /// alive with the swapchain it shows.
     _composition: Option<Composition>,
+    /// When the swapchain expects its next frame on screen, for the window.
+    timing: PresentTiming,
+}
+
+/// Reads a swapchain's frame statistics after each present and reports to
+/// the window when its next frame is expected on screen.
+struct PresentTiming {
+    /// The window's report; null when it takes none. Alive as long as the
+    /// window, which outlives the surface.
+    feedback: *const PresentFeedback,
+    /// Performance-counter ticks a second.
+    freq: i64,
+    /// The last vblank sample: its refresh count and counter time.
+    sync: Option<(u32, i64)>,
+    /// Counter ticks per refresh, smoothed over samples; `0.0` until two
+    /// samples a refresh or more apart came.
+    period: f64,
+}
+
+impl PresentTiming {
+    fn new(feedback: *const PresentFeedback) -> Self {
+        let mut freq = 0i64;
+        // SAFETY: writes one `i64` through a live pointer.
+        let _ =
+            unsafe { windows::Win32::System::Performance::QueryPerformanceFrequency(&mut freq) };
+        Self {
+            feedback,
+            freq,
+            sync: None,
+            period: 0.0,
+        }
+    }
+
+    fn feedback(&self) -> Option<&PresentFeedback> {
+        // SAFETY: a non-null report lives as long as its window, which
+        // outlives the surface holding this.
+        unsafe { self.feedback.as_ref() }
+    }
+
+    /// The statistics no longer follow from the last sample (a mode change,
+    /// a new output): measure the refresh again.
+    fn reset(&mut self) {
+        self.sync = None;
+        self.period = 0.0;
+        if let Some(feedback) = self.feedback() {
+            feedback.clear();
+        }
+    }
+
+    /// Reads `swapchain`'s statistics right after a present and reports when
+    /// the frame after it is expected on screen: the frames queued since the
+    /// last one shown each take a refresh. A swapchain without statistics
+    /// (one DWM composes in a window) reports nothing, and the frame clock
+    /// samples at the frame's start.
+    fn after_present(&mut self, swapchain: &IDXGISwapChain3) {
+        if self.feedback.is_null() || self.freq <= 0 {
+            return;
+        }
+        let mut stats = DXGI_FRAME_STATISTICS::default();
+        // SAFETY: `stats` is a live out-parameter; querying a live swapchain
+        // has no other preconditions.
+        let read = unsafe { swapchain.GetFrameStatistics(&mut stats) }
+            .and_then(|()| unsafe { swapchain.GetLastPresentCount() });
+        let last = match read {
+            Ok(last) => last,
+            Err(e) if e.code() == DXGI_ERROR_FRAME_STATISTICS_DISJOINT => {
+                self.reset();
+                return;
+            }
+            Err(_) => {
+                self.unknown();
+                return;
+            }
+        };
+        if stats.SyncQPCTime <= 0 || stats.PresentCount == 0 {
+            self.unknown();
+            return;
+        }
+        let sample = (stats.SyncRefreshCount, stats.SyncQPCTime);
+        match self.sync {
+            Some((refresh, qpc)) => {
+                let refreshes = stats.SyncRefreshCount.wrapping_sub(refresh);
+                // Samples a refresh or more apart measure it; nearer ones
+                // keep the older sample for a longer baseline.
+                if refreshes > 0 {
+                    if refreshes < 1024 && stats.SyncQPCTime > qpc {
+                        let measured = (stats.SyncQPCTime - qpc) as f64 / f64::from(refreshes);
+                        self.period = match self.period {
+                            p if p > 0.0 => p + (measured - p) * 0.125,
+                            _ => measured,
+                        };
+                    }
+                    self.sync = Some(sample);
+                }
+            }
+            None => self.sync = Some(sample),
+        }
+        if self.period <= 0.0 {
+            return;
+        }
+        // Frames presented after the one last shown, the next included.
+        let queued = last.wrapping_add(1).wrapping_sub(stats.PresentCount) as i32;
+        if !(1..=SWAP_BUFFERS as i32 + 1).contains(&queued) {
+            self.unknown();
+            return;
+        }
+        let refresh = stats.PresentRefreshCount.wrapping_add(queued as u32);
+        let from_sync = refresh.wrapping_sub(stats.SyncRefreshCount) as i32;
+        let target = stats.SyncQPCTime as f64 + f64::from(from_sync) * self.period;
+        let ns = 1e9 / self.freq as f64;
+        if let Some(feedback) = self.feedback() {
+            feedback.publish((target * ns) as u64, (self.period * ns) as u64);
+        }
+    }
+
+    fn unknown(&self) {
+        if let Some(feedback) = self.feedback() {
+            feedback.clear();
+        }
+    }
 }
 
 /// A DirectComposition visual holding a swapchain as a window's content: its
@@ -497,6 +617,8 @@ pub struct D3D12Backend {
     rtv_heaps: Vec<ID3D12DescriptorHeap>,
     rtv_free: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
     rtv_increment: u32,
+    /// The damage rectangles of the present under way, reused.
+    present_rects: Vec<RECT>,
     dsv_heaps: Vec<ID3D12DescriptorHeap>,
     dsv_free: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
     dsv_increment: u32,
@@ -686,6 +808,7 @@ impl D3D12Backend {
             rtv_heaps: Vec::new(),
             rtv_free: Vec::new(),
             rtv_increment,
+            present_rects: Vec::new(),
             dsv_heaps: Vec::new(),
             dsv_free: Vec::new(),
             dsv_increment,
@@ -2835,7 +2958,7 @@ impl GpuBackend for D3D12Backend {
     }
 
     fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId {
-        let RawWindowHandle::Win32 { hwnd, .. } = raw else {
+        let RawWindowHandle::Win32 { hwnd, present, .. } = raw else {
             panic!("D3D12Backend cannot present to {raw:?}");
         };
         let hwnd = HWND(hwnd);
@@ -2925,6 +3048,7 @@ impl GpuBackend for D3D12Backend {
                 presents: 0,
                 presented: [0; SWAP_BUFFERS as usize],
                 _composition: composition,
+                timing: PresentTiming::new(present),
             })
             .into()
     }
@@ -3067,17 +3191,19 @@ impl GpuBackend for D3D12Backend {
             slot.timed = Some(self.current_epoch.0);
         }
         self.submit();
-        let s = self.surface_mut(frame.surface);
+        let mut rects = std::mem::take(&mut self.present_rects);
+        rects.clear();
+        rects.extend(damage.iter().map(|&(x, y, w, h)| RECT {
+            left: x as i32,
+            top: y as i32,
+            right: (x + w) as i32,
+            bottom: (y + h) as i32,
+        }));
+        let s = self
+            .surfaces
+            .get_mut(frame.surface.into())
+            .expect("live surface");
         s.waited = false;
-        let mut rects: Vec<RECT> = damage
-            .iter()
-            .map(|&(x, y, w, h)| RECT {
-                left: x as i32,
-                top: y as i32,
-                right: (x + w) as i32,
-                bottom: (y + h) as i32,
-            })
-            .collect();
         let params = DXGI_PRESENT_PARAMETERS {
             DirtyRectsCount: rects.len() as u32,
             pDirtyRects: if rects.is_empty() {
@@ -3091,6 +3217,7 @@ impl GpuBackend for D3D12Backend {
         // SAFETY: the back buffer's commands were just submitted on the
         // swapchain's queue, ending in PRESENT; `rects` outlives the call.
         let hr = unsafe { s.swapchain.Present1(1, DXGI_PRESENT(0), &params) };
+        self.present_rects = rects;
         s.presents += 1;
         let presents = s.presents;
         if let Some(at) = s.presented.get_mut(acq.image as usize) {
@@ -3105,6 +3232,14 @@ impl GpuBackend for D3D12Backend {
         }
         if hr.is_err() {
             s.stale = true;
+        }
+        // Only a frame queued for the screen has a time on it: an occluded
+        // window's present (a success status) shows nothing.
+        if hr == windows::core::HRESULT(0) {
+            let swapchain = &s.swapchain;
+            s.timing.after_present(swapchain);
+        } else {
+            s.timing.unknown();
         }
     }
 
