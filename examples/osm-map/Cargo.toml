@@ -1,0 +1,32 @@
+[package]
+name = "viso-example-osm-map"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A map of the world from OpenStreetMap's own services: the standard tile
+# layer from tile.openstreetmap.org, place search and addresses from
+# Nominatim, and places nearby from the Overpass API. The page is `.vs`; the
+# map is the app's own Rust widget over extras/map's view, fed by viso-ext's
+# viso-tiles and viso-net. viso-ext is a separate repository beside this
+# one, so the example is a workspace of its own: the main workspace builds
+# without viso-ext checked out.
+[workspace]
+
+[dependencies]
+viso = { path = "../../crates/viso" }
+viso-map = { path = "../../extras/map" }
+viso-tiles = { path = "../../../viso-ext/viso-tiles" }
+viso-net = { path = "../../../viso-ext/viso-net", default-features = false, features = ["json"] }
+serde_json = "1"
+
+[dev-dependencies]
+viso = { path = "../../crates/viso", features = ["headless"] }
+
+# The app's own native library: the `OsmMap` widget and the lookups its
+# views call, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"

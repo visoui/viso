@@ -1,0 +1,24 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"osm","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"search","kind":"task","params":[{"name":"query","ty":"String"},{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"zoom","ty":"F64"}],"ret":{"Result":[{"List":{"Value":"osm::Place"}},"String"]},"capabilities":["network.http"],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"reverse","kind":"task","params":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"}],"ret":{"Result":[{"Value":"osm::Place"},"String"]},"capabilities":["network.http"],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"nearby","kind":"task","params":[{"name":"kind","ty":"String"},{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"zoom","ty":"F64"}],"ret":{"Result":[{"List":{"Value":"osm::Place"}},"String"]},"capabilities":["network.http"],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"distance","kind":"fn","params":[{"name":"lat1","ty":"F64"},{"name":"lon1","ty":"F64"},{"name":"lat2","ty":"F64"},{"name":"lon2","ty":"F64"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"coordinates","kind":"fn","params":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"link","kind":"fn","params":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"zoom","ty":"F64"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Place","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"id","ty":"I64"},{"name":"name","ty":"String"},{"name":"detail","ty":"String"},{"name":"kind","ty":"String"},{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"website","ty":"String"},{"name":"phone","ty":"String"},{"name":"hours","ty":"String"},{"name":"page","ty":"String"}], "methods": []},
+        {"name":"Spot","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"}], "methods": []},
+        {"name":"Camera","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"zoom","ty":"F64"},{"name":"bearing","ty":"F64"}], "methods": []}
+      ],
+      "widgets": [
+        {"name":"OsmMap","properties":[{"name":"start_lat","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"start_lon","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"start_zoom","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"places","ty":"List<osm::Place>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"selected","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"pin","ty":"Option<osm::Spot>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"zoom","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"north","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"home","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"fit","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"inset","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"tapped","payload":"osm::Spot"},{"name":"long_pressed","payload":"osm::Spot"},{"name":"marker_tapped","payload":"I64"},{"name":"moved","payload":"osm::Camera"}],"interactive":false}
+      ]
+    }
+  ]
+}

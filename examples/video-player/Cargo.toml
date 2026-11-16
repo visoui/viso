@@ -1,0 +1,35 @@
+[package]
+name = "viso-example-video-player"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A video page written in `.vs`: the player with bullet comments flying over
+# it, the bar that sends them, speed, loop and skip, the collection's
+# episodes, the uploader and the comments under it. The player is the app's
+# own Rust widget, the platform's decoder under the framework's controls;
+# "Choose a file" opens the system's picker from viso-ext's
+# viso-file-picker. viso-ext is a separate repository beside this one, so
+# the example is a workspace of its own: the main workspace builds without
+# viso-ext checked out.
+[workspace]
+
+[dependencies]
+viso = { path = "../../crates/viso" }
+viso-file-picker = { path = "../../../viso-ext/viso-file-picker" }
+
+# A file picked in the browser comes as bytes, played from a blob URL.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Blob", "Url"] }
+
+[dev-dependencies]
+viso = { path = "../../crates/viso", features = ["headless"] }
+
+# The app's own native library: the `Player` widget and the picker its
+# views name, described to tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"

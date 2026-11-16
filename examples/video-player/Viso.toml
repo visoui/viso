@@ -1,0 +1,10 @@
+[package]
+name = "video-player"
+display_name = "Viso TV"
+bundle_id = "dev.viso.examples.videoplayer"
+version = "0.1.0"
+# The share button copies the video's link.
+capabilities = ["clipboard.write"]
+
+[package.permissions]
+network = "Streams the sample videos"

@@ -1,0 +1,16 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"tv","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"pick_video","kind":"task","params":[],"ret":{"Option":"String"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"file_name","kind":"fn","params":[{"name":"path","ty":"String"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [],
+      "widgets": [
+        {"name":"Player","properties":[{"name":"url","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"playing","ty":"Bool","two_way":true,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"looping","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"muted","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"volume","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"rate","ty":"F32","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"skip","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[{"name":"playing_changed","payload":"Bool"},{"name":"progress","payload":"F64"},{"name":"duration_changed","payload":"F64"},{"name":"ended","payload":"F64"},{"name":"failed","payload":"String"}],"interactive":false}
+      ]
+    }
+  ]
+}

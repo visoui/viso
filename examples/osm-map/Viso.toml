@@ -1,0 +1,11 @@
+[package]
+name = "osm-map"
+display_name = "Viso Maps"
+bundle_id = "dev.viso.examples.osmmap"
+version = "0.1.0"
+# Search, addresses and places nearby are lookups over HTTP; the share
+# button copies a link.
+capabilities = ["network.http", "clipboard.write"]
+
+[package.permissions]
+network = "Loads the map and looks up places from OpenStreetMap"
