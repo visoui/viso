@@ -20,8 +20,14 @@ use viso_game::Scheduler;
 #[path = "../tests/native/colony.rs"]
 mod colony;
 #[rustfmt::skip]
+#[path = "../tests/native/colony_values.rs"]
+mod colony_values;
+#[rustfmt::skip]
 #[path = "../tests/native/crowd.rs"]
 mod crowd;
+#[rustfmt::skip]
+#[path = "../tests/native/crowd_values.rs"]
+mod crowd_values;
 
 fn game(source: &str, native: Option<&'static NativeCode>) -> Scheduler {
     let origin = Origin {
@@ -55,26 +61,37 @@ fn game(source: &str, native: Option<&'static NativeCode>) -> Scheduler {
 }
 
 fn step(c: &mut Criterion) {
-    let games: [(&str, &str, &'static NativeCode); 2] = [
+    // Each game's typed lowering and its lowering with every register a
+    // `Value`.
+    type Builds = [&'static NativeCode; 2];
+    let games: [(&str, &str, Builds); 2] = [
         (
             "crowd",
             include_str!("../tests/native/crowd.vs"),
-            &crowd::NATIVE,
+            [&crowd::NATIVE, &crowd_values::NATIVE],
         ),
         (
             "colony",
             include_str!("../tests/native/colony.vs"),
-            &colony::NATIVE,
+            [&colony::NATIVE, &colony_values::NATIVE],
         ),
     ];
     let mut group = c.benchmark_group("game_native");
-    for (name, source, code) in games {
-        // Both run to the same hash, so the timing compares equal work.
-        let (mut a, mut b) = (game(source, None), game(source, Some(code)));
+    for (name, source, [typed, values]) in games {
+        // All run to the same hash, so the timing compares equal work.
+        let mut a = game(source, None);
         a.step(100);
-        b.step(100);
-        assert_eq!(a.snapshot().hash(), b.snapshot().hash(), "{name}");
-        for (mode, native) in [("bytecode", None), ("native", Some(code))] {
+        for code in [typed, values] {
+            let mut b = game(source, Some(code));
+            b.step(100);
+            assert_eq!(a.snapshot().hash(), b.snapshot().hash(), "{name}");
+        }
+        let modes = [
+            ("bytecode", None),
+            ("values", Some(values)),
+            ("native", Some(typed)),
+        ];
+        for (mode, native) in modes {
             let mut game = game(source, native);
             group.bench_function(format!("{name}/{mode}"), |b| b.iter(|| game.step(1)));
         }

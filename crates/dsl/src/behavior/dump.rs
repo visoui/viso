@@ -96,6 +96,18 @@ fn write_inst(out: &mut String, inst: &Inst) -> fmt::Result {
         Inst::Move { dst, src } => write!(out, "{} = {}", reg(*dst), reg(*src)),
         Inst::LoadState { dst, slot } => write!(out, "{} = state[{slot}]", reg(*dst)),
         Inst::StoreState { slot, src } => write!(out, "state[{slot}] = {}", reg(*src)),
+        Inst::ReadState { dst, slot, path } => {
+            write!(out, "{} = state[{slot}]", reg(*dst))?;
+            for step in path {
+                match step {
+                    PathStep::Field(index) => write!(out, ".{index}")?,
+                    PathStep::Index(index) => write!(out, "[{}]", reg(*index))?,
+                }
+            }
+            Ok(())
+        }
+        Inst::TakeState { dst, slot } => write!(out, "{} = take state[{slot}]", reg(*dst)),
+        Inst::PutState { slot, src } => write!(out, "state[{slot}] = move {}", reg(*src)),
         Inst::LoadInput { dst, slot } => write!(out, "{} = input[{slot}]", reg(*dst)),
         Inst::Unary { dst, op, src } => {
             write!(out, "{} = {} {}", reg(*dst), unary(*op), reg(*src))

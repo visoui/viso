@@ -210,6 +210,17 @@ pub enum Inst {
     LoadState { dst: Reg, slot: u32 },
     /// `state[slot] = src`, committed when the outermost action ends.
     StoreState { slot: u32, src: Reg },
+    /// `dst` = the value at `path` into `state[slot]`, copying only it.
+    ReadState {
+        dst: Reg,
+        slot: u32,
+        path: Vec<PathStep>,
+    },
+    /// `dst = state[slot]`, moved out for an in-place edit that
+    /// [`Inst::PutState`] writes back; the slot's write as far as undo goes.
+    TakeState { dst: Reg, slot: u32 },
+    /// `state[slot] = src`, moved out of `src`.
+    PutState { slot: u32, src: Reg },
     /// `dst = input[slot]`.
     LoadInput { dst: Reg, slot: u32 },
     /// `dst = op src`.
@@ -425,6 +436,9 @@ pub struct Body {
     pub insts: Vec<Inst>,
     /// The source span of each instruction.
     pub spans: Vec<TextRange>,
+    /// What each register holds as the type checker typed it, indexed by
+    /// register; a register past the end or `None` holds any value.
+    pub types: Vec<Option<viso_behavior::RegTy>>,
 }
 
 /// One function.

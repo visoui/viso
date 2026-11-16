@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use viso_behavior::aot::lower_systems;
+use viso_behavior::aot::{NativeCode, Typing, lower_systems, lower_systems_as};
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
@@ -18,8 +18,14 @@ use viso_game::{InputTape, Scheduler};
 #[path = "native/colony.rs"]
 mod colony;
 #[rustfmt::skip]
+#[path = "native/colony_values.rs"]
+mod colony_values;
+#[rustfmt::skip]
 #[path = "native/crowd.rs"]
 mod crowd;
+#[rustfmt::skip]
+#[path = "native/crowd_values.rs"]
+mod crowd_values;
 #[rustfmt::skip]
 #[path = "native/herd.rs"]
 #[allow(dead_code)]
@@ -106,13 +112,11 @@ fn tape() -> InputTape {
     .expect("a tape")
 }
 
-fn game(module: &Rc<Module>, native: bool) -> Scheduler {
+fn game(module: &Rc<Module>, native: Option<&'static NativeCode>) -> Scheduler {
     let mut vm = Vm::new(module.clone(), Budget::default());
     vm.link(&viso_game::natives(), &[]).expect("link");
-    if native {
-        let chunks = vm
-            .install_native(&colony::NATIVE)
-            .expect("the lowered build");
+    if let Some(code) = native {
+        let chunks = vm.install_native(code).expect("the lowered build");
         assert!(chunks > 10, "{chunks} chunks");
     }
     let mut game = Scheduler::with_seed(vm, 9).expect("a started game");
@@ -133,20 +137,39 @@ fn the_checked_in_lowerings_are_current() {
         ("spin_query", SPIN_QUERY),
     ] {
         let lowered = lower_systems(&compiled(source), "viso_behavior");
-        let path = format!("{}/tests/native/{name}.rs", env!("CARGO_MANIFEST_DIR"));
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::write(&path, &lowered).expect("writes the lowering");
-            continue;
-        }
-        let checked_in = std::fs::read_to_string(&path).expect("reads the lowering");
-        assert!(
-            checked_in == lowered,
-            "tests/native/{name}.rs is stale: rerun with BLESS=1"
-        );
         let again = lower_systems(&compiled(source), "viso_behavior");
         assert_eq!(lowered, again, "deterministic");
+        check_in(name, lowered);
     }
+    // The colony and the crowd with every register a `Value`, which the
+    // typed lowering must match.
+    check_in(
+        "colony_values",
+        lower_systems_as(&colony(), "viso_behavior", Typing::Values),
+    );
+    check_in(
+        "crowd_values",
+        lower_systems_as(&compiled(CROWD), "viso_behavior", Typing::Values),
+    );
 }
+
+/// Checks `lowered` against `native/{name}.rs`, or writes it there under
+/// `BLESS=1`.
+fn check_in(name: &str, lowered: String) {
+    let path = format!("{}/tests/native/{name}.rs", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&path, &lowered).expect("writes the lowering");
+        return;
+    }
+    let checked_in = std::fs::read_to_string(&path).expect("reads the lowering");
+    assert!(
+        checked_in == lowered,
+        "tests/native/{name}.rs is stale: rerun with BLESS=1"
+    );
+}
+
+/// The colony's two lowerings: typed registers, and every register a `Value`.
+const COLONY_BUILDS: [&NativeCode; 2] = [&colony::NATIVE, &colony_values::NATIVE];
 
 #[test]
 fn a_query_update_runs_its_kernel_the_same_from_the_lowered_build() {
@@ -447,17 +470,22 @@ fn an_updates_pages_run_side_by_side_to_the_same_rows_and_faults() {
 
 #[test]
 fn a_bytecode_bound_crowd_matches_too() {
+    for code in [&crowd::NATIVE, &crowd_values::NATIVE] {
+        crowd_matches(code);
+    }
+}
+
+fn crowd_matches(code: &'static NativeCode) {
     let module = compiled(CROWD);
-    let start = |native: bool| {
+    let start = |native: Option<&'static NativeCode>| {
         let mut vm = Vm::new(module.clone(), Budget::default());
         vm.link(&viso_game::natives(), &[]).expect("link");
-        if native {
-            vm.install_native(&crowd::NATIVE)
-                .expect("the lowered build");
+        if let Some(code) = native {
+            vm.install_native(code).expect("the lowered build");
         }
         Scheduler::with_seed(vm, 1).expect("a started game")
     };
-    let (mut bytecode, mut native) = (start(false), start(true));
+    let (mut bytecode, mut native) = (start(None), start(Some(code)));
     for tick in 0..120 {
         bytecode.step(1);
         native.step(1);
@@ -472,9 +500,15 @@ fn a_bytecode_bound_crowd_matches_too() {
 
 #[test]
 fn bytecode_and_native_code_reach_the_same_snapshot_hashes() {
+    for code in COLONY_BUILDS {
+        same_snapshot_hashes(code);
+    }
+}
+
+fn same_snapshot_hashes(code: &'static NativeCode) {
     let module = colony();
-    let mut bytecode = game(&module, false);
-    let mut native = game(&module, true);
+    let mut bytecode = game(&module, None);
+    let mut native = game(&module, Some(code));
     let hook = module.systems()[0].hooks[0].1;
     assert!(native.vm().is_native(hook) && !bytecode.vm().is_native(hook));
     let mut faults = 0;
@@ -506,12 +540,15 @@ fn bytecode_and_native_code_reach_the_same_snapshot_hashes() {
 #[test]
 fn native_code_spends_the_budget_as_bytecode_does() {
     let module = colony();
-    for instructions in [50, 400, 3_000] {
+    for (code, instructions) in COLONY_BUILDS
+        .into_iter()
+        .flat_map(|code| [50, 400, 3_000].map(|n| (code, n)))
+    {
         let budget = Budget {
             instructions,
             ..Budget::default()
         };
-        let run = |native: bool| {
+        let run = |native: Option<&'static NativeCode>| {
             let mut game = game(&module, native);
             game.set_budget(budget);
             let mut trace = Vec::new();
@@ -528,7 +565,11 @@ fn native_code_spends_the_budget_as_bytecode_does() {
             }
             trace
         };
-        assert_eq!(run(false), run(true), "{instructions} instructions a tick");
+        assert_eq!(
+            run(None),
+            run(Some(code)),
+            "{instructions} instructions a tick"
+        );
     }
 }
 

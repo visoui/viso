@@ -33,6 +33,7 @@ use crate::native::NativeHandle;
 /// | closure                                       | `Closure`              |
 /// | native handle                                 | `Handle`               |
 /// | `None` / `Some(x)`                            | `Nil` / `x`            |
+/// | `Some(x)`, `x` itself an `Option`             | `Agg` of tag 1 holding `x` |
 #[derive(Clone, Default)]
 pub enum Value {
     /// `None`.
@@ -597,7 +598,7 @@ impl Value {
 
     /// The heap bytes a fresh copy of this value's top level occupies; what an
     /// allocation of it charges against the memory budget.
-    pub(crate) fn heap_bytes(&self) -> u64 {
+    pub fn heap_bytes(&self) -> u64 {
         const HEADER: u64 = 16;
         let slot = core::mem::size_of::<Value>() as u64;
         match self {

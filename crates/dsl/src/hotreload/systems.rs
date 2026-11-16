@@ -524,6 +524,28 @@ impl<'p> Compare<'p> {
                 },
             ) => src == src2 && same_state(*slot, *slot2),
             (
+                Inst::ReadState { dst, slot, path },
+                Inst::ReadState {
+                    dst: dst2,
+                    slot: slot2,
+                    path: path2,
+                },
+            ) => dst == dst2 && path == path2 && same_state(*slot, *slot2),
+            (
+                Inst::TakeState { dst, slot },
+                Inst::TakeState {
+                    dst: dst2,
+                    slot: slot2,
+                },
+            ) => dst == dst2 && same_state(*slot, *slot2),
+            (
+                Inst::PutState { slot, src },
+                Inst::PutState {
+                    slot: slot2,
+                    src: src2,
+                },
+            ) => src == src2 && same_state(*slot, *slot2),
+            (
                 Inst::Call { dst, func, args },
                 Inst::Call {
                     dst: dst2,

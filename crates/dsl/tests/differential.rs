@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use viso_behavior::aot::{NativeCode, lower_module};
+use viso_behavior::aot::{NativeCode, Typing, lower_module, lower_module_as};
 use viso_behavior::native::{NativeError, Natives, Timers};
 use viso_behavior::{
     Budget, ChunkKind, Fault, Fiber, Instance, Module, Outcome, TaskStep, Value, Vm,
@@ -33,6 +33,9 @@ use viso_dsl::frontend::{Origin, compile_file_in};
 #[rustfmt::skip]
 #[path = "differential/core.rs"]
 mod core_native;
+#[rustfmt::skip]
+#[path = "differential/core_values.rs"]
+mod core_values_native;
 #[rustfmt::skip]
 #[path = "differential/tasks.rs"]
 mod tasks_native;
@@ -126,6 +129,10 @@ fn docs_lowering() -> String {
 fn the_checked_in_lowerings_are_current() {
     let lowerings = [
         ("core", lower_module(&compiled(CORE), "viso_behavior")),
+        (
+            "core_values",
+            lower_module_as(&compiled(CORE), "viso_behavior", Typing::Values),
+        ),
         ("tasks", lower_module(&compiled(TASKS), "viso_behavior")),
         ("docs", docs_lowering()),
     ];
@@ -538,10 +545,18 @@ const FLOATS: [f64; 9] = [
     9.3e18,
 ];
 
+/// The core module's builds: its registers typed and as values, each run
+/// against the bytecode and the compiled module.
+fn core_builds() -> impl Iterator<Item = (&'static NativeCode, Form)> {
+    [&core_native::NATIVE, &core_values_native::NATIVE]
+        .into_iter()
+        .flat_map(|native| FORMS.into_iter().map(move |form| (native, form)))
+}
+
 #[test]
 fn actions_and_computeds_match_with_their_faults_and_rollbacks() {
-    for form in FORMS {
-        let mut p = Pair::new(CORE, "Core", &core_native::NATIVE, form);
+    for (native, form) in core_builds() {
+        let mut p = Pair::new(CORE, "Core", native, form);
         p.call("doubled", &[]).unwrap();
         p.call("total", &[]).unwrap();
         for by in [1, 5, -3] {
@@ -582,8 +597,8 @@ fn actions_and_computeds_match_with_their_faults_and_rollbacks() {
 
 #[test]
 fn functions_match_over_a_table_of_edge_values() {
-    for form in FORMS {
-        let mut p = Pair::new(CORE, "Core", &core_native::NATIVE, form);
+    for (native, form) in core_builds() {
+        let mut p = Pair::new(CORE, "Core", native, form);
         for a in INTS {
             for b in INTS {
                 let _ = p.call("mul", &[int(a), int(b)]);
@@ -612,13 +627,27 @@ fn functions_match_over_a_table_of_edge_values() {
             let _ = p.call("at", &[list.clone(), int(i)]);
         }
         p.call("fib", &[int(15)]).unwrap();
+        let some =
+            |v: Value| Value::Agg(viso_behavior::Agg::new(1, viso_behavior::Fields::from([v])));
+        for xs in [
+            vec![],
+            vec![Value::Nil],
+            vec![int(4), Value::Nil],
+            vec![Value::Nil, int(5), int(6)],
+        ] {
+            p.call("nested", &[Value::List(Rc::new(xs))]).unwrap();
+        }
+        for x in [Value::Nil, some(Value::Nil), some(int(3))] {
+            p.call("depth", std::slice::from_ref(&x)).unwrap();
+            p.call("lift", &[x]).unwrap();
+        }
     }
 }
 
 #[test]
 fn budgets_stop_both_at_the_same_place() {
-    for form in FORMS {
-        let mut p = Pair::new(CORE, "Core", &core_native::NATIVE, form);
+    for (native, form) in core_builds() {
+        let mut p = Pair::new(CORE, "Core", native, form);
         assert!(p.call("fib", &[int(400)]).is_err(), "too deep");
         p.set_budget(Budget {
             instructions: 500,

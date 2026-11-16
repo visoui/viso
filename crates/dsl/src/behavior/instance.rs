@@ -89,6 +89,9 @@ fn dependent_functions(program: &Program) -> Vec<bool> {
             inst,
             Inst::LoadState { .. }
                 | Inst::StoreState { .. }
+                | Inst::ReadState { .. }
+                | Inst::TakeState { .. }
+                | Inst::PutState { .. }
                 | Inst::LoadInput { .. }
                 | Inst::Emit { .. }
                 | Inst::Start { .. }
@@ -404,6 +407,7 @@ impl Inliner<'_> {
                 regs: body.regs + depth,
                 insts: Vec::with_capacity(body.insts.len()),
                 spans: Vec::with_capacity(body.spans.len()),
+                types: shifted_types(body, depth, &shift),
             },
             starts: Vec::with_capacity(body.insts.len() + 1),
         };
@@ -467,6 +471,28 @@ impl Inliner<'_> {
             }
             Inst::StoreState { slot, src } => out.push(
                 Inst::StoreState {
+                    slot: self.base + slot,
+                    src,
+                },
+                span,
+            ),
+            Inst::ReadState { dst, slot, path } => out.push(
+                Inst::ReadState {
+                    dst,
+                    slot: self.state_slot(slot),
+                    path,
+                },
+                span,
+            ),
+            Inst::TakeState { dst, slot } => out.push(
+                Inst::TakeState {
+                    dst,
+                    slot: self.base + slot,
+                },
+                span,
+            ),
+            Inst::PutState { slot, src } => out.push(
+                Inst::PutState {
                     slot: self.base + slot,
                     src,
                 },
@@ -638,6 +664,7 @@ impl Inliner<'_> {
                 regs: depth,
                 insts: Vec::new(),
                 spans: Vec::new(),
+                types: Vec::new(),
             },
             starts: Vec::new(),
         };
@@ -828,14 +855,41 @@ impl Rewrite {
     }
 }
 
+/// `body`'s register types once its registers move through `shift`; the
+/// `depth` scope registers it gains hold any value.
+fn shifted_types(
+    body: &Body,
+    depth: u32,
+    shift: &impl Fn(Reg) -> Reg,
+) -> Vec<Option<viso_behavior::RegTy>> {
+    let mut types = vec![None; (body.regs + depth) as usize];
+    for (r, ty) in body.types.iter().enumerate() {
+        if let Some(slot) = types.get_mut(shift(Reg(r as u32)).0 as usize) {
+            *slot = ty.clone();
+        }
+    }
+    types
+}
+
 /// Maps every register `inst` names through `f`.
 fn regs(inst: &mut Inst, f: &impl Fn(Reg) -> Reg) {
     let all = |rs: &mut Vec<Reg>| rs.iter_mut().for_each(|r| *r = f(*r));
     match inst {
-        Inst::Const { dst, .. } | Inst::LoadState { dst, .. } | Inst::LoadInput { dst, .. } => {
-            *dst = f(*dst)
+        Inst::Const { dst, .. }
+        | Inst::LoadState { dst, .. }
+        | Inst::TakeState { dst, .. }
+        | Inst::LoadInput { dst, .. } => *dst = f(*dst),
+        Inst::StoreState { src, .. } | Inst::PutState { src, .. } | Inst::Return { src } => {
+            *src = f(*src)
         }
-        Inst::StoreState { src, .. } | Inst::Return { src } => *src = f(*src),
+        Inst::ReadState { dst, path, .. } => {
+            *dst = f(*dst);
+            for step in path {
+                if let PathStep::Index(r) = step {
+                    *r = f(*r);
+                }
+            }
+        }
         Inst::Move { dst, src }
         | Inst::Unary { dst, src, .. }
         | Inst::Cast { dst, src, .. }

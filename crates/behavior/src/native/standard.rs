@@ -19,6 +19,7 @@ use super::{
 use viso_schema::env::ColorScheme;
 
 #[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
 use crate::float::FloatMath as _;
 
 /// The Rust name of each standard library under

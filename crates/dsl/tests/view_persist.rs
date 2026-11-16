@@ -256,6 +256,50 @@ fn a_packaged_view_loads_and_stores_its_persisted_state() {
     assert_eq!(rt.state("taps"), Value::Int(0), "not persisted");
 }
 
+/// A view persisting `maybe: ty`, which a click sets to `set`.
+fn optional(ty: &str, set: &str) -> String {
+    format!(
+        "export component Counter {{
+    @persist(\"maybe\")
+    state maybe: {ty} = None;
+    view {{
+        Column {{
+            width: 100dp;
+            height: 100dp;
+            Text {{ width: 20dp; height: 20dp; on click {{ maybe = {set}; }} }}
+        }}
+    }}
+}}"
+    )
+}
+
+#[test]
+fn a_nested_option_persists_and_an_option_loads_into_one() {
+    let some = |v: Value| Value::Agg(viso_behavior::Agg::new(1, viso_behavior::Fields::from([v])));
+    let nested = optional("Option<Option<I64>>", "Some(None)");
+    let store = MemoryStore::default();
+    let mut rt = Rt::packaged(&nested, &store);
+    rt.click();
+    assert_eq!(rt.state("maybe"), some(Value::Nil));
+    rt.suspend();
+    let rt = Rt::packaged(&nested, &store);
+    assert_eq!(
+        rt.state("maybe"),
+        some(Value::Nil),
+        "`Some(None)` is not `None`"
+    );
+    assert!(rt.reports().is_empty());
+
+    // A stored `Option<I64>` loads into the nested type, its payload boxed.
+    let store = MemoryStore::default();
+    let mut rt = Rt::packaged(&optional("Option<I64>", "Some(4)"), &store);
+    rt.click();
+    rt.suspend();
+    let rt = Rt::packaged(&nested, &store);
+    assert_eq!(rt.state("maybe"), some(Value::Int(4)));
+    assert!(rt.reports().is_empty());
+}
+
 #[test]
 fn a_view_without_a_store_of_its_own_persists_through_the_installed_one() {
     let store = MemoryStore::default();

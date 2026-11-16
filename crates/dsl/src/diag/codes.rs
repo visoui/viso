@@ -1154,36 +1154,21 @@ system Host {}
         severity: Severity::Error,
         stage: Stage::Type,
         title: "Nested Option",
-        explanation: "An `Option<T>` holds nothing for `None` and the value itself for `Some`, so an \
-            `Option` of an `Option` has no representation: `None` and `Some(None)` would be the \
-            same value. Such a type is rejected wherever it arises: written as a type \
-            (`Option<Option<I64>>`), built by `Some` of an `Option`, or read from a \
-            `List<Option<T>>` with `get`, `first`, `last` or `pop`, which wrap the element in \
-            a second `Option`.",
-        example: Example::Source(
-            r#"component Inbox {
-    state drafts: List<Option<String>> = [Some("hi"), None];
-    action open() {
-        let first = drafts.first();
-    }
-    view { Text("inbox") }
-}
+        explanation: "Retired: `Option<Option<T>>` is a type like any other. An `Option` whose \
+            payload is itself an `Option` keeps `Some(None)` apart from `None`, written as a type, \
+            built by `Some` of an `Option`, read from a `List<Option<T>>` with `get`, `first`, \
+            `last` or `pop`, or reached by a generic instantiated at an `Option`. The code is \
+            reserved so that it is never given another meaning.",
+        example: Example::Text(
+            r#"state drafts: List<Option<String>> = [None];
+// `Some(None)`: the list has a first element, and it is `None`.
+let first: Option<Option<String>> = drafts.first();
 "#,
         ),
-        fix: "Keep one level of `Option`. To read an element of a `List<Option<T>>`, check the \
-            list's length and index it: `drafts[i]` is the element's `Option<T>` itself, and \
-            `drafts.remove(i)` takes it out. When an absent value and an absent element must \
-            stay apart, give the element an enum of its own.",
-        fixed: Some(
-            r#"action open() {
-    if !drafts.is_empty() {
-        let first = drafts[0];
-    }
-}
-"#,
-        ),
+        fix: "Nothing to fix: the type is accepted.",
+        fixed: None,
         commands: &[],
-        reserved: false,
+        reserved: true,
     },
     CodeInfo {
         code: "E2201",

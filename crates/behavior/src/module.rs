@@ -109,6 +109,9 @@ pub struct Code {
     pub ext: Box<[u32]>,
     /// The source span of each instruction, index-parallel to `ops`.
     pub spans: Box<[Span]>,
+    /// What each register holds, as the compiler typed it, by register; empty
+    /// for an untyped body. The interpreter never reads it.
+    pub types: Box<[crate::RegTy]>,
 }
 
 /// What a chunk runs.
@@ -164,8 +167,9 @@ pub struct Compiled {
     pub reads: BodyReads,
 }
 
-/// What one body reads directly: the operands of its `LoadState` and
-/// `LoadInput` instructions, the chunks it calls or makes closures of, the
+/// What one body reads directly: the state slots of its `LoadState`,
+/// `ReadState` and `TakeState` instructions, the input slots of its
+/// `LoadInput` ones, the chunks it calls or makes closures of, the
 /// natives it calls, and whether it calls a closure value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BodyReads {
@@ -191,8 +195,11 @@ impl BodyReads {
         let mut opaque = false;
         for op in code.ops.iter() {
             match *op {
-                Op::LoadState { slot, .. } => {
+                Op::LoadState { slot, .. } | Op::TakeState { slot, .. } => {
                     states.insert(slot);
+                }
+                Op::ReadState { ext, .. } => {
+                    states.insert(code.ext[ext as usize]);
                 }
                 Op::LoadInput { slot, .. } => {
                     inputs.insert(slot);
@@ -1380,6 +1387,17 @@ fn verify_chunk(index: u32, chunk: &Chunk, limits: &Limits) -> Result<(), Verify
     for (pc, op) in code.ops.iter().enumerate() {
         v.op(op).map_err(|message| fail(Some(pc), message))?;
     }
+    if !code.types.is_empty() {
+        if code.types.len() != usize::from(chunk.regs) {
+            return Err(fail(
+                None,
+                "the register types do not match the frame".into(),
+            ));
+        }
+        for (pc, op) in code.ops.iter().enumerate() {
+            v.typed(op).map_err(|message| fail(Some(pc), message))?;
+        }
+    }
     Ok(())
 }
 
@@ -1392,6 +1410,50 @@ struct Verifier<'a> {
 type Check = Result<(), String>;
 
 impl Verifier<'_> {
+    /// That the register `op` writes is typed to hold what it writes.
+    fn typed(&self, op: &Op) -> Check {
+        use crate::regty::Shape;
+        let (dst, shape) = match *op {
+            Op::Int { dst, .. }
+            | Op::AddI64 { dst, .. }
+            | Op::SubI64 { dst, .. }
+            | Op::MulI64 { dst, .. }
+            | Op::LtI64 { dst, .. }
+            | Op::LeI64 { dst, .. }
+            | Op::LtF64 { dst, .. }
+            | Op::LeF64 { dst, .. }
+            | Op::Eq { dst, .. }
+            | Op::Ne { dst, .. }
+            | Op::Not { dst, .. }
+            | Op::IsNil { dst, .. }
+            | Op::Len { dst, .. } => (dst, Shape::Int),
+            Op::AddF64 { dst, .. }
+            | Op::SubF64 { dst, .. }
+            | Op::MulF64 { dst, .. }
+            | Op::DivF64 { dst, .. } => (dst, Shape::Float),
+            Op::Nil { dst } => (dst, Shape::Nil),
+            Op::List { dst, .. } => (dst, Shape::List),
+            Op::Concat { dst, .. } => (dst, Shape::Str),
+            Op::Closure { dst, .. } => (dst, Shape::Fn),
+            Op::Const { dst, index } => match self
+                .code
+                .consts
+                .get(index as usize)
+                .and_then(crate::regty::Shape::of)
+            {
+                Some(shape) => (dst, shape),
+                None => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        let ty = &self.code.types[usize::from(dst)];
+        if ty.admits(shape) {
+            Ok(())
+        } else {
+            Err(format!("r{dst} is typed {ty:?} but written a {shape:?}"))
+        }
+    }
+
     fn reg(&self, r: u16) -> Check {
         if r < self.regs {
             Ok(())
@@ -1460,6 +1522,20 @@ impl Verifier<'_> {
         Ok(&words[..head])
     }
 
+    /// The `n` path steps at `ext[at..]`: kind `0` a field, kind `1` an
+    /// index in a register.
+    fn steps(&self, at: usize, n: usize) -> Check {
+        let steps = self.words(at, n.checked_mul(2).ok_or("too many steps")?)?;
+        for &[kind, arg] in steps.as_chunks::<2>().0 {
+            match kind {
+                0 => {}
+                1 => self.reg16(arg)?,
+                kind => return Err(format!("unknown path step kind {kind}")),
+            }
+        }
+        Ok(())
+    }
+
     fn reg16(&self, r: u32) -> Check {
         match u16::try_from(r) {
             Ok(r) => self.reg(r),
@@ -1502,13 +1578,20 @@ impl Verifier<'_> {
                     _ => Err("a unit suffix that is not a string".into()),
                 }
             }
-            Op::LoadState { dst, slot } => {
+            Op::LoadState { dst, slot } | Op::TakeState { dst, slot } => {
                 self.reg(dst)?;
                 self.slot(slot, self.limits.states, "state slot")
             }
-            Op::StoreState { src, slot } => {
+            Op::StoreState { src, slot } | Op::PutState { src, slot } => {
                 self.reg(src)?;
                 self.slot(slot, self.limits.states, "state slot")
+            }
+            Op::ReadState { dst, ext } => {
+                self.reg(dst)?;
+                let at = ext as usize;
+                let words = self.words(at, 2)?;
+                self.slot(words[0], self.limits.states, "state slot")?;
+                self.steps(at + 2, words[1] as usize)
             }
             Op::LoadInput { dst, slot } => {
                 self.reg(dst)?;
@@ -1614,16 +1697,7 @@ impl Verifier<'_> {
                 let at = ext as usize;
                 let words = self.words(at, 2)?;
                 self.reg16(words[0])?;
-                let n = words[1] as usize;
-                let steps = self.words(at + 2, n.checked_mul(2).ok_or("too many steps")?)?;
-                for &[kind, arg] in steps.as_chunks::<2>().0 {
-                    match kind {
-                        0 => {}
-                        1 => self.reg16(arg)?,
-                        kind => return Err(format!("unknown path step kind {kind}")),
-                    }
-                }
-                Ok(())
+                self.steps(at + 2, words[1] as usize)
             }
             Op::Jump { target } => self.target(target),
             Op::JumpIf { cond, target } | Op::JumpUnless { cond, target } => {
@@ -1666,6 +1740,7 @@ mod tests {
                 consts: Box::new([]),
                 ext: Box::new([]),
                 spans,
+                types: Box::new([]),
             }),
         }
     }

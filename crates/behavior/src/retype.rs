@@ -48,10 +48,29 @@ fn convert(
             // would compare equal at the bounds.
             (float as i128 == i128::from(int)).then_some(Value::Float(float))
         }
-        Conversion::Option(inner) => match value {
-            Value::Nil => Some(Value::Nil),
-            value => convert(retyping, inner, value, default),
-        },
+        Conversion::Option(option) => {
+            if value.is_nil() {
+                return Some(Value::Nil);
+            }
+            let payload = if option.from_boxed {
+                match value {
+                    Value::Agg(agg) if agg.tag == 1 && agg.fields.len() == 1 => &agg.fields[0],
+                    _ => return None,
+                }
+            } else {
+                value
+            };
+            let payload = convert(retyping, &option.payload, payload, default)?;
+            Some(if option.to_boxed {
+                aggregate(1, Box::new([payload]))
+            } else {
+                payload
+            })
+        }
+        Conversion::Lift(inner) => {
+            let payload = convert(retyping, inner, value, default)?;
+            Some(aggregate(1, Box::new([payload])))
+        }
         Conversion::List(item) => match value {
             Value::List(items) => {
                 let items = items

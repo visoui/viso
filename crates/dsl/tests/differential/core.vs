@@ -17,6 +17,10 @@ fn area(s: Shape) -> F64 {
     }
 }
 
+fn first_of<T>(xs: List<T>) -> Option<T> {
+    if xs.is_empty() { None } else { Some(xs[0]) }
+}
+
 export component Core {
     state count = 0
     state items: List<I64> = [1, 2, 3]
@@ -142,6 +146,28 @@ export component Core {
 
     fn fib(n: I64) -> I64 {
         if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+    }
+
+    fn nested(xs: List<Option<I64>>) -> I64 {
+        let kind = match first_of(xs) {
+            Some(Some(v)) => v
+            Some(None) => -1
+            None => -2
+        }
+        let last = xs.last() ?? Some(-3)
+        kind * 1000 + (last ?? -4) + depth(xs.get(1))
+    }
+
+    fn depth(x: Option<Option<I64>>) -> I64 {
+        match lift(x) {
+            Some(v) => v * 10
+            None => if x == None { 7 } else { 8 }
+        }
+    }
+
+    fn lift(x: Option<Option<I64>>) -> Option<I64> {
+        let inner = x?
+        inner
     }
 
     fn spin(n: I64) -> I64 {

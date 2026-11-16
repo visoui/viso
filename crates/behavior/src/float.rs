@@ -2,7 +2,10 @@
 //! same method names as `std`'s inherent ones, computed by [`libm`]. With
 //! `std` the inherent methods are used and this module is not built.
 
-/// `std`'s float methods `core` has no inherent version of.
+/// `std`'s float methods `core` has no inherent version of. A build uses
+/// the ones its modules call, and a toolchain whose `core` has a method
+/// inherent calls that one instead.
+#[allow(dead_code)]
 pub(crate) trait FloatMath {
     fn sqrt(self) -> Self;
     fn floor(self) -> Self;

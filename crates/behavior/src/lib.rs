@@ -23,7 +23,8 @@
 //!
 //! Values have one representation per source type (see [`Value`]): integers,
 //! `Bool`, `Char`, `Color`, `()` and unit enum variants are `Int`; floats and
-//! dimensional scalars are `Float`; `None` is `Nil` and `Some(x)` is `x`.
+//! dimensional scalars are `Float`; `None` is `Nil` and `Some(x)` is `x`, or,
+//! when `x` is itself an `Option`, an aggregate of tag 1 holding it.
 //!
 //! The crate is `no_std` + `alloc`. The `std` feature (on by default) adds
 //! what needs an operating system:
@@ -62,6 +63,7 @@ pub mod native;
 pub mod nav;
 mod op;
 pub mod persist;
+mod regty;
 pub mod retype;
 pub mod theme;
 mod value;
@@ -76,6 +78,7 @@ pub use module::{
     ResourceLoad, SnapshotSlot, Span, StableId, System, TaskPolicy, VerifyError, WorldBudget,
 };
 pub use op::{Arith, ArithOp, DisplayKind, NodeAction, Num, Op, StrOp, StrValue};
+pub use regty::{RegTy, ScalarTy};
 pub use value::{Agg, Aggregate, Closure, Fields, INLINE_FIELDS, Text, Value};
 pub use vm::{
     Budget, Cost, Deferred, Event, Fault, FaultKind, Fiber, Instance, Location, NodeRequest,

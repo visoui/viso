@@ -420,6 +420,11 @@ impl<'a> InferCx<'a> {
         self.types.get(&(node.text_range(), node.kind()))
     }
 
+    /// The type inference gave the local `slot`.
+    pub(crate) fn local_ty(&self, slot: LocalSlot) -> Option<&Ty> {
+        self.locals.get(&slot)
+    }
+
     /// What the name token at `range` resolves to.
     pub(crate) fn resolution_at(&self, range: TextRange) -> Option<Resolution> {
         self.refs.get(&range).copied()
@@ -927,17 +932,6 @@ impl<'a> InferCx<'a> {
         };
         for extra in args.iter().skip(1) {
             let _ = self.infer_expr(extra, None);
-        }
-        // `Some` of an `Option` is an `Option` of an `Option`, which no value
-        // has: `None` and `Some(None)` would be one value.
-        if ctor == "Some" && matches!(inner, Ty::Option(_)) && !inner.has_nested_option() {
-            let held = self.describe(&inner);
-            let message = format!(
-                "an `Option` cannot hold another `Option`: `Some` of an `{held}` would be an \
-                 `Option<{held}>`, and `Some(None)` the same value as `None`"
-            );
-            self.diagnostics
-                .push(Diagnostic::error("E2113", node.text_range(), message));
         }
         let produced = match (ctor, expected) {
             ("Some", _) => Ty::Option(Box::new(inner)),

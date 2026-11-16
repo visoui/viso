@@ -60,8 +60,11 @@ pub(crate) fn reads(module: &Module, chunk: u32) -> Reads {
             Body::Code(code) => {
                 for op in &code.ops {
                     match *op {
-                        Op::LoadState { slot, .. } => {
+                        Op::LoadState { slot, .. } | Op::TakeState { slot, .. } => {
                             states.insert(slot);
+                        }
+                        Op::ReadState { ext, .. } => {
+                            states.insert(code.ext[ext as usize]);
                         }
                         Op::LoadInput { slot, .. } => {
                             inputs.insert(slot);

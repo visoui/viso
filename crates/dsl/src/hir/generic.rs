@@ -235,6 +235,9 @@ pub(crate) struct CallTarget {
 pub(crate) struct Converter {
     pub(crate) to_view: CallTarget,
     pub(crate) to_model: CallTarget,
+    /// Whether the model is itself an `Option`, so `to_model`'s `Some` boxes
+    /// its payload.
+    pub(crate) boxed: bool,
 }
 
 /// A value converted to a trait object: the trait, and the method each

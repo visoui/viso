@@ -252,3 +252,57 @@ fn list_methods_are_checked() {
     assert!(codes("computed c: I64 = xs.len() + ins.len();").is_empty());
     assert!(codes("fn f() -> I64 { let mut ys = xs; ys.push(1); ys.len() }").is_empty());
 }
+
+const OPTIONS: &str = r#"
+fn first_of<T>(xs: List<T>) -> Option<T> {
+    if xs.is_empty() { None } else { Some(xs[0]) }
+}
+
+fn kind(x: Option<Option<I64>>) -> I64 {
+    match x {
+        Some(Some(v)) => v,
+        Some(None) => -1,
+        None => -2,
+    }
+}
+
+export component Options {
+    state xs: List<Option<I64>> = [None, Some(5)];
+    state out: List<I64> = [];
+
+    action read() {
+        let empty: List<Option<I64>> = [];
+        out = [
+            kind(first_of(xs)),
+            kind(first_of(empty)),
+            kind(xs.first()),
+            kind(xs.last()),
+            kind(xs.get(2)),
+            kind(empty.first()),
+            (xs.first() ?? Some(9)) ?? 8,
+            kind(Some(xs[1])),
+        ];
+        out.push(kind(xs.pop()));
+        out.push(kind(xs.pop()));
+        out.push(kind(xs.pop()));
+    }
+
+    view { Text {} }
+}
+"#;
+
+#[test]
+fn a_reader_of_a_list_of_options_keeps_a_none_element_apart_from_none() {
+    let compiled = compile_file(OPTIONS, &origin());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module = Rc::new(compiled.behavior.bytecode().expect("verified bytecode"));
+    let index = module.component("Options").expect("component");
+    let mut vm = Vm::new(module, Budget::default());
+    let mut options = vm.instantiate(index, []).expect("instantiate");
+    run(&mut vm, &mut options, "read").expect("reads");
+    assert_eq!(
+        state(&vm, &options, "out"),
+        ints(&[-1, -2, -1, 5, -2, -2, 8, 5, 5, -1, -2])
+    );
+}

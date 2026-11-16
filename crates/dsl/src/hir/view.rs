@@ -1990,14 +1990,13 @@ impl<'a> ViewWalk<'a> {
             let params = 1 + self.regions.len() as u32;
             unsupported_with(&mut b, def, params, "has type errors", at)
         } else {
-            let to_model = converter.map(|c| &c.to_model);
             lower_write_back(
                 &mut b,
                 &self.cx,
                 def,
                 &self.regions,
                 source,
-                to_model,
+                converter,
                 whole,
                 at,
             )

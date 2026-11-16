@@ -21,7 +21,7 @@ pub const fn content_hash(bytes: &[u8]) -> u64 {
 /// Bumped when the byte layout of the format changes incompatibly. A stream may
 /// lead with this tag (see [`ProtocolTag`]) so a reader can reject a version it
 /// does not understand before decoding anything else.
-pub const WIRE_VERSION: u16 = 3;
+pub const WIRE_VERSION: u16 = 4;
 
 /// A four-byte stream preamble: a fixed magic plus the [`WIRE_VERSION`].
 ///

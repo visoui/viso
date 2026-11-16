@@ -265,7 +265,19 @@ pub struct NodeRequest {
 
 /// The id the next `Animation` takes: unique across the process, so a
 /// handle outlives no view it could be confused in.
-static NEXT_ANIMATION: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+#[cfg(target_has_atomic = "64")]
+fn next_animation() -> u64 {
+    static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The id the next `Animation` takes, counted in 32 bits on a target
+/// without 64-bit atomics.
+#[cfg(not(target_has_atomic = "64"))]
+fn next_animation() -> u64 {
+    static NEXT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+    u64::from(NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
+}
 
 /// The `Animation` `request` starts or ends, `None` for one of a node alone.
 pub fn animation_of(request: &NodeRequest) -> Option<u64> {
@@ -1183,6 +1195,20 @@ impl Vm {
             return match result {
                 Ok(value) => {
                     let inner = frame.innermost();
+                    if inner.expects.is_some_and(|s| !s.admits(&value)) {
+                        let cursor = Cursor {
+                            chunk: inner.chunk,
+                            pc: inner.pc as usize,
+                            base: 0,
+                        };
+                        return Err(self.rollback(
+                            &module,
+                            instance,
+                            &cursor,
+                            FaultKind::Internal,
+                            issued,
+                        ));
+                    }
                     inner.regs[usize::from(inner.dst)] = value;
                     self.resumed = true;
                     self.run_frame(&module, instance, *frame, issued)
@@ -1223,12 +1249,12 @@ impl Vm {
         self.frames = frames;
         let result = match result {
             Ok(value) => {
-                self.stack[cursor.base + usize::from(dst)] = value;
                 self.fiber = true;
                 self.resumed = true;
-                let run = self
-                    .body(module, cursor.chunk)
-                    .and_then(|code| self.exec(module, instance, &mut cursor, code));
+                let run = self.body(module, cursor.chunk).and_then(|code| {
+                    self.stack[cursor.base + usize::from(dst)] = admitted(code, dst, value)?;
+                    self.exec(module, instance, &mut cursor, code)
+                });
                 self.fiber = false;
                 self.resumed = false;
                 run
@@ -1396,7 +1422,7 @@ impl Vm {
         }
         let node = u32::try_from(key).map_err(|_| FaultKind::Internal)?;
         if action.starts_animation() {
-            let id = NEXT_ANIMATION.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            let id = next_animation();
             let mut args = args.into_vec();
             args.push(Value::Int(id as i64));
             self.nodes.push(NodeRequest {
@@ -1480,6 +1506,7 @@ impl Vm {
         for (&r, value) in c.captures.iter().zip(captures) {
             self.stack[usize::from(r)] = value.clone();
         }
+        entered(code, c, &self.stack)?;
         Ok(code)
     }
 
@@ -1576,7 +1603,10 @@ impl Vm {
                 Op::Const { dst, index } => (dst, code.consts[index as usize].clone()),
                 Op::Int { dst, value } => (dst, Value::Int(i64::from(value))),
                 Op::Nil { dst } => (dst, Value::Nil),
-                Op::Move { dst, src } => (dst, self.stack[base + usize::from(src)].clone()),
+                Op::Move { dst, src } => (
+                    dst,
+                    admitted(code, dst, self.stack[base + usize::from(src)].clone())?,
+                ),
                 Op::LoadState { dst, slot } => {
                     if self.resumed {
                         return Err(FaultKind::SuspendedRead);
@@ -1584,10 +1614,45 @@ impl Vm {
                     let Some(value) = instance.states.get(slot as usize) else {
                         return Err(FaultKind::Internal);
                     };
-                    (dst, value.clone())
+                    (dst, admitted(code, dst, value.clone())?)
                 }
                 Op::StoreState { src, slot } => {
                     let value = self.stack[base + usize::from(src)].clone();
+                    let Some(target) = instance.states.get_mut(slot as usize) else {
+                        return Err(FaultKind::Internal);
+                    };
+                    let (word, bit) = (slot as usize / 64, 1u64 << (slot % 64));
+                    if self.marks[word] & bit == 0 {
+                        self.marks[word] |= bit;
+                        self.undo.push((slot, mem::replace(target, value)));
+                    } else {
+                        *target = value;
+                    }
+                    if self.memo {
+                        instance.forget_state(slot as usize);
+                    }
+                    continue;
+                }
+                Op::ReadState { dst, ext } => {
+                    let value = self.read_state(code, base, instance, ext as usize)?;
+                    (dst, admitted(code, dst, value)?)
+                }
+                Op::TakeState { dst, slot } => {
+                    if self.resumed {
+                        return Err(FaultKind::SuspendedRead);
+                    }
+                    let Some(target) = instance.states.get_mut(slot as usize) else {
+                        return Err(FaultKind::Internal);
+                    };
+                    let (word, bit) = (slot as usize / 64, 1u64 << (slot % 64));
+                    if self.marks[word] & bit == 0 {
+                        self.marks[word] |= bit;
+                        self.undo.push((slot, target.clone()));
+                    }
+                    (dst, admitted(code, dst, mem::take(target))?)
+                }
+                Op::PutState { src, slot } => {
+                    let value = mem::take(&mut self.stack[base + usize::from(src)]);
                     let Some(target) = instance.states.get_mut(slot as usize) else {
                         return Err(FaultKind::Internal);
                     };
@@ -1610,7 +1675,7 @@ impl Vm {
                     let Some(value) = instance.inputs.get(slot as usize) else {
                         return Err(FaultKind::Internal);
                     };
-                    (dst, value.clone())
+                    (dst, admitted(code, dst, value.clone())?)
                 }
                 Op::AddI64 { dst, a, b } => {
                     let r = self.int(base, a)?.checked_add(self.int(base, b)?);
@@ -1676,7 +1741,8 @@ impl Vm {
                     {
                         match &instance.memo[entry] {
                             Memo::Ready(value) => {
-                                self.stack[base + usize::from(dst)] = value.clone();
+                                self.stack[base + usize::from(dst)] =
+                                    admitted(code, dst, value.clone())?;
                                 continue;
                             }
                             Memo::Evaluating => {
@@ -1700,6 +1766,7 @@ impl Vm {
                     cur.chunk = func;
                     code = body;
                     base = callee_base;
+                    entered(code, callee, &self.stack[base..])?;
                     continue;
                 }
                 Op::CallValue { dst, ext } => {
@@ -1730,6 +1797,7 @@ impl Vm {
                     cur.chunk = closure.func;
                     code = body;
                     base = callee_base;
+                    entered(code, callee, &self.stack[base..])?;
                     continue;
                 }
                 Op::Field { dst, src, index } => {
@@ -1739,7 +1807,7 @@ impl Vm {
                     let Some(field) = agg.fields.get(usize::from(index)) else {
                         return Err(FaultKind::Internal);
                     };
-                    (dst, field.clone())
+                    (dst, admitted(code, dst, field.clone())?)
                 }
                 Op::SetPath { root, ext } => {
                     self.set_path(code, base, root, ext as usize)?;
@@ -1762,7 +1830,7 @@ impl Vm {
                     let index = self.stack[base + usize::from(index)].clone();
                     let removed = self
                         .edit_list(base, list, |vm, list| native_code::remove(vm, list, &index))?;
-                    (dst, removed)
+                    (dst, admitted(code, dst, removed)?)
                 }
                 Op::Truncate { list, len } => {
                     let len = self.stack[base + usize::from(len)].clone();
@@ -1820,7 +1888,7 @@ impl Vm {
                     cur.base = frame.base as usize;
                     base = cur.base;
                     code = self.body(module, frame.chunk)?;
-                    (frame.dst, value)
+                    (frame.dst, admitted(code, frame.dst, value)?)
                 }
                 Op::Emit { ext } => {
                     let at = ext as usize;
@@ -1843,7 +1911,7 @@ impl Vm {
                     let key = self.stack[base + code.ext[at + 1] as usize].clone();
                     let args = self.gather(base, &code.ext[at + 3..at + 3 + n]);
                     match self.request_node(action, &key, args) {
-                        Ok(value) => (dst, value),
+                        Ok(value) => (dst, admitted(code, dst, value)?),
                         Err(_) => {
                             return self
                                 .trap(FaultKind::Internal, "a node key that is no key".into());
@@ -1861,7 +1929,7 @@ impl Vm {
                         }
                         return Ok(Exit::Await(dst, work));
                     }
-                    (dst, value)
+                    (dst, admitted(code, dst, value)?)
                 }
                 Op::Start { ext } => {
                     let at = ext as usize;
@@ -1900,7 +1968,9 @@ impl Vm {
                 | Op::Str { dst, .. }
                 | Op::Tag { dst, .. }
                 | Op::Display { dst, .. }
-                | Op::DisplayDim { dst, .. }) => (dst, self.compute(code, base, op)?),
+                | Op::DisplayDim { dst, .. }) => {
+                    (dst, admitted(code, dst, self.compute(code, base, op)?)?)
+                }
             };
             let (dst, value) = value;
             self.stack[base + usize::from(dst)] = value;
@@ -2319,6 +2389,46 @@ impl Vm {
         result
     }
 
+    /// The value [`Op::ReadState`] at `ext[at]` reads.
+    #[cfg(feature = "interpreter")]
+    fn read_state(
+        &mut self,
+        code: &Code,
+        base: usize,
+        instance: &Instance,
+        at: usize,
+    ) -> Step<Value> {
+        if self.resumed {
+            return Err(FaultKind::SuspendedRead);
+        }
+        let steps = &code.ext[at + 2..at + 2 + 2 * code.ext[at + 1] as usize];
+        let Some(mut value) = instance.states.get(code.ext[at] as usize) else {
+            return Err(FaultKind::Internal);
+        };
+        for &[kind, arg] in steps.as_chunks::<2>().0 {
+            value = match (kind, value) {
+                (0, Value::Agg(agg)) => agg.fields.get(arg as usize).ok_or(FaultKind::Internal)?,
+                (1, Value::List(items)) => {
+                    let i = self.stack[base + arg as usize]
+                        .as_int()
+                        .ok_or(FaultKind::Internal)?;
+                    match usize::try_from(i).ok().and_then(|i| items.get(i)) {
+                        Some(item) => item,
+                        None => {
+                            let len = items.len();
+                            return self.trap(
+                                FaultKind::IndexOutOfBounds,
+                                format!("index {i} is out of bounds of a list of {len}"),
+                            );
+                        }
+                    }
+                }
+                _ => return Err(FaultKind::Internal),
+            };
+        }
+        Ok(value.clone())
+    }
+
     #[cfg(feature = "interpreter")]
     fn write_path(&mut self, root: &mut Value, steps: &[u32], base: usize, src: Value) -> Step<()> {
         let mut slot = root;
@@ -2377,4 +2487,33 @@ fn clear_values(values: &mut Vec<Value>) {
             }
         }
     }
+}
+
+/// `value`, when register `dst` of `code` may hold it: a register the
+/// compiler typed as a scalar faults on any other value.
+#[cfg(feature = "interpreter")]
+#[inline(always)]
+fn admitted(code: &Code, dst: u16, value: Value) -> Step<Value> {
+    if crate::regty::admits(&code.types, usize::from(dst), &value) {
+        Ok(value)
+    } else {
+        Err(FaultKind::Internal)
+    }
+}
+
+/// Nothing, when the arguments and captures in a frame's first registers
+/// `regs` are what `chunk`'s code typed them.
+#[cfg(feature = "interpreter")]
+#[inline]
+fn entered(code: &Code, chunk: &crate::module::Chunk, regs: &[Value]) -> Step<()> {
+    if code.types.is_empty() {
+        return Ok(());
+    }
+    let entry = (0..chunk.params).chain(chunk.captures.iter().copied());
+    for r in entry.map(usize::from) {
+        if !crate::regty::admits(&code.types, r, &regs[r]) {
+            return Err(FaultKind::Internal);
+        }
+    }
+    Ok(())
 }

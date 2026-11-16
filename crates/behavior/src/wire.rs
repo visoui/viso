@@ -38,6 +38,7 @@ use crate::module::{
 };
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
+use crate::regty::RegTy;
 use crate::retype::ValueSchema;
 use crate::value::{Text, Value};
 
@@ -716,6 +717,7 @@ fn write_chunk(enc: &mut Encoder, c: &Chunk) {
                 enc.write_varint(u64::from(s.start));
                 enc.write_varint(u64::from(s.end));
             });
+            write_list(enc, &code.types, write_reg_ty);
         }
         Body::Compiled(compiled) => {
             enc.write_u8(BODY_COMPILED);
@@ -727,6 +729,69 @@ fn write_chunk(enc: &mut Encoder, c: &Chunk) {
             enc.write_bool(reads.opaque);
         }
     }
+}
+
+/// How deep a register type nests at most in a blob.
+const REG_TY_DEPTH: u32 = 32;
+
+fn write_reg_ty(enc: &mut Encoder, ty: &RegTy) {
+    match ty {
+        RegTy::Dynamic => enc.write_u8(0),
+        RegTy::I64 => enc.write_u8(1),
+        RegTy::F64 => enc.write_u8(2),
+        RegTy::Bool => enc.write_u8(3),
+        RegTy::Str => enc.write_u8(4),
+        RegTy::Record(fields) => {
+            enc.write_u8(5);
+            write_list(enc, fields, write_reg_ty);
+        }
+        RegTy::Enum(variants) => {
+            enc.write_u8(6);
+            write_list(enc, variants, |enc, payload| {
+                write_list(enc, payload, write_reg_ty)
+            });
+        }
+        RegTy::List(item) => {
+            enc.write_u8(7);
+            write_reg_ty(enc, item);
+        }
+        RegTy::Map(key, value) => {
+            enc.write_u8(8);
+            write_reg_ty(enc, key);
+            write_reg_ty(enc, value);
+        }
+        RegTy::Option(inner) => {
+            enc.write_u8(9);
+            write_reg_ty(enc, inner);
+        }
+        RegTy::Fn => enc.write_u8(10),
+    }
+}
+
+fn read_reg_ty(dec: &mut Decoder<'_>, depth: u32) -> Result<RegTy, DecodeError> {
+    if depth > REG_TY_DEPTH {
+        return Err(malformed(dec));
+    }
+    let inner = |dec: &mut Decoder<'_>| read_reg_ty(dec, depth + 1).map(Box::new);
+    Ok(match dec.read_u8()? {
+        0 => RegTy::Dynamic,
+        1 => RegTy::I64,
+        2 => RegTy::F64,
+        3 => RegTy::Bool,
+        4 => RegTy::Str,
+        5 => RegTy::Record(read_list(dec, |dec| read_reg_ty(dec, depth + 1))?.into()),
+        6 => RegTy::Enum(
+            read_list(dec, |dec| {
+                Ok(read_list(dec, |dec| read_reg_ty(dec, depth + 1))?.into())
+            })?
+            .into(),
+        ),
+        7 => RegTy::List(inner(dec)?),
+        8 => RegTy::Map(inner(dec)?, inner(dec)?),
+        9 => RegTy::Option(inner(dec)?),
+        10 => RegTy::Fn,
+        _ => return Err(malformed(dec)),
+    })
 }
 
 /// Body kinds.
@@ -757,6 +822,7 @@ fn read_chunk<'a>(dec: &mut Decoder<'a>, keep: impl Keep<'a>) -> Result<Chunk, D
                 })
             })?
             .into(),
+            types: read_list(dec, |dec| read_reg_ty(dec, 0))?.into(),
         }),
         BODY_COMPILED => {
             let consts = read_list(dec, value)?.into();
@@ -1007,6 +1073,9 @@ mod opcode {
     pub const TRUNCATE: u8 = 52;
     pub const NODE: u8 = 53;
     pub const STR: u8 = 54;
+    pub const READ_STATE: u8 = 55;
+    pub const TAKE_STATE: u8 = 56;
+    pub const PUT_STATE: u8 = 57;
 }
 
 fn write_op(enc: &mut Encoder, op: &Op) {
@@ -1034,6 +1103,18 @@ fn write_op(enc: &mut Encoder, op: &Op) {
         }
         Op::StoreState { src, slot } => {
             regs(enc, STORE_STATE, &[src]);
+            enc.write_u32(slot);
+        }
+        Op::ReadState { dst, ext } => {
+            regs(enc, READ_STATE, &[dst]);
+            enc.write_u32(ext);
+        }
+        Op::TakeState { dst, slot } => {
+            regs(enc, TAKE_STATE, &[dst]);
+            enc.write_u32(slot);
+        }
+        Op::PutState { src, slot } => {
+            regs(enc, PUT_STATE, &[src]);
             enc.write_u32(slot);
         }
         Op::LoadInput { dst, slot } => {
@@ -1183,6 +1264,18 @@ fn read_op(dec: &mut Decoder<'_>) -> Result<Op, DecodeError> {
             slot: w(dec)?,
         },
         STORE_STATE => Op::StoreState {
+            src: r(dec)?,
+            slot: w(dec)?,
+        },
+        READ_STATE => Op::ReadState {
+            dst: r(dec)?,
+            ext: w(dec)?,
+        },
+        TAKE_STATE => Op::TakeState {
+            dst: r(dec)?,
+            slot: w(dec)?,
+        },
+        PUT_STATE => Op::PutState {
             src: r(dec)?,
             slot: w(dec)?,
         },
@@ -1416,6 +1509,21 @@ mod tests {
                 ]),
                 ext: Box::new([]),
                 spans,
+                types: Box::new([
+                    RegTy::Option(Box::new(RegTy::Record(Box::new([
+                        RegTy::Str,
+                        RegTy::List(Box::new(RegTy::Map(
+                            Box::new(RegTy::I64),
+                            Box::new(RegTy::Enum(Box::new([
+                                Box::new([]),
+                                Box::new([RegTy::Bool, RegTy::Fn, RegTy::F64]),
+                            ]))),
+                        ))),
+                    ])))),
+                    RegTy::Dynamic,
+                    RegTy::Dynamic,
+                    RegTy::Dynamic,
+                ]),
             }),
         };
         let missing = Chunk {

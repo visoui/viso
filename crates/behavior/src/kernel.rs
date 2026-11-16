@@ -994,6 +994,7 @@ pub mod lane {
     use super::{LaneTy, MathFn, Scalar};
     use crate::arith;
     #[cfg(not(feature = "std"))]
+    #[allow(unused_imports)]
     use crate::float::FloatMath;
     use crate::op::{Arith, ArithOp, Num};
     use crate::value::Value;

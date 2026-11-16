@@ -364,21 +364,38 @@ impl<T: NativeValue> NativeValue for Vec<T> {
     }
 }
 
-/// `None` is `Nil` and `Some(x)` is `x`, so an `Option` of an `Option` is not a
-/// schema type.
+/// `None` is `Nil` and `Some(x)` is `x`, unless `x` is itself an `Option`:
+/// then `Some(x)` is an aggregate of tag 1 holding `x`, so `Some(None)` is not
+/// `None`.
 impl<T: NativeValue> NativeValue for Option<T> {
     const TY: SchemaTy = SchemaTy::Option(&T::TY);
 
     fn from_value(value: &Value) -> Option<Option<T>> {
         if value.is_nil() {
-            Some(None)
-        } else {
-            T::from_value(value).map(Some)
+            return Some(None);
+        }
+        if !matches!(T::TY, SchemaTy::Option(_)) {
+            return T::from_value(value).map(Some);
+        }
+        match value {
+            Value::Agg(agg) => match (agg.tag, &agg.fields[..]) {
+                (1, [payload]) => T::from_value(payload).map(Some),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
     fn into_value(self) -> Value {
-        self.map_or(Value::Nil, T::into_value)
+        let Some(payload) = self else {
+            return Value::Nil;
+        };
+        let payload = payload.into_value();
+        if matches!(T::TY, SchemaTy::Option(_)) {
+            Value::Agg(crate::Agg::new(1, crate::Fields::from([payload])))
+        } else {
+            payload
+        }
     }
 }
 

@@ -476,6 +476,17 @@ pub enum Op {
     StoreState { src: u16, slot: u32 },
     /// `dst = input[slot]`.
     LoadInput { dst: u16, slot: u32 },
+    /// `dst` = the value at a path into `state[slot]`, copying only that
+    /// value, never the state's list or record. Operands: `slot, n`, then
+    /// `n` steps as [`Op::SetPath`]'s.
+    ReadState { dst: u16, ext: u32 },
+    /// `dst = state[slot]`, moved out of the slot to be edited in place and
+    /// written back with [`Op::PutState`]; the slot's first write in the
+    /// transaction, which undo restores.
+    TakeState { dst: u16, slot: u32 },
+    /// `state[slot] = src`, moved out of `src`, pending until the
+    /// transaction commits.
+    PutState { src: u16, slot: u32 },
     /// `dst = a + b` at `I64`, faulting on overflow.
     AddI64 { dst: u16, a: u16, b: u16 },
     /// `dst = a - b` at `I64`, faulting on overflow.

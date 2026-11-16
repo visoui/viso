@@ -134,7 +134,7 @@ E2109                         Length Divided By Constant Zero
 E2110                         Assignment Target Is Not Writable
 E2111                         Context Read Outside Its Scope
 E2112                         Compile-Time Argument Rejected
-E2113                         Nested Option
+E2113                         Nested Option  (reserved)
 E2201                         Trait Bound Not Satisfied
 E2202                         Overlapping Or Ambiguous Impl
 E2203                         Unbounded Generic Instantiation

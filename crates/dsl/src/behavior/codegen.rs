@@ -13,7 +13,8 @@ use std::collections::HashMap;
 
 use viso_behavior::{
     Arith, ArithOp, Body, Chunk, ChunkKind, Code, Component, ComponentEffect, DisplayKind,
-    HookAccess, Module, Num, Op, SnapshotSlot, Span, StableId, System, Text, Value, VerifyError,
+    HookAccess, Module, Num, Op, RegTy, SnapshotSlot, Span, StableId, System, Text, Value,
+    VerifyError,
 };
 
 use super::ir::{self, BinaryOp, Const, FunctionKind, Inst, PathStep, Program, Reg, UnaryOp};
@@ -255,7 +256,7 @@ fn chunk(function: &ir::Function) -> Chunk {
         };
     };
     let body = match &function.body {
-        Ok(body) => match Emitter::default().body(body) {
+        Ok(body) => match Emitter::default().body(body, regs.max(params)) {
             Ok(code) => Body::Code(code),
             Err(reason) => Body::Missing(reason.into()),
         },
@@ -302,7 +303,7 @@ fn num(n: ir::Num) -> Num {
 }
 
 impl Emitter {
-    fn body(mut self, body: &ir::Body) -> Result<Code, Box<str>> {
+    fn body(mut self, body: &ir::Body, regs: u16) -> Result<Code, Box<str>> {
         for inst in &body.insts {
             let op = self.inst(inst)?;
             self.ops.push(op);
@@ -315,12 +316,34 @@ impl Emitter {
                 end: s.end().to_u32(),
             })
             .collect();
+        // An untyped body carries no table at all.
+        let types = match body
+            .types
+            .iter()
+            .any(|t| t.as_ref().is_some_and(|t| *t != RegTy::Dynamic))
+        {
+            true => (0..usize::from(regs))
+                .map(|r| body.types.get(r).cloned().flatten().unwrap_or_default())
+                .collect(),
+            false => Box::default(),
+        };
         Ok(Code {
             ops: self.ops.into(),
             consts: self.consts.into(),
             ext: self.ext.into(),
             spans,
+            types,
         })
+    }
+
+    /// Appends `path`'s steps as `kind, operand` words.
+    fn steps(&mut self, path: &[PathStep]) {
+        for step in path {
+            match step {
+                PathStep::Field(i) => self.ext.extend([0, *i]),
+                PathStep::Index(r) => self.ext.extend([1, r.0]),
+            }
+        }
     }
 
     fn constant(&mut self, value: Value) -> u32 {
@@ -392,6 +415,24 @@ impl Emitter {
                 slot: *slot,
             },
             Inst::StoreState { slot, src } => Op::StoreState {
+                src: reg(*src),
+                slot: *slot,
+            },
+            Inst::ReadState { dst, slot, path } => {
+                let at = self.ext.len() as u32;
+                self.ext.push(*slot);
+                self.ext.push(path.len() as u32);
+                self.steps(path);
+                Op::ReadState {
+                    dst: reg(*dst),
+                    ext: at,
+                }
+            }
+            Inst::TakeState { dst, slot } => Op::TakeState {
+                dst: reg(*dst),
+                slot: *slot,
+            },
+            Inst::PutState { slot, src } => Op::PutState {
                 src: reg(*src),
                 slot: *slot,
             },
@@ -468,12 +509,7 @@ impl Emitter {
                 let at = self.ext.len() as u32;
                 self.ext.push(src.0);
                 self.ext.push(path.len() as u32);
-                for step in path {
-                    match step {
-                        PathStep::Field(i) => self.ext.extend([0, *i]),
-                        PathStep::Index(r) => self.ext.extend([1, r.0]),
-                    }
-                }
+                self.steps(path);
                 Op::SetPath {
                     root: reg(*root),
                     ext: at,

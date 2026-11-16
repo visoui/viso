@@ -21,12 +21,36 @@ use crate::vm::native_code::build_hash;
 ///
 /// The output is deterministic: the same module lowers to the same text.
 pub fn lower_systems(module: &Module, krate: &str) -> String {
+    lower_systems_as(module, krate, Typing::Typed)
+}
+
+/// How the lowered code holds registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// Every register a `Value`, every op spending its own fuel: the code
+    /// the typed lowering is checked against.
+    Values,
+    /// Registers the compiler typed (or the bytecode shows to hold one
+    /// scalar) as Rust locals of their type, fuel spent per run of ops
+    /// between calls.
+    Typed,
+}
+
+/// [`lower_module`] with registers held as `typing` says.
+pub fn lower_module_as(module: &Module, krate: &str, typing: Typing) -> String {
+    let all: BTreeSet<u32> = (0..module.chunks().len() as u32).collect();
+    lower(module, krate, &all, "lower_module", "the module's", typing)
+}
+
+/// [`lower_systems`] with registers held as `typing` says.
+pub fn lower_systems_as(module: &Module, krate: &str, typing: Typing) -> String {
     lower(
         module,
         krate,
         &reachable(module),
         "lower_systems",
         "the systems'",
+        typing,
     )
 }
 
@@ -38,11 +62,17 @@ pub fn lower_systems(module: &Module, krate: &str) -> String {
 ///
 /// The output is deterministic: the same module lowers to the same text.
 pub fn lower_module(module: &Module, krate: &str) -> String {
-    let all: BTreeSet<u32> = (0..module.chunks().len() as u32).collect();
-    lower(module, krate, &all, "lower_module", "the module's")
+    lower_module_as(module, krate, Typing::Typed)
 }
 
-fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: &str) -> String {
+fn lower(
+    module: &Module,
+    krate: &str,
+    chunks: &BTreeSet<u32>,
+    by: &str,
+    whose: &str,
+    typing: Typing,
+) -> String {
     let mut out = String::new();
     let build = build_hash(module);
     let _ = write!(
@@ -60,6 +90,10 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
          macro_rules! t {{\n    ($vm:ident, $c:expr, $pc:expr, $e:expr) => {{\n        \
          match $e {{\n            Ok(v) => v,\n            Err(k) => return Err(rt::at($vm, $c, $pc, k)),\n        \
          }}\n    }};\n}}\n\n\
+         macro_rules! u {{\n    ($vm:ident, $paid:ident, $back:expr, $c:expr, $pc:expr, $e:expr) => {{\n        \
+         match $e {{\n            Ok(v) => v,\n            Err(k) => {{\n                \
+         if $paid {{ rt::refund($vm, $back); }}\n                \
+         return Err(rt::at($vm, $c, $pc, k));\n            }}\n        }}\n    }};\n}}\n\n\
          /// The compiled chunks, for `Vm::install_native`.\n\
          pub static NATIVE: NativeCode = NativeCode {{\n    build: {build:#018x},\n    chunks: &[\n"
     );
@@ -96,7 +130,11 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
         let Some(code) = chunk.body.code() else {
             continue;
         };
-        let types = scalar_types(code, chunk);
+        let (types, segments) = match typing {
+            Typing::Values => (Vec::new(), Vec::new()),
+            Typing::Typed => (register_types(code, chunk), segments(code)),
+        };
+        let guards = guards(code);
         let lower = Lower {
             module,
             c,
@@ -104,6 +142,8 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
             frame: false,
             resumable: &resumable,
             types: &types,
+            guards: &guards,
+            segments: &segments,
         };
         if compiled.contains(&c) {
             lower.chunk(&mut out, chunk);
@@ -112,6 +152,7 @@ fn lower(module: &Module, krate: &str, chunks: &BTreeSet<u32>, by: &str, whose: 
             Lower {
                 frame: true,
                 types: &[],
+                segments: &[],
                 ..lower
             }
             .chunk(&mut out, chunk);
@@ -409,6 +450,8 @@ fn scalar_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
             | Op::DivF64 { dst, .. } => (dst, Made::Scalar(Ty::F64)),
             Op::Nil { dst }
             | Op::LoadState { dst, .. }
+            | Op::ReadState { dst, .. }
+            | Op::TakeState { dst, .. }
             | Op::LoadInput { dst, .. }
             | Op::Arith { dst, .. }
             | Op::Neg { dst, .. }
@@ -448,6 +491,11 @@ fn scalar_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
             }
             Op::SetPath { root, .. } => {
                 value(root, &mut writes);
+                continue;
+            }
+            // The state takes the register's value, leaving it `Nil`.
+            Op::PutState { src, .. } => {
+                value(src, &mut writes);
                 continue;
             }
             Op::StoreState { .. }
@@ -522,6 +570,69 @@ fn scalar_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
     types.into_iter().map(|t| t.unwrap_or(Ty::Dyn)).collect()
 }
 
+/// The scalar each register's compiler type makes it, [`Ty::Dyn`] for the
+/// rest: what a value landing in it is checked against, whatever its place.
+fn guards(code: &Code) -> Vec<Ty> {
+    code.types
+        .iter()
+        .map(|ty| match ty.scalar() {
+            Some(crate::ScalarTy::I64) => Ty::I64,
+            Some(crate::ScalarTy::F64) => Ty::F64,
+            None => Ty::Dyn,
+        })
+        .collect()
+}
+
+/// What each register of `chunk` holds: the scalar the compiler typed it
+/// (`code.types`), else what the bytecode shows ([`scalar_types`]).
+fn register_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
+    let mut types = scalar_types(code, chunk);
+    for (x, ty) in code.types.iter().enumerate() {
+        match ty.scalar() {
+            Some(crate::ScalarTy::I64) => types[x] = Ty::I64,
+            Some(crate::ScalarTy::F64) => types[x] = Ty::F64,
+            None => {}
+        }
+    }
+    types
+}
+
+/// Whether `op` may spend fuel beyond its own unit: a call, a native, an
+/// event or a node action, which run code of their own.
+fn spends(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::CallValue { .. }
+            | Op::Native { .. }
+            | Op::Emit { .. }
+            | Op::Start { .. }
+            | Op::Node { .. }
+            | Op::Translate { .. }
+    )
+}
+
+/// For each op of `code`, the first and last op of its run: the ops of a
+/// basic block up to and including the next that may spend fuel of its own.
+/// A run's fuel is paid at its start.
+fn segments(code: &Code) -> Vec<(usize, usize)> {
+    let starts: Vec<usize> = leaders(code).into_iter().collect();
+    let mut out = alloc::vec![(0, 0); code.ops.len()];
+    for (b, &start) in starts.iter().enumerate() {
+        let end = starts.get(b + 1).copied().unwrap_or(code.ops.len());
+        let mut first = start;
+        for i in start..end {
+            if spends(&code.ops[i]) || i + 1 == end {
+                for slot in &mut out[first..=i] {
+                    *slot = (first, i);
+                }
+                first = i + 1;
+            }
+        }
+    }
+    out
+}
+
 /// Whether control does not fall through `op` to the next.
 fn ends_block(op: &Op) -> bool {
     matches!(
@@ -572,14 +683,100 @@ struct Lower<'a> {
     code: &'a Code,
     frame: bool,
     resumable: &'a BTreeSet<u32>,
-    /// What each register holds; all [`Ty::Dyn`] in a resumable chunk.
+    /// What each register holds; all [`Ty::Dyn`] in a resumable chunk and
+    /// in [`Typing::Values`].
     types: &'a [Ty],
+    /// The scalar the compiler typed each register, which every value that
+    /// lands in it is checked against; a scalar local of its type is checked
+    /// by its type.
+    guards: &'a [Ty],
+    /// Each op's run ([`segments`]), whose fuel is paid at once; empty when
+    /// every op spends its own.
+    segments: &'a [(usize, usize)],
 }
 
 impl Lower<'_> {
     /// What register `n` holds.
     fn ty(&self, n: u32) -> Ty {
         self.types.get(n as usize).copied().unwrap_or(Ty::Dyn)
+    }
+
+    /// The scalar register `n` must hold, when the compiler typed it one.
+    fn guard(&self, n: u32) -> Ty {
+        self.guards.get(n as usize).copied().unwrap_or(Ty::Dyn)
+    }
+
+    /// The `Value` expression `value` op `i` writes to register `n`, checked
+    /// against the register's type when it lives as a `Value`.
+    fn admitted(&self, n: u32, value: &str, i: usize) -> String {
+        let read = match (self.ty(n), self.guard(n)) {
+            (Ty::Dyn, Ty::I64) => "rt::int",
+            (Ty::Dyn, Ty::F64) => "rt::float",
+            _ => return value.to_owned(),
+        };
+        format!(
+            "{{ let v = {value}; {}; v }}",
+            self.fault(i, &format!("{read}(&v)"))
+        )
+    }
+
+    /// The scalar the value an awaited native hands register `n` must be.
+    fn expects(&self, n: u32) -> &'static str {
+        match self.guard(n) {
+            Ty::Dyn => "None",
+            Ty::I64 => "Some(rt::ScalarTy::I64)",
+            Ty::F64 => "Some(rt::ScalarTy::F64)",
+        }
+    }
+
+    /// The checks of the typed arguments and captures `entry` arriving as
+    /// `Value`s in their places, before the first op.
+    fn entry_checks(&self, entry: &[u32]) -> String {
+        let mut out = String::new();
+        for &x in entry {
+            let read = match (self.ty(x), self.guard(x)) {
+                (Ty::Dyn, Ty::I64) => "rt::int",
+                (Ty::Dyn, Ty::F64) => "rt::float",
+                _ => continue,
+            };
+            let _ = writeln!(out, "    t!(vm, {}, 0, {read}(&{}));", self.c, self.w(x));
+        }
+        out
+    }
+
+    /// Whether fuel is paid per run of ops.
+    fn batched(&self) -> bool {
+        !self.segments.is_empty()
+    }
+
+    /// The fallible expression `e` of op `i`, with the interpreter's cursor
+    /// past the op on a fault, and the fuel of the run's ops after it given
+    /// back.
+    fn fault(&self, i: usize, e: &str) -> String {
+        if self.batched() {
+            let (_, last) = self.segments[i];
+            format!("u!(vm, paid, {}, {}, {}, {e})", last - i, self.c, i + 1)
+        } else {
+            format!("t!(vm, {}, {}, {e})", self.c, i + 1)
+        }
+    }
+
+    /// Op `i`'s unit of fuel: its run's at the run's first op, its own when
+    /// the run could not be paid at once.
+    fn tick(&self, i: usize) -> String {
+        let c = self.c;
+        if !self.batched() {
+            return format!("t!(vm, {c}, {i}, rt::tick(vm));");
+        }
+        let (first, last) = self.segments[i];
+        if i == first {
+            format!(
+                "let paid = rt::pay(vm, {}); if !paid {{ t!(vm, {c}, {i}, rt::tick(vm)); }}",
+                last - first + 1
+            )
+        } else {
+            format!("if !paid {{ t!(vm, {c}, {i}, rt::tick(vm)); }}")
+        }
     }
 
     /// Register `n` read as a `Value`: a scalar local boxed.
@@ -593,14 +790,14 @@ impl Lower<'_> {
         }
     }
 
-    /// Register `n` written as a `Value`: never a scalar local, which only
-    /// the scalar ops write.
+    /// Register `n` as the place of a `Value`: never a scalar local, which
+    /// [`Self::set`] writes.
     fn w(&self, n: impl Into<u32>) -> String {
         let n = n.into();
         assert_eq!(
             self.ty(n),
             Ty::Dyn,
-            "scalar register r{n} written as a Value"
+            "scalar register r{n} used as a Value's place"
         );
         if self.frame {
             format!("f.regs[{n}]")
@@ -609,12 +806,27 @@ impl Lower<'_> {
         }
     }
 
+    /// Writes the `Value` expression `value` op `i` makes to register `dst`:
+    /// unboxed into a scalar local.
+    fn set(&self, dst: impl Into<u32>, value: &str, i: usize) -> String {
+        let n = dst.into();
+        match self.ty(n) {
+            Ty::Dyn => format!(
+                "{{ let v = {}; rt::put(&mut {}, v); }}",
+                self.admitted(n, value, i),
+                self.w(n)
+            ),
+            Ty::I64 => format!("r{n} = {};", self.fault(i, &format!("rt::int(&{value})"))),
+            Ty::F64 => format!("r{n} = {};", self.fault(i, &format!("rt::float(&{value})"))),
+        }
+    }
+
     /// Register `n` read as an `i64` by op `i`: the local itself, or the
     /// `Value`'s integer.
     fn int_of(&self, n: u32, i: usize) -> String {
         match self.ty(n) {
             Ty::I64 => format!("r{n}"),
-            _ => format!("t!(vm, {}, {}, rt::int(&{}))", self.c, i + 1, self.r(n)),
+            _ => self.fault(i, &format!("rt::int(&{})", self.r(n))),
         }
     }
 
@@ -622,14 +834,13 @@ impl Lower<'_> {
     fn float_of(&self, n: u32, i: usize) -> String {
         match self.ty(n) {
             Ty::F64 => format!("r{n}"),
-            _ => format!("t!(vm, {}, {}, rt::float(&{}))", self.c, i + 1, self.r(n)),
+            _ => self.fault(i, &format!("rt::float(&{})", self.r(n))),
         }
     }
 
     /// Op `i` as plain Rust on scalar locals, when it writes one.
     fn scalar(&self, i: usize) -> Option<String> {
         let op = self.code.ops[i];
-        let t = |e: String| format!("t!(vm, {}, {}, {e})", self.c, i + 1);
         let (dst, expr) = match op {
             Op::Int { dst, value } => (dst, format!("{value}")),
             Op::Const { dst, index } => (
@@ -641,7 +852,12 @@ impl Lower<'_> {
                     _ => return None,
                 },
             ),
-            Op::Move { dst, src } => (dst, format!("r{src}")),
+            Op::Move { dst, src } => match (self.ty(dst.into()), self.ty(src.into())) {
+                (a, b) if a == b => (dst, format!("r{src}")),
+                (Ty::I64, _) => (dst, self.int_of(src.into(), i)),
+                (Ty::F64, _) => (dst, self.float_of(src.into(), i)),
+                _ => return None,
+            },
             Op::AddI64 { dst, a, b } | Op::SubI64 { dst, a, b } | Op::MulI64 { dst, a, b } => {
                 let method = match op {
                     Op::AddI64 { .. } => "checked_add",
@@ -651,7 +867,7 @@ impl Lower<'_> {
                 let (a, b) = (self.int_of(a.into(), i), self.int_of(b.into(), i));
                 (
                     dst,
-                    t(format!("{a}.{method}({b}).ok_or(FaultKind::Overflow)")),
+                    self.fault(i, &format!("{a}.{method}({b}).ok_or(FaultKind::Overflow)")),
                 )
             }
             Op::LtI64 { dst, a, b } | Op::LeI64 { dst, a, b } => {
@@ -692,13 +908,10 @@ impl Lower<'_> {
                     "!="
                 };
                 let (ta, tb) = (self.ty(a.into()), self.ty(b.into()));
-                let test = if ta == tb && ta != Ty::Dyn {
-                    // Equal as `Value`s: integers by value, floats by
-                    // `Value`'s own equality.
-                    match ta {
-                        Ty::I64 => format!("r{a} {cmp} r{b}"),
-                        _ => format!("{} {cmp} {}", self.r(a), self.r(b)),
-                    }
+                // Equal as `Value`s: integers by value, floats by `Value`'s
+                // own equality.
+                let test = if ta == Ty::I64 && tb == Ty::I64 {
+                    format!("r{a} {cmp} r{b}")
                 } else {
                     format!("{} {cmp} {}", self.r(a), self.r(b))
                 };
@@ -708,6 +921,45 @@ impl Lower<'_> {
                 dst,
                 format!("i64::from({} == 0)", self.int_of(src.into(), i)),
             ),
+            Op::IsNil { dst, src } => (
+                dst,
+                match self.ty(src.into()) {
+                    Ty::Dyn => format!("i64::from({}.is_nil())", self.r(src)),
+                    _ => "0".to_owned(),
+                },
+            ),
+            Op::Len { dst, src } if self.ty(src.into()) == Ty::Dyn => {
+                (dst, self.fault(i, &format!("rt::len_of(&{})", self.r(src))))
+            }
+            Op::Field { dst, src, index } if self.ty(src.into()) == Ty::Dyn => {
+                let read = match self.ty(dst.into()) {
+                    Ty::I64 => "rt::field_int",
+                    Ty::F64 => "rt::field_float",
+                    Ty::Dyn => return None,
+                };
+                (
+                    dst,
+                    self.fault(i, &format!("{read}(&{}, {index})", self.r(src))),
+                )
+            }
+            Op::Index { dst, list, index } if self.ty(list.into()) == Ty::Dyn => {
+                let read = match self.ty(dst.into()) {
+                    Ty::I64 => "rt::index_int",
+                    Ty::F64 => "rt::index_float",
+                    Ty::Dyn => return None,
+                };
+                (
+                    dst,
+                    self.fault(
+                        i,
+                        &format!(
+                            "{read}(vm, &{}, {})",
+                            self.r(list),
+                            self.int_of(index.into(), i)
+                        ),
+                    ),
+                )
+            }
             _ => return None,
         };
         if self.ty(dst.into()) == Ty::Dyn {
@@ -735,14 +987,16 @@ impl Lower<'_> {
                 &*chunk.name
             );
         } else {
-            let mut signature: Vec<String> = (0..params)
-                .map(|p| format!("mut {}: Value", self.w(p)))
+            // An argument arrives as a `Value`; a typed one is unboxed into
+            // its local first.
+            let entry: Vec<u32> = (0..params).chain(captures.iter().copied()).collect();
+            let signature: Vec<String> = entry
+                .iter()
+                .map(|&x| match self.ty(x) {
+                    Ty::Dyn => format!("mut r{x}: Value"),
+                    _ => format!("a{x}: Value"),
+                })
                 .collect();
-            signature.extend(
-                captures
-                    .iter()
-                    .map(|&x| format!("mut {}: Value", self.w(x))),
-            );
             let _ = write!(
                 out,
                 "\n/// {:?} (chunk {c}).\nfn c{c}(vm: &mut Vm, inst: &mut Instance, depth: usize{}{}) -> Result<Value, FaultKind> {{\n",
@@ -750,6 +1004,19 @@ impl Lower<'_> {
                 if signature.is_empty() { "" } else { ", " },
                 signature.join(", ")
             );
+            for &x in &entry {
+                let _ = match self.ty(x) {
+                    Ty::Dyn => Ok(()),
+                    Ty::I64 => writeln!(
+                        out,
+                        "    let mut r{x}: i64 = t!(vm, {c}, 0, rt::int(&a{x}));"
+                    ),
+                    Ty::F64 => writeln!(
+                        out,
+                        "    let mut r{x}: f64 = t!(vm, {c}, 0, rt::float(&a{x}));"
+                    ),
+                };
+            }
             for x in 0..u32::from(chunk.regs) {
                 if x >= params && !captures.contains(&x) {
                     let _ = match self.ty(x) {
@@ -769,6 +1036,17 @@ impl Lower<'_> {
                 out,
                 "    let module = rt::module(vm);\n    let k = rt::consts(&module, {c});"
             );
+        }
+        let entry: Vec<u32> = (0..params).chain(captures.iter().copied()).collect();
+        let checks = self.entry_checks(&entry);
+        if self.frame && !checks.is_empty() {
+            let _ = write!(
+                out,
+                "    if f.pc == 0 {{\n    {}    }}\n",
+                checks.replace("\n    ", "\n        ")
+            );
+        } else {
+            out.push_str(&checks);
         }
         if self.frame {
             out.push_str("    loop {\n        match f.pc {\n");
@@ -850,14 +1128,15 @@ impl Lower<'_> {
         let op = code.ops[i];
         let ext = |at: u32| &code.ext[at as usize..];
         // A fault of the op itself, with the interpreter's cursor past it.
-        let t = |e: &str| format!("t!(vm, {c}, {}, {e})", i + 1);
+        let t = |e: &str| self.fault(i, e);
         let r = |n: u32| self.r(n);
         let w = |n: u32| self.w(n);
+        let set = |dst: u16, value: &str| self.set(dst, value, i);
         let mut line = |s: String| {
             let _ = writeln!(out, "                {s}");
         };
         let pc = self.pc();
-        let tick = format!("t!(vm, {c}, {i}, rt::tick(vm));");
+        let tick = self.tick(i);
         if !(self.frame && self.suspends(&op)) {
             line(tick.clone());
         }
@@ -869,34 +1148,17 @@ impl Lower<'_> {
             Op::Const { dst, index } => {
                 let value = &code.consts[index as usize];
                 let expr = literal(value).unwrap_or_else(|| format!("k[{index}].clone()"));
-                line(format!(
-                    "{{ let v = {expr}; rt::put(&mut {0}, v); }}",
-                    w(dst.into())
-                ));
+                line(set(dst, &expr));
             }
-            Op::Int { dst, value } => line(format!(
-                "{{ let v = Value::Int({value}); rt::put(&mut {0}, v); }}",
-                w(dst.into())
-            )),
-            Op::Nil { dst } => line(format!(
-                "{{ let v = Value::Nil; rt::put(&mut {0}, v); }}",
-                w(dst.into())
-            )),
+            Op::Int { dst, value } => line(set(dst, &format!("Value::Int({value})"))),
+            Op::Nil { dst } => line(set(dst, "Value::Nil")),
             Op::Move { dst, src } => {
                 if dst != src {
-                    line(format!(
-                        "{{ let v = {1}.clone(); rt::put(&mut {0}, v); }}",
-                        w(dst.into()),
-                        r(src.into())
-                    ));
+                    line(set(dst, &format!("{}.clone()", r(src.into()))));
                 }
             }
             Op::LoadState { dst, slot } => {
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!("rt::load_state(vm, inst, {slot})"))
-                ));
+                line(set(dst, &t(&format!("rt::load_state(vm, inst, {slot})"))));
             }
             Op::StoreState { src, slot } => line(format!(
                 "{};",
@@ -905,12 +1167,47 @@ impl Lower<'_> {
                     r(src.into())
                 ))
             )),
-            Op::LoadInput { dst, slot } => {
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!("rt::load_input(vm, inst, {slot})"))
+            Op::ReadState { dst, ext: at } => {
+                let e = ext(at);
+                let n = e[1] as usize;
+                let mut held = String::new();
+                let steps: Vec<String> = e[2..2 + 2 * n]
+                    .chunks(2)
+                    .enumerate()
+                    .map(|(k, step)| match step[0] {
+                        0 => format!("PathStep::Field({})", step[1]),
+                        _ => {
+                            let _ = write!(held, "let i{k} = {}.clone(); ", r(step[1]));
+                            format!("PathStep::Index(&i{k})")
+                        }
+                    })
+                    .collect();
+                let read = t(&format!(
+                    "rt::read_state(vm, inst, {}, &[{}])",
+                    e[0],
+                    steps.join(", ")
                 ));
+                if held.is_empty() {
+                    line(set(dst, &read));
+                } else {
+                    line(format!("{{ {held}{} }}", set(dst, &read)));
+                }
+            }
+            Op::TakeState { dst, slot } => {
+                line(set(dst, &t(&format!("rt::take_state(vm, inst, {slot})"))));
+            }
+            Op::PutState { src, slot } => {
+                let value = match self.ty(src.into()) {
+                    Ty::Dyn => format!("std::mem::take(&mut {})", w(src.into())),
+                    _ => r(src.into()),
+                };
+                line(format!(
+                    "{};",
+                    t(&format!("rt::store_state(vm, inst, {slot}, {value})"))
+                ));
+            }
+            Op::LoadInput { dst, slot } => {
+                line(set(dst, &t(&format!("rt::load_input(vm, inst, {slot})"))));
             }
             Op::AddI64 { dst, a, b } | Op::SubI64 { dst, a, b } | Op::MulI64 { dst, a, b } => {
                 let method = match op {
@@ -918,14 +1215,16 @@ impl Lower<'_> {
                     Op::SubI64 { .. } => "checked_sub",
                     _ => "checked_mul",
                 };
-                line(format!(
-                    "{{ let v = Value::Int({1}); rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
-                        "{}.{method}({}).ok_or(FaultKind::Overflow)",
-                        self.int_of(a.into(), i),
-                        self.int_of(b.into(), i)
-                    ))
+                line(set(
+                    dst,
+                    &format!(
+                        "Value::Int({})",
+                        t(&format!(
+                            "{}.{method}({}).ok_or(FaultKind::Overflow)",
+                            self.int_of(a.into(), i),
+                            self.int_of(b.into(), i)
+                        ))
+                    ),
                 ));
             }
             Op::LtI64 { dst, a, b } | Op::LeI64 { dst, a, b } => {
@@ -934,11 +1233,13 @@ impl Lower<'_> {
                 } else {
                     "<="
                 };
-                line(format!(
-                    "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    self.int_of(a.into(), i),
-                    self.int_of(b.into(), i)
+                line(set(
+                    dst,
+                    &format!(
+                        "Value::bool({} {cmp} {})",
+                        self.int_of(a.into(), i),
+                        self.int_of(b.into(), i)
+                    ),
                 ));
             }
             Op::AddF64 { dst, a, b }
@@ -951,11 +1252,13 @@ impl Lower<'_> {
                     Op::MulF64 { .. } => "*",
                     _ => "/",
                 };
-                line(format!(
-                    "{{ let v = Value::Float({1} {sym} {2}); rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    self.float_of(a.into(), i),
-                    self.float_of(b.into(), i)
+                line(set(
+                    dst,
+                    &format!(
+                        "Value::Float({} {sym} {})",
+                        self.float_of(a.into(), i),
+                        self.float_of(b.into(), i)
+                    ),
                 ));
             }
             Op::LtF64 { dst, a, b } | Op::LeF64 { dst, a, b } => {
@@ -964,58 +1267,51 @@ impl Lower<'_> {
                 } else {
                     "<="
                 };
-                line(format!(
-                    "{{ let v = Value::bool({1} {cmp} {2}); rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    self.float_of(a.into(), i),
-                    self.float_of(b.into(), i)
+                line(set(
+                    dst,
+                    &format!(
+                        "Value::bool({} {cmp} {})",
+                        self.float_of(a.into(), i),
+                        self.float_of(b.into(), i)
+                    ),
                 ));
             }
-            Op::Arith { op, dst, a, b } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!(
+            Op::Arith { op, dst, a, b } => line(set(
+                dst,
+                &t(&format!(
                     "rt::arith(ArithOp::new(Arith::{:?}, Num::{:?}), &{}, &{})",
                     op.op(),
                     op.num(),
                     r(a.into()),
                     r(b.into())
-                ))
+                )),
             )),
-            Op::Eq { dst, a, b } => line(format!(
-                "{{ let v = Value::bool({1} == {2}); rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                r(a.into()),
-                r(b.into())
+            Op::Eq { dst, a, b } => line(set(
+                dst,
+                &format!("Value::bool({} == {})", r(a.into()), r(b.into())),
             )),
-            Op::Ne { dst, a, b } => line(format!(
-                "{{ let v = Value::bool({1} != {2}); rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                r(a.into()),
-                r(b.into())
+            Op::Ne { dst, a, b } => line(set(
+                dst,
+                &format!("Value::bool({} != {})", r(a.into()), r(b.into())),
             )),
-            Op::Neg { num, dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!("rt::neg(Num::{num:?}, &{})", r(src.into())))
+            Op::Neg { num, dst, src } => line(set(
+                dst,
+                &t(&format!("rt::neg(Num::{num:?}, &{})", r(src.into()))),
             )),
-            Op::Not { dst, src } => line(format!(
-                "{{ let v = Value::bool({1} == 0); rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                self.int_of(src.into(), i)
+            Op::Not { dst, src } => line(set(
+                dst,
+                &format!("Value::bool({} == 0)", self.int_of(src.into(), i)),
             )),
-            Op::BitNot { num, dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!("rt::bit_not(Num::{num:?}, &{})", r(src.into())))
+            Op::BitNot { num, dst, src } => line(set(
+                dst,
+                &t(&format!("rt::bit_not(Num::{num:?}, &{})", r(src.into()))),
             )),
-            Op::Cast { from, to, dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!(
+            Op::Cast { from, to, dst, src } => line(set(
+                dst,
+                &t(&format!(
                     "rt::cast(Num::{from:?}, Num::{to:?}, &{})",
                     r(src.into())
-                ))
+                )),
             )),
             Op::Call { dst, ext: at } => {
                 let e = ext(at);
@@ -1029,9 +1325,10 @@ impl Lower<'_> {
                     call.extend(callee.captures.iter().map(|_| "Value::Nil".to_owned()));
                     line(format!("if f.child.is_none() {{ {tick}"));
                     line(format!(
-                        "    match {} {{ Some(v) => {{ {} = v; f.pc = {}; continue; }} None => {{}} }}",
+                        "    match {} {{ Some(v) => {{ {} = {}; f.pc = {}; continue; }} None => {{}} }}",
                         t(&format!("rt::memo_enter(vm, inst, {func})")),
                         w(dst.into()),
+                        self.admitted(dst.into(), "v", i),
                         i + 1
                     ));
                     line(format!(
@@ -1041,35 +1338,36 @@ impl Lower<'_> {
                     ));
                     line("}".to_owned());
                     line(format!(
-                        "match t{func}(vm, inst, depth + 1, f.child.as_deref_mut().unwrap())? {{ Poll::Ready(v) => {{ f.child = None; {} = v; }} Poll::Pending => return Ok(Poll::Pending) }}",
-                        w(dst.into())
+                        "match t{func}(vm, inst, depth + 1, f.child.as_deref_mut().unwrap())? {{ Poll::Ready(v) => {{ f.child = None; {} = {}; }} Poll::Pending => return Ok(Poll::Pending) }}",
+                        w(dst.into()),
+                        self.admitted(dst.into(), "v", i)
                     ));
                     line(format!("f.pc = {};\n                continue;", i + 1));
                     return;
                 }
-                line(format!(
-                    "{} = match {} {{",
-                    w(dst.into()),
-                    t(&format!("rt::memo_enter(vm, inst, {func})"))
-                ));
-                line("    Some(v) => v,".to_owned());
-                if callee.body.code().is_some() {
+                let call = if callee.body.code().is_some() {
                     let mut call: Vec<String> =
                         args.iter().map(|&x| format!("{}.clone()", r(x))).collect();
                     call.extend(callee.captures.iter().map(|_| "Value::Nil".to_owned()));
-                    line(format!(
-                        "    None => {{ {}; c{func}(vm, inst, depth + 1{}{})? }}",
+                    format!(
+                        "{{ {}; c{func}(vm, inst, depth + 1{}{})? }}",
                         t("rt::depth(vm, depth)"),
                         if call.is_empty() { "" } else { ", " },
                         call.join(", ")
-                    ));
+                    )
                 } else {
-                    line(format!(
-                        "    None => {{ let k = rt::unsupported(vm, {func}); return Err(rt::at(vm, {c}, {}, k)); }}",
+                    format!(
+                        "{{ let k = rt::unsupported(vm, {func}); return Err(rt::at(vm, {c}, {}, k)); }}",
                         i + 1
-                    ));
-                }
-                line("};".to_owned());
+                    )
+                };
+                line(set(
+                    dst,
+                    &format!(
+                        "match {} {{ Some(v) => v, None => {call} }}",
+                        t(&format!("rt::memo_enter(vm, inst, {func})"))
+                    ),
+                ));
             }
             Op::CallValue { dst, ext: at } => {
                 let e = ext(at);
@@ -1084,42 +1382,45 @@ impl Lower<'_> {
                         "    match {} {{ Some(child) => f.child = Some(Box::new(child)), None => {{ {} = {}; f.pc = {}; continue; }} }}",
                         t(&format!("rt::closure_frame(vm, &{callee}, vec![{args}])")),
                         w(dst.into()),
-                        t(&format!(
-                            "rt::call_value(vm, inst, depth, &{callee}, &[{args}])"
-                        )),
+                        self.admitted(
+                            dst.into(),
+                            &t(&format!(
+                                "rt::call_value(vm, inst, depth, &{callee}, &[{args}])"
+                            )),
+                            i
+                        ),
                         i + 1
                     ));
                     line("}".to_owned());
                     line(format!(
-                        "match {} {{ Poll::Ready(v) => {{ f.child = None; {} = v; }} Poll::Pending => return Ok(Poll::Pending) }}",
+                        "match {} {{ Poll::Ready(v) => {{ f.child = None; {} = {}; }} Poll::Pending => return Ok(Poll::Pending) }}",
                         t("rt::resume_frame(vm, inst, depth + 1, f.child.as_deref_mut().unwrap())"),
-                        w(dst.into())
+                        w(dst.into()),
+                        self.admitted(dst.into(), "v", i)
                     ));
                     line(format!("f.pc = {};\n                continue;", i + 1));
                     return;
                 }
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::call_value(vm, inst, depth, &{}, &[{}])",
                         r(e[0]),
                         self.clones(&e[2..2 + argc])
-                    ))
+                    )),
                 ));
             }
             Op::Native { dst, ext: at } => {
                 let e = ext(at);
                 let argc = e[1] as usize;
                 if !self.frame {
-                    line(format!(
-                        "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                        w(dst.into()),
-                        t(&format!(
+                    line(set(
+                        dst,
+                        &t(&format!(
                             "rt::native_fixed(vm, {}, [{}])",
                             e[0],
                             self.clones(&e[2..2 + argc])
-                        ))
+                        )),
                     ));
                     return;
                 }
@@ -1129,49 +1430,48 @@ impl Lower<'_> {
                 }
                 let _ = write!(
                     s,
-                    "let (v, awaits) = {}; {} = v; if awaits {{ f.dst = {dst}; f.pc = {}; return Ok(Poll::Pending); }} }}",
+                    "let (v, awaits) = {}; if awaits {{ f.dst = {dst}; f.expects = {}; f.pc = {}; return Ok(Poll::Pending); }} {} = {}; }}",
                     t(&format!("rt::native_task(vm, {}, a)", e[0])),
+                    self.expects(dst.into()),
+                    i + 1,
                     w(dst.into()),
-                    i + 1
+                    self.admitted(dst.into(), "v", i)
                 );
                 line(s);
             }
             Op::Closure { dst, ext: at } => {
                 let e = ext(at);
                 let n = e[1] as usize;
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::closure(vm, {}, Box::from([{}]))",
                         e[0],
                         self.clones(&e[2..2 + n])
-                    ))
+                    )),
                 ));
             }
             Op::Make { dst, ext: at } => {
                 let e = ext(at);
                 let n = e[1] as usize;
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::make(vm, {}, [{}])",
                         e[0],
                         self.clones(&e[2..2 + n])
-                    ))
+                    )),
                 ));
             }
             Op::List { dst, ext: at } => {
                 let e = ext(at);
                 let n = e[0] as usize;
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::list(vm, vec![{}])",
                         self.clones(&e[1..1 + n])
-                    ))
+                    )),
                 ));
             }
             Op::Concat { dst, ext: at } => {
@@ -1179,10 +1479,9 @@ impl Lower<'_> {
                 let n = e[0] as usize;
                 let parts: Vec<String> =
                     e[1..1 + n].iter().map(|&x| format!("&{}", r(x))).collect();
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!("rt::concat(vm, &[{}])", parts.join(", ")))
+                line(set(
+                    dst,
+                    &t(&format!("rt::concat(vm, &[{}])", parts.join(", "))),
                 ));
             }
             Op::Translate { dst, ext: at } => {
@@ -1194,25 +1493,25 @@ impl Lower<'_> {
                 }
                 let _ = write!(
                     s,
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }} }}",
-                    w(dst.into()),
-                    t(&format!("rt::translate(vm, &{}, &{}, a)", r(e[0]), r(e[1])))
+                    "{} }}",
+                    set(
+                        dst,
+                        &t(&format!("rt::translate(vm, &{}, &{}, a)", r(e[0]), r(e[1])))
+                    )
                 );
                 line(s);
             }
-            Op::Field { dst, src, index } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!("rt::field(&{}, {index})", r(src.into())))
+            Op::Field { dst, src, index } => line(set(
+                dst,
+                &t(&format!("rt::field(&{}, {index})", r(src.into()))),
             )),
-            Op::Index { dst, list, index } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!(
+            Op::Index { dst, list, index } => line(set(
+                dst,
+                &t(&format!(
                     "rt::index(vm, &{}, &{})",
-                    w(list.into()),
+                    r(list.into()),
                     r(index.into())
-                ))
+                )),
             )),
             Op::SetPath { root, ext: at } => {
                 let e = ext(at);
@@ -1259,39 +1558,31 @@ impl Lower<'_> {
                 ))
             )),
             Op::Remove { dst, list, index } => line(format!(
-                "{{ let index = {}.clone(); {} = {}; }}",
+                "{{ let index = {}.clone(); {} }}",
                 r(index.into()),
-                w(dst.into()),
-                t(&format!("rt::remove(vm, &mut {}, &index)", w(list.into())))
+                set(
+                    dst,
+                    &t(&format!("rt::remove(vm, &mut {}, &index)", w(list.into())))
+                )
             )),
             Op::Truncate { list, len } => line(format!(
                 "{{ let len = {}.clone(); {}; }}",
                 r(len.into()),
                 t(&format!("rt::truncate(vm, &mut {}, &len)", w(list.into())))
             )),
-            Op::Len { dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!("rt::len(&{})", r(src.into())))
-            )),
-            Op::Str { op, dst, a, b } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!(
+            Op::Len { dst, src } => line(set(dst, &t(&format!("rt::len(&{})", r(src.into()))))),
+            Op::Str { op, dst, a, b } => line(set(
+                dst,
+                &t(&format!(
                     "rt::string(vm, rt::StrOp::{op:?}, &{}, &{})",
                     r(a.into()),
                     r(b.into())
-                ))
+                )),
             )),
-            Op::Tag { dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!("rt::tag(&{})", r(src.into())))
-            )),
-            Op::IsNil { dst, src } => line(format!(
-                "{{ let v = Value::bool({1}.is_nil()); rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                r(src.into())
+            Op::Tag { dst, src } => line(set(dst, &t(&format!("rt::tag(&{})", r(src.into()))))),
+            Op::IsNil { dst, src } => line(set(
+                dst,
+                &format!("Value::bool({}.is_nil())", r(src.into())),
             )),
             Op::Jump { target } => line(format!("{pc} = {target};\n                continue;")),
             Op::JumpIf { cond, target } | Op::JumpUnless { cond, target } => {
@@ -1352,15 +1643,14 @@ impl Lower<'_> {
             Op::Node { dst, ext: at } => {
                 let e = ext(at);
                 let n = e[2] as usize;
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::node(vm, {}, &{}, Box::from([{}]))",
                         e[0],
                         r(e[1]),
                         self.clones(&e[3..3 + n])
-                    ))
+                    )),
                 ));
             }
             Op::Start { ext: at } => {
@@ -1388,25 +1678,23 @@ impl Lower<'_> {
                     ))
                 ));
             }
-            Op::Display { kind, dst, src } => line(format!(
-                "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                w(dst.into()),
-                t(&format!(
+            Op::Display { kind, dst, src } => line(set(
+                dst,
+                &t(&format!(
                     "rt::display(vm, DisplayKind::{kind:?}, &{})",
                     r(src.into())
-                ))
+                )),
             )),
             Op::DisplayDim { dst, src, suffix } => {
                 let suffix = code.consts[usize::from(suffix)]
                     .as_str()
                     .unwrap_or_default();
-                line(format!(
-                    "{{ let v = {1}; rt::put(&mut {0}, v); }}",
-                    w(dst.into()),
-                    t(&format!(
+                line(set(
+                    dst,
+                    &t(&format!(
                         "rt::display_dim(vm, &{}, {suffix:?})",
                         r(src.into())
-                    ))
+                    )),
                 ));
             }
             Op::Unreachable => line(format!(

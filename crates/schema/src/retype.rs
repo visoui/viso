@@ -7,7 +7,8 @@
 //! that carries the value across, by a closed matrix: an exact type keeps
 //! the value; an integer converts to another integer type or to a float when
 //! the new type holds the value exactly (always, for a widening); a value
-//! becomes the payload of an `Option`; a container converts elementwise; a
+//! becomes the payload of an `Option`, an `Option` too, which then nests; a
+//! container converts elementwise; a
 //! record of the same declaration keeps its fields by name, takes each new
 //! field's default and drops each removed one; an enum of the same
 //! declaration keeps each variant by name whose payload converts. Anything
@@ -33,7 +34,7 @@ pub enum Conversion {
     /// or an `F64` holds it exactly.
     ToFloat(bool),
     /// `None` stays `None`; a payload converts.
-    Option(Box<Conversion>),
+    Option(OptionConversion),
     /// Each item converts.
     List(Box<Conversion>),
     /// Each field of a tuple or range converts by position.
@@ -45,6 +46,31 @@ pub enum Conversion {
     Resource(Box<Conversion>, Box<Conversion>),
     /// A record or enum converts by entry `n` of the [`Retyping`]'s table.
     Named(u32),
+    /// The value converts, then becomes the payload of a `Some` whose
+    /// payload is itself an `Option`, so is boxed.
+    Lift(Box<Conversion>),
+}
+
+/// How the payload of a present `Option` converts. A payload that is itself
+/// an `Option` is boxed: an aggregate of tag 1 holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionConversion {
+    pub payload: Box<Conversion>,
+    /// Whether the old payload is boxed.
+    pub from_boxed: bool,
+    /// Whether the new payload is boxed.
+    pub to_boxed: bool,
+}
+
+impl OptionConversion {
+    /// The conversion of a payload boxed in neither type.
+    pub fn bare(payload: Conversion) -> OptionConversion {
+        OptionConversion {
+            payload: Box::new(payload),
+            from_boxed: false,
+            to_boxed: false,
+        }
+    }
 }
 
 /// An integer type: its bits, and whether it is signed.
@@ -214,7 +240,8 @@ impl Retyping {
 fn converts_within(conversion: &Conversion, n: u32) -> bool {
     match conversion {
         Conversion::Named(index) => *index < n,
-        Conversion::Option(c) | Conversion::List(c) => converts_within(c, n),
+        Conversion::Option(c) => converts_within(&c.payload, n),
+        Conversion::Lift(c) | Conversion::List(c) => converts_within(c, n),
         Conversion::Fields(cs) => cs.iter().all(|c| converts_within(c, n)),
         Conversion::Result(a, b) | Conversion::Resource(a, b) => {
             converts_within(a, n) && converts_within(b, n)
@@ -237,6 +264,11 @@ fn write_conversion(enc: &mut Encoder, conversion: &Conversion) {
         }
         Conversion::Option(c) => {
             enc.write_u8(3);
+            enc.write_u8(u8::from(c.from_boxed) | u8::from(c.to_boxed) << 1);
+            write_conversion(enc, &c.payload);
+        }
+        Conversion::Lift(c) => {
+            enc.write_u8(9);
             write_conversion(enc, c);
         }
         Conversion::List(c) => {
@@ -282,12 +314,23 @@ fn read_conversion(dec: &mut Decoder<'_>, depth: u32) -> Result<Conversion, Deco
             })
         }
         2 => Conversion::ToFloat(dec.read_bool()?),
-        3 => Conversion::Option(nested(dec)?),
+        3 => {
+            let flags = dec.read_u8()?;
+            if flags > 3 {
+                return Err(malformed(dec));
+            }
+            Conversion::Option(OptionConversion {
+                from_boxed: flags & 1 != 0,
+                to_boxed: flags & 2 != 0,
+                payload: nested(dec)?,
+            })
+        }
         4 => Conversion::List(nested(dec)?),
         5 => Conversion::Fields(read_list(dec, |d| read_conversion(d, depth + 1))?.into()),
         6 => Conversion::Result(nested(dec)?, nested(dec)?),
         7 => Conversion::Resource(nested(dec)?, nested(dec)?),
         8 => Conversion::Named(read_u32_varint(dec)?),
+        9 => Conversion::Lift(nested(dec)?),
         _ => return Err(malformed(dec)),
     })
 }
@@ -737,7 +780,11 @@ impl Matrix<'_> {
         }
         match (old, new) {
             (Named(i), Named(j)) => self.declaration(*i, *j).map(Conversion::Named),
-            (Option(x), Option(y)) => Some(Conversion::Option(Box::new(self.convert(x, y)?))),
+            (Option(x), Option(y)) => Some(Conversion::Option(OptionConversion {
+                payload: Box::new(self.convert(x, y)?),
+                from_boxed: matches!(**x, Option(_)),
+                to_boxed: matches!(**y, Option(_)),
+            })),
             (List(x), List(y)) => Some(Conversion::List(Box::new(self.convert(x, y)?))),
             (Tuple(xs), Tuple(ys)) if xs.len() == ys.len() => {
                 let fields = xs
@@ -759,7 +806,13 @@ impl Matrix<'_> {
                 Box::new(self.convert(xt, yt)?),
                 Box::new(self.convert(xe, ye)?),
             )),
-            (old, Option(y)) if !matches!(old, Option(_) | Unit) => self.convert(old, y),
+            (old, Option(y)) if !matches!(old, Option(_) | Unit) => {
+                let payload = self.convert(old, y)?;
+                Some(match **y {
+                    Option(_) => Conversion::Lift(Box::new(payload)),
+                    _ => payload,
+                })
+            }
             _ => None,
         }
     }
@@ -987,7 +1040,7 @@ mod tests {
             assert!(Retyping::decode(&mut Decoder::new(&bytes[..cut])).is_err());
         }
         let dangling = Retyping {
-            root: Conversion::Option(Box::new(Conversion::Named(2))),
+            root: Conversion::Option(OptionConversion::bare(Conversion::Named(2))),
             named: Vec::new(),
         };
         let mut enc = Encoder::new();

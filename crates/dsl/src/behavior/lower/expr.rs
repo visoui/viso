@@ -36,6 +36,9 @@ impl Lowerer<'_, '_> {
                 l.check_repr(ty)?;
             }
             let value = l.expr_here(e)?;
+            if let Some(ty) = l.cx.type_of(e) {
+                l.note(value, ty);
+            }
             let value = l.promote(value, e.syntax());
             match l.cx.coercion(e.syntax()).cloned() {
                 Some(coercion) => l.make_object(value, &coercion),
@@ -154,6 +157,9 @@ impl Lowerer<'_, '_> {
             SyntaxKind::RecordExpr => self.record(&node),
             SyntaxKind::CallExpr => self.call(&node),
             SyntaxKind::IndexExpr => {
+                if let Some(dst) = self.state_read(&node)? {
+                    return Ok(dst);
+                }
                 let parts = child_exprs(&node);
                 let [list, index] = parts.as_slice() else {
                     return self.bail("an index expression needs a receiver and an index");
@@ -548,6 +554,9 @@ impl Lowerer<'_, '_> {
         if let Some(dst) = self.cursor_field(node) {
             return Ok(dst);
         }
+        if let Some(dst) = self.state_read(node)? {
+            return Ok(dst);
+        }
         let ty = self.ty(&recv)?;
         // A resource's slot holds its state.
         if matches!(ty, Ty::Resource(..)) && name == "state" {
@@ -863,7 +872,8 @@ impl Lowerer<'_, '_> {
             };
             let value = self.expr(arg)?;
             if ctor == "Some" {
-                return Ok(value);
+                let payload = self.cx.type_of(arg).cloned().unwrap_or(Ty::Unknown);
+                return Ok(self.some(value, &payload));
             }
             let dst = self.reg();
             self.emit(Inst::Make {
@@ -1260,11 +1270,14 @@ impl Lowerer<'_, '_> {
         let src = self.expr(&inner)?;
         let flag = self.reg();
         match ty {
-            Ty::Option(_) => {
+            Ty::Option(inner) => {
                 self.emit(Inst::IsNil { dst: flag, src });
                 let ok = self.jump_if(flag, false);
                 self.emit(Inst::Return { src });
                 self.patch_here(&[ok]);
+                if matches!(*inner, Ty::Option(_)) {
+                    return Ok(self.unbox(src));
+                }
                 Ok(src)
             }
             Ty::Result(..) => {
@@ -1300,18 +1313,27 @@ impl Lowerer<'_, '_> {
             self.patch_here(&[done]);
             return Ok(dst);
         }
-        // `None` is `Nil` and `Some(x)` is `x`: the left side's value unless
-        // it is `Nil`, the right side evaluated only then.
+        // `None` is `Nil`: the left side's payload unless it is `Nil`, the
+        // right side evaluated only then.
         if op == SyntaxKind::QuestionQuestion {
-            let dst = self.reg();
+            let boxed = matches!(
+                self.cx.type_of(lhs),
+                Some(Ty::Option(inner)) if matches!(**inner, Ty::Option(_))
+            );
+            // The result register holds only the payload's type: the
+            // option stays in its own.
             let l = self.expr(lhs)?;
-            self.emit(Inst::Move { dst, src: l });
+            let dst = self.reg();
             let nil = self.reg();
-            self.emit(Inst::IsNil { dst: nil, src: dst });
-            let done = self.jump_if(nil, false);
+            self.emit(Inst::IsNil { dst: nil, src: l });
+            let present = self.jump_if(nil, false);
             let r = self.expr(rhs)?;
             self.emit(Inst::Move { dst, src: r });
-            self.patch_here(&[done]);
+            let end = self.jump();
+            self.patch_here(&[present]);
+            let payload = if boxed { self.unbox(l) } else { l };
+            self.emit(Inst::Move { dst, src: payload });
+            self.patch_here(&[end]);
             return Ok(dst);
         }
         let (lt, rt) = (self.ty(lhs)?, self.ty(rhs)?);
@@ -1822,6 +1844,7 @@ impl Lowerer<'_, '_> {
                     _ => None,
                 })
                 .unwrap_or(Ty::Unknown);
+            self.note(reg, &ty);
             self.destructure(&pattern, reg, &ty)?;
         }
         let value = match child_of(node, SyntaxKind::Block) {

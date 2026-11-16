@@ -745,7 +745,9 @@ impl Builder<'_> {
             };
             for inst in &body.insts {
                 match inst {
-                    Inst::LoadState { slot, .. } => slots.push(*slot),
+                    Inst::LoadState { slot, .. }
+                    | Inst::ReadState { slot, .. }
+                    | Inst::TakeState { slot, .. } => slots.push(*slot),
                     Inst::Call { func, .. } | Inst::Closure { func, .. } => stack.push(*func),
                     _ => {}
                 }

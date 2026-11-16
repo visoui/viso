@@ -551,7 +551,9 @@ impl Lowerer<'_, '_> {
                 let nil = self.reg();
                 self.emit(Inst::IsNil { dst: nil, src });
                 fails.push(self.jump_if(nil, true));
-                return self.sub_patterns(pattern, src, &[(*inner.clone(), false)], &[], fails);
+                // A payload that is itself an `Option` is boxed.
+                let boxed = matches!(**inner, Ty::Option(_));
+                return self.sub_patterns(pattern, src, &[(*inner.clone(), boxed)], &[], fails);
             }
             (Ctor::None, _) => {
                 let nil = self.reg();
@@ -671,13 +673,17 @@ impl Lowerer<'_, '_> {
     fn field_reg(&mut self, src: Reg, index: usize, fields: &[(Ty, bool)]) -> Lower<Reg> {
         match fields.get(index) {
             Some((_, false)) => Ok(src),
-            Some((_, true)) => {
+            Some((ty, true)) => {
                 let dst = self.reg();
                 self.emit(Inst::Field {
                     dst,
                     src,
                     index: index as u32,
                 });
+                // A binding of a sub-pattern may share the register: typed
+                // apart, it holds any value.
+                let ty = ty.clone();
+                self.note(dst, &ty);
                 Ok(dst)
             }
             None => self.bail("more sub-patterns than fields"),

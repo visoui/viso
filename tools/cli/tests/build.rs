@@ -504,3 +504,85 @@ fn a_web_build_is_a_bundle_shaped_by_its_profile() {
         assert!(stdout.contains("the module is not optimized"), "{stdout}");
     }
 }
+
+/// The modification time of every file Cargo wrote for the release build
+/// under `root`: its binary and the facade's library.
+fn release_outputs(root: &Path) -> Vec<(String, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for dir in [
+        root.join("target/release"),
+        root.join("target/release/deps"),
+    ] {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "probe" || name == "probe.exe" || name.starts_with("libviso-") {
+                out.push((name, entry.metadata().unwrap().modified().unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn plain_cargo_and_a_release_build_share_their_artifacts() {
+    let root = project("shared");
+    // The real facade's build script, and an app that reads no variable of
+    // its own, so what Cargo rebuilds is what the facade tracks.
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/viso/build.rs"),
+        root.join("viso/build.rs"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    println!(\"{}\", viso::HOT_RELOAD);\n}\n",
+    )
+    .unwrap();
+    let cargo = |args: &[&str], env: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO"));
+        command.args(args).current_dir(&root);
+        for name in [
+            "VISO_PROFILE",
+            "VISO_FOOTPRINT",
+            "VISO_BUDGET",
+            "VISO_WORKERS",
+        ] {
+            command.env_remove(name);
+        }
+        command.envs(env.iter().copied());
+        command.env("CARGO_TARGET_DIR", root.join("target"));
+        command.output().unwrap()
+    };
+    let out = cargo(&["build", "--release"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let built = release_outputs(&root);
+    assert!(built.len() >= 2, "{built:?}");
+
+    let out = viso(&root, &["build", "--release"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        release_outputs(&root),
+        built,
+        "`viso build --release` rebuilt"
+    );
+
+    let out = cargo(&["build", "--release", "-v"], &[]);
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains("Compiling"),
+        "plain cargo after it rebuilt: {stderr}"
+    );
+    assert_eq!(release_outputs(&root), built);
+
+    // A `hot-reload` build tracks the variable, and refuses a shipping
+    // artifact.
+    let out = cargo(
+        &["build", "--release", "--features", "viso/hot-reload"],
+        &[("VISO_PROFILE", "shipping")],
+    );
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("development-only"), "{stderr}");
+}

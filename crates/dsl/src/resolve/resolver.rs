@@ -2575,22 +2575,6 @@ impl<'a> ModulePass<'a> {
 
     fn resolve_type_head(&mut self, ty: &TypePath, defer_unresolved: bool) {
         use crate::syntax::SyntaxKind;
-        // `Option<Option<T>>` is no type a value has: the one diagnostic for
-        // it, wherever such a type is written, is raised here.
-        if option_argument(ty.syntax()).is_some_and(|inner| option_argument(&inner).is_some()) {
-            let mut diagnostic = Diagnostic::error(
-                "E2113",
-                ty.syntax().text_range(),
-                "an `Option` cannot hold another `Option`: `None` and `Some(None)` would be \
-                 the same value",
-            );
-            diagnostic.notes.push(
-                "keep one `Option`, or give the inner value an enum of its own to tell the \
-                 two absences apart"
-                    .to_string(),
-            );
-            self.errors.push(diagnostic);
-        }
         // Generic arguments (`List<P>`) name types too.
         for segment in ty.syntax().children() {
             for generic in segment.children() {
@@ -2831,36 +2815,6 @@ fn is_user_type_name(text: &str) -> bool {
     let starts_upper = text.chars().next().is_some_and(|c| c.is_uppercase());
     let builtin = !matches!(Ty::from_builtin_name(text), Ok(None));
     starts_upper && !builtin && !STRUCTURAL.contains(&text)
-}
-
-/// The one type argument of `node` when it is a type path writing the
-/// structural `Option<T>`: a single `Option` segment with one argument.
-fn option_argument(node: &SyntaxNode) -> Option<SyntaxNode> {
-    use crate::syntax::SyntaxKind;
-    let path = TypePath::cast(node.clone())?;
-    let mut segments = path.segments();
-    if segments.next()?.text() != "Option" || segments.next().is_some() {
-        return None;
-    }
-    let segment = node
-        .children()
-        .into_iter()
-        .find(|c| c.kind() == SyntaxKind::TypePathSegment)?;
-    let generic = segment
-        .children()
-        .into_iter()
-        .find(|c| c.kind() == SyntaxKind::GenericArgs)?;
-    let mut args = generic.children().into_iter().filter(|c| {
-        matches!(
-            c.kind(),
-            SyntaxKind::TypePath
-                | SyntaxKind::TupleType
-                | SyntaxKind::DynType
-                | SyntaxKind::ConstGenericArg
-        )
-    });
-    let arg = args.next()?;
-    args.next().is_none().then_some(arg)
 }
 
 #[cfg(test)]

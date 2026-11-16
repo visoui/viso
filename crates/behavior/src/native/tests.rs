@@ -167,6 +167,7 @@ fn call_module(path: &str, params: u16) -> (Vm, u32) {
         captures: Box::new([]),
         body: Body::Code(Code {
             spans: vec![Span::default(); ops.len()].into(),
+            types: Box::new([]),
             ops: ops.into(),
             consts: Box::new([]),
             ext: ext.into(),

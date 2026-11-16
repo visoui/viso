@@ -72,6 +72,8 @@ pub struct TaskFrame {
     pub pc: u32,
     /// The register the awaited native's value lands in.
     pub dst: u16,
+    /// The scalar that value must be, when the register is typed.
+    pub expects: Option<crate::ScalarTy>,
     /// The frame of the call it awaits in.
     pub child: Option<Box<TaskFrame>>,
 }
@@ -138,6 +140,26 @@ pub fn tick(vm: &mut Vm) -> Step<()> {
     Ok(())
 }
 
+/// Spends the fuel of the next `n` ops at once, when there is that much:
+/// whether it did. A run that did not spends op by op ([`tick`]), so a budget
+/// runs out at the same op as the interpreter's.
+#[inline(always)]
+pub fn pay(vm: &mut Vm, n: u64) -> bool {
+    if vm.fuel >= n {
+        vm.fuel -= n;
+        true
+    } else {
+        false
+    }
+}
+
+/// Gives back the fuel of `n` ops paid for ([`pay`]) that a fault kept from
+/// running.
+#[cold]
+pub fn refund(vm: &mut Vm, n: u64) {
+    vm.fuel += n;
+}
+
 /// Records that `kind` faulted in `chunk` with the interpreter's cursor at
 /// `pc`, unless a callee already recorded where it faulted.
 #[cold]
@@ -201,6 +223,56 @@ pub fn store_state(vm: &mut Vm, inst: &mut Instance, slot: u32, value: Value) ->
         inst.forget_state(slot as usize);
     }
     Ok(())
+}
+
+/// The value at `steps` into `state[slot]`, cloned alone. A task that
+/// suspended reads no state any more.
+pub fn read_state(vm: &mut Vm, inst: &Instance, slot: u32, steps: &[PathStep<'_>]) -> Step<Value> {
+    if vm.resumed {
+        return Err(FaultKind::SuspendedRead);
+    }
+    let Some(mut at) = inst.states.get(slot as usize) else {
+        return Err(FaultKind::Internal);
+    };
+    for step in steps {
+        at = match (step, at) {
+            (PathStep::Field(i), Value::Agg(agg)) => {
+                agg.fields.get(*i as usize).ok_or(FaultKind::Internal)?
+            }
+            (PathStep::Index(i), Value::List(items)) => {
+                let i = int(i)?;
+                match usize::try_from(i).ok().and_then(|i| items.get(i)) {
+                    Some(item) => item,
+                    None => {
+                        let len = items.len();
+                        return vm.trap(
+                            FaultKind::IndexOutOfBounds,
+                            format!("index {i} is out of bounds of a list of {len}"),
+                        );
+                    }
+                }
+            }
+            _ => return Err(FaultKind::Internal),
+        };
+    }
+    Ok(at.clone())
+}
+
+/// `state[slot]`, moved out of the slot for an in-place edit that
+/// [`store_state`] writes back: the slot's first write in the transaction.
+pub fn take_state(vm: &mut Vm, inst: &mut Instance, slot: u32) -> Step<Value> {
+    if vm.resumed {
+        return Err(FaultKind::SuspendedRead);
+    }
+    let Some(target) = inst.states.get_mut(slot as usize) else {
+        return Err(FaultKind::Internal);
+    };
+    let (word, bit) = (slot as usize / 64, 1u64 << (slot % 64));
+    if vm.marks[word] & bit == 0 {
+        vm.marks[word] |= bit;
+        vm.undo.push((slot, target.clone()));
+    }
+    Ok(mem::take(target))
 }
 
 /// `input[slot]`. A task that suspended reads no input any more.
@@ -359,6 +431,7 @@ pub fn frame(vm: &Vm, chunk: u32, args: Vec<Value>) -> TaskFrame {
         regs,
         pc: 0,
         dst: 0,
+        expects: None,
         child: None,
     }
 }
@@ -494,12 +567,25 @@ pub fn translate(vm: &mut Vm, message: &Value, locale: &Value, args: Vec<Value>)
 /// Field `index` of the aggregate `v`.
 #[inline]
 pub fn field(v: &Value, index: u16) -> Step<Value> {
+    field_ref(v, index).cloned()
+}
+
+/// Field `index` of the aggregate `v` as an integer.
+pub fn field_int(v: &Value, index: u16) -> Step<i64> {
+    int(field_ref(v, index)?)
+}
+
+/// Field `index` of the aggregate `v` as a float.
+pub fn field_float(v: &Value, index: u16) -> Step<f64> {
+    float(field_ref(v, index)?)
+}
+
+fn field_ref(v: &Value, index: u16) -> Step<&Value> {
     let Value::Agg(agg) = v else {
         return Err(FaultKind::Internal);
     };
     agg.fields
         .get(usize::from(index))
-        .cloned()
         .ok_or(FaultKind::Internal)
 }
 
@@ -507,11 +593,26 @@ pub fn field(v: &Value, index: u16) -> Step<Value> {
 #[inline]
 pub fn index(vm: &mut Vm, list: &Value, index: &Value) -> Step<Value> {
     let i = int(index)?;
+    item(vm, list, i).cloned()
+}
+
+/// Item `i` of the list `list` as an integer.
+pub fn index_int(vm: &mut Vm, list: &Value, i: i64) -> Step<i64> {
+    int(item(vm, list, i)?)
+}
+
+/// Item `i` of the list `list` as a float.
+pub fn index_float(vm: &mut Vm, list: &Value, i: i64) -> Step<f64> {
+    float(item(vm, list, i)?)
+}
+
+/// Item `i` of the list `list`, trapping when it is out of bounds.
+fn item<'a>(vm: &mut Vm, list: &'a Value, i: i64) -> Step<&'a Value> {
     let Value::List(items) = list else {
         return Err(FaultKind::Internal);
     };
     match usize::try_from(i).ok().and_then(|i| items.get(i)) {
-        Some(item) => Ok(item.clone()),
+        Some(item) => Ok(item),
         None => {
             let len = items.len();
             vm.trap(
@@ -529,6 +630,14 @@ pub fn len(v: &Value) -> Step<Value> {
         return Err(FaultKind::Internal);
     };
     Ok(Value::Int(items.len() as i64))
+}
+
+/// The length of the list `v` as an integer.
+pub fn len_of(v: &Value) -> Step<i64> {
+    let Value::List(items) = v else {
+        return Err(FaultKind::Internal);
+    };
+    Ok(items.len() as i64)
 }
 
 /// `op` of the string `a`, `b` the string a binary operation reads.

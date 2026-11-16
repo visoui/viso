@@ -652,7 +652,12 @@ impl Compiler<'_> {
             Inst::Str { .. } | Inst::Display { .. } | Inst::Concat { .. } => {
                 return self.refuse("it uses a string");
             }
-            Inst::LoadState { .. } | Inst::StoreState { .. } | Inst::LoadInput { .. } => {
+            Inst::LoadState { .. }
+            | Inst::StoreState { .. }
+            | Inst::ReadState { .. }
+            | Inst::TakeState { .. }
+            | Inst::PutState { .. }
+            | Inst::LoadInput { .. } => {
                 return self.refuse("it reads or writes state");
             }
             Inst::Emit { .. } => return self.refuse("it emits an event"),

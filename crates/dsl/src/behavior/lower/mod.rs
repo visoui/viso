@@ -11,6 +11,7 @@ mod cursor;
 mod expr;
 mod length;
 mod pattern;
+mod regty;
 mod rows;
 mod stmt;
 
@@ -248,6 +249,7 @@ impl ProgramBuilder {
                 regs: n + 1,
                 insts,
                 spans,
+                types: Vec::new(),
             }),
         });
         self.vtables.insert(methods.to_vec(), id);
@@ -305,6 +307,7 @@ impl ProgramBuilder {
                     Inst::Return { src: dst },
                 ],
                 spans: vec![at, at],
+                types: Vec::new(),
             }),
         });
         self.native_tasks.insert((import, argc), id);
@@ -731,6 +734,7 @@ impl ProgramBuilder {
                     regs: 2,
                     insts,
                     spans,
+                    types: Vec::new(),
                 }),
             })
         };
@@ -998,6 +1002,7 @@ pub(crate) fn lower_body(
             let reg = l.reg();
             if let Some(Resolution::Local(slot)) = cx.resolution_at(*at) {
                 l.frame().locals.insert(slot, reg);
+                l.note_local(reg, slot);
             }
         }
         let value = l.block(body.syntax(), returns_value)?;
@@ -1484,7 +1489,7 @@ pub(crate) fn lower_write_back(
     def: Def,
     scope: &[(SyntaxNode, Ty)],
     source: &AssignablePath,
-    convert: Option<&crate::hir::generic::CallTarget>,
+    convert: Option<&crate::hir::generic::Converter>,
     whole: bool,
     at: TextRange,
 ) -> FuncId {
@@ -1507,14 +1512,17 @@ pub(crate) fn lower_write_back(
         }
         // A converter's `None` rejects the update: the state keeps its value.
         let mut rejected = None;
-        if let Some(to_model) = convert {
-            value = l.convert(to_model, value);
+        if let Some(converter) = convert {
+            value = l.convert(&converter.to_model, value);
             let none = l.reg();
             l.emit(Inst::IsNil {
                 dst: none,
                 src: value,
             });
             rejected = Some(l.jump_if(none, true));
+            if converter.boxed {
+                value = l.unbox(value);
+            }
         }
         l.write_state(slot, path, value);
         if let Some(jump) = rejected {
@@ -1681,6 +1689,33 @@ impl<'l, 'a> Lowerer<'l, 'a> {
         dst
     }
 
+    /// `Some(value)` of a payload of type `payload`: the value itself,
+    /// unless the payload is an `Option`, whose `None` would be the outer
+    /// `None`; then an aggregate of tag 1 holding it.
+    pub(super) fn some(&mut self, value: Reg, payload: &Ty) -> Reg {
+        if !matches!(payload, Ty::Option(_)) {
+            return value;
+        }
+        let dst = self.reg();
+        self.emit(Inst::Make {
+            dst,
+            tag: 1,
+            fields: vec![value],
+        });
+        dst
+    }
+
+    /// The payload of the present `Option` in `src` built by [`some`] around
+    /// an `Option`.
+    ///
+    /// [`some`]: Self::some
+    pub(super) fn unbox(&mut self, src: Reg) -> Reg {
+        let dst = self.reg();
+        self.emit(Inst::Field { dst, src, index: 0 });
+        self.note(dst, &Ty::Unknown);
+        dst
+    }
+
     fn constant(&mut self, value: Const) -> Reg {
         let dst = self.reg();
         self.emit(Inst::Const { dst, value });
@@ -1743,6 +1778,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             return self.bail("a local is used before it is bound");
         }
         let reg = self.reg();
+        self.note_local(reg, slot);
         let frame = self.frame();
         frame.locals.insert(slot, reg);
         frame.captures.push((slot, reg));
@@ -1762,6 +1798,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
         } else {
             self.copy(src)
         };
+        self.note_local(reg, slot);
         self.frame().locals.insert(slot, reg);
     }
 
@@ -1800,9 +1837,6 @@ impl<'l, 'a> Lowerer<'l, 'a> {
     fn check_parts(&self, ty: &Ty) -> Lower<()> {
         match ty {
             Ty::Bytes => self.bail("`Bytes` values are not supported yet"),
-            Ty::Option(inner) if matches!(**inner, Ty::Option(_)) => {
-                self.bail("a nested `Option` has no runtime representation")
-            }
             Ty::Option(t) | Ty::List(t) | Ty::Range(t) | Ty::RangeInclusive(t) => {
                 self.check_parts(t)
             }

@@ -432,11 +432,15 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         };
         let name = name.text();
-        if !LIST_METHODS.contains(&name.as_str())
-            || !matches!(self.cx.type_of(&recv), Some(Ty::List(_)))
-        {
+        if !LIST_METHODS.contains(&name.as_str()) {
             return Ok(None);
         }
+        let Some(Ty::List(elem)) = self.cx.type_of(&recv) else {
+            return Ok(None);
+        };
+        // An element that is itself an `Option` is boxed in the `Option` a
+        // reader gives.
+        let boxed = matches!(**elem, Ty::Option(_));
         let args: Vec<Expr> = emit_args(call.syntax())
             .into_iter()
             .map(|(_, e)| e)
@@ -444,23 +448,27 @@ impl Lowerer<'_, '_> {
         if !edits_receiver(&name) {
             let list = self.expr(&recv)?;
             let args = self.operands(&args)?;
-            return self.list_read(&name, list, &args).map(Some);
+            return self.list_read(&name, list, &args, boxed).map(Some);
         }
         let (root, path) = self.target(&recv)?;
         let args = self.operands(&args)?;
-        let mut list = self.read(&root, &path);
-        // A `state` slot lets go of its list while an in-place edit runs, so
-        // the edit copies the list only when something else still holds it
-        // (the undo log, on the slot's first write in the transaction).
-        // Nothing reads the slot before the list is written back; `retain`,
-        // whose closure may read it, builds a new list instead.
-        if let Root::State(slot) = root
-            && path.is_empty()
-            && name != "retain"
-        {
-            let nil = self.constant(Const::Nil);
-            self.emit(Inst::StoreState { slot, src: nil });
-        }
+        // A `state` list moves out of its slot while an in-place edit runs
+        // and back after, so the edit copies it only when something else
+        // still holds it (the undo log, on the slot's first write in the
+        // transaction). Nothing reads the slot meanwhile; `retain`, whose
+        // closure may read it, builds a new list instead.
+        let taken = match root {
+            Root::State(slot) if path.is_empty() && name != "retain" => Some(slot),
+            _ => None,
+        };
+        let mut list = match taken {
+            Some(slot) => {
+                let dst = self.reg();
+                self.emit(Inst::TakeState { dst, slot });
+                dst
+            }
+            None => self.read(&root, &path),
+        };
         let result = match (name.as_str(), args.as_slice()) {
             ("push", &[item]) => {
                 self.emit(Inst::Push { list, item });
@@ -504,6 +512,13 @@ impl Lowerer<'_, '_> {
                     list,
                     index: last,
                 });
+                if boxed {
+                    self.emit(Inst::Make {
+                        dst,
+                        tag: 1,
+                        fields: vec![dst],
+                    });
+                }
                 self.patch_here(&[skip]);
                 dst
             }
@@ -534,7 +549,12 @@ impl Lowerer<'_, '_> {
             }
             _ => return self.bail(format!("`{name}` with these arguments")),
         };
-        self.write(root, path, list);
+        match taken {
+            Some(slot) => {
+                self.emit(Inst::PutState { slot, src: list });
+            }
+            None => self.write(root, path, list),
+        }
         Ok(Some(result))
     }
 
@@ -586,7 +606,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// A list method that only reads `list`.
-    fn list_read(&mut self, name: &str, list: Reg, args: &[Reg]) -> Lower<Reg> {
+    fn list_read(&mut self, name: &str, list: Reg, args: &[Reg], boxed: bool) -> Lower<Reg> {
         let len = self.reg();
         self.emit(Inst::Len {
             dst: len,
@@ -605,10 +625,10 @@ impl Lowerer<'_, '_> {
                 });
                 dst
             }
-            ("get", &[index]) => self.element(list, len, index),
+            ("get", &[index]) => self.element(list, len, index, boxed),
             ("first", []) => {
                 let index = self.constant(Const::Int(0));
-                self.element(list, len, index)
+                self.element(list, len, index, boxed)
             }
             ("last", []) => {
                 let one = self.constant(Const::Int(1));
@@ -619,7 +639,7 @@ impl Lowerer<'_, '_> {
                     lhs: len,
                     rhs: one,
                 });
-                self.element(list, len, index)
+                self.element(list, len, index, boxed)
             }
             ("contains", &[wanted]) => {
                 let found = self.constant(Const::Bool(false));
@@ -665,8 +685,9 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    /// `Some(list[index])` when `index` lies in `0..len`, else `None`.
-    fn element(&mut self, list: Reg, len: Reg, index: Reg) -> Reg {
+    /// `Some(list[index])` when `index` lies in `0..len`, else `None`; the
+    /// element `boxed` in the `Some` when it is itself an `Option`.
+    fn element(&mut self, list: Reg, len: Reg, index: Reg, boxed: bool) -> Reg {
         let dst = self.constant(Const::Nil);
         let zero = self.constant(Const::Int(0));
         let below = self.reg();
@@ -686,6 +707,13 @@ impl Lowerer<'_, '_> {
         });
         let high = self.jump_if(inside, false);
         self.emit(Inst::Index { dst, list, index });
+        if boxed {
+            self.emit(Inst::Make {
+                dst,
+                tag: 1,
+                fields: vec![dst],
+            });
+        }
         self.patch_here(&[low, high]);
         dst
     }
@@ -718,6 +746,91 @@ impl Lowerer<'_, '_> {
         self.increment(i, Num::I64);
         self.emit(Inst::Jump { target: top });
         self.patch_here(&[exit]);
+    }
+
+    /// A field or element of a `state`, through any fields and elements,
+    /// read as one [`Inst::ReadState`] that copies only the value read: the
+    /// state's list or record is never shared with a register, so a write
+    /// into it after stays in place. `None` for anything else, and for an
+    /// index that calls, whose effects must follow the state's read.
+    pub(super) fn state_read(&mut self, node: &SyntaxNode) -> Lower<Option<Reg>> {
+        let mut steps = Vec::new();
+        let mut at = node.clone();
+        let slot = loop {
+            match at.kind() {
+                SyntaxKind::FieldExpr => {
+                    let Some(field) = crate::ast::FieldExpr::cast(at.clone()) else {
+                        return Ok(None);
+                    };
+                    let (Some(recv), Some(name)) = (field.receiver(), field.field()) else {
+                        return Ok(None);
+                    };
+                    if self.cx.native_call(at.text_range()).is_some() {
+                        return Ok(None);
+                    }
+                    let ty = match self.cx.type_of(&recv) {
+                        Some(ty @ (Ty::Named(..) | Ty::Tuple(_))) => ty.clone(),
+                        _ => return Ok(None),
+                    };
+                    let Ok(index) = self.field_index(&ty, name.text().trim_start_matches("r#"))
+                    else {
+                        return Ok(None);
+                    };
+                    steps.push(Step::Field(index));
+                    at = recv.syntax().clone();
+                }
+                SyntaxKind::IndexExpr => {
+                    let parts = child_exprs(&at);
+                    let [list, index] = parts.as_slice() else {
+                        return Ok(None);
+                    };
+                    let calls = index
+                        .syntax()
+                        .descendants()
+                        .into_iter()
+                        .chain([index.syntax().clone()])
+                        .any(|n| n.kind() == SyntaxKind::CallExpr);
+                    if calls || !matches!(self.cx.type_of(list), Some(Ty::List(_))) {
+                        return Ok(None);
+                    }
+                    steps.push(Step::Index(index.clone()));
+                    at = list.syntax().clone();
+                }
+                SyntaxKind::ParenExpr => match first_child_expr(&at) {
+                    Some(inner) => at = inner.syntax().clone(),
+                    None => return Ok(None),
+                },
+                SyntaxKind::PathExpr => {
+                    let head = at
+                        .children_with_tokens()
+                        .into_iter()
+                        .filter_map(|e| e.as_token().cloned())
+                        .find(is_name);
+                    let id = match head.and_then(|h| self.cx.resolution_at(h.text_range())) {
+                        Some(Resolution::Symbol(id)) => id,
+                        _ => return Ok(None),
+                    };
+                    match self.b.places.get(&id) {
+                        Some(&(_, Place::State(slot))) => break slot,
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        };
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let mut path = Vec::with_capacity(steps.len());
+        for step in steps.into_iter().rev() {
+            path.push(match step {
+                Step::Field(index) => PathStep::Field(index),
+                Step::Index(index) => PathStep::Index(self.expr(&index)?),
+            });
+        }
+        let dst = self.reg();
+        self.emit(Inst::ReadState { dst, slot, path });
+        Ok(Some(dst))
     }
 
     /// The root and steps of an assignment target.
@@ -793,10 +906,19 @@ impl Lowerer<'_, '_> {
     fn read(&mut self, root: &Root, path: &[PathStep]) -> Reg {
         let mut src = match root {
             Root::Local(reg) => *reg,
-            Root::State(slot) => {
+            Root::State(slot) if path.is_empty() => {
                 let dst = self.reg();
                 self.emit(Inst::LoadState { dst, slot: *slot });
                 dst
+            }
+            Root::State(slot) => {
+                let dst = self.reg();
+                self.emit(Inst::ReadState {
+                    dst,
+                    slot: *slot,
+                    path: path.to_vec(),
+                });
+                return dst;
             }
         };
         for step in path {
@@ -830,11 +952,12 @@ impl Lowerer<'_, '_> {
             (Root::State(slot), true) => {
                 self.emit(Inst::StoreState { slot, src });
             }
+            // The state's value moves out for the write in place and back.
             (Root::State(slot), false) => {
                 let root = self.reg();
-                self.emit(Inst::LoadState { dst: root, slot });
+                self.emit(Inst::TakeState { dst: root, slot });
                 self.emit(Inst::SetPath { root, path, src });
-                self.emit(Inst::StoreState { slot, src: root });
+                self.emit(Inst::PutState { slot, src: root });
             }
         }
     }

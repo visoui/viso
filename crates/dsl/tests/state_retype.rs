@@ -340,6 +340,47 @@ fn a_recursive_record_converts_at_every_depth() {
 }
 
 #[test]
+fn an_option_retyped_to_a_nested_option_boxes_its_payload() {
+    let mut live = Live::default();
+    live.reload(&view(
+        "",
+        "state picked: Option<I64> = None; state seen = 0;",
+        "on click { picked = Some(5); }",
+    ));
+    live.click();
+
+    // A present value becomes `Some(Some(5))`; the nested `Some` boxes it.
+    let edited = view(
+        "",
+        "state picked: Option<Option<I64>> = None; state seen = 0;",
+        "on click { seen = match picked { Some(Some(v)) => v, Some(None) => -1, None => -2 }; }",
+    );
+    let report = live.reload(&edited);
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+    match live.value("picked") {
+        Some(Value::Agg(agg)) => {
+            assert_eq!(agg.tag, 1);
+            assert_eq!(agg.fields[..], [Value::Int(5)]);
+        }
+        other => panic!("{other:?}"),
+    }
+    live.click();
+    assert_eq!(live.cell("seen"), Some(StateValue::Int(5)));
+
+    // And back: the box comes off.
+    let report = live.reload(&view(
+        "",
+        "state picked: Option<Option<F64>> = None; state seen = 0;",
+        "on click { seen = 1; }",
+    ));
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+    match live.value("picked") {
+        Some(Value::Agg(agg)) => assert_eq!(agg.fields[..], [Value::Float(5.0)]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_migrate_function_carries_a_state_into_an_unrelated_type() {
     let mut live = Live::default();
     live.reload(&view("", "state on = 0;", "on click { on += 3; }"));

@@ -704,6 +704,7 @@ impl InferCx<'_> {
         Some(crate::hir::generic::Converter {
             to_view: target("to_view")?,
             to_model: target("to_model")?,
+            boxed: matches!(model, Ty::Option(_)),
         })
     }
 
