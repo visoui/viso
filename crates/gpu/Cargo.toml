@@ -24,11 +24,6 @@ bitflags = "2"
 # the single allowed viso-gpu -> viso-macros edge (§10).
 viso-macros = { workspace = true }
 
-# OpenGL ES 3 through EGL (and `libwayland-egl`), loaded at run time; no
-# link-time dependency. External crate, not a viso-* edge. On with Vulkan
-# too: an Android build falls back to GLES (`build.rs`).
-libloading = { version = "0.8", optional = true }
-
 
 [features]
 default = ["native-vulkan"]
@@ -58,6 +53,10 @@ cpu = []
 # feature has no Vulkan code.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ash = { version = "0.38", optional = true }
+# OpenGL ES 3 through EGL (and `libwayland-egl`), loaded at run time; no
+# link-time dependency. On with Vulkan too: an Android build falls back to
+# GLES (`build.rs`). The web loads no library.
+libloading = { version = "0.8", optional = true }
 
 # Windows: the native Direct3D 12 backend (DXGI swapchains, FXC for HLSL).
 # External crate, not a viso-* edge.

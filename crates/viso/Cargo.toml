@@ -56,6 +56,10 @@ windows = { version = "0.62", features = [
 # `#[implement]` (the fallback's text source) expands to `windows_core` paths.
 windows-core = "0.62"
 
+# The targets whose backend may draw with SPIR-V: the view macros pack it.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+viso-ui-macros = { workspace = true, features = ["spirv"] }
+
 # Linux / BSD and Android system-font providers load `libfontconfig` /
 # `libandroid` at runtime through `dlopen`.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))'.dependencies]

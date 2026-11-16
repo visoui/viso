@@ -23,8 +23,8 @@ viso-ende = { workspace = true }
 viso-math = { workspace = true, features = ["std"] }
 viso-behavior = { workspace = true, features = ["std", "interpreter"] }
 # A `shader` declaration lowers into the shader program IR, and a package
-# carries its code in the target backend's language, SPIR-V included.
-viso-shader = { workspace = true, features = ["spirv"] }
+# carries its code in the target backend's language; SPIR-V with `spirv`.
+viso-shader = { workspace = true }
 # The diagnostic shape, shared with the shader compiler.
 viso-diag = { workspace = true }
 # The tokenizer, shared with the code editor's highlighter.
@@ -37,7 +37,14 @@ toml_edit = { workspace = true }
 icu_locale_core = { workspace = true }
 icu_locale_fallback = { workspace = true }
 
+[features]
+# SPIR-V code for a package's shaders, written through naga: only a build
+# for a Vulkan target needs it.
+spirv = ["viso-shader/spirv"]
+
 [dev-dependencies]
+# The brush tests pack SPIR-V too.
+viso-shader = { workspace = true, features = ["spirv"] }
 # The runtime the integration tests mount, reload and drive compiled views in.
 viso-ui = { workspace = true }
 viso-view = { workspace = true, features = ["hot-reload", "vm"] }

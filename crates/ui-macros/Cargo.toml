@@ -25,5 +25,11 @@ toml_edit = "0.25"
 viso-dsl = { workspace = true }
 viso-shader = { workspace = true }
 
+[features]
+# A view's shaders packed in SPIR-V as well, for an app built for Linux or
+# Android, the targets whose Vulkan backend reads it; the `viso` facade turns
+# it on for them. Off, the SPIR-V slot is empty, which no other target reads.
+spirv = ["viso-dsl/spirv"]
+
 [lints]
 workspace = true

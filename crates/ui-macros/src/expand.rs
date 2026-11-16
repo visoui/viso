@@ -1205,10 +1205,16 @@ fn embedded_shaders(behavior: &ViewBehavior) -> Result<TokenStream, String> {
                     format!("internal: a shader the view paints with does not build: {error}")
                 })
         };
-        let (msl, hlsl, spirv, glsl, wgsl, none) = (
+        // Without `spirv` the app is built for a target whose backend reads
+        // no SPIR-V, so its slot stays empty.
+        let spirv = if cfg!(feature = "spirv") {
+            pack(ShaderLang::SpirV)?
+        } else {
+            aligned_bytes(&[])
+        };
+        let (msl, hlsl, glsl, wgsl, none) = (
             pack(ShaderLang::Msl)?,
             pack(ShaderLang::Hlsl)?,
-            pack(ShaderLang::SpirV)?,
             pack(ShaderLang::Glsl)?,
             pack(ShaderLang::Wgsl)?,
             pack(ShaderLang::None)?,
