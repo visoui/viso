@@ -3,7 +3,11 @@
 //!
 //! The bridge folds each [`SemanticsDelta`] the facade publishes into a
 //! [`TreeMirror`] and keeps a `UIAccessibilityElement` per node id,
-//! which keeps VoiceOver's cursor in place across updates. The first time an
+//! which keeps VoiceOver's cursor in place across updates. A node's bounds are
+//! in the space its own and its ancestors' transforms define; each element's
+//! frame is that box composed into the view, set again only when the node
+//! changed or the transforms above it did, so a scroll moves the frames of the
+//! rows under the content without their nodes being resent. The first time an
 //! assistive technology asks the view for its elements the bridge queues
 //! [`AccessRequest::Activated`] and answers with none; the facade's next frame
 //! sends the tree, and a layout-changed notification makes the technology ask
@@ -33,12 +37,19 @@ use super::view::VisoView;
 use super::{LOOP, WINDOW, drive, guarded, push};
 use crate::access_mirror::TreeMirror;
 use crate::accessibility::{
-    AccessAction, AccessNode, AccessRequest, SemanticsDelta, SemanticsId, SemanticsRole,
+    AccessAction, AccessNode, AccessRequest, SemanticsDelta, SemanticsId, SemanticsRect,
+    SemanticsRole, SemanticsTransform,
 };
 use crate::backend::ios_translate::{
     ElementKind, announced, element_kind, page_status, scroll_actions, shows_selected, spoken_value,
 };
 use crate::event::RawEvent;
+
+/// A node's element and the screen transform its frame was last set with.
+struct Placed {
+    element: Retained<AccessElement>,
+    at: SemanticsTransform,
+}
 
 /// The bridge's state, in the loop.
 pub(super) struct Access {
@@ -46,7 +57,7 @@ pub(super) struct Access {
     /// publishes.
     active: bool,
     mirror: TreeMirror,
-    elements: HashMap<SemanticsId, Retained<AccessElement>>,
+    elements: HashMap<SemanticsId, Placed>,
     /// The announced elements in document order, as handed to UIKit.
     order: Option<Retained<NSArray>>,
     /// The viewport a scroll asked to turn a page, and whether up or down,
@@ -92,27 +103,38 @@ impl Access {
             elements.remove(id);
         }
         let mut order = Vec::with_capacity(elements.len());
-        mirror.walk(|node, _| {
+        mirror.walk_placed(|node, _, at| {
             let id = node.id;
             if !announced(node.role) {
                 elements.remove(&id);
                 return;
             }
             let mut fresh = false;
-            let element = elements.entry(id).or_insert_with(|| {
+            let placed = elements.entry(id).or_insert_with(|| {
                 fresh = true;
-                AccessElement::new(view, id)
+                Placed {
+                    element: AccessElement::new(view, id),
+                    at,
+                }
             });
-            if fresh || changed.contains(&id) {
-                element.describe(node, scale);
+            let resent = fresh || changed.contains(&id);
+            if resent {
+                placed.element.describe(node);
             }
-            order.push(element.clone());
+            if resent || placed.at != at {
+                placed.at = at;
+                placed.element.place(at.rect(node.bounds), scale);
+            }
+            order.push(placed.element.clone());
         });
         let refs: Vec<&AnyObject> = order.iter().map(|e| -> &AnyObject { e }).collect();
         self.order = Some(NSArray::from_slice(&refs));
         let focus = changes
             .focus_moved
-            .then(|| self.elements.get(&self.mirror.focus()).cloned())
+            .then(|| {
+                let placed = self.elements.get(&self.mirror.focus())?;
+                Some(placed.element.clone())
+            })
             .flatten();
         (focus, status)
     }
@@ -275,9 +297,8 @@ impl AccessElement {
         element
     }
 
-    /// Copy `node`'s label, hint, value, traits and frame; bounds are
-    /// physical pixels in the view, the frame points.
-    fn describe(&self, node: &AccessNode, scale: f64) {
+    /// Copy `node`'s label, hint, value and traits.
+    fn describe(&self, node: &AccessNode) {
         let text = |text: Option<&str>| text.map(NSString::from_str);
         self.setAccessibilityLabel(text(node.label.as_deref()).as_deref());
         self.setAccessibilityHint(text(node.description.as_deref()).as_deref());
@@ -309,7 +330,12 @@ impl AccessElement {
             .collect();
         let actions = (!offered.is_empty()).then(|| NSArray::from_retained_slice(&offered));
         self.setAccessibilityCustomActions(actions.as_deref(), self.mtm());
-        let b = node.bounds;
+    }
+
+    /// Set the frame to `on_screen`, a box in physical pixels in the view;
+    /// the frame is in points.
+    fn place(&self, on_screen: SemanticsRect, scale: f64) {
+        let b = on_screen;
         let frame = CGRect {
             origin: CGPoint::new(f64::from(b.x) / scale, f64::from(b.y) / scale),
             size: CGSize::new(f64::from(b.width) / scale, f64::from(b.height) / scale),

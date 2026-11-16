@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 #[cfg(any(target_os = "ios", test))]
-use crate::accessibility::AccessAction;
+use crate::accessibility::{AccessAction, SemanticsTransform};
 use crate::accessibility::{AccessNode, SemanticsDelta, SemanticsId};
 
 /// The tree as of the last delta: applies each one and reports which nodes
@@ -114,15 +114,48 @@ impl TreeMirror {
 
     /// Visit every node in document order with its parent's id.
     pub(crate) fn walk(&self, mut visit: impl FnMut(&AccessNode, Option<SemanticsId>)) {
+        self.walk_down((), |node, parent, ()| visit(node, parent));
+    }
+
+    /// [`walk`](Self::walk), handing each node what `visit` returned for
+    /// its parent, `seed` for the root.
+    pub(crate) fn walk_down<T: Copy>(
+        &self,
+        seed: T,
+        mut visit: impl FnMut(&AccessNode, Option<SemanticsId>, T) -> T,
+    ) {
         let Some(root) = self.root else { return };
-        let mut stack = vec![(root, None)];
-        while let Some((id, parent)) = stack.pop() {
+        let mut stack = vec![(root, None, seed)];
+        while let Some((id, parent, above)) = stack.pop() {
             let Some(node) = self.nodes.get(&id) else {
                 continue;
             };
-            visit(node, parent);
-            stack.extend(node.children.iter().rev().map(|&child| (child, Some(id))));
+            let carried = visit(node, parent, above);
+            stack.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, Some(id), carried)),
+            );
         }
+    }
+
+    /// Visit every node in document order with its parent's id and its
+    /// screen transform: its own composed with every ancestor's, which maps
+    /// its bounds into the window.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn walk_placed(
+        &self,
+        mut visit: impl FnMut(&AccessNode, Option<SemanticsId>, SemanticsTransform),
+    ) {
+        self.walk_down(SemanticsTransform::IDENTITY, |node, parent, above| {
+            let placed = match &node.transform {
+                Some(own) => own.then(&above),
+                None => above,
+            };
+            visit(node, parent, placed);
+            placed
+        });
     }
 }
 
@@ -217,6 +250,42 @@ mod tests {
         assert_eq!(
             mirror.get(SemanticsId(3)).and_then(|n| n.label.as_deref()),
             Some("Volume")
+        );
+    }
+
+    #[test]
+    fn a_walk_composes_each_node_s_transform_with_its_ancestors() {
+        use crate::accessibility::SemanticsRect;
+        use SemanticsRole as R;
+        let mut viewport = node(2, R::List, &[3]);
+        viewport.transform = Some(SemanticsTransform::translate(10.0, 20.0));
+        let mut content = node(3, R::Group, &[4]);
+        content.transform = Some(SemanticsTransform::translate(0.0, -300.0));
+        let mut row = node(4, R::ListItem, &[]);
+        row.bounds = SemanticsRect {
+            x: 0.0,
+            y: 400.0,
+            width: 50.0,
+            height: 40.0,
+        };
+        let mut mirror = TreeMirror::new();
+        mirror.apply(delta(
+            vec![node(1, R::Window, &[2]), viewport, content, row],
+            Some(1),
+            1,
+        ));
+        let mut placed = Vec::new();
+        mirror.walk_placed(|node, _, at| placed.push((node.id.0, at.rect(node.bounds))));
+        let (_, row) = placed.iter().find(|(id, _)| *id == 4).copied().unwrap();
+        assert_eq!(
+            row,
+            SemanticsRect {
+                x: 10.0,
+                y: 120.0,
+                width: 50.0,
+                height: 40.0,
+            },
+            "the scroll and the viewport's move both apply"
         );
     }
 

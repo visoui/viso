@@ -77,6 +77,7 @@ pub mod wake;
 pub use accessibility::{
     AccessAction, AccessActions, AccessNode, AccessRequest, SemanticsDelta, SemanticsId,
     SemanticsLive, SemanticsRect, SemanticsRole, SemanticsScroll, SemanticsSort, SemanticsState,
+    SemanticsTransform,
 };
 pub use clipboard::{ClipboardData, ClipboardImage, ClipboardKinds, ClipboardReply, PasteReply};
 pub use control::{
@@ -98,7 +99,7 @@ pub use event::{
 };
 pub use gamepad::{GamepadButton, GamepadEvent, GamepadId, GamepadInfo, GamepadState, Rumble};
 pub use handler::AppHandler;
-pub use launch::launch_var;
+pub use launch::{launch_var, run_ended};
 pub use menu::{Accel, Menu, MenuCommandId, SystemAction};
 pub use shell::{AppBadge, IconImage, Tray, TrayEvent};
 pub use time::{FrameTiming, Instant};

@@ -248,6 +248,13 @@ required-features = ["headless"]
 name = "damage_scroll"
 harness = false
 
+# What an assistive technology listening costs a scroll frame of a
+# 10k-row viewport, and one whole derive and publish for reference.
+[[bench]]
+name = "semantics"
+harness = false
+required-features = ["headless"]
+
 # Reloads the todo app through the dev link, which only `hot-reload` builds.
 [[test]]
 name = "dsl_todo_app"

@@ -73,6 +73,12 @@ impl NodeStore {
     pub fn content_box(&self, id: NodeId) -> Rect {
         inset_rect(self.world(id), self.content_insets.get(id.index()))
     }
+
+    /// [`content_box`](Self::content_box) in leaf `id`'s layout space: its
+    /// laid-out box less its padding.
+    pub(crate) fn laid_content_box(&self, id: NodeId) -> Rect {
+        inset_rect(self.bounds(id), self.content_insets.get(id.index()))
+    }
 }
 
 /// `rect` less `inset`, never inside out.

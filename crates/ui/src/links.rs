@@ -160,7 +160,17 @@ impl NodeStore {
     /// Where link `link` of node `id` draws, in the window: one box for each
     /// line it is on.
     pub fn link_boxes(&self, id: NodeId, link: u16) -> impl Iterator<Item = Rect> + '_ {
-        let world = self.content_box(id);
+        self.link_boxes_in(id, link, self.content_box(id))
+    }
+
+    /// [`link_boxes`](Self::link_boxes) in node `id`'s layout space, as
+    /// layout placed it, before anything moved it after.
+    pub fn laid_link_boxes(&self, id: NodeId, link: u16) -> impl Iterator<Item = Rect> + '_ {
+        self.link_boxes_in(id, link, self.laid_content_box(id))
+    }
+
+    /// The boxes of link `link` of node `id`'s text, its content at `world`.
+    fn link_boxes_in(&self, id: NodeId, link: u16, world: Rect) -> impl Iterator<Item = Rect> + '_ {
         let boxes = match self.content_payload(id) {
             Some(Content::Text { ink: Some(ink), .. }) => &ink.links[..],
             _ => &[],

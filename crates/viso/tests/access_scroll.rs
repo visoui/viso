@@ -180,7 +180,7 @@ fn a_page_turned_by_the_technology_reaches_rows_never_mounted() {
 #[test]
 fn a_row_asked_into_view_comes_into_view() {
     let app = run(&[]);
-    let published = app.published().unwrap();
+    let published = app.published_on_screen().unwrap();
     let view = list(&published).bounds;
     // A row cut off by the viewport's end.
     let below = published
@@ -189,7 +189,7 @@ fn a_row_asked_into_view_comes_into_view() {
         .find(|n| n.bounds.y + n.bounds.height > view.y + view.height)
         .expect("a row reaches past the viewport's end");
     let app = run(&[act(below.id, AccessAction::ScrollIntoView)]);
-    let published = app.published().unwrap();
+    let published = app.published_on_screen().unwrap();
     let row = published
         .iter()
         .find(|n| n.id == below.id)

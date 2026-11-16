@@ -118,13 +118,110 @@ pub enum SemanticsLive {
     Assertive,
 }
 
-/// A node's box in the window, in physical pixels, top-left origin.
+/// A box in physical pixels, top-left origin, y down: a node's, in the
+/// coordinate space its [`AccessNode::transform`] and its ancestors' define.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SemanticsRect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+/// A 2D affine in physical pixels: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+/// What a node applies to its own bounds and to everything under it, from
+/// its coordinate space into its parent's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticsTransform {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Default for SemanticsTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl SemanticsTransform {
+    /// Leaves every point where it is.
+    pub const IDENTITY: Self = Self::translate(0.0, 0.0);
+
+    /// Moves every point by `(x, y)`.
+    pub const fn translate(x: f32, y: f32) -> Self {
+        Self {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: x,
+            f: y,
+        }
+    }
+
+    /// Whether it only moves points, by `(e, f)`.
+    pub fn is_translation(&self) -> bool {
+        self.a == 1.0 && self.b == 0.0 && self.c == 0.0 && self.d == 1.0
+    }
+
+    /// This, then `outer`: a child's transform composed with the space its
+    /// parent's defines.
+    pub fn then(&self, outer: &Self) -> Self {
+        if self.is_translation() && outer.is_translation() {
+            return Self::translate(self.e + outer.e, self.f + outer.f);
+        }
+        let o = outer;
+        Self {
+            a: o.a * self.a + o.c * self.b,
+            b: o.b * self.a + o.d * self.b,
+            c: o.a * self.c + o.c * self.d,
+            d: o.b * self.c + o.d * self.d,
+            e: o.a * self.e + o.c * self.f + o.e,
+            f: o.b * self.e + o.d * self.f + o.f,
+        }
+    }
+
+    /// Where the point `(x, y)` goes.
+    pub fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    /// The box around where `rect` goes: `rect` itself, moved, under a
+    /// translation.
+    pub fn rect(&self, rect: SemanticsRect) -> SemanticsRect {
+        if self.is_translation() {
+            return SemanticsRect {
+                x: rect.x + self.e,
+                y: rect.y + self.f,
+                ..rect
+            };
+        }
+        let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
+        let corners = [
+            self.point(rect.x, rect.y),
+            self.point(x1, rect.y),
+            self.point(rect.x, y1),
+            self.point(x1, y1),
+        ];
+        let (mut lo, mut hi) = (corners[0], corners[0]);
+        for (x, y) in corners {
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        SemanticsRect {
+            x: lo.0,
+            y: lo.1,
+            width: hi.0 - lo.0,
+            height: hi.1 - lo.1,
+        }
+    }
 }
 
 /// The live state a node announces besides its role and name. Every facet is
@@ -226,6 +323,15 @@ pub struct AccessNode {
     pub level: Option<u8>,
     /// The letter it answers to with Alt held, lowercase.
     pub access_key: Option<char>,
+    /// What places it and its subtree in its parent's coordinate space: a
+    /// scroll viewport's content, a node moved, scaled or turned after
+    /// layout. `None` for the identity, which most nodes are. The root's
+    /// places the tree in the window.
+    pub transform: Option<SemanticsTransform>,
+    /// Its box in its own coordinate space: `transform` and every
+    /// ancestor's, the root's outermost, map it into the window. A node a
+    /// scroll or a move carries along keeps its bounds; only the transform
+    /// of what moved changes.
     pub bounds: SemanticsRect,
     pub state: SemanticsState,
     pub actions: AccessActions,
@@ -402,6 +508,51 @@ mod tests {
             assert_eq!(AccessRequest::from_words(kind, target), Some(request));
         }
         assert_eq!(AccessRequest::from_words(13, 0), None);
+    }
+
+    #[test]
+    fn a_transform_composes_child_first_and_boxes_what_it_turns() {
+        let scroll = SemanticsTransform::translate(0.0, -100.0);
+        let moved = SemanticsTransform::translate(10.0, 0.0);
+        assert_eq!(
+            scroll.then(&moved),
+            SemanticsTransform::translate(10.0, -100.0)
+        );
+        let row = SemanticsRect {
+            x: 0.0,
+            y: 120.0,
+            width: 50.0,
+            height: 20.0,
+        };
+        assert_eq!(
+            scroll.then(&moved).rect(row),
+            SemanticsRect {
+                x: 10.0,
+                y: 20.0,
+                ..row
+            }
+        );
+        // A quarter turn about the origin, then a move: the box turns on
+        // its side.
+        let turn = SemanticsTransform {
+            a: 0.0,
+            b: 1.0,
+            c: -1.0,
+            d: 0.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        let turned = turn.then(&SemanticsTransform::translate(100.0, 0.0));
+        assert!(!turned.is_translation());
+        assert_eq!(
+            turned.rect(row),
+            SemanticsRect {
+                x: 100.0 - 140.0,
+                y: 0.0,
+                width: 20.0,
+                height: 50.0,
+            }
+        );
     }
 
     #[test]

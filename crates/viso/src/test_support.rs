@@ -107,6 +107,16 @@ impl<A: Application> DrivenApp<A> {
         Some(nodes)
     }
 
+    /// [`published`](Self::published), each node's bounds where they land
+    /// in the window, its transform and every ancestor's applied, and its
+    /// transform dropped.
+    pub fn published_on_screen(&self) -> Option<Vec<viso_platform::AccessNode>> {
+        let access = self.driver().windows[0].access.as_ref()?;
+        let mut nodes = access.published_on_screen();
+        nodes.sort_unstable_by_key(|node| node.id);
+        Some(nodes)
+    }
+
     /// The first window's reactive state cells.
     pub fn states(&self) -> &StateStore {
         &self.driver().windows[0].states
@@ -479,6 +489,21 @@ pub fn drive_tape<A: Application>(tape: viso_view::tape::UiTape) -> DrivenApp<A>
         None,
     ));
     paused(app, driver, clock)
+}
+
+/// Runs `A` over `script` to its end as [`run`](crate::run) does: the pump
+/// returns once the queue drains and the app settles, the driver goes, and
+/// the run's per-thread and process state is reset. Nothing is kept to
+/// inspect; a test runs it twice to see that a second run in the process
+/// starts as the first did.
+pub fn run_to_end<A: Application>(script: Vec<viso_platform::RawEvent>, step: Duration) {
+    let mut app = Box::new(viso_platform::backend::headless::HeadlessApp::scripted(
+        script,
+    ));
+    app.set_framed_windows(true);
+    let driver = AppDriver::<A>::new(Some(crate::services::Services::unsupported()));
+    let clock = FixedStepClock::new(Instant::now(), step);
+    crate::app::run_to_end(Scheduler::with_clock(app, driver, clock));
 }
 
 /// A driver for a run that numbers its trees as every run on this thread

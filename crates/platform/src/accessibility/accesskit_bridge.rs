@@ -8,8 +8,8 @@
 //! conversion is per node and keeps no state.
 
 use accesskit::{
-    Action, ActionData, ActionRequest, CustomAction, Invalid, Live, Node, NodeId, Orientation,
-    Rect, Role, SortDirection, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Affine, CustomAction, Invalid, Live, Node, NodeId,
+    Orientation, Rect, Role, SortDirection, TreeId, TreeInfo, TreeUpdate,
 };
 
 use super::{
@@ -74,6 +74,11 @@ fn node_of(node: AccessNode) -> Node {
     }
     if let Some(key) = node.access_key {
         out.set_access_key(alt_shortcut(key));
+    }
+    // The same coordinate model: a node's transform applies to its own
+    // bounds and its subtree's, its bounds are in the space it defines.
+    if let Some(t) = node.transform {
+        out.set_transform(Affine::new([t.a, t.b, t.c, t.d, t.e, t.f].map(f64::from)));
     }
     let b = node.bounds;
     out.set_bounds(Rect {
@@ -281,6 +286,7 @@ mod tests {
             live: SemanticsLive::Polite,
             level: None,
             access_key: None,
+            transform: None,
             bounds: SemanticsRect {
                 x: 10.0,
                 y: 4.0,
@@ -349,6 +355,26 @@ mod tests {
         assert!(volume.supports_action(Action::Increment));
         assert!(volume.supports_action(Action::Decrement));
         assert!(!volume.supports_action(Action::Click));
+    }
+
+    #[test]
+    fn a_transform_carries_over_as_is_and_the_identity_is_left_unset() {
+        use crate::accessibility::SemanticsTransform;
+        let content = node_of(AccessNode {
+            transform: Some(SemanticsTransform::translate(0.0, -120.0)),
+            ..slider()
+        });
+        assert_eq!(
+            content.transform().map(|t| t.as_coeffs()),
+            Some([1.0, 0.0, 0.0, 1.0, 0.0, -120.0])
+        );
+        let bounds = content.bounds().expect("bounds");
+        assert_eq!(
+            (bounds.y0, bounds.y1),
+            (4.0, 24.0),
+            "bounds stay in the space the transform defines"
+        );
+        assert_eq!(node_of(slider()).transform(), None);
     }
 
     #[test]

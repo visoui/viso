@@ -4,21 +4,29 @@
 //!
 //! A window holds an [`AccessBridge`] only while an assistive technology
 //! listens on a backend with a bridge. The first delta carries the whole tree;
-//! later ones carry only the nodes that differ from the last publication. The
-//! bridge keeps what it last published and re-derives only what the frame
-//! touched: the SEMANTICS- and STRUCTURE-marked branches, the nodes whose box
-//! moved, and the whole subtree of a node that scrolled, translated or
-//! turned, each with its ancestors. A label change re-derives the node and
-//! its ancestors, not the tree. A new root, a new device scale, or so many
-//! moved boxes that the store stopped listing them re-derives the whole tree
-//! and diffs it. With no assistive technology running the cost is the
+//! later ones carry only the nodes that differ from the last publication.
+//!
+//! A node's bounds are its layout box, unscrolled, in the coordinate space
+//! of its nearest ancestor that moves what it holds; what moves after layout
+//! is a per-node transform: the content of a scroll viewport carries the
+//! scroll, a node translated, scaled or turned its own move. A scroll or a
+//! move therefore changes one published node per moved transform root (and
+//! a viewport's scroll position), not the rows it carries.
+//!
+//! The bridge keeps what it last published and re-derives only what the
+//! frame touched: the SEMANTICS- and STRUCTURE-marked branches, the nodes
+//! whose box moved or that moved after layout, and the content of a viewport
+//! that scrolled, each with its ancestors. A label change re-derives the node
+//! and its ancestors, not the tree. A new root, a new device scale, or so
+//! many moved boxes that the store stopped listing them re-derives the whole
+//! tree and diffs it. With no assistive technology running the cost is the
 //! `Option` check in the frame loop.
 
-use std::collections::HashMap;
-
+use crate::slot_map::SlotMap;
 use viso_platform::{
     AccessAction, AccessActions, AccessNode, SemanticsDelta, SemanticsId, SemanticsLive,
-    SemanticsRect, SemanticsRole, SemanticsScroll, SemanticsSort, SemanticsState, WindowId,
+    SemanticsRect, SemanticsRole, SemanticsScroll, SemanticsSort, SemanticsState,
+    SemanticsTransform, WindowId,
 };
 use viso_runtime::{
     InputSample, Key, KeySample, Modifiers, PointerId, PointerKind, PointerPhase, PointerSample,
@@ -31,18 +39,20 @@ use viso_ui::{
 /// One window's published semantics tree.
 pub(crate) struct AccessBridge {
     /// Every node last sent, by id: the base the next delta is taken against.
-    published: HashMap<SemanticsId, AccessNode>,
+    published: SlotMap<SemanticsId, AccessNode>,
     /// The retained node behind each published id, and which of its links
     /// the id is, for routing actions back.
-    targets: HashMap<SemanticsId, Target>,
+    targets: SlotMap<SemanticsId, Target>,
     /// The root and focus last sent; `None` until the first publication.
     root: Option<SemanticsId>,
     focus: Option<SemanticsId>,
     /// The device scale the published bounds are in.
     scale: f32,
     /// By slot, the nodes this update re-derives beside the marked ones:
-    /// `true` when their whole subtree is. Reused between updates.
-    wanted: HashMap<u32, bool>,
+    /// `true` when it may have moved after layout (scrolled, translated or
+    /// turned), so what it places may have moved too. Reused between
+    /// updates.
+    wanted: SlotMap<u32, bool>,
     /// The rows the last update derived.
     #[cfg(test)]
     derived: u32,
@@ -51,12 +61,12 @@ pub(crate) struct AccessBridge {
 impl AccessBridge {
     pub(crate) fn new() -> Self {
         Self {
-            published: HashMap::new(),
-            targets: HashMap::new(),
+            published: SlotMap::default(),
+            targets: SlotMap::default(),
             root: None,
             focus: None,
             scale: 0.0,
-            wanted: HashMap::new(),
+            wanted: SlotMap::default(),
             #[cfg(test)]
             derived: 0,
         }
@@ -96,8 +106,8 @@ impl AccessBridge {
         let mut changed = Vec::new();
         self.wanted.clear();
         let moved = store.boxes_moved().map(|moved| {
-            for (id, subtree) in moved {
-                want(&mut self.wanted, store, id, subtree);
+            for (id, shifted) in moved {
+                want(&mut self.wanted, store, id, shifted);
             }
         });
         let rescaled = self.scale != scale;
@@ -115,7 +125,7 @@ impl AccessBridge {
                 derived: 0,
             };
             sync.targets.clear();
-            sync.visit(root, store.inert(root), true, false);
+            sync.visit(root, None, store.inert(root), true, false);
             #[cfg(test)]
             {
                 self.derived = sync.derived;
@@ -134,7 +144,7 @@ impl AccessBridge {
                 changed: &mut changed,
                 derived: 0,
             };
-            sync.visit(root, store.inert(root), false, false);
+            sync.visit(root, None, store.inert(root), false, false);
             #[cfg(test)]
             {
                 self.derived = sync.derived;
@@ -174,6 +184,30 @@ impl AccessBridge {
     /// Every node last published.
     pub(crate) fn published(&self) -> impl Iterator<Item = &AccessNode> {
         self.published.values()
+    }
+
+    /// Every node last published and reachable from the root, its bounds
+    /// where they land in the window (its transform and every ancestor's
+    /// applied) and its transform dropped.
+    pub(crate) fn published_on_screen(&self) -> Vec<AccessNode> {
+        let mut out = Vec::with_capacity(self.published.len());
+        let Some(root) = self.root else {
+            return out;
+        };
+        let mut stack = vec![(root, SemanticsTransform::IDENTITY)];
+        while let Some((id, above)) = stack.pop() {
+            let Some(node) = self.published.get(&id) else {
+                continue;
+            };
+            let at = node.transform.map_or(above, |own| own.then(&above));
+            stack.extend(node.children.iter().map(|&child| (child, at)));
+            out.push(AccessNode {
+                bounds: at.rect(node.bounds),
+                transform: None,
+                ..node.clone()
+            });
+        }
+        out
     }
 
     /// The retained node last published as `target`, and which of its links
@@ -297,12 +331,12 @@ pub(crate) fn semantics_id(id: NodeId) -> SemanticsId {
     SemanticsId(u64::from(id.index()) | u64::from(id.generation()) << 32)
 }
 
-/// Note `id` in `wanted`, its whole subtree when `subtree`, and each of its
-/// ancestors, so the walk from the root reaches it. Stops at an ancestor
+/// Note `id` in `wanted`, as moved after layout when `shifted`, and each of
+/// its ancestors, so the walk from the root reaches it. Stops at an ancestor
 /// already noted: its own ancestors are too.
-fn want(wanted: &mut HashMap<u32, bool>, store: &NodeStore, id: NodeId, subtree: bool) {
+fn want(wanted: &mut SlotMap<u32, bool>, store: &NodeStore, id: NodeId, shifted: bool) {
     let known = wanted.contains_key(&id.index());
-    *wanted.entry(id.index()).or_insert(false) |= subtree;
+    *wanted.entry(id.index()).or_insert(false) |= shifted;
     if known {
         return;
     }
@@ -412,24 +446,25 @@ struct Sync<'a> {
     scale: f32,
     /// What was published before, when the whole tree is re-derived into an
     /// empty `published`; `None` when `published` is updated in place.
-    before: Option<HashMap<SemanticsId, AccessNode>>,
-    published: &'a mut HashMap<SemanticsId, AccessNode>,
-    targets: &'a mut HashMap<SemanticsId, Target>,
+    before: Option<SlotMap<SemanticsId, AccessNode>>,
+    published: &'a mut SlotMap<SemanticsId, AccessNode>,
+    targets: &'a mut SlotMap<SemanticsId, Target>,
     /// The nodes re-derived beside the marked ones, by slot: `true` when
-    /// their whole subtree is.
-    wanted: &'a HashMap<u32, bool>,
+    /// it may have moved after layout.
+    wanted: &'a SlotMap<u32, bool>,
     changed: &'a mut Vec<AccessNode>,
     derived: u32,
 }
 
 impl Sync<'_> {
-    /// Re-derive node `id` and publish it with the children the tree reads.
-    /// A child is re-derived too when `all`, when it is SEMANTICS- or
-    /// STRUCTURE-marked, when it is wanted, when it was not published, or
-    /// when `id`'s `disabled`, which it inherits, changed; any other keeps
-    /// its published subtree. A child wanted whole re-derives its subtree. `inert` is
-    /// whether an ancestor is disabled, `scrolled` whether one is a viewport.
-    fn visit(&mut self, id: NodeId, inert: bool, all: bool, scrolled: bool) {
+    /// Re-derive node `id`, read under `above` (`None` for the root), and
+    /// publish it with the children the tree reads. A child is re-derived
+    /// too when `all`, when it is SEMANTICS- or STRUCTURE-marked, when it is
+    /// wanted, when it was not published, when what places it within `id`
+    /// may have moved, or when `id`'s `disabled`, which it inherits,
+    /// changed; any other keeps its published subtree. `inert` is whether
+    /// an ancestor is disabled, `scrolled` whether one is a viewport.
+    fn visit(&mut self, id: NodeId, above: Option<NodeId>, inert: bool, all: bool, scrolled: bool) {
         let store = self.store;
         let row = store.semantics_row(id, inert);
         self.derived += 1;
@@ -438,24 +473,27 @@ impl Sync<'_> {
         let all = all || self.prior(own).map(|n| n.state.disabled) != Some(disabled);
         let mut children = Vec::new();
         let within = scrolled || store.scroll_axis(id).is_some();
+        // A viewport touched this frame may have scrolled: the transform
+        // its content carries is taken again.
+        let scrolls = store.is_scroll(id) && self.wanted.contains_key(&id.index());
         for c in store.read_children(id) {
             let child = semantics_id(c);
-            let wanted = self.wanted.get(&c.index()).copied();
             if all
-                || wanted.is_some()
+                || self.wanted.contains_key(&c.index())
                 || store
                     .dirty(c)
                     .intersects(DirtyClass::SEMANTICS | DirtyClass::STRUCTURE)
                 || !self.published.contains_key(&child)
+                || self.placed_anew(c, id, scrolls)
             {
-                self.visit(c, disabled, all || wanted == Some(true), within);
+                self.visit(c, Some(id), disabled, all, within);
             }
             children.push(child);
         }
         for link in 0..store.links(id).len() as u16 {
             let row = store.semantics_link_row(id, link, disabled);
             self.derived += 1;
-            let node = self.node(row, false, scrolled, Vec::new());
+            let node = self.node(row, None, false, scrolled, Vec::new());
             children.push(node.id);
             self.publish(node, (id, Some(link)));
         }
@@ -473,8 +511,29 @@ impl Sync<'_> {
                 self.unpublish(child);
             }
         }
-        let node = self.node(row, id == self.root, scrolled, children);
+        let node = self.node(row, Some(above), id == self.root, scrolled, children);
         self.publish(node, (id, None));
+    }
+
+    /// Whether what places `child` within `above`, the node it is read
+    /// under, may have moved this frame: `above` scrolled (`scrolls`), or a
+    /// node between them, which a node merged into one element reads
+    /// through, moved after layout or scrolled.
+    fn placed_anew(&self, child: NodeId, above: NodeId, scrolls: bool) -> bool {
+        let store = self.store;
+        let mut at = store.arena().parent(child);
+        while let Some(node) = at {
+            if node == above {
+                return scrolls;
+            }
+            match self.wanted.get(&node.index()) {
+                Some(true) => return true,
+                Some(false) if store.is_scroll(node) => return true,
+                _ => {}
+            }
+            at = store.arena().parent(node);
+        }
+        false
     }
 
     /// What was last published as `id`.
@@ -506,10 +565,14 @@ impl Sync<'_> {
     }
 
     /// The published node for `row`: the window when `root`; `scrolled`
-    /// when a viewport is about it.
+    /// when a viewport is about it. `placed` is the node it is read under
+    /// (`Some(None)` for the root), so its transform says what places it
+    /// within that node's coordinate space; `None` for a link's row, which
+    /// is in its text's.
     fn node(
         &self,
         row: SemanticsNode,
+        placed: Option<Option<NodeId>>,
         root: bool,
         scrolled: bool,
         children: Vec<SemanticsId>,
@@ -521,13 +584,20 @@ impl Sync<'_> {
         } else {
             semantics_role(row.role, label.is_some())
         };
-        let rect = match row.link {
-            Some(link) => store
-                .link_boxes(row.id, link)
-                .reduce(viso_ui::Rect::union)
-                .unwrap_or_else(|| store.world(row.id)),
-            None => store.world(row.id),
-        };
+        // The layout box, as the row says it; what moves it after layout
+        // is its transform.
+        let rect = row.bounds;
+        let transform = placed.and_then(|above| {
+            let t = store.transform_within(row.id, above);
+            (!t.is_identity()).then_some(SemanticsTransform {
+                a: t.a,
+                b: t.b,
+                c: t.c,
+                d: t.d,
+                e: t.e * self.scale,
+                f: t.f * self.scale,
+            })
+        });
         // A disabled node offers no action.
         let mut actions = AccessActions::NONE;
         let live = !row.disabled;
@@ -626,6 +696,7 @@ impl Sync<'_> {
             live: semantics_live(row.live),
             level: row.heading_level,
             access_key: store.access_key(row.id).filter(|_| row.link.is_none()),
+            transform,
             bounds: SemanticsRect {
                 x: rect.x * self.scale,
                 y: rect.y * self.scale,
@@ -1208,34 +1279,92 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_re_derives_the_viewport_and_its_content_alone() {
+    fn a_move_after_layout_republishes_the_node_that_moved_alone() {
+        let (mut store, root, groups, leaves) = wide(4, 6);
+        let (mut kept, mut whole) = (AccessBridge::new(), AccessBridge::new());
+        publish_both(&mut store, root, &mut kept, &mut whole);
+        type Move<'a> = (&'a str, NodeId, Box<dyn Fn(&mut NodeStore) + 'a>);
+        let moves: Vec<Move> = vec![
+            (
+                "a group translated",
+                groups[1],
+                Box::new(|s| s.set_translate(groups[1], viso_ui::Vec2 { x: 3.0, y: 4.0 })),
+            ),
+            (
+                "a leaf scaled",
+                leaves[2][2],
+                Box::new(|s| s.set_scale(leaves[2][2], 2.0)),
+            ),
+            (
+                "a group turned",
+                groups[3],
+                Box::new(|s| s.set_rotation(groups[3], 0.5)),
+            ),
+        ];
+        for (what, moved, change) in moves {
+            change(&mut store);
+            let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
+            let delta = delta.expect("the move is published");
+            let ids: Vec<SemanticsId> = delta.nodes.iter().map(|n| n.id).collect();
+            assert_eq!(ids, [semantics_id(moved)], "{what}: its children stay");
+            assert!(delta.nodes[0].transform.is_some(), "{what}");
+            assert!(derived <= 3, "{what} re-derived {derived} rows");
+        }
+        // What a turned group holds lands where its world box says.
+        let on_screen = kept.published_on_screen();
+        for &leaf in &leaves[3] {
+            let seen = on_screen
+                .iter()
+                .find(|n| n.id == semantics_id(leaf))
+                .unwrap();
+            let world = store.world(leaf);
+            let b = seen.bounds;
+            for (ours, theirs) in [
+                (b.x, world.x),
+                (b.y, world.y),
+                (b.width, world.w),
+                (b.height, world.h),
+            ] {
+                assert!((ours - theirs).abs() < 1e-3, "{b:?} vs {world:?}");
+            }
+        }
+    }
+
+    /// A root holding ten labels and a 100×50 viewport whose column holds
+    /// `rows` labelled rows 10 tall, laid out in 400×400; the viewport shows
+    /// bars when `bars`. Returns (store, root, viewport, column, rows).
+    fn scroller(rows: usize, bars: bool) -> (NodeStore, NodeId, NodeId, NodeId, Vec<NodeId>) {
         let mut store = NodeStore::new();
-        let rows = Rc::new(RefCell::new(Vec::new()));
-        let (root, viewport) = {
+        let made = Rc::new(RefCell::new(Vec::new()));
+        let column = Rc::new(RefCell::new(None));
+        let viewport = Rc::new(RefCell::new(None));
+        let root = {
             let mut cx = BuildCx::new(&mut store);
-            let sink = rows.clone();
-            let viewport = Rc::new(RefCell::new(None));
-            let into = viewport.clone();
+            let (sink, into, held) = (made.clone(), viewport.clone(), column.clone());
             cx.flex(FlexStyle::default(), |cx| {
                 for _ in 0..10 {
-                    let label = cx.leaf(LeafStyle {
+                    cx.leaf(LeafStyle {
                         size: Sizing::fixed(10.0, 10.0),
                         ..Default::default()
                     });
-                    sink.borrow_mut().push(label.id());
                 }
                 let scroll = cx.scroll(
                     viso_ui::ScrollStyle {
                         size: Sizing::fixed(100.0, 50.0),
+                        bars: if bars {
+                            viso_ui::ScrollBars::Auto
+                        } else {
+                            viso_ui::ScrollBars::Hidden
+                        },
                         ..Default::default()
                     },
                     |cx| {
-                        let column = FlexStyle {
+                        let style = FlexStyle {
                             axis: viso_ui::Axis::Column,
                             ..Default::default()
                         };
-                        cx.flex(column, |cx| {
-                            for _ in 0..20 {
+                        let inner = cx.flex(style, |cx| {
+                            for _ in 0..rows {
                                 let row = cx.leaf(LeafStyle {
                                     size: Sizing::fixed(100.0, 10.0),
                                     ..Default::default()
@@ -1243,25 +1372,95 @@ mod tests {
                                 sink.borrow_mut().push(row.id());
                             }
                         });
+                        *held.borrow_mut() = Some(inner.id());
                     },
                 );
                 *into.borrow_mut() = Some(scroll.id());
             });
-            (cx.root().unwrap(), viewport.take().unwrap())
+            cx.root().unwrap()
         };
-        for (i, &row) in rows.borrow().iter().enumerate() {
+        let rows = made.take();
+        for (i, &row) in rows.iter().enumerate() {
             store.set_semantics(row, Semantics::role(Role::Label).with_label(format!("{i}")));
         }
         store.layout(root, Rect::new(0.0, 0.0, 400.0, 400.0), &mut Vec::new());
+        let (viewport, column) = (viewport.take().unwrap(), column.take().unwrap());
+        (store, root, viewport, column, rows)
+    }
+
+    #[test]
+    fn a_scroll_republishes_the_content_and_the_viewport_not_the_rows() {
+        let (mut store, root, viewport, column, rows) = scroller(1000, false);
+        let (mut kept, mut whole) = (AccessBridge::new(), AccessBridge::new());
+        let (first, _) = publish_both(&mut store, root, &mut kept, &mut whole);
+        let first = first.expect("the whole tree");
+        assert!(first.nodes.len() > 1000);
+        assert!(
+            first.nodes.iter().all(|n| n.transform.is_none()),
+            "nothing is moved yet"
+        );
+
+        store.scroll_by(viewport, viso_ui::Vec2 { x: 0.0, y: 30.0 });
+        let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
+        let delta = delta.expect("the scroll is published");
+        let mut ids: Vec<SemanticsId> = delta.nodes.iter().map(|n| n.id).collect();
+        ids.sort_unstable();
+        let mut want = vec![semantics_id(viewport), semantics_id(column)];
+        want.sort_unstable();
+        assert_eq!(ids, want, "the viewport's place and the content's move");
+        assert_eq!(derived, 3, "the root, the viewport and its content");
+        let content = node(&delta, column);
+        assert_eq!(
+            content.transform,
+            Some(SemanticsTransform::translate(0.0, -30.0))
+        );
+        let y = node(&delta, viewport).state.scroll_y.expect("it scrolls");
+        assert_eq!(y.at, 30.0);
+
+        // Composed, the rows land where they show, as absolute bounds put
+        // them.
+        let on_screen = kept.published_on_screen();
+        for &row in &rows {
+            let seen = on_screen
+                .iter()
+                .find(|n| n.id == semantics_id(row))
+                .unwrap();
+            let world = store.world(row);
+            let b = seen.bounds;
+            assert_eq!(
+                (b.x, b.y, b.width, b.height),
+                (world.x, world.y, world.w, world.h)
+            );
+        }
+
+        // Back again: still the same two nodes, the content at rest.
+        store.scroll_by(viewport, viso_ui::Vec2 { x: 0.0, y: -30.0 });
+        let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
+        let delta = delta.expect("the scroll back is published");
+        assert_eq!(delta.nodes.len(), 2);
+        assert_eq!(derived, 3);
+        assert_eq!(node(&delta, column).transform, None);
+    }
+
+    #[test]
+    fn a_scroll_re_derives_the_viewport_and_its_content_alone() {
+        let (mut store, root, viewport, _, rows) = scroller(20, true);
         let (mut kept, mut whole) = (AccessBridge::new(), AccessBridge::new());
         let (_, all) = publish_both(&mut store, root, &mut kept, &mut whole);
 
         store.scroll_by(viewport, viso_ui::Vec2 { x: 0.0, y: 30.0 });
         let (delta, derived) = publish_both(&mut store, root, &mut kept, &mut whole);
         let delta = delta.expect("the scroll is published");
-        assert!(delta.nodes.len() > 20, "the rows moved");
+        let resent: Vec<_> = rows.iter().map(|&row| semantics_id(row)).collect();
+        assert!(
+            delta.nodes.iter().all(|n| !resent.contains(&n.id)),
+            "the rows keep their bounds"
+        );
         assert!(derived < all, "re-derived {derived} of {all} rows");
-        assert!(derived < all - 9, "the labels beside the viewport kept");
+        assert!(
+            derived < all - 9 - 20,
+            "the labels beside it and the rows kept"
+        );
     }
 
     #[test]

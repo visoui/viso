@@ -1743,6 +1743,32 @@ impl NodeStore {
         self.self_transform(id).then(&self.transform_above(id))
     }
 
+    /// The affine from `id`'s layout space into `above`'s, `above` an
+    /// ancestor of it: `id`'s own transform, those of the nodes between,
+    /// and the scroll of each viewport it sits in up to and including
+    /// `above`, but not `above`'s own transform. What places `id` within
+    /// `above`, so composing it onto `above`'s
+    /// [`world_transform`](Self::world_transform) gives `id`'s. The whole
+    /// world transform when `above` is `None` or not an ancestor.
+    /// Unsnapped.
+    pub fn transform_within(&self, id: NodeId, above: Option<NodeId>) -> Affine2 {
+        let mut within = self.self_transform(id);
+        let mut child = id;
+        let mut at = self.arena.parent(id);
+        while let Some(parent) = at {
+            if Some(parent) == above {
+                if self.is_scroll(parent) && !self.is_chrome(child) {
+                    within = within.then(&self.content_transform(parent));
+                }
+                break;
+            }
+            within = within.then(&self.child_transform(parent, child));
+            child = parent;
+            at = self.arena.parent(parent);
+        }
+        within
+    }
+
     /// A node's turn: its scale and rotation about its transform origin.
     #[inline]
     pub fn turn(&self, id: NodeId) -> crate::transform::Turn {
@@ -7319,19 +7345,12 @@ impl NodeStore {
     }
 
     /// The row of link `link` of node `id`'s text, `disabled` as `id` is.
+    /// Its bounds are in `id`'s layout space, as [`bounds`](Self::bounds).
     pub fn semantics_link_row(&self, id: NodeId, link: u16, disabled: bool) -> SemanticsNode {
-        let origin = self.bounds(id);
         let bounds = self
-            .link_boxes(id, link)
+            .laid_link_boxes(id, link)
             .reduce(Rect::union)
-            .map_or(origin, |seen| {
-                let world = self.world(id);
-                Rect {
-                    x: origin.x + seen.x - world.x,
-                    y: origin.y + seen.y - world.y,
-                    ..seen
-                }
-            });
+            .unwrap_or_else(|| self.bounds(id));
         SemanticsNode {
             id,
             link: Some(link),

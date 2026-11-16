@@ -7,7 +7,9 @@
 //! [`AccessRequest::Activated`], and the facade's next frame sends the tree.
 //! From then on each [`SemanticsDelta`] is folded into a [`TreeMirror`] and only the
 //! elements of changed nodes are rewritten. Each element is positioned
-//! against its parent's, so a moved node moves its children's elements too.
+//! against its parent's, so a moved node moves its children's elements too,
+//! and a node's transform becomes its element's CSS transform: a scroll
+//! rewrites only the content's element, the rows' move with it.
 //! The mirror takes no pointer input: the canvas keeps every mouse and touch
 //! event. A screen reader's click on an element queues a click on its node;
 //! arrow keys on a focused slider step it.
@@ -30,7 +32,8 @@ use crate::event::RawEvent;
 const CONTAINER_STYLE: &str = "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;\
     opacity:0;color:transparent;pointer-events:none";
 
-const ELEMENT_STYLE: &str = "position:absolute;overflow:hidden;margin:0;padding:0;border:0";
+const ELEMENT_STYLE: &str =
+    "position:absolute;overflow:hidden;margin:0;padding:0;border:0;transform-origin:0 0";
 
 /// The attribute carrying a node's id on its element.
 const ID_ATTRIBUTE: &str = "data-viso-node";
@@ -123,7 +126,7 @@ impl WebAccess {
             }
             if fresh || changed.contains(&id) || parent.is_some_and(|p| changed.contains(&p)) {
                 let origin = parent.and_then(|p| mirror.get(p)).map(|p| p.bounds);
-                place(&element, node.bounds, origin, scale);
+                place(&element, node, origin, scale);
             }
         });
         // Put the children of every changed node in order under it; a fresh
@@ -194,13 +197,32 @@ fn describe(element: &HtmlElement, node: &AccessNode) {
     }
 }
 
-/// Sizing and place an element in CSS pixels against its parent's bounds.
-fn place(element: &HtmlElement, bounds: SemanticsRect, origin: Option<SemanticsRect>, scale: f64) {
+/// Size and place `node`'s element in CSS pixels against its parent's
+/// bounds `origin`, which are in the space its box is in before its own
+/// transform. A node with a transform takes it as its element's CSS
+/// transform, about the element's top left corner, so the elements of its
+/// subtree, placed against its box, follow it.
+fn place(element: &HtmlElement, node: &AccessNode, origin: Option<SemanticsRect>, scale: f64) {
     let (x, y) = origin.map_or((0.0, 0.0), |o| (o.x, o.y));
+    let bounds = node.bounds;
     let style = element.style();
+    let at = match node.transform {
+        None => {
+            let _ = style.remove_property("transform");
+            (bounds.x - x, bounds.y - y)
+        }
+        Some(t) => {
+            // Where the transform puts the box's corner, against the parent's.
+            let (cx, cy) = t.point(bounds.x, bounds.y);
+            let (ex, ey) = (f64::from(cx - x) / scale, f64::from(cy - y) / scale);
+            let matrix = format!("matrix({}, {}, {}, {}, {ex}, {ey})", t.a, t.b, t.c, t.d);
+            let _ = style.set_property("transform", &matrix);
+            (0.0, 0.0)
+        }
+    };
     for (name, value) in [
-        ("left", bounds.x - x),
-        ("top", bounds.y - y),
+        ("left", at.0),
+        ("top", at.1),
         ("width", bounds.width),
         ("height", bounds.height),
     ] {
