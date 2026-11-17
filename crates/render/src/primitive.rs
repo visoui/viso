@@ -3295,7 +3295,7 @@ impl Path {
     /// always changes the fingerprint.
     pub fn geometry_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = Fold(0);
         let (ax, ay) = match self.anchor() {
             Some(p) => (p.x, p.y),
             None => (0.0, 0.0),
@@ -3414,6 +3414,61 @@ impl Path {
 }
 
 /// Quantize a coordinate to a `1/16`-px grid for structural hashing.
+/// The geometry fingerprint's hasher: each word folded in through a full
+/// 64 × 64 → 128-bit multiply, a few times quicker than SipHash on the
+/// handful of integers a path command gives and as well spread.
+struct Fold(u64);
+
+impl Fold {
+    #[inline]
+    fn word(&mut self, v: u64) {
+        let m = u128::from(self.0 ^ 0xa076_1d64_78bd_642f) * u128::from(v ^ 0xe703_7ed1_a0b4_28db);
+        self.0 = (m as u64) ^ ((m >> 64) as u64);
+    }
+}
+
+impl std::hash::Hasher for Fold {
+    fn finish(&self) -> u64 {
+        let m = u128::from(self.0 ^ 0x8ebc_6af0_9c88_c6e3) * u128::from(0x5899_65cc_7537_4cc3u64);
+        (m as u64) ^ ((m >> 64) as u64)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.word(u64::from_le_bytes(*c));
+        }
+        let mut tail = [0u8; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        self.word(u64::from_le_bytes(tail) ^ ((bytes.len() as u64) << 56));
+    }
+
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.word(u64::from(v) | 1 << 40);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.word(u64::from(v) | 2 << 40);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.write_u32(v as u32);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.word(v);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.word(v as u64);
+    }
+}
+
 fn q(v: f32) -> i32 {
     (v * 16.0).round() as i32
 }
