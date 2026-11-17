@@ -102,14 +102,16 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -149,7 +151,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float d = box_sdf(in.local, float2(0.0), in.half_size, k);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -255,12 +257,16 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -306,7 +312,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // A rounded mask (a clip's composite, a rounded box's image) covers what lies
     // inside it, antialiased over one device pixel; without one every sample is in.
     // The derivative is taken outside the branch, which is not uniform.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float4 r = in.mask_radius;
     float cov = 1.0;
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
@@ -752,14 +758,16 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -798,7 +806,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -894,14 +902,16 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
     return (length(n) - 1.0) * min(radii.x, radii.y);
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -940,7 +950,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float d = ellipse_sdf(in.local, in.center, in.half_size);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -1041,14 +1051,16 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1087,7 +1099,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float d = capsule_sdf(in.local, in.center, in.half_size);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -1229,14 +1241,16 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
     return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1283,7 +1297,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     }
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -1443,14 +1457,16 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1494,7 +1510,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float2 half_ext = (in.rect_max - in.rect_min) * 0.5;
     float2 q = abs(in.local - center) - half_ext;
     float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0);
-    float aa = aa_factor(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float cov = clamp(0.5 - d * aa, 0.0, 1.0);
     // A rounded mask (a rounded box's background) covers what lies inside it,
     // antialiased over one device pixel; without one every sample is in.
@@ -1655,12 +1671,15 @@ static inline float erf_approx(float x) {
     return s * y;
 }
 
-// Device pixels one unit of the sampling position spans, so the sharp fallback
-// ramp spans one device pixel, centred on the edge, at any scale.
-static inline float shadow_aa(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1699,7 +1718,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // Sample in rect-centered space, shifted opposite the shadow offset so the
     // silhouette lands at +offset on screen.
     float2 p = in.local - in.center - in.offset;
-    float aa = shadow_aa(in.local);
+    float aa = view_aa(u.axis_x, u.axis_y, u.density);
     float cov;
     if (in.inner != 0u) {
         // An inner shadow falls inside the box, outside its hole: the box moved by

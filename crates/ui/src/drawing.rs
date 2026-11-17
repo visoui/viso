@@ -221,8 +221,9 @@ impl Map {
             }
             Primitive::Path(path) => Primitive::Path(Box::new(Path {
                 cmds: path.cmds.iter().map(|&c| self.cmd(c)).collect(),
+                fill: path.fill,
                 stroke: path.stroke.map(|s| self.stroke(s)),
-                ..(**path).clone()
+                shadow: path.shadow,
             })),
             // The shared buffers, placed: no vertex is copied.
             Primitive::Mesh(mesh) => Primitive::Mesh(mesh.clone().placed(MeshPlace {

@@ -294,6 +294,24 @@ pub const VIEW_UNIFORMS: &[IrField] = &[
     IrField::new("density", IrType::F32X4),
 ];
 
+/// The helper the built-ins that antialias their own edges read their AA
+/// factor with: device pixels a unit of the draw's coordinates spans.
+macro_rules! view_aa_helper {
+    () => {
+        "\
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
+// sample at signed distance `d` is covered `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float4 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) * density.z;
+    float2 dy = float2(-ay.x, ax.x) * density.w;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+}"
+    };
+}
+
 /// The helper every built-in that draws in a target's own space keeps its
 /// rounded clip with: how much of a sample at `p` the clip keeps.
 macro_rules! clip_helper {
@@ -2102,16 +2120,9 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2121,7 +2132,7 @@ float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
 float d = box_sdf(in.local, float2(0.0), in.half_size, k);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -2187,16 +2198,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2205,7 +2209,7 @@ const ANALYTIC_RRECT_FRAGMENT_BODY: &str = "\
 float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -2306,15 +2310,9 @@ static inline float erf_approx(float x) {
     float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t
                     - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax);
     return s * y;
-}
-
-// Device pixels one unit of the sampling position spans, so the sharp fallback
-// ramp spans one device pixel, centred on the edge, at any scale.
-static inline float shadow_aa(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2323,7 +2321,7 @@ const ANALYTIC_SHADOW_FRAGMENT_BODY: &str = "\
 // Sample in rect-centered space, shifted opposite the shadow offset so the
 // silhouette lands at +offset on screen.
 float2 p = in.local - in.center - in.offset;
-float aa = shadow_aa(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float cov;
 if (in.inner != 0u) {
     // An inner shadow falls inside the box, outside its hole: the box moved by
@@ -2400,16 +2398,9 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
     float2 n = (p - center) / radii;
     return (length(n) - 1.0) * min(radii.x, radii.y);
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2418,7 +2409,7 @@ const ANALYTIC_ELLIPSE_FRAGMENT_BODY: &str = "\
 float d = ellipse_sdf(in.local, in.center, in.half_size);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -2476,16 +2467,9 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2494,7 +2478,7 @@ const ANALYTIC_CAPSULE_FRAGMENT_BODY: &str = "\
 float d = capsule_sdf(in.local, in.center, in.half_size);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -2582,16 +2566,9 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
                       abs(dot(rel, float2(-dir.y, dir.x))) - hw);
     return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2608,7 +2585,7 @@ if (in.cap == 2u) {
 }
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
@@ -2667,14 +2644,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -2688,7 +2660,7 @@ float4 t = float4(in.tint.rgb * in.tint.a, in.tint.a);
 // A rounded mask (a clip's composite, a rounded box's image) covers what lies
 // inside it, antialiased over one device pixel; without one every sample is in.
 // The derivative is taken outside the branch, which is not uniform.
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float4 r = in.mask_radius;
 float cov = 1.0;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
@@ -5009,16 +4981,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
-
-// Device pixels one unit of the sampling position spans: the root mean square
-// of its screen derivatives, so a uniform scale `s` gives `s`. Coverage ramps
-// over one device pixel centred on the edge: the part of a pixel the shape
-// holds, whatever the scale.
-static inline float aa_factor(float2 p) {
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}",
+",
+    "\n\n",
+    view_aa_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -5030,7 +4995,7 @@ float2 center = (in.rect_min + in.rect_max) * 0.5;
 float2 half_ext = (in.rect_max - in.rect_min) * 0.5;
 float2 q = abs(in.local - center) - half_ext;
 float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0);
-float aa = aa_factor(in.local);
+float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float cov = clamp(0.5 - d * aa, 0.0, 1.0);
 // A rounded mask (a rounded box's background) covers what lies inside it,
 // antialiased over one device pixel; without one every sample is in.
