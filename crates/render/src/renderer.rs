@@ -5993,9 +5993,16 @@ impl Renderer {
         };
 
         // The scenes filled since they last rendered, ahead of the 2D passes
-        // that composite their targets.
-        self.scene3d
-            .encode(&mut commands, &mut passes, &mut dispatches);
+        // that composite their targets; one that covers the surface renders
+        // straight into it, and the surface pass draws on from after it.
+        let direct = self.direct_scene(viewport, matches!(redraw, Region::Full));
+        self.scene3d.encode(
+            &mut commands,
+            &mut passes,
+            &mut dispatches,
+            direct.map(|(_, slot)| (slot, main)),
+        );
+        let under = direct.map(|(at, _)| at);
 
         // A capture whose texture still holds what lies behind it now skips
         // its pass and its blur ladder.
@@ -6109,12 +6116,15 @@ impl Renderer {
                     PassWork::Surface => {
                         let mut surface = std::mem::take(&mut self.partial_scratch);
                         surface.clear();
-                        let mut skip = fill.is_some();
+                        let mut skip = fill.is_some() && under.is_none();
                         let surface_commands = self
                             .draws
                             .iter()
-                            .filter(|seg| seg.target == PassTarget::Main)
-                            .filter_map(|seg| {
+                            .enumerate()
+                            .filter(|(at, seg)| {
+                                seg.target == PassTarget::Main && under.is_none_or(|u| *at > u)
+                            })
+                            .filter_map(|(_, seg)| {
                                 let mut command = self.command_for(seg, vp, density);
                                 if std::mem::take(&mut skip) {
                                     // The background quad is the clear: draw the
@@ -6142,6 +6152,11 @@ impl Renderer {
                     }
                 }
             }
+            // A scene drew the whole surface and nothing lies over it.
+            if under.is_some() && pass.writes().is_none() && commands.len() as u32 == first_command
+            {
+                continue;
+            }
             passes.push(RenderPass {
                 target: match pass.writes() {
                     Some(target) => RenderTarget::Texture(self.transient.texture(target)),
@@ -6151,6 +6166,8 @@ impl Renderer {
                     PassLoad::ClearTransparent => LoadOp::Clear([0.0, 0.0, 0.0, 0.0]),
                     // A partial redraw keeps the surface and clears its rects.
                     PassLoad::ClearBackground if matches!(redraw, Region::Rects(_)) => LoadOp::Load,
+                    // A scene that covers the surface has drawn it.
+                    PassLoad::ClearBackground if under.is_some() => LoadOp::Load,
                     PassLoad::ClearBackground => LoadOp::Clear(clear),
                 },
                 depth: None,

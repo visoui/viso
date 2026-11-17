@@ -164,6 +164,9 @@ pub struct SceneStats {
     pub gpu_culled_buckets: u32,
     pub gpu_clustered_draws: u32,
     pub compute_dispatches: u32,
+    /// Fills drawn straight into the surface they cover, in place of their
+    /// picture and its composite.
+    pub direct: u32,
 }
 
 /// A mesh on the device.
@@ -845,6 +848,9 @@ struct Slot {
     gi_prev: Option<([f32; 16], TextureId, [u32; 2])>,
     /// The fill gathers bounced light.
     gi_on: bool,
+    /// The last render went straight into the surface: the picture does not
+    /// hold it.
+    direct: bool,
 }
 
 /// A slot's buffers for what it culls on the GPU: the rows kept, the
@@ -1987,25 +1993,63 @@ impl SceneLane {
         env
     }
 
+    /// The slot whose picture is `texture`, when rendering it straight into
+    /// a surface of `size` pixels shows what compositing its picture over
+    /// the whole surface would: due to render (filled, or its picture not
+    /// holding its last render), as large as the surface, opaque, and with
+    /// no pass after its own nor any later fill reading its picture.
+    /// The surface's format must be the picture's.
+    pub(crate) fn direct_slot(
+        &self,
+        texture: TextureId,
+        size: [u32; 2],
+        format: TextureFormat,
+    ) -> Option<usize> {
+        if format != COLOR_FORMAT {
+            return None;
+        }
+        self.slots.iter().position(|slot| {
+            slot.as_ref().is_some_and(|s| {
+                (s.pending || s.direct)
+                    && s.targets
+                        .is_some_and(|t| t.color == texture && t.size == size)
+                    && s.used == size
+                    && s.clear[3] >= 1.0
+                    && s.post.is_none()
+                    && s.gi_prev.is_none()
+            })
+        })
+    }
+
     /// Sizing `draw`'s slot to its device pixels at `scale`, and fill it when
     /// its frame or size changed. Returns a color target the slot let go of,
     /// for the renderer to release with every binding it cached for it.
+    ///
+    /// A scene as large as the `surface` (in pixels) and without a post
+    /// chain gets targets of just its size, so it may render straight into
+    /// the surface ([`direct_slot`](Self::direct_slot)).
     pub(crate) fn place<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         draw: &SceneDraw,
         scale: f32,
         max_size: u32,
+        surface: [u32; 2],
     ) -> Option<TextureId> {
         let px = |points: f32| ((points * scale).ceil().max(0.0) as u32).min(max_size);
         let used = [px(draw.rect.w), px(draw.rect.h)];
         if used[0] == 0 || used[1] == 0 {
             return None;
         }
-        let size = used.map(|n| n.div_ceil(TARGET_STEP) * TARGET_STEP);
-        let size = size.map(|n| n.min(max_size));
         let i = draw.slot.0 as usize;
-        self.slots.get(i)?.as_ref()?;
+        // A scene without a post chain as large as the surface may render
+        // straight into it.
+        let post = self.slots.get(i)?.as_ref()?.frame.post.on();
+        let size = if used == surface && !post {
+            used
+        } else {
+            used.map(|n| (n.div_ceil(TARGET_STEP) * TARGET_STEP).min(max_size))
+        };
         self.built_in(backend);
         self.shared(backend);
         let mut retired = None;
@@ -3578,19 +3622,29 @@ impl SceneLane {
 
     /// Append the passes of every slot filled since it last rendered: its
     /// shadow casters, then its scene.
+    /// Record the passes of every slot due to render. Slot `direct.0`
+    /// ([`direct_slot`](Self::direct_slot)) renders its picture's pass into
+    /// `direct.1`, the surface, instead; a slot whose picture does not hold
+    /// its last render renders it again.
     pub(crate) fn encode(
         &mut self,
         commands: &mut Vec<DrawCommand>,
         passes: &mut Vec<RenderPass>,
         dispatches: &mut Vec<Dispatch>,
+        direct: Option<(usize, RenderTarget)>,
     ) {
         // A new frame's uploads start the budget over.
         self.spent = 0;
-        for slot in self.slots.iter_mut().flatten() {
-            let Some(targets) = slot.targets.filter(|_| slot.pending) else {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = slot else {
+                continue;
+            };
+            let into = direct.filter(|&(at, _)| at == i).map(|(_, target)| target);
+            let Some(targets) = slot.targets.filter(|_| slot.pending || slot.direct) else {
                 continue;
             };
             slot.pending = false;
+            slot.direct = into.is_some();
             let Some((instances, _)) = slot.instances else {
                 continue;
             };
@@ -3995,8 +4049,11 @@ impl SceneLane {
                 commands.push(sky);
             }
             let picture = slot.post.as_ref().map_or(targets.color, |c| c.textures[0]);
+            if into.is_some() {
+                self.stats.direct += 1;
+            }
             passes.push(RenderPass {
-                target: RenderTarget::Texture(picture),
+                target: into.unwrap_or(RenderTarget::Texture(picture)),
                 load: LoadOp::Clear(slot.clear),
                 depth: Some(DepthAttachment {
                     texture: targets.depth,

@@ -785,3 +785,60 @@ fn bounced_light_brightens_the_ground_beside_what_the_fill_before_lit() {
         "{brighter} pixels gained light"
     );
 }
+
+#[test]
+fn a_scene_over_the_whole_surface_renders_straight_into_it() {
+    let whole = rect(0.0, 0.0, W as f32, H as f32);
+    let label = Primitive::Quad(Quad {
+        rect: rect(4.0, 4.0, 8.0, 8.0),
+        color: Rgba::new(1.0, 1.0, 0.0, 1.0),
+        radius: 0.0,
+        border: Border::NONE,
+    });
+    let mut k = Kit::new();
+    k.frame(Vec3::ZERO);
+    let direct = k.present(&stream(whole, 1));
+    let stats = k.r.take_scene_stats();
+    assert_eq!((stats.passes, stats.direct), (1, 1));
+    // Drawn twice, the scene composites its picture.
+    let mut twice = stream(whole, 1);
+    twice.push(twice[1].clone());
+    let mut fresh = Kit::new();
+    fresh.frame(Vec3::ZERO);
+    same(
+        &direct,
+        &fresh.present(&twice),
+        "straight against composited",
+    );
+    assert_eq!(fresh.r.take_scene_stats().direct, 0);
+
+    // What is drawn over it is drawn after it.
+    let mut over = stream(whole, 1);
+    over.push(label.clone());
+    let mut fresh = Kit::new();
+    fresh.frame(Vec3::ZERO);
+    let mut twice_over = twice.clone();
+    twice_over.push(label);
+    let mut composited = Kit::new();
+    composited.frame(Vec3::ZERO);
+    same(
+        &fresh.present(&over),
+        &composited.present(&twice_over),
+        "a quad over it",
+    );
+
+    // A redraw of only the quad composites the scene again, rendering it
+    // into its picture first.
+    let px = k.present(&over);
+    assert_eq!(k.r.take_scene_stats().passes, 1);
+    let mut composited = Kit::new();
+    composited.frame(Vec3::ZERO);
+    same(
+        &px,
+        &composited.present(&twice_over),
+        "its picture rendered again",
+    );
+    // Then the picture holds it.
+    k.present(&over);
+    assert_eq!(k.r.take_scene_stats().passes, 0);
+}

@@ -3,7 +3,7 @@
 
 use viso_gpu::GpuBackend;
 
-use super::Renderer;
+use super::{PassTarget, Renderer, SegmentKind};
 use crate::primitive::{Primitive, SceneSlot};
 use crate::scene::bounds::Bounds;
 use crate::scene::ingest::Instance;
@@ -157,13 +157,69 @@ impl Renderer {
         primitives: &[Primitive],
     ) {
         let max = backend.caps().max_texture_size.clamp(1, MAX_TARGET);
+        let surface = super::physical_size(self.surface_size, self.scale);
         for prim in primitives {
             if let Primitive::Scene(draw) = prim
-                && let Some(retired) = self.scene3d.place(backend, draw, self.scale, max)
+                && let Some(retired) = self.scene3d.place(backend, draw, self.scale, max, surface)
             {
                 self.release_texture(backend, retired);
             }
         }
+    }
+
+    /// The surface draw a scene renders straight into the surface in place
+    /// of, and the scene's slot: the last surface draw that is one scene's
+    /// whole picture, upright, unclipped and untinted over the whole surface
+    /// of `viewport`, drawn nowhere else, on a frame drawn whole. What the
+    /// surface draws before it lies under it.
+    pub(super) fn direct_scene(&self, viewport: [f32; 2], whole: bool) -> Option<(usize, usize)> {
+        if !whole || self.output.is_some() || !self.backdrop_captures.is_empty() {
+            return None;
+        }
+        let size = super::physical_size(viewport, self.scale);
+        let texture_of = |bind_group| {
+            self.texture_bindings
+                .iter()
+                .find(|tb| tb.bind_group == bind_group)
+                .map(|tb| tb.texture)
+        };
+        let images = self.draws.iter().filter_map(|seg| match seg.kind {
+            SegmentKind::Image { bind_group }
+            | SegmentKind::Erase { bind_group }
+            | SegmentKind::ColorTransform { bind_group } => texture_of(bind_group),
+            _ => None,
+        });
+        self.draws
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, seg)| seg.target == PassTarget::Main)
+            .find_map(|(at, seg)| {
+                let SegmentKind::Image { bind_group } = seg.kind else {
+                    return None;
+                };
+                if seg.count != 1
+                    || !self.transforms.place(seg.space.slot).is_identity()
+                    || self.transforms.clip(seg.space, seg.clip).is_some()
+                    || self.transforms.rounds(seg.space, true) != [None; 2]
+                {
+                    return None;
+                }
+                let q = self.image_pool.shadow().get(seg.start as usize)?;
+                let whole = q.rect_pos == [0.0; 2]
+                    && q.rect_size == viewport
+                    && q.color == [1.0; 4]
+                    && q.mask_radius == [0.0; 4]
+                    && q.turn == [1.0, 0.0];
+                let texture = texture_of(bind_group).filter(|_| whole)?;
+                if images.clone().filter(|&t| t == texture).count() != 1 {
+                    return None;
+                }
+                let slot = self
+                    .scene3d
+                    .direct_slot(texture, size, self.surface_format)?;
+                Some((at, slot))
+            })
     }
 
     /// `prim`'s one instance with `fold` applied and its bounds, a scene

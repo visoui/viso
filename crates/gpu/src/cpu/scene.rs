@@ -503,8 +503,18 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, flat: Flat, v
             inv,
         ]
     });
+    // Taken from the lesser end, so the two triangles that share an edge
+    // find exactly opposite values along it and no pixel centre falls
+    // between them.
     let edge = |a: [f32; 4], b: [f32; 4], p: [f32; 2]| {
-        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        let from = |a: [f32; 4], b: [f32; 4]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        if a[0] < b[0] || (a[0] == b[0] && a[1] <= b[1]) {
+            from(a, b)
+        } else {
+            -from(b, a)
+        }
     };
     let area = edge(screen[0], screen[1], [screen[2][0], screen[2][1]]);
     if area == 0.0 {
