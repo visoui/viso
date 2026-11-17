@@ -6,7 +6,7 @@
 //! a [`time`]d span costs one thread-local read; a release build compiles
 //! it away.
 
-#[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+#[cfg(not(any(feature = "hot-reload", feature = "headless", feature = "frame-log")))]
 use viso_view::profile::Span;
 
 #[cfg(feature = "hot-reload")]
@@ -19,11 +19,11 @@ pub(crate) use live::{Profiler, end_run, time};
 pub(crate) fn end_run() {}
 
 /// Times nothing: the build has no tool to capture for.
-#[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+#[cfg(not(any(feature = "hot-reload", feature = "headless", feature = "frame-log")))]
 pub(crate) struct Timer;
 
 /// Ends nothing, so a guard ends its span the same way in every build.
-#[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+#[cfg(not(any(feature = "hot-reload", feature = "headless", feature = "frame-log")))]
 impl Drop for Timer {
     #[inline(always)]
     fn drop(&mut self) {}
@@ -31,11 +31,155 @@ impl Drop for Timer {
 
 /// Times what the returned guard lives for as `span` of the frame being
 /// sampled.
-#[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+#[cfg(not(any(feature = "hot-reload", feature = "headless", feature = "frame-log")))]
 #[inline(always)]
 pub(crate) fn time(span: Span) -> Timer {
     let _ = span;
     Timer
+}
+
+#[cfg(all(
+    feature = "frame-log",
+    not(any(feature = "hot-reload", feature = "headless"))
+))]
+pub(crate) use frame_log::{frame_mark, frame_stats, time};
+
+/// A release build's frame log: each span's time on the UI thread, written
+/// to stderr every [`frame_log::EVERY`] frames as the window's per-frame
+/// averages, its slowest frame span by span, and how many frames came later
+/// than one and a half of the median gap, for profiling a shipped
+/// configuration without the dev channel.
+#[cfg(all(
+    feature = "frame-log",
+    not(any(feature = "hot-reload", feature = "headless"))
+))]
+mod frame_log {
+    use std::cell::Cell;
+    use std::fmt::Write;
+
+    use viso_platform::Instant;
+    use viso_view::profile::Span;
+
+    /// Frames per line.
+    pub(super) const EVERY: usize = 120;
+
+    /// A frame's spans in nanoseconds, and the gap before it.
+    type Sample = ([u64; Span::COUNT], u64);
+
+    thread_local! {
+        /// The current frame's spans, in nanoseconds.
+        static FRAME: Cell<[u64; Span::COUNT]> = const { Cell::new([0; Span::COUNT]) };
+        /// The window's frames: each one's spans and the gap before it.
+        static WINDOW: Cell<Option<Box<[Sample; EVERY]>>> =
+            const { Cell::new(None) };
+        static FRAMES: Cell<usize> = const { Cell::new(0) };
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// The last frame's renderer counts, written with the averages.
+        static STATS: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
+    }
+
+    /// Keeps the frame's renderer counts for the next line.
+    pub(crate) fn frame_stats(stats: &viso_render::FrameStats) {
+        STATS.with(|s| {
+            s.set([
+                stats.draw_calls as u64,
+                stats.instances as u64,
+                u64::from(stats.pipeline_switches),
+                stats.offscreen_passes as u64,
+                u64::from(stats.path_tessellations),
+                u64::from(stats.path_jobs),
+                stats.gpu_upload_bytes as u64,
+                u64::from(stats.dirty_primitives),
+            ])
+        });
+    }
+
+    /// Adds what it lived for to its span.
+    pub(crate) struct Timer(Span, Instant);
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            let ns = u64::try_from(self.1.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            FRAME.with(|s| {
+                let mut spans = s.get();
+                spans[self.0 as usize] += ns;
+                s.set(spans);
+            });
+        }
+    }
+
+    /// Times what the returned guard lives for as `span`.
+    #[inline]
+    pub(crate) fn time(span: Span) -> Timer {
+        Timer(span, Instant::now())
+    }
+
+    fn ms(ns: u64) -> f64 {
+        ns as f64 / 1e6
+    }
+
+    /// A frame begins: the one before is kept, and every `EVERY` frames the
+    /// window is written and started over.
+    pub(crate) fn frame_mark() {
+        let now = Instant::now();
+        let gap = LAST.with(|l| l.replace(Some(now))).map_or(0, |last| {
+            u64::try_from(now.duration_since(last).as_nanos()).unwrap_or(0)
+        });
+        let spans = FRAME.with(|f| f.replace([0; Span::COUNT]));
+        let mut window = WINDOW
+            .with(Cell::take)
+            .unwrap_or_else(|| Box::new([([0; Span::COUNT], 0); EVERY]));
+        let n = FRAMES.with(Cell::get);
+        window[n] = (spans, gap);
+        if n + 1 < EVERY {
+            FRAMES.with(|f| f.set(n + 1));
+            WINDOW.with(|w| w.set(Some(window)));
+            return;
+        }
+        FRAMES.with(|f| f.set(0));
+        let mut gaps: Vec<u64> = window.iter().map(|w| w.1).collect();
+        gaps.sort_unstable();
+        let median = gaps[EVERY / 2];
+        let late = gaps.iter().filter(|&&g| g * 2 > median * 3).count();
+        let total = |s: &[u64; Span::COUNT]| s.iter().sum::<u64>();
+        let worst = window
+            .iter()
+            .max_by_key(|w| total(&w.0))
+            .map(|w| w.0)
+            .unwrap_or_default();
+        let mut line = format!(
+            "viso-frame: frames={EVERY} gap_ms={:.3} max_gap_ms={:.3} late={late} |",
+            ms(gaps.iter().sum::<u64>()) / EVERY as f64,
+            ms(gaps[EVERY - 1]),
+        );
+        for span in Span::ALL {
+            let sum: u64 = window.iter().map(|w| w.0[span as usize]).sum();
+            let _ = write!(line, " {}={:.3}", span.name(), ms(sum) / EVERY as f64);
+        }
+        let _ = write!(line, " | worst={:.3}:", ms(total(&worst)));
+        for span in Span::ALL {
+            if worst[span as usize] > 100_000 {
+                let _ = write!(line, " {}={:.3}", span.name(), ms(worst[span as usize]));
+            }
+        }
+        let [
+            draws,
+            instances,
+            switches,
+            offscreen,
+            tess,
+            jobs,
+            upload,
+            dirty,
+        ] = STATS.with(Cell::get);
+        let _ = write!(
+            line,
+            " | draws={draws} instances={instances} switches={switches} offscreen={offscreen} \
+             tessellations={tess} path_jobs={jobs} upload_bytes={upload} dirty={dirty}"
+        );
+        eprintln!("{line}");
+        WINDOW.with(|w| w.set(Some(window)));
+    }
 }
 
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
