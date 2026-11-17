@@ -742,7 +742,11 @@ pub fn shade_mesh(
             let glow = sample(4);
             let emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
 
-            let f0 = mix3([0.04; 3], c, metallic);
+            // A turned-down specular dims a dielectric's reflection, at
+            // every angle; a metal's stays.
+            let specular = 1.0 - material.emissive[3];
+            let f0 = mix3([0.04 * specular; 3], c, metallic);
+            let f90 = specular + (1.0 - specular) * metallic;
             let albedo = scale(c, 1.0 - metallic);
             let alpha = roughness * roughness;
             let variance = 0.15 * (dot(f.normal_dx, f.normal_dx) + dot(f.normal_dy, f.normal_dy));
@@ -765,7 +769,7 @@ pub fn shade_mesh(
                 let spec = ggx(nh, a2) * smith(nv, nl, a2);
                 let e = frame.light_dir[3] * nl * shadow;
                 for i in 0..3 {
-                    let fresnel = f0[i] + (1.0 - f0[i]) * k;
+                    let fresnel = f0[i] + (f90 - f0[i]) * k;
                     let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
                     color[i] = brdf * (frame.light_color[i] * e);
                 }
@@ -804,7 +808,7 @@ pub fn shade_mesh(
                     let k = (1.0 - vh).powf(5.0);
                     let spec = ggx(nh, a2) * smith(nv, nl, a2);
                     for i in 0..3 {
-                        let fresnel = f0[i] + (1.0 - f0[i]) * k;
+                        let fresnel = f0[i] + (f90 - f0[i]) * k;
                         let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
                         color[i] += brdf * nl * (lc[i] * (falloff * cone * shadow));
                     }
@@ -832,7 +836,7 @@ pub fn shade_mesh(
                 .clamp(0.0, 1.0);
             let ambient = frame.ambient;
             for i in 0..3 {
-                let reflected = prefiltered[i] * (f0[i] * ab[0] + ab[1]);
+                let reflected = prefiltered[i] * (f0[i] * ab[0] + ab[1] * f90);
                 color[i] += albedo[i] * irradiance[i] * occlusion * ambient[0]
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
                     + reflected * (spec_occ * ambient[1])
@@ -924,6 +928,28 @@ mod tests {
         let c = shade_mesh(&fr, &m, &f, &Plain).unwrap();
         // Diffuse 0.48, a little specular, through the neutral curve.
         assert!((c[0] - 0.5).abs() < 0.06, "{c:?}");
+    }
+
+    #[test]
+    fn a_surface_without_specular_reflects_its_diffuse_alone() {
+        let mut m = material(Shading::Lit);
+        m.base_color = [0.5, 0.5, 0.5, 1.0];
+        m.params[1] = 0.3;
+        let f = fragment([0.0, 1.0, 0.0], [0.5; 2]);
+        let mut fr = frame();
+        fr.camera = [0.0, 5.0, 0.0, 1.0];
+        let shiny = shade_mesh(&fr, &m, &f, &Plain).unwrap();
+        m.emissive[3] = 1.0;
+        let matte = shade_mesh(&fr, &m, &f, &Plain).unwrap();
+        // The light straight down onto it, seen from above: half of it,
+        // through the neutral curve, and no highlight or reflection.
+        let want = tonemap([0.5; 3]);
+        assert!((matte[0] - want[0]).abs() < 1e-6, "{matte:?} {want:?}");
+        assert!(shiny[0] > matte[0] + 0.05, "{shiny:?} {matte:?}");
+        // A metal's reflection stays.
+        m.params[0] = 1.0;
+        let metal = shade_mesh(&fr, &m, &f, &Plain).unwrap();
+        assert!(metal[0] > 0.1, "{metal:?}");
     }
 
     #[test]

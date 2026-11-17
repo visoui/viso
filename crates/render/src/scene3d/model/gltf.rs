@@ -801,6 +801,10 @@ impl<'a> Doc<'a> {
                     alpha,
                     double_sided: m.get("doubleSided").and_then(JsonValue::as_bool) == Some(true),
                     unlit: ext.and_then(|e| e.get("KHR_materials_unlit")).is_some(),
+                    specular: ext
+                        .and_then(|e| e.get("KHR_materials_specular"))
+                        .map_or(1.0, |s| number(s, "specularFactor", 1.0))
+                        .clamp(0.0, 1.0),
                 })
             })
             .collect()

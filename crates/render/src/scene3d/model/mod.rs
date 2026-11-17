@@ -231,6 +231,9 @@ pub struct ModelMaterial {
     pub double_sided: bool,
     /// `KHR_materials_unlit`: its base color as is.
     pub unlit: bool,
+    /// `KHR_materials_specular`'s factor: how much of a dielectric's
+    /// specular reflection it keeps, 1 all of it.
+    pub specular: f32,
 }
 
 impl Default for ModelMaterial {
@@ -252,6 +255,7 @@ impl Default for ModelMaterial {
             alpha: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
+            specular: 1.0,
         }
     }
 }

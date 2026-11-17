@@ -762,7 +762,9 @@ pub struct FrameUniforms {
 pub struct MaterialUniforms {
     /// Linear RGBA, straight alpha; multiplies the base color texture.
     pub base_color: [f32; 4],
-    /// Linear RGB emission; multiplies the emission texture.
+    /// Linear RGB emission, which multiplies the emission texture; and
+    /// how far a dielectric's specular reflection is turned down, 0 not at
+    /// all, 1 to none (`1 −` the material's specular factor).
     pub emissive: [f32; 4],
     /// Metalness, roughness, the normal map's scale and the occlusion
     /// map's strength; the first two multiply the metallic-roughness

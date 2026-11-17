@@ -4217,13 +4217,13 @@ static inline float smith(float nv, float nl, float a2) {
 
 // What a surface of normal `n` seen along `v` reflects of a light toward
 // `l` of unit color: its diffuse and its specular, times the cosine.
-static inline float3 lit_by(float3 n, float3 v, float3 l, float3 f0, float3 albedo, float a2, float nv) {
+static inline float3 lit_by(float3 n, float3 v, float3 l, float3 f0, float f90, float3 albedo, float a2, float nv) {
     float nl = max(dot(n, l), 0.0);
     float3 h = normalize(l + v);
     float nh = max(dot(n, h), 0.0);
     float vh = max(dot(v, h), 0.0);
     float k = pow(1.0 - vh, 5.0);
-    float3 fresnel = f0 + (float3(1.0) - f0) * k;
+    float3 fresnel = f0 + (float3(f90) - f0) * k;
     float spec = ggx(nh, a2) * smith(nv, nl, a2);
     return ((float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F)) * nl;
 }
@@ -4476,7 +4476,11 @@ if (mode.x > 1.5) {
             gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz * emissive;
     }
 
-    float3 f0 = float3(0.04) + (c - float3(0.04)) * metallic;
+    // A turned-down specular dims a dielectric's reflection, at every
+    // angle; a metal's stays.
+    float specular = 1.0 - float4(material.emissive).w;
+    float3 f0 = float3(0.04 * specular) + (c - float3(0.04 * specular)) * metallic;
+    float f90 = specular + (1.0 - specular) * metallic;
     float3 albedo = c * (1.0 - metallic);
     float alpha = roughness * roughness;
     // Roughness widened by how fast the normal turns across the pixel, so a
@@ -4564,7 +4568,7 @@ if (mode.x > 1.5) {
         float nh = max(dot(n, h), 0.0);
         float vh = max(dot(v, h), 0.0);
         float k = pow(1.0 - vh, 5.0);
-        float3 fresnel = f0 + (float3(1.0) - f0) * k;
+        float3 fresnel = f0 + (float3(f90) - f0) * k;
         float spec = ggx(nh, a2) * smith(nv, nl, a2);
         float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
         color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow));
@@ -4646,7 +4650,7 @@ if (mode.x > 1.5) {
                         }
                     }
                 }
-                color = color + lit_by(n, v, ll, f0, albedo, a2, nv) * (lc.xyz * (falloff * cone * shade));
+                color = color + lit_by(n, v, ll, f0, f90, albedo, a2, nv) * (lc.xyz * (falloff * cone * shade));
             }
         }
     }
@@ -4675,7 +4679,7 @@ if (mode.x > 1.5) {
     float spec_occ = clamp(pow(nv + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
     color = color + albedo * irradiance * (occlusion * ambient.x)
         + albedo * screen.yzw * occ_params.w
-        + prefiltered * (f0 * ab.x + ab.y) * (spec_occ * ambient.y) + emissive;
+        + prefiltered * (f0 * ab.x + ab.y * f90) * (spec_occ * ambient.y) + emissive;
     c = color * camera.w;
     if (ambient.w < 0.5) {
         c = tonemap(c);
@@ -4720,8 +4724,6 @@ const SCENE_LIT_FRAGMENT_BODY: &str = "\
 float4 mode = float4(material.mode);
 uint bits = uint(mode.w);
 float3 n_geom = normalize(in.normal);
-float3 n_dx = dfdx(n_geom);
-float3 n_dy = dfdy(n_geom);
 float4 base = float4(material.base_color);
 float tint_a = in.color.a;
 base = float4(base.xyz * (in.color.xyz / tint_a), base.w * tint_a);
@@ -4741,26 +4743,36 @@ float metallic = clamp(params.x, 0.0, 1.0);
 float roughness = clamp(params.y, 0.045, 1.0);
 float3 emissive = float4(material.emissive).xyz;
 
-float3 f0 = float3(0.04) + (c - float3(0.04)) * metallic;
+// A turned-down specular dims a dielectric's reflection, at every angle; a
+// metal's stays. A dielectric that reflects none is lit by its diffuse
+// alone, without the specular's sums: the material is the draw's, so the
+// branch is uniform and its derivatives may be taken inside.
+float specular = 1.0 - float4(material.emissive).w;
 float3 albedo = c * (1.0 - metallic);
-float alpha = roughness * roughness;
-float variance = 0.15 * (dot(n_dx, n_dx) + dot(n_dy, n_dy));
-float a2 = clamp(alpha * alpha + min(2.0 * variance, 0.2), 0.0, 1.0);
-float nv = max(dot(n, v), 0.0001);
-
 float4 light_dir = float4(u.light_dir);
 float3 l = light_dir.xyz;
 float nl = max(dot(n, l), 0.0);
-float3 color = float3(0.0);
-if (nl > 0.0) {
-    float3 h = normalize(l + v);
-    float nh = max(dot(n, h), 0.0);
-    float vh = max(dot(v, h), 0.0);
-    float k = pow(1.0 - vh, 5.0);
-    float3 fresnel = f0 + (float3(1.0) - f0) * k;
-    float spec = ggx(nh, a2) * smith(nv, nl, a2);
-    float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
-    color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl));
+float3 color = albedo * (float4(u.light_color).xyz * (light_dir.w * nl));
+if (specular > 0.0 || metallic > 0.0) {
+    float3 n_dx = dfdx(n_geom);
+    float3 n_dy = dfdy(n_geom);
+    float3 f0 = float3(0.04 * specular) + (c - float3(0.04 * specular)) * metallic;
+    float f90 = specular + (1.0 - specular) * metallic;
+    float alpha = roughness * roughness;
+    float variance = 0.15 * (dot(n_dx, n_dx) + dot(n_dy, n_dy));
+    float a2 = clamp(alpha * alpha + min(2.0 * variance, 0.2), 0.0, 1.0);
+    float nv = max(dot(n, v), 0.0001);
+    color = float3(0.0);
+    if (nl > 0.0) {
+        float3 h = normalize(l + v);
+        float nh = max(dot(n, h), 0.0);
+        float vh = max(dot(v, h), 0.0);
+        float k = pow(1.0 - vh, 5.0);
+        float3 fresnel = f0 + (float3(f90) - f0) * k;
+        float spec = ggx(nh, a2) * smith(nv, nl, a2);
+        float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
+        color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl));
+    }
 }
 
 float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z

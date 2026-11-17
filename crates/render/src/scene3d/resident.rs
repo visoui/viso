@@ -473,7 +473,12 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
     }
     MaterialUniforms {
         base_color: m.base_color,
-        emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
+        emissive: [
+            m.emissive[0],
+            m.emissive[1],
+            m.emissive[2],
+            1.0 - m.specular.clamp(0.0, 1.0),
+        ],
         params: [
             m.metallic,
             m.roughness,

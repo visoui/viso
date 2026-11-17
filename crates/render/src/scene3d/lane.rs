@@ -1762,7 +1762,7 @@ impl SceneLane {
                 material.emissive[0],
                 material.emissive[1],
                 material.emissive[2],
-                0.0,
+                1.0 - material.specular.clamp(0.0, 1.0),
             ],
             params: [material.metallic, material.roughness, 1.0, 1.0],
             mode: [
@@ -1834,12 +1834,14 @@ impl SceneLane {
         sprite.mode[1] = Alpha::Blend as u8 as f32;
         let mut baked = lit;
         baked.mode[3] = MATERIAL_VERTEX_OCCLUSION as f32;
+        let matte = Self::uniforms_of(&Material::MATTE);
         let sampler = SamplerDesc::LINEAR_CLAMP;
         for (id, uniforms) in [
             (MaterialId::LIT, lit),
             (MaterialId::UNLIT, unlit),
             (MaterialId::SPRITE, sprite),
             (MaterialId::BAKED, baked),
+            (MaterialId::MATTE, matte),
         ] {
             let m = self.material_on_device(backend, &uniforms, [None; 5], sampler);
             self.materials[id.index()] = Some(m);

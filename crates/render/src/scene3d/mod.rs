@@ -85,8 +85,12 @@ impl MaterialId {
     /// vertex's baked ambient occlusion: the ambient light is occluded by
     /// it, and the mesh is opaque. Baked ground's.
     pub const BAKED: MaterialId = MaterialId(3);
+    /// A white, matte dielectric lit by the scene's light, without
+    /// specular reflection ([`Material::MATTE`]): the cheapest lit material,
+    /// its color the instance's.
+    pub const MATTE: MaterialId = MaterialId(4);
     /// How many ids the built-ins take.
-    pub(crate) const BUILT_IN: u32 = 4;
+    pub(crate) const BUILT_IN: u32 = 5;
 
     /// The id's dense index.
     #[inline]
@@ -113,6 +117,11 @@ pub struct Material {
     pub double_sided: bool,
     /// Its base color as is, unlit.
     pub unlit: bool,
+    /// How much of a dielectric's specular reflection it keeps, 0 to 1
+    /// (glTF's `KHR_materials_specular` factor): at 0 it reflects neither
+    /// highlight nor environment and is lit by its diffuse alone, and the
+    /// lean program skips the specular's sums. A metal's reflection stays.
+    pub specular: f32,
 }
 
 impl Default for Material {
@@ -126,8 +135,24 @@ impl Default for Material {
             alpha: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
+            specular: 1.0,
         }
     }
+}
+
+impl Material {
+    /// [`MaterialId::MATTE`]'s: white, dielectric, fully rough, without
+    /// specular reflection: diffuse light alone.
+    pub const MATTE: Material = Material {
+        base_color: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        metallic: 0.0,
+        roughness: 1.0,
+        emissive: [0.0; 3],
+        alpha: AlphaMode::Opaque,
+        double_sided: false,
+        unlit: false,
+        specular: 0.0,
+    };
 }
 
 /// A mesh the scene lane draws: a built-in [`Shape`] or an uploaded mesh.
