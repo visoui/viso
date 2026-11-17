@@ -2794,7 +2794,7 @@ impl SceneLane {
             let mut jobs = Vec::with_capacity(slot.cull_jobs.len() * JOB_BYTES);
             for (k, job) in slot.cull_jobs.iter().enumerate() {
                 jobs.extend_from_slice(&job.record(
-                    &frustum.planes,
+                    &frustum.planes(),
                     slot.frame.lag,
                     eye,
                     k as u32,

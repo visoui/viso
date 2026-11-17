@@ -1058,13 +1058,20 @@ pub(crate) fn jitter_view(view_proj: &Mat4, jitter: [f32; 2], allocated: [u32; 2
 }
 
 /// The six planes of a clip volume, each `[a, b, c, d]` with the inside
-/// where `a x + b y + c z + d >= 0`.
+/// where `a x + b y + c z + d >= 0`, held a coefficient to a row so a box is
+/// tested against all six at once. Two lanes past the six hold a plane every
+/// point is inside.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frustum {
-    planes: [[f32; 4]; 6],
+    /// `a`, `b`, `c`, `d` of each plane.
+    planes: [[f32; Frustum::LANES]; 4],
+    /// `|a|`, `|b|`, `|c|` of each plane.
+    reach: [[f32; Frustum::LANES]; 3],
 }
 
 impl Frustum {
+    const LANES: usize = 8;
+
     /// The planes bounding `view_proj`'s clip volume, `-w <= x, y <= w` and
     /// `0 <= z <= w`.
     pub(crate) fn of(view_proj: &Mat4) -> Frustum {
@@ -1073,19 +1080,38 @@ impl Frustum {
         let (x, y, z, w) = (row(0), row(1), row(2), row(3));
         let add = |a: [f32; 4], b: [f32; 4]| core::array::from_fn(|i| a[i] + b[i]);
         let sub = |a: [f32; 4], b: [f32; 4]| core::array::from_fn(|i| a[i] - b[i]);
-        Frustum {
-            planes: [add(w, x), sub(w, x), add(w, y), sub(w, y), z, sub(w, z)],
+        let six: [[f32; 4]; 6] = [add(w, x), sub(w, x), add(w, y), sub(w, y), z, sub(w, z)];
+        let mut planes = [[0.0; Self::LANES]; 4];
+        let mut reach = [[0.0; Self::LANES]; 3];
+        for lane in 0..Self::LANES {
+            let p = six.get(lane).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            for k in 0..4 {
+                planes[k][lane] = p[k];
+            }
+            for k in 0..3 {
+                reach[k][lane] = p[k].abs();
+            }
         }
+        Frustum { planes, reach }
+    }
+
+    /// The six planes, each `[a, b, c, d]`.
+    pub(crate) fn planes(&self) -> [[f32; 4]; 6] {
+        core::array::from_fn(|i| core::array::from_fn(|k| self.planes[k][i]))
     }
 
     /// Whether the box centred at `centre` with half extents `half` reaches
     /// inside.
     #[inline]
     pub(crate) fn sees(&self, centre: [f32; 3], half: [f32; 3]) -> bool {
-        self.planes.iter().all(|p| {
-            let reach = p[0].abs() * half[0] + p[1].abs() * half[1] + p[2].abs() * half[2];
-            p[0] * centre[0] + p[1] * centre[1] + p[2] * centre[2] + p[3] + reach >= 0.0
-        })
+        let [a, b, c, d] = &self.planes;
+        let [ra, rb, rc] = &self.reach;
+        let mut inside = true;
+        for i in 0..Self::LANES {
+            let reach = ra[i] * half[0] + rb[i] * half[1] + rc[i] * half[2];
+            inside &= a[i] * centre[0] + b[i] * centre[1] + c[i] * centre[2] + d[i] + reach >= 0.0;
+        }
+        inside
     }
 }
 
@@ -1130,7 +1156,12 @@ impl Bounds {
     #[inline]
     pub(crate) fn placed(&self, instance: &SceneInstance) -> ([f32; 3], [f32; 3]) {
         let r = &instance.rows;
-        let centre = instance.place(self.centre);
+        // A box about its mesh's origin sits where the instance moves it.
+        let centre = if self.centre == [0.0; 3] {
+            [r[0][3], r[1][3], r[2][3]]
+        } else {
+            instance.place(self.centre)
+        };
         let half = core::array::from_fn(|i| {
             r[i][0].abs() * self.half[0]
                 + r[i][1].abs() * self.half[1]
