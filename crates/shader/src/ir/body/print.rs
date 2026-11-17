@@ -1226,6 +1226,23 @@ impl Printer {
     }
 
     fn builtin(&self, b: Builtin, name: &str, args: &[Expr], ty: Ty, l: &[Local]) -> String {
+        // Metal reads them from helpers the program opens with.
+        if matches!(b, Builtin::PackHalf2 | Builtin::UnpackHalf2) && self.lang != Lang::Msl {
+            let a = self.expr(&args[0], l);
+            return match (self.lang, b) {
+                (Lang::Msl, _) => unreachable!("Metal spells them as called"),
+                (Lang::Wgsl, Builtin::PackHalf2) => format!("pack2x16float({a})"),
+                (Lang::Wgsl, _) => format!("unpack2x16float({a})"),
+                (Lang::Hlsl, Builtin::PackHalf2) => {
+                    format!("(f32tof16(({a}).x) | (f32tof16(({a}).y) << 16u))")
+                }
+                (Lang::Hlsl, _) => {
+                    format!("float2(f16tof32(({a}) & 65535u), f16tof32(({a}) >> 16u))")
+                }
+                (Lang::Glsl, Builtin::PackHalf2) => format!("packHalf2x16({a})"),
+                (Lang::Glsl, _) => format!("unpackHalf2x16({a})"),
+            };
+        }
         let spelled = match (self.lang, b) {
             (Lang::Msl, _) => name,
             (Lang::Wgsl, Builtin::Fabs) => "abs",
@@ -1347,18 +1364,17 @@ mod tests {
 
     #[test]
     fn wgsl_lowers_declarations_ternaries_and_swizzle_stores() {
-        let src =
-            "float4 c = in.color;\nfloat k = in.radius > 0.0 ? 1.0 : 0.0;\nc.rgb *= k;\nreturn c;";
+        let src = "float4 c = in.position;\nfloat k = in.radius > 0.0 ? 1.0 : 0.0;\nc.rgb *= k;\nreturn c;";
         assert_eq!(
             print(Lang::Wgsl, &quad_ir(), src),
-            "var c: vec4<f32> = vin.color;\n\
+            "var c: vec4<f32> = vin.position;\n\
              let k: f32 = select(0.0, 1.0, vin.radius > 0.0);\n\
              c = vec4<f32>(c.rgb * k, c.w);\n\
              return c;\n"
         );
         assert_eq!(
             print(Lang::Hlsl, &quad_ir(), src),
-            "float4 c = vin.color;\n\
+            "float4 c = vin.position;\n\
              float k = vin.radius > 0.0 ? 1.0 : 0.0;\n\
              c.rgb *= k;\n\
              return c;\n"
@@ -1367,7 +1383,7 @@ mod tests {
 
     #[test]
     fn broadcasts_and_builtin_spellings() {
-        let src = "float4 c = in.color;\nfloat4 d = clamp(c, 0.0, 1.0);\nfloat3 m = mix(c.rgb, d.rgb, 0.5);\nreturn float4(fract(m) + sign(m), 1.0);";
+        let src = "float4 c = in.position;\nfloat4 d = clamp(c, 0.0, 1.0);\nfloat3 m = mix(c.rgb, d.rgb, 0.5);\nreturn float4(fract(m) + sign(m), 1.0);";
         let wgsl = print(Lang::Wgsl, &quad_ir(), src);
         assert!(
             wgsl.contains("clamp(c, vec4<f32>(0.0), vec4<f32>(1.0))"),

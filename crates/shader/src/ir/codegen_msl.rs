@@ -53,6 +53,12 @@ pub fn emit_msl(ir: &ShaderIr) -> String {
     out.push('\n');
     out.push_str("#include <metal_stdlib>\n");
     out.push_str("using namespace metal;\n\n");
+    let packs = [ir.vertex_body, ir.helpers, ir.fragment_body]
+        .iter()
+        .any(|b| b.contains("pack_half2("));
+    if packs {
+        out.push_str(HALF_PACKING);
+    }
 
     emit_attr_struct(&mut out, ir);
     out.push('\n');
@@ -74,6 +80,18 @@ pub fn emit_msl(ir: &ShaderIr) -> String {
 
     out
 }
+
+/// The body language's half-float packing, which Metal spells as casts.
+const HALF_PACKING: &str = "\
+static inline uint pack_half2(float2 v) {
+    return as_type<uint>(half2(v));
+}
+
+static inline float2 unpack_half2(uint w) {
+    return float2(as_type<half2>(w));
+}
+
+";
 
 /// `struct InstanceIn { ... };` / `struct VertexIn { ... };` — the attribute
 /// struct, one `packed_*`/scalar field per IR attribute in declaration order.

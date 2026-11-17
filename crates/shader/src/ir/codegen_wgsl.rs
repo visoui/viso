@@ -266,7 +266,8 @@ mod tests {
     fn every_builtin_is_valid_web_wgsl() {
         for ir in every_ir() {
             let src = emit_wgsl(&ir, WgslTarget::Web).unwrap();
-            validate(&src, naga::valid::Capabilities::empty());
+            // Half-float packing is core WGSL; naga asks for it by name.
+            validate(&src, naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32);
         }
     }
 
@@ -274,7 +275,11 @@ mod tests {
     fn every_builtin_is_valid_native_wgsl() {
         for ir in every_ir() {
             let src = emit_wgsl(&ir, WgslTarget::Native).unwrap();
-            validate(&src, naga::valid::Capabilities::IMMEDIATES);
+            validate(
+                &src,
+                naga::valid::Capabilities::IMMEDIATES
+                    | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+            );
         }
     }
 

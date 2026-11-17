@@ -364,8 +364,12 @@ pub fn quad_ir() -> ShaderIr {
         ),
         Varying::new("radius", IrType::F32, " [[flat]]", ""),
         Varying::new("border_width", IrType::F32, " [[flat]]", ""),
-        Varying::new("color", IrType::F32X4, " [[flat]]", ""),
-        Varying::new("border_color", IrType::F32X4, " [[flat]]", ""),
+        Varying::new(
+            "colors",
+            IrType::U32X4,
+            " [[flat]]",
+            "fill then border, half floats two a word",
+        ),
         Varying::new(
             "clip_at",
             IrType::F32X2,
@@ -2140,8 +2144,12 @@ out.local = pixel - (pos + size * 0.5);
 out.half_size = size * 0.5;
 out.radius = inst.radius;
 out.border_width = inst.border_width;
-out.color = float4(inst.color);
-out.border_color = float4(inst.border_color);
+// The colors in half floats: what the tiler stores for each corner is
+// what it spends, and a byte-deep target cannot tell them from floats.
+float4 fill_color = float4(inst.color);
+float4 edge_color = float4(inst.border_color);
+out.colors = uint4(pack_half2(fill_color.xy), pack_half2(fill_color.zw),
+                   pack_half2(edge_color.xy), pack_half2(edge_color.zw));
 out.clip_at = at;
 return out;";
 
@@ -2180,12 +2188,14 @@ float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
 
 // Fill, premultiplied: a band the border's width inside the edge takes the
 // border over the fill (both premultiplied source-over), the rest the fill.
-float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
+float4 color = float4(unpack_half2(in.colors.x), unpack_half2(in.colors.y));
+float4 fill = float4(color.rgb * color.a, color.a);
 float4 src = fill * fill_cov;
 if (in.border_width > 0.0) {
     float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
-    float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
-    src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
+    float4 border_color = float4(unpack_half2(in.colors.z), unpack_half2(in.colors.w));
+    float4 border = float4(border_color.rgb * border_color.a, border_color.a);
+    src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 

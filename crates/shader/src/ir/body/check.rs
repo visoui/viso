@@ -103,6 +103,11 @@ pub enum Builtin {
     Reflect,
     /// `gradient2d(dx, dy)`: a sample's texture-coordinate derivatives.
     Gradient2d,
+    /// `pack_half2(v)`: a `float2` as two half floats in one `uint`, `x` in
+    /// the low half.
+    PackHalf2,
+    /// `unpack_half2(w)`: the two half floats `pack_half2` put in `w`.
+    UnpackHalf2,
 }
 
 impl Builtin {
@@ -141,6 +146,8 @@ impl Builtin {
             "tan" => Builtin::Tan,
             "reflect" => Builtin::Reflect,
             "gradient2d" => Builtin::Gradient2d,
+            "pack_half2" => Builtin::PackHalf2,
+            "unpack_half2" => Builtin::UnpackHalf2,
             _ => return None,
         })
     }
@@ -1244,6 +1251,8 @@ impl Cx<'_> {
                 [a],
             ) => float(*a),
             (Builtin::Reflect, [a @ Ty::Vector(Scalar::F32, _), b]) if a == b => Some(*a),
+            (Builtin::PackHalf2, [Ty::Vector(Scalar::F32, 2)]) => Some(Ty::Scalar(Scalar::U32)),
+            (Builtin::UnpackHalf2, [Ty::Scalar(Scalar::U32)]) => Some(Ty::Vector(Scalar::F32, 2)),
             (Builtin::Gradient2d, [a, b])
                 if *a == Ty::Vector(Scalar::F32, 2) && *b == Ty::Vector(Scalar::F32, 2) =>
             {
@@ -1332,7 +1341,7 @@ mod tests {
     fn types_and_mutation_are_filled() {
         let f = frag(
             &quad_ir(),
-            "float4 c = in.color;\nc.rgb = c.rgb * 0.5;\nfloat k = clamp(1, 0.0, 1.0);\nreturn clamp(c, 0.0, k);",
+            "float4 c = in.position;\nc.rgb = c.rgb * 0.5;\nfloat k = clamp(1, 0.0, 1.0);\nreturn clamp(c, 0.0, k);",
         )
         .unwrap();
         assert!(f.locals[0].mutated);
@@ -1373,7 +1382,10 @@ mod tests {
         );
         assert_eq!(code(&ir, "in.radius = 1.0;\nreturn float4(0.0);"), "S0320");
         assert_eq!(
-            code(&ir, "float4 c = in.color;\nc.rb = float2(0.0);\nreturn c;"),
+            code(
+                &ir,
+                "float4 c = in.position;\nc.rb = float2(0.0);\nreturn c;"
+            ),
             "S0321"
         );
         assert_eq!(code(&ir, "float x = in.nope;\nreturn float4(x);"), "S0306");

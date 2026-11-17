@@ -203,7 +203,9 @@ mod tests {
         let module = naga::front::wgsl::parse_str(&src).unwrap();
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::IMMEDIATES,
+            // Half-float packing is core WGSL; naga asks for it by name.
+            naga::valid::Capabilities::IMMEDIATES
+                | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
         )
         .validate(&module)
         .unwrap();
