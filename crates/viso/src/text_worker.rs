@@ -18,7 +18,7 @@
 //! it, hands the face over, and lays the paragraph out again.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -685,7 +685,7 @@ impl WorkerState {
     }
 
     /// Apply control messages at once and queue jobs by priority.
-    fn accept(&mut self, batch: Vec<ToWorker>, out: &Sender<FromWorker>) {
+    fn accept(&mut self, batch: Vec<ToWorker>, out: &mut Outbox) {
         for message in batch {
             match message {
                 ToWorker::Face { face, data, baked } => {
@@ -708,7 +708,7 @@ impl WorkerState {
                 ToWorker::DropSlot(slot) => {
                     self.paragraphs.remove(&slot);
                     if self.layouts.remove(&slot).is_some() {
-                        let _ = out.send(FromWorker::Cancelled(1));
+                        out.push(FromWorker::Cancelled(1));
                     }
                 }
                 ToWorker::ShedCold => {
@@ -726,7 +726,7 @@ impl WorkerState {
                     // the first of the two queued jobs runs the newer one and
                     // the second finds nothing, so the older never replies.
                     if self.layouts.insert(job.slot, job).is_some() {
-                        let _ = out.send(FromWorker::Cancelled(1));
+                        out.push(FromWorker::Cancelled(1));
                     }
                 }
                 ToWorker::Raster { id, keys } => {
@@ -750,11 +750,11 @@ impl WorkerState {
     }
 
     /// Run the most urgent pending job; `false` when nothing is pending.
-    fn run_next(&mut self, out: &Sender<FromWorker>) -> bool {
+    fn run_next(&mut self, out: &mut Outbox) -> bool {
         let Some(job) = self.work.take_next() else {
             #[cfg(test)]
             for _ in 0..std::mem::take(&mut self.flushes) {
-                let _ = out.send(FromWorker::Flushed);
+                out.push(FromWorker::Flushed);
             }
             return false;
         };
@@ -775,7 +775,7 @@ impl WorkerState {
             },
             JobKind::PrewarmChar { .. } => return true,
         };
-        let _ = out.send(reply);
+        out.push(reply);
         true
     }
 
@@ -1220,9 +1220,11 @@ fn apply_text(paragraph: &mut Paragraph, text: &str) {
 /// or — where no thread can be spawned — the same state run inline on send.
 pub(crate) struct TextWorker {
     to: Option<Sender<Vec<ToWorker>>>,
-    from: Receiver<FromWorker>,
+    from: Receiver<Vec<FromWorker>>,
+    /// Replies of a batch already taken off the channel, oldest first.
+    received: VecDeque<FromWorker>,
     thread: Option<JoinHandle<()>>,
-    inline: Option<(Box<WorkerState>, Sender<FromWorker>)>,
+    inline: Option<(Box<WorkerState>, Outbox)>,
 }
 
 impl std::fmt::Debug for TextWorker {
@@ -1249,21 +1251,32 @@ impl TextWorker {
             let outbox = outbox.clone();
             thread::Builder::new()
                 .name("viso-text".into())
-                .spawn(move || run(WorkerState::new(span_budget_bytes), &inbox, &outbox))
+                .spawn(move || {
+                    run(
+                        WorkerState::new(span_budget_bytes),
+                        &inbox,
+                        Outbox::new(outbox),
+                    )
+                })
                 .ok()
         };
         match spawned {
             Some(thread) => Self {
                 to: Some(to),
                 from,
+                received: VecDeque::new(),
                 thread: Some(thread),
                 inline: None,
             },
             None => Self {
                 to: None,
                 from,
+                received: VecDeque::new(),
                 thread: None,
-                inline: Some((Box::new(WorkerState::new(span_budget_bytes)), outbox)),
+                inline: Some((
+                    Box::new(WorkerState::new(span_budget_bytes)),
+                    Outbox::new(outbox),
+                )),
             },
         }
     }
@@ -1278,6 +1291,7 @@ impl TextWorker {
             if cfg!(feature = "headless") {
                 while state.run_next(out) {}
             }
+            out.flush();
         }
     }
 
@@ -1298,29 +1312,42 @@ impl TextWorker {
                 break;
             }
         }
+        out.flush();
     }
 
     /// The next reply, if one is ready; never blocks. `Err(Disconnected)`
     /// means the worker is gone.
-    pub(crate) fn try_recv(&self) -> Result<FromWorker, TryRecvError> {
-        self.from.try_recv()
+    pub(crate) fn try_recv(&mut self) -> Result<FromWorker, TryRecvError> {
+        if let Some(reply) = self.received.pop_front() {
+            return Ok(reply);
+        }
+        self.received.extend(self.from.try_recv()?);
+        self.received.pop_front().ok_or(TryRecvError::Empty)
     }
 
     /// Block for the next reply until `deadline`; `None` past it, or with
     /// the worker gone.
-    pub(crate) fn recv_until(&self, deadline: viso_platform::Instant) -> Option<FromWorker> {
-        let left = deadline.saturating_duration_since(viso_platform::Instant::now());
-        if left.is_zero() {
-            return self.from.try_recv().ok();
+    pub(crate) fn recv_until(&mut self, deadline: viso_platform::Instant) -> Option<FromWorker> {
+        while self.received.is_empty() {
+            let left = deadline.saturating_duration_since(viso_platform::Instant::now());
+            let batch = if left.is_zero() {
+                self.from.try_recv().ok()
+            } else {
+                self.from.recv_timeout(left).ok()
+            };
+            self.received.extend(batch?);
         }
-        self.from.recv_timeout(left).ok()
+        self.received.pop_front()
     }
 
     /// Block for the next reply.
     #[cfg(test)]
     pub(crate) fn recv(&mut self) -> Option<FromWorker> {
         self.run_inline(Duration::MAX);
-        self.from.recv().ok()
+        while self.received.is_empty() {
+            self.received.extend(self.from.recv().ok()?);
+        }
+        self.received.pop_front()
     }
 }
 
@@ -1333,23 +1360,74 @@ impl Drop for TextWorker {
     }
 }
 
+/// Replies the worker has made and not yet sent: they go to the main thread
+/// a batch at a time, so a frame of many small layouts wakes it a few times
+/// rather than once per layout.
+pub(crate) struct Outbox {
+    to: Sender<Vec<FromWorker>>,
+    pending: Vec<FromWorker>,
+    /// When the oldest pending reply was made.
+    since: viso_platform::Instant,
+}
+
+impl Outbox {
+    /// Replies a batch holds before it goes, however busy the worker is.
+    const BATCH: usize = 64;
+    /// How long the oldest reply waits for a batch to fill.
+    const WAIT: Duration = Duration::from_micros(500);
+
+    fn new(to: Sender<Vec<FromWorker>>) -> Self {
+        Self {
+            to,
+            pending: Vec::new(),
+            since: viso_platform::Instant::now(),
+        }
+    }
+
+    fn push(&mut self, reply: FromWorker) {
+        if self.pending.is_empty() {
+            self.since = viso_platform::Instant::now();
+        }
+        self.pending.push(reply);
+    }
+
+    /// Send the pending replies when the batch is full or its oldest reply
+    /// has waited long enough.
+    fn flush_due(&mut self) {
+        if self.pending.len() >= Self::BATCH
+            || (!self.pending.is_empty() && self.since.elapsed() >= Self::WAIT)
+        {
+            self.flush();
+        }
+    }
+
+    /// Send every pending reply.
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            let _ = self.to.send(std::mem::take(&mut self.pending));
+        }
+    }
+}
+
 /// The worker loop: take every batch already sent, run one job, and repeat;
-/// sleep on the channel only when nothing is pending. Ends when the main
-/// thread drops its sender.
-fn run(mut state: WorkerState, inbox: &Receiver<Vec<ToWorker>>, out: &Sender<FromWorker>) {
+/// send what replies are pending and sleep on the channel only when nothing
+/// is. Ends when the main thread drops its sender.
+fn run(mut state: WorkerState, inbox: &Receiver<Vec<ToWorker>>, mut out: Outbox) {
     loop {
         loop {
             match inbox.try_recv() {
-                Ok(batch) => state.accept(batch, out),
+                Ok(batch) => state.accept(batch, &mut out),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        if state.run_next(out) {
+        if state.run_next(&mut out) {
+            out.flush_due();
             continue;
         }
+        out.flush();
         match inbox.recv() {
-            Ok(batch) => state.accept(batch, out),
+            Ok(batch) => state.accept(batch, &mut out),
             Err(_) => return,
         }
     }

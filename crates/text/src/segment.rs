@@ -70,11 +70,7 @@ impl<'a> Segmenter<'a> {
     /// These are the caret stops: a caret may sit at any of these offsets and
     /// never between them.
     pub fn grapheme_boundaries(&self) -> impl Iterator<Item = TextOffset> + '_ {
-        std::iter::once(TextOffset(0)).chain(
-            self.text
-                .grapheme_indices(true)
-                .map(|(offset, cluster)| TextOffset(offset + cluster.len())),
-        )
+        std::iter::once(TextOffset(0)).chain(cluster_ends(self.text, 0))
     }
 
     /// Every UAX#29 word boundary, in order, including the leading `0` and the
@@ -141,11 +137,28 @@ impl<'a> Segmenter<'a> {
     ) -> impl Iterator<Item = TextOffset> + '_ {
         let base = checkpoint.0.0.min(self.text.len());
         let tail = &self.text[base..];
-        std::iter::once(TextOffset(base)).chain(
-            tail.grapheme_indices(true)
-                .map(move |(offset, cluster)| TextOffset(base + offset + cluster.len())),
-        )
+        std::iter::once(TextOffset(base)).chain(cluster_ends(tail, base))
     }
+}
+
+/// The end of every grapheme cluster of `text`, shifted by `base`. ASCII
+/// text takes no table walk: every byte is a cluster but a CR before an LF,
+/// the one rule (GB3) that joins two ASCII characters.
+fn cluster_ends(text: &str, base: usize) -> impl Iterator<Item = TextOffset> + '_ {
+    let bytes = text.as_bytes();
+    let ascii = text.is_ascii();
+    let fast = ascii.then(|| {
+        (1..=bytes.len())
+            .filter(move |&end| !(bytes[end - 1] == b'\r' && bytes.get(end) == Some(&b'\n')))
+            .map(move |end| TextOffset(base + end))
+    });
+    let unicode = (!ascii).then(|| {
+        text.grapheme_indices(true)
+            .map(move |(offset, cluster)| TextOffset(base + offset + cluster.len()))
+    });
+    fast.into_iter()
+        .flatten()
+        .chain(unicode.into_iter().flatten())
 }
 
 #[cfg(test)]
@@ -198,6 +211,25 @@ mod tests {
             );
         }
         assert!(cases > 700, "corpus should carry the full sample set");
+    }
+
+    #[test]
+    fn ascii_boundaries_match_the_tables() {
+        // Every pair of ASCII characters, and CR/LF runs, against the tables.
+        let mut texts: Vec<String> = (0u8..128)
+            .flat_map(|a| (0u8..128).map(move |b| String::from_utf8(vec![a, b, b'x']).unwrap()))
+            .collect();
+        texts.extend(["", "\r\n", "\r\r\n\n", "a\r\nb\n\r"].map(String::from));
+        for text in &texts {
+            let tables: Vec<TextOffset> = std::iter::once(TextOffset(0))
+                .chain(
+                    text.grapheme_indices(true)
+                        .map(|(offset, cluster)| TextOffset(offset + cluster.len())),
+                )
+                .collect();
+            let got: Vec<TextOffset> = Segmenter::new(text).grapheme_boundaries().collect();
+            assert_eq!(got, tables, "{:?}", text.as_bytes());
+        }
     }
 
     #[test]
