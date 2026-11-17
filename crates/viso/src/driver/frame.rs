@@ -1280,13 +1280,6 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
             }
         }
-        #[cfg(all(
-            feature = "frame-log",
-            not(any(feature = "hot-reload", feature = "headless"))
-        ))]
-        if phase == FramePhase::CollectInput {
-            crate::profile::frame_mark();
-        }
         let _span = match phase {
             FramePhase::FlushStateTransactions => Some(crate::profile::time(Span::Flush)),
             FramePhase::UpdateSemantics => Some(crate::profile::time(Span::Semantics)),
@@ -2162,11 +2155,6 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                                 self.profiler.count(count, value);
                             }
                         }
-                        #[cfg(all(
-                            feature = "frame-log",
-                            not(any(feature = "hot-reload", feature = "headless"))
-                        ))]
-                        crate::profile::frame_stats(&gpu.renderer.frame_stats());
                         #[cfg(feature = "headless")]
                         crate::__test_support::FRAME_PROBE.with(|probe| {
                             if !ws.hidden

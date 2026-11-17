@@ -87,10 +87,6 @@ dates = ["viso-behavior/dates"]
 # runs the Rust its behavior compiles to and no interpreter links: a release
 # artifact carries it only when the app asks for it, to load views as bytes.
 vm = ["viso-view/vm", "viso-dom?/vm"]
-# Each frame's spans (input, flush, text, layout, style, paint, semantics,
-# upload, submit) timed on the UI thread and written to stderr as averages
-# every 120 frames: profiling a release build. Off, the spans compile away.
-frame-log = []
 # The development session: every `view!` mount is recorded and reported to
 # `viso run`, and each edit the host accepts commits as one hot reload
 # transaction.
