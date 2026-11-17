@@ -226,7 +226,7 @@ pub fn test_glyphs(origin: [f32; 2], font_size: f32) -> TestGlyphs {
         let baseline_y = origin[1] + ascent + line_index as f32 * line_height;
         let Some(run) = shaper.shape_run(
             viso_text::FontFaceId(0),
-            TEST_FONT,
+            &std::sync::Arc::<[u8]>::from(TEST_FONT),
             0,
             &viso_text::Variations::DEFAULT,
             line,

@@ -57,7 +57,7 @@ fn glyph_id() -> viso_text::GlyphId {
     let run = shaper
         .shape_run(
             FontFaceId(0),
-            FONT,
+            &std::sync::Arc::<[u8]>::from(FONT),
             0,
             &viso_text::Variations::DEFAULT,
             GLYPH,

@@ -118,7 +118,7 @@ mod tests {
                 shaper
                     .shape_run(
                         FontFaceId(0),
-                        DEJAVU,
+                        &std::sync::Arc::<[u8]>::from(DEJAVU),
                         0,
                         &crate::Variations::DEFAULT,
                         sub,

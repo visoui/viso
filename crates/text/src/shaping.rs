@@ -10,10 +10,11 @@
 //! The shaper consumes a face it is handed — owned sfnt bytes plus a face index
 //! — and produces positioned glyphs. It does not resolve faces, does not run
 //! fallback, and does not own the Face Cache: those are separate lifecycles.
-//! Reconstructing a memoized parsed face from a [`FontFaceId`] is the Face
-//! Cache's job; here a [`rustybuzz::Face`] is built from the bytes for the run
-//! and dropped after. The reusable Unicode buffer is retained across calls so a
-//! steady stream of runs does not reallocate it.
+//! The shaper keeps the few faces it shapes with parsed, each with the shape
+//! plans built on it (one per direction, script and language), so a stream of
+//! runs in one face parses it and compiles its OpenType features once, not per
+//! run. The reusable Unicode buffer is retained across calls so a steady
+//! stream of runs does not reallocate it.
 //!
 //! # Positions are in font design units per em
 //!
@@ -40,6 +41,8 @@
 //! safe. The actual worker reshape orchestration (the reshape-and-fit flow)
 //! belongs to the paragraph layer, not here; this layer only supplies the
 //! metadata and the boundary queries it reads.
+
+use std::sync::Arc;
 
 use crate::FontFaceId;
 use crate::ligature_caret;
@@ -206,19 +209,145 @@ pub enum Direction {
     RightToLeft,
 }
 
+/// How many parsed faces a [`Shaper`] keeps: the faces a worker shapes with
+/// at once (a family's styles and its fallbacks).
+const PARSED_FACES: usize = 16;
+
+/// A shape plan and what it was built for.
+struct Plan {
+    direction: rustybuzz::Direction,
+    script: rustybuzz::Script,
+    language: Option<rustybuzz::Language>,
+    plan: rustybuzz::ShapePlan,
+}
+
+/// A face parsed once, at its variation instance, and the plans built on it.
+struct ParsedFace {
+    // `plans` and `face` read `bytes`: declared first, they are dropped first.
+    plans: Vec<Plan>,
+    face: rustybuzz::Face<'static>,
+    bytes: Arc<[u8]>,
+    id: FontFaceId,
+    index: u32,
+    variations: Variations,
+}
+
+impl ParsedFace {
+    fn parse(
+        id: FontFaceId,
+        bytes: &Arc<[u8]>,
+        index: u32,
+        variations: &Variations,
+    ) -> Option<Self> {
+        let bytes = Arc::clone(bytes);
+        // SAFETY: the slice is the allocation `bytes` holds, which neither
+        // moves nor is freed while this `ParsedFace` keeps the `Arc`; `face`
+        // and `plans`, the only borrowers, are dropped before it (field
+        // order), and the `'static` never leaves this type.
+        let sfnt: &'static [u8] = unsafe { &*Arc::as_ptr(&bytes) };
+        let mut face = rustybuzz::Face::from_slice(sfnt, index)?;
+        variations.apply_shaping(&mut face);
+        Some(ParsedFace {
+            plans: Vec::new(),
+            face,
+            bytes,
+            id,
+            index,
+            variations: *variations,
+        })
+    }
+
+    fn is(&self, id: FontFaceId, bytes: &Arc<[u8]>, index: u32, variations: &Variations) -> bool {
+        self.id == id
+            && self.index == index
+            && Arc::ptr_eq(&self.bytes, bytes)
+            && self.variations == *variations
+    }
+
+    /// The index in `plans` of the plan for a buffer whose segment
+    /// properties are set.
+    fn plan(&mut self, buffer: &rustybuzz::UnicodeBuffer) -> usize {
+        let (direction, script, language) =
+            (buffer.direction(), buffer.script(), buffer.language());
+        match self
+            .plans
+            .iter()
+            .position(|p| p.direction == direction && p.script == script && p.language == language)
+        {
+            Some(at) => at,
+            None => {
+                // No explicit OpenType feature overrides; the shaper
+                // applies the face's default feature set.
+                let plan = rustybuzz::ShapePlan::new(
+                    &self.face,
+                    direction,
+                    Some(script),
+                    language.as_ref(),
+                    &[],
+                );
+                self.plans.push(Plan {
+                    direction,
+                    script,
+                    language,
+                    plan,
+                });
+                self.plans.len() - 1
+            }
+        }
+    }
+}
+
 /// The shaper over resolved faces.
 ///
-/// It retains a reusable [`rustybuzz::UnicodeBuffer`] so that shaping a stream
-/// of runs does not reallocate the buffer per call. The buffer is taken for a
-/// shape and handed back by clearing the resulting glyph buffer.
-#[derive(Debug, Default)]
+/// It keeps the faces it shapes with parsed, with their shape plans (up to
+/// [`PARSED_FACES`], the least recently used dropped first), and a reusable
+/// [`rustybuzz::UnicodeBuffer`] so that shaping a stream of runs neither
+/// reparses a face nor reallocates the buffer per call. The buffer is taken
+/// for a shape and handed back by clearing the resulting glyph buffer.
+#[derive(Default)]
 pub struct Shaper {
     /// Reused across `shape_run` calls: taken on entry, restored on exit.
     reusable_buffer: Option<rustybuzz::UnicodeBuffer>,
+    /// The parsed faces, the most recently used first.
+    faces: Vec<ParsedFace>,
+}
+
+/// The parsed `id` in `faces`, parsed first if it is not kept, moved to the
+/// front.
+fn parsed<'a>(
+    faces: &'a mut Vec<ParsedFace>,
+    id: FontFaceId,
+    bytes: &Arc<[u8]>,
+    index: u32,
+    variations: &Variations,
+) -> Option<&'a mut ParsedFace> {
+    match faces
+        .iter()
+        .position(|f| f.is(id, bytes, index, variations))
+    {
+        Some(0) => {}
+        Some(at) => faces[..=at].rotate_right(1),
+        None => {
+            let parsed = ParsedFace::parse(id, bytes, index, variations)?;
+            if faces.len() == PARSED_FACES {
+                faces.pop();
+            }
+            faces.insert(0, parsed);
+        }
+    }
+    faces.first_mut()
+}
+
+impl std::fmt::Debug for Shaper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shaper")
+            .field("parsed_faces", &self.faces.len())
+            .finish()
+    }
 }
 
 impl Shaper {
-    /// A shaper with no retained buffer yet.
+    /// A shaper with no retained buffer or parsed face yet.
     pub fn new() -> Self {
         Self::default()
     }
@@ -236,26 +365,28 @@ impl Shaper {
     pub fn shape_run(
         &mut self,
         face: FontFaceId,
-        sfnt: &[u8],
+        sfnt: &Arc<[u8]>,
         index: u32,
         variations: &Variations,
         text: &str,
         dir: Direction,
     ) -> Option<ShapedRun> {
-        let mut rb_face = rustybuzz::Face::from_slice(sfnt, index)?;
-        variations.apply_shaping(&mut rb_face);
-        let units_per_em = rb_face.units_per_em() as f32;
-
         let mut buffer = self.reusable_buffer.take().unwrap_or_default();
+        let Some(parsed) = parsed(&mut self.faces, face, sfnt, index, variations) else {
+            self.reusable_buffer = Some(buffer);
+            return None;
+        };
+        let units_per_em = parsed.face.units_per_em() as f32;
+
         buffer.set_direction(match dir {
             Direction::LeftToRight => rustybuzz::Direction::LeftToRight,
             Direction::RightToLeft => rustybuzz::Direction::RightToLeft,
         });
         buffer.push_str(text);
-
-        // No explicit OpenType feature overrides; the shaper
-        // applies the face's default feature set.
-        let glyph_buffer = rustybuzz::shape(&rb_face, &[], buffer);
+        buffer.guess_segment_properties();
+        let plan = parsed.plan(&buffer);
+        let rb_face = &parsed.face;
+        let glyph_buffer = rustybuzz::shape_with_plan(rb_face, &parsed.plans[plan].plan, buffer);
 
         let infos = glyph_buffer.glyph_infos();
         let positions = glyph_buffer.glyph_positions();
@@ -320,7 +451,7 @@ mod tests {
         shaper
             .shape_run(
                 FontFaceId(0),
-                DEJAVU,
+                &std::sync::Arc::<[u8]>::from(DEJAVU),
                 0,
                 &Variations::DEFAULT,
                 text,
@@ -333,6 +464,61 @@ mod tests {
     /// tolerance (the fixture is 2048 upm, so one unit is ~0.0005 em).
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn a_face_is_parsed_once_and_its_plan_built_once_per_direction() {
+        let bytes = std::sync::Arc::<[u8]>::from(DEJAVU);
+        let mut shaper = Shaper::new();
+        let mut run = |text: &str, dir| {
+            shaper
+                .shape_run(FontFaceId(0), &bytes, 0, &Variations::DEFAULT, text, dir)
+                .expect("fixture parses")
+        };
+        let first = run("Viso", Direction::LeftToRight);
+        let again = run("Viso", Direction::LeftToRight);
+        run("Other words", Direction::LeftToRight);
+        run("Viso", Direction::RightToLeft);
+        assert_eq!(first.glyphs, again.glyphs);
+        assert_eq!(first.glyphs, shape("Viso").glyphs);
+        assert_eq!(shaper.faces.len(), 1);
+        assert_eq!(shaper.faces[0].plans.len(), 2);
+    }
+
+    #[test]
+    fn the_least_recently_used_face_is_dropped_past_the_limit() {
+        let mut shaper = Shaper::new();
+        let faces: Vec<std::sync::Arc<[u8]>> = (0..=PARSED_FACES)
+            .map(|_| std::sync::Arc::<[u8]>::from(DEJAVU))
+            .collect();
+        for (at, bytes) in faces.iter().enumerate() {
+            let id = FontFaceId(at as u32);
+            shaper
+                .shape_run(
+                    id,
+                    bytes,
+                    0,
+                    &Variations::DEFAULT,
+                    "A",
+                    Direction::LeftToRight,
+                )
+                .expect("fixture parses");
+        }
+        assert_eq!(shaper.faces.len(), PARSED_FACES);
+        assert_eq!(shaper.faces[0].id, FontFaceId(PARSED_FACES as u32));
+        assert!(shaper.faces.iter().all(|f| f.id != FontFaceId(0)));
+        // Other bytes under the same id are another face.
+        shaper
+            .shape_run(
+                FontFaceId(PARSED_FACES as u32),
+                &faces[0],
+                0,
+                &Variations::DEFAULT,
+                "A",
+                Direction::LeftToRight,
+            )
+            .expect("fixture parses");
+        assert!(Arc::ptr_eq(&shaper.faces[0].bytes, &faces[0]));
     }
 
     #[test]
@@ -404,7 +590,7 @@ mod tests {
         let first = shaper
             .shape_run(
                 FontFaceId(0),
-                DEJAVU,
+                &std::sync::Arc::<[u8]>::from(DEJAVU),
                 0,
                 &Variations::DEFAULT,
                 "AV",
@@ -415,7 +601,7 @@ mod tests {
         let second = shaper
             .shape_run(
                 FontFaceId(0),
-                DEJAVU,
+                &std::sync::Arc::<[u8]>::from(DEJAVU),
                 0,
                 &Variations::DEFAULT,
                 "AV",
@@ -432,7 +618,7 @@ mod tests {
             shaper
                 .shape_run(
                     FontFaceId(0),
-                    b"not a font",
+                    &std::sync::Arc::<[u8]>::from(&b"not a font"[..]),
                     0,
                     &Variations::DEFAULT,
                     "A",

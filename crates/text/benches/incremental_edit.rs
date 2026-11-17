@@ -44,7 +44,7 @@ fn shape_run(sub: &str, dir: Direction) -> ShapedRun {
     Shaper::new()
         .shape_run(
             FontFaceId(0),
-            DEJAVU,
+            &std::sync::Arc::<[u8]>::from(DEJAVU),
             0,
             &viso_text::Variations::DEFAULT,
             sub,
