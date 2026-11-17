@@ -1790,6 +1790,95 @@ impl MeshStore {
     }
 }
 
+/// One retained [`QuadBatch`](crate::primitive::QuadBatch): its shared
+/// quads, their place, and the revision of what it draws.
+#[derive(Debug, Clone)]
+pub struct QuadBatchEntry {
+    pub quads: Arc<[crate::primitive::Quad]>,
+    pub place: crate::primitive::MeshPlace,
+    /// Bumped whenever the batch draws something else: its damage key, so
+    /// no quad is hashed.
+    pub revision: u64,
+}
+
+/// Dense store of quad batches. Entries persist across frames.
+#[derive(Debug, Default)]
+pub struct QuadBatchStore {
+    entries: Vec<QuadBatchEntry>,
+    cursor: usize,
+    revisions: u64,
+}
+
+impl QuadBatchStore {
+    /// Reset the cursor for a new frame, keeping entries.
+    pub fn begin_frame(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Trim entries the frame did not revisit. Returns whether a trim ran.
+    pub fn finish_frame(&mut self) -> bool {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Diff `batch` against the retained entry at the cursor, or append it.
+    pub fn ingest(&mut self, batch: &crate::primitive::QuadBatch) -> (GeometryId, DirtyPlanes) {
+        let index = self.cursor;
+        self.cursor += 1;
+        if index == self.entries.len() {
+            self.revisions += 1;
+            self.entries.push(QuadBatchEntry {
+                quads: Arc::clone(&batch.quads),
+                place: batch.place,
+                revision: self.revisions,
+            });
+            return (GeometryId::new(index as u32), DirtyPlanes::APPENDED);
+        }
+        let id = GeometryId::new(index as u32);
+        (id, self.set(id, batch))
+    }
+
+    /// Write `batch` over slot `id`; the planes it moved. The same shared
+    /// quads, or equal ones, at the same place move nothing.
+    pub fn set(&mut self, id: GeometryId, batch: &crate::primitive::QuadBatch) -> DirtyPlanes {
+        let entry = &mut self.entries[id.index() as usize];
+        let same_quads = Arc::ptr_eq(&entry.quads, &batch.quads) || entry.quads == batch.quads;
+        if same_quads && entry.place == batch.place {
+            return DirtyPlanes::default();
+        }
+        self.revisions += 1;
+        entry.quads = Arc::clone(&batch.quads);
+        entry.place = batch.place;
+        entry.revision = self.revisions;
+        DirtyPlanes {
+            geometry: true,
+            paint: !same_quads,
+            transform: false,
+            resource: false,
+            appended: false,
+        }
+    }
+
+    /// The entry at `id`, or `None` if out of range.
+    pub fn get(&self, id: GeometryId) -> Option<&QuadBatchEntry> {
+        self.entries.get(id.index() as usize)
+    }
+
+    /// Number of batches this frame.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the store holds no batches.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// A retained clip rect. Identity-separated so a clip change bumps the
 /// clip plane alone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2171,6 +2260,8 @@ pub enum StoreRef {
     Path(PathId),
     /// Slot in the [`MeshStore`].
     Mesh(MeshId),
+    /// Slot in the [`QuadBatchStore`].
+    QuadBatch(GeometryId),
     /// A composite draw emitted when a translucent layer closes: an image draw
     /// sampling offscreen pass `pass`, whose resolved instance is the scene's
     /// composite `slot` so lowering reproduces it. The pass index resolves the
@@ -2208,6 +2299,7 @@ impl std::fmt::Display for StoreRef {
             StoreRef::GlyphRun(_) => write!(f, "glyph-run"),
             StoreRef::Path(_) => write!(f, "path"),
             StoreRef::Mesh(_) => write!(f, "mesh"),
+            StoreRef::QuadBatch(_) => write!(f, "quad-batch"),
             StoreRef::Composite { .. } => write!(f, "composite"),
             StoreRef::BackdropComposite { .. } => write!(f, "backdrop-composite"),
             StoreRef::MaterialComposite { .. } => write!(f, "material-composite"),

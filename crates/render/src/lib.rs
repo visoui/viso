@@ -94,7 +94,7 @@ pub use primitive::{
     GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientStop, ImageDraw, ImageInstance,
     ImageRect, LayerClip, Lens, LineCap, LineJoin, Luminosity, MaterialLane, MaterialLaneNeeds,
     Mesh, MeshPlace, MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathShadow, Point,
-    Primitive, ProgramSlot, ProgramTextures, Quad, QuadInstance, Rect, ResourcePolicy,
+    Primitive, ProgramSlot, ProgramTextures, Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy,
     ResourceRoute, ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw,
     ShadowInstance, ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
     analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,

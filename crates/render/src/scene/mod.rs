@@ -57,7 +57,8 @@ use revision::Revisions;
 use store::{
     AnalyticCapsuleStore, AnalyticEllipseStore, AnalyticLineStore, AnalyticRRectStore,
     AnalyticShadowStore, ClipChainStore, ClipStore, GlyphRunStore, GradientStore, ImageStore,
-    MeshStore, ShaderStore, SolidQuadStore, StoreRef, TransformStore, VectorPathStore,
+    MeshStore, QuadBatchStore, ShaderStore, SolidQuadStore, StoreRef, TransformStore,
+    VectorPathStore,
 };
 
 /// Where an emitted primitive's geometry is routed and how it is offset — the
@@ -141,6 +142,8 @@ pub struct Scene {
     pub paths: VectorPathStore,
     /// Caller-supplied triangle meshes.
     pub meshes: MeshStore,
+    /// Batches of quads drawn as one.
+    pub quad_batches: QuadBatchStore,
     /// Effective clip rects (identity-separated).
     pub clips: ClipStore,
     /// Resolved clip chains: nested clips pre-intersected once into a
@@ -213,6 +216,7 @@ impl Scene {
         self.glyph_runs.begin_frame();
         self.paths.begin_frame();
         self.meshes.begin_frame();
+        self.quad_batches.begin_frame();
         self.clips.begin_frame();
         self.clip_chains.begin_frame();
         self.transforms.begin_frame();

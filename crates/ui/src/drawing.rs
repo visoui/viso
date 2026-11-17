@@ -229,6 +229,11 @@ impl Map {
                 scale: [self.sx, self.sy],
                 offset: [self.ox, self.oy],
             })),
+            // The shared quads, placed: no quad is copied.
+            Primitive::Quads(batch) => Primitive::Quads(batch.clone().placed(MeshPlace {
+                scale: [self.sx, self.sy],
+                offset: [self.ox, self.oy],
+            })),
             _ => return None,
         })
     }
@@ -309,6 +314,14 @@ mod tests {
         )
     }
 
+    impl Drawing {
+        fn paint_one(&self, world: Rect) -> Primitive {
+            let mut out = Vec::new();
+            self.paint(world, &mut out);
+            out.swap_remove(0)
+        }
+    }
+
     #[test]
     fn maps_drawing_space_onto_the_box() {
         let mut out = Vec::new();
@@ -336,6 +349,46 @@ mod tests {
             panic!("a mesh")
         };
         assert_eq!(m.place.apply(m.vertices[2].pos), [50.0, 28.0]);
+    }
+
+    #[test]
+    fn maps_a_batch_by_its_place_without_copying_it() {
+        let quad = Quad {
+            rect: Rect {
+                x: 1.0,
+                y: 1.0,
+                w: 2.0,
+                h: 2.0,
+            },
+            color: INK,
+            radius: 0.0,
+            border: Border::NONE,
+        };
+        let batch = viso_render::QuadBatch::new(vec![quad; 3]);
+        let drawing = Drawing::new(
+            vec![Primitive::Quads(batch.clone())],
+            Vec2 { x: 4.0, y: 4.0 },
+        );
+        let mut out = Vec::new();
+        let world = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 8.0,
+        };
+        drawing.paint(world, &mut out);
+        let Primitive::Quads(b) = &out[0] else {
+            panic!("a batch")
+        };
+        assert!(std::sync::Arc::ptr_eq(&b.quads, &batch.quads));
+        let Primitive::Quad(one) = &square().paint_one(world) else {
+            panic!("a quad")
+        };
+        assert_eq!(
+            b.placed_quad(&b.quads[0]),
+            *one,
+            "placed as a quad of its own"
+        );
     }
 
     #[test]

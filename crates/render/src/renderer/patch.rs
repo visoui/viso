@@ -84,7 +84,7 @@ pub(super) enum Family {
 impl Family {
     fn of(store: StoreRef) -> Option<Family> {
         Some(match store {
-            StoreRef::Quad(_) => Family::Quad,
+            StoreRef::Quad(_) | StoreRef::QuadBatch(_) => Family::Quad,
             StoreRef::AnalyticRRect(_) => Family::AnalyticRRect,
             StoreRef::AnalyticEllipse(_) => Family::AnalyticEllipse,
             StoreRef::AnalyticCapsule(_) => Family::AnalyticCapsule,
@@ -167,6 +167,14 @@ impl Renderer {
                             self.scene
                                 .glyph_runs
                                 .set(run, glyph_instances(&draw.glyphs, color(draw)))
+                        }
+                        (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
+                            if moved && let Some(world) = batch.bounds() {
+                                self.scene.paint_order[index].bounds =
+                                    Bounds::from_world(world, 0.0, 0.0);
+                                grows = true;
+                            }
+                            self.scene.quad_batches.set(id, batch)
                         }
                         (prim, store) => match self.leaf_instance(prim, fold) {
                             Some((instance, bounds)) => {
@@ -353,6 +361,18 @@ impl Renderer {
                     return None;
                 }
                 false
+            }
+            (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
+                let held = self.scene.quad_batches.get(id)?;
+                if held.quads.len() != batch.quads.len() || fold != entry.context.fold {
+                    return None;
+                }
+                let bounds = Bounds::from_world(batch.bounds()?, 0.0, 0.0);
+                let moved = bounds != entry.bounds;
+                if moved && !self.moves_in_place(entry, index) {
+                    return None;
+                }
+                moved
             }
             _ => {
                 let bounds = match plain_bounds(prim, entry.store) {
@@ -627,6 +647,13 @@ impl Renderer {
         let family = Family::of(entry.store)?;
         let len = match entry.store {
             StoreRef::Quad(id) => place!(quads, quad_scratch, id),
+            StoreRef::QuadBatch(id) => {
+                let e = self.scene.quad_batches.get(id)?;
+                let n = e.quads.len();
+                let out = self.quad_scratch.get_mut(at..at + n)?;
+                super::write_batch(out, e, entry.context.fold, [ox, oy]);
+                n as u32
+            }
             StoreRef::AnalyticRRect(id) => place!(analytic_rrects, analytic_rrect_scratch, id),
             StoreRef::AnalyticEllipse(id) => {
                 place!(analytic_ellipses, analytic_ellipse_scratch, id)
@@ -992,6 +1019,82 @@ mod tests {
         });
         let (patched, _) = agree(&before, &after, &[1, 2]);
         assert_eq!(patched.r.holes, 0, "rewritten where they were lowered");
+    }
+
+    /// `n` quads in rows, moved right by `dx` and tinted `t`, as one batch
+    /// over a background, and as the quads one by one.
+    fn batched(n: usize, dx: f32, t: f32) -> (Vec<Primitive>, Vec<Primitive>) {
+        let quads: Vec<_> = many(n, dx, t)
+            .into_iter()
+            .map(|p| match p {
+                Primitive::Quad(q) => q,
+                _ => unreachable!(),
+            })
+            .collect();
+        let bg = quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0));
+        let one = std::iter::once(bg.clone())
+            .chain(quads.iter().map(|&q| Primitive::Quad(q)))
+            .collect();
+        (
+            vec![bg, Primitive::Quads(crate::QuadBatch::new(quads))],
+            one,
+        )
+    }
+
+    #[test]
+    fn a_batch_draws_what_its_quads_draw_one_by_one() {
+        let (batch, one) = batched(300, 0.5, 0.4);
+        let mut a = Gpu::new();
+        a.upload(&batch);
+        let mut b = Gpu::new();
+        b.upload(&one);
+        assert_eq!(a.r.quad_scratch, b.r.quad_scratch);
+        assert_eq!(a.r.segments.len(), 1, "one draw");
+        assert!(a.present() == b.present());
+        // Placed: as the quads would be placed one by one.
+        let place = crate::MeshPlace {
+            scale: [0.5, 2.0],
+            offset: [3.0, -4.0],
+        };
+        let Primitive::Quads(q) = &batch[1] else {
+            unreachable!()
+        };
+        let placed = vec![batch[0].clone(), Primitive::Quads(q.clone().placed(place))];
+        let mut a = Gpu::new();
+        a.upload(&placed);
+        let mut b = Gpu::new();
+        let one: Vec<_> = std::iter::once(batch[0].clone())
+            .chain(
+                q.quads
+                    .iter()
+                    .map(|x| Primitive::Quad(q.clone().placed(place).placed_quad(x))),
+            )
+            .collect();
+        b.upload(&one);
+        assert_eq!(a.r.quad_scratch, b.r.quad_scratch);
+    }
+
+    #[test]
+    fn a_batch_rewritten_in_place_matches_a_fresh_frame() {
+        let mut kept = Gpu::new();
+        kept.upload(&batched(300, 0.0, 0.2).0);
+        kept.present();
+        kept.present();
+        let after = batched(300, 1.5, 0.7).0;
+        assert!(kept.patch(&after, &[1]));
+        assert_eq!(kept.r.holes, 0, "rewritten where it was lowered");
+        let shown = kept.present();
+        let mut fresh = Gpu::new();
+        fresh.upload(&after);
+        assert_eq!(kept.r.quad_scratch, fresh.r.quad_scratch);
+        assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
+        // The same quads again: nothing to draw.
+        assert!(kept.patch(&after, &[1]));
+        let skipped = kept.r.damage_stats().skipped_frames;
+        kept.present();
+        assert_eq!(kept.r.damage_stats().skipped_frames, skipped + 1);
+        // Another count is not a patch.
+        assert!(!kept.patch(&batched(200, 1.5, 0.7).0, &[1]));
     }
 
     #[test]

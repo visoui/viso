@@ -147,6 +147,11 @@ impl Scene {
                         e.place.offset[1],
                     ])
             }),
+            StoreRef::QuadBatch(id) => self.quad_batches.get(id).map(|e| {
+                let p = e.place;
+                key.word(e.revision)
+                    .f32s(&[p.scale[0], p.scale[1], p.offset[0], p.offset[1]])
+            }),
             StoreRef::Composite { pass, slot } => self
                 .composites
                 .get(slot as usize)
@@ -181,5 +186,6 @@ fn store_kind(store: StoreRef) -> u64 {
         StoreRef::Composite { .. } => 13,
         StoreRef::BackdropComposite { .. } => 14,
         StoreRef::MaterialComposite { .. } => 15,
+        StoreRef::QuadBatch(_) => 16,
     }
 }

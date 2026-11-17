@@ -94,6 +94,92 @@ impl Quad {
     }
 }
 
+/// Many [`Quad`]s drawn as one: a shared list of quads, placed like a
+/// [`Mesh`] (each rect scaled on each axis, then shifted; radii and borders
+/// as they are). A field of particles, a scatter plot's points, a grid of
+/// cells rebuilt every frame: one entry for the renderer to diff, key and
+/// damage, its quads written straight into the quad pipeline's instances.
+///
+/// The quads draw in their order, over each other; a group opacity over a
+/// batch is drawn through a layer, never pushed into its quads.
+#[derive(Debug, Clone)]
+pub struct QuadBatch {
+    /// The quads, shared: a batch moved or drawn again holds the same list.
+    pub quads: Arc<[Quad]>,
+    /// Where the quads' rects go when drawn.
+    pub place: MeshPlace,
+}
+
+impl QuadBatch {
+    /// `quads` drawn where their rects say.
+    pub fn new(quads: impl Into<Arc<[Quad]>>) -> QuadBatch {
+        QuadBatch {
+            quads: quads.into(),
+            place: MeshPlace::IDENTITY,
+        }
+    }
+
+    /// The batch drawn with its rects mapped by `place` after its own.
+    pub fn placed(mut self, place: MeshPlace) -> QuadBatch {
+        self.place = self.place.then(place);
+        self
+    }
+
+    /// Quad `quad` as drawn: its rect placed.
+    #[inline]
+    pub fn placed_quad(&self, quad: &Quad) -> Quad {
+        let p = self.place;
+        let [x, y] = p.apply([quad.rect.x, quad.rect.y]);
+        Quad {
+            rect: Rect {
+                x,
+                y,
+                w: quad.rect.w * p.scale[0],
+                h: quad.rect.h * p.scale[1],
+            },
+            ..*quad
+        }
+    }
+
+    /// What the placed quads cover, or `None` for an empty batch.
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut quads = self.quads.iter();
+        let first = self.placed_quad(quads.next()?).rect;
+        let (mut x0, mut y0) = (
+            first.x.min(first.x + first.w),
+            first.y.min(first.y + first.h),
+        );
+        let (mut x1, mut y1) = (
+            first.x.max(first.x + first.w),
+            first.y.max(first.y + first.h),
+        );
+        for q in quads {
+            let r = self.placed_quad(q).rect;
+            let (ax, bx) = (r.x.min(r.x + r.w), r.x.max(r.x + r.w));
+            let (ay, by) = (r.y.min(r.y + r.h), r.y.max(r.y + r.h));
+            x0 = x0.min(ax);
+            y0 = y0.min(ay);
+            x1 = x1.max(bx);
+            y1 = y1.max(by);
+        }
+        Some(Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    }
+}
+
+/// Two batches are equal when they draw the same quads at the same place:
+/// the same shared list, without a look at a quad, or equal lists.
+impl PartialEq for QuadBatch {
+    fn eq(&self, other: &QuadBatch) -> bool {
+        self.place == other.place
+            && (Arc::ptr_eq(&self.quads, &other.quads) || self.quads[..] == other.quads[..])
+    }
+}
+
 /// Per-corner radii for an [`AnalyticRRect`], in points. Order follows
 /// the fill's quadrant test: `left_top`, `right_top`, `right_bottom`,
 /// `left_bottom`. A corner radius of `0` is a sharp corner. Oversized radii are
@@ -2201,6 +2287,8 @@ pub struct ShaderDraw {
 pub enum Primitive {
     /// A rounded/bordered rectangle.
     Quad(Quad),
+    /// Many rounded/bordered rectangles drawn as one.
+    Quads(QuadBatch),
     /// A rounded rectangle with an independent radius per corner.
     AnalyticRRect(AnalyticRRect),
     /// An axis-aligned ellipse/circle.
@@ -2333,6 +2421,7 @@ impl Primitive {
             Primitive::Frosted(_) => "material",
             Primitive::Path(_) => "path",
             Primitive::Mesh(_) => "mesh",
+            Primitive::Quads(_) => "quads",
             Primitive::Shader(_) => "shader",
             Primitive::Scene(_) => "scene",
             Primitive::Layer(_) => "layer",

@@ -148,6 +148,58 @@ fn hash_path_cmds(cmds: &[PathCmd]) -> u64 {
     h.finish()
 }
 
+/// Quad `quad` of batch `e` as lowered: placed, faded by `fold`, less
+/// `origin`, as [`Instance::of`] lowers the same quad drawn on its own.
+#[inline]
+fn batch_instance(
+    e: &crate::scene::store::QuadBatchEntry,
+    quad: &crate::primitive::Quad,
+    fold: f32,
+    origin: [f32; 2],
+) -> QuadInstance {
+    let p = e.place;
+    let [x, y] = p.apply([quad.rect.x, quad.rect.y]);
+    let mut inst = crate::primitive::Quad {
+        rect: Rect {
+            x,
+            y,
+            w: quad.rect.w * p.scale[0],
+            h: quad.rect.h * p.scale[1],
+        },
+        ..*quad
+    }
+    .to_instance();
+    if fold < 1.0 {
+        inst.color[3] *= fold;
+        inst.border_color[3] *= fold;
+    }
+    inst.rect_pos[0] -= origin[0];
+    inst.rect_pos[1] -= origin[1];
+    inst
+}
+
+/// Push batch `e`'s quads onto `scratch`, lowered.
+fn push_batch(
+    scratch: &mut Vec<QuadInstance>,
+    e: &crate::scene::store::QuadBatchEntry,
+    fold: f32,
+    origin: [f32; 2],
+) {
+    scratch.extend(e.quads.iter().map(|q| batch_instance(e, q, fold, origin)));
+}
+
+/// Write batch `e`'s quads, lowered, over `slots`, one each.
+pub(super) fn write_batch(
+    slots: &mut [QuadInstance],
+    e: &crate::scene::store::QuadBatchEntry,
+    fold: f32,
+    origin: [f32; 2],
+) {
+    for (slot, q) in slots.iter_mut().zip(e.quads.iter()) {
+        *slot = batch_instance(e, q, fold, origin);
+    }
+}
+
 /// Whether a filled path's outline is a simple convex straight-edge polygon —
 /// the shape class the tessellated path lane handles ideally (a fan of
 /// triangles, geometry reused across pure translations).
@@ -3106,6 +3158,12 @@ impl Renderer {
                     self.scene
                         .ingest_mesh(mesh, ctx, crate::scene::bounds::Bounds::default());
                 }
+                Primitive::Quads(batch) => {
+                    if let Some(world) = batch.bounds() {
+                        let bounds = crate::scene::bounds::Bounds::from_world(world, 0.0, 0.0);
+                        self.scene.ingest_quad_batch(batch, ctx, bounds);
+                    }
+                }
                 Primitive::GlyphRun(run) => {
                     if run.glyphs.is_empty() {
                         continue;
@@ -3866,6 +3924,21 @@ impl Renderer {
         let space = entry.context.space;
         let region = self.entry_cover(entry, index, origin);
         match entry.store {
+            StoreRef::QuadBatch(id) => {
+                let start = self.quad_scratch.len() as u32;
+                let e = self.scene.quad_batches.get(id).expect("quad batch slot");
+                push_batch(&mut self.quad_scratch, e, entry.context.fold, origin);
+                let count = self.quad_scratch.len() as u32 - start;
+                self.merge_or_push(Segment {
+                    kind: SegmentKind::Quad,
+                    start,
+                    count,
+                    clip,
+                    target,
+                    space,
+                    cover: region,
+                });
+            }
             StoreRef::Quad(id) => {
                 let mut inst = self.scene.quads.get(id).expect("quad slot").instance;
                 inst.rect_pos[0] -= origin[0];

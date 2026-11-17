@@ -574,6 +574,16 @@ impl Renderer {
                     quad_cursor += 1;
                     (BatchPipeline::Quad, start, 1)
                 }
+                StoreRef::QuadBatch(id) => {
+                    let n = self
+                        .scene_snapshot()
+                        .quad_batches
+                        .get(id)
+                        .map_or(0, |e| e.quads.len() as u32);
+                    let start = quad_cursor;
+                    quad_cursor += n;
+                    (BatchPipeline::Quad, start, n)
+                }
                 StoreRef::AnalyticRRect(_) => {
                     let start = analytic_rrect_cursor;
                     analytic_rrect_cursor += 1;
@@ -850,7 +860,7 @@ impl Renderer {
             // batch nor extends the current one's order span — mirroring
             // `push_mesh_segment`'s early return.
             let (family, emits) = match entry.store {
-                StoreRef::Quad(_) => (BatchFamily::Quad, true),
+                StoreRef::Quad(_) | StoreRef::QuadBatch(_) => (BatchFamily::Quad, true),
                 StoreRef::AnalyticRRect(_) => (BatchFamily::AnalyticRRect, true),
                 StoreRef::AnalyticEllipse(_) => (BatchFamily::AnalyticEllipse, true),
                 StoreRef::AnalyticCapsule(_) => (BatchFamily::AnalyticCapsule, true),

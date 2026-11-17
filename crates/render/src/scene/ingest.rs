@@ -493,6 +493,18 @@ impl Scene {
         self.record(StoreRef::Mesh(slot), context, bounds)
     }
 
+    /// Diff a quad batch into its store and record its paint-order slot.
+    pub fn ingest_quad_batch(
+        &mut self,
+        batch: &crate::primitive::QuadBatch,
+        context: EmitContext,
+        bounds: Bounds,
+    ) -> PrimitiveId {
+        let (slot, dirty) = self.quad_batches.ingest(batch);
+        self.apply_planes(dirty);
+        self.record(StoreRef::QuadBatch(slot), context, bounds)
+    }
+
     /// Record a translucent layer's composite draw. A composite is a per-frame
     /// derived draw (it samples an offscreen texture created this frame), not a
     /// retained store slot, so it bumps no plane and is not counted as a visible
@@ -624,6 +636,7 @@ impl Scene {
         shrank |= self.glyph_runs.finish_frame();
         shrank |= self.paths.finish_frame();
         shrank |= self.meshes.finish_frame();
+        shrank |= self.quad_batches.finish_frame();
         shrank |= self.clips.finish_frame();
         shrank |= self.clip_chains.finish_frame();
         shrank |= self.transforms.finish_frame();
