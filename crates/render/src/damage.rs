@@ -74,7 +74,11 @@ pub fn diff(old: &[Drawn], new: &[Drawn], mut out: impl FnMut(Rect)) {
             j += 1;
             continue;
         }
-        let (di, dj) = resync(&old[i..], &new[j..]).unwrap_or((1, 1));
+        // Nothing within the window matches again: everything in it on both
+        // sides is damage, and resyncing at each of its entries in turn
+        // would cost the window squared for each.
+        let (di, dj) = resync(&old[i..], &new[j..])
+            .unwrap_or((WINDOW.min(old.len() - i), WINDOW.min(new.len() - j)));
         old[i..i + di].iter().for_each(|d| out(d.rect));
         new[j..j + dj].iter().for_each(|d| out(d.rect));
         i += di;
@@ -403,6 +407,20 @@ mod tests {
         b[2].key = 99;
         b[2].rect = rect(5.0, 5.0, 1.0, 1.0);
         assert_eq!(damage(&a, &b), [a[2].rect, b[2].rect]);
+    }
+
+    #[test]
+    fn a_list_that_changed_throughout_damages_all_of_it() {
+        let a: Vec<Drawn> = (0..1000).map(row).collect();
+        let b: Vec<Drawn> = (5000..6000).map(row).collect();
+        let out = damage(&a, &b);
+        assert_eq!(out.len(), 2000);
+        // A change after a run of new entries still finds the old ones again.
+        let mut c = a.clone();
+        for d in &mut c[100..200] {
+            d.key += 10_000;
+        }
+        assert_eq!(damage(&a, &c).len(), 200);
     }
 
     #[test]

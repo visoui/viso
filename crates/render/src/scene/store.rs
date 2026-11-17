@@ -1390,6 +1390,18 @@ pub struct VectorPathStore {
     churned: usize,
     /// Commands this walk tessellated so far.
     churning: usize,
+    /// Geometries an entry let go of, whose buffers the next tessellation
+    /// made ahead fills.
+    spare: Vec<PathGeometry>,
+}
+
+/// `dst` made `src`, keeping its command buffer.
+fn copy_path(dst: &mut Path, src: &Path) {
+    dst.cmds.clear();
+    dst.cmds.extend_from_slice(&src.cmds);
+    dst.fill = src.fill;
+    dst.stroke = src.stroke;
+    dst.shadow = src.shadow;
 }
 
 /// Commands of the paths a frame misses above which their tessellation is
@@ -1448,7 +1460,9 @@ impl VectorPathStore {
         if misses.len() < 2 || commands < PARALLEL_PATH_COMMANDS {
             return 0;
         }
-        let mut made: Vec<Option<PathGeometry>> = vec![None; misses.len()];
+        let mut made: Vec<Option<PathGeometry>> = (0..misses.len())
+            .map(|_| Some(self.spare.pop().unwrap_or_default()))
+            .collect();
         // Contiguous runs of about equal work, one job each.
         let jobs = (commands / JOB_COMMANDS).clamp(2, misses.len());
         let per = commands.div_ceil(jobs);
@@ -1477,7 +1491,9 @@ impl VectorPathStore {
             .map(|(run, slots)| {
                 move || {
                     for ((key, path), slot) in run.iter().zip(slots.iter_mut()) {
-                        *slot = Some(path.tessellate_geometry_at(key.quality_bucket));
+                        if let Some(geometry) = slot {
+                            path.tessellate_geometry_into(key.quality_bucket, geometry);
+                        }
                     }
                 }
             })
@@ -1496,9 +1512,9 @@ impl VectorPathStore {
         forked
     }
 
-    /// The geometry of `path` at `bucket`: made ahead when it was, else
-    /// tessellated now.
-    fn geometry(&mut self, path: &Path, key: GeometryKey) -> PathGeometry {
+    /// `out` made the geometry of `path` at `key`: what was made ahead when it
+    /// was (`out`'s buffers kept for a later one), else tessellated into it.
+    fn geometry(&mut self, path: &Path, key: GeometryKey, out: &mut PathGeometry) {
         self.churning += path.cmds.len();
         if let Ok(at) = self
             .prepared
@@ -1506,14 +1522,26 @@ impl VectorPathStore {
             && self.prepared[at].0 == key
             && let Some(geometry) = self.prepared[at].1.take()
         {
-            return geometry;
+            let old = std::mem::replace(out, geometry);
+            self.spare.push(old);
+            return;
         }
-        path.tessellate_geometry_at(key.quality_bucket)
+        path.tessellate_geometry_into(key.quality_bucket, out);
     }
 
     /// Trim entries the frame did not revisit. Returns whether a trim ran.
     pub fn finish_frame(&mut self) -> bool {
-        self.prepared.clear();
+        // What was made ahead and not taken is kept for its buffers, as many
+        // as a frame of the store could fill.
+        let keep = self.cursor.max(self.entries.len());
+        for (_, geometry) in self.prepared.drain(..) {
+            if let Some(geometry) = geometry
+                && self.spare.len() < keep
+            {
+                self.spare.push(geometry);
+            }
+        }
+        self.spare.truncate(keep);
         self.churned = self.churning;
         if self.cursor < self.entries.len() {
             self.entries.truncate(self.cursor);
@@ -1557,14 +1585,14 @@ impl VectorPathStore {
                     fingerprint,
                     quality_bucket: bucket,
                 };
-                let geo = self.geometry(path, geom_key);
-                self.entries[index] = PathEntry {
-                    geom_key,
-                    geometry: geo,
-                    paint: PathPaint::from_path(path),
-                    xform: PathTransform::IDENTITY,
-                    path: path.clone(),
-                };
+                let mut geometry = std::mem::take(&mut self.entries[index].geometry);
+                self.geometry(path, geom_key, &mut geometry);
+                let entry = &mut self.entries[index];
+                entry.geom_key = geom_key;
+                entry.geometry = geometry;
+                entry.paint = PathPaint::from_path(path);
+                entry.xform = PathTransform::IDENTITY;
+                copy_path(&mut entry.path, path);
                 DirtyPlanes {
                     geometry: true,
                     ..DirtyPlanes::default()
@@ -1589,7 +1617,7 @@ impl VectorPathStore {
                     self.entries[index].paint = paint;
                 }
                 // Retain the current source outline for the next frame's diff.
-                self.entries[index].path = path.clone();
+                copy_path(&mut self.entries[index].path, path);
                 DirtyPlanes {
                     transform: transform_moved,
                     paint: paint_moved,
@@ -1604,10 +1632,11 @@ impl VectorPathStore {
                 fingerprint: path.geometry_fingerprint(),
                 quality_bucket: bucket,
             };
-            let geo = self.geometry(path, geom_key);
+            let mut geometry = self.spare.pop().unwrap_or_default();
+            self.geometry(path, geom_key, &mut geometry);
             self.entries.push(PathEntry {
                 geom_key,
-                geometry: geo,
+                geometry,
                 paint: PathPaint::from_path(path),
                 xform: PathTransform::IDENTITY,
                 path: path.clone(),

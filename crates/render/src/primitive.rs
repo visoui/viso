@@ -3041,6 +3041,22 @@ pub enum IndexBuffer {
 }
 
 impl IndexBuffer {
+    /// Set to the narrowest buffer that addresses `vertex_count` vertices
+    /// through `indices`, keeping its allocation where the width stays.
+    fn set_from_u32(&mut self, indices: &[u32], vertex_count: usize) {
+        match self {
+            IndexBuffer::U16(v) if vertex_count <= u16::MAX as usize => {
+                v.clear();
+                v.extend(indices.iter().map(|&i| i as u16));
+            }
+            IndexBuffer::U32(v) if vertex_count > u16::MAX as usize => {
+                v.clear();
+                v.extend_from_slice(indices);
+            }
+            _ => *self = IndexBuffer::from_u32(indices, vertex_count),
+        }
+    }
+
     /// Build the narrowest buffer that addresses `vertex_count` vertices from a
     /// slice of `u32` indices produced during tessellation.
     fn from_u32(indices: &[u32], vertex_count: usize) -> IndexBuffer {
@@ -3109,6 +3125,26 @@ pub struct PathGeometry {
     pub bounds: Rect,
 }
 
+impl Default for PathGeometry {
+    fn default() -> PathGeometry {
+        PathGeometry::empty()
+    }
+}
+
+/// What a tessellation builds on the way, kept per thread so the paths a
+/// frame rebuilds reuse it.
+#[derive(Default)]
+struct Tessellation {
+    subpaths: Vec<Subpath>,
+    verts: Vec<GeoVertex>,
+    indices: Vec<u32>,
+}
+
+thread_local! {
+    static TESSELLATION: std::cell::RefCell<Tessellation> =
+        std::cell::RefCell::new(Tessellation::default());
+}
+
 impl PathGeometry {
     /// An empty geometry (degenerate/empty path).
     fn empty() -> PathGeometry {
@@ -3161,36 +3197,51 @@ impl Path {
     ///
     /// [`tessellate_geometry`]: Self::tessellate_geometry
     pub fn tessellate_geometry_at(&self, bucket: u16) -> PathGeometry {
-        let tolerance = FLATTEN_TOLERANCE / (bucket as f32 + 1.0);
-        let subpaths = flatten(&self.cmds, tolerance);
+        let mut geometry = PathGeometry::default();
+        self.tessellate_geometry_into(bucket, &mut geometry);
+        geometry
+    }
 
-        let mut verts: Vec<GeoVertex> = Vec::new();
-        let mut indices: Vec<u32> = Vec::new();
+    /// [`tessellate_geometry_at`](Self::tessellate_geometry_at) into `out`,
+    /// reusing its buffers: a path rebuilt every frame allocates nothing once
+    /// they have grown to it.
+    pub fn tessellate_geometry_into(&self, bucket: u16, out: &mut PathGeometry) {
+        TESSELLATION.with_borrow_mut(|scratch| {
+            let Tessellation {
+                subpaths,
+                verts,
+                indices,
+            } = scratch;
+            let tolerance = FLATTEN_TOLERANCE / (bucket as f32 + 1.0);
+            let count = flatten_into(&self.cmds, tolerance, subpaths);
+            let subpaths = &subpaths[..count];
+            verts.clear();
+            indices.clear();
 
-        if self.fill.is_some() {
-            for sub in &subpaths {
-                fill_subpath(&sub.points, &mut verts, &mut indices);
+            if self.fill.is_some() {
+                for sub in subpaths {
+                    fill_subpath(&sub.points, verts, indices);
+                }
             }
-        }
-        let fill_vert_end = verts.len() as u32;
-        if let Some(stroke) = self.stroke {
-            for sub in &subpaths {
-                stroke_subpath(&sub.points, sub.closed, stroke, &mut verts, &mut indices);
+            let fill_vert_end = verts.len() as u32;
+            if let Some(stroke) = self.stroke {
+                for sub in subpaths {
+                    stroke_subpath(&sub.points, sub.closed, stroke, verts, indices);
+                }
             }
-        }
 
-        if verts.is_empty() {
-            return PathGeometry::empty();
-        }
-
-        let bounds = geo_bounds(&verts);
-        let index_buffer = IndexBuffer::from_u32(&indices, verts.len());
-        PathGeometry {
-            verts,
-            indices: index_buffer,
-            fill_vert_end,
-            bounds,
-        }
+            out.verts.clear();
+            if verts.is_empty() {
+                out.indices.set_from_u32(&[], 0);
+                out.fill_vert_end = 0;
+                out.bounds = Rect::ZERO;
+                return;
+            }
+            out.verts.extend_from_slice(verts);
+            out.indices.set_from_u32(indices, verts.len());
+            out.fill_vert_end = fill_vert_end;
+            out.bounds = geo_bounds(verts);
+        });
     }
 
     /// Tessellate this path into colored `verts`/`indices` (appended; absolute
@@ -3402,57 +3453,62 @@ struct Subpath {
 }
 
 /// Flatten path commands into subpaths of line segments (De Casteljau, bounded
-/// by [`FLATTEN_TOLERANCE`]). Consecutive duplicate points are dropped so the
-/// stroker never sees zero-length segments.
-fn flatten(cmds: &[PathCmd], tolerance: f32) -> Vec<Subpath> {
-    let mut out: Vec<Subpath> = Vec::new();
-    let mut cur: Vec<Point> = Vec::new();
-    let mut closed = false;
-    let mut start = Point::new(0.0, 0.0);
-
+/// by [`FLATTEN_TOLERANCE`]), into the first subpaths of `out` (their point
+/// buffers reused), returning how many. Consecutive duplicate points are
+/// dropped so the stroker never sees zero-length segments.
+fn flatten_into(cmds: &[PathCmd], tolerance: f32, out: &mut Vec<Subpath>) -> usize {
+    /// Subpath `n` of `out`, emptied.
+    fn open(out: &mut Vec<Subpath>, n: usize) -> &mut Subpath {
+        if out.len() == n {
+            out.push(Subpath {
+                points: Vec::new(),
+                closed: false,
+            });
+        }
+        let sub = &mut out[n];
+        sub.points.clear();
+        sub.closed = false;
+        sub
+    }
     let push = |cur: &mut Vec<Point>, p: Point| {
         if cur.last().map(|&l| l != p).unwrap_or(true) {
             cur.push(p);
         }
     };
 
+    let mut n = 0;
+    let mut start = Point::new(0.0, 0.0);
+    open(out, 0);
     for &cmd in cmds {
         match cmd {
             PathCmd::MoveTo(p) => {
-                if cur.len() >= 2 {
-                    out.push(Subpath {
-                        points: std::mem::take(&mut cur),
-                        closed,
-                    });
-                } else {
-                    cur.clear();
+                if out[n].points.len() >= 2 {
+                    n += 1;
                 }
-                closed = false;
+                open(out, n).points.push(p);
                 start = p;
-                cur.push(p);
             }
-            PathCmd::LineTo(p) => push(&mut cur, p),
+            PathCmd::LineTo(p) => push(&mut out[n].points, p),
             PathCmd::QuadTo(c, p) => {
+                let cur = &mut out[n].points;
                 let from = cur.last().copied().unwrap_or(c);
-                flatten_quad(from, c, p, tolerance, &mut cur);
+                flatten_quad(from, c, p, tolerance, cur);
             }
             PathCmd::CubicTo(c0, c1, p) => {
+                let cur = &mut out[n].points;
                 let from = cur.last().copied().unwrap_or(c0);
-                flatten_cubic(from, c0, c1, p, tolerance, &mut cur);
+                flatten_cubic(from, c0, c1, p, tolerance, cur);
             }
             PathCmd::Close => {
-                closed = true;
-                push(&mut cur, start);
+                out[n].closed = true;
+                push(&mut out[n].points, start);
             }
         }
     }
-    if cur.len() >= 2 {
-        out.push(Subpath {
-            points: cur,
-            closed,
-        });
+    if out[n].points.len() >= 2 {
+        n += 1;
     }
-    out
+    n
 }
 
 /// Recursively subdivide a quadratic Bézier until it is flat within tolerance,
