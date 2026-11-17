@@ -1769,6 +1769,21 @@ pub fn scene_ir() -> ShaderIr {
     )
 }
 
+/// The mesh program of an opaque lit material without maps under the sun
+/// and the sky alone (`viso_gpu_abi::scene::SceneProgram::LitMesh`): the
+/// mesh program's layouts and bindings, its fragment only the paths
+/// `shade_mesh` takes there.
+pub fn scene_lit_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_LIT_FRAGMENT_BODY,
+    )
+}
+
 /// The 3D scene's shadow caster program
 /// (`viso_gpu_abi::scene::SceneProgram::Depth`): a mesh's depth from the
 /// light, packed into an RGBA8 texel of the shadow atlas, as
@@ -4782,6 +4797,78 @@ if (float4(u.ambient).w > 0.5) {
 return float4(c * a, a);"
     };
 }
+
+/// The mesh program's fragment where its draw takes no path but the sun's
+/// and the sky's: no map, mask, fade or sprite, no shadow, no listed light,
+/// no occlusion, reflection or fog. Each step is the full fragment's, those
+/// it would weigh by zero or one left out.
+const SCENE_LIT_FRAGMENT_BODY: &str = "\
+float4 mode = float4(material.mode);
+uint bits = uint(mode.w);
+float3 n_geom = normalize(in.normal);
+float3 n_dx = dfdx(n_geom);
+float3 n_dy = dfdy(n_geom);
+float4 base = float4(material.base_color);
+float tint_a = in.color.a;
+base = float4(base.xyz * (in.color.xyz / tint_a), base.w * tint_a);
+float a = tint_a;
+float4 camera = float4(u.camera);
+float3 to_eye = camera.xyz - in.world;
+float distance = length(to_eye);
+float3 c = base.xyz;
+float3 v = to_eye / max(distance, 0.000001);
+float side = 1.0;
+if ((bits & 2u) != 0u && dot(n_geom, v) < 0.0) {
+    side = -1.0;
+}
+float3 n = n_geom * side;
+float4 params = float4(material.params);
+float metallic = clamp(params.x, 0.0, 1.0);
+float roughness = clamp(params.y, 0.045, 1.0);
+float3 emissive = float4(material.emissive).xyz;
+
+float3 f0 = float3(0.04) + (c - float3(0.04)) * metallic;
+float3 albedo = c * (1.0 - metallic);
+float alpha = roughness * roughness;
+float variance = 0.15 * (dot(n_dx, n_dx) + dot(n_dy, n_dy));
+float a2 = clamp(alpha * alpha + min(2.0 * variance, 0.2), 0.0, 1.0);
+float nv = max(dot(n, v), 0.0001);
+
+float4 light_dir = float4(u.light_dir);
+float3 l = light_dir.xyz;
+float nl = max(dot(n, l), 0.0);
+float3 color = float3(0.0);
+if (nl > 0.0) {
+    float3 h = normalize(l + v);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    float k = pow(1.0 - vh, 5.0);
+    float3 fresnel = f0 + (float3(1.0) - f0) * k;
+    float spec = ggx(nh, a2) * smith(nv, nl, a2);
+    float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
+    color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl));
+}
+
+float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z
+    + float4(u.sh[3]).xyz * n.x + float4(u.sh[4]).xyz * (n.x * n.y)
+    + float4(u.sh[5]).xyz * (n.y * n.z) + float4(u.sh[6]).xyz * (3.0 * n.z * n.z - 1.0)
+    + float4(u.sh[7]).xyz * (n.x * n.z) + float4(u.sh[8]).xyz * (n.x * n.x - n.y * n.y);
+irradiance = max(irradiance, float3(0.0));
+float4 ambient = float4(u.ambient);
+color = color + albedo * irradiance * ambient.x + emissive;
+c = color * camera.w;
+if (ambient.w < 0.5) {
+    c = tonemap(c);
+}
+
+// Premultiplied linear light: the target's sRGB format encodes it, or a
+// picture past white holds it for its last pass to tone map.
+if (ambient.w > 0.5) {
+    c = min(max(c, float3(0.0)), float3(60000.0));
+} else {
+    c = clamp(c, 0.0, 1.0);
+}
+return float4(c * a, a);";
 
 const SCENE_FRAGMENT_BODY: &str = concat!(
     scene_fragment_plain!(),

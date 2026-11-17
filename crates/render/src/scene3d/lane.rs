@@ -51,7 +51,12 @@ const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// How many mesh pipelines draw into one format; the pipelines into a
 /// picture past white follow those into the target.
-const MESH_PIPELINES: usize = 24;
+const MESH_PIPELINES: usize = 27;
+
+/// The first of the [`SceneProgram::LitMesh`] pipelines, one per culling
+/// past it: a plain mesh's instances that are whole and opaque in a plain
+/// lit material.
+const LIT_FIRST: usize = 24;
 
 /// How many sky environments the lane keeps built for frames that name none.
 const KEPT_SKIES: usize = 4;
@@ -245,6 +250,9 @@ struct GpuMaterial {
     double_sided: bool,
     /// Lit by the light, so shadowed by it.
     lit: bool,
+    /// Lit, opaque and without maps: drawn by the lean program where the
+    /// frame and its instances allow.
+    plain: bool,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
@@ -268,6 +276,38 @@ impl GpuMaterial {
             + usize::from(self.alpha == Alpha::Blend) * 3
             + cull
     }
+
+    /// [`pipeline`](Self::pipeline) for one `instance`: the lean program's
+    /// where it is whole (it never fades) and its tint opaque, on a mesh
+    /// without joints or extras. A frame that takes a path the lean program
+    /// leaves out moves it back (`only_sun_and_sky`).
+    fn pipeline_of(&self, mesh: &GpuMesh, winding: Winding, instance: &SceneInstance) -> usize {
+        let index = self.pipeline(mesh, winding);
+        if self.plain
+            && !mesh.extra
+            && !mesh.skinned
+            && instance.motion[3] == 0.0
+            && instance.color[3] > 0.0
+        {
+            LIT_FIRST + index
+        } else {
+            index
+        }
+    }
+}
+
+/// Whether a frame of `uniforms` lights its meshes by the sun and the sky
+/// alone: no shadow, no listed light, no occlusion or bounce light, no
+/// reflection, no fog. Only then does the lean program draw what the full
+/// one would.
+fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
+    uniforms.shadow_params[0] == 0.0
+        && uniforms.light_tiles.iter().all(|t| *t == [0; 4])
+        && uniforms.occlusion[0] == 0.0
+        && uniforms.occlusion[3] == 0.0
+        && uniforms.ambient[1] == 0.0
+        && uniforms.fog[3] == 0.0
+        && uniforms.light_color[3] == 0.0
 }
 
 /// The index in [`SceneLane::depth_pipelines`] of the depth program's
@@ -1693,6 +1733,9 @@ impl SceneLane {
             alpha: uniforms.alpha(),
             double_sided: sprite || uniforms.flags() & MATERIAL_DOUBLE_SIDED != 0,
             lit: uniforms.shading() == Shading::Lit,
+            plain: uniforms.shading() == Shading::Lit
+                && uniforms.alpha() == Alpha::Opaque
+                && maps.iter().all(Option::is_none),
             generation: self.generation,
         }
     }
@@ -1819,12 +1862,14 @@ impl SceneLane {
         let index = index % MESH_PIPELINES;
         *self.pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
-            let mut program = if index % 12 >= 6 {
+            let mut program = if index >= LIT_FIRST {
+                SceneProgram::LitMesh
+            } else if index % 12 >= 6 {
                 SceneProgram::SkinnedMesh
             } else {
                 SceneProgram::Mesh
             };
-            if index >= 12 {
+            if (12..LIT_FIRST).contains(&index) {
                 program = program.with_extra();
             }
             mesh_pipeline(backend, program, index % 6 >= 3, cull, hdr)
@@ -2079,7 +2124,7 @@ impl SceneLane {
                     receivers.1.max(depth + reach),
                 );
             }
-            let pipeline = gpu.pipeline(mesh, winding);
+            let pipeline = gpu.pipeline_of(mesh, winding, instance);
             if gpu.alpha == Alpha::Blend {
                 blended.push(Blended {
                     depth,
@@ -3088,6 +3133,13 @@ impl SceneLane {
         }
         uniforms.write_to(&mut bytes);
         backend.write_buffer(frame_buffer, 0, &bytes);
+        if !only_sun_and_sky(&uniforms) {
+            for d in &mut draws {
+                if d.pipeline >= LIT_FIRST {
+                    d.pipeline -= LIT_FIRST;
+                }
+            }
+        }
         // The sky's block, and its group over it and the frame's.
         if let Some(sky) = &slot.frame.sky {
             self.sky_pipeline[usize::from(hdr)].get_or_insert_with(|| sky_pipeline(backend, hdr));

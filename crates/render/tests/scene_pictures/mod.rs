@@ -13,7 +13,7 @@ use viso_math::{LinearStraight, Quat, Vec3, vec3};
 
 use viso_render::scene3d::{
     AmbientOcclusion, Camera, Gi, Light, MaterialId, Post, SceneFrame, SceneGroup, SceneMesh,
-    SceneSprite, SceneVertex, Shape, Sky, instance,
+    SceneSprite, SceneVertex, Shadows, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -45,10 +45,12 @@ pub struct LanePicture {
     pub moving: bool,
     /// Light bounced once between the shapes, from the fill before.
     pub gi: Gi,
+    /// Lit by the sun and the sky alone: no shadows, no reflections.
+    pub plain: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 10] {
+pub fn lane_pictures() -> [LanePicture; 11] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -67,6 +69,7 @@ pub fn lane_pictures() -> [LanePicture; 10] {
         baked: false,
         moving: false,
         gi: Gi::NONE,
+        plain: false,
     };
     [
         LanePicture {
@@ -104,6 +107,10 @@ pub fn lane_pictures() -> [LanePicture; 10] {
             baked: true,
             ..picture("lane-baked", None, AmbientOcclusion::NONE, 3)
         },
+        LanePicture {
+            plain: true,
+            ..picture("lane-plain", None, AmbientOcclusion::NONE, 3)
+        },
     ]
 }
 
@@ -123,6 +130,10 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     frame.lighting.occlusion = picture.occlusion;
     frame.lighting.gi = picture.gi;
     frame.post = picture.post;
+    if picture.plain {
+        frame.lighting.shadows = Shadows::NONE;
+        frame.lighting.reflections = 0.0;
+    }
     if picture.lights {
         frame.lighting.intensity = 0.05;
         frame.lighting.ambient = 0.1;

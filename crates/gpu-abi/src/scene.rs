@@ -142,11 +142,19 @@ pub enum SceneProgram {
     /// the fill before's picture (slot 0). Uniform slot 1 holds the
     /// [`AoUniforms`].
     Gi = 19,
+    /// [`Mesh`](Self::Mesh) of an opaque metallic-roughness material that
+    /// binds no map, under the directional light and the sky alone: no
+    /// shadows, no point or spot lights, no occlusion or bounce light, no
+    /// reflections, no fog, every instance whole and its tint opaque. It
+    /// makes the picture [`shade_mesh`] makes of such a draw, from a
+    /// fragment holding only the paths it takes there, so fewer registers
+    /// and no discard keep the GPU's hidden-surface removal on.
+    LitMesh = 20,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 20] = [
+    pub const ALL: [SceneProgram; 21] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -167,6 +175,7 @@ impl SceneProgram {
         SceneProgram::ExtraMotion,
         SceneProgram::ExtraSkinnedMotion,
         SceneProgram::Gi,
+        SceneProgram::LitMesh,
     ];
 
     /// The vertex layout it reads.
@@ -216,7 +225,7 @@ impl SceneProgram {
     /// [`VertexExtra`]; a screen program is its own.
     pub const fn with_extra(self) -> SceneProgram {
         match self {
-            SceneProgram::Mesh => SceneProgram::ExtraMesh,
+            SceneProgram::Mesh | SceneProgram::LitMesh => SceneProgram::ExtraMesh,
             SceneProgram::Depth => SceneProgram::ExtraDepth,
             SceneProgram::SkinnedMesh => SceneProgram::ExtraSkinnedMesh,
             SceneProgram::SkinnedDepth => SceneProgram::ExtraSkinnedDepth,
