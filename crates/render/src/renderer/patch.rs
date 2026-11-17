@@ -11,32 +11,44 @@
 //! patch too: an offscreen layer re-tints its composite, a folded one rewrites
 //! every child at the new factor.
 //!
-//! Anything that would move another entry — a new kind or count, a new box, a
-//! new texture, a layer that changes how it is drawn, a backdrop capture
-//! re-rendering what lies under it — is not a patch: the caller uploads the
-//! stream whole.
+//! A leaf drawn straight into the surface pass outside any group may take a
+//! new box in place as well: its segment's cover grows to hold it (the draws
+//! planned again when it does) and its old and new rects are damage.
+//!
+//! Anything that would move another entry — a new kind or count, a new box
+//! under a layer, a new texture, a layer that changes how it is drawn, a
+//! backdrop capture re-rendering what lies under it — is not a patch: the
+//! caller uploads the stream whole.
 
 use viso_gpu::GpuBackend;
 
 use super::{CompositeLowering, LayerDrawn, Renderer, Splice};
 use crate::effect_plan::plan_layer;
 use crate::primitive::{GlyphRunDraw, LayerClip, Primitive};
+use crate::scene::PaintEntry;
+use crate::scene::bounds::Bounds;
 use crate::scene::ingest::Instance;
 use crate::scene::store::{DirtyPlanes, StoreRef, glyph_instances};
 
 /// An entry a patch cannot rewrite in place, or one culled from its pass.
 pub(super) const NOT_LOWERED: u32 = u32::MAX;
 
+/// A patch rewriting at least this many entries redraws the frame whole:
+/// the leaves it rewrites in the surface pass are left unkeyed for damage
+/// until a later frame needs their keys ([`Renderer::refresh_keys`]).
+const LAZY_KEYS: usize = 1024;
+
 /// One validated rewrite.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Edit {
     /// Paint-order entry `entry` takes the primitive at stream index `source`
-    /// under group opacity `fold`, as `instance` unless it is a glyph run.
+    /// under group opacity `fold`, over new bounds when `moved`. Its instance
+    /// is made again where it is applied: cheaper than carrying it.
     Draw {
         entry: u32,
         source: u32,
-        instance: Option<Instance>,
         fold: f32,
+        moved: bool,
     },
     /// Layer record `record` takes `layer`, whose opacity alone moved; an
     /// offscreen layer re-tints composite entry `composite`.
@@ -92,8 +104,8 @@ impl Renderer {
     /// re-keyed for damage.
     ///
     /// A rewritten leaf that no longer fits its slot — another kind, glyph
-    /// count, box or texture — is spliced in its place instead
-    /// ([`Renderer::splice`]).
+    /// count or texture, or a new box under a layer — is spliced in its
+    /// place instead ([`Renderer::splice`]).
     ///
     /// Returns `false`, having changed nothing, when the rewrite is neither a
     /// patch nor a splice — the stream changed length, a layer changed how it
@@ -118,7 +130,7 @@ impl Renderer {
             return false;
         }
         for &i in changed {
-            if let Some(prim) = primitives.get(i as usize) {
+            if let Some(prim @ Primitive::Scene(_)) = primitives.get(i as usize) {
                 self.place_scenes(backend, std::slice::from_ref(prim));
             }
         }
@@ -131,27 +143,56 @@ impl Renderer {
         self.scene.ingest_stats.dirty_primitives = 0;
         let mut slots = std::mem::take(&mut self.edit_slots);
         slots.clear();
+        // The segment the last cover grown was in.
+        let mut segment = 0;
+        let lazy = edits.len() >= LAZY_KEYS;
+        let (mut lo, mut hi) = (usize::MAX, 0);
         for &edit in &edits {
+            // A moved leaf's cover, and a glyph run's extent, which follows
+            // its glyphs, may outgrow its segment's.
+            let mut grows = false;
             let index = match edit {
                 Edit::Draw {
                     entry,
                     source,
-                    instance,
                     fold,
+                    moved,
                 } => {
                     let index = entry as usize;
                     let store = self.scene.paint_order[index].store;
                     self.scene.paint_order[index].context.fold = fold;
-                    let dirty = match (instance, store) {
-                        (Some(instance), store) => self.scene_set(store, instance),
-                        (None, StoreRef::GlyphRun(run)) => match &primitives[source as usize] {
-                            Primitive::GlyphRun(draw) => self
-                                .scene
+                    let dirty = match (&primitives[source as usize], store) {
+                        (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
+                            grows = true;
+                            self.scene
                                 .glyph_runs
-                                .set(run, glyph_instances(&draw.glyphs, color(draw))),
-                            _ => DirtyPlanes::default(),
+                                .set(run, glyph_instances(&draw.glyphs, color(draw)))
+                        }
+                        (prim, store) => match self.leaf_instance(prim, fold) {
+                            Some((instance, bounds)) => {
+                                if moved {
+                                    self.scene.paint_order[index].bounds = bounds;
+                                    grows = true;
+                                }
+                                let dirty = self.scene_set(store, instance);
+                                if lazy
+                                    && dirty.any()
+                                    && self.scene.paint_order[index].context.offscreen.is_none()
+                                {
+                                    self.scene.restamp_unkeyed(index, dirty);
+                                    if let Some(slot) = self.relower(index) {
+                                        slots.push(slot);
+                                    }
+                                    if grows {
+                                        self.grow_cover(index, &mut segment);
+                                    }
+                                    (lo, hi) = (lo.min(index), hi.max(index + 1));
+                                    continue;
+                                }
+                                dirty
+                            }
+                            None => DirtyPlanes::default(),
                         },
-                        (None, _) => DirtyPlanes::default(),
                     };
                     if !dirty.any() {
                         continue;
@@ -171,8 +212,20 @@ impl Renderer {
             if let Some(slot) = self.relower(index) {
                 slots.push(slot);
             }
+            if grows {
+                self.grow_cover(index, &mut segment);
+            }
             self.rekey(index);
         }
+        if lo < hi {
+            let (lo, hi) = match self.stale_keys {
+                Some((a, b)) => (lo.min(a as usize), hi.max(b as usize)),
+                None => (lo, hi),
+            };
+            self.stale_keys = Some((lo as u32, hi as u32));
+            self.lazy_frame = true;
+        }
+        self.plan_stale_chunks();
         // Group the slots by family, each family's ascending: a folded
         // layer's fade rewrites entries under it that a draw edit may have
         // rewritten too, out of paint order.
@@ -232,6 +285,8 @@ impl Renderer {
         // A folded layer that fades rewrites its whole subtree at the new
         // factor, so a changed child under it is rewritten at that factor too.
         let mut refold: Option<(u32, f32)> = None;
+        // `changed` ascends, and so do the entries it names.
+        let mut from = 0;
         for &source in changed {
             let Some(prim) = primitives.get(source as usize) else {
                 return false;
@@ -248,8 +303,13 @@ impl Renderer {
                 Some((end, fold)) if source < end => Some(fold),
                 _ => None,
             };
-            match self.draw_edit(primitives, source, fold) {
-                Some(edit) => edits.push(edit),
+            match self.draw_edit(primitives, source, fold, from) {
+                Some(edit) => {
+                    if let Edit::Draw { entry, .. } = edit {
+                        from = entry as usize + 1;
+                    }
+                    edits.push(edit);
+                }
                 None => return false,
             }
         }
@@ -257,18 +317,31 @@ impl Renderer {
     }
 
     /// The rewrite of the entry stream index `source` recorded, at group
-    /// opacity `fold` or the one it was uploaded under, if it is a patch.
-    fn draw_edit(&self, primitives: &[Primitive], source: u32, fold: Option<f32>) -> Option<Edit> {
+    /// opacity `fold` or the one it was uploaded under, if it is a patch;
+    /// it is looked for from entry `from` on first.
+    fn draw_edit(
+        &self,
+        primitives: &[Primitive],
+        source: u32,
+        fold: Option<f32>,
+        from: usize,
+    ) -> Option<Edit> {
         let prim = primitives.get(source as usize)?;
         let order = &self.scene.paint_order;
-        let index = order.partition_point(|e| e.source < source);
+        let index = match order.get(from) {
+            Some(e) if e.source == source => from,
+            Some(e) if e.source < source => {
+                from + order[from..].partition_point(|e| e.source < source)
+            }
+            _ => order.partition_point(|e| e.source < source),
+        };
         let entry = order.get(index)?;
         if entry.source != source || order.get(index + 1).is_some_and(|e| e.source == source) {
             return None;
         }
         self.lowered.get(index)?;
         let fold = fold.unwrap_or(entry.context.fold);
-        let instance = match (prim, entry.store) {
+        let moved = match (prim, entry.store) {
             (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
                 let glyphs = glyph_instances(&draw.glyphs, color(draw));
                 if fold != entry.context.fold
@@ -279,22 +352,80 @@ impl Renderer {
                 {
                     return None;
                 }
-                None
+                false
             }
             _ => {
-                let (instance, bounds) = self.leaf_instance(prim, fold)?;
-                if bounds != entry.bounds || !self.holds(entry.store, &instance) {
+                let bounds = match plain_bounds(prim, entry.store) {
+                    Some(bounds) => bounds,
+                    None => {
+                        let (instance, bounds) = self.leaf_instance(prim, fold)?;
+                        if !self.holds(entry.store, &instance) {
+                            return None;
+                        }
+                        bounds
+                    }
+                };
+                let moved = bounds != entry.bounds;
+                if moved && (fold != entry.context.fold || !self.moves_in_place(entry, index)) {
                     return None;
                 }
-                Some(instance)
+                moved
             }
         };
         Some(Edit::Draw {
             entry: index as u32,
             source,
-            instance,
             fold,
+            moved,
         })
+    }
+
+    /// Whether paint-order entry `index`, `entry`, may take a new box in
+    /// place: a leaf lowered into the surface pass outside any group, whose
+    /// segment the lowering recorded.
+    fn moves_in_place(&self, entry: &PaintEntry, index: usize) -> bool {
+        entry.context.offscreen.is_none()
+            && entry.context.fold.to_bits() == 1.0f32.to_bits()
+            && self.lowered[index] != NOT_LOWERED
+            && self.segment_entries.len() == self.segments.len()
+    }
+
+    /// Grow the cover of the segment paint-order entry `index` was lowered
+    /// into to hold the entry's bounds now, planning its draws again when it
+    /// grew: the planner moves a segment past only those it does not cover.
+    /// The segment is looked for at `segment` first, and left there.
+    fn grow_cover(&mut self, index: usize, segment: &mut usize) {
+        let firsts = &self.segment_entries;
+        if firsts.len() != self.segments.len() {
+            return;
+        }
+        let holds = |s: usize| {
+            firsts.get(s).is_some_and(|&f| f as usize <= index)
+                && firsts.get(s + 1).is_none_or(|&f| f as usize > index)
+        };
+        let s = match *segment {
+            s if holds(s) => s,
+            s if holds(s + 1) => s + 1,
+            _ => match firsts
+                .partition_point(|&f| f as usize <= index)
+                .checked_sub(1)
+            {
+                Some(s) => s,
+                None => return,
+            },
+        };
+        *segment = s;
+        let Some(cover) = self.segments[s].cover else {
+            return;
+        };
+        let entry = self.scene.paint_order[index];
+        let grown = self
+            .entry_cover(&entry, index, entry.context.origin)
+            .map(|region| cover.union(region));
+        if grown != Some(cover) {
+            self.segments[s].cover = grown;
+            self.replan(s, s + 1, 1);
+        }
     }
 
     /// Push the rewrites the layer opening at stream index `source` asks for
@@ -366,8 +497,9 @@ impl Renderer {
                 let order = &self.scene.paint_order;
                 let start = order.partition_point(|e| e.source <= source);
                 let end = order.partition_point(|e| e.source < record.end);
-                for entry in &order[start..end] {
-                    edits.push(self.draw_edit(primitives, entry.source, Some(fold))?);
+                for (i, entry) in order[start..end].iter().enumerate() {
+                    let edit = self.draw_edit(primitives, entry.source, Some(fold), start + i);
+                    edits.push(edit?);
                 }
                 edits.push(fade(NOT_LOWERED));
                 Some(Faded::Refolded {
@@ -568,6 +700,21 @@ impl Renderer {
     }
 }
 
+/// The bounds of `prim` were it lowered over `store`, a slot of its own
+/// kind, for the kinds whose bounds are their rect: what
+/// [`Instance::of`] gives them, without making the instance. `None` for
+/// any other pair.
+fn plain_bounds(prim: &Primitive, store: StoreRef) -> Option<Bounds> {
+    let rect = match (prim, store) {
+        (Primitive::Quad(p), StoreRef::Quad(_)) => p.rect,
+        (Primitive::AnalyticRRect(p), StoreRef::AnalyticRRect(_)) => p.rect,
+        (Primitive::AnalyticEllipse(p), StoreRef::AnalyticEllipse(_)) => p.rect,
+        (Primitive::AnalyticCapsule(p), StoreRef::AnalyticCapsule(_)) => p.rect,
+        _ => return None,
+    };
+    Some(Bounds::from_world(rect, 0.0, 0.0))
+}
+
 /// A glyph run's color, as its instances carry it.
 fn color(draw: &GlyphRunDraw) -> [f32; 4] {
     [draw.color.r, draw.color.g, draw.color.b, draw.color.a]
@@ -576,7 +723,9 @@ fn color(draw: &GlyphRunDraw) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
-    use crate::primitive::{AnalyticRRect, Border, Corners, LayerClip, Primitive, TransformSlot};
+    use crate::primitive::{
+        AnalyticEllipse, AnalyticRRect, Border, Corners, LayerClip, Primitive, TransformSlot,
+    };
     use crate::transform::TransformUpdate;
     use viso_math::Affine2;
 
@@ -589,6 +738,7 @@ mod tests {
         patched.upload(before);
         whole.upload(before);
         assert!(patched.patch(after, changed), "a patch");
+        patched.r.refresh_keys();
         whole.upload(after);
         same_state(&patched.r, &whole.r);
         (patched, whole)
@@ -796,15 +946,6 @@ mod tests {
             whole.upload(&after);
             same_scene(&patched.r, &whole.r);
         };
-        // A new box.
-        let mut after = before.clone();
-        after[1] = Primitive::AnalyticRRect(AnalyticRRect {
-            rect: rect(4.0, 4.0, 22.0, 12.0),
-            color: rgba(0.2, 0.8),
-            radius: Corners::SHARP,
-            border: Border::NONE,
-        });
-        spliced(after, 1);
         // A new kind.
         let mut after = before.clone();
         after[1] = quad(rect(4.0, 4.0, 20.0, 12.0), rgba(0.2, 0.8));
@@ -829,6 +970,136 @@ mod tests {
         assert!(patched.patch(&after, &[1, 6, 7]));
         whole.upload(&after);
         same_scene(&patched.r, &whole.r);
+    }
+
+    #[test]
+    fn a_leaf_of_the_surface_takes_a_new_box_in_place() {
+        let mut gpu = Gpu::new();
+        let texture = gpu.texture();
+        let before = kinds(texture, 0.2);
+        let mut after = before.clone();
+        after[1] = Primitive::AnalyticRRect(AnalyticRRect {
+            rect: rect(4.0, 4.0, 22.0, 12.0),
+            color: rgba(0.2, 0.8),
+            radius: Corners::SHARP,
+            border: Border::NONE,
+        });
+        // Far past the segment it was drawn in, over the others.
+        after[2] = Primitive::AnalyticEllipse(AnalyticEllipse {
+            rect: rect(2.0, 20.0, 90.0, 40.0),
+            color: rgba(0.6, 0.8),
+            border: Border::NONE,
+        });
+        let (patched, _) = agree(&before, &after, &[1, 2]);
+        assert_eq!(patched.r.holes, 0, "rewritten where they were lowered");
+    }
+
+    #[test]
+    fn a_presented_move_redraws_where_it_was_and_is() {
+        let rows = |dx: f32| -> Vec<Primitive> {
+            (0..10)
+                .map(|i| {
+                    let x = if i == 4 { 4.0 + dx } else { 4.0 };
+                    quad(rect(x, 4.0 + i as f32 * 12.0, 30.0, 9.0), rgba(0.7, 0.8))
+                })
+                .collect()
+        };
+        let mut kept = Gpu::new();
+        kept.upload(&rows(0.0));
+        kept.present();
+        kept.present();
+        assert!(kept.patch(&rows(60.0), &[4]));
+        let shown = kept.present();
+        let crate::damage::Region::Rects(rects) = *kept.r.last_damage() else {
+            panic!("a partial redraw, not {:?}", kept.r.last_damage());
+        };
+        let area: f32 = rects.iter().map(|r| r.w * r.h).sum();
+        assert!(area < 2.0 * 34.0 * 13.0, "the row's two places: {rects:?}");
+        let mut fresh = Gpu::new();
+        fresh.upload(&rows(60.0));
+        assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
+        // Off the surface and back.
+        assert!(kept.patch(&rows(SIZE), &[4]));
+        let shown = kept.present();
+        let mut fresh = Gpu::new();
+        fresh.upload(&rows(SIZE));
+        assert!(shown == fresh.present());
+        assert!(kept.patch(&rows(10.0), &[4]));
+        let shown = kept.present();
+        let mut fresh = Gpu::new();
+        fresh.upload(&rows(10.0));
+        assert!(shown == fresh.present());
+    }
+
+    /// `n` quads in rows, each moved right by `dx` and tinted `t`.
+    fn many(n: usize, dx: f32, t: f32) -> Vec<Primitive> {
+        (0..n)
+            .map(|i| {
+                let (x, y) = ((i % 32) as f32 * 4.0, (i / 32) as f32 * 3.0);
+                quad(rect(x + dx, y, 3.0, 2.0), rgba(t, 0.8))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_large_patch_keys_its_entries_once_they_are_needed() {
+        let n = super::LAZY_KEYS + 64;
+        let all: Vec<u32> = (0..n as u32).collect();
+        agree(&many(n, 0.0, 0.2), &many(n, 1.0, 0.6), &all);
+        let mut kept = Gpu::new();
+        kept.upload(&many(n, 0.0, 0.2));
+        kept.present();
+        kept.present();
+        assert!(kept.patch(&many(n, 1.0, 0.6), &all));
+        assert!(kept.r.stale_keys.is_some(), "left unkeyed");
+        let shown = kept.present();
+        assert_eq!(*kept.r.last_damage(), crate::damage::Region::Full);
+        let mut fresh = Gpu::new();
+        fresh.upload(&many(n, 1.0, 0.6));
+        assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
+        // One entry changes on its own: the others are keyed first, and
+        // that frame is redrawn whole.
+        let mut one = many(n, 1.0, 0.6);
+        one[5] = quad(rect(20.0, 0.0, 3.0, 2.0), rgba(0.9, 0.8));
+        assert!(kept.patch(&one, &[5]));
+        assert!(kept.r.stale_keys.is_none());
+        let shown = kept.present();
+        let mut fresh = Gpu::new();
+        fresh.upload(&one);
+        assert!(shown == fresh.present());
+        // And the next one only where it changed.
+        assert!(kept.patch(&many(n, 1.0, 0.6), &[5]));
+        let shown = kept.present();
+        let crate::damage::Region::Rects(rects) = *kept.r.last_damage() else {
+            panic!("a partial redraw, not {:?}", kept.r.last_damage());
+        };
+        assert!(rects.iter().all(|r| r.w * r.h < 64.0), "{rects:?}");
+        let mut fresh = Gpu::new();
+        fresh.upload(&many(n, 1.0, 0.6));
+        assert!(shown == fresh.present());
+    }
+
+    #[test]
+    fn keys_left_stale_are_brought_up_when_the_patches_stop() {
+        let n = super::LAZY_KEYS;
+        let all: Vec<u32> = (0..n as u32).collect();
+        let mut kept = Gpu::new();
+        kept.upload(&many(n, 0.0, 0.2));
+        kept.present();
+        assert!(kept.patch(&many(n, 1.0, 0.6), &all));
+        kept.present();
+        // Nothing changed since: one frame whole, then none.
+        kept.present();
+        assert!(kept.r.stale_keys.is_none());
+        let skipped = kept.r.damage_stats().skipped_frames;
+        kept.present();
+        assert_eq!(kept.r.damage_stats().skipped_frames, skipped + 1);
+        // A whole upload keys from the scene again.
+        let mut whole = Gpu::new();
+        whole.upload(&many(n, 1.0, 0.6));
+        assert!(kept.patch(&many(n, 2.0, 0.3), &all));
+        kept.upload(&many(n, 1.0, 0.6));
+        same_state_but_stamps(&kept.r, &whole.r);
     }
 
     #[test]

@@ -1400,6 +1400,12 @@ pub struct Renderer {
     plan_scratch: Vec<PlanChunk>,
     /// Some plan chunk is stale.
     plan_stale: bool,
+    /// The paint-order entries a large patch rewrote without keying them for
+    /// damage: their scene keys, and their draw keys and surface draws, are
+    /// those of their last content until [`Self::refresh_keys`].
+    stale_keys: Option<(u32, u32)>,
+    /// A patch left keys stale since the last frame was submitted.
+    lazy_frame: bool,
     replanned: Vec<Segment>,
     plan_of: Vec<u32>,
     /// Planner scratch, kept across frames.
@@ -2287,6 +2293,8 @@ impl Renderer {
             draws: Vec::with_capacity(8),
             plan_chunks: Vec::new(),
             plan_stale: false,
+            stale_keys: None,
+            lazy_frame: false,
             plan_scratch: Vec::new(),
             replanned: Vec::new(),
             plan_of: Vec::new(),
@@ -2926,6 +2934,8 @@ impl Renderer {
         primitives: &[Primitive],
         places: &[Affine2],
     ) {
+        // An unchanged entry keeps its scene key.
+        self.refresh_keys();
         self.transforms.begin_frame(places);
         self.stream_len = primitives.len();
         self.surface_moved = false;

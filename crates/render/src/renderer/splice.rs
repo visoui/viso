@@ -138,6 +138,8 @@ impl Renderer {
         if self.surface_moved || !self.splices(primitives, splices) {
             return false;
         }
+        // Entries move: keys left stale cannot be found again after.
+        self.refresh_keys();
         for s in splices {
             self.place_scenes(
                 backend,

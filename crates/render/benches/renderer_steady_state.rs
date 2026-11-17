@@ -3814,6 +3814,43 @@ fn bench_steady_state(c: &mut Criterion) {
         });
     });
 
+    // Every quad of 20k moves and recolors each frame (an animated field):
+    // `patch` rewrites each in place, the frame is redrawn whole.
+    let moving = |f: usize| -> Vec<Primitive> {
+        let t = f as f32 * 0.05;
+        (0..20_000)
+            .map(|i| {
+                let fi = i as f32;
+                Primitive::Quad(Quad {
+                    rect: Rect {
+                        x: (i % 200) as f32 * 6.4 + 3.0 * (t + fi * 0.1).sin(),
+                        y: (i / 200) as f32 * 8.0 + 3.0 * (t + fi * 0.13).cos(),
+                        w: 12.0,
+                        h: 12.0,
+                    },
+                    color: Rgba::new(0.5, (fi * 0.618 + t).fract(), 0.3, 1.0),
+                    radius: 3.0,
+                    border: Border::NONE,
+                })
+            })
+            .collect()
+    };
+    let frames: Vec<Vec<Primitive>> = (0..16).map(moving).collect();
+    let all: Vec<u32> = (0..20_000).collect();
+    let mut field = setup_scene(frames[0].clone());
+    frame(&mut field);
+    let mut next = 0;
+    c.bench_function("patch_20k_moving", |b| {
+        b.iter(|| {
+            next = (next + 1) % frames.len();
+            assert!(field.renderer.patch(
+                black_box(&mut field.gpu),
+                black_box(&frames[next]),
+                &all
+            ));
+        });
+    });
+
     // Shadow timing: a steady `upload` of 1k analytic shadows is the
     // diff-and-coalesce cost of the shared shadow pool with zero GPU work — the
     // high-refresh sentinel for the analytic-shadow lane (all closed-form

@@ -239,6 +239,38 @@ impl Presenter {
         }
     }
 
+    /// Stage surface draw `d`, rewritten over a new box, against the last
+    /// presented frame: the rect it was shown at and the one it draws now
+    /// are damage, and it takes its new place in `presented`. A draw that
+    /// comes into view or leaves it moves the shown list, so the next frame
+    /// places every draw again.
+    fn moved(&mut self, transforms: &Transforms, d: usize) {
+        if self.placed.is_none() || self.full {
+            return;
+        }
+        let surface = Rect::new(0.0, 0.0, self.viewport[0], self.viewport[1]);
+        match (
+            self.drawn_of[d],
+            place_draw(transforms, &self.draws[d], surface),
+        ) {
+            (NONE, None) => {}
+            (at, Some(drawn)) if at != NONE => {
+                let shown = &mut self.presented[at as usize];
+                self.staged.push(shown.rect);
+                self.staged.push(drawn.rect);
+                *shown = drawn;
+            }
+            _ => {
+                self.placed = None;
+                self.restaged.clear();
+            }
+        }
+        if self.staged.len() > STAGED {
+            self.staged.clear();
+            self.full = true;
+        }
+    }
+
     /// Requires the last presented frame, while placed, to list exactly
     /// where each surface draw draws now, `drawn_of` leading to it.
     #[cfg(test)]
@@ -436,8 +468,41 @@ impl Renderer {
         }
     }
 
-    /// The presenter, and what its keys read of the rest of the renderer.
+    /// Key the entries a large patch left stale ([`Renderer::patch`]): their
+    /// scene keys, draw keys and surface draws. What was last presented was
+    /// never placed from them, so the next frame is redrawn whole.
+    pub(super) fn refresh_keys(&mut self) {
+        let Some((lo, hi)) = self.stale_keys.take() else {
+            return;
+        };
+        let (lo, hi) = (lo as usize, hi as usize);
+        for i in lo..hi {
+            self.scene.rekey_entry(i);
+        }
+        let (keying, p) = self.keying_now();
+        for i in lo..hi {
+            let key = keying.draw_key(p, i);
+            p.keys[i] = key;
+            if let Some(&d) = p.draw_of.get(i)
+                && d != NONE
+            {
+                p.draws[d as usize] = keying.surface_draw(i, key);
+            }
+        }
+        p.full = true;
+        p.placed = None;
+        p.restaged.clear();
+    }
+
+    /// The presenter, and what its keys read of the rest of the renderer,
+    /// every key current.
     fn keying(&mut self) -> (Keying<'_>, &mut Presenter) {
+        self.refresh_keys();
+        self.keying_now()
+    }
+
+    /// [`keying`](Self::keying), as the keys stand.
+    fn keying_now(&mut self) -> (Keying<'_>, &mut Presenter) {
         let keying = Keying {
             scene: &self.scene,
             offscreen_passes: &self.offscreen_passes,
@@ -480,6 +545,12 @@ impl Renderer {
                 continue;
             }
             let d = p.draw_of[i] as usize;
+            let draw = keying.surface_draw(i, new);
+            if draw.paint != p.draws[d].paint {
+                p.draws[d] = draw;
+                p.moved(keying.transforms, d);
+                break Some(i);
+            }
             p.draws[d].key = new;
             if p.placed.is_some() {
                 match p.drawn_of[d] {
@@ -658,6 +729,18 @@ impl Renderer {
     /// surface pass placed where it draws now, diffed against the last
     /// presented frame's. Leaves the placed list in `present.drawn`.
     fn frame_region(&mut self, clear: [f32; 4], viewport: [f32; 2]) -> Region {
+        // A frame a large patch rewrote is redrawn whole; the keys it left
+        // stale are brought up to date once the patches stop.
+        if self.stale_keys.is_some() {
+            if std::mem::take(&mut self.lazy_frame) {
+                let p = &mut self.present;
+                p.placed = None;
+                p.restaged.clear();
+                p.staged.clear();
+                return Region::Full;
+            }
+            self.refresh_keys();
+        }
         let p = &mut self.present;
         let surface = Rect::new(0.0, 0.0, viewport[0], viewport[1]);
         let same = p.partial && !p.full && p.viewport == viewport && p.clear == clear;
@@ -757,6 +840,10 @@ impl Renderer {
     /// by nothing drawn after it. As the uploaded frame stands, placed where
     /// its root is now; `None` otherwise, or where none of it shows.
     pub fn topmost_image(&self, texture: TextureId, viewport: [f32; 2]) -> Option<TopImage> {
+        // What draws after it is not known where it is.
+        if self.stale_keys.is_some() {
+            return None;
+        }
         let scene = &self.scene;
         let mut found = None;
         for (i, entry) in scene.paint_order.iter().enumerate() {

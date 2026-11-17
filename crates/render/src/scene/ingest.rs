@@ -233,12 +233,25 @@ impl Scene {
     /// outside a frame's walk: bump the planes `dirty` moved and, when any did,
     /// restamp the slot and recompute its damage key.
     pub(crate) fn restamp(&mut self, index: usize, dirty: DirtyPlanes) {
+        if dirty.any() {
+            self.restamp_unkeyed(index, dirty);
+            self.rekey_entry(index);
+        }
+    }
+
+    /// [`restamp`](Self::restamp) but for the damage key, which is left for
+    /// [`rekey_entry`](Self::rekey_entry).
+    pub(crate) fn restamp_unkeyed(&mut self, index: usize, dirty: DirtyPlanes) {
         if !dirty.any() {
             return;
         }
         self.bump_planes(dirty);
         self.ingest_stats.dirty_primitives += 1;
         self.content_stamps[index] = self.revisions.content();
+    }
+
+    /// Recompute paint-order slot `index`'s damage key.
+    pub(crate) fn rekey_entry(&mut self, index: usize) {
         let store = self.paint_order[index].store;
         let (key, extent, reach) = self.entry_key(store);
         self.keys[index] = (store, key, extent, reach);
