@@ -51,6 +51,10 @@ use super::coalescer::{Range, Runs};
 /// Syncs in a row a buffer must stay under a quarter full before it shrinks.
 pub const SHRINK_AFTER: u32 = 600;
 
+/// How many slots [`InstancePool::sync`] compares with the shadow at once
+/// before it looks slot by slot.
+const DIFF_BLOCK: usize = 64;
+
 /// Buffers this size or smaller never shrink: the churn would cost more than
 /// the bytes.
 pub const SHRINK_FLOOR: usize = 256 << 10;
@@ -92,6 +96,10 @@ pub struct InstancePool<T> {
     quiet: u32,
     /// The most slots any of those syncs used.
     quiet_peak: usize,
+    /// The last sync's diff found every slot changed: the array is rewritten
+    /// whole each frame, so the next one that differs at both ends uploads
+    /// whole too, without a slot-by-slot diff.
+    churned: bool,
 }
 
 impl<T: Copy + 'static> InstancePool<T> {
@@ -111,6 +119,7 @@ impl<T: Copy + 'static> InstancePool<T> {
             last_upload_bytes: 0,
             quiet: 0,
             quiet_peak: 0,
+            churned: false,
         }
     }
 
@@ -175,26 +184,58 @@ impl<T: Copy + 'static> InstancePool<T> {
     /// one contiguous [`write_buffer`](viso_gpu::GpuBackend::write_buffer) —
     /// runs separated by a short clean gap merge into one, wider gaps split.
     pub fn sync<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize {
+        let writes = self.upload_changes(backend, instances);
+        // The shadow now mirrors exactly `instances`.
+        self.shadow.clear();
+        self.shadow.extend_from_slice(instances);
+        writes
+    }
+
+    /// [`sync`](Self::sync), taking `instances` as the shadow rather than
+    /// copying them: `instances` is left holding the previous shadow, for a
+    /// caller that clears and refills it before its next sync.
+    pub fn sync_taking<B: GpuBackend>(&mut self, backend: &mut B, instances: &mut Vec<T>) -> usize {
+        let writes = self.upload_changes(backend, instances);
+        core::mem::swap(&mut self.shadow, instances);
+        writes
+    }
+
+    /// Upload the slots of `instances` that differ from the shadow, leaving
+    /// the shadow as it was.
+    fn upload_changes<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize {
         if self.quiet_for(instances.len()) {
             self.shrink(backend);
         }
         if instances.is_empty() {
-            // Nothing to draw this frame. The device buffer and shadow are
-            // retained (no shrink); the renderer simply draws no slots. Truncate
-            // the shadow so a later frame that re-adds slots diffs against an
-            // empty prefix and uploads them.
-            self.shadow.clear();
+            // Nothing to draw this frame. The device buffer is retained (no
+            // shrink); the renderer simply draws no slots. The shadow empties
+            // with the array, so a later frame that re-adds slots diffs
+            // against an empty prefix and uploads them.
             self.last_upload_bytes = 0;
+            self.churned = false;
             return 0;
         }
 
         if instances.len() > self.capacity {
             self.grow(backend, instances.len());
             self.upload_run(backend, 0, instances);
-            self.shadow.clear();
-            self.shadow.extend_from_slice(instances);
             self.last_upload_bytes = instances.len() * Self::STRIDE;
+            self.churned = false;
             return 1;
+        }
+
+        let kept = self.shadow.len().min(instances.len());
+        if self.churned && kept > 2 * DIFF_BLOCK {
+            let head = ..kept.min(DIFF_BLOCK);
+            let tail = kept.saturating_sub(DIFF_BLOCK)..kept;
+            let differs = |r: &[T], s: &[T]| gpu_pod_bytes(r) != gpu_pod_bytes(s);
+            if differs(&self.shadow[head], &instances[head])
+                && differs(&self.shadow[tail.clone()], &instances[tail])
+            {
+                self.upload_run(backend, 0, instances);
+                self.last_upload_bytes = instances.len() * Self::STRIDE;
+                return 1;
+            }
         }
 
         // Within capacity: diff element by element against the shadow,
@@ -206,25 +247,42 @@ impl<T: Copy + 'static> InstancePool<T> {
         let mut runs = Runs::default();
         let mut writes = 0;
         let mut uploaded_slots = 0;
-        for (i, inst) in instances.iter().enumerate() {
-            if (i >= self.shadow.len() || !same(&self.shadow[i], inst))
-                && let Some(Range { start, len }) = runs.push(i)
-            {
-                self.upload_run(backend, start, &instances[start..start + len]);
+        let mut close = |pool: &mut Self, closed: Option<Range>| {
+            if let Some(Range { start, len }) = closed {
+                pool.upload_run(backend, start, &instances[start..start + len]);
                 writes += 1;
                 uploaded_slots += len;
             }
+        };
+        // A block the shadow holds alike is passed over at once; in any
+        // other, each run of changed slots is folded in whole.
+        let mut at = 0;
+        while at < kept {
+            let end = (at + DIFF_BLOCK).min(kept);
+            if gpu_pod_bytes(&self.shadow[at..end]) != gpu_pod_bytes(&instances[at..end]) {
+                let mut i = at;
+                while i < end {
+                    if same(&self.shadow[i], &instances[i]) {
+                        i += 1;
+                        continue;
+                    }
+                    let from = i;
+                    while i < end && !same(&self.shadow[i], &instances[i]) {
+                        i += 1;
+                    }
+                    let closed = runs.push_run(from, i - from);
+                    close(self, closed);
+                }
+            }
+            at = end;
         }
-        if let Some(Range { start, len }) = runs.finish() {
-            self.upload_run(backend, start, &instances[start..start + len]);
-            writes += 1;
-            uploaded_slots += len;
+        if kept < instances.len() {
+            let closed = runs.push_run(kept, instances.len() - kept);
+            close(self, closed);
         }
+        close(self, runs.finish());
         self.last_upload_bytes = uploaded_slots * Self::STRIDE;
-
-        // The shadow now mirrors exactly `instances`.
-        self.shadow.clear();
-        self.shadow.extend_from_slice(instances);
+        self.churned = uploaded_slots == instances.len();
         writes
     }
 
@@ -267,6 +325,7 @@ impl<T: Copy + 'static> InstancePool<T> {
             upload(self, backend, run);
         }
         self.last_upload_bytes = uploaded_slots * Self::STRIDE;
+        self.churned = false;
         writes
     }
 
@@ -276,6 +335,7 @@ impl<T: Copy + 'static> InstancePool<T> {
     pub fn append<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize {
         let from = self.shadow.len();
         debug_assert!(instances.len() >= from, "an appended array");
+        self.churned = false;
         if instances.len() == from {
             self.last_upload_bytes = 0;
             return 0;
@@ -329,6 +389,7 @@ impl<T: Copy + 'static> InstancePool<T> {
         self.capacity = 0;
         self.shadow.clear();
         self.last_upload_bytes = 0;
+        self.churned = false;
         self.quiet = 0;
         self.quiet_peak = 0;
     }

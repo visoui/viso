@@ -281,3 +281,51 @@ fn a_long_empty_buffer_is_given_back() {
     assert_eq!(pool.capacity(), 0);
     assert_eq!(pool.sync(&mut gpu, &big[..3]), 1);
 }
+
+/// A frame of `n` quads tagged from `base`.
+fn shifted(n: usize, base: f32) -> Vec<QuadInstance> {
+    (0..n).map(|i| quad(base + i as f32)).collect()
+}
+
+/// An array rewritten whole each frame uploads whole in one write, and the
+/// first frame that keeps an end goes back to uploading only what changed.
+#[test]
+fn a_rewritten_array_uploads_whole_until_a_frame_keeps_an_end() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let stride = size_of::<QuadInstance>();
+    let n = 1000;
+    pool.sync(&mut gpu, &shifted(n, 0.0));
+    for f in 1..4 {
+        assert_eq!(pool.sync(&mut gpu, &shifted(n, f as f32 * 10_000.0)), 1);
+        assert_eq!(pool.last_upload_bytes(), n * stride);
+    }
+    let mut kept = shifted(n, 30_000.0);
+    kept[500] = quad(-1.0);
+    assert_eq!(pool.sync(&mut gpu, &kept), 1);
+    assert_eq!(pool.last_upload_bytes(), stride);
+    kept[0] = quad(-2.0);
+    kept[n - 1] = quad(-3.0);
+    assert_eq!(pool.sync(&mut gpu, &kept), 2);
+    assert_eq!(pool.last_upload_bytes(), 2 * stride);
+}
+
+/// Syncing by taking the array leaves the pool as a copying sync would: the
+/// same array again uploads nothing.
+#[test]
+fn a_taken_array_becomes_the_shadow() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let mut array = shifted(300, 0.0);
+    assert_eq!(pool.sync_taking(&mut gpu, &mut array), 1);
+    assert!(array.is_empty(), "the previous, empty shadow handed back");
+    assert_eq!(pool.len(), 300);
+    assert_eq!(pool.sync(&mut gpu, &shifted(300, 0.0)), 0);
+    let mut next = shifted(300, 0.0);
+    next[7] = quad(-1.0);
+    assert_eq!(pool.sync_taking(&mut gpu, &mut next), 1);
+    assert_eq!(next.len(), 300);
+    assert_eq!(pool.sync(&mut gpu, &shifted(300, 0.0)), 1);
+}

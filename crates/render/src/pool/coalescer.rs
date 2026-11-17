@@ -85,6 +85,18 @@ impl Runs {
         }
     }
 
+    /// Fold in the `len` changed slots from `start` on, as
+    /// [`push`](Self::push)ing each in turn would; the range it closed.
+    #[inline]
+    pub fn push_run(&mut self, start: usize, len: usize) -> Option<Range> {
+        debug_assert!(len > 0, "a run holds a slot");
+        let closed = self.push(start);
+        if let Some(open) = &mut self.open {
+            open.len = start + len - open.start;
+        }
+        closed
+    }
+
     /// The range still open, once every changed slot is in.
     #[inline]
     pub fn finish(self) -> Option<Range> {

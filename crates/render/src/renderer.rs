@@ -3715,10 +3715,14 @@ impl Renderer {
                 .advanced_blend_pool
                 .sync(backend, &self.advanced_blend_scratch)
             + self.material_pool.sync(backend, &self.material_scratch)
+            // Lowering clears and refills the mesh arrays each frame, so
+            // they hand their contents to the shadow rather than copying.
             + self
                 .mesh_vertex_pool
-                .sync(backend, &self.mesh_vertex_scratch)
-            + self.mesh_index_pool.sync(backend, &self.mesh_index_scratch);
+                .sync_taking(backend, &mut self.mesh_vertex_scratch)
+            + self
+                .mesh_index_pool
+                .sync_taking(backend, &mut self.mesh_index_scratch);
         let (program_ranges, program_bytes) = self.programs.sync(backend);
         self.uploaded_ranges += program_ranges;
 
@@ -4306,22 +4310,19 @@ impl Renderer {
                 let fill_col = e.paint.fill.map(rgba_array).unwrap_or([0.0; 4]);
                 let stroke_col = e.paint.stroke_color.map(rgba_array).unwrap_or([0.0; 4]);
                 let opacity = e.paint.opacity;
-                self.mesh_vertex_scratch.reserve(geo.verts.len());
-                for (vi, v) in geo.verts.iter().enumerate() {
-                    let mut col = if (vi as u32) < geo.fill_vert_end {
-                        fill_col
-                    } else {
-                        stroke_col
-                    };
+                // The fill's vertices, then the stroke's.
+                let split = (geo.fill_vert_end as usize).min(geo.verts.len());
+                for (verts, mut col) in [
+                    (&geo.verts[..split], fill_col),
+                    (&geo.verts[split..], stroke_col),
+                ] {
                     col[3] *= opacity;
-                    self.mesh_vertex_scratch.push(MeshVertex::new(
-                        [v.pos[0] * scale + ox, v.pos[1] * scale + oy],
-                        col,
-                        v.edge,
-                    ));
+                    self.mesh_vertex_scratch.extend(verts.iter().map(|v| {
+                        MeshVertex::new([v.pos[0] * scale + ox, v.pos[1] * scale + oy], col, v.edge)
+                    }));
                 }
-                self.mesh_index_scratch
-                    .extend(geo.indices.iter_u32().map(|i| base + i));
+                geo.indices
+                    .extend_offset(&mut self.mesh_index_scratch, base);
                 self.translate_vertices(base as usize, origin);
                 let count = self.mesh_index_scratch.len() as u32 - index_start;
                 self.push_mesh_segment(index_start, count, clip, target, space, region);

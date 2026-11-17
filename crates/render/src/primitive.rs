@@ -3080,6 +3080,15 @@ impl IndexBuffer {
         self.len() == 0
     }
 
+    /// Append every index plus `base` to `out` as `u32`, regardless of the
+    /// stored width.
+    pub fn extend_offset(&self, out: &mut Vec<u32>, base: u32) {
+        match self {
+            IndexBuffer::U16(v) => out.extend(v.iter().map(|&i| base + i as u32)),
+            IndexBuffer::U32(v) => out.extend(v.iter().map(|&i| base + i)),
+        }
+    }
+
     /// Iterate the indices as `u32` regardless of the stored width.
     pub fn iter_u32(&self) -> impl Iterator<Item = u32> + '_ {
         // Two concrete iterators unified into one enum so callers get a single
@@ -3264,7 +3273,7 @@ impl Path {
             };
             verts.push(MeshVertex::new(v.pos, col, v.edge));
         }
-        indices.extend(geo.indices.iter_u32().map(|i| base + i));
+        geo.indices.extend_offset(indices, base);
     }
 }
 
