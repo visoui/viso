@@ -48,7 +48,7 @@ pub use viso_math::LinearStraight as Rgba;
 /// A border stroke drawn inside a quad's edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Border {
-    /// Stroke width in pixels (0 = no border).
+    /// Stroke width in points (0 = no border).
     pub width: f32,
     /// Stroke color.
     pub color: Rgba,
@@ -69,7 +69,7 @@ pub struct Quad {
     pub rect: Rect,
     /// Fill color.
     pub color: Rgba,
-    /// Corner radius in pixels (0 = sharp corners).
+    /// Corner radius in points (0 = sharp corners).
     pub radius: f32,
     /// Border stroke.
     pub border: Border,
@@ -125,7 +125,8 @@ impl QuadBatch {
         self
     }
 
-    /// Quad `quad` as drawn: its rect placed.
+    /// Quad `quad` as drawn: its rect placed, its corners rounded by the
+    /// lesser scale.
     #[inline]
     pub fn placed_quad(&self, quad: &Quad) -> Quad {
         let p = self.place;
@@ -137,6 +138,9 @@ impl QuadBatch {
                 w: quad.rect.w * p.scale[0],
                 h: quad.rect.h * p.scale[1],
             },
+            // The corners round by the lesser scale, which keeps them in the
+            // rect however it stretches.
+            radius: quad.radius * p.scale[0].abs().min(p.scale[1].abs()),
             ..*quad
         }
     }
@@ -2451,9 +2455,9 @@ pub struct QuadInstance {
     pub rect_size: [f32; 2],
     /// Straight linear RGBA fill.
     pub color: [f32; 4],
-    /// Corner radius in pixels.
+    /// Corner radius in points.
     pub radius: f32,
-    /// Border stroke width in pixels (0 = none).
+    /// Border stroke width in points (0 = none).
     pub border_width: f32,
     /// Straight linear RGBA border color.
     pub border_color: [f32; 4],

@@ -190,6 +190,7 @@ impl Map {
         Some(match p {
             Primitive::Quad(q) => Primitive::Quad(Quad {
                 rect: self.rect(q.rect),
+                radius: q.radius * self.sx.abs().min(self.sy.abs()),
                 ..*q
             }),
             // A mirror reverses which way a turn goes.
@@ -389,6 +390,42 @@ mod tests {
             b.placed_quad(&b.quads[0]),
             *one,
             "placed as a quad of its own"
+        );
+    }
+
+    #[test]
+    fn a_mapped_quad_rounds_by_the_lesser_scale() {
+        let quad = Quad {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0,
+            },
+            color: INK,
+            radius: 1.0,
+            border: Border::NONE,
+        };
+        let world = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 8.0,
+        };
+        let one = Drawing::new(vec![Primitive::Quad(quad)], Vec2 { x: 4.0, y: 4.0 });
+        let Primitive::Quad(drawn) = one.paint_one(world) else {
+            panic!("a quad")
+        };
+        assert_eq!(drawn.radius, 2.0);
+        let batch = viso_render::QuadBatch::new(vec![quad]);
+        let many = Drawing::new(vec![Primitive::Quads(batch)], Vec2 { x: 4.0, y: 4.0 });
+        let Primitive::Quads(b) = many.paint_one(world) else {
+            panic!("a batch")
+        };
+        assert_eq!(
+            b.placed_quad(&b.quads[0]),
+            drawn,
+            "a batch's quad rounds alike"
         );
     }
 
