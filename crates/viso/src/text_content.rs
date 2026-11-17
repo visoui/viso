@@ -96,6 +96,9 @@ pub(crate) fn text_commit_budget(interval: Duration) -> Duration {
 /// than over frames, and only a batch past this waits.
 const BATCH_BUDGETS: u32 = 8;
 
+/// How many commits [`TextShaper::pump`] makes between reads of the clock.
+const CLOCK_EVERY: u64 = 32;
+
 /// How many recent dispatches are kept.
 const BATCHES_KEPT: usize = 16;
 
@@ -2543,6 +2546,10 @@ impl TextShaper {
         }
         let start = Instant::now();
         let mut commits = 0;
+        // The clock is read every `CLOCK_EVERY` commits: one commit is
+        // a little work, and a frame that commits thousands spent a
+        // tenth of its commit reading it.
+        let mut spent = Duration::ZERO;
         let mut batch: Option<Batch> = None;
         while let Some(message) = self.ready.front() {
             let of = match message {
@@ -2557,14 +2564,17 @@ impl TextShaper {
             {
                 break;
             }
-            if commits > 0 && start.elapsed() >= budget {
+            if commits % CLOCK_EVERY == 0 && commits > 0 {
+                spent = start.elapsed();
+            }
+            if commits > 0 && spent >= budget {
                 // Past the budget only the rest of the dispatch just
                 // committed from goes on, within its own allowance.
                 let within = match (of, batch) {
                     (Some(of), Some(batch)) => of.first == batch.first,
                     _ => false,
                 };
-                if !within || start.elapsed() >= budget.saturating_mul(BATCH_BUDGETS) {
+                if !within || spent >= budget.saturating_mul(BATCH_BUDGETS) {
                     break;
                 }
             }
