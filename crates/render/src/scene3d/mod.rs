@@ -517,6 +517,8 @@ pub(crate) struct Batches {
     batches: Vec<Batch>,
     /// How many of `batches` are live.
     live: usize,
+    /// The batch the latest push went to, when it is live.
+    last: usize,
 }
 
 impl Batches {
@@ -526,9 +528,24 @@ impl Batches {
             b.instances.clear();
         }
         self.live = 0;
+        self.last = 0;
     }
 
+    /// Add `instance` to the batch of `mesh` in `material`; one pushed to
+    /// the batch the last push went to finds it at once.
+    #[inline]
     pub(crate) fn push(&mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance) {
+        if let Some(b) = self.batches[..self.live].get_mut(self.last)
+            && b.mesh == mesh
+            && b.material == material
+        {
+            b.instances.push(instance);
+            return;
+        }
+        self.push_found(mesh, material, instance);
+    }
+
+    fn push_found(&mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance) {
         if self.by_mesh.len() <= mesh.index() {
             self.by_mesh.resize_with(mesh.index() + 1, Vec::new);
         }
@@ -552,6 +569,7 @@ impl Batches {
             }
         };
         self.batches[b].instances.push(instance);
+        self.last = b;
     }
 
     pub(crate) fn extend(
@@ -564,12 +582,7 @@ impl Batches {
             return;
         };
         self.push(mesh, material, *first);
-        let b = self.by_mesh[mesh.index()]
-            .iter()
-            .copied()
-            .find(|&b| self.batches[b as usize].material == material)
-            .expect("pushed");
-        self.batches[b as usize].instances.extend_from_slice(rest);
+        self.batches[self.last].instances.extend_from_slice(rest);
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {

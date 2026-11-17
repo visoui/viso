@@ -294,6 +294,42 @@ impl GpuMaterial {
             index
         }
     }
+
+    /// What [`pipeline_of`](Self::pipeline_of) picks for the instances of
+    /// unskinned `mesh`, worked out once for them all.
+    fn programs(&self, mesh: &GpuMesh) -> Programs {
+        Programs {
+            kept: self.pipeline(mesh, Winding::Kept),
+            mirrored: self.pipeline(mesh, Winding::Mirrored),
+            lean: self.plain && !mesh.extra && !mesh.skinned,
+        }
+    }
+}
+
+/// The pipelines of one unskinned mesh in one material, each instance's
+/// picked as [`GpuMaterial::pipeline_of`] picks it.
+#[derive(Debug, Clone, Copy)]
+struct Programs {
+    kept: usize,
+    mirrored: usize,
+    lean: bool,
+}
+
+impl Programs {
+    #[inline]
+    fn of(&self, instance: &SceneInstance) -> usize {
+        // A material that culls no face draws either winding alike.
+        let index = if self.kept == self.mirrored || !instance.mirrors() {
+            self.kept
+        } else {
+            self.mirrored
+        };
+        if self.lean && instance.motion[3] == 0.0 && instance.color[3] > 0.0 {
+            LIT_FIRST + index
+        } else {
+            index
+        }
+    }
 }
 
 /// Whether a frame of `uniforms` lights its meshes by the sun and the sky
@@ -368,6 +404,42 @@ enum Indirect {
 }
 
 /// Whether `instance` moved in the latest step.
+/// `count` unskinned instances of `mesh` in `material` drawn by `pipeline`,
+/// just written to the frame's buffer from instance `total` on: the last
+/// draw extended when it ends there alike, else a new one.
+fn extend_draws(
+    draws: &mut Vec<Draw>,
+    total: &mut u32,
+    (material, mesh, pipeline, moves): (MaterialId, MeshId, usize, bool),
+    count: u32,
+) {
+    match draws.last_mut() {
+        Some(d)
+            if d.skin.is_none()
+                && d.buffer.is_none()
+                && d.pipeline == pipeline
+                && d.material == material
+                && d.mesh == mesh
+                && d.first + d.count == *total =>
+        {
+            d.count += count;
+            d.moves |= moves;
+        }
+        _ => draws.push(Draw {
+            material,
+            mesh,
+            first: *total,
+            count,
+            pipeline,
+            skin: None,
+            buffer: None,
+            moves,
+            indirect: None,
+        }),
+    }
+    *total += count;
+}
+
 fn moved(instance: &SceneInstance) -> bool {
     instance.motion[..3] != [0.0; 3]
 }
@@ -2076,15 +2148,12 @@ impl SceneLane {
         let mut total = 0u32;
         let mut draws = core::mem::take(&mut slot.draws);
         draws.clear();
-        let push = |scratch: &mut Vec<u8>, instance: &SceneInstance| {
-            let at = scratch.len();
-            scratch.resize(at + SceneInstance::SIZE, 0);
-            instance.write_to(&mut scratch[at..]);
-        };
+        let push = |scratch: &mut Vec<u8>, instance: &SceneInstance| instance.append_to(scratch);
         // One instance of a mesh in a material, posed by palette `skin`:
         // kept as a caster, culled, then drawn now or with the blended.
         let mut place = |scratch: &mut Vec<u8>,
                          draws: &mut Vec<Draw>,
+                         total: &mut u32,
                          stats: &mut SceneStats,
                          (material, gpu): (MaterialId, &GpuMaterial),
                          (mesh_id, mesh): (MeshId, &GpuMesh),
@@ -2146,7 +2215,7 @@ impl SceneLane {
                         && d.pipeline == pipeline
                         && d.material == material
                         && d.mesh == mesh_id
-                        && d.first + d.count == total =>
+                        && d.first + d.count == *total =>
                 {
                     d.count += 1;
                     d.moves |= moves;
@@ -2154,7 +2223,7 @@ impl SceneLane {
                 _ => draws.push(Draw {
                     material,
                     mesh: mesh_id,
-                    first: total,
+                    first: *total,
                     count: 1,
                     pipeline,
                     skin,
@@ -2163,17 +2232,61 @@ impl SceneLane {
                     indirect: None,
                 }),
             }
-            total += 1;
+            *total += 1;
         };
+        let batched: usize = slot.frame.batches().map(|(_, _, batch)| batch.len()).sum();
+        scratch.reserve(batched * SceneInstance::SIZE);
         for (material, mesh_id, batch) in slot.frame.batches() {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
             };
             let (material, gpu) = self.material(material);
-            for instance in batch {
+            // An opaque batch that casts nothing goes in runs: each run of
+            // seen instances drawn by one program is copied at once and
+            // extends one draw.
+            let rest: &[SceneInstance] = if casting || gpu.alpha == Alpha::Blend {
+                batch
+            } else {
+                const CULLED: usize = usize::MAX;
+                let programs = gpu.programs(&mesh);
+                let (mut start, mut run, mut moves) = (0, CULLED, false);
+                for (k, instance) in batch.iter().enumerate() {
+                    let (centre, half) = mesh.bounds.placed(instance);
+                    let pipeline = if frustum.sees(centre, half) {
+                        let pipeline = programs.of(instance);
+                        debug_assert_eq!(
+                            pipeline,
+                            gpu.pipeline_of(&mesh, Winding::of(instance), instance)
+                        );
+                        pipeline
+                    } else {
+                        self.stats.culled += 1;
+                        CULLED
+                    };
+                    if pipeline != run {
+                        if run != CULLED {
+                            let instances = &batch[start..k];
+                            SceneInstance::append_all(instances, &mut scratch);
+                            let place = (material, mesh_id, run, moves);
+                            extend_draws(&mut draws, &mut total, place, instances.len() as u32);
+                        }
+                        (start, run, moves) = (k, pipeline, false);
+                    }
+                    moves |= pipeline != CULLED && moved(instance);
+                }
+                if run != CULLED {
+                    let instances = &batch[start..];
+                    SceneInstance::append_all(instances, &mut scratch);
+                    let place = (material, mesh_id, run, moves);
+                    extend_draws(&mut draws, &mut total, place, instances.len() as u32);
+                }
+                &[]
+            };
+            for instance in rest {
                 place(
                     &mut scratch,
                     &mut draws,
+                    &mut total,
                     &mut self.stats,
                     (material, &gpu),
                     (mesh_id, &mesh),
@@ -2211,6 +2324,7 @@ impl SceneLane {
             place(
                 &mut scratch,
                 &mut draws,
+                &mut total,
                 &mut self.stats,
                 (material, &gpu),
                 (d.mesh, &mesh),
@@ -2270,6 +2384,7 @@ impl SceneLane {
                 place(
                     &mut scratch,
                     &mut draws,
+                    &mut total,
                     &mut self.stats,
                     (material, &gpu),
                     (id, &mesh),
@@ -2299,6 +2414,7 @@ impl SceneLane {
             place(
                 &mut scratch,
                 &mut draws,
+                &mut total,
                 &mut self.stats,
                 (material, &gpu),
                 (id, &mesh),

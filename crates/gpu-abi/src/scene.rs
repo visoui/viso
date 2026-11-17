@@ -994,6 +994,40 @@ macro_rules! as_bytes {
                 }
             }
 
+            /// Its bytes appended to `out`, as [`write_to`](Self::write_to)
+            /// writes them.
+            #[inline]
+            pub fn append_to(&self, out: &mut Vec<u8>) {
+                Self::append_all(core::slice::from_ref(self), out);
+            }
+
+            /// The bytes of each of `items` appended to `out`, end to end,
+            /// as [`write_to`](Self::write_to) writes one: a single copy on
+            /// a little-endian target.
+            #[inline]
+            pub fn append_all(items: &[Self], out: &mut Vec<u8>) {
+                #[cfg(target_endian = "little")]
+                {
+                    // SAFETY: as in `write_to`, each item is a valid
+                    // `[u32; SIZE / 4]` with no padding, so the slice is
+                    // `len * SIZE` initialized bytes; on a little-endian
+                    // target they are the words' little-endian bytes.
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            items.as_ptr().cast::<u8>(),
+                            items.len() * $size,
+                        )
+                    };
+                    out.extend_from_slice(bytes);
+                }
+                #[cfg(not(target_endian = "little"))]
+                for item in items {
+                    let start = out.len();
+                    out.resize(start + $size, 0);
+                    item.write_to(&mut out[start..]);
+                }
+            }
+
             /// It, read back from `bytes` as [`write_to`](Self::write_to)
             /// wrote it.
             pub fn read_from(bytes: &[u8]) -> Self {
