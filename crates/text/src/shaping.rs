@@ -49,6 +49,8 @@ use crate::ligature_caret;
 use crate::text_position::{GlyphId, RunOffset};
 use crate::variation::Variations;
 
+mod pairwise;
+
 /// One positioned glyph produced by shaping.
 ///
 /// The face is implicit: a shaped run is single-face, so the run carries the
@@ -226,6 +228,8 @@ struct ParsedFace {
     // `plans` and `face` read `bytes`: declared first, they are dropped first.
     plans: Vec<Plan>,
     face: rustybuzz::Face<'static>,
+    /// What it shapes pairwise, analyzed on its first left-to-right run.
+    pairwise: Option<Box<pairwise::Pairwise>>,
     bytes: Arc<[u8]>,
     id: FontFaceId,
     index: u32,
@@ -250,6 +254,7 @@ impl ParsedFace {
         Some(ParsedFace {
             plans: Vec::new(),
             face,
+            pairwise: None,
             bytes,
             id,
             index,
@@ -377,6 +382,21 @@ impl Shaper {
             return None;
         };
         let units_per_em = parsed.face.units_per_em() as f32;
+
+        if dir == Direction::LeftToRight {
+            let mut glyphs = Vec::new();
+            if pairwise::Pairwise::shape(parsed, &mut buffer, text, units_per_em, &mut glyphs) {
+                self.reusable_buffer = Some(buffer);
+                let width_ems = glyphs.iter().fold(0.0f32, |width, g| width + g.x_advance);
+                return Some(ShapedRun {
+                    face,
+                    glyphs,
+                    width_ems,
+                    text_len: text.len() as u32,
+                    ligature_carets: Vec::new(),
+                });
+            }
+        }
 
         buffer.set_direction(match dir {
             Direction::LeftToRight => rustybuzz::Direction::LeftToRight,
