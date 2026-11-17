@@ -769,7 +769,7 @@ impl PlatformApp for MacApp {
 
         let link = match self.force_screen_link {
             false => display_link(self.mtm, &view, id, &self.shared)
-                .map(|(link, _target)| WindowBeat::View { link, _target }),
+                .map(|(link, target)| WindowBeat::View { link, target }),
             true => None,
         }
         .or_else(|| {
@@ -1221,7 +1221,7 @@ enum WindowBeat {
     /// calls, kept alive beside it.
     View {
         link: Retained<CADisplayLink>,
-        _target: Retained<BeatTarget>,
+        target: Retained<BeatTarget>,
     },
     /// A `CVDisplayLink` on the window's screen.
     Screen(screen_link::ScreenLink),
@@ -1231,7 +1231,10 @@ impl WindowBeat {
     /// Beat at the next refresh.
     fn resume(&self) {
         match self {
-            WindowBeat::View { link, .. } => link.setPaused(false),
+            WindowBeat::View { link, target } => {
+                target.ivars().idle.set(0);
+                link.setPaused(false);
+            }
             WindowBeat::Screen(link) => link.resume(),
         }
     }
@@ -1414,6 +1417,8 @@ struct DelegateIvars {
 struct BeatIvars {
     window: WindowId,
     shared: Shared,
+    /// Beats in a row nothing waited on.
+    idle: Cell<u8>,
 }
 
 define_class!(
@@ -1440,7 +1445,9 @@ define_class!(
                         target - link.timestamp(),
                     )
                 });
-                if !waited {
+                if waited {
+                    ivars.idle.set(0);
+                } else if spare_beat_spent(&ivars.idle) {
                     link.setPaused(true);
                 }
             }));
@@ -1452,7 +1459,11 @@ define_class!(
 
 impl BeatTarget {
     fn new(mtm: MainThreadMarker, window: WindowId, shared: Shared) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(BeatIvars { window, shared });
+        let this = Self::alloc(mtm).set_ivars(BeatIvars {
+            window,
+            shared,
+            idle: Cell::new(0),
+        });
         // SAFETY: `this` is freshly allocated with its ivars set; `NSObject`'s
         // `init` is its designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -1494,6 +1505,16 @@ fn window_beat(
         _ => wake_pump(),
     }
     true
+}
+
+/// Count a beat nothing waited on in `idle`; whether the link should pause.
+/// It beats on through one such beat, so a frame that asks for the next a
+/// little after its own beat passed (one that presented nothing, say) still
+/// gets the next refresh rather than waiting out a restart.
+fn spare_beat_spent(idle: &Cell<u8>) -> bool {
+    let beats = idle.get().saturating_add(1);
+    idle.set(beats);
+    beats >= 2
 }
 
 /// A paused display link for `view`'s screen beating window `window`, in the

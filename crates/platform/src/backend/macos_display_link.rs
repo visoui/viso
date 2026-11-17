@@ -145,6 +145,8 @@ struct Beat {
     ticks: Ticks,
     link: Cell<CVDisplayLinkRef>,
     running: Cell<bool>,
+    /// Beats in a row nothing waited on.
+    idle: Cell<u8>,
     window: WindowId,
     shared: Shared,
 }
@@ -174,6 +176,7 @@ impl ScreenLink {
             },
             link: Cell::new(std::ptr::null_mut()),
             running: Cell::new(false),
+            idle: Cell::new(0),
             window,
             shared: shared.clone(),
         });
@@ -238,6 +241,7 @@ impl ScreenLink {
         // A beat stored before the link last stopped is stale: the next one
         // the link stamps is the frame's.
         beat.ticks.fired.store(false, Ordering::Release);
+        beat.idle.set(0);
         // SAFETY: `link` is the live link this owns.
         if unsafe { CVDisplayLinkStart(link) } == CV_SUCCESS {
             beat.running.set(true);
@@ -364,7 +368,9 @@ extern "C" fn perform(info: *mut c_void) {
             let ahead = (host_time as f64 - now as f64) / frequency.max(1.0);
             crate::FrameTiming::ahead(ahead, period)
         });
-        if !waited {
+        if waited {
+            beat.idle.set(0);
+        } else if super::spare_beat_spent(&beat.idle) {
             beat.stop();
         }
     }));

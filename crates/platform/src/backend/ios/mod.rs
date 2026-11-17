@@ -85,6 +85,8 @@ struct Loop {
     events: RefCell<VecDeque<RawEvent>>,
     /// A redraw is due at the next display beat.
     redraw: Cell<bool>,
+    /// Display beats in a row with no redraw due.
+    idle_beats: Cell<u8>,
     /// When the frame of the beat last delivered will be shown.
     timing: Cell<Option<crate::FrameTiming>>,
     /// The app and the runtime's handler, installed by `run` and never
@@ -117,6 +119,7 @@ thread_local! {
     static LOOP: Loop = Loop {
         events: RefCell::new(VecDeque::new()),
         redraw: Cell::new(false),
+        idle_beats: Cell::new(0),
         timing: Cell::new(None),
         drive: Cell::new(None),
         driving: Cell::new(false),
@@ -827,8 +830,15 @@ define_class!(
                     push(RawEvent::RedrawRequested { window: WINDOW });
                     drive();
                 }
-                // Idle between redraws: a paused link costs nothing.
-                if !LOOP.with(|l| l.redraw.get()) {
+                // Idle between redraws: a paused link costs nothing. It beats
+                // on through one beat with no redraw due, so a frame asked for
+                // a little after its beat passed still gets the next refresh.
+                let idle = LOOP.with(|l| {
+                    let beats = if l.redraw.get() { 0 } else { l.idle_beats.get() + 1 };
+                    l.idle_beats.set(beats.min(2));
+                    beats >= 2
+                });
+                if idle {
                     link.setPaused(true);
                 }
             });
