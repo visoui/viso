@@ -11,9 +11,10 @@ use viso_gpu::backend::{
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MAX_JOINTS, MotionUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS,
-    SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms, VertexExtra,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms, PostUniforms, SHADOW_CASCADES,
+    SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms,
+    VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -1668,9 +1669,16 @@ impl SceneLane {
             label: "scene-material",
         });
         let mut uniforms = *uniforms;
+        let mut flags = uniforms.flags() & !(0x1f * MATERIAL_UNMAPPED);
         if maps[2].is_none() {
-            uniforms.mode[3] = (uniforms.flags() & !MATERIAL_NORMAL_MAP) as f32;
+            flags &= !MATERIAL_NORMAL_MAP;
         }
+        for (k, map) in maps.iter().enumerate() {
+            if map.is_none() {
+                flags |= MATERIAL_UNMAPPED << k;
+            }
+        }
+        uniforms.mode[3] = flags as f32;
         let mut bytes = [0u8; MaterialUniforms::SIZE];
         uniforms.write_to(&mut bytes);
         backend.write_buffer(buffer, 0, &bytes);

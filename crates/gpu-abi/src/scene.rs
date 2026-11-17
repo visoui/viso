@@ -932,6 +932,12 @@ pub const MATERIAL_VERTEX_OCCLUSION: u32 = 128;
 /// sun's baked visibility (a lightmap), and the directional light takes the
 /// lesser of it and the shadow map's share.
 pub const MATERIAL_BAKED_SUN: u32 = 256;
+/// [`MaterialUniforms::mode`]`[3]` flags: map `k` (in texture slot order, as
+/// [`MATERIAL_UV1`]) is not bound where `MATERIAL_UNMAPPED << k` is set, so
+/// the fragment takes white for it rather than sampling the default white
+/// texture: the same color, without the read. The renderer sets them from
+/// the maps a material has on the device.
+pub const MATERIAL_UNMAPPED: u32 = 512;
 
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per

@@ -4544,9 +4544,13 @@ if ((bits & 128u) != 0u) {
     vertex_occlusion = vertex_color.w;
     vertex_color = float4(vertex_color.xyz, 1.0);
 }
-float4 base = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
-    gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy)))
-    * float4(material.base_color) * vertex_color;
+// A map the material does not bind (`MATERIAL_UNMAPPED << k`) is white,
+// taken without the read.
+float4 base = float4(material.base_color) * vertex_color;
+if ((bits & 512u) == 0u) {
+    base = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
+        gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy))) * base;
+}
 float tint_a = in.color.a;
 if (tint_a <= 0.0) {
     discard_fragment();
@@ -4597,23 +4601,36 @@ if (mode.x > 1.5) {
             n = normalize(t * tn.x + b * tn.y + n * tn.z);
         }
     }
-    float4 mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
-        gradient2d(uv_set(bits, 8u, uv_dx, uv1_dx), uv_set(bits, 8u, uv_dy, uv1_dy)));
+    float4 mr = float4(1.0);
+    if ((bits & 1024u) == 0u) {
+        mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
+            gradient2d(uv_set(bits, 8u, uv_dx, uv1_dx), uv_set(bits, 8u, uv_dy, uv1_dy)));
+    }
     float metallic = clamp(params.x * mr.z, 0.0, 1.0);
     float roughness = clamp(params.y * mr.y, 0.045, 1.0);
     // The occlusion map's, and the view's ambient occlusion where this
     // pixel is.
     float4 occ_params = float4(u.occlusion);
-    float4 screen = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
-        gradient2d(float2(0.0), float2(0.0)));
+    // Read only while the view's occlusion or bounce light is on: both
+    // weigh it by zero otherwise.
+    float4 screen = float4(1.0, 0.0, 0.0, 0.0);
+    if (occ_params.x > 0.0 || occ_params.w > 0.0) {
+        screen = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
+            gradient2d(float2(0.0), float2(0.0)));
+    }
     float screen_ao = screen.x;
-    float4 occ_map = occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
-        gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy)));
+    float4 occ_map = float4(1.0);
+    if ((bits & 4096u) == 0u) {
+        occ_map = occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
+            gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy)));
+    }
     float occlusion = (1.0 + params.w * (occ_map.x - 1.0))
         * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
-    float3 emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
-        gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz
-        * float4(material.emissive).xyz;
+    float3 emissive = float4(material.emissive).xyz;
+    if ((bits & 8192u) == 0u) {
+        emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
+            gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz * emissive;
+    }
 
     float3 f0 = float3(0.04) + (c - float3(0.04)) * metallic;
     float3 albedo = c * (1.0 - metallic);
@@ -4717,7 +4734,9 @@ if (mode.x > 1.5) {
     float2 at = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
     int tile = int(at.y * 9.0) * 16 + int(at.x * 16.0);
     uint4 listed = uint4(u.light_tiles[tile]);
-    for (int k = 0; k < 16; ++k) {
+    // A tile no light reaches lists none.
+    int listed_n = (listed.x | listed.y | listed.z | listed.w) == 0u ? 0 : 16;
+    for (int k = 0; k < listed_n; ++k) {
         uint word = k < 8 ? (k < 4 ? listed.x : listed.y) : (k < 12 ? listed.z : listed.w);
         int li = int((word >> (uint(k & 3) * 8u)) & 255u) - 1;
         if (li >= 0) {
@@ -4800,12 +4819,16 @@ if (mode.x > 1.5) {
     float2 dir = env_direction(r);
     float k0 = floor(lod);
     float k1 = min(k0 + 1.0, 5.0);
-    float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
-    float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
-    float3 prefiltered = e0 + (e1 - e0) * (lod - k0);
+    float4 ambient = float4(u.ambient);
+    // Read only while reflections are on: they weigh it by zero otherwise.
+    float3 prefiltered = float3(0.0);
+    if (ambient.y > 0.0) {
+        float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
+        float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+        prefiltered = e0 + (e1 - e0) * (lod - k0);
+    }
     float2 ab = env_brdf(roughness, nv);
     float spec_occ = clamp(pow(nv + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
-    float4 ambient = float4(u.ambient);
     color = color + albedo * irradiance * (occlusion * ambient.x)
         + albedo * screen.yzw * occ_params.w
         + prefiltered * (f0 * ab.x + ab.y) * (spec_occ * ambient.y) + emissive;

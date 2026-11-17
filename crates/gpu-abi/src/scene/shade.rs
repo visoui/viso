@@ -5,9 +5,10 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading, TILE_LIGHTS, add,
-    cross, dither_keeps, dot, length, light_tile, normalize, scale, sub, tile_light,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS,
+    Shading, TILE_LIGHTS, add, cross, dither_keeps, dot, length, light_tile, normalize, scale, sub,
+    tile_light,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -649,7 +650,11 @@ pub fn shade_mesh(
         return None;
     }
     let n_geom = normalize(f.normal);
+    // A map the material does not bind is white, read or not.
     let sample = |slot: usize| {
+        if material.flags() & (MATERIAL_UNMAPPED << slot) != 0 {
+            return [1.0; 4];
+        }
         let (uv, dx, dy) = f.uv_of(material, slot);
         tex.sample(slot, uv, dx, dy)
     };
@@ -714,15 +719,21 @@ pub fn shade_mesh(
             let roughness = (params[1] * mr[1]).clamp(0.045, 1.0);
             // The occlusion map's, and the view's ambient occlusion where
             // this pixel is.
-            let screen = tex.sample(
-                7,
-                [
-                    f.pixel[0] * frame.occlusion[1],
-                    f.pixel[1] * frame.occlusion[2],
-                ],
-                [0.0; 2],
-                [0.0; 2],
-            );
+            // Read only while the view's occlusion or bounce light is on:
+            // both weigh it by zero otherwise.
+            let screen = if frame.occlusion[0] > 0.0 || frame.occlusion[3] > 0.0 {
+                tex.sample(
+                    7,
+                    [
+                        f.pixel[0] * frame.occlusion[1],
+                        f.pixel[1] * frame.occlusion[2],
+                    ],
+                    [0.0; 2],
+                    [0.0; 2],
+                )
+            } else {
+                [1.0, 0.0, 0.0, 0.0]
+            };
             let ambient_occlusion = 1.0 - frame.occlusion[0] * (1.0 - screen[0]);
             let occ_map = sample(3);
             let occlusion = (1.0 + params[3] * (occ_map[0] - 1.0))
@@ -806,9 +817,15 @@ pub fn shade_mesh(
             let dir = env_direction_uv(r);
             let k0 = lod.floor();
             let k1 = (k0 + 1.0).min((ENV_LEVELS - 1) as f32);
-            let e0 = tex.sample(5, env_atlas_uv(dir, k0), [0.0; 2], [0.0; 2]);
-            let e1 = tex.sample(5, env_atlas_uv(dir, k1), [0.0; 2], [0.0; 2]);
-            let prefiltered = mix3([e0[0], e0[1], e0[2]], [e1[0], e1[1], e1[2]], lod - k0);
+            // Read only while reflections are on: they weigh it by zero
+            // otherwise.
+            let prefiltered = if frame.ambient[1] > 0.0 {
+                let e0 = tex.sample(5, env_atlas_uv(dir, k0), [0.0; 2], [0.0; 2]);
+                let e1 = tex.sample(5, env_atlas_uv(dir, k1), [0.0; 2], [0.0; 2]);
+                mix3([e0[0], e0[1], e0[2]], [e1[0], e1[1], e1[2]], lod - k0)
+            } else {
+                [0.0; 3]
+            };
             let ab = env_brdf(roughness, nv);
             let spec_occ = ((nv + occlusion).powf((-16.0 * roughness - 1.0).exp2()) - 1.0
                 + occlusion)
