@@ -112,7 +112,7 @@ pub struct InlineUniforms {
 
 impl InlineUniforms {
     /// Maximum inline uniform payload in bytes.
-    pub const MAX: usize = 96;
+    pub const MAX: usize = 112;
 
     /// Empty uniforms (no inline bytes bound).
     pub const EMPTY: Self = Self {

@@ -199,7 +199,7 @@ impl OutputEncode {
             geometry: Geometry::Generated { count: 1 },
             instance_buffer: self.instance,
             instance_offset: 0,
-            uniforms: view_uniforms(viewport, Affine2::IDENTITY, [None; 2]),
+            uniforms: view_uniforms(viewport, [1.0; 2], Affine2::IDENTITY, [None; 2]),
             scissor: None,
         });
         passes.push(RenderPass {

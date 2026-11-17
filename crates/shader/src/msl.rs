@@ -870,7 +870,8 @@ mod tests {
                 "clip_rect",
                 "clip_radii",
                 "outer_rect",
-                "outer_radii"
+                "outer_radii",
+                "density"
             ]
         );
         // An integer-lattice hash, not `fract(sin(...))`: exactly reproducible on

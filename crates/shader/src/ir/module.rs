@@ -279,7 +279,9 @@ impl ShaderIr {
 /// the innermost's box `clip_rect` (x, y, width, height) and corner radii
 /// `clip_radii` (left-top, right-top, right-bottom, left-bottom), and the one
 /// around it as `outer_rect` and `outer_radii`; a box of no width for no
-/// rounded clip.
+/// rounded clip. Last, `density`: the target's pixels per unit on x and y,
+/// then their inverses, so a fragment finds where it draws from its own
+/// position and an edge's ramp is half a device pixel.
 pub const VIEW_UNIFORMS: &[IrField] = &[
     IrField::new("viewport", IrType::F32X2),
     IrField::new("shift", IrType::F32X2),
@@ -289,6 +291,7 @@ pub const VIEW_UNIFORMS: &[IrField] = &[
     IrField::new("clip_radii", IrType::F32X4),
     IrField::new("outer_rect", IrType::F32X4),
     IrField::new("outer_radii", IrType::F32X4),
+    IrField::new("density", IrType::F32X4),
 ];
 
 /// The helper every built-in that draws in a target's own space keeps its
@@ -314,15 +317,16 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
     return clamp(0.5 - sd * aa, 0.0, 1.0);
 }
 
-// How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel. A draw with neither keeps every sample without the derivatives.
-static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// How much of the fragment at target pixel `frag` both rounded clips keep,
+// antialiased over one device pixel: `density` (pixels per unit, then units
+// per pixel) takes it to the clips' units. A draw with neither keeps every
+// sample.
+static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 dx = dfdx(p);
-    float2 dy = dfdy(p);
-    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+    float2 p = frag * density.zw;
+    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }"
     };
@@ -370,12 +374,6 @@ pub fn quad_ir() -> ShaderIr {
             " [[flat]]",
             "fill then border, half floats two a word",
         ),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Quad,
@@ -418,12 +416,6 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
-        ),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
         ),
     ];
     ShaderIr {
@@ -750,12 +742,6 @@ pub fn glyphrun_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::GlyphRun,
@@ -793,12 +779,6 @@ pub fn mtsdf_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Mtsdf,
@@ -829,12 +809,6 @@ pub fn mesh_ir() -> ShaderIr {
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("edge", IrType::F32, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::Mesh,
@@ -892,12 +866,6 @@ pub fn analytic_rrect_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticRRect,
@@ -981,12 +949,6 @@ pub fn analytic_shadow_ir() -> ShaderIr {
             "0=outer drop shadow 1=inner shadow",
         ),
         Varying::new("color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticShadow,
@@ -1034,12 +996,6 @@ pub fn analytic_ellipse_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticEllipse,
@@ -1089,12 +1045,6 @@ pub fn analytic_capsule_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticCapsule,
@@ -1148,12 +1098,6 @@ pub fn analytic_line_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
-        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticLine,
@@ -1231,12 +1175,6 @@ pub fn gradient_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
-        ),
-        Varying::new(
-            "clip_at",
-            IrType::F32X2,
-            "",
-            "where it draws in its target, for its clip",
         ),
     ];
     ShaderIr {
@@ -2126,9 +2064,10 @@ float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-// Half a device pixel past each edge holds the AA ramp: half a point at a
-// device scale of one or more, widened by a place that shrinks the draw.
-float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+// Half a device pixel past each edge holds the AA ramp, widened by a place
+// that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)))
+    * min(u.density.x, u.density.y);
 float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -2150,7 +2089,6 @@ float4 fill_color = float4(inst.color);
 float4 edge_color = float4(inst.border_color);
 out.colors = uint4(pack_half2(fill_color.xy), pack_half2(fill_color.zw),
                    pack_half2(edge_color.xy), pack_half2(edge_color.zw));
-out.clip_at = at;
 return out;";
 
 const QUAD_HELPERS: &str = concat!(
@@ -2197,7 +2135,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(border_color.rgb * border_color.a, border_color.a);
     src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_RRECT_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2207,9 +2145,10 @@ float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-// Half a device pixel past each edge holds the AA ramp: half a point at a
-// device scale of one or more, widened by a place that shrinks the draw.
-float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+// Half a device pixel past each edge holds the AA ramp, widened by a place
+// that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)))
+    * min(u.density.x, u.density.y);
 float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -2228,7 +2167,6 @@ out.radius = float4(inst.radius);
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
-out.clip_at = at;
 return out;";
 
 const ANALYTIC_RRECT_HELPERS: &str = concat!(
@@ -2279,7 +2217,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_SHADOW_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2314,7 +2252,6 @@ out.spread = inst.spread;
 out.shape = inst.shape;
 out.inner = inst.inner;
 out.color = float4(inst.color);
-out.clip_at = at;
 return out;";
 
 const ANALYTIC_SHADOW_HELPERS: &str = concat!(
@@ -2420,7 +2357,7 @@ cov = clamp(cov, 0.0, 1.0);
 
 // Premultiplied source-over.
 float fa = in.color.a * cov;
-return float4(in.color.rgb * fa, fa) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * fa, fa) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_ELLIPSE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2430,9 +2367,10 @@ float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-// Half a device pixel past each edge holds the AA ramp: half a point at a
-// device scale of one or more, widened by a place that shrinks the draw.
-float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+// Half a device pixel past each edge holds the AA ramp, widened by a place
+// that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)))
+    * min(u.density.x, u.density.y);
 float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -2450,7 +2388,6 @@ out.center = pos + size * 0.5;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
-out.clip_at = at;
 return out;";
 
 const ANALYTIC_ELLIPSE_HELPERS: &str = concat!(
@@ -2493,7 +2430,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_CAPSULE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2503,9 +2440,10 @@ float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-// Half a device pixel past each edge holds the AA ramp: half a point at a
-// device scale of one or more, widened by a place that shrinks the draw.
-float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+// Half a device pixel past each edge holds the AA ramp, widened by a place
+// that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)))
+    * min(u.density.x, u.density.y);
 float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -2523,7 +2461,6 @@ out.center = pos + size * 0.5;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
-out.clip_at = at;
 return out;";
 
 const ANALYTIC_CAPSULE_HELPERS: &str = concat!(
@@ -2569,7 +2506,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_LINE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2617,7 +2554,6 @@ out.miter_limit = inst.miter_limit;
 out.color = float4(inst.color);
 out.border_width = inst.border_width;
 out.border_color = float4(inst.border_color);
-out.clip_at = at;
 return out;";
 
 const ANALYTIC_LINE_HELPERS: &str = concat!(
@@ -2684,7 +2620,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const IMAGE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -2715,7 +2651,6 @@ out.local = pixel;
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
-out.clip_at = at;
 return out;";
 
 const IMAGE_HELPERS: &str = concat!(
@@ -2760,7 +2695,7 @@ if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
     float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
     cov = clamp(0.5 - d * aa, 0.0, 1.0);
 }
-return texel * (t * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));";
+return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));";
 
 const BLUR_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -3329,7 +3264,6 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
-out.clip_at = at;
 return out;";
 
 const INK_HELPERS: &str = concat!(
@@ -3355,7 +3289,7 @@ const GLYPHRUN_FRAGMENT_BODY: &str = "\
 // is exact per-pixel coverage. Modulate the run color by it, premultiplied.
 float cov = ink_coverage(tex.sample(samp, in.uv).r, in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const MTSDF_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -3375,7 +3309,6 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
-out.clip_at = at;
 return out;";
 
 const MTSDF_FRAGMENT_BODY: &str = "\
@@ -3397,7 +3330,7 @@ float per_px = 0.5 * (length(dfdx(in.uv) * texels) + length(dfdy(in.uv) * texels
 float px_range = distance_range / max(per_px, 1e-6);
 float cov = ink_coverage(clamp((sd - 0.5) * px_range + 0.5, 0.0, 1.0), in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const MESH_HELPERS: &str = clip_helper!();
 
@@ -3418,13 +3351,12 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.color = float4(v.color);
 out.edge = v.edge;
-out.clip_at = at;
 return out;";
 
 const MESH_FRAGMENT_BODY: &str = "\
 float cov = clamp(in.edge, 0.0, 1.0);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 /// The opening of a mesh's vertex body: its vertex and instance, and the
 /// vertex's position, normal and tangent in the mesh's space.
@@ -5028,7 +4960,6 @@ out.color1 = float4(inst.color1);
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
-out.clip_at = at;
 return out;";
 
 const GRADIENT_HELPERS: &str = concat!(
@@ -5119,4 +5050,4 @@ float4 grad = in.use_lut != 0u
     : mix(in.color0, in.color1, at);
 
 // Modulate the premultiplied gradient color by the edge coverage.
-return grad * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));";
+return grad * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));";

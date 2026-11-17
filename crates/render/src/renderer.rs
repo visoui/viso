@@ -6035,7 +6035,14 @@ impl Renderer {
                 PassWork::BackdropCapture(i) => self.backdrop_captures[i as usize].viewport,
                 PassWork::Surface => viewport,
             };
-            let uniforms = view_uniforms(vp, Affine2::IDENTITY, [None; 2]);
+            // Target pixels per unit of `vp`: a layer's target and a capture
+            // are sized in points, the blur and color steps in pixels.
+            let density = match works[0] {
+                PassWork::Offscreen(_) | PassWork::BackdropCapture(_) => [self.scale; 2],
+                PassWork::Blur(_) | PassWork::ColorTransform(_) => [1.0; 2],
+                PassWork::Surface => surface_density(viewport, self.scale),
+            };
+            let uniforms = view_uniforms(vp, density, Affine2::IDENTITY, [None; 2]);
             let first_command = commands.len() as u32;
             for work in works {
                 match *work {
@@ -6046,7 +6053,7 @@ impl Renderer {
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Offscreen(i as usize))
                         {
-                            commands.push(self.command_for(seg, vp));
+                            commands.push(self.command_for(seg, vp, density));
                         }
                     }
                     // One step of a separable blur ladder: a single
@@ -6094,7 +6101,7 @@ impl Renderer {
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Capture(i as usize))
                         {
-                            commands.push(self.command_for(seg, vp));
+                            commands.push(self.command_for(seg, vp, density));
                         }
                     }
                     // The frame's visible result: everything not routed offscreen,
@@ -6108,7 +6115,7 @@ impl Renderer {
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Main)
                             .filter_map(|seg| {
-                                let mut command = self.command_for(seg, vp);
+                                let mut command = self.command_for(seg, vp, density);
                                 if std::mem::take(&mut skip) {
                                     // The background quad is the clear: draw the
                                     // rest of its run.
@@ -6201,7 +6208,7 @@ impl Renderer {
     /// draw goes to its transform root's place, and its scissor is the clip as
     /// that place leaves it. A draw in an offscreen pass goes where its root is
     /// from the pass's root, in the pass's space, and keeps its clip.
-    fn command_for(&self, seg: &Segment, viewport: [f32; 2]) -> DrawCommand {
+    fn command_for(&self, seg: &Segment, viewport: [f32; 2], density: [f32; 2]) -> DrawCommand {
         let place = self.transforms.place(seg.space.slot);
         let (place, clip) = match seg.target {
             PassTarget::Offscreen(i) => {
@@ -6232,7 +6239,12 @@ impl Renderer {
         // A rounded clip in an offscreen pass stays where its pass drew it; on
         // the surface, and in a capture of it, it moves with its root.
         let moves = !matches!(seg.target, PassTarget::Offscreen(_));
-        let uniforms = view_uniforms(viewport, place, self.transforms.rounds(seg.space, moves));
+        let uniforms = view_uniforms(
+            viewport,
+            density,
+            place,
+            self.transforms.rounds(seg.space, moves),
+        );
         let scissor = clip.map(|c| clip_to_scissor(c, viewport, self.scale));
         match seg.kind {
             SegmentKind::Quad => DrawCommand {
@@ -6476,6 +6488,14 @@ fn snap(rect: Rect, scale: f32) -> Rect {
     }
 }
 
+/// The surface's pixels per point on x and y: its physical size over a
+/// viewport of `viewport` points at `scale`.
+pub(crate) fn surface_density(viewport: [f32; 2], scale: f32) -> [f32; 2] {
+    let size = physical_size(viewport, scale);
+    let per = |px: u32, pt: f32| if pt > 0.0 { px as f32 / pt } else { scale };
+    [per(size[0], viewport[0]), per(size[1], viewport[1])]
+}
+
 /// The physical pixels a viewport of `viewport` points covers at `scale`.
 fn physical_size(viewport: [f32; 2], scale: f32) -> [u32; 2] {
     [
@@ -6488,9 +6508,11 @@ fn physical_size(viewport: [f32; 2], scale: f32) -> [u32; 2] {
 /// `[width, height]`, then the `place` its draw goes to — its translation
 /// (`shift`), then the images of the x and y axes (`axis_x`, `axis_y`) —
 /// then the rounded clips it keeps to, innermost first, each one's box and
-/// corner radii, or a box of no width for none.
+/// corner radii, or a box of no width for none; last the target's `density`,
+/// its pixels per unit of `viewport` on x and y, and their inverses.
 pub(crate) fn view_uniforms(
     viewport: [f32; 2],
+    density: [f32; 2],
     place: Affine2,
     rounds: [Option<(Rect, [f32; 4])>; 2],
 ) -> InlineUniforms {
@@ -6521,8 +6543,12 @@ pub(crate) fn view_uniforms(
         outer_radii[1],
         outer_radii[2],
         outer_radii[3],
+        density[0],
+        density[1],
+        1.0 / density[0],
+        1.0 / density[1],
     ];
-    let mut bytes = [0u8; 96];
+    let mut bytes = [0u8; 112];
     for (i, v) in words.into_iter().enumerate() {
         bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
     }

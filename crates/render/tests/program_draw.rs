@@ -471,13 +471,13 @@ fn a_slot_past_the_key_or_a_wide_uniform_block_is_refused() {
     assert_eq!(err, viso_render::ProgramError::Slot(ProgramSlot(past)));
     // One block past what a draw carries inline.
     let wide = BrushLayout {
-        uniform_size: 112,
+        uniform_size: 128,
         ..layout
     };
     assert!(matches!(
         f.renderer
             .install_program(&mut f.gpu, ProgramSlot(0), "Fill", &cpu, wide),
-        Err(viso_render::ProgramError::Uniforms { size: 112 })
+        Err(viso_render::ProgramError::Uniforms { size: 128 })
     ));
     assert_eq!(f.renderer.frame_stats().programs, 0);
 }
