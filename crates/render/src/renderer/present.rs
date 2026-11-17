@@ -905,7 +905,8 @@ impl Renderer {
             Region::Rects(rects) => {
                 stats.partial_frames += 1;
                 stats.damage_rects = rects.len() as u32;
-                self.write_clears(backend, rects, clear);
+                let fill = self.background_fill(viewport).unwrap_or(clear);
+                self.write_clears(backend, rects, fill);
             }
             _ => {
                 stats.full_frame_fallbacks += 1;

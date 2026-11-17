@@ -5888,6 +5888,9 @@ impl Renderer {
         // a steady frame. Taking them out lets the fill loops borrow `&self`
         // (segments, graph, offscreen passes) without aliasing the buffers being
         // filled.
+        // A bottom quad that fills the surface becomes its clear.
+        let fill = self.background_fill(viewport);
+        let clear = fill.unwrap_or(clear);
         let mut commands = std::mem::take(&mut self.commands);
         let mut passes = std::mem::take(&mut self.passes);
         let mut dispatches = std::mem::take(&mut self.dispatches);
@@ -6014,24 +6017,36 @@ impl Renderer {
                     // The frame's visible result: everything not routed offscreen,
                     // composites included.
                     PassWork::Surface => {
-                        let Region::Rects(rects) = redraw else {
-                            for seg in self
-                                .draws
-                                .iter()
-                                .filter(|seg| seg.target == PassTarget::Main)
-                            {
-                                commands.push(self.command_for(seg, vp));
-                            }
-                            continue;
-                        };
                         let mut surface = std::mem::take(&mut self.partial_scratch);
                         surface.clear();
-                        surface.extend(
-                            self.draws
-                                .iter()
-                                .filter(|seg| seg.target == PassTarget::Main)
-                                .map(|seg| self.command_for(seg, vp)),
-                        );
+                        let mut skip = fill.is_some();
+                        let surface_commands = self
+                            .draws
+                            .iter()
+                            .filter(|seg| seg.target == PassTarget::Main)
+                            .filter_map(|seg| {
+                                let mut command = self.command_for(seg, vp);
+                                if std::mem::take(&mut skip) {
+                                    // The background quad is the clear: draw the
+                                    // rest of its run.
+                                    let Geometry::Generated { count } = &mut command.geometry
+                                    else {
+                                        unreachable!("a quad run is generated geometry")
+                                    };
+                                    *count -= 1;
+                                    command.instance_offset += QUAD_STRIDE;
+                                    if *count == 0 {
+                                        return None;
+                                    }
+                                }
+                                Some(command)
+                            });
+                        let Region::Rects(rects) = redraw else {
+                            commands.extend(surface_commands);
+                            self.partial_scratch = surface;
+                            continue;
+                        };
+                        surface.extend(surface_commands);
                         self.push_partial_surface(&mut commands, rects, vp, &surface);
                         self.partial_scratch = surface;
                     }
@@ -6074,6 +6089,29 @@ impl Renderer {
         self.commands = commands;
         self.passes = passes;
         self.dispatches = dispatches;
+    }
+
+    /// The color the surface pass clears to in place of its first draw: an
+    /// opaque, square, borderless quad that covers the whole surface, unclipped
+    /// and unmoved, painted before anything else. Clearing to it costs nothing,
+    /// where shading it fills every pixel of the window once more. `None` keeps
+    /// the window's own clear and draws the quad.
+    pub(super) fn background_fill(&self, viewport: [f32; 2]) -> Option<[f32; 4]> {
+        let seg = self.draws.iter().find(|s| s.target == PassTarget::Main)?;
+        if seg.kind != SegmentKind::Quad
+            || seg.count == 0
+            || !self.transforms.place(seg.space.slot).is_identity()
+            || self.transforms.clip(seg.space, seg.clip).is_some()
+            || self.transforms.rounds(seg.space, true) != [None; 2]
+        {
+            return None;
+        }
+        let q = self.quad_pool.shadow().get(seg.start as usize)?;
+        let covers = q.rect_pos[0] <= 0.0
+            && q.rect_pos[1] <= 0.0
+            && q.rect_pos[0] + q.rect_size[0] >= viewport[0]
+            && q.rect_pos[1] + q.rect_size[1] >= viewport[1];
+        (covers && q.color[3] == 1.0 && q.radius <= 0.0 && q.border_width <= 0.0).then_some(q.color)
     }
 
     /// Map one [`Segment`] to its [`DrawCommand`] in a pass of `viewport`: the
@@ -8815,5 +8853,96 @@ mod tests {
             "{:?}",
             &pixels[mid..mid + 4]
         );
+    }
+
+    /// Draws `scene` on a fresh 32×32 surface cleared to `clear`, returning the
+    /// renderer (holding the frame's commands and passes) and the pixels.
+    fn presented(scene: &[Primitive], clear: [f32; 4]) -> (Renderer, Vec<u8>) {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 32, 32);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([32.0, 32.0], 1.0);
+        r.upload(&mut gpu, scene);
+        r.submit(&mut gpu, surface, clear, [32.0, 32.0]);
+        let pixels = gpu.read_pixels_bgra8(surface);
+        (r, pixels)
+    }
+
+    fn backdrop(color: Rgba, radius: f32) -> Primitive {
+        Primitive::Quad(Quad {
+            rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+            color,
+            radius,
+            border: Border::NONE,
+        })
+    }
+
+    #[test]
+    fn a_bottom_quad_that_fills_the_surface_becomes_the_clear() {
+        const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+        let bg = Rgba {
+            r: 0.2,
+            g: 0.3,
+            b: 0.4,
+            a: 1.0,
+        };
+        let (r, folded) = presented(&[backdrop(bg, 0.0), quad(4.0, 4.0)], CLEAR);
+        let surface = r.passes.last().unwrap();
+        let LoadOp::Clear(fill) = surface.load else {
+            panic!("the surface clears")
+        };
+        assert_ne!(fill, CLEAR, "the backdrop's color is the clear");
+        assert_eq!(fill[3], 1.0);
+        let drawn: Vec<_> = r.commands[surface.first_command as usize..]
+            .iter()
+            .collect();
+        assert_eq!(drawn.len(), 1);
+        assert!(matches!(
+            drawn[0].geometry,
+            Geometry::Generated { count: 1 }
+        ));
+        assert_eq!(
+            drawn[0].instance_offset, QUAD_STRIDE,
+            "the backdrop is not drawn"
+        );
+
+        // The same picture with the backdrop shaded: a transparent quad below
+        // it keeps it from being the bottom draw.
+        let clear_dot = Primitive::Quad(Quad {
+            rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            color: Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            },
+            radius: 0.0,
+            border: Border::NONE,
+        });
+        let (r, shaded) = presented(&[clear_dot, backdrop(bg, 0.0), quad(4.0, 4.0)], CLEAR);
+        assert!(matches!(
+            r.passes.last().unwrap().load,
+            LoadOp::Clear(CLEAR)
+        ));
+        assert_eq!(folded, shaded);
+    }
+
+    #[test]
+    fn a_rounded_or_translucent_backdrop_is_drawn() {
+        const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+        let bg = |a| Rgba {
+            r: 0.2,
+            g: 0.3,
+            b: 0.4,
+            a,
+        };
+        for scene in [[backdrop(bg(1.0), 3.0)], [backdrop(bg(0.5), 0.0)]] {
+            let (r, _) = presented(&scene, CLEAR);
+            assert!(matches!(
+                r.passes.last().unwrap().load,
+                LoadOp::Clear(CLEAR)
+            ));
+        }
     }
 }

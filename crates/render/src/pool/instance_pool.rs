@@ -148,7 +148,6 @@ impl<T: Copy + 'static> InstancePool<T> {
     }
 
     /// What the device buffer holds, slot by slot.
-    #[cfg(test)]
     pub(crate) fn shadow(&self) -> &[T] {
         &self.shadow
     }

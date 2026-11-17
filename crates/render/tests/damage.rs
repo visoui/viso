@@ -149,6 +149,35 @@ fn a_changed_row_redraws_that_row_only_and_matches_a_whole_frame() {
     assert_eq!(k.r.damage_stats().partial_frames, 1);
 }
 
+/// `rows` over an opaque backdrop filling the surface, which the renderer
+/// clears to rather than draws.
+fn on_backdrop(changed: Option<usize>) -> Vec<Primitive> {
+    let backdrop = Primitive::Quad(Quad {
+        rect: rect(0.0, 0.0, W as f32, H as f32),
+        color: Rgba {
+            r: 0.3,
+            g: 0.2,
+            b: 0.1,
+            a: 1.0,
+        },
+        radius: 0.0,
+        border: Border::NONE,
+    });
+    std::iter::once(backdrop).chain(rows(10, changed)).collect()
+}
+
+#[test]
+fn a_changed_row_over_a_backdrop_clears_to_the_backdrop() {
+    let mut k = Kept::new();
+    k.upload(&on_backdrop(None));
+    k.present();
+    let changed = on_backdrop(Some(4));
+    k.upload(&changed);
+    let partial = k.present();
+    assert!(matches!(k.r.last_damage(), Region::Rects(_)));
+    same(&partial, &fresh(&changed));
+}
+
 #[test]
 fn an_inserted_row_damages_where_it_lands_not_everything_after() {
     let mut k = Kept::new();
