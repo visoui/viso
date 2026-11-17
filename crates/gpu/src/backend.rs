@@ -153,6 +153,44 @@ impl InlineUniforms {
     }
 }
 
+/// The two triangles of a [`Geometry::Generated`] quad over its four corners,
+/// `(0,0) (1,0) (0,1)` and `(1,0) (1,1) (0,1)`. Each corner is shaded once
+/// where six unindexed vertices would shade two of them twice, and the tiler
+/// stores four corners' outputs, not six.
+pub const QUAD_INDICES: [u16; 6] = [0, 1, 2, 1, 3, 2];
+
+/// The buffer holding [`QUAD_INDICES`] as `u16`, made in `slot` on first use.
+/// For the backends whose generated draws index through an ordinary buffer.
+#[cfg_attr(target_vendor = "apple", allow(dead_code))]
+pub(crate) fn quad_index_buffer<B: GpuBackend>(
+    backend: &mut B,
+    slot: &mut Option<BufferId>,
+) -> BufferId {
+    *slot.get_or_insert_with(|| {
+        let id = backend.create_buffer(&BufferDesc {
+            size: size_of_val(&QUAD_INDICES),
+            usage: crate::resource::BufferUsage::INDEX | crate::resource::BufferUsage::CPU_WRITE,
+            label: "quad-indices",
+        });
+        let bytes: [u8; 12] = quad_index_bytes(QUAD_INDICES);
+        backend.write_buffer(id, 0, &bytes);
+        id
+    })
+}
+
+/// `QUAD_INDICES` as little-endian bytes.
+const fn quad_index_bytes(indices: [u16; 6]) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    let mut i = 0;
+    while i < 6 {
+        let b = indices[i].to_le_bytes();
+        out[2 * i] = b[0];
+        out[2 * i + 1] = b[1];
+        i += 1;
+    }
+    out
+}
+
 /// How a [`DrawCommand`] sources its geometry — the two shapes Viso draws.
 ///
 /// The built-in rect primitives (Quad/Image/GlyphRun) carry no vertex buffer:
@@ -164,9 +202,11 @@ impl InlineUniforms {
 /// built-in tag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Geometry {
-    /// A `vertex_id`-generated unit quad, instanced. The per-instance data lives
-    /// in [`DrawCommand::instance_buffer`] at `instance_offset`; `count` is the
-    /// number of instances (6 vertices each).
+    /// A `vertex_id`-generated unit quad, instanced: the corners `0..4` at
+    /// `(vertex_id & 1, vertex_id >> 1)`, drawn as the triangles of
+    /// [`QUAD_INDICES`]. The per-instance data lives in
+    /// [`DrawCommand::instance_buffer`] at `instance_offset`; `count` is the
+    /// number of instances.
     Generated {
         /// Number of instances to draw.
         count: u32,

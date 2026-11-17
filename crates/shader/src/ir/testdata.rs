@@ -37,13 +37,12 @@ struct Uniforms {
 
 struct VOut {
     float4 position [[position]];
-    float2 local;        // pixel-space position relative to the padded rect
-    float2 half_size;    // half extents of the rect (pixels)
-    float2 center;       // rect center (pixels)
-    float radius;
-    float border_width;
-    float4 color;
-    float4 border_color;
+    float2 local;        // position from the rect's center (points)
+    float2 half_size [[flat]];    // half extents of the rect (points)
+    float radius [[flat]];
+    float border_width [[flat]];
+    float4 color [[flat]];
+    float4 border_color [[flat]];
     float2 clip_at;      // where it draws in its target, for its clip
 };
 
@@ -53,21 +52,15 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    // Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-    // so the AA ramp at the rect edge is covered.
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    // The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
-    float2 pad = float2(1.0, 1.0);
+    // Half a device pixel past each edge holds the AA ramp: half a point at a
+    // device scale of one or more, widened by a place that shrinks the draw.
+    float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+    float2 pad = float2(0.5 / max(shrink, 0.0625));
     float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
     // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -78,9 +71,8 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
 
     VOut out;
     out.position = float4(ndc, 0.0, 1.0);
-    out.local = pixel;
+    out.local = pixel - (pos + size * 0.5);
     out.half_size = size * 0.5;
-    out.center = pos + size * 0.5;
     out.radius = inst.radius;
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
@@ -104,7 +96,9 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -126,16 +120,21 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(0)]]) {
     float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
-    float d = box_sdf(in.local, in.center, in.half_size, k);
+    float d = box_sdf(in.local, float2(0.0), in.half_size, k);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
     float aa = aa_factor(in.local);
@@ -200,15 +199,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
@@ -254,7 +245,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // Device pixels one unit of the sampling position spans: the root mean square
 // of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -276,9 +269,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -347,15 +345,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
@@ -406,9 +396,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -468,15 +463,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
@@ -527,9 +514,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -631,9 +623,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -694,21 +691,15 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    // Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-    // so the AA ramp at the rect edge is covered.
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    // The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
-    float2 pad = float2(1.0, 1.0);
+    // Half a device pixel past each edge holds the AA ramp: half a point at a
+    // device scale of one or more, widened by a place that shrinks the draw.
+    float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+    float2 pad = float2(0.5 / max(shrink, 0.0625));
     float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
     // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -752,7 +743,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -774,9 +767,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -843,21 +841,15 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    // Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-    // so the AA ramp at the ellipse edge is covered.
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    // The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
-    float2 pad = float2(1.0, 1.0);
+    // Half a device pixel past each edge holds the AA ramp: half a point at a
+    // device scale of one or more, widened by a place that shrinks the draw.
+    float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+    float2 pad = float2(0.5 / max(shrink, 0.0625));
     float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
     // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -892,7 +884,9 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -914,9 +908,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -985,21 +984,15 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
                         constant Uniforms& u [[buffer(0)]]) {
     InstanceIn inst = instances[iid];
 
-    // Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-    // so the AA ramp at the capsule edge is covered.
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    // The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
-    float2 pad = float2(1.0, 1.0);
+    // Half a device pixel past each edge holds the AA ramp: half a point at a
+    // device scale of one or more, widened by a place that shrinks the draw.
+    float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+    float2 pad = float2(0.5 / max(shrink, 0.0625));
     float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
     // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -1037,7 +1030,9 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1059,9 +1054,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -1143,16 +1143,8 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
 
     // A line has no axis-aligned rect: derive a bounding quad rotated along the
     // segment direction. `t` runs 0→1 along the segment, `s` runs -1→+1 across it.
-    // Two triangles: (0,-1)(1,-1)(0,+1) and (1,-1)(1,+1)(0,+1).
-    float2 ts;
-    switch (vid) {
-        case 0: ts = float2(0.0, -1.0); break;
-        case 1: ts = float2(1.0, -1.0); break;
-        case 2: ts = float2(0.0,  1.0); break;
-        case 3: ts = float2(1.0, -1.0); break;
-        case 4: ts = float2(1.0,  1.0); break;
-        default: ts = float2(0.0, 1.0); break;
-    }
+    // The quad's corner: `vid` 0..4 at (vid & 1, 2 * (vid >> 1) - 1).
+    float2 ts = float2(float(vid & 1u), float(vid >> 1u) * 2.0 - 1.0);
 
     float2 p0 = float2(inst.p0);
     float2 p1 = float2(inst.p1);
@@ -1226,7 +1218,9 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1248,9 +1242,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -1349,15 +1348,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
 
     // Axis-aligned corner quad, two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1).
     // Pad by 1px each side so the AA ramp at the rect edge is covered.
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
@@ -1441,7 +1432,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1463,9 +1456,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
@@ -1559,15 +1557,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     // footprint: the blur reaches ~3 sigma past the edge, spread grows the
     // silhouette, and the offset slides it — so pad = 3*sigma + spread + |offset|
     // on each axis (plus 1px for the AA fallback of a spread-only shadow).
-    float2 corner;
-    switch (vid) {
-        case 0: corner = float2(0.0, 0.0); break;
-        case 1: corner = float2(1.0, 0.0); break;
-        case 2: corner = float2(0.0, 1.0); break;
-        case 3: corner = float2(1.0, 0.0); break;
-        case 4: corner = float2(1.0, 1.0); break;
-        default: corner = float2(0.0, 1.0); break;
-    }
+    float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
     float2 pos = float2(inst.rect_pos);
     float2 size = float2(inst.rect_size);
@@ -1652,7 +1642,9 @@ static inline float erf_approx(float x) {
 // Device pixels one unit of the sampling position spans, so the sharp fallback
 // ramp spans one device pixel, centred on the edge, at any scale.
 static inline float shadow_aa(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
@@ -1674,9 +1666,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 

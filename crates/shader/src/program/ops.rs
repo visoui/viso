@@ -264,8 +264,8 @@ intrinsics! {
     SampleLevel = "sample_level",
     /// The four channels of a `ColorLinear`.
     ToVec4 = "to_vec4",
-    /// The unit-square corner of a vertex of a six-vertex instanced quad:
-    /// `(0,0) (1,0) (0,1) (1,0) (1,1) (0,1)`.
+    /// The unit-square corner of a vertex of an instanced quad, its four
+    /// corners `(0,0) (1,0) (0,1) (1,1)`.
     QuadVertex = "quad_vertex",
     /// A top-left-origin pixel position as a clip-space position of a
     /// `viewport`-sized target.

@@ -55,8 +55,8 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
 
 use crate::backend::{
-    Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp, RenderPass,
-    RenderTarget,
+    Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp,
+    QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::InstanceLayout;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
@@ -406,6 +406,8 @@ pub struct MetalBackend {
     copies: RefCell<Vec<StagedCopy>>,
     /// [`ZEROS`] zero bytes, made on the first sampled texture cleared.
     zeros: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
+    /// [`QUAD_INDICES`]: the two triangles of a generated quad's four corners.
+    quad_indices: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
@@ -461,6 +463,19 @@ impl MetalBackend {
         let queue = device.newCommandQueue()?;
         let max_texture_size = 16384;
         let sampled = sampled_formats(&device);
+        let quad_indices = device.newBufferWithLength_options(
+            size_of_val(&QUAD_INDICES),
+            MTLResourceOptions::StorageModeShared,
+        )?;
+        // SAFETY: a shared-storage buffer's bytes are CPU-visible through
+        // `contents()`, it holds `QUAD_INDICES` exactly, and no command reads it yet.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                QUAD_INDICES.as_ptr(),
+                quad_indices.contents().as_ptr().cast::<u16>(),
+                QUAD_INDICES.len(),
+            )
+        };
         Some(Self {
             device,
             queue,
@@ -501,6 +516,7 @@ impl MetalBackend {
             staging_at: Cell::new(None),
             copies: RefCell::new(Vec::new()),
             zeros: None,
+            quad_indices,
             clock: Arc::new(FrameClock {
                 on: AtomicBool::new(false),
                 slots: Default::default(),
@@ -2154,8 +2170,8 @@ impl MetalBackend {
 
     /// Encode one draw command: set the optional scissor rect, bind pipeline,
     /// inline uniforms, then dispatch on [`Geometry`]. A [`Geometry::Generated`]
-    /// draw binds the instance buffer @1 and issues an instanced non-indexed
-    /// triangle draw whose vertex shader generates six corners from `vertex_id`;
+    /// draw binds the instance buffer @1 and issues an instanced indexed draw
+    /// whose vertex shader generates four corners from `vertex_id`;
     /// a [`Geometry::IndexedMesh`] draw binds a real vertex buffer @0 and issues
     /// one `drawIndexedPrimitives`. `surface_w`/`surface_h` bound the scissor
     /// rect (Metal errors on an out-of-bounds `setScissorRect`).
@@ -2296,16 +2312,20 @@ impl MetalBackend {
                     );
                 }
 
-                // Six vertices (two triangles) per instance; corners from
-                // `vertex_id`.
-                // SAFETY: valid vertex range and a positive instance count.
+                // Two triangles over four corners per instance, the corner
+                // from `vertex_id`; each corner is shaded once.
+                // SAFETY: the index buffer holds `QUAD_INDICES` as u16, and the
+                // instance count is positive.
                 unsafe {
-                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                        MTLPrimitiveType::Triangle,
-                        0,
-                        6,
-                        count as usize,
-                    );
+                    encoder
+                        .drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                            MTLPrimitiveType::Triangle,
+                            QUAD_INDICES.len(),
+                            MTLIndexType::UInt16,
+                            &self.quad_indices,
+                            0,
+                            count as usize,
+                        );
                 }
             }
             Geometry::IndexedMesh {

@@ -52,14 +52,7 @@ precision highp float;
 precision highp int;
 
 vec2 viso_quad_vertex(uint v) {
-    switch (v % 6u) {
-        case 0u: return vec2(0.0f, 0.0f);
-        case 1u: return vec2(1.0f, 0.0f);
-        case 2u: return vec2(0.0f, 1.0f);
-        case 3u: return vec2(1.0f, 0.0f);
-        case 4u: return vec2(1.0f, 1.0f);
-        default: return vec2(0.0f, 1.0f);
-    }
+    return vec2(float(v & 1u), float((v >> 1u) & 1u));
 }
 
 vec4 viso_to_clip(vec2 p, vec2 viewport) {

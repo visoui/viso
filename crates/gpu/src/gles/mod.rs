@@ -54,8 +54,8 @@ use viso_handle::{ExternalHolds, ExternalImage, Nv12, RawWindowHandle, Scanout, 
 
 use self::sys::*;
 use crate::backend::{
-    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp, RenderPass,
-    RenderTarget,
+    DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp, QUAD_INDICES,
+    RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, LayoutError};
 use crate::program::{ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc};
@@ -195,6 +195,8 @@ pub struct Gles3Backend {
     libs: Arc<Libs>,
     /// Set once EGL reports the context lost (`EGL_CONTEXT_LOST`).
     lost: bool,
+    /// The buffer of `QUAD_INDICES` generated draws index, made on first encode.
+    quad_indices: Option<BufferId>,
     wayland: Option<WaylandEgl>,
     display: Option<Display>,
     compile: Arc<Mutex<Option<CompileContext>>>,
@@ -241,6 +243,7 @@ impl Gles3Backend {
         Ok(Self {
             libs,
             lost: false,
+            quad_indices: None,
             wayland: None,
             display: None,
             compile: Arc::new(Mutex::new(None)),
@@ -734,6 +737,7 @@ impl Gles3Backend {
             .pipelines
             .get(c.pipeline.into())
             .expect("pipeline handle does not resolve");
+        let quads = self.buffer(self.quad_indices.expect("made by encode")).name;
         let image = [width, height];
         let scissor = c.scissor.map_or((0, 0, width, height), |r| clip(r, image));
         let (sx, sy, sw, sh) = turn_rect(scissor, image, turns);
@@ -885,9 +889,7 @@ impl Gles3Backend {
                         }
                     }
                     match c.geometry {
-                        Geometry::Generated { count } => {
-                            (gl.glDrawArraysInstanced)(GL_TRIANGLES, 0, 6, count as GLsizei);
-                        }
+                        Geometry::Generated { count } => draw_quads(gl, quads, count as GLsizei),
                         Geometry::IndexedMesh {
                             index_buffer,
                             index_format,
@@ -950,7 +952,7 @@ impl Gles3Backend {
                     }
                     let stride = abi.instance_stride as usize;
                     if stride == 0 {
-                        (gl.glDrawArraysInstanced)(GL_TRIANGLES, 0, 6, count as GLsizei);
+                        draw_quads(gl, quads, count as GLsizei);
                         return;
                     }
                     let per_chunk = (INSTANCE_CHUNK / stride).max(1);
@@ -978,7 +980,7 @@ impl Gles3Backend {
                         if *base_instance >= 0 {
                             (gl.glUniform1ui)(*base_instance, start as GLuint);
                         }
-                        (gl.glDrawArraysInstanced)(GL_TRIANGLES, 0, 6, n as GLsizei);
+                        draw_quads(gl, quads, n as GLsizei);
                         start += n;
                         *slot += 1;
                     }
@@ -1418,6 +1420,27 @@ fn depth_func(f: CompareFunction) -> GLenum {
         CompareFunction::LessEqual => GL_LEQUAL,
         CompareFunction::Greater => GL_GREATER,
         CompareFunction::GreaterEqual => GL_GEQUAL,
+    }
+}
+
+/// Draws `count` generated quads, each the two triangles of `QUAD_INDICES`
+/// over its four corners, indexing through `indices`.
+///
+/// # Safety
+///
+/// The context is current, `indices` holds `QUAD_INDICES` as u16, and a
+/// generated-quad program and its vertex array are bound.
+unsafe fn draw_quads(gl: &Gl, indices: GLuint, count: GLsizei) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        (gl.glBindBuffer)(GL_ELEMENT_ARRAY_BUFFER, indices);
+        (gl.glDrawElementsInstanced)(
+            GL_TRIANGLES,
+            QUAD_INDICES.len() as GLsizei,
+            GL_UNSIGNED_SHORT,
+            core::ptr::null(),
+            count,
+        );
     }
 }
 
@@ -2163,6 +2186,9 @@ impl GpuBackend for Gles3Backend {
             return;
         }
         self.ctx();
+        let mut quad_indices = self.quad_indices;
+        crate::backend::quad_index_buffer(self, &mut quad_indices);
+        self.quad_indices = quad_indices;
         self.upload_uniforms(list.commands);
         self.reserve_instance_chunks(list);
         let mut slot = 0;

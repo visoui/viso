@@ -13,7 +13,7 @@
 //! lane or column, integer arithmetic wraps, integer division by zero gives
 //! the dividend and remainder by zero gives zero.
 //!
-//! The rasterizer draws six vertices per instance as two triangles, maps clip
+//! The rasterizer draws each instance's four corners as two triangles, maps clip
 //! space to pixels with the y axis pointing down, samples pixel centers with a
 //! top-left fill rule inside the draw's scissor, interpolates `F32` varyings
 //! perspective-correct and integer ones from the first vertex, and blends into
@@ -200,38 +200,42 @@ fn draw_into<'a>(
         return;
     };
     let varyings = code.varyings.len();
-    // Each corner's varyings, four components each.
-    let mut corners = vec![0u32; 6 * varyings * 4];
-    let mut points = [Point::default(); 6];
+    // Each corner's varyings, four components each, and those of the triangle
+    // being drawn.
+    let mut corners = vec![0u32; 4 * varyings * 4];
+    let mut triangle_corners = vec![0u32; 3 * varyings * 4];
+    let mut points = [Point::default(); 4];
     let (width, height) = (target.width as f32, target.height as f32);
     let mut canvas = Canvas(target);
     for iid in 0..count {
         instance(machine, iid);
-        for (first, lanes) in [(0, 4), (4, 2)] {
-            let vids = std::array::from_fn(|l| (first + l) as u32);
-            let clips = machine.vertex(vertex, vids, lanes, iid as u32);
-            for (l, clip) in clips.iter().enumerate().take(lanes) {
-                let vid = first + l;
-                let w = clip[3];
-                points[vid] = Point {
-                    x: (clip[0] / w * 0.5 + 0.5) * width,
-                    y: (0.5 - clip[1] / w * 0.5) * height,
-                    z: clip[2] / w,
-                    inv_w: 1.0 / w,
-                };
-                for v in 0..varyings {
-                    let cell = machine.varying(v);
-                    let at = (vid * varyings + v) * 4;
-                    for c in 0..4 {
-                        corners[at + c] = cell[c][l];
-                    }
+        let clips = machine.vertex(vertex, [0, 1, 2, 3], 4, iid as u32);
+        for (vid, clip) in clips.iter().enumerate() {
+            let w = clip[3];
+            points[vid] = Point {
+                x: (clip[0] / w * 0.5 + 0.5) * width,
+                y: (0.5 - clip[1] / w * 0.5) * height,
+                z: clip[2] / w,
+                inv_w: 1.0 / w,
+            };
+            for v in 0..varyings {
+                let cell = machine.varying(v);
+                let at = (vid * varyings + v) * 4;
+                for c in 0..4 {
+                    corners[at + c] = cell[c][vid];
                 }
             }
         }
-        for t in 0..2 {
+        // The quad's two triangles over its four corners, as the GPU draws them.
+        for t in [[0, 1, 2], [1, 3, 2]] {
+            let span = varyings * 4;
+            for (k, &vid) in t.iter().enumerate() {
+                triangle_corners[k * span..(k + 1) * span]
+                    .copy_from_slice(&corners[vid * span..(vid + 1) * span]);
+            }
             let triangle = Triangle {
-                points: [points[3 * t], points[3 * t + 1], points[3 * t + 2]],
-                varyings: &corners[3 * t * varyings * 4..(3 * t + 3) * varyings * 4],
+                points: t.map(|vid| points[vid]),
+                varyings: &triangle_corners,
             };
             canvas.triangle(code, machine, fragment, &triangle, blend);
         }

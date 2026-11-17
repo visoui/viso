@@ -81,7 +81,7 @@ use windows::core::{Interface, PCSTR, PCWSTR};
 
 use crate::backend::{
     DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
-    InlineUniforms, LoadOp, RenderPass, RenderTarget,
+    InlineUniforms, LoadOp, QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{
@@ -600,6 +600,8 @@ pub struct D3D12Backend {
     validation_errors: Cell<u32>,
     /// Set once a present reports the device removed or reset.
     lost: bool,
+    /// The buffer of `QUAD_INDICES` generated draws index, made on first encode.
+    quad_indices: Option<BufferId>,
     root_signature: ID3D12RootSignature,
     /// The scene built-in's root signature: the shared one with its uniforms
     /// a constant-buffer view on the bind group's uniform buffer.
@@ -795,6 +797,7 @@ impl D3D12Backend {
             info_queue,
             validation_errors: Cell::new(0),
             lost: false,
+            quad_indices: None,
             root_signature,
             scene_root_signature,
             draw_indexed,
@@ -2019,6 +2022,25 @@ impl D3D12Backend {
         }
     }
 
+    /// Draws `count` generated quads, each the two triangles of
+    /// `QUAD_INDICES` over its four corners.
+    ///
+    /// # Safety
+    /// `cmd` is recording with a generated-quad pipeline and its instances bound.
+    unsafe fn draw_quads(&self, cmd: &ID3D12GraphicsCommandList, count: u32) {
+        let indices = self.bound(self.quad_indices.expect("made by encode"));
+        // SAFETY: the buffer holds `QUAD_INDICES` as u16; the caller holds the
+        // recording state.
+        unsafe {
+            cmd.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                BufferLocation: indices.gpu_va,
+                SizeInBytes: size_of_val(&QUAD_INDICES) as u32,
+                Format: DXGI_FORMAT_R16_UINT,
+            }));
+            cmd.DrawIndexedInstanced(QUAD_INDICES.len() as u32, count, 0, 0, 0);
+        }
+    }
+
     fn record_command(
         &self,
         cmd: &ID3D12GraphicsCommandList,
@@ -2163,7 +2185,7 @@ impl D3D12Backend {
                         ROOT_INSTANCES,
                         inst.gpu_va + c.instance_offset as u64,
                     );
-                    cmd.DrawInstanced(6, count, 0, 0);
+                    self.draw_quads(cmd, count);
                 }
                 Geometry::Generated { count } => {
                     let inst = self.bound(c.instance_buffer);
@@ -2173,7 +2195,7 @@ impl D3D12Backend {
                             Some(&[vertex_view(inst, c.instance_offset, stride)]),
                         );
                     }
-                    cmd.DrawInstanced(6, count, 0, 0);
+                    self.draw_quads(cmd, count);
                 }
                 Geometry::IndexedMesh {
                     vertex_buffer,
@@ -3123,6 +3145,9 @@ impl GpuBackend for D3D12Backend {
         if self.lost {
             return;
         }
+        let mut quad_indices = self.quad_indices;
+        crate::backend::quad_index_buffer(self, &mut quad_indices);
+        self.quad_indices = quad_indices;
         self.ensure_recording();
         for (i, pass) in list.passes.iter().enumerate() {
             self.record_dispatches(list.dispatches_before(i));

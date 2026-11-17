@@ -315,9 +315,14 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
 }
 
 // How much of a sample at `p` both rounded clips keep, antialiased over one
-// device pixel.
+// device pixel. A draw with neither keeps every sample without the derivatives.
 static inline float clip_cover(float2 p, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
-    float aa = 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    if (rect.z <= 0.0 && outer.z <= 0.0) {
+        return 1.0;
+    }
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    float aa = rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }"
     };
@@ -349,19 +354,18 @@ pub fn quad_ir() -> ShaderIr {
             "local",
             IrType::F32X2,
             "",
-            "pixel-space position relative to the padded rect",
+            "position from the rect's center (points)",
         ),
         Varying::new(
             "half_size",
             IrType::F32X2,
-            "",
-            "half extents of the rect (pixels)",
+            " [[flat]]",
+            "half extents of the rect (points)",
         ),
-        Varying::new("center", IrType::F32X2, "", "rect center (pixels)"),
-        Varying::new("radius", IrType::F32, "", ""),
-        Varying::new("border_width", IrType::F32, "", ""),
-        Varying::new("color", IrType::F32X4, "", ""),
-        Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new("radius", IrType::F32, " [[flat]]", ""),
+        Varying::new("border_width", IrType::F32, " [[flat]]", ""),
+        Varying::new("color", IrType::F32X4, " [[flat]]", ""),
+        Varying::new("border_color", IrType::F32X4, " [[flat]]", ""),
         Varying::new(
             "clip_at",
             IrType::F32X2,
@@ -2098,21 +2102,15 @@ pub fn builtin_irs() -> [ShaderIr; 17] {
 const QUAD_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-// Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-// so the AA ramp at the rect edge is covered.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+// The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-float2 pad = float2(1.0, 1.0);
+// Half a device pixel past each edge holds the AA ramp: half a point at a
+// device scale of one or more, widened by a place that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
 // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -2123,9 +2121,8 @@ float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
 
 VOut out;
 out.position = float4(ndc, 0.0, 1.0);
-out.local = pixel;
+out.local = pixel - (pos + size * 0.5);
 out.half_size = size * 0.5;
-out.center = pos + size * 0.5;
 out.radius = inst.radius;
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
@@ -2150,7 +2147,9 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2158,7 +2157,7 @@ static inline float aa_factor(float2 p) {
 
 const QUAD_FRAGMENT_BODY: &str = "\
 float k = min(2.0 * in.radius, min(in.half_size.x, in.half_size.y));
-float d = box_sdf(in.local, in.center, in.half_size, k);
+float d = box_sdf(in.local, float2(0.0), in.half_size, k);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = aa_factor(in.local);
@@ -2178,21 +2177,15 @@ return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.o
 const ANALYTIC_RRECT_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-// Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-// so the AA ramp at the rect edge is covered.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+// The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-float2 pad = float2(1.0, 1.0);
+// Half a device pixel past each edge holds the AA ramp: half a point at a
+// device scale of one or more, widened by a place that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
 // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -2237,7 +2230,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2268,15 +2263,7 @@ InstanceIn inst = instances[iid];
 // footprint: the blur reaches ~3 sigma past the edge, spread grows the
 // silhouette, and the offset slides it — so pad = 3*sigma + spread + |offset|
 // on each axis (plus 1px for the AA fallback of a spread-only shadow).
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -2362,7 +2349,9 @@ static inline float erf_approx(float x) {
 // Device pixels one unit of the sampling position spans, so the sharp fallback
 // ramp spans one device pixel, centred on the edge, at any scale.
 static inline float shadow_aa(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2411,21 +2400,15 @@ return float4(in.color.rgb * fa, fa) * clip_cover(in.clip_at, u.clip_rect, u.cli
 const ANALYTIC_ELLIPSE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-// Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-// so the AA ramp at the ellipse edge is covered.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+// The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-float2 pad = float2(1.0, 1.0);
+// Half a device pixel past each edge holds the AA ramp: half a point at a
+// device scale of one or more, widened by a place that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
 // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -2461,7 +2444,9 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2488,21 +2473,15 @@ return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.o
 const ANALYTIC_CAPSULE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-// Two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1). Pad by 1px each side
-// so the AA ramp at the capsule edge is covered.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+// The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
-float2 pad = float2(1.0, 1.0);
+// Half a device pixel past each edge holds the AA ramp: half a point at a
+// device scale of one or more, widened by a place that shrinks the draw.
+float shrink = min(length(float2(u.axis_x)), length(float2(u.axis_y)));
+float2 pad = float2(0.5 / max(shrink, 0.0625));
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
 // Pixel-space (top-left origin) → NDC. Y is flipped for Metal.
@@ -2541,7 +2520,9 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2570,16 +2551,8 @@ InstanceIn inst = instances[iid];
 
 // A line has no axis-aligned rect: derive a bounding quad rotated along the
 // segment direction. `t` runs 0→1 along the segment, `s` runs -1→+1 across it.
-// Two triangles: (0,-1)(1,-1)(0,+1) and (1,-1)(1,+1)(0,+1).
-float2 ts;
-switch (vid) {
-    case 0: ts = float2(0.0, -1.0); break;
-    case 1: ts = float2(1.0, -1.0); break;
-    case 2: ts = float2(0.0,  1.0); break;
-    case 3: ts = float2(1.0, -1.0); break;
-    case 4: ts = float2(1.0,  1.0); break;
-    default: ts = float2(0.0, 1.0); break;
-}
+// The quad's corner: `vid` 0..4 at (vid & 1, 2 * (vid >> 1) - 1).
+float2 ts = float2(float(vid & 1u), float(vid >> 1u) * 2.0 - 1.0);
 
 float2 p0 = float2(inst.p0);
 float2 p1 = float2(inst.p1);
@@ -2654,7 +2627,9 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2689,15 +2664,7 @@ return src * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.outer_rect, u.o
 const IMAGE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -2744,7 +2711,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // Device pixels one unit of the sampling position spans: the root mean square
 // of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()
@@ -2771,15 +2740,7 @@ return texel * (t * (cov * clip_cover(in.clip_at, u.clip_rect, u.clip_radii, u.o
 const BLUR_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -2829,15 +2790,7 @@ return (wsum > 0.0) ? acc / wsum : float4(0.0);";
 const COLOR_TRANSFORM_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -2883,15 +2836,7 @@ return float4(dst.rgb * dst.a, dst.a);";
 const OUTPUT_ENCODE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -2942,15 +2887,7 @@ InstanceIn inst = instances[iid];
 // Padded by 1px each side like every analytic shape, so the mask's AA ramp at
 // the panel edge is covered. The uv of that ring lands outside the backdrop
 // sub-rect; the fragment clamps it back, and its coverage is ~0 anyway.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float4 rect = float4(inst.rect);
 float2 pos = rect.xy;
@@ -3005,7 +2942,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // Device pixels one unit of the sampling position spans: the root mean square
 // of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
 // The polynomial smooth minimum of `a` and `b`, blending within `k`.
@@ -3187,15 +3126,7 @@ return float4(dst.rgb * oa, oa);";
 const ADVANCED_BLEND_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -3358,15 +3289,7 @@ return clamp(result, 0.0, 1.0);";
 const GLYPHRUN_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -3412,15 +3335,7 @@ return float4(in.color.rgb * a, a) * clip_cover(in.clip_at, u.clip_rect, u.clip_
 const MTSDF_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
 
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -4987,15 +4902,7 @@ InstanceIn inst = instances[iid];
 
 // Axis-aligned corner quad, two triangles: (0,0)(1,0)(0,1) and (1,0)(1,1)(0,1).
 // Pad by 1px each side so the AA ramp at the rect edge is covered.
-float2 corner;
-switch (vid) {
-    case 0: corner = float2(0.0, 0.0); break;
-    case 1: corner = float2(1.0, 0.0); break;
-    case 2: corner = float2(0.0, 1.0); break;
-    case 3: corner = float2(1.0, 0.0); break;
-    case 4: corner = float2(1.0, 1.0); break;
-    default: corner = float2(0.0, 1.0); break;
-}
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
 float2 pos = float2(inst.rect_pos);
 float2 size = float2(inst.rect_size);
@@ -5080,7 +4987,9 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
 // over one device pixel centred on the edge: the part of a pixel the shape
 // holds, whatever the scale.
 static inline float aa_factor(float2 p) {
-    return 1.4142135 / length(float2(length(dfdx(p)), length(dfdy(p))));
+    float2 dx = dfdx(p);
+    float2 dy = dfdy(p);
+    return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }",
     "\n\n",
     clip_helper!()

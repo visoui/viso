@@ -57,7 +57,7 @@ use viso_handle::{ExternalHold, ExternalImage, RawWindowHandle};
 
 use crate::backend::{
     DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
-    InlineUniforms, LoadOp, RenderPass, RenderTarget,
+    InlineUniforms, LoadOp, QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc};
@@ -294,6 +294,8 @@ pub struct VulkanBackend {
     /// Set once a submit, acquire, present or fence wait reports
     /// `VK_ERROR_DEVICE_LOST`.
     lost: Cell<bool>,
+    /// The buffer of `QUAD_INDICES` generated draws index, made on first encode.
+    quad_indices: Option<BufferId>,
     physical: vk::PhysicalDevice,
     memory_props: vk::PhysicalDeviceMemoryProperties,
     device: ash::Device,
@@ -749,6 +751,7 @@ impl VulkanBackend {
             debug,
             validation_errors,
             lost: Cell::new(false),
+            quad_indices: None,
             physical,
             memory_props,
             device,
@@ -2953,6 +2956,24 @@ impl VulkanBackend {
 
     /// Record one draw inside the open render pass; `program` carries a
     /// program draw's layout and descriptor sets.
+    /// Draws `count` generated quads, each the two triangles of
+    /// `QUAD_INDICES` over its four corners.
+    ///
+    /// # Safety
+    /// `cmd` is recording inside a render pass with a generated-quad pipeline
+    /// and its instances bound.
+    unsafe fn draw_quads(&self, cmd: vk::CommandBuffer, count: u32) {
+        let indices = self.bound(self.quad_indices.expect("made by encode"));
+        // SAFETY: the buffer holds `QUAD_INDICES` as u16; the caller holds the
+        // recording state.
+        unsafe {
+            self.device
+                .cmd_bind_index_buffer(cmd, indices.buffer, 0, vk::IndexType::UINT16);
+            self.device
+                .cmd_draw_indexed(cmd, QUAD_INDICES.len() as u32, count, 0, 0, 0);
+        }
+    }
+
     fn record_command(
         &self,
         cmd: vk::CommandBuffer,
@@ -3008,7 +3029,7 @@ impl VulkanBackend {
                 let Geometry::Generated { count } = c.geometry else {
                     panic!("a program draws generated quads");
                 };
-                self.device.cmd_draw(cmd, 6, count, 0, 0);
+                self.draw_quads(cmd, count);
                 return;
             }
             if let Some(bg) = c.bind_group
@@ -3050,7 +3071,7 @@ impl VulkanBackend {
                         &[inst.buffer],
                         &[c.instance_offset as u64],
                     );
-                    self.device.cmd_draw(cmd, 6, count, 0, 0);
+                    self.draw_quads(cmd, count);
                 }
                 Geometry::IndexedMesh {
                     vertex_buffer,
@@ -3826,6 +3847,9 @@ impl GpuBackend for VulkanBackend {
         if self.lost.get() {
             return;
         }
+        let mut quad_indices = self.quad_indices;
+        crate::backend::quad_index_buffer(self, &mut quad_indices);
+        self.quad_indices = quad_indices;
         self.ensure_recording();
         for (i, pass) in list.passes.iter().enumerate() {
             self.record_dispatches(list.dispatches_before(i));

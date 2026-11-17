@@ -365,7 +365,7 @@ fn cached_msl(cell: &'static OnceLock<String>, ir: impl FnOnce() -> String) -> &
 /// Contract (guaranteed by the shared IR, not by hand): per-instance data is a raw
 /// buffer at index 1 (`InstanceIn`, `packed_float*` field types/order matching the
 /// `#[repr(C)]` struct); the viewport `[width, height]` is an inline uniform at
-/// index 0; six `vertex_id`s form two triangles (plus 1px AA pad); colors are
+/// index 0; four `vertex_id`s form two triangles (plus 1px AA pad); colors are
 /// **straight** and the fragment premultiplies (blend `src One`, `dst
 /// OneMinusSourceAlpha`); a rounded-rect SDF with linear-coverage AA and
 /// border-over-fill reproduces the headless math.
@@ -553,7 +553,7 @@ pub fn MESH_MSL() -> &'static str {
 /// backend compiles it. See `viso-msl-reserved-half`.
 ///
 /// Contract (guaranteed by the shared IR): per-instance data at buffer index 1;
-/// viewport uniform at index 0; six `vertex_id`s form two triangles (plus 1px AA
+/// viewport uniform at index 0; four `vertex_id`s form two triangles (plus 1px AA
 /// pad); colors are **straight** and the fragment premultiplies (blend `src One`,
 /// `dst OneMinusSourceAlpha`); a per-corner rounded-rect SDF (the active corner's
 /// radius chosen by quadrant, clamped to the box) with linear-coverage AA and
@@ -571,7 +571,7 @@ pub fn ANALYTIC_RRECT_MSL() -> &'static str {
 /// backend compiles it. See `viso-msl-reserved-half`.
 ///
 /// Contract (guaranteed by the shared IR): per-instance data at buffer index 1;
-/// viewport uniform at index 0; six `vertex_id`s form two triangles (plus 1px AA
+/// viewport uniform at index 0; four `vertex_id`s form two triangles (plus 1px AA
 /// pad); colors are **straight** and the fragment premultiplies; a scaled-circle
 /// SDF (the point normalized by the per-axis radii, scaled back by the smaller
 /// radius) with linear-coverage AA and border-over-fill reproduces the headless
@@ -589,7 +589,7 @@ pub fn ANALYTIC_ELLIPSE_MSL() -> &'static str {
 /// backend compiles it. See `viso-msl-reserved-half`.
 ///
 /// Contract (guaranteed by the shared IR): per-instance data at buffer index 1;
-/// viewport uniform at index 0; six `vertex_id`s form two triangles (plus 1px AA
+/// viewport uniform at index 0; four `vertex_id`s form two triangles (plus 1px AA
 /// pad); colors are **straight** and the fragment premultiplies; a rounded-box
 /// SDF whose corner radius is pinned to the smaller half-extent (a stadium) with
 /// linear-coverage AA and border-over-fill reproduces the headless math. The
@@ -607,7 +607,7 @@ pub fn ANALYTIC_CAPSULE_MSL() -> &'static str {
 /// backend compiles it. See `viso-msl-reserved-half`.
 ///
 /// Contract (guaranteed by the shared IR): per-instance data at buffer index 1;
-/// viewport uniform at index 0; six `vertex_id`s form two triangles of a quad
+/// viewport uniform at index 0; four `vertex_id`s form two triangles of a quad
 /// *rotated along the segment* (not axis-aligned), extended by the cap and a 1px
 /// AA pad; colors are **straight** and the fragment premultiplies; a segment SDF
 /// (`length(pa - ba*h) - hw`) gives round caps directly, while butt/square caps

@@ -35,14 +35,7 @@ fn storage(t: Ty) -> String {
 
 const HELPERS: &str = "\
 static inline float2 viso_quad_vertex(uint v) {
-    switch (v % 6u) {
-        case 0u: return float2(0.0f, 0.0f);
-        case 1u: return float2(1.0f, 0.0f);
-        case 2u: return float2(0.0f, 1.0f);
-        case 3u: return float2(1.0f, 0.0f);
-        case 4u: return float2(1.0f, 1.0f);
-        default: return float2(0.0f, 1.0f);
-    }
+    return float2(float(v & 1u), float((v >> 1u) & 1u));
 }
 
 static inline float4 viso_to_clip(float2 p, float2 viewport) {

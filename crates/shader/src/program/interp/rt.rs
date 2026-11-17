@@ -672,13 +672,11 @@ pub fn sample_op(
 
 #[inline(always)]
 pub fn quad_vertex(r: &mut [Cell], dst: u32, src: u32) {
-    // Two triangles, (0,0) (1,0) (0,1) and (1,0) (1,1) (0,1).
-    const X: [f32; 6] = [0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
-    const Y: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0];
+    // The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
     let vid = r[src as usize][0];
     let mut out = ZERO;
-    out[0] = vid.map(|v| b(X[(v % 6) as usize]));
-    out[1] = vid.map(|v| b(Y[(v % 6) as usize]));
+    out[0] = vid.map(|v| b((v & 1) as f32));
+    out[1] = vid.map(|v| b(((v >> 1) & 1) as f32));
     r[dst as usize] = out;
 }
 

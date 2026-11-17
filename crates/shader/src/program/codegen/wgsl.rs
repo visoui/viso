@@ -37,14 +37,7 @@ fn lane_type(t: Ty) -> &'static str {
 
 const HELPERS: &str = "\
 fn viso_quad_vertex(v: u32) -> vec2<f32> {
-    switch (v % 6u) {
-        case 0u: { return vec2<f32>(0.0f, 0.0f); }
-        case 1u: { return vec2<f32>(1.0f, 0.0f); }
-        case 2u: { return vec2<f32>(0.0f, 1.0f); }
-        case 3u: { return vec2<f32>(1.0f, 0.0f); }
-        case 4u: { return vec2<f32>(1.0f, 1.0f); }
-        default: { return vec2<f32>(0.0f, 1.0f); }
-    }
+    return vec2<f32>(f32(v & 1u), f32((v >> 1u) & 1u));
 }
 
 fn viso_to_clip(p: vec2<f32>, viewport: vec2<f32>) -> vec4<f32> {

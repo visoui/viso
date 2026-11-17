@@ -60,7 +60,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::backend::{
     DISPATCH_BUFFERS, Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat,
-    InlineUniforms, LoadOp, RenderPass, RenderTarget,
+    InlineUniforms, LoadOp, QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{
@@ -865,6 +865,8 @@ pub struct WebGpuBackend {
     current_epoch: Epoch,
     reclaim_scratch: Vec<Retired>,
     lost: Rc<Cell<bool>>,
+    /// The buffer of `QUAD_INDICES` generated draws index, made on first encode.
+    quad_indices: Option<BufferId>,
     validation_errors: Rc<Cell<u32>>,
     /// The `uncapturederror` listener, removed in `Drop` before it is freed.
     on_error: Closure<dyn FnMut(JsValue)>,
@@ -1129,6 +1131,7 @@ impl WebGpuBackend {
             current_epoch: Epoch::START,
             reclaim_scratch: Vec::new(),
             lost,
+            quad_indices: None,
             validation_errors,
             on_error,
             clock,
@@ -1750,7 +1753,10 @@ impl WebGpuBackend {
                         let inst = self.buffer(c.instance_buffer);
                         rp.set_vertex_buffer(0, &inst.buffer, c.instance_offset as f64);
                     }
-                    rp.draw(6, count, 0, 0);
+                    // Two triangles over the quad's four corners.
+                    let indices = self.buffer(self.quad_indices.expect("made by encode"));
+                    rp.set_index_buffer(&indices.buffer, "uint16", 0.0);
+                    rp.draw_indexed(QUAD_INDICES.len() as u32, count, 0, 0, 0);
                 }
                 Geometry::IndexedMesh {
                     vertex_buffer,
@@ -2696,6 +2702,9 @@ impl GpuBackend for WebGpuBackend {
         // One slot per draw plus one per pass (a pass whose first draw carries no
         // uniforms still binds one) bounds this encode's ring use.
         self.reserve_uniform_slots(list.commands.len() + list.passes.len());
+        let mut quad_indices = self.quad_indices;
+        crate::backend::quad_index_buffer(self, &mut quad_indices);
+        self.quad_indices = quad_indices;
         let encoder = self.device.create_command_encoder();
         for (i, pass) in list.passes.iter().enumerate() {
             self.record_dispatches(&encoder, list.dispatches_before(i));
