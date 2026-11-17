@@ -515,7 +515,12 @@ impl SpanCache {
                 }
                 self.ledger_changed = true;
             }
-            self.previous = std::mem::take(&mut self.live);
+            // The live generation becomes the previous; the dropped one's
+            // table, cleared, is the new live one, so it does not grow again.
+            let mut dropped = std::mem::take(&mut self.live);
+            std::mem::swap(&mut self.previous, &mut dropped);
+            dropped.clear();
+            self.live = dropped;
             self.previous_bytes = std::mem::replace(&mut self.live_bytes, 0);
         }
         self.live_bytes += bytes;

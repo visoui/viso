@@ -484,35 +484,18 @@ pub fn style_at(styles: &[StyleRun], at: TextOffset) -> u16 {
     i.checked_sub(1).map_or(0, |i| styles[i].style)
 }
 
-/// Build one [`VisualRun`] over `[range.0, range.1)` of a logical direction run
-/// from its shaped glyphs, placed starting at inline `left`.
-///
-/// Caret stops come from the grapheme boundaries within the range (never from
-/// glyph count — a ligature merges graphemes, marks split one). Each stop's
-/// inline x is the accumulated advance of the shaping clusters logically before
-/// it, measured from `left` for an LTR run and from `right` for an RTL run, so
-/// an RTL run's stops carry decreasing-in-logical-order but left-to-right-correct
-/// visual x.
-///
-/// A stop strictly inside a cluster (a ligature drawing several graphemes as one
-/// glyph) sits at the font's GDEF ligature caret when the face records one per
-/// component character, else at an even split of the cluster's advance among
-/// the graphemes it draws.
-fn build_visual_run(
-    text: &str,
-    run: &crate::bidi::DirectionRun,
-    style: u16,
-    range: (TextOffset, TextOffset),
+/// The caret stops of run text `sub` from `start`, spanning `left` to `right`
+/// in `direction`: one at each grapheme boundary, inside a cluster at the
+/// font's ligature carets or else split evenly between its graphemes.
+fn grapheme_caret_stops(
+    sub: &str,
+    start: TextOffset,
+    (left, right): (f32, f32),
+    direction: Direction,
     shaped: Option<&ShapedRun>,
-    left: f32,
-) -> VisualRun {
-    let (start, end) = range;
-    let width = shaped.map(|s| s.width_ems).unwrap_or(0.0);
-    let right = left + width;
-
+) -> Vec<CaretStop> {
     // The grapheme boundaries within the run, in logical order and relative to
     // the substring, which is also the space glyph clusters are measured in.
-    let sub = &text[start.0..end.0];
     let boundaries: Vec<usize> = Segmenter::new(sub)
         .grapheme_boundaries()
         .map(|b| b.0)
@@ -556,7 +539,7 @@ fn build_visual_run(
         let partial = match font_caret {
             // Carets ascend in x from the glyph origin; logical order runs with
             // x for LTR and against it for RTL.
-            Some(carets) => match run.direction {
+            Some(carets) => match direction {
                 Direction::LeftToRight => carets[before - 1],
                 Direction::RightToLeft => advance - carets[chars - 1 - before],
             },
@@ -582,7 +565,7 @@ fn build_visual_run(
             Some(&(cluster_start, _, _)) if cluster_start < b => before + inside(cluster, b),
             _ => before,
         };
-        let inline_x = match run.direction {
+        let inline_x = match direction {
             Direction::LeftToRight => left + adv,
             Direction::RightToLeft => right - adv,
         };
@@ -591,6 +574,76 @@ fn build_visual_run(
             inline_x,
         });
     }
+    caret_stops
+}
+
+/// Whether `sub`, a left-to-right run, is ASCII with no CR and `shaped` gives
+/// each of its bytes one glyph of its own, in order: then every byte is a
+/// grapheme boundary and a cluster of one glyph.
+fn one_glyph_per_byte(direction: Direction, sub: &str, shaped: &ShapedRun) -> bool {
+    direction == Direction::LeftToRight
+        && sub.is_ascii()
+        && !sub.contains('\r')
+        && shaped.glyphs.len() == sub.len()
+        && shaped
+            .glyphs
+            .iter()
+            .enumerate()
+            .all(|(at, glyph)| glyph.cluster.get() == at)
+}
+
+/// The caret stops of a run [`one_glyph_per_byte`] holds for: one at each
+/// byte, after the advances before it.
+fn byte_caret_stops(start: TextOffset, left: f32, shaped: &ShapedRun) -> Vec<CaretStop> {
+    let mut stops = Vec::with_capacity(shaped.glyphs.len() + 1);
+    let mut before = 0.0f32;
+    stops.push(CaretStop {
+        offset: start,
+        inline_x: left + before,
+    });
+    for (at, glyph) in shaped.glyphs.iter().enumerate() {
+        before += glyph.x_advance;
+        stops.push(CaretStop {
+            offset: TextOffset(start.0 + at + 1),
+            inline_x: left + before,
+        });
+    }
+    stops
+}
+
+/// Build one [`VisualRun`] over `[range.0, range.1)` of a logical direction run
+/// from its shaped glyphs, placed starting at inline `left`.
+///
+/// Caret stops come from the grapheme boundaries within the range (never from
+/// glyph count — a ligature merges graphemes, marks split one). Each stop's
+/// inline x is the accumulated advance of the shaping clusters logically before
+/// it, measured from `left` for an LTR run and from `right` for an RTL run, so
+/// an RTL run's stops carry decreasing-in-logical-order but left-to-right-correct
+/// visual x.
+///
+/// A stop strictly inside a cluster (a ligature drawing several graphemes as one
+/// glyph) sits at the font's GDEF ligature caret when the face records one per
+/// component character, else at an even split of the cluster's advance among
+/// the graphemes it draws.
+fn build_visual_run(
+    text: &str,
+    run: &crate::bidi::DirectionRun,
+    style: u16,
+    range: (TextOffset, TextOffset),
+    shaped: Option<&ShapedRun>,
+    left: f32,
+) -> VisualRun {
+    let (start, end) = range;
+    let width = shaped.map(|s| s.width_ems).unwrap_or(0.0);
+    let right = left + width;
+
+    let sub = &text[start.0..end.0];
+    let caret_stops = match shaped {
+        Some(shaped) if one_glyph_per_byte(run.direction, sub, shaped) => {
+            byte_caret_stops(start, left, shaped)
+        }
+        _ => grapheme_caret_stops(sub, start, (left, right), run.direction, shaped),
+    };
 
     VisualRun {
         logical_range: (start, end),
@@ -1406,6 +1459,34 @@ mod tests {
                 dir,
             )
             .expect("fixture parses")
+    }
+
+    /// A run of a glyph per byte takes its caret stops byte by byte, exactly
+    /// as the grapheme walk places them.
+    #[test]
+    fn byte_caret_stops_match_the_grapheme_walk() {
+        let texts = ["123456", "Hello, world", "a\nb", "x", "AV To.", " ~!@#$%^&*()"];
+        let mut taken = 0;
+        for text in texts {
+            let shaped = shape_run(text, Direction::LeftToRight);
+            let start = TextOffset(3);
+            let left = 1.25;
+            let right = left + shaped.width_ems;
+            let walked = grapheme_caret_stops(
+                text,
+                start,
+                (left, right),
+                Direction::LeftToRight,
+                Some(&shaped),
+            );
+            if one_glyph_per_byte(Direction::LeftToRight, text, &shaped) {
+                taken += 1;
+                assert_eq!(byte_caret_stops(start, left, &shaped), walked, "{text:?}");
+            }
+        }
+        assert!(taken >= 4, "the byte path held for {taken}");
+        let crlf = shape_run("a\r\nb", Direction::LeftToRight);
+        assert!(!one_glyph_per_byte(Direction::LeftToRight, "a\r\nb", &crlf));
     }
 
     /// Lay out a single line over `text`, shaping each of its logical direction

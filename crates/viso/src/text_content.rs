@@ -1465,7 +1465,13 @@ impl TextShaper {
         let paint = placing.paint.as_deref().unwrap_or(&[]);
         let widest = lines.iter().fold(0.0f32, |w, line| w.max(line.width)) * size;
         let room = placing.width.unwrap_or(widest);
-        let mut glyphs = Vec::new();
+        let mut glyphs = Vec::with_capacity(
+            lines
+                .iter()
+                .flat_map(|line| &line.runs)
+                .map(|run| run.glyphs.len())
+                .sum(),
+        );
         let mut offsets = Vec::with_capacity(lines.len());
         let mut rows = Vec::with_capacity(lines.len() + 1);
         let (mut fills, mut strokes, mut cues) = (Vec::new(), Vec::new(), Vec::new());
