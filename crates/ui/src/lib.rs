@@ -235,7 +235,10 @@ pub use links::LinkPointer;
 pub use navigation::PageTransition;
 pub use number_format::{NumberFormat, number_kind};
 pub use page_dots::{PageDots, PageDotsStyle};
-pub use plot::{Plot, PlotBar, PlotGrid, PlotLayer, PlotMark};
+pub use plot::{
+    CandleShape, Plot, PlotBand, PlotBar, PlotBubble, PlotCandle, PlotGrid, PlotGuide, PlotLayer,
+    PlotMark, PlotView, PlotWedge,
+};
 pub use progress::{Progress, ProgressShape};
 pub use reactive::{
     Cleanup, ComputeCx, ComputedId, ComputedStore, CycleEffect, DepCursor, EffectCx, EffectId,

@@ -46,6 +46,24 @@ pub struct ChartStyle {
     pub gap: f32,
     /// A dot's radius.
     pub dot_radius: f32,
+    /// A candle that rose and one that fell; the highest and the lowest
+    /// guides are drawn in them too.
+    pub up: Rgba,
+    pub down: Rgba,
+    /// What a radial bar's track shows where its arc does not reach.
+    pub track: Rgba,
+    /// A donut's hole, a fraction of its radius.
+    pub hole: f32,
+    /// How far, in points, the wedge the readout is on stands out.
+    pub pull: f32,
+    /// The smallest and the largest bubble's radius, and how strongly a
+    /// bubble is washed in its color.
+    pub bubble_min: f32,
+    pub bubble_max: f32,
+    pub bubble_alpha: f32,
+    /// The dashes of a guide and of a trend line, in points.
+    pub guide_dash: f32,
+    pub trend_dash: f32,
 }
 
 impl ChartStyle {
@@ -82,6 +100,16 @@ impl ChartStyle {
             bar_width: 24.0,
             gap: 2.0,
             dot_radius: 4.0,
+            up: hex(0x1baf7a),
+            down: hex(0xe34948),
+            track: hex(0xefeee9),
+            hole: 0.6,
+            pull: 6.0,
+            bubble_min: 6.0,
+            bubble_max: 28.0,
+            bubble_alpha: 0.35,
+            guide_dash: 4.0,
+            trend_dash: 6.0,
         }
     }
 
@@ -107,6 +135,9 @@ impl ChartStyle {
             hover: Rgba::new(1.0, 1.0, 1.0, 0.05),
             tooltip: hex(0x262624),
             tooltip_border: Rgba::new(1.0, 1.0, 1.0, 0.1),
+            up: hex(0x199e70),
+            down: hex(0xe66767),
+            track: hex(0x262624),
             ..ChartStyle::light()
         }
     }
@@ -115,6 +146,17 @@ impl ChartStyle {
     /// eighth.
     pub fn color(&self, index: usize) -> Rgba {
         self.palette[index % self.palette.len()]
+    }
+
+    /// Text that reads on `fill`: near black on a light color, white on a
+    /// dark one.
+    pub fn ink_on(&self, fill: Rgba) -> Rgba {
+        let luma = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b;
+        if luma > 0.3 {
+            hex(0x0b0b0b)
+        } else {
+            hex(0xffffff)
+        }
     }
 }
 

@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Charts: line, area, bar and scatter charts and sparklines, drawn by the
-# UI's plot content. Optional, outside the default widget set.
+# Charts against axes (line, area, bar, scatter, candles, bubbles), round
+# charts, funnels, radars and sparklines, drawn by the UI's plot content.
+# Optional, outside the default widget set.
 [dependencies]
 viso-math = { workspace = true, features = ["std"] }
 viso-ui = { workspace = true }

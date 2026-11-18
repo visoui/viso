@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use viso_ui::{
-    BuildCx, Component, Length, Plot, PlotGrid, PlotLayer, Point, Rgba, Role, Semantics, Sizing,
-};
+use viso_ui::{BuildCx, Component, Length, Plot, PlotLayer, Point, Rgba, Role, Semantics, Sizing};
 
 use crate::scale::format_value;
 use crate::style::ChartStyle;
@@ -116,9 +114,8 @@ impl Sparkline {
             });
         }
         Plot {
-            grid: PlotGrid::default(),
             layers: layers.into(),
-            mark: None,
+            ..Plot::default()
         }
     }
 
