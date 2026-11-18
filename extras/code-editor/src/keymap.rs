@@ -69,6 +69,10 @@ pub enum Command {
     GoToDefinition,
     /// Show what the language service says of the symbol at the caret.
     Hover,
+    /// To the next change of a diff, or the one before.
+    NextChange {
+        back: bool,
+    },
 }
 
 /// What key `k` does, on Apple's conventions when `apple`.
@@ -121,6 +125,8 @@ pub fn command_for(k: &KeyEvent, apple: bool) -> Option<Command> {
         Key::Digit9 if cmd && m.shift => C::FoldAll,
         Key::Space if m.control && !m.alt && !m.logo => C::Complete,
         Key::F12 if plain && !m.shift => C::GoToDefinition,
+        Key::F7 if plain => C::NextChange { back: m.shift },
+        Key::F5 if alt => C::NextChange { back: m.shift },
         Key::I if cmd && m.shift => C::Hover,
         // Paste comes as text, not as its key.
         Key::V if cmd => return None,

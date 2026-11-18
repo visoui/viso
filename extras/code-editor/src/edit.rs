@@ -414,6 +414,9 @@ impl Session {
             lines.dedup();
             let mut out = String::new();
             for l in lines {
+                if self.is_gap(l) {
+                    continue;
+                }
                 out.push_str(&self.doc.line(l));
                 out.push('\n');
             }
@@ -426,7 +429,7 @@ impl Session {
             .list()
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| self.doc.slice(s.range()).into_owned())
+            .map(|s| self.slice_shown(s.range()))
             .collect();
         Some(parts.join("\n"))
     }

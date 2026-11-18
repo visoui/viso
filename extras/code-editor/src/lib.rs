@@ -1,6 +1,8 @@
 //! A code editor.
 
 pub mod decoration;
+pub mod diff;
+mod diff_rows;
 pub mod document;
 mod edit;
 mod find;
@@ -25,6 +27,7 @@ pub mod text;
 pub mod theme;
 mod view;
 
+pub use diff_rows::DiffSide;
 pub use document::{Applied, Assoc, Change, ChangeSet, Document, LineEnding, LineSplice};
 pub use history::{EditKind, History};
 pub use rope::Rope;
@@ -32,4 +35,7 @@ pub use search::Query;
 pub use selection::{Selection, Selections};
 pub use session::{Config, Session};
 pub use theme::Theme;
-pub use view::{CodeEditor, DrawnRow, EditorHandle, EditorSlot, OnDefinition, code_editor};
+pub use view::{
+    CodeEditor, DiffHandle, DiffLayout, DiffSlot, DiffView, DrawnRow, EditorHandle, EditorSlot,
+    OnDefinition, code_editor, diff_view,
+};

@@ -268,6 +268,7 @@ pub(super) fn run(shared: &Rc<Shared>, ev: &mut EventCx<'_>, command: Command) -
             }
             s.find_next(back)
         }
+        Command::NextChange { back } => s.next_change(back),
         Command::Find { .. } | Command::Complete | Command::GoToDefinition | Command::Hover => {
             false
         }
@@ -509,9 +510,7 @@ fn contains(r: Rect, x: f32, y: f32) -> bool {
 fn gutter_press(shared: &Rc<Shared>, ev: &mut EventCx<'_>, line: usize, x: f32, extend: bool) {
     let m = shared.metrics.get();
     let mut s = shared.session.borrow_mut();
-    let on_fold = x >= m.fold_x()
-        && (s.folds().at(line).is_some()
-            || crate::fold::folds_by_indent(s.doc(), line, s.rules().tab));
+    let on_fold = x >= m.fold_x() && (s.folds().at(line).is_some() || s.foldable(line));
     if on_fold {
         s.toggle_fold(line);
         drop(s);

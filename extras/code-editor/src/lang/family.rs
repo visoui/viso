@@ -117,7 +117,15 @@ pub(crate) struct Spec {
 }
 
 /// The words of each table, built the first time a line of it is lexed.
-static TABLES: [OnceLock<Words>; 32] = [const { OnceLock::new() }; 32];
+static TABLES: [OnceLock<Tables>; 32] = [const { OnceLock::new() }; 32];
+
+/// What a table builds once: its words, and the bytes a comment can open
+/// with.
+pub(crate) struct Tables {
+    words: Words,
+    /// Bit `c` set: a comment may open with ASCII byte `c`.
+    comment_first: u128,
+}
 
 impl Spec {
     /// A table with nothing in it, to fill in.
@@ -143,9 +151,9 @@ impl Spec {
         self.flags & f != 0
     }
 
-    fn words(&self) -> &Words {
+    fn tables(&self) -> &Tables {
         TABLES[self.slot.min(31)].get_or_init(|| {
-            Words::new(
+            let words = Words::new(
                 &[
                     (self.keywords, TokenKind::Keyword),
                     (self.extra, TokenKind::Keyword),
@@ -153,7 +161,20 @@ impl Spec {
                     (self.types, TokenKind::Type),
                 ],
                 self.has(flag::NO_CASE),
-            )
+            );
+            let openers = self
+                .line
+                .iter()
+                .chain(self.doc_line)
+                .chain(self.block.iter().map(|(open, _)| open));
+            let comment_first = openers
+                .filter_map(|o| o.bytes().next())
+                .filter(|b| b.is_ascii())
+                .fold(0u128, |m, b| m | (1 << b));
+            Tables {
+                words,
+                comment_first,
+            }
         })
     }
 }
@@ -331,6 +352,7 @@ pub(crate) fn escape_end(b: &[u8], i: usize, end: usize) -> usize {
 struct Lx<'a, 'o> {
     s: &'a Spec,
     w: &'a Words,
+    comment_first: u128,
     b: &'a [u8],
     /// Where lexing stops: the line's end, or a hole's.
     end: usize,
@@ -348,7 +370,8 @@ pub(crate) fn lex(spec: &Spec, state: u32, line: &str, out: &mut Vec<Token>) -> 
     let b = line.as_bytes();
     let mut l = Lx {
         s: spec,
-        w: spec.words(),
+        w: &spec.tables().words,
+        comment_first: spec.tables().comment_first,
         b,
         end: b.len(),
         i: 0,
@@ -470,6 +493,10 @@ impl Lx<'_, '_> {
     /// A comment at the cursor: `Some(Some(state))` when it runs past the
     /// line, `Some(None)` when it ended, `None` when there is none.
     fn comment(&mut self) -> Option<Option<u32>> {
+        let c = self.b[self.i];
+        if c >= 0x80 || self.comment_first & (1 << c) == 0 {
+            return None;
+        }
         let s = self.s;
         if let Some((open, close)) = s.block
             && self.at(open)

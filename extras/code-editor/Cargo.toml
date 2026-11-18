@@ -6,10 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 
 # A code editor: a rope document edited with many cursors and an undo
-# history, highlighted through a token API (the `.vs` lexer built in), drawn a
-# visible line at a time with line numbers, folding, wrapping, inlays and
-# decorations, with search and replace and a language-service hook an LSP
-# client plugs into. Optional, outside the default widget set.
+# history, highlighted through a token API (lexers for the common languages
+# built in, `.vs` by the compiler's own), drawn a visible line at a time with
+# line numbers, folding, wrapping, inlays and decorations, with search and
+# replace, a diff view, and a language-service hook an LSP client plugs into.
+# Optional, outside the default widget set.
 [dependencies]
 viso-ui = { workspace = true }
 # Grapheme clusters for caret stops and deletion.
@@ -35,6 +36,12 @@ lsp = ["dep:viso-ende"]
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }
 viso-lsp = { workspace = true }
+# Benches only.
+criterion = "0.7"
+
+[[bench]]
+name = "lex_diff"
+harness = false
 
 [lints]
 workspace = true

@@ -377,7 +377,7 @@ fn draw_text(
                         InlaySource::Inlay(_) => {
                             (texts[k].cloned().unwrap_or_default(), theme.inlay_text)
                         }
-                        InlaySource::Fold => ("\u{22ef}".to_owned(), theme.fold_text),
+                        InlaySource::Fold => (session.fold_label(line), theme.fold_text),
                         InlaySource::Preedit => {
                             if let Some((_, p)) = &key.preedit {
                                 composition_segs(&m, theme, p, item.col, y, tab, &mut segs);
@@ -498,7 +498,51 @@ fn draw_gutter(
         line <= l && l <= last
     });
     let mut numbers = Vec::new();
-    if shared.line_numbers {
+    let number_color = if current {
+        theme.line_number_current
+    } else {
+        theme.line_number
+    };
+    if let Some((old, new, kind)) = session.diff_gutter(line) {
+        // A diff's: the old line's number and the new one's, each in its
+        // column, and the mark of what the line did.
+        let d = session.diff_digits().unwrap_or(2);
+        let both = session.diff_side() == Some(crate::diff_rows::DiffSide::Both);
+        let mut number = |n: Option<usize>, right: f32| {
+            if let Some(n) = n.filter(|_| shared.line_numbers) {
+                let n = n.to_string();
+                numbers.push(Seg {
+                    x: right - n.len() as f32 * m.cell,
+                    y: 0.0,
+                    text: n,
+                    color: number_color,
+                    spans: Vec::new(),
+                    cells_w: None,
+                });
+            }
+        };
+        if both {
+            number(old, (1 + d) as f32 * m.cell);
+            number(new, m.number_right());
+        } else {
+            number(old.or(new), m.number_right());
+        }
+        if let Some(kind) = kind {
+            let (mark, color) = if kind == crate::diff::RowKind::Removed {
+                ("-", theme.diff_removed_mark)
+            } else {
+                ("+", theme.diff_added_mark)
+            };
+            numbers.push(Seg {
+                x: m.fold_x() + m.cell * 0.4,
+                y: 0.0,
+                text: mark.to_owned(),
+                color,
+                spans: Vec::new(),
+                cells_w: None,
+            });
+        }
+    } else if shared.line_numbers {
         let n = (line + 1).to_string();
         numbers.push(Seg {
             x: m.number_right() - n.len() as f32 * m.cell,
@@ -547,7 +591,7 @@ fn draw_gutter(
     sync_marks(s, view.gutter, &mut view.gutter_marks, marks);
     let state = if fold.is_some() {
         Some(true)
-    } else if crate::fold::folds_by_indent(doc, line, session.rules().tab) {
+    } else if session.foldable(line) {
         Some(false)
     } else {
         None

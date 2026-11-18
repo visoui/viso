@@ -186,6 +186,8 @@ pub struct Session {
     pub(crate) decorations: crate::decoration::Decorations,
     /// The cells each line takes on one row, inlays with them.
     pub(crate) widths: Vec<u32>,
+    /// What each row is, when it shows a column of a diff.
+    pub(crate) diff: Option<Box<crate::diff_rows::DiffPane>>,
 }
 
 impl Session {
@@ -216,6 +218,7 @@ impl Session {
             scratch: Vec::new(),
             decorations: Default::default(),
             widths: Vec::new(),
+            diff: None,
         }
         .measured()
     }
@@ -246,7 +249,13 @@ impl Session {
     /// The cells the widest line takes.
     pub fn widest_cells(&self) -> u32 {
         self.widths.iter().copied().max().unwrap_or(0)
-            + if self.folds.is_empty() { 0 } else { FOLD_CELLS }
+            + if self.folds.is_empty() {
+                0
+            } else if self.diff.is_some() {
+                DIFF_FOLD_CELLS
+            } else {
+                FOLD_CELLS
+            }
     }
 
     /// The document.
@@ -294,6 +303,9 @@ impl Session {
     pub fn set_language(&mut self, language: Rc<dyn Language>) {
         self.language = language;
         self.states.reset(self.doc.line_count());
+        if let Some(pane) = &mut self.diff {
+            pane.reset_states();
+        }
         self.pending.text = true;
     }
 
@@ -654,9 +666,14 @@ impl Session {
             self.rules().tab,
         );
         if self.folds.at(line).is_some() {
+            let cells = if self.diff.is_some() {
+                crate::text::cells(&self.fold_label(line), 0, 1) + 2
+            } else {
+                FOLD_CELLS
+            };
             out.spans.push(InlaySpan {
                 at: self.doc.line_range(line).len(),
-                cells: FOLD_CELLS,
+                cells,
             });
             out.sources.push(InlaySource::Fold);
         }
@@ -761,6 +778,9 @@ impl Session {
 
     /// Line `line`'s tokens, into `out`.
     pub fn tokens(&mut self, line: usize, out: &mut Vec<Token>) {
+        if self.diff_tokens(line, out) {
+            return;
+        }
         out.clear();
         let language = Rc::clone(&self.language);
         let doc = &self.doc;
@@ -784,8 +804,12 @@ impl Session {
 
     // ----- folding -----
 
-    /// Folds the range line `line` heads, by the language's indentation.
+    /// Folds the range line `line` heads, by the language's indentation; in
+    /// a diff, the unchanged run it is in.
     pub fn fold_line(&mut self, line: usize) -> bool {
+        if self.diff.is_some() {
+            return self.diff_run(line).is_some_and(|f| self.fold(f));
+        }
         let Some(fold) = crate::fold::indent_range(&self.doc, line, self.rules().tab) else {
             return false;
         };
@@ -824,6 +848,14 @@ impl Session {
         false
     }
 
+    /// Whether line `line` heads a range that folds.
+    pub fn foldable(&self, line: usize) -> bool {
+        if self.diff.is_some() {
+            return self.diff_run(line).is_some_and(|f| f.start == line);
+        }
+        crate::fold::folds_by_indent(&self.doc, line, self.rules().tab)
+    }
+
     /// Folds line `line`'s range when it is open, and opens it when folded.
     pub fn toggle_fold(&mut self, line: usize) -> bool {
         if self.folds.at(line).is_some() {
@@ -840,7 +872,12 @@ impl Session {
         let lines = self.doc.line_count();
         let mut any = false;
         while line < lines {
-            match crate::fold::indent_range(&self.doc, line, tab) {
+            let range = if self.diff.is_some() {
+                self.diff_run(line).filter(|f| f.start == line)
+            } else {
+                crate::fold::indent_range(&self.doc, line, tab)
+            };
+            match range {
                 Some(f) => {
                     any |= self.folds.add(f);
                     line = f.end + 1;
@@ -862,6 +899,17 @@ impl Session {
             self.sel = sel;
             self.relist();
         }
+    }
+
+    /// Folds exactly `folds`, in place of what was folded.
+    pub(crate) fn set_folds(&mut self, folds: &[Fold]) {
+        self.folds.clear();
+        for &f in folds {
+            if f.end < self.doc.line_count() {
+                self.folds.add(f);
+            }
+        }
+        self.relist();
     }
 
     /// Opens every fold.
@@ -922,6 +970,9 @@ fn line_width(line: &str, inlays: &[InlaySpan], tab: u32) -> u32 {
 
 /// The cells a fold's placeholder takes.
 pub const FOLD_CELLS: u32 = 3;
+
+/// The most cells a diff's fold placeholder is taken to need past a line.
+const DIFF_FOLD_CELLS: u32 = 28;
 
 /// What an inlay span of a line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

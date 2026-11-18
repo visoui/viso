@@ -28,6 +28,7 @@
 
 mod assist;
 mod bar;
+mod diff;
 mod input;
 mod row;
 
@@ -53,6 +54,7 @@ use crate::theme::Theme;
 use assist::Assist;
 pub use assist::OnDefinition;
 use bar::Bar;
+pub use diff::{DiffHandle, DiffLayout, DiffSlot, DiffView, diff_view};
 use row::{RowView, build_row, draw_row};
 
 /// How often a caret blinks, on and off.
@@ -338,6 +340,10 @@ pub(crate) struct Shared {
     assist: Assist,
     /// The primary caret's line box's top left, in the window.
     caret_window: Cell<Option<Vec2>>,
+    /// The column beside it, in a diff view: they scroll and fold together.
+    pub peer: RefCell<Option<std::rc::Weak<Shared>>>,
+    /// Where the column beside it scrolled to, for it to follow.
+    follow: Cell<Option<f32>>,
 }
 
 impl Shared {
@@ -368,6 +374,8 @@ pub struct DrawnRow {
     /// The gutter's left edge in the row, and its line number.
     pub gutter_x: f32,
     pub number: Option<(String, Rgba)>,
+    /// Every text of the gutter: where it is, what it says, its color.
+    pub gutter_text: Vec<(f32, String, Rgba)>,
     /// The fold marker: `Some(true)` folded, `Some(false)` foldable.
     pub fold: Option<bool>,
     /// The gutter's marks: a diagnostic's.
@@ -457,6 +465,11 @@ impl EditorHandle {
                     .collect(),
                 gutter_x: r.gutter_x,
                 number: r.numbers.first().map(|(_, s)| (s.text.clone(), s.color)),
+                gutter_text: r
+                    .numbers
+                    .iter()
+                    .map(|(_, s)| (s.x, s.text.clone(), s.color))
+                    .collect(),
                 fold: r.fold.map(|f| f.folded),
                 gutter_marks: r
                     .gutter_marks
@@ -589,7 +602,7 @@ impl Component for CodeEditor {
             digits: 0,
         };
         if self.gutter {
-            metrics.digits = digits_for(session.doc().line_count(), self.line_numbers);
+            metrics.digits = gutter_digits(&session, self.line_numbers);
             metrics.gutter = metrics.gutter_for(metrics.digits);
         }
         let shared = Rc::new(Shared {
@@ -619,6 +632,8 @@ impl Component for CodeEditor {
             bar: RefCell::new(None),
             assist,
             caret_window: Cell::new(None),
+            peer: RefCell::new(None),
+            follow: Cell::new(None),
         });
         let revision = cx.state(StateValue::Int(0));
         let mut list = None;
@@ -726,6 +741,13 @@ impl Component for CodeEditor {
                         view.viewport.set(viewport);
                         view.bump(states);
                     }
+                    // The column beside it follows down the list.
+                    if let Some(peer) = diff::peer_of(&view.peer)
+                        && (peer.scroll.get().y - offset.y).abs() > 0.5
+                    {
+                        peer.follow.set(Some(offset.y));
+                        peer.bump(states);
+                    }
                 }
                 Notice::VisibleRange { .. } if !view.cell_read.get() => view.bump(states),
                 _ => {}
@@ -812,6 +834,16 @@ fn digits_for(lines: usize, numbers: bool) -> u32 {
     (lines.max(1).ilog10() + 1).max(2)
 }
 
+/// The digits the gutter's numbers take: a diff's two columns of them, or
+/// its one, or the line numbers'.
+fn gutter_digits(session: &Session, numbers: bool) -> u32 {
+    match (session.diff_digits(), session.diff_side()) {
+        (Some(d), Some(crate::diff_rows::DiffSide::Both)) => 2 * d + 1,
+        (Some(d), _) => d,
+        _ => digits_for(session.doc().line_count(), numbers),
+    }
+}
+
 /// The text request of `text` in the editor's face.
 pub(crate) fn text_request(
     shared: &Shared,
@@ -860,7 +892,7 @@ fn update(shared: &Rc<Shared>, s: &mut StructureCx<'_>) {
     }
     // The gutter as wide as the last line's number.
     if shared.show_gutter {
-        let digits = digits_for(session.doc().line_count(), shared.line_numbers);
+        let digits = gutter_digits(&session, shared.line_numbers);
         let gutter = m.gutter_for(digits);
         if digits != m.digits || gutter != m.gutter {
             m.digits = digits;
@@ -884,6 +916,25 @@ fn update(shared: &Rc<Shared>, s: &mut StructureCx<'_>) {
         session.set_wrap_cells(cells);
     }
     let pending = session.take_pending();
+    if let Some(y) = shared.follow.take() {
+        let scroll = s.store.scroll(nodes.list);
+        if (scroll.y - y).abs() > 0.5 {
+            s.store.request_scroll(
+                nodes.list,
+                viso_ui::ScrollRequest::To(Vec2 { x: scroll.x, y }),
+            );
+        }
+    }
+    // A fold opened or closed here is in the column beside it.
+    if pending.rows
+        && let Some(peer) = diff::peer_of(&shared.peer)
+        && let Ok(mut other) = peer.session.try_borrow_mut()
+        && other.folds().list() != session.folds().list()
+    {
+        other.set_folds(session.folds().list());
+        drop(other);
+        peer.bump(s.states);
+    }
     let lines = session.doc().line_count();
     if pending.rows || shared.drawn_lines.get() != lines {
         relist(&session, s, nodes.list, m);

@@ -85,6 +85,18 @@ pub struct Theme {
     pub popup: Rgba,
     pub popup_border: Rgba,
     pub popup_selected: Rgba,
+    /// Behind a line a diff adds, and its mark in the gutter.
+    pub diff_added: Rgba,
+    pub diff_added_mark: Rgba,
+    /// Behind the words of a changed line that are new.
+    pub diff_added_word: Rgba,
+    /// Behind a line a diff removes, and its mark in the gutter.
+    pub diff_removed: Rgba,
+    pub diff_removed_mark: Rgba,
+    /// Behind the words of a changed line that went.
+    pub diff_removed_word: Rgba,
+    /// Behind the gap beside a line the other side of a diff has alone.
+    pub diff_gap: Rgba,
     /// Each token kind, in [`TokenKind::ALL`]'s order.
     pub tokens: [TokenLook; TokenKind::ALL.len()],
 }
@@ -157,6 +169,13 @@ impl Theme {
             popup: hex(0x252526),
             popup_border: hex(0x454545),
             popup_selected: hex(0x04395e),
+            diff_added: alpha(hex(0x9bb955), 0.15),
+            diff_added_mark: hex(0x587c0c),
+            diff_added_word: alpha(hex(0x9ccc2c), 0.3),
+            diff_removed: alpha(hex(0xff0000), 0.15),
+            diff_removed_mark: hex(0x94151b),
+            diff_removed_word: alpha(hex(0xff0000), 0.3),
+            diff_gap: alpha(hex(0x808080), 0.08),
             tokens,
         }
     }
@@ -228,6 +247,13 @@ impl Theme {
             popup: hex(0xf3f3f3),
             popup_border: hex(0xc8c8c8),
             popup_selected: hex(0xd6ebff),
+            diff_added: alpha(hex(0x9bb955), 0.2),
+            diff_added_mark: hex(0x48985d),
+            diff_added_word: alpha(hex(0x9ccc2c), 0.4),
+            diff_removed: alpha(hex(0xff0000), 0.12),
+            diff_removed_mark: hex(0xe51400),
+            diff_removed_word: alpha(hex(0xff0000), 0.25),
+            diff_gap: alpha(hex(0x808080), 0.1),
             tokens,
         }
     }
