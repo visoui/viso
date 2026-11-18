@@ -1,0 +1,149 @@
+//! What a scene costs to fill and draw on the Metal device: a ground of
+//! 400 shapes under the sun's shadow, with point and spot lights over it,
+//! some casting, drawn at 1280 × 720 while the camera turns, so every
+//! frame fills and renders anew. Run by hand:
+//!
+//! `cargo test --release -p viso-render --test scene3d_cost -- --ignored --nocapture`
+
+#![cfg(target_vendor = "apple")]
+
+use std::time::Instant;
+
+use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{Camera, Light, SceneFrame, Shadows, Shape, instance};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+
+const W: u32 = 1280;
+const H: u32 = 720;
+const FRAMES: u32 = 120;
+
+/// The scene at turn `t`, lit by `lights` lights of which `casting` cast.
+fn frame(t: f32, lights: usize, casting: usize, shadows: Shadows) -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    let a = 0.6 + t * 0.01;
+    frame.camera = Camera {
+        eye: vec3(18.0 * a.cos(), 9.0, 18.0 * a.sin()),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.lighting.shadows = shadows;
+    frame.push(
+        Shape::Plane,
+        instance(
+            vec3(0.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            vec3(30.0, 1.0, 30.0),
+            LinearStraight::new(0.6, 0.6, 0.6, 1.0),
+        ),
+    );
+    for i in 0..400 {
+        let (x, z) = ((i % 20) as f32 * 2.0 - 19.0, (i / 20) as f32 * 2.0 - 19.0);
+        let shape = if i % 3 == 0 {
+            Shape::Sphere
+        } else {
+            Shape::Cube
+        };
+        let h = 0.3 + (i % 7) as f32 * 0.15;
+        frame.push(
+            shape,
+            instance(
+                vec3(x, h, z),
+                Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), i as f32 * 0.37),
+                vec3(0.4, h, 0.4),
+                LinearStraight::new(0.3 + (i % 5) as f32 * 0.1, 0.5, 0.7, 1.0),
+            ),
+        );
+    }
+    for k in 0..lights {
+        let (x, z) = (
+            ((k * 37) % 40) as f32 - 19.5,
+            ((k * 61 + 7) % 40) as f32 - 19.5,
+        );
+        let color = [
+            0.5 + 0.5 * ((k % 3) as f32 * 0.5),
+            0.6,
+            1.0 - (k % 4) as f32 * 0.2,
+        ];
+        let mut light = Light::point(vec3(x, 1.5, z), color, 3.0, 5.0);
+        if k % 2 == 1 {
+            light = light.spot(vec3(0.2, -1.0, 0.1), 0.4, 0.7);
+        }
+        if k < casting {
+            light = light.casting();
+        }
+        frame.push_light(light);
+    }
+    frame
+}
+
+/// Frames of `lights` lights, `casting` of them casting, filled and drawn;
+/// prints the mean fill and the mean frame through the device.
+fn run(name: &str, lights: usize, casting: usize, shadows: Shadows) {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "cost",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let mut fill = 0.0;
+    let mut start = Instant::now();
+    for f in 0..FRAMES + 10 {
+        if f == 10 {
+            // Warmed up: pipelines made, the atlas and the buffers sized.
+            let _ = gpu.read_texture(target);
+            fill = 0.0;
+            start = Instant::now();
+        }
+        let mut next = frame(f as f32, lights, casting, shadows);
+        r.swap_scene(slot, &mut next);
+        let t = Instant::now();
+        r.upload(
+            &mut gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(f) + 1,
+                mask: None,
+            })],
+        );
+        fill += t.elapsed().as_secs_f64();
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    let _ = gpu.read_texture(target);
+    let total = start.elapsed().as_secs_f64();
+    let stats = r.take_scene_stats();
+    println!(
+        "{name:>24}: fill {:6.3} ms, frame {:6.3} ms ({} shadow draws, {} lights)",
+        fill * 1e3 / f64::from(FRAMES),
+        total * 1e3 / f64::from(FRAMES),
+        stats.shadow_draws / (FRAMES + 10),
+        stats.lights / (FRAMES + 10),
+    );
+}
+
+#[test]
+#[ignore]
+fn what_a_scene_costs() {
+    run("sun, no shadows", 0, 0, Shadows::NONE);
+    run("sun shadows", 0, 0, Shadows::default());
+    run("sun + 8 lights", 8, 0, Shadows::default());
+    run("sun + 64 lights", 64, 0, Shadows::default());
+    run("sun + 64 lights, 3 cast", 64, 3, Shadows::default());
+    run("sun + 256 lights", 256, 0, Shadows::default());
+    run("sun + 1024 lights", 1024, 0, Shadows::default());
+    run("sun + 256 lights, 16 cast", 256, 16, Shadows::default());
+}

@@ -619,16 +619,30 @@ fn union(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3
     )
 }
 
-/// A slot's shadow atlas, its cascades' tiles side by side and below them
-/// its spots', and the depth its casters are drawn against.
+/// A slot's shadow atlas, its cascades' tiles in a 2 × 2 block and below
+/// them a row of its spots' half-size tiles, and the depth its casters are
+/// drawn against.
 #[derive(Debug, Clone, Copy)]
 struct ShadowTargets {
     color: TextureId,
     depth: TextureId,
-    /// A tile's edge in texels.
+    /// A cascade tile's edge in texels.
     tile: u32,
-    /// How many rows of tiles: one, or two with spots.
+    /// How many half tiles down: four, or five with spots.
     rows: u32,
+}
+
+/// Shadow tile `index`'s rectangle in an atlas of cascade tiles `tile`
+/// texels across: the 2 × 2 cascades', then the spots' half tiles in a row
+/// below them; its least corner and its size, in texels.
+fn tile_rect(index: usize, tile: u32) -> [u32; 4] {
+    match index.checked_sub(SHADOW_CASCADES) {
+        None => {
+            let (c, r) = ((index % 2) as u32, (index / 2) as u32);
+            [c * tile, r * tile, tile, tile]
+        }
+        Some(s) => [s as u32 * (tile / 2), 2 * tile, tile / 2, tile / 2],
+    }
 }
 
 /// What a fill's shadow casters were drawn into: the sun's cascades if it
@@ -642,9 +656,22 @@ struct ShadowFit {
 }
 
 impl ShadowFit {
-    /// How many rows of tiles its atlas holds.
+    /// How many half tiles down its atlas is.
     fn rows(&self) -> u32 {
-        if self.spots[0].is_some() { 2 } else { 1 }
+        if self.spots[0].is_some() { 5 } else { 4 }
+    }
+
+    /// Shadow tile `tile`'s rectangle ([`tile_rect`]) in its atlas's
+    /// coordinates.
+    fn rect(&self, tile: usize) -> [f32; 4] {
+        let r = tile_rect(tile, self.tile);
+        let (w, h) = ((2 * self.tile) as f32, (self.tile * self.rows() / 2) as f32);
+        [
+            r[0] as f32 / w,
+            r[1] as f32 / h,
+            r[2] as f32 / w,
+            r[3] as f32 / h,
+        ]
     }
 
     /// Whether a box centred at `centre` with half extents `half` casts
@@ -660,10 +687,8 @@ impl ShadowFit {
     /// by; `None` for a tile nothing is drawn into.
     fn clip(&self, tile: usize) -> Option<super::Mat4> {
         match tile.checked_sub(SHADOW_CASCADES) {
-            None => self
-                .cascades
-                .map(|c| c[tile].clip(tile, self.rows() as usize)),
-            Some(s) => self.spots[s].map(|(_, spot)| spot.clip(s)),
+            None => self.cascades.map(|c| c[tile].clip(self.rect(tile))),
+            Some(s) => self.spots[s].map(|(_, spot)| spot.clip(self.rect(tile))),
         }
     }
 }
@@ -2204,7 +2229,10 @@ impl SceneLane {
                 } else {
                     super::vec3(0.0, -1.0, 0.0)
                 };
-                Some((k, SpotShadow::fit(l.position, d, spot.outer, l.range, tile)))
+                Some((
+                    k,
+                    SpotShadow::fit(l.position, d, spot.outer, l.range, tile / 2),
+                ))
             });
             for (slot, spot) in spots.iter_mut().zip(casters) {
                 *slot = Some(spot);
@@ -3020,8 +3048,8 @@ impl SceneLane {
                     let (tile, rows) = (fit.tile, fit.rows());
                     let texture = |backend: &mut B, format, label| {
                         backend.create_texture(&TextureDesc {
-                            width: tile * SHADOW_CASCADES as u32,
-                            height: tile * rows,
+                            width: tile * 2,
+                            height: tile * rows / 2,
                             format,
                             render_target: true,
                             label,
@@ -3231,7 +3259,12 @@ impl SceneLane {
             if let Some(cascades) = &fit.cascades {
                 for (c, cascade) in cascades.iter().enumerate() {
                     uniforms.shadow[c * 4..c * 4 + 3].copy_from_slice(&cascade.rows);
-                    uniforms.shadow[c * 4 + 3] = [cascade.bias, cascade.texel, 0.0, 0.0];
+                    uniforms.shadow[c * 4 + 3] = [
+                        cascade.bias,
+                        cascade.texel,
+                        cascade.grid[0],
+                        cascade.grid[1],
+                    ];
                 }
                 sun = strength;
             }
@@ -3244,7 +3277,9 @@ impl SceneLane {
                 uniforms.spot_shadow[s * 5..s * 5 + 4].copy_from_slice(&spot.rows);
                 uniforms.spot_shadow[s * 5 + 4] = [(k + 1) as f32, spot.texel, spot.bias, strength];
             }
-            uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, fit.rows() as f32, 0.0];
+            let debug = f32::from(u8::from(shadows.debug));
+            uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, shadows.softness, debug];
+            uniforms.shadow_atlas = [0.5, 2.0 / fit.rows() as f32, 0.0, 0.0];
         }
         slot.gi_on = false;
         if let (Some(targets), Some(blocks)) = (slot.occlusion, slot.occlusion_blocks) {
@@ -3794,7 +3829,7 @@ impl SceneLane {
                         continue;
                     };
                     let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
-                    let tile = shadow.tile;
+                    let [x, y, w, h] = tile_rect(draw.cascade, shadow.tile);
                     commands.push(DrawCommand {
                         pipeline,
                         bind_group: Some(groups[draw.cascade]),
@@ -3802,12 +3837,7 @@ impl SceneLane {
                         instance_buffer: draw.buffer.unwrap_or(instances),
                         instance_offset,
                         uniforms: InlineUniforms::EMPTY,
-                        scissor: Some((
-                            (draw.cascade % SHADOW_CASCADES) as u32 * tile,
-                            (draw.cascade / SHADOW_CASCADES) as u32 * tile,
-                            tile,
-                            tile,
-                        )),
+                        scissor: Some((x, y, w, h)),
                     });
                     self.stats.shadow_draws += 1;
                 }

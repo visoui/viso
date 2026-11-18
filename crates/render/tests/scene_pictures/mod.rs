@@ -3,7 +3,8 @@
 //! with ambient occlusion, under a low sun's sky, by night under a point
 //! and a casting spot light, through the bloom and FXAA, resolved over
 //! fills, still and with the cube moving, with the cube and sphere half
-//! dithered out, and on ground of baked occlusion.
+//! dithered out, on ground of baked occlusion, and with the sun's cascades
+//! tinted.
 
 #![allow(dead_code)]
 
@@ -47,10 +48,12 @@ pub struct LanePicture {
     pub gi: Gi,
     /// Lit by the sun and the sky alone: no shadows, no reflections.
     pub plain: bool,
+    /// Each sun cascade's fragments tinted.
+    pub cascades: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 11] {
+pub fn lane_pictures() -> [LanePicture; 12] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -70,6 +73,7 @@ pub fn lane_pictures() -> [LanePicture; 11] {
         moving: false,
         gi: Gi::NONE,
         plain: false,
+        cascades: false,
     };
     [
         LanePicture {
@@ -111,6 +115,10 @@ pub fn lane_pictures() -> [LanePicture; 11] {
             plain: true,
             ..picture("lane-plain", None, AmbientOcclusion::NONE, 3)
         },
+        LanePicture {
+            cascades: true,
+            ..picture("lane-cascades", None, AmbientOcclusion::NONE, 3)
+        },
     ]
 }
 
@@ -133,6 +141,14 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
     if picture.plain {
         frame.lighting.shadows = Shadows::NONE;
         frame.lighting.reflections = 0.0;
+    }
+    if picture.cascades {
+        // Near enough to the eye that the nearer cascades take the ground.
+        frame.lighting.shadows = Shadows {
+            debug: true,
+            distance: 12.0,
+            ..Shadows::default()
+        };
     }
     if picture.lights {
         frame.lighting.intensity = 0.05;

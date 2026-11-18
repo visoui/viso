@@ -692,7 +692,7 @@ pub fn tile_light(tile: &[u32; 4], k: usize) -> Option<usize> {
     (byte != 0).then(|| byte as usize - 1)
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 6160 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 6240 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -722,14 +722,19 @@ pub struct FrameUniforms {
     /// Each of the [`SHADOW_CASCADES`] cascades, four rows apiece: three that
     /// take a world point `p` to `dot(row.xyz, p) + row.w` — the cascade's
     /// x and y in `[-1, 1]` (y up) and its depth from the light in `[0, 1]`
-    /// — then its depth bias, in `x`, and the world size of one of its
-    /// texels, in `y`.
+    /// — then its depth bias (one texel of world distance in depth units),
+    /// in `x`, the world size of one of its texels, in `y`, and in `z` and
+    /// `w` where its tile lies on the world's texel grid, across and down,
+    /// in texels modulo 64: what turns its filter.
     pub shadow: [[f32; 4]; SHADOW_CASCADES * 4],
     /// How dark the shadow makes the direct light, `0.0` casting none; the
-    /// size of one texel of a tile, `1 / resolution`; how many rows of
-    /// tiles the atlas holds, the cascades' first and the spots' second
-    /// (`0.0` as one).
+    /// size of one texel of a cascade's tile, `1 / resolution`; the radius
+    /// of the sun's penumbra in world units; `1.0` to tint each cascade's
+    /// fragments for the debug view.
     pub shadow_params: [f32; 4],
+    /// How much of the shadow atlas a cascade's tile spans across and down;
+    /// then unused.
+    pub shadow_atlas: [f32; 4],
     /// How much of the environment's light the ambient occlusion (texture
     /// slot 7) takes away, `0.0` none; then one over the target's width
     /// and height in pixels, which take a fragment's pixel to the
@@ -1014,14 +1019,15 @@ pub const ENV_HEIGHT: u32 = 256;
 pub const ENV_LEVELS: u32 = 6;
 
 /// How many cascades the directional light's shadow is split into. The
-/// shadow atlas, texture slot 6, holds them as square tiles side by side,
-/// nearest first, each texel a [`pack_depth`]ed depth from the light; it
-/// is sampled through the nearest sampler.
-pub const SHADOW_CASCADES: usize = 3;
+/// shadow atlas, texture slot 6, holds them as square tiles in a 2 × 2
+/// block at its top left, nearest first, across then down, each texel a
+/// [`pack_depth`]ed depth from the light; it is sampled through the
+/// nearest sampler.
+pub const SHADOW_CASCADES: usize = 4;
 
-/// How many spot lights cast shadows at most, each into a tile of the
-/// shadow atlas's second row, as many as the first's cascades.
-pub const SPOT_SHADOWS: usize = SHADOW_CASCADES;
+/// How many spot lights cast shadows at most, each into a tile half a
+/// cascade's size in a row below the cascades'.
+pub const SPOT_SHADOWS: usize = 3;
 
 /// How many tiles the shadow atlas holds: the cascades', then the spots'.
 pub const SHADOW_TILES: usize = SHADOW_CASCADES + SPOT_SHADOWS;
@@ -1099,7 +1105,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 6160);
+as_bytes!(FrameUniforms, 6240);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights, and every tile lists none.
@@ -1260,9 +1266,10 @@ pub use post::{shade_bloom_down, shade_bloom_up, shade_meter, shade_post, shade_
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{
-    MOTION_RANGE, MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv,
-    faces_away, motion_texel, pack_depth, pack_motion, read_motion, sh_irradiance, shade_depth,
-    shade_mesh, shade_motion, shadow_visibility, spot_visibility, tone_curve, tonemap,
+    KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
+    disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away, kernel_tap, kernel_turn,
+    motion_texel, pack_depth, pack_motion, read_motion, sh_irradiance, shade_depth, shade_mesh,
+    shade_motion, shadow_cascade, shadow_visibility, spot_visibility, tone_curve, tonemap,
     unpack_depth, unpack_motion,
 };
 

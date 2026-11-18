@@ -375,43 +375,203 @@ fn in_cascade(q: [f32; 3]) -> bool {
     q[0].abs().max(q[1].abs()) < 1.0 && q[2] >= 0.0 && q[2] <= 1.0
 }
 
-/// The share of light reaching depth `reference` around tile coordinate
-/// `uv` of the atlas's tile `c` of row `row`: a 4×4 tent of depth
-/// comparisons, the 3×3 box filter of the nearest texels interpolated
-/// across them so the penumbra is continuous.
-fn shadow_pcf(
-    frame: &FrameUniforms,
-    (c, row): (usize, usize),
-    uv: [f32; 2],
-    reference: f32,
-    tex: &dyn SceneTextures,
-) -> f32 {
-    let rows = frame.shadow_params[2].max(1.0);
-    let e = frame.shadow_params[1];
-    let (tu, tv) = (uv[0] / e - 0.5, uv[1] / e - 0.5);
-    let (fu, fv) = (tu - tu.floor(), tv - tv.floor());
-    let (bu, bv) = ((tu.floor() + 0.5) * e, (tv.floor() + 0.5) * e);
-    let weight = |i: usize, f: f32| match i {
-        0 => 1.0 - f,
-        3 => f,
-        _ => 1.0,
-    };
-    let mut sum = 0.0;
-    for j in 0..4 {
-        let v = (bv + (j as f32 - 1.0) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
-        for i in 0..4 {
-            let u = (bu + (i as f32 - 1.0) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
-            let at = [
-                (u + c as f32) / SHADOW_CASCADES as f32,
-                (v + row as f32) / rows,
-            ];
-            let depth = unpack_depth(tex.sample(6, at, [0.0; 2], [0.0; 2]));
-            if reference <= depth {
-                sum += weight(i, fu) * weight(j, fv);
-            }
+/// Where a tile of the shadow atlas lies: its least corner and its size, in
+/// the atlas's coordinates (`y` down), and one of its texels in its own
+/// coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowTile {
+    pub origin: [f32; 2],
+    pub size: [f32; 2],
+    pub texel: f32,
+}
+
+impl ShadowTile {
+    /// Cascade `c`'s tile: the cascades are a 2 × 2 block at the atlas's top
+    /// left, the nearest first, across then down.
+    #[inline]
+    pub fn cascade(frame: &FrameUniforms, c: usize) -> ShadowTile {
+        let (su, sv) = (frame.shadow_atlas[0], frame.shadow_atlas[1]);
+        ShadowTile {
+            origin: [(c % 2) as f32 * su, (c / 2) as f32 * sv],
+            size: [su, sv],
+            texel: frame.shadow_params[1],
         }
     }
-    (sum / 9.0).min(1.0)
+
+    /// Shadowed spot `s`'s tile: a row of half-size tiles below the
+    /// cascades'.
+    #[inline]
+    pub fn spot(frame: &FrameUniforms, s: usize) -> ShadowTile {
+        let (su, sv) = (frame.shadow_atlas[0] * 0.5, frame.shadow_atlas[1] * 0.5);
+        ShadowTile {
+            origin: [s as f32 * su, 4.0 * sv],
+            size: [su, sv],
+            texel: frame.shadow_params[1] * 2.0,
+        }
+    }
+
+    /// The depth the texel `(i, j)` from the tile's corner holds, its index
+    /// held to the tile.
+    #[inline]
+    fn depth(&self, i: f32, j: f32, tex: &dyn SceneTextures) -> f32 {
+        let e = self.texel;
+        let u = ((i + 0.5) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
+        let v = ((j + 0.5) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
+        let at = [
+            self.origin[0] + u * self.size[0],
+            self.origin[1] + v * self.size[1],
+        ];
+        unpack_depth(tex.sample(6, at, [0.0; 2], [0.0; 2]))
+    }
+
+    /// The share of light reaching depth `reference` at tile coordinate
+    /// `uv`: the four nearest texels' comparisons, weighed as bilinear
+    /// filtering weighs them.
+    #[inline]
+    fn tap(&self, uv: [f32; 2], reference: f32, tex: &dyn SceneTextures) -> f32 {
+        let e = self.texel;
+        let (tu, tv) = (uv[0] / e - 0.5, uv[1] / e - 0.5);
+        let (iu, iv) = (tu.floor(), tv.floor());
+        let (fu, fv) = (tu - iu, tv - iv);
+        let lit = |i: f32, j: f32| {
+            if reference <= self.depth(i, j, tex) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let top = lit(iu, iv) + (lit(iu + 1.0, iv) - lit(iu, iv)) * fu;
+        let bottom = lit(iu, iv + 1.0) + (lit(iu + 1.0, iv + 1.0) - lit(iu, iv + 1.0)) * fu;
+        top + (bottom - top) * fv
+    }
+
+    /// The share of light reaching depth `reference` around tile coordinate
+    /// `uv`: a 4×4 tent of depth comparisons, the 3×3 box filter of the
+    /// nearest texels interpolated across them so the penumbra is
+    /// continuous.
+    fn tent(&self, uv: [f32; 2], reference: f32, tex: &dyn SceneTextures) -> f32 {
+        let e = self.texel;
+        let (tu, tv) = (uv[0] / e - 0.5, uv[1] / e - 0.5);
+        let (fu, fv) = (tu - tu.floor(), tv - tv.floor());
+        let weight = |i: usize, f: f32| match i {
+            0 => 1.0 - f,
+            3 => f,
+            _ => 1.0,
+        };
+        let mut sum = 0.0;
+        for j in 0..4 {
+            for i in 0..4 {
+                let depth = self.depth(
+                    tu.floor() + i as f32 - 1.0,
+                    tv.floor() + j as f32 - 1.0,
+                    tex,
+                );
+                if reference <= depth {
+                    sum += weight(i, fu) * weight(j, fv);
+                }
+            }
+        }
+        (sum / 9.0).min(1.0)
+    }
+}
+
+/// How many taps the sun's shadow filter takes at most; the nearest texels
+/// of the first [`KERNEL_RING`] decide whether it takes them.
+pub const KERNEL_TAPS: usize = 13;
+
+/// The taps a pixel whose shadow they agree on stops at: the centre and
+/// four on the rim.
+pub const KERNEL_RING: usize = 5;
+
+/// Tap `k` of the sun's shadow filter on the unit disc: the centre, four on
+/// the rim, four between them at 0.72 and four under them at 0.36.
+#[inline]
+pub fn kernel_tap(k: usize) -> [f32; 2] {
+    const TAPS: [[f32; 2]; KERNEL_TAPS] = [
+        [0.000, 0.000],
+        [0.951, 0.309],
+        [-0.309, 0.951],
+        [-0.951, -0.309],
+        [0.309, -0.951],
+        [0.327, 0.642],
+        [-0.642, 0.327],
+        [-0.327, -0.642],
+        [0.642, -0.327],
+        [0.342, 0.111],
+        [-0.111, 0.342],
+        [-0.342, -0.111],
+        [0.111, -0.342],
+    ];
+    TAPS[k]
+}
+
+/// The turn of the sun's filter at cascade grid cell `g` (texels of the
+/// world grid the cascade snaps to, as [`shadow_visibility`] finds it): an
+/// interleaved gradient noise of its quarter texel, in radians, so the taps
+/// never line up into bands and stay put on the surface as the camera
+/// moves.
+#[inline]
+pub fn kernel_turn(g: [f32; 2]) -> f32 {
+    const PERIOD: f32 = 64.0;
+    let fract = |v: f32| v - v.floor();
+    let wrap = |v: f32| v - (v / PERIOD).floor() * PERIOD;
+    let cell = [(wrap(g[0]) * 4.0).floor(), (wrap(g[1]) * 4.0).floor()];
+    6.283_185_5 * fract(52.982_918 * fract(cell[0] * 0.067_110_56 + cell[1] * 0.005_837_15))
+}
+
+/// The cascade whose tile a sun shadow at world point `p` is looked up in
+/// first: the nearest that holds it.
+#[inline]
+pub fn shadow_cascade(frame: &FrameUniforms, p: [f32; 3]) -> Option<usize> {
+    (0..SHADOW_CASCADES).find(|&c| in_cascade(cascade_point(frame, c, p)))
+}
+
+/// The share of the sun reaching cascade point `q` of cascade `c` with its
+/// depth biased to `reference`: a disc of [`KERNEL_TAPS`] bilinear
+/// comparisons `radius` texels across, turned by [`kernel_turn`]; where the
+/// nearest texels of the first [`KERNEL_RING`] agree, their answer.
+fn sun_filter(
+    frame: &FrameUniforms,
+    c: usize,
+    q: [f32; 3],
+    reference: f32,
+    radius: f32,
+    tex: &dyn SceneTextures,
+) -> f32 {
+    let tile = ShadowTile::cascade(frame, c);
+    let e = tile.texel;
+    let extra = frame.shadow[c * 4 + 3];
+    let (u, v) = (q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5);
+    let a = kernel_turn([u / e + extra[2], extra[3] - v / e]);
+    let cs = [a.cos() * (radius * e), a.sin() * (radius * e)];
+    let sn = [-cs[1], cs[0]];
+    let at = |k: usize| {
+        let d = kernel_tap(k);
+        [
+            u + d[0] * cs[0] + d[1] * sn[0],
+            v + d[0] * cs[1] + d[1] * sn[1],
+        ]
+    };
+    // The ring's nearest texels first: where they agree, so would the
+    // filter.
+    let mut agree = 0;
+    for k in 0..KERNEL_RING {
+        let [tu, tv] = at(k);
+        if reference <= tile.depth((tu / e).floor(), (tv / e).floor(), tex) {
+            agree += 1;
+        }
+    }
+    if agree == KERNEL_RING {
+        return 1.0;
+    }
+    if agree == 0 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for k in 0..KERNEL_TAPS {
+        sum += tile.tap(at(k), reference, tex);
+    }
+    sum / KERNEL_TAPS as f32
 }
 
 /// How much of the directional light reaches world point `p` of a surface
@@ -419,9 +579,11 @@ fn shadow_pcf(
 /// lit, down to `1 - strength` in full shadow.
 ///
 /// The point is looked up in the nearest cascade that holds it, nudged
-/// along its normal and compared with a bias, both growing as the light
-/// grazes the surface; within the outer tenth of a cascade it cross-fades
-/// into the next, and past the last into full light.
+/// along its normal by a texel more as the light grazes it, and compared
+/// with a bias sized to the filter's footprint on the slope. The filter's
+/// radius is the frame's penumbra in world units, held to between one and
+/// four texels of the cascade. Within the outer tenth of a cascade it
+/// cross-fades into the next, and past the last into full light.
 pub fn shadow_visibility(
     frame: &FrameUniforms,
     p: [f32; 3],
@@ -433,27 +595,24 @@ pub fn shadow_visibility(
         return 1.0;
     }
     let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
-    let slope = 1.0 - dot(n, l).clamp(0.0, 1.0);
-    let Some(first) = (0..SHADOW_CASCADES).find(|&c| in_cascade(cascade_point(frame, c, p))) else {
+    let nl = dot(n, l).clamp(0.0, 1.0);
+    let sin_t = (1.0 - nl * nl).max(0.0).sqrt();
+    let tan_t = (sin_t / nl.max(0.05)).min(8.0);
+    let Some(first) = shadow_cascade(frame, p) else {
         return 1.0;
     };
     let mut visible = 0.0;
     let mut left = 1.0;
     for c in first..SHADOW_CASCADES {
         let extra = frame.shadow[c * 4 + 3];
-        let q = cascade_point(frame, c, add(p, scale(n, extra[1] * 1.5 * slope)));
+        let q = cascade_point(frame, c, add(p, scale(n, extra[1] * (0.5 + 1.5 * sin_t))));
         if !in_cascade(q) {
             visible += left;
             break;
         }
-        let reference = q[2] - extra[0] * (1.0 + 2.0 * slope);
-        let lit = shadow_pcf(
-            frame,
-            (c, 0),
-            [q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5],
-            reference,
-            tex,
-        );
+        let radius = (frame.shadow_params[2] / extra[1]).clamp(1.0, 4.0);
+        let reference = q[2] - extra[0] * (1.0 + 0.5 * radius * tan_t);
+        let lit = sun_filter(frame, c, q, reference, radius, tex);
         let handed = ((q[0].abs().max(q[1].abs()) - 0.9) * 10.0).clamp(0.0, 1.0);
         visible += left * (1.0 - handed) * lit;
         left *= handed;
@@ -465,6 +624,18 @@ pub fn shadow_visibility(
         }
     }
     1.0 - strength * (1.0 - visible)
+}
+
+/// The tint the cascade debug view multiplies a lit fragment by in
+/// cascade `c`: red, green, blue and yellow, nearest first.
+#[inline]
+pub fn cascade_tint(c: usize) -> [f32; 3] {
+    match c {
+        0 => [1.0, 0.35, 0.35],
+        1 => [0.35, 1.0, 0.35],
+        2 => [0.35, 0.35, 1.0],
+        _ => [1.0, 1.0, 0.35],
+    }
 }
 
 /// The shadowed spot, of the [`SPOT_SHADOWS`], that shadows light
@@ -510,13 +681,7 @@ pub fn spot_visibility(
         return 1.0;
     }
     let reference = 1.0 - q[2] - extra[2] * (1.0 + 2.0 * slope) / d;
-    let lit = shadow_pcf(
-        frame,
-        (s, 1),
-        [q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5],
-        reference,
-        tex,
-    );
+    let lit = ShadowTile::spot(frame, s).tent([q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5], reference, tex);
     1.0 - extra[3] * (1.0 - lit)
 }
 
@@ -900,6 +1065,14 @@ pub fn shade_mesh(
                     + reflected * (spec_occ * ambient[1])
                     + emissive[i];
             }
+            // The cascade debug view: each cascade's fragments tinted.
+            if frame.shadow_params[0] > 0.0
+                && frame.shadow_params[3] > 0.5
+                && let Some(k) = shadow_cascade(frame, f.world)
+            {
+                let tint = cascade_tint(k);
+                color = core::array::from_fn(|i| color[i] * tint[i]);
+            }
             c = scale(color, frame.camera[3]);
             if !frame.past_white() {
                 c = tonemap(c);
@@ -1111,6 +1284,7 @@ mod tests {
     fn shadowed_frame() -> FrameUniforms {
         let mut f = frame();
         f.shadow_params = [1.0, 1.0 / 64.0, 0.0, 0.0];
+        f.shadow_atlas = [0.5, 0.5, 0.0, 0.0];
         for c in 0..SHADOW_CASCADES {
             let k = (1 << c) as f32;
             f.shadow[c * 4] = [1.0 / k, 0.0, 0.0, 0.0];
@@ -1149,6 +1323,91 @@ mod tests {
             shadow_visibility(&f, [0.97, -0.5, 0.2], up, &Atlas(0.5)),
             0.0
         );
+    }
+
+    /// An occluder over world `x < 0` at depth 0.5 in every cascade's tile
+    /// of a 2 × 2 atlas, the tiles centred alike.
+    struct HalfOccluded;
+
+    impl SceneTextures for HalfOccluded {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            if slot != 6 {
+                return [1.0; 4];
+            }
+            let local = (uv[0] * 2.0).fract();
+            pack_depth(if local < 0.5 { 0.5 } else { 1.0 })
+        }
+    }
+
+    /// How wide, in world units, the sun's penumbra is across the edge of
+    /// [`HalfOccluded`] for cascade 0 reaching `extent` across the light,
+    /// the light straight down.
+    fn penumbra(extent: f32, softness: f32) -> f32 {
+        let mut f = frame();
+        f.shadow_params = [1.0, 1.0 / 64.0, softness, 0.0];
+        f.shadow_atlas = [0.5, 0.5, 0.0, 0.0];
+        f.shadow[0] = [1.0 / extent, 0.0, 0.0, 0.0];
+        f.shadow[1] = [0.0, 0.0, -1.0 / extent, 0.0];
+        f.shadow[2] = [0.0, -0.5, 0.0, 0.5];
+        f.shadow[3] = [0.0001, 2.0 * extent / 64.0, 0.0, 0.0];
+        let up = [0.0, 1.0, 0.0];
+        let at = |x: f32| shadow_visibility(&f, [x, -0.5, 0.013], up, &HalfOccluded);
+        let (mut dark, mut lit) = (f32::MAX, f32::MIN);
+        for k in 0..=400 {
+            let x = -0.5 + k as f32 * 0.0025;
+            let v = at(x);
+            if v > 0.05 {
+                dark = dark.min(x);
+            }
+            if v < 0.95 {
+                lit = lit.max(x);
+            }
+        }
+        lit - dark
+    }
+
+    #[test]
+    fn a_penumbra_keeps_its_world_width_across_cascades() {
+        // Texels of 3 and 6 cm: a penumbra 10 cm across keeps its width
+        // within the filter's own texel either side.
+        let (near, far) = (penumbra(1.0, 0.1), penumbra(2.0, 0.1));
+        assert!(near > 0.15 && far > 0.15, "{near} {far}");
+        assert!(far < near * 1.4, "{near} {far}");
+        // Without a penumbra, a texel either side.
+        let (near, far) = (penumbra(1.0, 0.0), penumbra(2.0, 0.0));
+        assert!(near < 0.1 && far < 0.2, "{near} {far}");
+    }
+
+    #[test]
+    fn the_filter_turns_by_the_world_grid_and_its_taps_fill_the_disc() {
+        for k in 0..KERNEL_TAPS {
+            let d = kernel_tap(k);
+            assert!(d[0] * d[0] + d[1] * d[1] <= 1.0001, "{k}: {d:?}");
+        }
+        // A quarter texel steps the turn; the grid's period repeats it.
+        let a = kernel_turn([3.1, 7.6]);
+        assert_eq!(a, kernel_turn([3.1 + 64.0, 7.6 - 128.0]));
+        assert_ne!(a, kernel_turn([3.4, 7.6]));
+        assert!((0.0..6.3).contains(&a));
+    }
+
+    #[test]
+    fn the_cascade_debug_view_tints_each_cascade() {
+        let mut fr = shadowed_frame();
+        fr.camera = [0.0, 5.0, 0.0, 1.0];
+        let m = material(Shading::Lit);
+        let mut f = fragment([0.0, 1.0, 0.0], [0.5; 2]);
+        f.world = [0.1, 0.5, 0.2];
+        let plain = shade_mesh(&fr, &m, &f, &Atlas(1.0)).unwrap();
+        fr.shadow_params[3] = 1.0;
+        let near = shade_mesh(&fr, &m, &f, &Atlas(1.0)).unwrap();
+        f.world = [1.5, 0.5, 0.2];
+        let next = shade_mesh(&fr, &m, &f, &Atlas(1.0)).unwrap();
+        assert!(
+            near[0] > near[1] * 1.5 && (near[0] - plain[0]).abs() < 0.05,
+            "{near:?} {plain:?}"
+        );
+        assert!(next[1] > next[0] * 1.5, "{next:?}");
     }
 
     #[test]

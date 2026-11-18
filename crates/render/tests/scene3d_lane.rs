@@ -445,13 +445,13 @@ fn a_cube_shadows_the_ground_beside_it() {
     // One caster pass; both meshes are one cube mesh in one material, so one
     // draw per cascade that they reach.
     assert_eq!(stats.shadow_passes, 1);
-    assert!((1..=3).contains(&stats.shadow_draws), "{stats:?}");
+    assert!((1..=4).contains(&stats.shadow_draws), "{stats:?}");
     assert_eq!(stats.passes, 1);
 
     // The ground to the cube's right, away from the light, is darker; the
     // ground to its left is not.
-    let right = (at(&lit_px, 66, 60), at(&shadowed_px, 66, 60));
-    let left = (at(&lit_px, 26, 60), at(&shadowed_px, 26, 60));
+    let right = (at(&lit_px, 66, 56), at(&shadowed_px, 66, 56));
+    let left = (at(&lit_px, 26, 56), at(&shadowed_px, 26, 56));
     assert!(right.1[0] + 20 < right.0[0], "shadowed: {right:?}");
     assert!(left.1[0].abs_diff(left.0[0]) <= 1, "lit: {left:?}");
 

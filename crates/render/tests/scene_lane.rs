@@ -179,6 +179,9 @@ const TILE: u32 = 64;
 
 /// The cascades' rows, nested around the origin across the light, each
 /// reaching 8 units toward and away from it: world to tile x, y and depth.
+/// How far across the light each cascade reaches, nearest first.
+const EXTENTS: [f32; SHADOW_CASCADES] = [2.5, 4.0, 6.0, 9.0];
+
 fn cascades() -> [[[f32; 4]; 3]; SHADOW_CASCADES] {
     let l = scene::normalize(LIGHT);
     let fwd = [-l[0], -l[1], -l[2]];
@@ -189,7 +192,7 @@ fn cascades() -> [[[f32; 4]; 3]; SHADOW_CASCADES] {
         fwd[0] * right[1] - fwd[1] * right[0],
     ];
     core::array::from_fn(|c| {
-        let extent = [2.5, 4.0, 6.0][c];
+        let extent = EXTENTS[c];
         [
             [right[0] / extent, right[1] / extent, right[2] / extent, 0.0],
             [up[0] / extent, up[1] / extent, up[2] / extent, 0.0],
@@ -202,27 +205,23 @@ fn cascades() -> [[[f32; 4]; 3]; SHADOW_CASCADES] {
 fn shadowed(env: &Environment) -> FrameUniforms {
     let mut u = uniforms(env);
     for (c, rows) in cascades().iter().enumerate() {
-        let texel = 2.0 * [2.5, 4.0, 6.0][c] / TILE as f32;
+        let texel = 2.0 * EXTENTS[c] / TILE as f32;
         u.shadow[c * 4..c * 4 + 3].copy_from_slice(rows);
         u.shadow[c * 4 + 3] = [texel / 16.0, texel, 0.0, 0.0];
     }
-    u.shadow_params = [1.0, 1.0 / TILE as f32, 0.0, 0.0];
+    u.shadow_params = [1.0, 1.0 / TILE as f32, 0.05, 0.0];
+    u.shadow_atlas = [0.5, 0.5, 0.0, 0.0];
     u
 }
 
 /// Cascade `c`'s caster pass uniforms: the world into its tile of the
-/// atlas, reversed depth.
+/// 2 × 2 atlas, reversed depth.
 fn caster_uniforms(c: usize) -> FrameUniforms {
     let [rx, ry, rz] = cascades()[c];
-    let n = SHADOW_CASCADES as f32;
+    let (dx, dy) = ((c % 2) as f32 - 0.5, 0.5 - (c / 2) as f32);
     let rows = [
-        [
-            rx[0] / n,
-            rx[1] / n,
-            rx[2] / n,
-            rx[3] / n + (2.0 * c as f32 + 1.0) / n - 1.0,
-        ],
-        ry,
+        [rx[0] * 0.5, rx[1] * 0.5, rx[2] * 0.5, rx[3] * 0.5 + dx],
+        [ry[0] * 0.5, ry[1] * 0.5, ry[2] * 0.5, ry[3] * 0.5 + dy],
         [-rz[0], -rz[1], -rz[2], 1.0 - rz[3]],
         [0.0, 0.0, 0.0, 1.0],
     ];
@@ -501,15 +500,15 @@ fn draw<B: GpuBackend>(
     });
     // The shadow atlas, its cascades drawn side by side from the light.
     let shadow_atlas = gpu.create_texture(&TextureDesc {
-        width: TILE * SHADOW_CASCADES as u32,
-        height: TILE,
+        width: TILE * 2,
+        height: TILE * 2,
         format: TextureFormat::Rgba8Data,
         render_target: true,
         label: "scene-shadow",
     });
     let shadow_depth = gpu.create_texture(&TextureDesc {
-        width: TILE * SHADOW_CASCADES as u32,
-        height: TILE,
+        width: TILE * 2,
+        height: TILE * 2,
         format: TextureFormat::Depth32Float,
         render_target: true,
         label: "scene-shadow-depth",
@@ -574,7 +573,7 @@ fn draw<B: GpuBackend>(
                     instance_buffer,
                     instance_offset: 0,
                     uniforms: InlineUniforms::EMPTY,
-                    scissor: Some((c as u32 * TILE, 0, TILE, TILE)),
+                    scissor: Some(((c % 2) as u32 * TILE, (c / 2) as u32 * TILE, TILE, TILE)),
                 }
             })
             .collect();

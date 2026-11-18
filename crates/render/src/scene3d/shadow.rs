@@ -27,6 +27,14 @@ pub struct Shadows {
     /// The edge, in texels, of each cascade at most. A view a few hundred
     /// pixels large uses fewer, and the device's largest texture caps it.
     pub resolution: u32,
+    /// The radius of the sun's penumbra in world units: the filter spans
+    /// it in every cascade, held to between one and four of the cascade's
+    /// texels, so a shadow's edge keeps its width across the cascades'
+    /// seams.
+    pub softness: f32,
+    /// Tints each cascade's fragments (red, green, blue and yellow, nearest
+    /// first) to show which cascade shadows them.
+    pub debug: bool,
 }
 
 impl Default for Shadows {
@@ -35,6 +43,8 @@ impl Default for Shadows {
             strength: 1.0,
             distance: 200.0,
             resolution: 1024,
+            softness: 0.03,
+            debug: false,
         }
     }
 }
@@ -45,17 +55,22 @@ impl Shadows {
         strength: 0.0,
         distance: 0.0,
         resolution: 0,
+        softness: 0.0,
+        debug: false,
     };
 
     /// The cascade edge, in texels, of a view `used` pixels large on a
     /// device whose textures are at most `max_size` texels wide: the
     /// smallest power of two at least the view's larger side, within
-    /// `256..=resolution`.
+    /// `256..=resolution`, and even, so the atlas's two and a half tiles
+    /// down fit the device.
     pub(crate) fn tile(&self, used: [u32; 2], max_size: u32) -> u32 {
         let want = used[0].max(used[1]).max(1).next_power_of_two();
-        want.clamp(256, self.resolution.max(256))
-            .min(max_size / SHADOW_CASCADES as u32)
-            .max(1)
+        (want
+            .clamp(256, self.resolution.max(256))
+            .min(max_size * 2 / 5)
+            & !1)
+            .max(2)
     }
 }
 
@@ -70,6 +85,9 @@ pub(crate) struct Cascade {
     /// The depth a receiver is moved toward the light by before it is
     /// compared, in depth units.
     pub bias: f32,
+    /// Where the tile lies on the world's texel grid, across and down, in
+    /// texels modulo 64.
+    pub grid: [f32; 2],
 }
 
 impl Cascade {
@@ -93,30 +111,26 @@ impl Cascade {
             && q[2] - reach(&self.rows[2]) <= 1.0
     }
 
-    /// The world-to-clip transform that draws the cascade into tile
-    /// `index` of the first row of an atlas of [`SHADOW_CASCADES`] tiles
-    /// across and `rows` down, with reversed depth: nearer the light is
-    /// nearer.
-    pub(crate) fn clip(&self, index: usize, rows: usize) -> Mat4 {
+    /// The world-to-clip transform that draws the cascade into the atlas
+    /// rectangle `rect` ([`in_tile`]), with reversed depth: nearer the
+    /// light is nearer.
+    pub(crate) fn clip(&self, rect: [f32; 4]) -> Mat4 {
         let [rx, ry, rz] = self.rows;
         let z = [-rz[0], -rz[1], -rz[2], 1.0 - rz[3]];
         let w = [0.0, 0.0, 0.0, 1.0];
-        in_tile([rx, ry, z, w], (index, 0), rows)
+        in_tile([rx, ry, z, w], rect)
     }
 }
 
 /// Clip-space `rows` (x, y, z and w, each `dot(row.xyz, p) + row.w`) moved
-/// into tile `(column, row)` of an atlas of [`SHADOW_CASCADES`] tiles across
-/// and `rows` down, the first row at the top.
-fn in_tile(clip: [[f32; 4]; 4], (column, row): (usize, usize), rows: usize) -> Mat4 {
-    let n = SHADOW_CASCADES as f32;
-    let m = rows.max(1) as f32;
-    let [x, y, z, w] = clip;
-    let dx = (2.0 * column as f32 + 1.0) / n - 1.0;
-    let dy = 1.0 - (2.0 * row as f32 + 1.0) / m;
-    let x = core::array::from_fn(|k| x[k] / n + dx * w[k]);
-    let y = core::array::from_fn(|k| y[k] / m + dy * w[k]);
-    let all = [x, y, z, w];
+/// into the rectangle `rect` of the atlas: its least corner and its size,
+/// in the atlas's coordinates, `y` down.
+pub(crate) fn in_tile(clip: [[f32; 4]; 4], rect: [f32; 4]) -> Mat4 {
+    let [x0, y0, w, h] = rect;
+    let [x, y, z, ww] = clip;
+    let x = core::array::from_fn(|k| x[k] * w + (2.0 * x0 + w - 1.0) * ww[k]);
+    let y = core::array::from_fn(|k| y[k] * h + (1.0 - 2.0 * y0 - h) * ww[k]);
+    let all = [x, y, z, ww];
     Mat4 {
         v: core::array::from_fn(|i| all[i % 4][i / 4]),
     }
@@ -228,10 +242,10 @@ impl SpotShadow {
         }
     }
 
-    /// The world-to-clip transform that draws the spot into tile `index`
-    /// of the atlas's second row of two.
-    pub(crate) fn clip(&self, index: usize) -> Mat4 {
-        in_tile(self.rows, (index, 1), 2)
+    /// The world-to-clip transform that draws the spot into the atlas
+    /// rectangle `rect` ([`in_tile`]).
+    pub(crate) fn clip(&self, rect: [f32; 4]) -> Mat4 {
+        in_tile(self.rows, rect)
     }
 }
 
@@ -326,12 +340,11 @@ pub(crate) fn fit(
         // the extent rounded up so it steps rather than drifts.
         let extent = ladder(radius * (1.0 + 4.0 / res), true);
         let texel = 2.0 * extent / res;
-        let snap = |v: f32| (v / texel).floor() * texel;
-        let (cr, cu, cf) = (
-            snap(right.dot(centre)),
-            snap(up.dot(centre)),
-            fwd.dot(centre),
+        let (kr, ku) = (
+            (right.dot(centre) / texel).floor(),
+            (up.dot(centre) / texel).floor(),
         );
+        let (cr, cu, cf) = (kr * texel, ku * texel, fwd.dot(centre));
         let margin = texel * 2.0;
         let z0 = (cf - radius).min(caster_near) - margin;
         let z1 = cf + radius + margin;
@@ -349,6 +362,10 @@ pub(crate) fn fit(
             ],
             texel,
             bias: texel / depth,
+            grid: [
+                (kr - res * 0.5).rem_euclid(64.0),
+                (ku + res * 0.5).rem_euclid(64.0),
+            ],
         }
     })
 }
@@ -447,10 +464,11 @@ mod tests {
         let c = cascades[1];
         let centre = cam.target;
         let q = c.project(centre.to_array());
-        let clip = c.clip(1, 1).transform_point(centre);
-        // Tile 1 of three spans clip x from -1/3 to 1/3.
-        assert!((clip.x - q[0] / 3.0).abs() < 1e-4, "{clip:?} {q:?}");
-        assert!((clip.y - q[1]).abs() < 1e-4);
+        let clip = c.clip([0.5, 0.0, 0.5, 0.5]).transform_point(centre);
+        // The top right tile of a 2 × 2 atlas spans clip x from 0 to 1 and
+        // y from 0 to 1.
+        assert!((clip.x - (q[0] * 0.5 + 0.5)).abs() < 1e-4, "{clip:?} {q:?}");
+        assert!((clip.y - (q[1] * 0.5 + 0.5)).abs() < 1e-4);
         assert!((clip.z - (1.0 - q[2])).abs() < 1e-4);
     }
 
@@ -460,6 +478,6 @@ mod tests {
         assert_eq!(s.tile([200, 120], 16384), 256);
         assert_eq!(s.tile([700, 400], 16384), 1024);
         assert_eq!(s.tile([4000, 2000], 16384), 1024);
-        assert_eq!(s.tile([4000, 2000], 2048), 682);
+        assert_eq!(s.tile([4000, 2000], 2048), 818);
     }
 }

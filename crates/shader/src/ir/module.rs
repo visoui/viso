@@ -1226,8 +1226,9 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("fog", IrType::F32X4),
     IrField::new("ambient", IrType::F32X4),
     IrField::array("sh", IrType::F32X4, 9),
-    IrField::array("shadow", IrType::F32X4, 12),
+    IrField::array("shadow", IrType::F32X4, 16),
     IrField::new("shadow_params", IrType::F32X4),
+    IrField::new("shadow_atlas", IrType::F32X4),
     IrField::new("occlusion", IrType::F32X4),
     IrField::new("light_params", IrType::F32X4),
     IrField::array("lights", IrType::F32X4, 192),
@@ -4420,6 +4421,32 @@ static inline bool in_cascade(float3 q) {
     return max(abs(q.x), abs(q.y)) < 1.0 && q.z >= 0.0 && q.z <= 1.0;
 }
 
+// Tap `k` of the sun's shadow filter on the unit disc: the centre, four on
+// the rim, four between them at 0.72 and four under them at 0.36.
+static inline float2 kernel_tap(int k) {
+    if (k == 0) { return float2(0.000, 0.000); }
+    if (k == 1) { return float2(0.951, 0.309); }
+    if (k == 2) { return float2(-0.309, 0.951); }
+    if (k == 3) { return float2(-0.951, -0.309); }
+    if (k == 4) { return float2(0.309, -0.951); }
+    if (k == 5) { return float2(0.327, 0.642); }
+    if (k == 6) { return float2(-0.642, 0.327); }
+    if (k == 7) { return float2(-0.327, -0.642); }
+    if (k == 8) { return float2(0.642, -0.327); }
+    if (k == 9) { return float2(0.342, 0.111); }
+    if (k == 10) { return float2(-0.111, 0.342); }
+    if (k == 11) { return float2(-0.342, -0.111); }
+    return float2(0.111, -0.342);
+}
+
+// The turn of the sun's filter at texel `g` of the world's cascade grid:
+// an interleaved gradient noise of its quarter texel, in radians.
+static inline float kernel_turn(float2 g) {
+    float2 wrapped = g - floor(g / 64.0) * 64.0;
+    float2 cell = floor(wrapped * 4.0);
+    return 6.2831855 * fract(52.982918 * fract(cell.x * 0.06711056 + cell.y * 0.00583715));
+}
+
 ",
     scene_tonemap!(),
     "
@@ -4646,62 +4673,96 @@ if (mode.x > 1.5) {
     float3 color = float3(0.0);
     if (nl > 0.0) {
         // The share of the light the shadow lets through: the nearest
-        // cascade that holds the point, nudged along its normal and biased
-        // as the light grazes it, a 4x4 tent of depth comparisons, handed
-        // over to the next cascade across a cascade's outer tenth.
+        // cascade that holds the point, nudged along its normal more as
+        // the light grazes it and biased by the filter's footprint on the
+        // slope; a turned disc of bilinear comparisons a world-sized
+        // penumbra across, stopped at its ring where the ring agrees;
+        // handed over to the next cascade across a cascade's outer tenth.
         float shadow = 1.0;
         float4 sp = float4(u.shadow_params);
+        float4 sa = float4(u.shadow_atlas);
+        float3 ns = n_geom * side;
         if (sp.x > 0.0) {
-            float3 ns = n_geom * side;
-            float slope = 1.0 - clamp(dot(ns, l), 0.0, 1.0);
-            int first = 3;
-            for (int ca = 0; ca < 3; ++ca) {
-                int kc = 2 - ca;
+            float snl = clamp(dot(ns, l), 0.0, 1.0);
+            float sin_t = sqrt(max(1.0 - snl * snl, 0.0));
+            float tan_t = min(sin_t / max(snl, 0.05), 8.0);
+            int first = 4;
+            for (int ca = 0; ca < 4; ++ca) {
+                int kc = 3 - ca;
                 float3 qa = cascade_point(float4(u.shadow[kc * 4]), float4(u.shadow[kc * 4 + 1]),
                     float4(u.shadow[kc * 4 + 2]), in.world);
                 if (in_cascade(qa)) {
                     first = kc;
                 }
             }
-            if (first < 3) {
+            if (first < 4) {
                 float visible = 0.0;
                 float left = 1.0;
                 float e = sp.y;
-                for (int cb = 0; cb < 3; ++cb) {
+                for (int cb = 0; cb < 4; ++cb) {
                     float4 extra = float4(u.shadow[cb * 4 + 3]);
                     float3 q = cascade_point(float4(u.shadow[cb * 4]), float4(u.shadow[cb * 4 + 1]),
-                        float4(u.shadow[cb * 4 + 2]), in.world + ns * (extra.y * 1.5 * slope));
+                        float4(u.shadow[cb * 4 + 2]), in.world + ns * (extra.y * (0.5 + 1.5 * sin_t)));
                     if (cb >= first && left > 0.0 && !in_cascade(q)) {
                         visible = visible + left;
                         left = 0.0;
                     }
                     if (cb >= first && left > 0.0) {
-                        float reference = q.z - extra.x * (1.0 + 2.0 * slope);
-                        float tu = (q.x * 0.5 + 0.5) / e - 0.5;
-                        float tv = (0.5 - q.y * 0.5) / e - 0.5;
-                        float fu = tu - floor(tu);
-                        float fv = tv - floor(tv);
-                        float bu = (floor(tu) + 0.5) * e;
-                        float bv = (floor(tv) + 0.5) * e;
-                        float sum = 0.0;
-                        for (int j = 0; j < 4; ++j) {
-                            float sv = clamp(bv + (float(j) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
-                            float wv = j == 0 ? 1.0 - fv : (j == 3 ? fv : 1.0);
-                            for (int i = 0; i < 4; ++i) {
-                                float su = clamp(bu + (float(i) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
-                                float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
-                                float4 st = shadow_tex.sample(point_samp, float2((su + float(cb)) / 3.0, sv / max(sp.z, 1.0)),
-                                    gradient2d(float2(0.0), float2(0.0)));
-                                if (reference <= unpack_depth(st)) {
-                                    sum = sum + wu * wv;
-                                }
+                        float radius = clamp(sp.z / extra.y, 1.0, 4.0);
+                        float reference = q.z - extra.x * (1.0 + 0.5 * radius * tan_t);
+                        float2 origin = float2(float(cb & 1) * sa.x, float(cb / 2) * sa.y);
+                        float ku = q.x * 0.5 + 0.5;
+                        float kv = 0.5 - q.y * 0.5;
+                        float turn = kernel_turn(float2(ku / e + extra.z, extra.w - kv / e));
+                        float2 cs = float2(cos(turn) * (radius * e), sin(turn) * (radius * e));
+                        float2 sn = float2(-cs.y, cs.x);
+                        // The ring's nearest texels first: where they
+                        // agree, so would the filter.
+                        int agree = 0;
+                        for (int k = 0; k < 5; ++k) {
+                            float2 d = kernel_tap(k);
+                            float ring_u = clamp((floor((ku + d.x * cs.x + d.y * sn.x) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                            float ring_v = clamp((floor((kv + d.x * cs.y + d.y * sn.y) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                            float4 nt = shadow_tex.sample(point_samp, float2(ring_u * sa.x + origin.x, ring_v * sa.y + origin.y),
+                                gradient2d(float2(0.0), float2(0.0)));
+                            if (reference <= unpack_depth(nt)) {
+                                agree = agree + 1;
                             }
                         }
-                        float lit = min(sum / 9.0, 1.0);
+                        float lit = agree == 5 ? 1.0 : 0.0;
+                        int taps = agree == 5 || agree == 0 ? 0 : 13;
+                        float sum = 0.0;
+                        for (int k = 0; k < taps; ++k) {
+                            float2 d = kernel_tap(k);
+                            float tu = (ku + d.x * cs.x + d.y * sn.x) / e - 0.5;
+                            float tv = (kv + d.x * cs.y + d.y * sn.y) / e - 0.5;
+                            float iu = floor(tu);
+                            float iv = floor(tv);
+                            float fu = tu - iu;
+                            float fv = tv - iv;
+                            float u0 = clamp((iu + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.x + origin.x;
+                            float u1 = clamp((iu + 1.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.x + origin.x;
+                            float v0 = clamp((iv + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.y + origin.y;
+                            float v1 = clamp((iv + 1.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.y + origin.y;
+                            float l00 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u0, v0),
+                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                            float l10 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u1, v0),
+                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                            float l01 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u0, v1),
+                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                            float l11 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u1, v1),
+                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                            float top = l00 + (l10 - l00) * fu;
+                            float bottom = l01 + (l11 - l01) * fu;
+                            sum = sum + top + (bottom - top) * fv;
+                        }
+                        if (taps > 0) {
+                            lit = sum / 13.0;
+                        }
                         float handed = clamp((max(abs(q.x), abs(q.y)) - 0.9) * 10.0, 0.0, 1.0);
                         visible = visible + left * (1.0 - handed) * lit;
                         left = left * handed;
-                        if (cb == 2) {
+                        if (cb == 3) {
                             visible = visible + left;
                         }
                     }
@@ -4769,9 +4830,9 @@ if (mode.x > 1.5) {
                             float sy = (dot(float4(u.spot_shadow[ss * 5 + 1]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 1]).w) / sw;
                             float sz = (dot(float4(u.spot_shadow[ss * 5 + 2]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 2]).w) / sw;
                             if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
-                                float4 spp = float4(u.shadow_params);
-                                float e = spp.y;
-                                float srows = max(spp.z, 1.0);
+                                float4 spa = float4(u.shadow_atlas);
+                                float e = float4(u.shadow_params).y * 2.0;
+                                float2 tile_size = float2(spa.x * 0.5, spa.y * 0.5);
                                 float reference = 1.0 - sz - se.z * (1.0 + 2.0 * sslope) / dl;
                                 float tu = (sx * 0.5 + 0.5) / e - 0.5;
                                 float tv = (0.5 - sy * 0.5) / e - 0.5;
@@ -4787,7 +4848,7 @@ if (mode.x > 1.5) {
                                         float su = clamp(bu + (float(i) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
                                         float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
                                         float4 st = shadow_tex.sample(point_samp,
-                                            float2((su + float(ss)) / 3.0, (sv + 1.0) / srows),
+                                            float2((float(ss) + su) * tile_size.x, (4.0 + sv) * tile_size.y),
                                             gradient2d(float2(0.0), float2(0.0)));
                                         if (reference <= unpack_depth(st)) {
                                             sum = sum + wu * wv;
@@ -4829,6 +4890,28 @@ if (mode.x > 1.5) {
     color = color + albedo * irradiance * (occlusion * ambient.x)
         + albedo * screen.yzw * occ_params.w
         + prefiltered * (f0 * ab.x + ab.y * f90) * (spec_occ * ambient.y) + emissive;
+    // The cascade debug view: each cascade's fragments tinted.
+    float4 debug_sp = float4(u.shadow_params);
+    if (debug_sp.x > 0.0 && debug_sp.w > 0.5) {
+        int tint_c = 4;
+        for (int ct = 0; ct < 4; ++ct) {
+            int kt = 3 - ct;
+            float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                float4(u.shadow[kt * 4 + 2]), in.world);
+            if (in_cascade(qt)) {
+                tint_c = kt;
+            }
+        }
+        if (tint_c == 0) {
+            color = color * float3(1.0, 0.35, 0.35);
+        } else if (tint_c == 1) {
+            color = color * float3(0.35, 1.0, 0.35);
+        } else if (tint_c == 2) {
+            color = color * float3(0.35, 0.35, 1.0);
+        } else if (tint_c == 3) {
+            color = color * float3(1.0, 1.0, 0.35);
+        }
+    }
     c = color * camera.w;
     if (ambient.w < 0.5) {
         c = tonemap(c);
