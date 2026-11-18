@@ -4,9 +4,11 @@
 //! animated one's frames decoded as it plays ([`animation`]); the build-time conversion itself — the texel
 //! codecs ([`codec`]), the scaling to the display ([`resample`]), the choice of
 //! format per target ([`convert`]) and SVG rasterized into an image
-//! ([`vector`]); the straight-alpha image a headless snapshot captures, its
-//! PNG file and its comparison with a golden ([`snapshot`]); and a finished
-//! image encoded as a JPEG file ([`encode`]).
+//! ([`vector`]); the high-dynamic-range OpenEXR and Radiance images decoded
+//! to linear float texels for HDR textures and environment maps ([`hdr`]);
+//! the straight-alpha image a headless snapshot captures, its PNG file and
+//! its comparison with a golden ([`snapshot`]); and a finished image encoded
+//! as a JPEG file ([`encode`]).
 //!
 //! The renderer decodes assets with it; the CLI converts assets, checks them,
 //! writes icons and compares snapshots with it without linking a renderer.
@@ -17,6 +19,7 @@ pub mod convert;
 mod decode;
 pub mod encode;
 pub mod glb;
+pub mod hdr;
 pub mod mips;
 pub mod raster;
 pub mod resample;
@@ -26,6 +29,7 @@ pub mod vector;
 
 pub use animation::{Animation, Frame, Loops, is_animated};
 pub use encode::jpeg::{JpegError, JpegOptions, PixelLayout, Subsampling, encode_jpeg};
+pub use hdr::{HdrImage, decode_hdr};
 pub use raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
 };
