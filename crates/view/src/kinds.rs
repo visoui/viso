@@ -73,6 +73,9 @@ kinds! {
     Disclosure: None, Some(values::disclosure);
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
+    Meter: None, Some(values::meter);
+    Needle: None, Some(values::meter);
+    QrCode: None, Some(values::qr_code);
 }
 
 #[cfg(test)]

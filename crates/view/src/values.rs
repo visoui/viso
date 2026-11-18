@@ -41,6 +41,7 @@ use viso_ui::color_picker::{
 use viso_ui::color_plane::rgba32;
 use viso_ui::combo_box::{ComboOption, ComboParts, ComboSpec, Commit, Pick};
 use viso_ui::content::Content;
+use viso_ui::meter::{Meter, MeterInk, MeterKind};
 use viso_ui::plate::{BADGE_FILL, BADGE_INK, avatar_fill, badge_count, initials};
 use viso_ui::resource::{ResourceId, ResourceRevision};
 use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
@@ -56,8 +57,9 @@ use viso_ui::{
 use viso_ui::{
     AssetFit, Border, BuildCx, CheckMark, CheckShape, CursorIcon, Easing, FieldLook, FieldSeed,
     FontSize, InputKind, LiveRegion, LookValue, NodeId, NodeStore, NumberFormat, PageTransition,
-    ProgressShape, Rgba, Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook,
-    Srgb, StateId, StructureCx, TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
+    ProgressShape, QrCode, QrEcc, Rgba, Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner,
+    SpinnerLook, Srgb, StateId, StructureCx, TextRequest, TextSpan, Timing, Vec2, focus_node,
+    number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -93,6 +95,15 @@ const ACCENT: Rgba = ColorToken::Primary.rgba();
 /// their layout gives none, in logical pixels.
 const BAR: Vec2 = Vec2 { x: 160.0, y: 4.0 };
 const RING: Vec2 = Vec2 { x: 32.0, y: 32.0 };
+
+/// The size a level meter running along a row or up a column and a needle
+/// meter measure to where their layout gives none, in logical pixels.
+const LEVEL: Vec2 = Vec2 { x: 160.0, y: 8.0 };
+const UPRIGHT: Vec2 = Vec2 { x: 8.0, y: 120.0 };
+const DIAL: Vec2 = Vec2 { x: 120.0, y: 96.0 };
+
+/// What a QR code with no `label` is named.
+const QR_NAME: &str = "QR code";
 
 /// A slider's track and thumb.
 const SLIDER_TRACK: Rgba = ColorToken::Muted.alpha(0.32);
@@ -298,6 +309,10 @@ pub(crate) fn control_cells(
         control.fullscreen,
         control.mirror,
         control.invalid,
+        control.ticks,
+        control.ecc,
+        control.quiet,
+        control.themed,
     ])
     .flatten()
     .chain(arms)
@@ -332,8 +347,10 @@ pub(crate) fn control_cells(
 /// are its `options` — a search field's `debounce`, an image's `animate`,
 /// a video's `playing`, `looping`, `muted`, `volume`, `rate`, `controls`
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
-/// `ripple`, its text's `text_shadow`, and a field's `invalid`.
-const SHOWN: usize = 82;
+/// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
+/// `segments` or a needle meter's `ticks`, and a QR code's `ecc`, `quiet` and
+/// `themed`.
+const SHOWN: usize = 86;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -419,6 +436,10 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::TextShadow,
     ControlInput::GlassMerge,
     ControlInput::Invalid,
+    ControlInput::Ticks,
+    ControlInput::Ecc,
+    ControlInput::Quiet,
+    ControlInput::Themed,
 ];
 
 /// Where `input`'s value sits among the values a node shows.
@@ -451,6 +472,14 @@ const TEXT_SHADOW: usize = at(ControlInput::TextShadow);
 
 /// Where its `glass_merge` sits among the values a node shows.
 const GLASS_MERGE: usize = at(ControlInput::GlassMerge);
+
+/// Where a QR code's `ecc`, `quiet` and `themed` sit among the values a node
+/// shows.
+const QR: [usize; 3] = [
+    at(ControlInput::Ecc),
+    at(ControlInput::Quiet),
+    at(ControlInput::Themed),
+];
 
 /// Where its `translate` sits among the values a node shows.
 const TRANSLATE: usize = 35;
@@ -823,7 +852,8 @@ impl Shown {
                 || (FIELD..TRANSLATE).any(changed)
                 || (matches!(control.kind, ControlKind::Label | ControlKind::Button)
                     && (changed(0) || changed(PIECES + 1)))
-                || (control.kind == ControlKind::Badge && (changed(0) || changed(2))))
+                || (control.kind == ControlKind::Badge && (changed(0) || changed(2)))
+                || (control.kind == ControlKind::QrCode && changed(0)))
         {
             let counted = (control.kind == ControlKind::Badge)
                 .then(|| {
@@ -852,8 +882,16 @@ impl Shown {
                     | ControlKind::Ring
                     | ControlKind::Spinner
                     | ControlKind::Avatar
-                    | ControlKind::ColorPicker,
+                    | ControlKind::ColorPicker
+                    | ControlKind::Meter
+                    | ControlKind::Needle,
                 ) => caption.as_str(),
+                (None, ControlKind::QrCode) => Some(
+                    caption
+                        .as_str()
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or(QR_NAME),
+                ),
                 (None, _) => None,
             };
             let role = match semantics.role.unwrap_or_default() {
@@ -872,7 +910,11 @@ impl Shown {
                 hint: hint
                     .as_str()
                     .or_else(|| placeholder.as_str().filter(|p| !p.is_empty())),
-                value: spoken.as_str().filter(|_| role != Role::SecureField),
+                value: match control.kind {
+                    // A QR code reads out the text it holds.
+                    ControlKind::QrCode => spoken.as_str().or(value.as_str()),
+                    _ => spoken.as_str().filter(|_| role != Role::SecureField),
+                },
                 hidden: hidden.as_int().is_some_and(|v| v != 0),
                 heading_level: level.as_int().and_then(|v| u8::try_from(v).ok()),
             };
@@ -1776,6 +1818,85 @@ pub(crate) fn progress(d: &mut Delivery<'_, '_>) {
     };
     let ink = tint.as_int().map_or(ACCENT, |_| color(tint));
     store.set_progress(d.node, shape, natural, ink, fraction);
+}
+
+/// A level meter fills along its axis as far as its value stands in
+/// `min..=max`, in its segments, rising at once and falling slowly; a needle
+/// meter turns its needle there over its dial of ticks. Each reports the
+/// value and the range.
+pub(crate) fn meter(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, min, max, tint, ticks, axis] = shown!(s, Value, Min, Max, Tint, Ticks, Axis);
+    let needle = s.control.kind == ControlKind::Needle;
+    let (lo, hi) = (
+        float(min, 0.0),
+        float(max, if needle { 100.0 } else { 1.0 }),
+    );
+    let at = float(value, lo).clamp(lo.min(hi), hi.max(lo));
+    let fraction = if hi > lo { (at - lo) / (hi - lo) } else { 0.0 };
+    let count = |default: u16| {
+        ticks
+            .as_int()
+            .map_or(default, |n| n.clamp(0, i64::from(u16::MAX)) as u16)
+    };
+    let mut ink = MeterInk::THEME;
+    let tinted = tint.as_int().is_some().then(|| color(tint));
+    let upright = axis.as_int() == Some(1);
+    let mut meter = if needle {
+        ink.needle = tinted.unwrap_or(ink.needle);
+        Meter::needle(ink, DIAL, fraction)
+    } else {
+        ink.fill = tinted.unwrap_or(ink.fill);
+        Meter::level(ink, if upright { UPRIGHT } else { LEVEL }, fraction)
+    };
+    match &mut meter.kind {
+        MeterKind::Level {
+            vertical, segments, ..
+        } => {
+            *vertical = upright;
+            *segments = count(*segments);
+        }
+        MeterKind::Needle { ticks, .. } => *ticks = count(*ticks).max(2),
+        _ => {}
+    }
+    let store = &mut *d.cx.store;
+    store.set_meter(d.node, meter);
+    let state = SemanticState::number(f64::from(at), f64::from(lo), f64::from(hi));
+    store.set_semantic_state(d.node, state);
+}
+
+/// A QR code draws its text encoded at its error correction, black on white
+/// or in the theme's foreground on its background, with its quiet zone; a
+/// text too long for any symbol draws the light square alone.
+pub(crate) fn qr_code(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    if !(s.first || s.changed(0) || QR.into_iter().any(|at| s.changed(at))) {
+        return;
+    }
+    let [value, ecc, quiet, themed] = shown!(s, Value, Ecc, Quiet, Themed);
+    let ecc = match ecc.as_int() {
+        Some(0) => QrEcc::Low,
+        Some(2) => QrEcc::Quartile,
+        Some(3) => QrEcc::High,
+        _ => QrEcc::Medium,
+    };
+    let quiet = quiet.as_int().map_or(4, |q| q.clamp(0, 64) as usize);
+    let store = &mut *d.cx.store;
+    let (dark, light) = match truth(themed, false) {
+        true => {
+            let palette = store.palette();
+            (
+                palette.resolve(ColorToken::Foreground.rgba()),
+                palette.resolve(ColorToken::Background.rgba()),
+            )
+        }
+        false => (Rgba::new(0.0, 0.0, 0.0, 1.0), Rgba::new(1.0, 1.0, 1.0, 1.0)),
+    };
+    let drawing = match QrCode::encode(value.as_str().unwrap_or_default(), ecc) {
+        Ok(code) => code.drawing(dark, light, quiet),
+        Err(_) => viso_ui::qr::blank_drawing(light),
+    };
+    store.set_drawing(d.node, drawing);
 }
 
 /// A spinner turns while it shows.

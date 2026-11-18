@@ -23,7 +23,7 @@ kinds! {
     Fragment,
     Text, LinkLabel, TextInput, NumberField, Button, Toggle, CheckBox, Chip, Stepper, Slider,
     Knob, ComboBox, SearchField, ColorPicker, RouterView, Image, Svg, Video, CameraView,
-    ProgressBar, ProgressRing, Spinner, Badge, Avatar, ShaderView, Tabs,
+    ProgressBar, ProgressRing, Spinner, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
     NavigationStack, Disclosure, Modal, Sheet, Toast, RadioGroup, SegmentedControl, FocusScope,
     KeyShortcut, VirtualList,
 }

@@ -173,11 +173,21 @@ pub enum ControlKind {
     /// before, unless its `restore_focus` says not to. It has no built-in
     /// response.
     Scope = 39,
+    /// `LevelMeter`: a level along a track as far as its `value` stands in
+    /// `min..=max`, in `segments` cells lit by zone, rising at once and
+    /// falling slowly, its peak held.
+    Meter = 40,
+    /// `NeedleMeter`: a needle over a dial of `ticks` and zones, easing to
+    /// where its `value` stands in `min..=max`.
+    Needle = 41,
+    /// `QrCode`: a QR code of its `text`, encoded again as the text changes,
+    /// at the error correction its `ecc` asks for.
+    QrCode = 42,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 40] = [
+    pub const ALL: [ControlKind; 43] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -218,6 +228,9 @@ impl ControlKind {
         ControlKind::Rust,
         ControlKind::Shortcut,
         ControlKind::Scope,
+        ControlKind::Meter,
+        ControlKind::Needle,
+        ControlKind::QrCode,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -262,6 +275,9 @@ impl ControlKind {
             "RouterView" => ControlKind::Router,
             "KeyShortcut" => ControlKind::Shortcut,
             "FocusScope" => ControlKind::Scope,
+            "LevelMeter" => ControlKind::Meter,
+            "NeedleMeter" => ControlKind::Needle,
+            "QrCode" => ControlKind::QrCode,
             _ => ControlKind::Plain,
         }
     }
@@ -309,6 +325,9 @@ impl ControlKind {
                 | ControlKind::Router
                 | ControlKind::Rust
                 | ControlKind::Scope
+                | ControlKind::Meter
+                | ControlKind::Needle
+                | ControlKind::QrCode
         )
     }
 
@@ -344,6 +363,9 @@ impl ControlKind {
                     | ControlKind::Glass
                     | ControlKind::Router
                     | ControlKind::Rust
+                    | ControlKind::Meter
+                    | ControlKind::Needle
+                    | ControlKind::QrCode
             )
     }
 
@@ -542,12 +564,40 @@ impl ControlKind {
             (ControlKind::TextInput, "input") => ControlInput::InputKind,
             (ControlKind::TextInput, "max_length") => ControlInput::MaxLength,
             (ControlKind::TextInput, "invalid") => ControlInput::Invalid,
-            (ControlKind::Progress | ControlKind::Ring, "value") => ControlInput::Value,
-            (ControlKind::Progress | ControlKind::Ring, "min") => ControlInput::Min,
-            (ControlKind::Progress | ControlKind::Ring, "max") => ControlInput::Max,
             (
                 ControlKind::Progress
                 | ControlKind::Ring
+                | ControlKind::Meter
+                | ControlKind::Needle,
+                "value",
+            )
+            | (ControlKind::QrCode, "text") => ControlInput::Value,
+            (
+                ControlKind::Progress
+                | ControlKind::Ring
+                | ControlKind::Meter
+                | ControlKind::Needle,
+                "min",
+            ) => ControlInput::Min,
+            (
+                ControlKind::Progress
+                | ControlKind::Ring
+                | ControlKind::Meter
+                | ControlKind::Needle,
+                "max",
+            ) => ControlInput::Max,
+            (ControlKind::Meter, "segments") | (ControlKind::Needle, "ticks") => {
+                ControlInput::Ticks
+            }
+            (ControlKind::Meter, "axis") => ControlInput::Axis,
+            (ControlKind::QrCode, "ecc") => ControlInput::Ecc,
+            (ControlKind::QrCode, "quiet") => ControlInput::Quiet,
+            (ControlKind::QrCode, "themed") => ControlInput::Themed,
+            (
+                ControlKind::Progress
+                | ControlKind::Ring
+                | ControlKind::Meter
+                | ControlKind::Needle
                 | ControlKind::Spinner
                 | ControlKind::Badge
                 | ControlKind::Avatar
@@ -571,7 +621,10 @@ impl ControlKind {
                 | ControlKind::Stepper
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
-                | ControlKind::SearchField,
+                | ControlKind::SearchField
+                | ControlKind::Meter
+                | ControlKind::Needle
+                | ControlKind::QrCode,
                 "label",
             ) => ControlInput::Caption,
             (ControlKind::ColorPicker, "alpha") => ControlInput::Alpha,
@@ -683,6 +736,9 @@ impl ControlKind {
             ControlKind::Rust => "Rust",
             ControlKind::Shortcut => "Shortcut",
             ControlKind::Scope => "Scope",
+            ControlKind::Meter => "Meter",
+            ControlKind::Needle => "Needle",
+            ControlKind::QrCode => "QrCode",
         }
     }
 
@@ -710,7 +766,10 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "NavigationStack" | "RouterView" => Role::Navigation,
         "Modal" | "Sheet" => Role::Dialog,
         "Toast" => Role::Status,
-        "ProgressBar" | "ProgressRing" | "Spinner" => Role::ProgressIndicator,
+        "ProgressBar" | "ProgressRing" | "Spinner" | "LevelMeter" | "NeedleMeter" => {
+            Role::ProgressIndicator
+        }
+        "QrCode" => Role::Image,
         _ => return None,
     })
 }
@@ -1238,6 +1297,16 @@ pub enum ControlInput {
     /// The node's `glass_merge`: how near its glass children come before
     /// they melt into one.
     GlassMerge,
+    /// A level meter's `segments` or a needle meter's `ticks`: the cells its
+    /// track is drawn in, or the major ticks on its dial.
+    Ticks,
+    /// A QR code's `ecc`: the error correction it is encoded at.
+    Ecc,
+    /// A QR code's `quiet`: the modules of quiet zone round it.
+    Quiet,
+    /// A QR code's `themed`: whether it draws in the theme's foreground on
+    /// its background rather than black on white.
+    Themed,
 }
 
 /// A view-driven native node: its kind and the handler-table entries that
@@ -1323,6 +1392,14 @@ pub struct Control {
     pub invalid: Option<u32>,
     /// The entry of the key press a key shortcut hears.
     pub chord: Option<u32>,
+    /// The entry of a level meter's cells or a needle meter's major ticks.
+    pub ticks: Option<u32>,
+    /// The entry of the error correction a QR code is encoded at.
+    pub ecc: Option<u32>,
+    /// The entry of the modules of quiet zone round a QR code.
+    pub quiet: Option<u32>,
+    /// The entry of whether a QR code draws in the theme's colors.
+    pub themed: Option<u32>,
     /// The shader a shader view paints with, by its index in the view's
     /// shader table; its value gives the shader's parameters.
     pub shader: Option<u32>,
@@ -1529,7 +1606,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 92] = [
+    pub const ALL: [ControlInput; 96] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1622,6 +1699,10 @@ impl ControlInput {
         ControlInput::GlassMerge,
         ControlInput::Invalid,
         ControlInput::Chord,
+        ControlInput::Ticks,
+        ControlInput::Ecc,
+        ControlInput::Quiet,
+        ControlInput::Themed,
     ];
 
     /// Its wire tag: its place in [`ControlInput::ALL`].
@@ -1746,6 +1827,10 @@ impl Control {
             mirror: None,
             invalid: None,
             chord: None,
+            ticks: None,
+            ecc: None,
+            quiet: None,
+            themed: None,
             shader: None,
             look: Look::default(),
             arms: Box::new([]),
@@ -1857,6 +1942,10 @@ impl Control {
             ControlInput::Mirror => self.mirror,
             ControlInput::Invalid => self.invalid,
             ControlInput::Chord => self.chord,
+            ControlInput::Ticks => self.ticks,
+            ControlInput::Ecc => self.ecc,
+            ControlInput::Quiet => self.quiet,
+            ControlInput::Themed => self.themed,
         }
     }
 
@@ -1965,6 +2054,10 @@ impl Control {
             ControlInput::Mirror => &mut self.mirror,
             ControlInput::Invalid => &mut self.invalid,
             ControlInput::Chord => &mut self.chord,
+            ControlInput::Ticks => &mut self.ticks,
+            ControlInput::Ecc => &mut self.ecc,
+            ControlInput::Quiet => &mut self.quiet,
+            ControlInput::Themed => &mut self.themed,
         };
         *slot = Some(entry);
     }
@@ -2016,6 +2109,10 @@ impl Encode for Control {
             self.mirror,
             self.invalid,
             self.chord,
+            self.ticks,
+            self.ecc,
+            self.quiet,
+            self.themed,
             self.shader,
             look.background,
             look.opacity,
@@ -2184,6 +2281,10 @@ impl Decode for Control {
             mirror: entry()?,
             invalid: entry()?,
             chord: entry()?,
+            ticks: entry()?,
+            ecc: entry()?,
+            quiet: entry()?,
+            themed: entry()?,
             shader: entry()?,
             look: Look {
                 background: entry()?,
@@ -2528,6 +2629,10 @@ mod tests {
             mirror: Some(55),
             invalid: Some(56),
             chord: Some(57),
+            ticks: Some(58),
+            ecc: Some(59),
+            quiet: Some(60),
+            themed: Some(61),
             shader: Some(2),
             look: Look {
                 background: Some(3),

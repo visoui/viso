@@ -797,6 +797,10 @@ fn control_tokens(control: Control) -> TokenStream {
     let mirror = entry(control.mirror);
     let invalid = entry(control.invalid);
     let chord = entry(control.chord);
+    let ticks = entry(control.ticks);
+    let ecc = entry(control.ecc);
+    let quiet = entry(control.quiet);
+    let themed = entry(control.themed);
     let semantics = control.semantics;
     let role = match semantics.role {
         Some(role) => {
@@ -964,6 +968,10 @@ fn control_tokens(control: Control) -> TokenStream {
             mirror: #mirror,
             invalid: #invalid,
             chord: #chord,
+            ticks: #ticks,
+            ecc: #ecc,
+            quiet: #quiet,
+            themed: #themed,
             shader: #shader,
             look: ::viso::__private::viso_view::Look {
                 background: #background,

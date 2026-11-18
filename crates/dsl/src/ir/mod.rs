@@ -100,6 +100,9 @@ fn share_track(items: &mut [UiItem]) {
 const AVATAR_SIDE: f32 = 40.0;
 const AVATAR_INITIALS: f32 = 0.4;
 
+/// A QR code's side unless sized, in dp.
+const QR_SIDE: f32 = 160.0;
+
 /// A lowered view: its template, every node type name it wrote that neither a
 /// registered widget nor a component of the library declares (each with the
 /// span of its type path), and every component node that does not mount. A
@@ -831,22 +834,27 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // root fills what holds it; a flex row, column or stack fits its
         // content; a wrap fills the width and fits the height; a grid,
         // absolute container, scroll view or list fills. A widget with no
-        // intrinsic size, a scene or a routed page, fills. A progress indicator or spinner
-        // measures to its natural size, a badge to its count's pill, a chip
-        // to its caption with the room round it, a stepper to its 96 by 32
-        // pill, a colour picker, combo box or search field to its parts; an
-        // avatar is a 40dp circle. Any other leaf fits its content.
+        // intrinsic size, a scene or a routed page, fills. A progress
+        // indicator, spinner, level meter or needle meter measures to its natural
+        // size, a badge to its count's pill, a chip to its caption with the
+        // room round it, a stepper to its 96 by 32 pill, a colour picker,
+        // combo box or search field to its parts; an avatar is a 40dp circle
+        // and a QR code a 160dp square. Any other leaf fits its content.
         let fill = LengthIr::Fill { weight: 1.0 };
         let (width, height) = match type_name.as_str() {
             _ if root => (Some(fill), Some(fill)),
             _ if widget.fills => (Some(fill), Some(fill)),
             "ProgressBar" | "ProgressRing" | "Spinner" | "Badge" | "Chip" | "Stepper"
-            | "ColorPicker" | "ComboBox" | "SearchField" => {
+            | "ColorPicker" | "ComboBox" | "SearchField" | "LevelMeter" | "NeedleMeter" => {
                 (Some(LengthIr::Fit), Some(LengthIr::Fit))
             }
             "Avatar" => (
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
+            ),
+            "QrCode" => (
+                Some(LengthIr::Fixed(QR_SIDE)),
+                Some(LengthIr::Fixed(QR_SIDE)),
             ),
             _ => match kind {
                 NodeKind::Flex | NodeKind::Stack => (Some(LengthIr::Fit), Some(LengthIr::Fit)),

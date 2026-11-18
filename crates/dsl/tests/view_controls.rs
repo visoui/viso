@@ -2061,3 +2061,81 @@ export component Field {
         assert!(!rt.store.validity(field).invalid, "it follows its binding");
     }
 }
+
+#[test]
+fn meters_and_a_qr_code_show_their_values_and_follow_them_without_a_rebuild() {
+    use viso_ui::Role;
+    use viso_ui::meter::MeterKind;
+
+    const METERS: &str = r#"
+export component Meters {
+    state level: F32 = 0.25
+    state link = "one"
+    view {
+        Column {
+            Button("Next") {
+                width: 100dp; height: 20dp
+                on click { level = 0.75; link = "two" }
+            }
+            LevelMeter { value: level; axis: Axis::column; segments: 0; label: "Input" }
+            NeedleMeter { value: 72.0; max: 120.0; ticks: 7; label: "Speed" }
+            QrCode(link) { width: 60dp; height: 60dp; ecc: QrEcc::high; label: "Invite" }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(METERS), Rt::packaged(METERS)] {
+        let [next, level, needle, qr] = rt.children_of_root()[..] else {
+            panic!("a button, two meters and a code");
+        };
+        let said = |rt: &Rt, node| rt.store.semantics(node).cloned().expect("described");
+        let reading = |rt: &Rt, node| {
+            let state = rt.store.semantic_state(node).expect("a reading");
+            (state.value, state.range)
+        };
+        assert_eq!(said(&rt, level).role, Role::ProgressIndicator);
+        assert_eq!(said(&rt, level).label.as_deref(), Some("Input"));
+        assert_eq!(reading(&rt, level), (Some(0.25), Some((0.0, 1.0))));
+        let meter = rt.store.meter(level).expect("a level meter");
+        assert_eq!(meter.value, 0.25);
+        assert!(matches!(
+            meter.kind,
+            MeterKind::Level {
+                vertical: true,
+                segments: 0,
+                ..
+            }
+        ));
+        assert_eq!(
+            rt.store.world(level).h,
+            120.0,
+            "upright, its natural height"
+        );
+
+        assert_eq!(said(&rt, needle).role, Role::ProgressIndicator);
+        assert_eq!(said(&rt, needle).label.as_deref(), Some("Speed"));
+        assert_eq!(reading(&rt, needle), (Some(72.0), Some((0.0, 120.0))));
+        let dial = rt.store.meter(needle).expect("a needle meter");
+        assert!((dial.value - 0.6).abs() < 1e-6);
+        assert!(matches!(dial.kind, MeterKind::Needle { ticks: 7, .. }));
+
+        assert_eq!(said(&rt, qr).role, Role::Image);
+        assert_eq!(said(&rt, qr).label.as_deref(), Some("Invite"));
+        assert_eq!(said(&rt, qr).value.as_deref(), Some("one"));
+        let first = rt.store.drawing(qr).expect("a symbol").clone();
+        assert_eq!(first.extent(), viso_ui::Vec2::new(29.0, 29.0), "version 1");
+
+        let at = rt.store.world(next);
+        rt.click(at.x + 2.0, at.y + 2.0);
+        assert_eq!(
+            rt.children_of_root(),
+            [next, level, needle, qr],
+            "the same nodes"
+        );
+        assert_eq!(rt.store.meter(level).expect("still a meter").value, 0.75);
+        assert_eq!(reading(&rt, level), (Some(0.75), Some((0.0, 1.0))));
+        assert_eq!(said(&rt, qr).value.as_deref(), Some("two"));
+        assert_ne!(rt.store.drawing(qr), Some(&first), "encoded again");
+        assert!(!rt.faulted());
+    }
+}

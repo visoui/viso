@@ -2702,3 +2702,36 @@ fn a_view_nested_past_the_budget_is_refused_where_it_went_past() {
     assert!(budget[0].2.contains("nest deeper than 256"), "{findings:?}");
     assert!(budget[0].1.starts_with("Column"), "{findings:?}");
 }
+
+#[test]
+fn meters_export_as_aria_meters_and_a_qr_code_as_an_image_carrying_its_text() {
+    let page = export(
+        r#"
+export component Meters {
+    state level: F32 = 0.5
+    view {
+        Column {
+            LevelMeter { value: level; axis: Axis::column; label: "Input" }
+            NeedleMeter { value: 30.0; label: "Speed" }
+            QrCode("https://viso.dev") { }
+        }
+    }
+}
+"#,
+        false,
+    )
+    .unwrap();
+    let index = &page.index;
+    assert!(index.contains("vx-level vx-upright"), "{index}");
+    assert!(index.contains(r#"role="meter""#), "{index}");
+    assert!(index.contains(r#"aria-valuemax="100""#), "{index}");
+    assert!(index.contains(r#"aria-valuenow="30""#), "{index}");
+    assert!(page.styles.contains("--vx-at: 0.3;"), "{}", page.styles);
+    assert!(index.contains(r#"data-text="https://viso.dev""#), "{index}");
+    assert!(index.contains(r#"aria-label="QR code""#), "{index}");
+    let script = page.script.as_deref().unwrap();
+    assert!(
+        script.contains("P.progress("),
+        "a changing level is kept current"
+    );
+}

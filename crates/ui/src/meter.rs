@@ -43,6 +43,7 @@ use crate::layout::{Sizing, Vec2};
 use crate::node::NodeId;
 use crate::spinner::arc;
 use crate::style::BoxStyle;
+use crate::theme::ColorToken;
 
 /// The colors a meter draws with. Each kind reads the ones it needs: see
 /// [`MeterKind`].
@@ -65,6 +66,17 @@ pub struct MeterInk {
 }
 
 impl MeterInk {
+    /// The theme's colors: an outline track, a primary fill, an amber
+    /// warning zone, an error-red hot zone, and foreground marks and needle.
+    pub const THEME: MeterInk = MeterInk {
+        track: ColorToken::Outline.alpha(0.6),
+        fill: ColorToken::Primary.rgba(),
+        warn: Rgba::new(0.92, 0.62, 0.02, 1.0),
+        hot: ColorToken::Error.rgba(),
+        mark: ColorToken::Foreground.alpha(0.85),
+        needle: ColorToken::Foreground.rgba(),
+    };
+
     /// Each color in order, for the theme to resolve.
     pub(crate) fn each(&mut self) -> [&mut Rgba; 6] {
         [

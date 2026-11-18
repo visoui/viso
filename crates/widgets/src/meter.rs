@@ -35,19 +35,12 @@ use std::sync::Arc;
 
 use viso_ui::meter::{Meter, MeterInk, MeterKind, WavePeaks};
 use viso_ui::{
-    BuildCx, ColorToken, Component, EventCx, Handle, Key, Length, NodeStore, PointerButtons,
-    PointerPhase, Rgba, Role, SemanticState, Semantics, Sizing, StateId, StateValue, Vec2,
+    BuildCx, Component, EventCx, Handle, Key, Length, NodeStore, PointerButtons, PointerPhase,
+    Rgba, Role, SemanticState, Semantics, Sizing, StateId, StateValue, Vec2,
 };
 
 /// The colors meters take with no others given: the theme's.
-pub const METER_INK: MeterInk = MeterInk {
-    track: ColorToken::Outline.alpha(0.6),
-    fill: ColorToken::Primary.rgba(),
-    warn: Rgba::new(0.92, 0.62, 0.02, 1.0),
-    hot: ColorToken::Error.rgba(),
-    mark: ColorToken::Foreground.alpha(0.85),
-    needle: ColorToken::Foreground.rgba(),
-};
+pub const METER_INK: MeterInk = MeterInk::THEME;
 
 /// A float cell's number; `None` for any other value.
 fn read(value: Option<StateValue>) -> Option<f32> {

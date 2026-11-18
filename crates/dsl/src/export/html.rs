@@ -298,6 +298,15 @@ pub(super) struct Lowered {
     pub(super) islands: Vec<u32>,
 }
 
+/// The range a progress indicator or a meter reads in when it says none,
+/// `0..=max`, and whether with no value it rests at its minimum rather than
+/// running.
+#[derive(Debug, Clone, Copy)]
+struct Range {
+    max: f64,
+    rests: bool,
+}
+
 /// Where a node sits, which decides how its size reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Parent {
@@ -785,6 +794,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             (_, "Chip") => "vx-chip",
             (_, "Stepper") => "vx-stepper",
             (_, "Avatar") => "vx-avatar",
+            (_, "LevelMeter") => "vx-level",
+            (_, "NeedleMeter") => "vx-needle",
+            (_, "QrCode") => "vx-qr",
             (_, "Image" | "Svg") if masked => "vx-mask",
             (_, "Image" | "Svg") if tiled => "vx-pattern",
             (_, "Image" | "Svg") => "vx-image",
@@ -857,9 +869,13 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 el.attr("step", "any");
                 el.attr("value", "0");
             }
-            "ProgressBar" | "ProgressRing" => {
+            "ProgressBar" | "ProgressRing" | "LevelMeter" => {
                 el.attr("aria-valuemin", "0");
                 el.attr("aria-valuemax", "1");
+            }
+            "NeedleMeter" => {
+                el.attr("aria-valuemin", "0");
+                el.attr("aria-valuemax", "100");
             }
             _ => {}
         }
@@ -1795,11 +1811,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
-    /// Writes a progress indicator's value and bounds as `aria-value*`, the
-    /// fraction its fill shows as `--vx-at`, its tint as its `color` and its
-    /// label as its `aria-label`. With no value it has no `aria-valuenow`,
-    /// which its rule shows running.
-    fn progress(
+    /// Writes a level meter's or a needle meter's reading as a progress
+    /// indicator's, its range `0..=1`, a needle meter's `0..=100`, unless it
+    /// says otherwise; with no value it reads its minimum. An upright level
+    /// meter carries `vx-upright`.
+    fn meter(
         &mut self,
         control: &Control,
         el: &mut Element,
@@ -1807,7 +1823,72 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         wires: &mut Vec<Wire>,
         at: TextRange,
     ) {
-        let mut fixed = [Some(0.0), Some(1.0), None];
+        let max = match control.kind {
+            ControlKind::Needle => 100.0,
+            _ => 1.0,
+        };
+        self.progress(control, el, decls, wires, at, Range { max, rests: true });
+        if control.kind == ControlKind::Meter
+            && let Some(axis) = control.axis
+            && let Fixed::Value(v) = self.fixed(axis, "the meter's axis", at)
+            && v.as_int() == Some(1)
+        {
+            el.classes.push("vx-upright".to_owned());
+        }
+    }
+
+    /// Writes a QR code's text as its `data-text` — the page draws no symbol
+    /// — and names it an `img` by its label, "QR code" without one.
+    fn qr_code(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        if let Some(fixed) = self.bind(
+            wires,
+            control.value,
+            Prop::Data("data-text"),
+            "the text",
+            at,
+        ) {
+            el.attr("data-text", &fixed.text());
+        }
+        if control.semantics.label.is_none() {
+            el.attr("role", "img");
+            let label = match control.caption {
+                Some(_) => self
+                    .bind(
+                        wires,
+                        control.caption,
+                        Prop::Label { alt: false },
+                        "the label",
+                        at,
+                    )
+                    .map(|fixed| fixed.text()),
+                None => None,
+            };
+            let label = label.filter(|l| !l.is_empty());
+            el.attr("aria-label", label.as_deref().unwrap_or("QR code"));
+        }
+    }
+
+    /// Writes a progress indicator's value and bounds as `aria-value*`, the
+    /// fraction its fill shows as `--vx-at`, its tint as its `color` and its
+    /// label as its `aria-label`, its range `range` unless it says
+    /// otherwise. With no value it reads its minimum when `range` rests;
+    /// else it has no `aria-valuenow`, which its rule shows running.
+    fn progress(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+        range: Range,
+    ) {
+        let mut fixed = [Some(0.0), Some(range.max), None];
         let mut changes = false;
         for (i, (entry, name, attr, what)) in [
             (
@@ -1843,6 +1924,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     }
                 }
                 None => changes = true,
+            }
+        }
+        if range.rests && control.value.is_none() {
+            fixed[2] = fixed[0];
+            if let Some(min) = fixed[0] {
+                el.attr("aria-valuenow", &css::number(min));
             }
         }
         // The script keeps the fraction of any that change.
@@ -2540,8 +2627,14 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
             }
             ControlKind::Progress | ControlKind::Ring | ControlKind::Spinner => {
-                self.progress(control, el, decls, wires, at);
+                let range = Range {
+                    max: 1.0,
+                    rests: false,
+                };
+                self.progress(control, el, decls, wires, at, range);
             }
+            ControlKind::Meter | ControlKind::Needle => self.meter(control, el, decls, wires, at),
+            ControlKind::QrCode => self.qr_code(control, el, wires, at),
             ControlKind::Badge => self.badge(key, control, el, decls, wires, at),
             ControlKind::Stepper => self.stepper(control, el, decls, wires, at),
             ControlKind::ColorPicker => self.color_picker(control, el, wires, at),
@@ -4159,6 +4252,7 @@ fn aria_role(role: Role, tag: &str, widget: &str) -> Option<&'static str> {
         (Role::Row, ..) => "row",
         (Role::Cell, ..) => "cell",
         (Role::ColumnHeader, ..) => "columnheader",
+        (Role::ProgressIndicator, _, "LevelMeter" | "NeedleMeter") => "meter",
         (Role::ProgressIndicator, ..) => "progressbar",
         (Role::SearchField, "input", _) => return None,
         (Role::SearchField, ..) => "searchbox",

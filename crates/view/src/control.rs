@@ -103,6 +103,9 @@ impl Drive for Control {
             | ControlKind::Spinner
             | ControlKind::Badge
             | ControlKind::Avatar
+            | ControlKind::Meter
+            | ControlKind::Needle
+            | ControlKind::QrCode
             | ControlKind::Scope => None,
         };
         if let Some(haptic) = change

@@ -160,11 +160,13 @@ fn a_shaders_own_function_wins() {
     assert_eq!(covered(&p, 0.0, &[[32, 32]]), [0.0]);
 }
 
+/// A shape, the points it covers and the points it does not.
+type Case<'a> = (f32, &'a [[u32; 2]], &'a [[u32; 2]]);
+
 #[test]
 fn each_shape_covers_inside_and_not_outside() {
     let p = program(&brush("", SHAPES));
-    // (shape, inside points, outside points)
-    let cases: &[(f32, &[[u32; 2]], &[[u32; 2]])] = &[
+    let cases: &[Case] = &[
         (0.0, &[[32, 32], [32, 14]], &[[32, 10], [4, 4]]),
         (1.0, &[[32, 32], [50, 32]], &[[32, 45], [55, 32]]),
         (2.0, &[[13, 13], [50, 50]], &[[13, 50], [51, 13]]),

@@ -250,6 +250,9 @@ export enum ImageFit { contain; cover; fill; tile }
 // Which way a `CameraView`'s camera faces: toward the user, away, or
 // wherever it is put.
 export enum CameraFacing { front; back; external }
+// How much of a `QrCode` may be lost and it still reads: about 7%, 15%,
+// 25% or 30%.
+export enum QrEcc { low; medium; quartile; high }
 
 // The layout schema: an axis's sizing (a length stands for `fixed` of it),
 // a grid's tracks and a box's border.

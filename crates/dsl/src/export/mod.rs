@@ -602,6 +602,13 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-ring { background: conic-gradient(currentColor calc(var(--vx-at, 0) * 1turn), color-mix(in srgb, currentColor 20%, transparent) 0); transition: --vx-at 250ms cubic-bezier(0.33, 1, 0.68, 1); }
 .vx-ring:not([aria-valuenow]) { background: conic-gradient(currentColor 0.27turn, color-mix(in srgb, currentColor 20%, transparent) 0); animation: vx-turn 1.2s linear infinite; }
 .vx-spinner { background: conic-gradient(transparent 0.1turn, currentColor); animation: vx-turn 0.9s linear infinite; }
+.vx-level, .vx-needle { color: var(--colors-primary); }
+.vx-level { width: 160px; height: 8px; position: relative; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, currentColor 20%, transparent); }
+.vx-level::before { content: \"\"; position: absolute; inset-block: 0; inset-inline-start: 0; width: calc(var(--vx-at, 0) * 100%); background: currentColor; }
+.vx-level.vx-upright { width: 8px; height: 120px; }
+.vx-level.vx-upright::before { inset-block: auto 0; inset-inline: 0; width: auto; height: calc(var(--vx-at, 0) * 100%); }
+.vx-needle { width: 120px; height: 96px; background: conic-gradient(from -135deg at 50% 55%, currentColor calc(var(--vx-at, 0) * 270deg), color-mix(in srgb, currentColor 20%, transparent) 0 270deg, transparent 0); mask: radial-gradient(circle at 50% 55%, transparent 36px, #000 37px 46px, transparent 47px); -webkit-mask: radial-gradient(circle at 50% 55%, transparent 36px, #000 37px 46px, transparent 47px); }
+.vx-qr { width: 160px; height: 160px; background: #fff; }
 @property --vx-at { syntax: \"<number>\"; inherits: false; initial-value: 0; }
 @keyframes vx-sweep { from { inset-inline-start: -40%; } to { inset-inline-start: 100%; } }
 @keyframes vx-turn { to { transform: rotate(1turn); } }

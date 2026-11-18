@@ -310,6 +310,41 @@ const AVATAR: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
 ];
 
+/// A `LevelMeter`'s `value` within `min..=max`, the `axis` it fills along,
+/// the `segments` it is drawn in (none for a continuous fill), its fill's
+/// `tint` and the `label` it is named by.
+const LEVEL_METER: &[WidgetProperty] = &[
+    prop("value", "F32"),
+    prop("min", "F32"),
+    prop("max", "F32"),
+    prop("axis", "Axis"),
+    prop("segments", "U16"),
+    look("tint", "Option<Color>"),
+    prop("label", "String").localizable(),
+];
+
+/// A `NeedleMeter`'s `value` within `min..=max`, the major `ticks` on its
+/// dial, its needle's `tint` and the `label` it is named by.
+const NEEDLE_METER: &[WidgetProperty] = &[
+    prop("value", "F32"),
+    prop("min", "F32"),
+    prop("max", "F32"),
+    prop("ticks", "U16"),
+    look("tint", "Option<Color>"),
+    prop("label", "String").localizable(),
+];
+
+/// A `QrCode`'s `text`, the error correction `ecc` it is encoded at, the
+/// modules of `quiet` zone round it, whether it draws in the theme's colors
+/// (`themed`) and the `label` it is named by.
+const QR_CODE: &[WidgetProperty] = &[
+    prop("text", "String").primary(),
+    prop("ecc", "QrEcc"),
+    prop("quiet", "U16"),
+    prop("themed", "Bool"),
+    prop("label", "String").localizable(),
+];
+
 /// A `Spinner`'s `tint` and the `label` it is named by.
 const SPINNER: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
@@ -851,6 +886,21 @@ pub const STANDARD: &[NativeWidget] = &[
         "Avatar",
         WidgetNode::Leaf,
         &[AVATAR, TEXT_STYLE, LAYOUT, TRANSFORM, FOCUS],
+    ),
+    layout(
+        "LevelMeter",
+        WidgetNode::Leaf,
+        &[LEVEL_METER, LAYOUT, TRANSFORM, FOCUS],
+    ),
+    layout(
+        "NeedleMeter",
+        WidgetNode::Leaf,
+        &[NEEDLE_METER, LAYOUT, TRANSFORM, FOCUS],
+    ),
+    layout(
+        "QrCode",
+        WidgetNode::Leaf,
+        &[QR_CODE, LAYOUT, TRANSFORM, FOCUS],
     ),
     layout(
         "ShaderView",
