@@ -11,7 +11,7 @@ use viso_gpu::backend::{
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT, LIGHT_MAP_WIDTH,
-    LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
+    LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
     MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms,
     PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
     TEXTURE_SLOTS, TaaUniforms, VertexExtra,
@@ -1885,7 +1885,7 @@ impl SceneLane {
             MATERIAL_DOUBLE_SIDED
         } else {
             0
-        };
+        } | if material.reveal { MATERIAL_REVEAL } else { 0 };
         MaterialUniforms {
             base_color: [c.r, c.g, c.b, c.a],
             emissive: [

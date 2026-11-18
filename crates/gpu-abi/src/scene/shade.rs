@@ -6,7 +6,7 @@ use core::f32::consts::PI;
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, SHADOW_CASCADES,
     SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot, length, light_map_uv,
     normalize, scale, sub,
@@ -761,6 +761,38 @@ pub fn cascade_tint(c: usize) -> [f32; 3] {
     }
 }
 
+/// How much of a revealing material's fragment at `p` is drawn under
+/// `frame`: none within the corridor from the eye to its
+/// [`FrameUniforms::reveal`] target (a cone from the eye widening to the
+/// radius at the target, a cylinder of it where the radius is negative),
+/// stopping half the radius short of the target, all of it a quarter
+/// radius outside.
+pub fn reveal_keep(frame: &FrameUniforms, p: [f32; 3]) -> f32 {
+    let r = frame.reveal;
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let axis = sub([r[0], r[1], r[2]], eye);
+    let len2 = dot(axis, axis).max(0.000001);
+    let off = sub(p, eye);
+    let t = dot(off, axis) / len2;
+    let radius = r[3].abs() * if r[3] < 0.0 { 1.0 } else { t.clamp(0.0, 1.0) };
+    let across = length(sub(off, scale(axis, t)));
+    let inside = 1.0 - ((across / radius.max(0.000001) - 0.75) * 4.0).clamp(0.0, 1.0);
+    let short_of = (1.0 - t) * len2.sqrt() / r[3].abs().max(0.000001);
+    let before = ((short_of - 0.5) * 4.0).clamp(0.0, 1.0);
+    if t > 0.0 { 1.0 - inside * before } else { 1.0 }
+}
+
+/// How much of fragment `f` of `material` is drawn: its instance's fade,
+/// and a revealing material's [`reveal_keep`].
+#[inline]
+fn fade_of(frame: &FrameUniforms, material: &MaterialUniforms, f: &MeshFragment) -> f32 {
+    if material.flags() & MATERIAL_REVEAL != 0 && frame.reveal[3] != 0.0 {
+        f.fade.min(reveal_keep(frame, f.world))
+    } else {
+        f.fade
+    }
+}
+
 /// Texel `k` of shadow view `v` in the light map's shadow row
 /// ([`SHADOW_VIEW_TEXELS`]).
 #[inline]
@@ -849,7 +881,7 @@ pub fn shade_depth(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
-    if !dither_keeps(f.fade, f.pixel) {
+    if !dither_keeps(fade_of(frame, material, f), f.pixel) {
         return None;
     }
     let tint_a = f.color[3];
@@ -1020,7 +1052,7 @@ pub fn shade_mesh(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
-    if !dither_keeps(f.fade, f.pixel) {
+    if !dither_keeps(fade_of(frame, material, f), f.pixel) {
         return None;
     }
     let camera = [frame.camera[0], frame.camera[1], frame.camera[2]];
@@ -1284,6 +1316,35 @@ pub fn shade_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revealing_fragment_goes_on_the_way_to_the_target_and_nowhere_else() {
+        let frame = FrameUniforms {
+            camera: [0.0, 0.0, 10.0, 1.0],
+            reveal: [0.0, 0.0, 0.0, 2.0],
+            ..FrameUniforms::default()
+        };
+        let keep = |p: [f32; 3]| reveal_keep(&frame, p);
+        // On the way, gone; off to the side of the cone there, kept.
+        assert_eq!(keep([0.0, 0.0, 5.0]), 0.0);
+        assert_eq!(keep([0.3, 0.2, 5.0]), 0.0);
+        assert_eq!(keep([1.5, 0.0, 5.0]), 1.0);
+        // Within half the radius of the target, behind it, or behind the
+        // eye, kept.
+        assert_eq!(keep([0.0, 0.0, 0.5]), 1.0);
+        assert_eq!(keep([0.0, 0.0, -3.0]), 1.0);
+        assert_eq!(keep([0.0, 0.0, 12.0]), 1.0);
+        // Its edge goes from one to the other.
+        let edge = keep([0.85, 0.0, 5.0]);
+        assert!(edge > 0.0 && edge < 1.0, "{edge}");
+        // As a cylinder, as wide near the eye as at the target.
+        let flat = FrameUniforms {
+            reveal: [0.0, 0.0, 0.0, -2.0],
+            ..frame
+        };
+        assert_eq!(reveal_keep(&flat, [1.2, 0.0, 9.0]), 0.0);
+        assert_eq!(reveal_keep(&frame, [1.2, 0.0, 9.0]), 1.0);
+    }
 
     #[test]
     fn every_curve_rises_from_black_into_white_and_stays_in_range() {

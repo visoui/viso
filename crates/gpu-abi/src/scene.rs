@@ -775,7 +775,7 @@ pub fn cluster_slice(frame: &FrameUniforms, depth: f32) -> usize {
     s.clamp(0.0, (CLUSTER_SLICES - 1) as f32) as usize
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 640 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 656 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -836,6 +836,11 @@ pub struct FrameUniforms {
     /// drawn at its place less its `motion` times this. In `y`, the height
     /// a thinning fog is `fog.w` thick at.
     pub motion: [f32; 4],
+    /// What revealing materials ([`MATERIAL_REVEAL`]) are dithered out in
+    /// front of: a target's position, and the radius about it the corridor
+    /// from the eye reaches, negative for a cylinder (an orthographic
+    /// view), `0.0` for none.
+    pub reveal: [f32; 4],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -1076,6 +1081,10 @@ pub const MATERIAL_BAKED_SUN: u32 = 256;
 /// texture: the same color, without the read. The renderer sets them from
 /// the maps a material has on the device.
 pub const MATERIAL_UNMAPPED: u32 = 512;
+/// [`MaterialUniforms::mode`]`[3]` flag: its fragments between the eye and
+/// the frame's [`FrameUniforms::reveal`] target are dithered out, as a
+/// fading instance's are, so the target shows through.
+pub const MATERIAL_REVEAL: u32 = 16384;
 
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
@@ -1178,7 +1187,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 640);
+as_bytes!(FrameUniforms, 656);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.
@@ -1342,9 +1351,9 @@ pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
     cluster_entry, cluster_span, cube_face, disc, env_atlas_uv, env_brdf, env_direction_uv,
     faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
-    pack_motion, read_motion, rect_lit, sh_irradiance, shade_depth, shade_mesh, shade_motion,
-    shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth,
-    unpack_motion,
+    pack_motion, read_motion, rect_lit, reveal_keep, sh_irradiance, shade_depth, shade_mesh,
+    shade_motion, shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap,
+    unpack_depth, unpack_motion,
 };
 
 #[inline]

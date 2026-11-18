@@ -1233,6 +1233,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("light_params", IrType::F32X4),
     IrField::new("cluster", IrType::F32X4),
     IrField::new("motion", IrType::F32X4),
+    IrField::new("reveal", IrType::F32X4),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1441,6 +1442,7 @@ static SCENE_DEPTH_VARYINGS: &[Varying] = &[
         " [[flat]]",
         "how much of its instance is drawn",
     ),
+    Varying::new("world", IrType::F32X3, "", ""),
 ];
 
 /// The depth program's varyings over vertices with extras: the second
@@ -1458,6 +1460,7 @@ static SCENE_EXTRA_DEPTH_VARYINGS: &[Varying] = &[
         " [[flat]]",
         "how much of its instance is drawn",
     ),
+    Varying::new("world", IrType::F32X3, "", ""),
 ];
 
 /// The depth program's resources past the frame's: the material's block
@@ -1648,6 +1651,7 @@ static SCENE_MOTION_VARYINGS: &[Varying] = &[
     SCENE_DEPTH_VARYINGS[2],
     SCENE_DEPTH_VARYINGS[3],
     SCENE_DEPTH_VARYINGS[4],
+    SCENE_DEPTH_VARYINGS[5],
     Varying::new("clip_xy", IrType::F32X2, "", "its clip x and y"),
     Varying::new(
         "prev_clip",
@@ -1753,6 +1757,31 @@ pub fn scene_lit_ir() -> ShaderIr {
     )
 }
 
+/// How much of a revealing material's fragment at `p` is drawn: none
+/// within the corridor from the eye to the frame's `reveal` target (a cone
+/// from the eye widening to the radius `reveal.w` at the target, a cylinder
+/// of it where `reveal.w` is negative, for an orthographic view), stopping
+/// half the radius short of the target, all of it a quarter radius
+/// outside.
+macro_rules! reveal_helper {
+    () => {
+        "\
+static inline float reveal_keep(float3 p, float3 eye, float4 reveal) {
+    float3 axis = reveal.xyz - eye;
+    float len2 = max(dot(axis, axis), 0.000001);
+    float3 off = p - eye;
+    float t = dot(off, axis) / len2;
+    float radius = abs(reveal.w) * (reveal.w < 0.0 ? 1.0 : clamp(t, 0.0, 1.0));
+    float across = length(off - axis * t);
+    float inside = 1.0 - clamp((across / max(radius, 0.000001) - 0.75) * 4.0, 0.0, 1.0);
+    float short_of = (1.0 - t) * sqrt(len2) / max(abs(reveal.w), 0.000001);
+    float before = clamp((short_of - 0.5) * 4.0, 0.0, 1.0);
+    return t > 0.0 ? 1.0 - inside * before : 1.0;
+}
+"
+    };
+}
+
 /// The 3D scene's shadow caster program
 /// (`viso_gpu_abi::scene::SceneProgram::Depth`): a mesh's depth from the
 /// light, packed into an RGBA8 texel of the shadow atlas, as
@@ -1764,7 +1793,7 @@ pub fn scene_depth_ir() -> ShaderIr {
         SCENE_DEPTH_VARYINGS,
         &SCENE_DEPTH_BINDINGS,
         SCENE_DEPTH_VERTEX_BODY,
-        "",
+        reveal_helper!(),
         SCENE_DEPTH_FRAGMENT_BODY,
     )
 }
@@ -1792,7 +1821,7 @@ pub fn scene_skinned_depth_ir() -> ShaderIr {
         SCENE_DEPTH_VARYINGS,
         &SCENE_SKINNED_DEPTH_BINDINGS,
         SCENE_SKINNED_DEPTH_VERTEX_BODY,
-        "",
+        reveal_helper!(),
         SCENE_DEPTH_FRAGMENT_BODY,
     )
 }
@@ -1946,7 +1975,7 @@ pub fn scene_extra_depth_ir() -> ShaderIr {
         SCENE_EXTRA_DEPTH_VARYINGS,
         &SCENE_DEPTH_BINDINGS,
         SCENE_EXTRA_DEPTH_VERTEX_BODY,
-        "",
+        reveal_helper!(),
         SCENE_EXTRA_DEPTH_FRAGMENT_BODY,
     )
 }
@@ -1972,7 +2001,7 @@ pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
         SCENE_EXTRA_DEPTH_VARYINGS,
         &SCENE_SKINNED_DEPTH_BINDINGS,
         SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY,
-        "",
+        reveal_helper!(),
         SCENE_EXTRA_DEPTH_FRAGMENT_BODY,
     )
 }
@@ -3479,6 +3508,7 @@ out.uv = float2(v.uv);
 // Reversed depth: the clip depth falls away from the light. Divided per
 // fragment, so a spot's perspective depth is the fragment's own.
 out.light_zw = float2(clip.z, clip.w);
+out.world = world;
 out.tint_alpha = float4(inst.color).w;
 // How much of the instance is drawn: all of it nearer than its fade band,
 // none at its fade distance.
@@ -4346,6 +4376,7 @@ static inline float luma(float4 c, float hdr) {
 );
 
 const SCENE_HELPERS: &str = concat!(
+    reveal_helper!(),
     "\
 // The first texture coordinate set, or the second where the material's
 // `bits` set `flag`.
@@ -4609,14 +4640,19 @@ if ((bits & 2u) == 0u) {
 macro_rules! scene_fragment_rest {
     () => {
         "\
-// A fading instance's fragments dropped by a 4 x 4 ordered threshold.
-if (in.fade < 1.0) {
+// A fading instance's fragments, and a revealing material's between the
+// eye and the frame's target, dropped by a 4 x 4 ordered threshold.
+float fade_k = in.fade;
+if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
+    fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));
+}
+if (fade_k < 1.0) {
     uint fade_x = uint(in.position.x) & 3u;
     uint fade_y = uint(in.position.y) & 3u;
     uint fade_a = fade_x ^ fade_y;
     uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
         | ((fade_y >> 1u) & 1u);
-    if (in.fade <= (float(fade_v) + 0.5) / 16.0) {
+    if (fade_k <= (float(fade_v) + 0.5) / 16.0) {
         discard_fragment();
         return float4(0.0);
     }
@@ -5181,14 +5217,19 @@ macro_rules! scene_depth_fragment {
         "\
 float2 uv_dx = dfdx(uv_b);
 float2 uv_dy = dfdy(uv_b);
-// A fading instance's fragments dropped by a 4 x 4 ordered threshold.
-if (in.fade < 1.0) {
+// A fading instance's fragments, and a revealing material's between the
+// eye and the frame's target, dropped by a 4 x 4 ordered threshold.
+float fade_k = in.fade;
+if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
+    fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));
+}
+if (fade_k < 1.0) {
     uint fade_x = uint(in.position.x) & 3u;
     uint fade_y = uint(in.position.y) & 3u;
     uint fade_a = fade_x ^ fade_y;
     uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
         | ((fade_y >> 1u) & 1u);
-    if (in.fade <= (float(fade_v) + 0.5) / 16.0) {
+    if (fade_k <= (float(fade_v) + 0.5) / 16.0) {
         discard_fragment();
         return float4(0.0);
     }

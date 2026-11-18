@@ -5,8 +5,8 @@
 //! keeping the
 //! lights' shadow views), through the bloom and FXAA, resolved over
 //! fills, still and with the cube moving, with the cube and sphere half
-//! dithered out, on ground of baked occlusion, and with the sun's cascades
-//! tinted.
+//! dithered out, on ground of baked occlusion, with the sun's cascades
+//! tinted, and through a revealing wall in front of the sphere.
 
 #![allow(dead_code)]
 
@@ -15,8 +15,8 @@ use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, Gi, Light, MaterialId, Post, SceneFrame, SceneGroup, SceneMesh,
-    SceneSprite, SceneVertex, Shadows, Shape, Sky, instance,
+    AmbientOcclusion, Camera, Gi, Light, Material, MaterialId, Post, Reveal, SceneFrame,
+    SceneGroup, SceneMesh, SceneSprite, SceneVertex, Shadows, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -52,10 +52,13 @@ pub struct LanePicture {
     pub plain: bool,
     /// Each sun cascade's fragments tinted.
     pub cascades: bool,
+    /// A revealing wall between the eye and the sphere, the sphere the
+    /// frame's reveal target.
+    pub reveal: bool,
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 12] {
+pub fn lane_pictures() -> [LanePicture; 13] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -76,6 +79,7 @@ pub fn lane_pictures() -> [LanePicture; 12] {
         gi: Gi::NONE,
         plain: false,
         cascades: false,
+        reveal: false,
     };
     [
         LanePicture {
@@ -121,6 +125,10 @@ pub fn lane_pictures() -> [LanePicture; 12] {
         LanePicture {
             cascades: true,
             ..picture("lane-cascades", None, AmbientOcclusion::NONE, 3)
+        },
+        LanePicture {
+            reveal: true,
+            ..picture("lane-reveal", None, AmbientOcclusion::NONE, 3)
         },
     ]
 }
@@ -269,6 +277,30 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
             color(0.2, 1.0, 0.3),
         ),
     );
+    if picture.reveal {
+        let wall = r.create_scene_material(
+            gpu,
+            &Material {
+                base_color: LinearStraight::new(0.8, 0.75, 0.7, 1.0),
+                reveal: true,
+                ..Material::default()
+            },
+        );
+        frame.push_with(
+            Shape::Cube,
+            wall,
+            instance(
+                vec3(1.6, 0.5, 2.6),
+                Quat::IDENTITY,
+                vec3(1.6, 1.4, 0.1),
+                color(1.0, 1.0, 1.0),
+            ),
+        );
+        frame.reveal = Some(Reveal {
+            target: vec3(1.2, 0.0, 0.0),
+            radius: 1.2,
+        });
+    }
     for (x, z) in [(-0.4, 1.5), (0.5, 1.0), (0.0, -0.5)] {
         frame.push_sprite(SceneSprite::new(
             vec3(x, 0.4, z),

@@ -124,6 +124,11 @@ pub struct Material {
     /// highlight nor environment and is lit by its diffuse alone, and the
     /// lean program skips the specular's sums. A metal's reflection stays.
     pub specular: f32,
+    /// Where it stands between the camera and the frame's
+    /// [`reveal`](SceneFrame::reveal) target, it is dithered out, as a
+    /// fading instance is, so the target shows through it: for walls and
+    /// roofs a follow camera looks through. Its shadow stays.
+    pub reveal: bool,
 }
 
 impl Default for Material {
@@ -138,6 +143,7 @@ impl Default for Material {
             double_sided: false,
             unlit: false,
             specular: 1.0,
+            reveal: false,
         }
     }
 }
@@ -154,6 +160,7 @@ impl Material {
         double_sided: false,
         unlit: false,
         specular: 0.0,
+        reveal: false,
     };
 }
 
@@ -352,6 +359,8 @@ pub struct SceneFrame {
     /// on the GPU, where the backend can, rather than by its pages on the
     /// CPU.
     pub gpu_cull: bool,
+    /// What [`Material::reveal`] materials are dithered out in front of.
+    pub reveal: Option<Reveal>,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,
@@ -394,6 +403,17 @@ pub struct Light {
     /// light unshadowed. A view whose light and casters stand still is
     /// drawn once and kept.
     pub shadow: bool,
+}
+
+/// What a frame shows through its revealing materials: a target, and the
+/// radius about it that the corridor from the camera to it reaches (a
+/// cone from the eye, or a cylinder for an orthographic camera). A
+/// revealing material is dithered out within it, up to half the radius
+/// short of the target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reveal {
+    pub target: Vec3,
+    pub radius: f32,
 }
 
 /// A rectangle light's half sides.
@@ -951,6 +971,16 @@ impl SceneFrame {
             ambient: [l.ambient, l.reflections, l.fog_start, 0.0],
             sh: *sh,
             motion: [self.lag.clamp(0.0, 1.0), l.fog_height, 0.0, 0.0],
+            reveal: match self.reveal {
+                Some(r) if r.radius > 0.0 => {
+                    let radius = match self.camera.projection {
+                        Projection::Perspective { .. } => r.radius,
+                        Projection::Orthographic { .. } => -r.radius,
+                    };
+                    [r.target.x, r.target.y, r.target.z, radius]
+                }
+                _ => [0.0; 4],
+            },
             ..FrameUniforms::default()
         }
     }
