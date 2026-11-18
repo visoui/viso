@@ -67,8 +67,9 @@ fn tile_raise(c: &mut Criterion) {
     let tile = TileId::new(14, 8469, 5582);
     let key = BuildKey { style: 1, band: 16 };
     let built = build_now(Input::Bytes(LUXEMBOURG.to_vec()), tile, &recipe, key).expect("builds");
-    let meshes: Vec<viso::render::Mesh> = [&built.drawing, &built.over]
-        .into_iter()
+    let meshes: Vec<viso::render::Mesh> = built
+        .parts
+        .iter()
         .flatten()
         .flat_map(|d| d.primitives().iter())
         .filter_map(|p| match p {

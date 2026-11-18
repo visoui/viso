@@ -377,6 +377,165 @@ pub fn build_layers_in(
     TileMesh { parts }
 }
 
+/// How far past its tile a shadow is kept, in tile units: a shadow cast
+/// over the tile's edge lies over the next tile.
+const SHADOW_REACH: f32 = EXTENT;
+
+/// The shadows the solids of the style's extrusion layers cast, `cast`
+/// tile units over the ground per meter of height, as one mesh of opaque
+/// `color` (straight linear RGB): each solid's footprint moved to where its
+/// base's shadow falls, and the band each run of its walls facing away from
+/// the sun sweeps from there to where its top's falls. The pieces overlap;
+/// drawn into a layer of one opacity, they darken the ground once.
+pub fn shadows(
+    tile_layers: &[&mvt::Layer],
+    params: &BuildParams<'_>,
+    cast: [f32; 2],
+    color: [f32; 3],
+    builder: &mut MeshBuilder,
+) -> TileMesh {
+    builder.clear();
+    let square = Square {
+        lo: -SHADOW_REACH,
+        hi: EXTENT + SHADOW_REACH,
+    };
+    let color = [color[0], color[1], color[2], 1.0];
+    let zoom = params.zoom;
+    let mut parts = Vec::new();
+    let mut moved: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut strip: Vec<[f32; 2]> = Vec::new();
+    for style_layer in &params.style.layers {
+        let Paint::Extrusion {
+            opacity, height, ..
+        } = &style_layer.paint
+        else {
+            continue;
+        };
+        if !style_layer.source.is_empty() || !style_layer.shows_at(zoom) {
+            continue;
+        }
+        let Some(layer) = tile_layers
+            .iter()
+            .find(|l| l.name == style_layer.source_layer)
+        else {
+            continue;
+        };
+        let keys = key_index(layer);
+        let scale = EXTENT / layer.extent as f32;
+        for feature in &layer.features {
+            if feature.kind != GeomType::Polygon {
+                continue;
+            }
+            let props = FeatureRef::new(layer, feature, &keys);
+            if !style_layer.filter.test(&props) || opacity.eval(zoom, &props) <= 0.0 {
+                continue;
+            }
+            let tall = feature_height(&props).unwrap_or_else(|| height.eval(zoom, &props));
+            let low = feature_base(&props);
+            if tall <= low {
+                continue;
+            }
+            let Ok(g) = feature.geometry() else {
+                continue;
+            };
+            let points: Vec<[f32; 2]> = g
+                .points
+                .iter()
+                .map(|p| [p[0] as f32 * scale, p[1] as f32 * scale])
+                .collect();
+            let d0 = [cast[0] * low, cast[1] * low];
+            let d1 = [cast[0] * tall, cast[1] * tall];
+            let at = |p: [f32; 2], d: [f32; 2]| [p[0] + d[0], p[1] + d[1]];
+            polygons(&points, &g.ends, |rings| {
+                moved.resize_with(rings.len(), Vec::new);
+                for (m, ring) in moved.iter_mut().zip(rings) {
+                    m.clear();
+                    m.extend(ring.iter().map(|&p| at(p, d0)));
+                }
+                builder.fill(
+                    moved[..rings.len()].iter().map(Vec::as_slice),
+                    square,
+                    color,
+                );
+                for (k, ring) in rings.iter().enumerate() {
+                    let n = ring.len();
+                    // Outward of the polygon, whichever way the ring winds:
+                    // holes wind against their polygon.
+                    let outer = area(ring) > 0.0;
+                    let sign = if outer == (k == 0) { 1.0 } else { -1.0 };
+                    let away = |i: usize| {
+                        let (a, b) = (ring[i], ring[(i + 1) % n]);
+                        sign * ((b[1] - a[1]) * cast[0] - (b[0] - a[0]) * cast[1]) > 0.0
+                    };
+                    // Start after an edge facing the sun, so each run of
+                    // edges facing away is whole.
+                    let Some(start) = (0..n).find(|&i| !away(i)) else {
+                        continue;
+                    };
+                    let mut run: Option<usize> = None;
+                    for step in 1..=n {
+                        let i = (start + step) % n;
+                        let facing_away = step < n && away(i);
+                        match (run, facing_away) {
+                            (None, true) => run = Some(step),
+                            (Some(first), false) => {
+                                // Edges first..step, from point first to
+                                // point step.
+                                strip.clear();
+                                strip.extend((first..=step).map(|s| at(ring[(start + s) % n], d0)));
+                                strip.extend(
+                                    (first..=step).rev().map(|s| at(ring[(start + s) % n], d1)),
+                                );
+                                builder.fill([strip.as_slice()], square, color);
+                                run = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+    }
+    flush_mesh(builder, &mut parts);
+    TileMesh { parts }
+}
+
+/// A numeric property, also when written as text ("12", "12.5 m").
+pub(crate) fn number(props: &dyn Properties, key: &str) -> Option<f32> {
+    let v = props.get(key)?;
+    let n = match v.as_f64() {
+        Some(n) => n,
+        None => {
+            let s = v.as_str()?.trim();
+            let end = s
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(s.len());
+            s[..end].parse::<f64>().ok()?
+        }
+    };
+    (n.is_finite() && n >= 0.0).then_some(n as f32)
+}
+
+/// How tall a feature says it is, in meters.
+pub(crate) fn feature_height(props: &dyn Properties) -> Option<f32> {
+    number(props, "height")
+        .or_else(|| number(props, "render_height"))
+        .or_else(|| {
+            number(props, "building:levels")
+                .or_else(|| number(props, "levels"))
+                .map(|n| n * 3.0)
+        })
+        .map(|h| h.min(1000.0))
+}
+
+/// How high a feature's base is, in meters.
+pub(crate) fn feature_base(props: &dyn Properties) -> f32 {
+    number(props, "min_height")
+        .or_else(|| number(props, "render_min_height"))
+        .unwrap_or(0.0)
+        .min(1000.0)
+}
+
 /// Stroke a polygon's rings, clipped to `square`, leaving out the edges
 /// the clip laid along the square's sides.
 fn outline(
@@ -505,6 +664,120 @@ mod tests {
             "the 2048-extent layer scales to the build's units"
         );
         assert!(mesh.bytes() > 0);
+    }
+
+    /// Whether `p` lies in a triangle of `mesh`'s solid core, not its fringe.
+    fn covered(mesh: &TileMesh, p: [f32; 2]) -> bool {
+        mesh.meshes().any(|m| {
+            m.indices.as_chunks::<3>().0.iter().any(|t| {
+                let v = t.map(|i| m.vertices[i as usize]);
+                if v.iter().any(|v| v.extrude != [0.0, 0.0]) {
+                    return false;
+                }
+                let cross = |a: [f32; 2], b: [f32; 2]| {
+                    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+                };
+                let s = [
+                    cross(v[0].pos, v[1].pos),
+                    cross(v[1].pos, v[2].pos),
+                    cross(v[2].pos, v[0].pos),
+                ];
+                s.iter().all(|&c| c >= 0.0) || s.iter().all(|&c| c <= 0.0)
+            })
+        })
+    }
+
+    /// A solid: its outer ring, its holes, its height and its base.
+    type Solid<'a> = (&'a [[i32; 2]], &'a [&'a [[i32; 2]]], f64, f64);
+
+    fn buildings(shapes: &[Solid<'_>]) -> VectorTile {
+        let mut t = TileEncoder::new();
+        let mut b = t.layer("building", 4096);
+        for &(outer, holes, height, base) in shapes {
+            let mut rings = vec![outer];
+            rings.extend_from_slice(holes);
+            b.feature(
+                None,
+                GeomType::Polygon,
+                &rings,
+                &[("height", height.into()), ("min_height", base.into())],
+            );
+        }
+        b.finish();
+        mvt::decode(&t.finish()).unwrap()
+    }
+
+    fn cast(tile: &VectorTile, cast: [f32; 2]) -> TileMesh {
+        let style = Style::new("t", Color::WHITE).with(Layer::extrusion(
+            "b",
+            "building",
+            Color::BLACK,
+            10.0,
+        ));
+        let params = BuildParams {
+            style: &style,
+            zoom: 16.0,
+            tile_points: 512.0,
+        };
+        let layers: Vec<&mvt::Layer> = tile.layers.iter().collect();
+        shadows(
+            &layers,
+            &params,
+            cast,
+            [0.1, 0.1, 0.1],
+            &mut MeshBuilder::new(),
+        )
+    }
+
+    #[test]
+    fn a_solid_casts_its_footprint_swept_away_from_the_sun() {
+        // A 10 m block, 400 units square, under a sun in the west: its
+        // shadow reaches 10 units a meter east.
+        let block: &[[i32; 2]] = &[[1000, 1000], [1400, 1000], [1400, 1400], [1000, 1400]];
+        let mesh = cast(&buildings(&[(block, &[], 10.0, 0.0)]), [10.0, 0.0]);
+        assert!(mesh.vertices().all(|v| v.color == [0.1, 0.1, 0.1, 1.0]));
+        for p in [
+            [1200.0, 1200.0],
+            [1450.0, 1010.0],
+            [1495.0, 1390.0],
+            [1300.0, 1200.0],
+        ] {
+            assert!(covered(&mesh, p), "{p:?} is shaded");
+        }
+        for p in [
+            [1505.0, 1200.0],
+            [990.0, 1200.0],
+            [1200.0, 1405.0],
+            [1450.0, 995.0],
+        ] {
+            assert!(!covered(&mesh, p), "{p:?} is lit");
+        }
+        // A diagonal sun's shadow is the hexagon of the swept square.
+        let mesh = cast(&buildings(&[(block, &[], 10.0, 0.0)]), [-6.0, -6.0]);
+        assert!(covered(&mesh, [950.0, 950.0]) && covered(&mesh, [1350.0, 960.0]));
+        assert!(!covered(&mesh, [1390.0, 945.0]) && !covered(&mesh, [945.0, 1390.0]));
+    }
+
+    #[test]
+    fn a_raised_solid_and_a_courtyard_shade_only_where_their_walls_cast() {
+        // A bridge-like solid from 20 m to 30 m: its shadow starts 20 m out.
+        let block: &[[i32; 2]] = &[[1000, 1000], [1400, 1000], [1400, 1400], [1000, 1400]];
+        let mesh = cast(&buildings(&[(block, &[], 30.0, 20.0)]), [0.0, 10.0]);
+        assert!(!covered(&mesh, [1200.0, 1100.0]), "under the bridge is lit");
+        assert!(covered(&mesh, [1200.0, 1250.0]));
+        assert!(covered(&mesh, [1200.0, 1650.0]) && covered(&mesh, [1200.0, 1695.0]));
+        assert!(!covered(&mesh, [1200.0, 1705.0]));
+        // A courtyard (wound against its building) is shaded from its
+        // northern wall as far as the shadow reaches, and lit past that.
+        let outer: &[[i32; 2]] = &[[2000, 2000], [3000, 2000], [3000, 3000], [2000, 3000]];
+        let court: &[[i32; 2]] = &[[2200, 2200], [2200, 2800], [2800, 2800], [2800, 2200]];
+        let mesh = cast(&buildings(&[(outer, &[court], 10.0, 0.0)]), [0.0, 20.0]);
+        assert!(
+            covered(&mesh, [2500.0, 2300.0]),
+            "near the courtyard's north wall"
+        );
+        assert!(!covered(&mesh, [2500.0, 2450.0]), "the courtyard's south");
+        assert!(covered(&mesh, [2500.0, 3150.0]) && !covered(&mesh, [2500.0, 3250.0]));
     }
 
     #[test]

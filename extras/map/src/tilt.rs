@@ -21,13 +21,13 @@ use viso_render::scene3d::model::{
 };
 use viso_render::{Mesh, MeshVertex};
 
-use crate::build::{EXTENT, FeatureRef, key_index, polygons};
+use crate::build::{EXTENT, FeatureRef, feature_base, feature_height, key_index, polygons};
 use crate::camera::TILE_SIZE;
 use crate::geo::tile_square;
 use crate::mvt::{self, GeomType};
 use crate::raster::Around;
 use crate::source::TileId;
-use crate::style::{Paint, Properties, Style};
+use crate::style::{Paint, Style};
 use crate::tess::clip::{Square, clip_ring};
 use crate::tess::earcut::Earcut;
 
@@ -94,9 +94,14 @@ pub struct Raise<'a> {
 
 /// Model units per meter on the ground of `tile`.
 pub fn units_per_meter(tile: TileId) -> f32 {
+    units_per_meter_of(tile, SIDE) as f32
+}
+
+/// Units per meter on the ground of `tile`, `across` of them spanning it.
+pub fn units_per_meter_of(tile: TileId, across: f32) -> f64 {
     let (nw, side) = tile_square(tile);
     let middle = crate::geo::WorldPoint::new(nw.x + side / 2.0, nw.y + side / 2.0);
-    (f64::from(SIDE) / (side * middle.meters_per_unit())) as f32
+    f64::from(across) / (side * middle.meters_per_unit())
 }
 
 /// Distinct colors, each a pair of palette rows.
@@ -533,42 +538,6 @@ fn base(lattice: Option<&Lattice>, color: u32, part: &mut Part) {
             part.indices.extend([s, s + 1, s + 2, s, s + 2, s + 3]);
         }
     }
-}
-
-/// A numeric property, also when written as text ("12", "12.5 m").
-fn number(props: &dyn Properties, key: &str) -> Option<f32> {
-    let v = props.get(key)?;
-    let n = match v.as_f64() {
-        Some(n) => n,
-        None => {
-            let s = v.as_str()?.trim();
-            let end = s
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                .unwrap_or(s.len());
-            s[..end].parse::<f64>().ok()?
-        }
-    };
-    (n.is_finite() && n >= 0.0).then_some(n as f32)
-}
-
-/// How tall a feature says it is, in meters.
-fn feature_height(props: &dyn Properties) -> Option<f32> {
-    number(props, "height")
-        .or_else(|| number(props, "render_height"))
-        .or_else(|| {
-            number(props, "building:levels")
-                .or_else(|| number(props, "levels"))
-                .map(|n| n * 3.0)
-        })
-        .map(|h| h.min(1000.0))
-}
-
-/// How high a feature's base is, in meters.
-fn feature_base(props: &dyn Properties) -> f32 {
-    number(props, "min_height")
-        .or_else(|| number(props, "render_min_height"))
-        .unwrap_or(0.0)
-        .min(1000.0)
 }
 
 /// The tile's extrusion layers raised into `part`.
@@ -1044,7 +1013,7 @@ mod tests {
     use super::*;
     use crate::mvt::TileEncoder;
     use crate::raster::Dem;
-    use crate::style::{Color, Layer};
+    use crate::style::{Color, Layer, Properties};
 
     fn features() -> mvt::VectorTile {
         let mut t = TileEncoder::new();

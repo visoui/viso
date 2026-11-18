@@ -321,6 +321,8 @@ pub(crate) struct Frame<'a> {
     /// The image layers, whose tiles lie over the tiles drawn.
     pub rasters: &'a Rasters,
     pub me: &'a Weak<RefCell<Core>>,
+    /// The sun that lights the solids and casts their shadows, if any.
+    pub sun: Option<crate::sun::Sun>,
 }
 
 impl Tilted {
@@ -860,8 +862,9 @@ impl Tilted {
         built: &Rc<Built>,
         relief: Option<Under>,
     ) -> Stage {
-        let meshes_of = |d: &Option<viso_ui::Drawing>| -> Vec<viso_render::Mesh> {
+        let meshes_of = |d: &[Option<viso_ui::Drawing>]| -> Vec<viso_render::Mesh> {
             d.iter()
+                .flatten()
                 .flat_map(|d| d.primitives().iter())
                 .filter_map(|p| match p {
                     viso_render::Primitive::Mesh(m) => Some(m.clone()),
@@ -870,7 +873,8 @@ impl Tilted {
                 })
                 .collect()
         };
-        let (meshes, over) = (meshes_of(&built.drawing), meshes_of(&built.over));
+        let (under, over) = built.around_images(crate::load::Breaks::of(f.style));
+        let (meshes, over) = (meshes_of(under), meshes_of(over));
         let images = f
             .style
             .layers
@@ -1067,14 +1071,29 @@ impl Tilted {
             far: f32::INFINITY,
         };
         let air = Haze::of(bg, d, ps);
+        // Under a sun, the solids are lit from it and shadow one another,
+        // the shadows reaching as far as the ground is seen.
+        let sun = f.sun.filter(crate::sun::Sun::is_up);
+        let (direction, shadows) = match sun {
+            Some(sun) => {
+                let t = sun.toward();
+                let shadows = Shadows {
+                    strength: (sun.shadow.a * 2.0).clamp(0.0, 1.0),
+                    distance: (d * REACH) as f32,
+                    resolution: 2048,
+                };
+                (vec3(t[0] as f32, t[1] as f32, t[2] as f32), shadows)
+            }
+            None => (vec3(-0.45, 0.8, 0.4), Shadows::NONE),
+        };
         frame.lighting = Lighting {
-            direction: vec3(-0.45, 0.8, 0.4),
+            direction,
             intensity: 1.1,
             sky: [0.55, 0.57, 0.62],
             ground: [0.3, 0.3, 0.3],
             ambient: 0.9,
             reflections: 0.0,
-            shadows: Shadows::NONE,
+            shadows,
             occlusion: AmbientOcclusion::NONE,
             fog: air.color,
             fog_density: air.density as f32,

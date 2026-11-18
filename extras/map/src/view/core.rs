@@ -32,12 +32,13 @@ use super::weather::Weather;
 use crate::camera::{Camera, Limits, MAX_PITCH, Motion, Padding, TILE_SIZE, View};
 use crate::geo::LngLat;
 use crate::geojson::DataLayer;
-use crate::load::{Built, Data, Input, Recipe, build_off_loop};
+use crate::load::{Breaks, Built, Data, Input, Recipe, build_off_loop};
 use crate::mvt::VectorTile;
 use crate::pyramid::{BuildKey, Plan, Pyramid, Slot, covering};
 use crate::query::{QueriedFeature, query_tile};
 use crate::source::{TileId, TileSource};
 use crate::style::Style;
+use crate::sun::Sun;
 
 /// How far (band points) the camera strays from the tiles' anchor before
 /// the anchor follows.
@@ -124,7 +125,8 @@ struct Request {
 struct TileNode {
     slot: Slot,
     built: Ready,
-    nodes: [Option<NodeId>; 2],
+    /// Its three parts' nodes and its shadows'.
+    nodes: [Option<NodeId>; 4],
     fresh: bool,
 }
 
@@ -169,9 +171,12 @@ pub(crate) enum Told {
 pub(crate) struct CoreNodes {
     pub labels: NodeId,
     pub camera: NodeId,
-    pub tiles: NodeId,
+    /// The parents of the tiles' three parts, the image layers' and the
+    /// shadows', in the camera node's paint order for a style whose images
+    /// come first.
+    pub parts: [NodeId; 3],
     pub rasters: NodeId,
-    pub over: NodeId,
+    pub shadows: NodeId,
     pub radar: NodeId,
     pub weather: NodeId,
     pub shapes: NodeId,
@@ -183,10 +188,17 @@ pub(crate) struct CoreNodes {
 pub(crate) struct Core {
     pub root: NodeId,
     pub camera_node: NodeId,
-    /// The tiles' parents under the camera node: beneath and over the
-    /// image layers.
-    tiles_node: NodeId,
-    over_node: NodeId,
+    /// The parents under the camera node of the tiles' parts, and of their
+    /// shadows: a layer drawn at the shadows' opacity.
+    part_nodes: [NodeId; 3],
+    rasters_node: NodeId,
+    shadows_node: NodeId,
+    /// Where the style's layers break into the tiles' parts, as the camera
+    /// node's children are ordered.
+    breaks: Option<Breaks>,
+    /// The sun the tiles are built under, and the one asked for.
+    pub sun: Option<Sun>,
+    shadow_opacity: Option<f32>,
     pub overlays: Overlays,
     pub labels: Labels,
     pub rasters: Rasters,
@@ -267,8 +279,12 @@ impl Core {
             RefCell::new(Core {
                 root,
                 camera_node: nodes.camera,
-                tiles_node: nodes.tiles,
-                over_node: nodes.over,
+                part_nodes: nodes.parts,
+                rasters_node: nodes.rasters,
+                shadows_node: nodes.shadows,
+                breaks: None,
+                sun: None,
+                shadow_opacity: None,
                 overlays: Overlays::new(nodes.shapes, nodes.accuracy, nodes.overlay, nodes.labels),
                 labels: Labels::new(nodes.labels),
                 rasters: Rasters::new(nodes.rasters, nodes.radar),
@@ -544,6 +560,72 @@ impl Core {
         }
     }
 
+    /// Casts the buildings' shadows under `sun`, or none: the tiles are
+    /// built again when the shadows it casts differ by more than a little.
+    pub fn set_sun(&mut self, sun: Option<Sun>) {
+        let key = |s: &Option<Sun>| {
+            s.filter(Sun::is_up).map(|s| {
+                (
+                    (s.azimuth * 2.0).round() as i32,
+                    (s.altitude * 4.0).round() as i32,
+                    s.shadow,
+                )
+            })
+        };
+        let rebuild = key(&self.sun) != key(&sun);
+        self.sun = sun;
+        if rebuild {
+            self.recipe = None;
+            self.style_rev += 1;
+            self.dirty_tiles = true;
+        }
+    }
+
+    /// Orders the camera node's children for the style's breaks, and lays
+    /// the shadows' layer at their opacity.
+    fn arrange(&mut self, s: &mut StructureCx<'_>) {
+        let breaks = Breaks::of(&self.style);
+        if self.breaks != Some(breaks) {
+            self.breaks = Some(breaks);
+            let (a, b) = if breaks.images_first() {
+                (self.rasters_node, self.shadows_node)
+            } else {
+                (self.shadows_node, self.rasters_node)
+            };
+            let [p0, p1, p2] = self.part_nodes;
+            let order = [p0, a, p1, b, p2];
+            let in_order = {
+                let mut children = s.store.arena().children(self.camera_node);
+                order.iter().all(|&n| children.next() == Some(n))
+            };
+            if !in_order {
+                let rest = s
+                    .store
+                    .arena()
+                    .children(self.camera_node)
+                    .find(|c| !order.contains(c));
+                for &n in &order {
+                    s.store.arena_detach(n);
+                }
+                for &n in &order {
+                    s.store.arena_insert_before(self.camera_node, n, rest);
+                }
+                s.store.mark_dirty(
+                    self.camera_node,
+                    DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+                );
+            }
+        }
+        let opacity = self
+            .sun
+            .filter(Sun::is_up)
+            .map_or(0.0, |sun| sun.shadow.a.clamp(0.0, 1.0));
+        if self.shadow_opacity != Some(opacity) {
+            self.shadow_opacity = Some(opacity);
+            s.store.set_opacity(self.shadows_node, opacity);
+        }
+    }
+
     /// What tiles build with now.
     fn recipe(&mut self) -> Arc<Recipe> {
         Arc::clone(self.recipe.get_or_insert_with(|| {
@@ -551,6 +633,7 @@ impl Core {
                 style: Arc::clone(&self.style),
                 data: Arc::clone(&self.data),
                 languages: self.languages.clone(),
+                sun: self.sun.filter(Sun::is_up),
             })
         }))
     }
@@ -762,6 +845,7 @@ impl Core {
             self.place_tiles(s, &plan.draw, band, rebase);
             self.plan = plan;
         }
+        self.arrange(s);
         self.weather.apply(s, &self.view, &mut self.rasters);
         self.rasters.apply(
             s,
@@ -798,6 +882,7 @@ impl Core {
                 sources: self.rasters.sources(),
                 rasters: &self.rasters,
                 me: &self.me,
+                sun: self.sun,
             };
             let revision = self.overlays.revision;
             self.tilted
@@ -894,11 +979,7 @@ impl Core {
         }
         self.shown.clear();
         for &slot in draw {
-            if self
-                .pyramid
-                .ready(slot.tile)
-                .is_some_and(|b| b.drawing.is_some() || b.over.is_some())
-            {
+            if self.pyramid.ready(slot.tile).is_some_and(|b| b.draws()) {
                 self.shown.push(slot);
             }
         }
@@ -910,7 +991,8 @@ impl Core {
                         .ready(s.tile)
                         .is_some_and(|b| Rc::ptr_eq(b, &t.built))
             });
-        let parents = [self.tiles_node, self.over_node];
+        let [p0, p1, p2] = self.part_nodes;
+        let parents = [p0, p1, p2, self.shadows_node];
         if !same_set {
             // Free what is no longer drawn; keep and reorder the rest.
             let mut kept: Vec<TileNode> = Vec::with_capacity(self.shown.len());
@@ -918,13 +1000,14 @@ impl Core {
             let side = TILE_SIZE as f32;
             for &slot in &self.shown {
                 let built = Rc::clone(self.pyramid.ready(slot.tile).expect("ready"));
-                let parts = [built.drawing.clone(), built.over.clone()];
+                let [a, b, c] = built.parts.clone();
+                let parts = [a, b, c, built.shadows.clone()];
                 let mut t = match old.iter().position(|t| t.slot == slot) {
                     Some(i) => old.swap_remove(i),
                     None => TileNode {
                         slot,
                         built: Rc::clone(&built),
-                        nodes: [None, None],
+                        nodes: [None; 4],
                         fresh: true,
                     },
                 };

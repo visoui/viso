@@ -23,6 +23,7 @@ pub mod query;
 pub mod raster;
 pub mod source;
 pub mod style;
+pub mod sun;
 pub mod tess;
 pub mod tilt;
 pub mod view;
@@ -39,6 +40,7 @@ pub use source::{
     Completer, MemorySource, Reply, ServiceError, ServiceResult, TileId, TileReply, TileSource,
     reply,
 };
+pub use sun::Sun;
 pub use view::{
     BentLabel, CameraCells, Cluster, ClusterContent, MapHandle, MapPoint, MapTiles, MapView,
     Marker, MarkerContent, MarkerHandler, PlaceHandler, PlacedGlyph, RadarTimeline, ShapeId,

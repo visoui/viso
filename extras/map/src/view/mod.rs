@@ -59,6 +59,7 @@ use crate::query::QueriedFeature;
 use crate::raster::RasterSource;
 use crate::source::TileSource;
 use crate::style::{Style, builtin};
+use crate::sun::Sun;
 use crate::weather::{Radar, RadarCells, Wind};
 
 /// How far one key press pans, in points.
@@ -369,6 +370,14 @@ impl MapHandle {
     pub fn set_wind(self, w: &mut dyn StateWriter, wind: Option<Wind>) {
         if let Some(parts) = w.control::<MapParts>(self.0) {
             parts.set_wind(w, wind);
+        }
+    }
+
+    /// Casts the buildings' shadows under `sun` (and, tilted, lights them
+    /// by it), or none with `None`.
+    pub fn set_sun(self, w: &mut dyn StateWriter, sun: Option<Sun>) {
+        if let Some(parts) = w.control::<MapParts>(self.0) {
+            parts.set_sun(w, sun);
         }
     }
 
@@ -688,6 +697,11 @@ impl MapParts {
         self.with(w, |c| c.weather.set_wind(wind));
     }
 
+    /// Casts the buildings' shadows under `sun`, or none.
+    pub fn set_sun(&self, w: &mut dyn StateWriter, sun: Option<Sun>) {
+        self.with(w, |c| c.set_sun(sun));
+    }
+
     /// What the view holds now: the vector tiles it draws, in paint order,
     /// the image tiles it draws, the requests in flight and the builds it
     /// started.
@@ -756,6 +770,7 @@ pub struct MapView {
     radar_cells: Option<RadarCells>,
     radar_playing: bool,
     wind: Option<Wind>,
+    sun: Option<Sun>,
 }
 
 /// A map view of `source`, filling its parent, over the whole world in the
@@ -788,6 +803,7 @@ pub fn map_view(source: impl TileSource) -> MapView {
         radar_cells: None,
         radar_playing: true,
         wind: None,
+        sun: None,
     }
 }
 
@@ -967,6 +983,14 @@ impl MapView {
         self
     }
 
+    /// Casts the buildings' shadows under `sun`, drawn under the buildings
+    /// over the ground; a tilted view lights its solids by it and shadows
+    /// them too.
+    pub fn sun(mut self, sun: Sun) -> Self {
+        self.sun = Some(sun);
+        self
+    }
+
     /// Shows labels' icons from `icons`.
     pub fn icons(mut self, icons: IconSet) -> Self {
         self.icons = Some(Rc::new(icons));
@@ -1067,14 +1091,9 @@ impl Component for MapView {
                     ..StackStyle::default()
                 };
                 camera_node = Some(cx.stack(sizeless(), |cx| {
-                    parts = Some([
-                        cx.stack(sizeless(), |_| {}).id(),
-                        cx.stack(sizeless(), |_| {}).id(),
-                        cx.stack(sizeless(), |_| {}).id(),
-                        cx.stack(sizeless(), |_| {}).id(),
-                        cx.stack(sizeless(), |_| {}).id(),
-                        cx.stack(sizeless(), |_| {}).id(),
-                    ]);
+                    parts = Some(std::array::from_fn::<_, 8, _>(|_| {
+                        cx.stack(sizeless(), |_| {}).id()
+                    }));
                 }));
                 overlay = Some(cx.stack(
                     StackStyle {
@@ -1094,13 +1113,13 @@ impl Component for MapView {
         let nodes = CoreNodes {
             labels: labels_node.expect("built"),
             camera: camera_node.id(),
-            tiles: parts[0],
+            parts: [parts[0], parts[2], parts[4]],
             rasters: parts[1],
-            over: parts[2],
-            radar: parts[3],
+            shadows: parts[3],
+            radar: parts[5],
             weather: weather_node.expect("built"),
-            shapes: parts[4],
-            accuracy: parts[5],
+            shapes: parts[6],
+            accuracy: parts[7],
             overlay: overlay.id(),
         };
         cx.clip(root, true);
@@ -1157,6 +1176,7 @@ impl Component for MapView {
                 );
             }
             c.weather.set_wind(self.wind.clone());
+            c.set_sun(self.sun);
         }
         cx.semantics(root, core.borrow().semantics());
         if let Some(bound) = self.handle {

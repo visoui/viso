@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use viso_services::{Reply, ServiceError, reply};
 use viso_ui::{Drawing, Vec2};
 
-use crate::build::{BuildParams, EXTENT, TileMesh, build_layers_in};
+use crate::build::{BuildParams, EXTENT, TileMesh, build_layers_in, shadows};
 use crate::camera::TILE_SIZE;
 use crate::geojson::DataLayer;
 use crate::label::{TileLabel, extract};
@@ -21,23 +21,87 @@ use crate::mvt::{self, VectorTile};
 use crate::pyramid::BuildKey;
 use crate::source::TileId;
 use crate::style::{Paint, Style};
+use crate::sun::Sun;
 use crate::tess::MeshBuilder;
+use crate::tilt::units_per_meter_of;
 
 /// A built tile: what it decoded to, kept to rebuild it and to answer
-/// queries, and its drawing, `None` when it draws nothing.
+/// queries, and its drawing in parts, each `None` when it draws nothing.
 #[derive(Debug)]
 pub struct Built {
     pub tile: Arc<VectorTile>,
     /// The app's data layers' parts in the tile.
     pub data: Vec<mvt::Layer>,
-    pub drawing: Option<Drawing>,
-    /// What it draws over the style's image layers.
-    pub over: Option<Drawing>,
+    /// The style's layers in three runs, cut where its image layers start
+    /// and where its extrusion layers start ([`Breaks`]).
+    pub parts: [Option<Drawing>; 3],
+    /// The shadows its solids cast, under the sun of the build.
+    pub shadows: Option<Drawing>,
     /// The labels it offers, in the order they place.
     pub labels: Vec<TileLabel>,
     /// What it holds: its mesh and, roughly, its decoded features.
     pub bytes: usize,
     pub key: BuildKey,
+}
+
+impl Built {
+    /// Whether it draws anything.
+    pub fn draws(&self) -> bool {
+        self.parts.iter().any(Option::is_some) || self.shadows.is_some()
+    }
+
+    /// The parts drawn beneath the style's image layers and those over
+    /// them, in paint order, by `breaks`.
+    pub fn around_images(&self, breaks: Breaks) -> (&[Option<Drawing>], &[Option<Drawing>]) {
+        self.parts.split_at(breaks.images_after())
+    }
+}
+
+/// Where a style's layers break into a tile's parts: before its first
+/// image layer, whose images draw between the parts, and before its first
+/// extrusion layer, where the shadows draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Breaks {
+    pub images: usize,
+    pub solids: usize,
+    pub layers: usize,
+}
+
+impl Breaks {
+    /// The breaks of `style`.
+    pub fn of(style: &Style) -> Self {
+        let layers = style.layers.len();
+        let first = |f: &dyn Fn(&Paint) -> bool| {
+            style
+                .layers
+                .iter()
+                .position(|l| f(&l.paint))
+                .unwrap_or(layers)
+        };
+        Self {
+            images: first(&|p| matches!(p, Paint::Raster { .. } | Paint::Hillshade { .. })),
+            solids: first(&|p| matches!(p, Paint::Extrusion { .. })),
+            layers,
+        }
+    }
+
+    /// Whether the images draw after the first part, the shadows after the
+    /// second; else the shadows after the first, the images after the
+    /// second.
+    pub fn images_first(self) -> bool {
+        self.images <= self.solids
+    }
+
+    /// How many parts draw beneath the images.
+    pub fn images_after(self) -> usize {
+        if self.images_first() { 1 } else { 2 }
+    }
+
+    /// The style layers of each part.
+    pub fn ranges(self) -> [std::ops::Range<usize>; 3] {
+        let (a, b) = (self.images.min(self.solids), self.images.max(self.solids));
+        [0..a, a..b, b..self.layers]
+    }
 }
 
 /// What a build starts from.
@@ -70,6 +134,8 @@ pub struct Recipe {
     /// The languages names are picked in, each followed by its primary
     /// subtag.
     pub languages: Vec<String>,
+    /// The sun the solids cast their shadows under, if any.
+    pub sun: Option<Sun>,
 }
 
 impl Recipe {
@@ -79,6 +145,7 @@ impl Recipe {
             style: Arc::new(style),
             data: Arc::new([]),
             languages: Vec::new(),
+            sun: None,
         }
     }
 }
@@ -108,19 +175,21 @@ pub fn build_now(
     };
     let data: Vec<mvt::Layer> = recipe.data.iter().filter_map(|d| d.slice(tile)).collect();
     let layers: Vec<&mvt::Layer> = decoded.layers.iter().chain(&data).collect();
-    // The style's layers before its first image layer draw beneath the
-    // images, the rest over them.
-    let split = style
-        .layers
-        .iter()
-        .position(|l| matches!(l.paint, Paint::Raster { .. } | Paint::Hillshade { .. }))
-        .unwrap_or(style.layers.len());
-    let (mesh, over) = SCRATCH.with(|b| {
+    let breaks = Breaks::of(style);
+    let cast = recipe.sun.and_then(|sun| sun.cast()).map(|c| {
+        let k = units_per_meter_of(tile, EXTENT);
+        [(c[0] * k) as f32, (c[1] * k) as f32]
+    });
+    let (parts, shadows) = SCRATCH.with(|b| {
         let b = &mut b.borrow_mut();
-        let under = build_layers_in(&layers, &params, 0..split, b);
-        let over = (split < style.layers.len())
-            .then(|| build_layers_in(&layers, &params, split..usize::MAX, b));
-        (under, over)
+        let parts = breaks
+            .ranges()
+            .map(|r| (!r.is_empty()).then(|| build_layers_in(&layers, &params, r, b)));
+        let shadows = cast.zip(recipe.sun).map(|(cast, sun)| {
+            let c = sun.shadow.linear(1.0);
+            shadows(&layers, &params, cast, [c[0], c[1], c[2]], b)
+        });
+        (parts, shadows)
     });
     let mut labels = Vec::new();
     extract(
@@ -131,21 +200,21 @@ pub fn build_now(
         &recipe.languages,
         &mut labels,
     );
-    let bytes = mesh.bytes()
-        + over.as_ref().map_or(0, TileMesh::bytes)
+    let bytes = parts.iter().flatten().map(TileMesh::bytes).sum::<usize>()
+        + shadows.as_ref().map_or(0, TileMesh::bytes)
         + decoded_bytes(&decoded).max(raw * 2)
         + data.iter().map(layer_bytes).sum::<usize>()
         + labels.len() * (std::mem::size_of::<TileLabel>() + 16);
     let drawing_of = |mesh: TileMesh| {
         (!mesh.is_empty()).then(|| Drawing::new(mesh.parts, Vec2::new(EXTENT, EXTENT)))
     };
-    let drawing = drawing_of(mesh);
-    let over = over.and_then(drawing_of);
+    let parts = parts.map(|p| p.and_then(drawing_of));
+    let shadows = shadows.and_then(drawing_of);
     Ok(Built {
         tile: decoded,
         data,
-        drawing,
-        over,
+        parts,
+        shadows,
         labels,
         bytes,
         key,
@@ -217,7 +286,7 @@ mod tests {
         let tile = TileId::new(3, 1, 1);
         let key = BuildKey { style: 1, band: 3 };
         let built = build_now(Input::Bytes(bytes()), tile, &style, key).unwrap();
-        let drawing = built.drawing.as_ref().unwrap();
+        let drawing = built.parts[0].as_ref().unwrap();
         assert_eq!(drawing.primitives().len(), 1);
         assert_eq!(drawing.extent(), Vec2::new(EXTENT, EXTENT));
         assert!(built.bytes > 0);
@@ -225,10 +294,9 @@ mod tests {
         assert!(Arc::ptr_eq(&again.tile, &built.tile));
         let empty = Recipe::of(Style::new("t", Color::WHITE));
         assert!(
-            build_now(Input::Decoded(built.tile), tile, &empty, key)
+            !build_now(Input::Decoded(built.tile), tile, &empty, key)
                 .unwrap()
-                .drawing
-                .is_none()
+                .draws()
         );
         assert!(build_now(Input::Bytes(vec![0xff, 3]), tile, &style, key).is_err());
     }
@@ -263,7 +331,7 @@ mod tests {
             }
             std::thread::yield_now();
         };
-        assert!(result.unwrap().drawing.is_some());
+        assert!(result.unwrap().draws());
         if viso_ui::work::threads() == 0 {
             let (mut answer, stop) = build_off_loop(Input::Bytes(bytes()), tile, style, key);
             stop.store(true, Ordering::Relaxed);
