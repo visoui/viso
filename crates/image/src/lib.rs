@@ -26,6 +26,7 @@ pub mod resample;
 pub mod snapshot;
 pub mod texture;
 pub mod vector;
+mod zstd;
 
 pub use animation::{Animation, Frame, Loops, is_animated};
 pub use encode::jpeg::{JpegError, JpegOptions, PixelLayout, Subsampling, encode_jpeg};
