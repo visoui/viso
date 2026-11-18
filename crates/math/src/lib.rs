@@ -54,7 +54,8 @@ mod vec;
 pub use batch::{point_bounds, segment_lengths};
 pub use color::{
     DisplayP3, ExtendMode, ExtendedLinear, InterpolationSpace, LinearPremul, LinearSrgb,
-    LinearStraight, Srgb, linear_to_srgb, srgb_to_linear,
+    LinearStraight, Srgb, linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb,
+    srgb_to_linear,
 };
 pub use coverage::{Coverage, composite};
 pub use easing::{CubicBezier, Curve, Easing};

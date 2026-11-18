@@ -175,6 +175,48 @@ pub fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
+/// A cube root that keeps the sign, for the out-of-gamut channels extended
+/// linear colors carry.
+#[inline]
+fn signed_cbrt(c: f32) -> f32 {
+    if c < 0.0 {
+        -powf(-c, 1.0 / 3.0)
+    } else {
+        powf(c, 1.0 / 3.0)
+    }
+}
+
+/// Linear-light sRGB `[r, g, b]` to OkLab `[L, a, b]`: the perceptual space
+/// whose straight lines are even in lightness and hue.
+#[allow(clippy::excessive_precision)]
+pub fn linear_srgb_to_oklab(rgb: [f32; 3]) -> [f32; 3] {
+    let [r, g, b] = rgb;
+    let l = signed_cbrt(0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b);
+    let m = signed_cbrt(0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b);
+    let s = signed_cbrt(0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b);
+    [
+        0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+    ]
+}
+
+/// The inverse of [`linear_srgb_to_oklab`]: OkLab `[L, a, b]` to linear-light
+/// sRGB, unclamped.
+#[allow(clippy::excessive_precision)]
+pub fn oklab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3] {
+    let [lightness, a, b] = lab;
+    let cube = |c: f32| c * c * c;
+    let l = cube(lightness + 0.396_337_777_4 * a + 0.215_803_757_3 * b);
+    let m = cube(lightness - 0.105_561_345_8 * a - 0.063_854_172_8 * b);
+    let s = cube(lightness - 0.089_484_177_5 * a - 1.291_485_548_0 * b);
+    [
+        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
+    ]
+}
+
 /// A gamma-encoded sRGB color (the default author/asset space). Components are
 /// `[0, 1]`; alpha is linear (not gamma-encoded), per the sRGB convention.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -352,8 +394,9 @@ pub enum InterpolationSpace {
     /// then decode each interpolated texel back to linear for storage. Matches
     /// the "web" gradient look.
     Srgb,
-    /// Interpolate in the perceptual OkLab space. Reserved, not implemented:
-    /// constructing a gradient with this space is rejected at bake time.
+    /// Interpolate in the perceptual OkLab space ([`linear_srgb_to_oklab`]):
+    /// even lightness along the ramp, and no grey dip between complementary
+    /// hues.
     OkLab,
 }
 
@@ -375,6 +418,29 @@ pub enum ExtendMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oklab_holds_the_reference_values_and_comes_back() {
+        let near =
+            |x: [f32; 3], y: [f32; 3], eps: f32| x.iter().zip(&y).all(|(a, b)| (a - b).abs() < eps);
+        // White is lightness 1 without hue; pure red as its definition gives.
+        assert!(near(linear_srgb_to_oklab([1.0; 3]), [1.0, 0.0, 0.0], 1e-4));
+        assert!(near(
+            linear_srgb_to_oklab([1.0, 0.0, 0.0]),
+            [0.627_955, 0.224_863, 0.125_846],
+            1e-4
+        ));
+        assert_eq!(linear_srgb_to_oklab([0.0; 3]), [0.0; 3]);
+        for rgb in [
+            [0.2, 0.5, 0.9],
+            [1.0, 0.0, 1.0],
+            [0.01, 0.0, 0.3],
+            [-0.1, 0.4, 1.2],
+        ] {
+            let back = oklab_to_linear_srgb(linear_srgb_to_oklab(rgb));
+            assert!(near(back, rgb, 1e-4), "{rgb:?} came back {back:?}");
+        }
+    }
 
     #[inline]
     fn close(a: f32, b: f32) -> bool {

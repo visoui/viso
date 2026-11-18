@@ -24,7 +24,10 @@
 use std::collections::HashMap;
 
 use viso_gpu::{ColorDomain, TextureFormat, TextureId, f32_to_f16, srgb};
-use viso_math::{ExtendMode, InterpolationSpace, LinearStraight, linear_to_srgb, srgb_to_linear};
+use viso_math::{
+    ExtendMode, InterpolationSpace, LinearStraight, linear_srgb_to_oklab, linear_to_srgb,
+    oklab_to_linear_srgb, srgb_to_linear,
+};
 
 use crate::primitive::GradientStop;
 
@@ -365,9 +368,7 @@ fn eval_stops(stops: &[(u32, [u32; 4])], t: f32, interp: InterpolationSpace) -> 
 }
 
 /// Interpolate two straight-linear colors by `f ∈ [0, 1]` in `interp` space,
-/// returning straight linear. Alpha is always linear. `OkLab` is reserved and
-/// panics: constructing a gradient with it is rejected before a bake reaches
-/// here.
+/// returning straight linear. Alpha is always linear.
 fn lerp_color(
     a: LinearStraight,
     b: LinearStraight,
@@ -393,7 +394,13 @@ fn lerp_color(
             LinearStraight::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), alpha)
         }
         InterpolationSpace::OkLab => {
-            panic!("OkLab gradient interpolation is reserved and not implemented (D2.1)")
+            let (x, y) = (
+                linear_srgb_to_oklab([a.r, a.g, a.b]),
+                linear_srgb_to_oklab([b.r, b.g, b.b]),
+            );
+            let mix = |i: usize| x[i] * g + y[i] * f;
+            let [r, gr, bl] = oklab_to_linear_srgb([mix(0), mix(1), mix(2)]);
+            LinearStraight::new(r, gr, bl, alpha)
         }
     }
 }
@@ -559,6 +566,32 @@ mod tests {
         assert!((px[0] as i32 - 188).abs() <= 2, "r={}", px[0]);
         assert!((px[2] as i32 - 188).abs() <= 2, "b={}", px[2]);
         assert_eq!(px[3], 255);
+    }
+
+    #[test]
+    fn an_oklab_ramp_is_even_in_lightness() {
+        // Blue to yellow: a linear-light lerp dips into grey at the middle;
+        // OkLab keeps the lightness halfway between the ends.
+        let stops = vec![stop(0.0, 0.0, 0.0, 1.0, 1.0), stop(1.0, 1.0, 1.0, 0.0, 1.0)];
+        let ramp = LutKey::new(&stops, InterpolationSpace::OkLab, ExtendMode::Clamp);
+        let lightness = |c: LinearStraight| linear_srgb_to_oklab([c.r, c.g, c.b])[0];
+        let (blue, yellow) = (lightness(ramp.sample(0.0)), lightness(ramp.sample(1.0)));
+        for i in 1..8 {
+            let t = i as f32 / 8.0;
+            let want = blue + (yellow - blue) * t;
+            let got = lightness(ramp.sample(t));
+            assert!((got - want).abs() < 1e-3, "at {t}: {got} for {want}");
+        }
+        let mid = ramp.sample(0.5);
+        let grey = |c: LinearStraight| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+        let linear = LutKey::new(&stops, InterpolationSpace::LinearRgb, ExtendMode::Clamp);
+        assert!(
+            grey(mid) > grey(linear.sample(0.5)) + 0.1,
+            "{mid:?} keeps its hue"
+        );
+        // It bakes like any other space.
+        let mut atlas = GradientLutAtlas::new(1, TextureId::new(0), TextureFormat::Rgba8Unorm);
+        assert!(matches!(atlas.alloc(ramp), LutAlloc::Row { .. }));
     }
 
     #[test]
