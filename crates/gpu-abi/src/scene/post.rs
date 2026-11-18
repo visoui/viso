@@ -7,8 +7,8 @@
 
 use super::screen::{unproject, view_depth};
 use super::{
-    DofUniforms, FrameUniforms, PostUniforms, SceneTextures, TaaUniforms, ToneCurve, read_motion,
-    tone_curve, tonemap,
+    DofUniforms, FrameUniforms, OutlineUniforms, PostUniforms, SceneTextures, TaaUniforms,
+    ToneCurve, read_motion, tone_curve, tonemap,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -520,6 +520,52 @@ pub fn shade_dof(
     ]
 }
 
+/// The outline pass at clip-space `ndc`: the picture (texture slot 7)
+/// drawn over in the line's color where the view's depth (slot 6) about
+/// the pixel, a line's reach away across and down, says an edge is near.
+/// A silhouette where a neighbour is farther by more than its share of the
+/// pixel's depth, so the line lies on the nearer surface; a crease where
+/// the depth bends by more than its share, the clip depth being affine
+/// across a plane on the target, so a flat surface never creases however
+/// it is turned, and no nearer surface beside it by more than the
+/// silhouette's share, whose line that is. Each is soft over twice its
+/// threshold; where nothing was drawn there is no line.
+pub fn shade_outline(o: &OutlineUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let b = [o.texel[2], o.texel[3]];
+    let c = tap(tex, 7, uv, b);
+    let z = view_depth(tex, uv);
+    if z <= 0.0 {
+        return c;
+    }
+    let w = o.params[0];
+    let at = |x: f32, y: f32| {
+        let p = [
+            (uv[0] + x * w * o.texel[0]).clamp(0.0, b[0]),
+            (uv[1] + y * w * o.texel[1]).clamp(0.0, b[1]),
+        ];
+        view_depth(tex, p)
+    };
+    let (l, r, u, d) = (at(-1.0, 0.0), at(1.0, 0.0), at(0.0, -1.0), at(0.0, 1.0));
+    // Nearer is larger: the farthest neighbour's step back, of the depth.
+    let back = (z - l.min(r).min(u).min(d)) / z;
+    let threshold = o.params[1].max(0.000001);
+    let mut edge = smoothstep(threshold, threshold * 2.0, back);
+    // A crease of this surface, not the silhouette of a nearer one.
+    let ahead = (l.max(r).max(u).max(d) - z) / z;
+    if o.params[2] > 0.0 && ahead <= threshold {
+        let bend = (l + r - 2.0 * z).abs().max((u + d - 2.0 * z).abs()) / z;
+        edge = edge.max(smoothstep(o.params[2], o.params[2] * 2.0, bend));
+    }
+    let a = o.color[3] * edge;
+    [
+        c[0] * (1.0 - a) + o.color[0] * edge,
+        c[1] * (1.0 - a) + o.color[1] * edge,
+        c[2] * (1.0 - a) + o.color[2] * edge,
+        c[3] * (1.0 - a) + a,
+    ]
+}
+
 /// The clip-space coordinate of target coordinate `uv`.
 #[inline]
 fn ndc_of(uv: [f32; 2]) -> [f32; 2] {
@@ -892,5 +938,83 @@ mod tests {
         assert!((out[0] - 0.5).abs() < 1e-6 && out[3] == 1.0, "{out:?}");
         let out = shade_dof(&frame, &u, [0.0; 2], &Both(30.0, 0.5));
         assert!((out[0] - 0.75).abs() < 1e-6, "{out:?}");
+    }
+
+    /// A view's depth in slot 6 of a floor at `floor` with a box at `near`
+    /// over the middle third across, its edges `step` texels of 64 apart;
+    /// the picture grey.
+    struct Stage {
+        floor: f32,
+        near: f32,
+        tilt: f32,
+    }
+
+    impl SceneTextures for Stage {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            match slot {
+                7 => [0.5, 0.5, 0.5, 1.0],
+                _ => {
+                    let on_box = (1.0 / 3.0..2.0 / 3.0).contains(&uv[0]);
+                    let z = if on_box {
+                        self.near
+                    } else {
+                        // A turned plane: affine across the target.
+                        self.floor + self.tilt * (uv[0] + 2.0 * uv[1])
+                    };
+                    crate::scene::pack_depth(1.0 - z)
+                }
+            }
+        }
+    }
+
+    fn lines(width: f32, crease: f32) -> OutlineUniforms {
+        OutlineUniforms {
+            texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
+            params: [width, 0.05, crease, 0.0],
+            color: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn an_outline_lies_on_the_near_side_of_a_silhouette_and_never_on_a_plane() {
+        let stage = Stage {
+            floor: 0.1,
+            near: 0.4,
+            tilt: 0.05,
+        };
+        let u = lines(1.5, 0.02);
+        let x = |px: f32| (px + 0.5) / 64.0 * 2.0 - 1.0;
+        // Just inside the box's left edge (texel 21.3): black.
+        assert_eq!(shade_outline(&u, [x(22.0), 0.0], &stage)[0], 0.0);
+        // Just outside it, on the farther floor: none.
+        assert_eq!(shade_outline(&u, [x(20.0), 0.0], &stage)[0], 0.5);
+        // The middle of the box, and the turned floor away from it: none.
+        assert_eq!(shade_outline(&u, [x(32.0), 0.0], &stage)[0], 0.5);
+        assert_eq!(shade_outline(&u, [x(8.0), 0.3], &stage)[0], 0.5);
+        // Where nothing was drawn, none.
+        let sky = Stage {
+            floor: 0.0,
+            near: 0.0,
+            tilt: 0.0,
+        };
+        assert_eq!(shade_outline(&u, [x(22.0), 0.0], &sky)[0], 0.5);
+    }
+
+    #[test]
+    fn a_crease_outlines_where_the_depth_bends() {
+        // A ridge: the depth rising to the middle and falling past it.
+        struct Ridge;
+        impl SceneTextures for Ridge {
+            fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                match slot {
+                    7 => [1.0; 4],
+                    _ => crate::scene::pack_depth(1.0 - (0.5 - (uv[0] - 0.5).abs() * 0.6)),
+                }
+            }
+        }
+        let ridge = [0.5 / 64.0 * 2.0, 0.0];
+        assert_eq!(shade_outline(&lines(1.0, 0.0), ridge, &Ridge)[0], 1.0);
+        assert!(shade_outline(&lines(1.0, 0.01), ridge, &Ridge)[0] < 0.1);
+        assert_eq!(shade_outline(&lines(1.0, 0.01), [0.5, 0.0], &Ridge)[0], 1.0);
     }
 }

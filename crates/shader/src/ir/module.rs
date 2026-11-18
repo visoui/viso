@@ -1738,6 +1738,42 @@ static SCENE_DOF_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["near_samp", "linear_samp", "point_samp"],
 };
 
+/// The outline pass's uniform block, `outline`:
+/// `viso_gpu_abi::scene::OutlineUniforms`.
+const SCENE_OUTLINE: IrBlock = IrBlock {
+    name: "outline",
+    struct_name: "OutlineBlock",
+    fields: &[
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("color", IrType::F32X4),
+    ],
+};
+
+/// The outline pass's resources past the frame's: its block, the view's
+/// depth in slot 6 through the nearest sampler and the picture in slot 7
+/// through the linear one.
+static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_OUTLINE],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        unread("unread5"),
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["unread_samp0", "linear_samp", "point_samp"],
+};
+
 /// The motion pass's uniform block, `mvec`:
 /// `viso_gpu_abi::scene::MotionUniforms`, its matrix as four columns.
 const SCENE_MOTION: IrBlock = IrBlock {
@@ -2076,6 +2112,19 @@ pub fn scene_dof_gather_ir() -> ShaderIr {
     )
 }
 
+/// The outline pass (`viso_gpu_abi::scene::SceneProgram::Outline`), as
+/// `viso_gpu_abi::scene::shade_outline` computes it.
+pub fn scene_outline_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_OUTLINE_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_AO_HELPERS,
+        SCENE_OUTLINE_FRAGMENT_BODY,
+    )
+}
+
 /// The scene's last pass (`viso_gpu_abi::scene::SceneProgram::Post`):
 /// FXAA and the bloom, as `viso_gpu_abi::scene::shade_post` computes them.
 pub fn scene_post_ir() -> ShaderIr {
@@ -2214,7 +2263,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 23] {
+pub fn scene_program_irs() -> [ShaderIr; 24] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2239,6 +2288,7 @@ pub fn scene_program_irs() -> [ShaderIr; 23] {
         scene_dof_ir(),
         scene_dof_down_ir(),
         scene_dof_gather_ir(),
+        scene_outline_ir(),
     ]
 }
 
@@ -4562,6 +4612,37 @@ if (abs(guide - own) >= 0.02) {
 // covers it.
 float w = max(ramp(blur - 0.5), blurred.w);
 return float4(c.xyz + (blurred.xyz - c.xyz) * w, c.w);";
+
+const SCENE_OUTLINE_FRAGMENT_BODY: &str = "\
+float4 texel = float4(outline.texel);
+float4 params = float4(outline.params);
+float4 color = float4(outline.color);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 b = texel.zw;
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+if (z <= 0.0) {
+    return c;
+}
+float2 step = texel.xy * params.x;
+float l = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(step.x, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+float r = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(step.x, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+float up = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(0.0, step.y), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+float dn = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(0.0, step.y), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+
+// A silhouette where a neighbour steps back; a crease where the depth
+// bends, no nearer surface beside it.
+float back = (z - min(min(l, r), min(up, dn))) / z;
+float threshold = max(params.y, 0.000001);
+float edge = ramp((back - threshold) / threshold);
+float ahead = (max(max(l, r), max(up, dn)) - z) / z;
+if (params.z > 0.0 && ahead <= threshold) {
+    float bend = max(abs(l + r - 2.0 * z), abs(up + dn - 2.0 * z)) / z;
+    edge = max(edge, ramp((bend - params.z) / params.z));
+}
+float a = color.w * edge;
+return float4(c.xyz * (1.0 - a) + color.xyz * edge, c.w * (1.0 - a) + a);";
 
 const SCENE_BLOOM_UP_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

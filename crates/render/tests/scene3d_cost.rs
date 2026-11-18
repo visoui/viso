@@ -13,7 +13,7 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, DepthOfField, Light, Post, SceneFrame, Shadows, Shape, instance,
+    Camera, DepthOfField, Light, Outline, Post, SceneFrame, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -204,6 +204,13 @@ fn what_the_post_chain_costs() {
             ("glow + wide depth of field", focus(Post::GLOW, 0.04)),
             ("temporal", Post::TEMPORAL),
             ("temporal + depth of field", focus(Post::TEMPORAL, 0.01)),
+            (
+                "temporal + outlines",
+                Post {
+                    outline: Outline::INK,
+                    ..Post::TEMPORAL
+                },
+            ),
         ] {
             run_through(name, 8, 0, false, on, post);
         }

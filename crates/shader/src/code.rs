@@ -26,7 +26,7 @@ use crate::ir::module::{
     scene_dof_down_ir, scene_dof_gather_ir, scene_dof_ir, scene_extra_depth_ir, scene_extra_ir,
     scene_extra_motion_ir, scene_extra_skinned_depth_ir, scene_extra_skinned_ir,
     scene_extra_skinned_motion_ir, scene_gi_ir, scene_ir, scene_lit_ir, scene_meter_ir,
-    scene_motion_ir, scene_post_ir, scene_skinned_depth_ir, scene_skinned_ir,
+    scene_motion_ir, scene_outline_ir, scene_post_ir, scene_skinned_depth_ir, scene_skinned_ir,
     scene_skinned_motion_ir, scene_sky_ir, scene_taa_ir,
 };
 use crate::msl::{PrimitiveKind, shader_source};
@@ -98,6 +98,7 @@ programs! {
     "scene_dof" => scene_dof_ir,
     "scene_dof_down" => scene_dof_down_ir,
     "scene_dof_gather" => scene_dof_gather_ir,
+    "scene_outline" => scene_outline_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.

@@ -175,11 +175,16 @@ pub enum SceneProgram {
     /// as its own blur reaches; alpha how much of it a blurred surface in
     /// front covers.
     DofGather = 24,
+    /// Outlines off the view's depth ([`shade_outline`]): the picture
+    /// (slot 7) drawn over in a color where the depth (slot 6,
+    /// [`pack_depth`]ed `1 - z`) steps away behind the pixel's surface or
+    /// creases. Uniform slot 1 holds the [`OutlineUniforms`].
+    Outline = 25,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 25] = [
+    pub const ALL: [SceneProgram; 26] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -205,6 +210,7 @@ impl SceneProgram {
         SceneProgram::Dof,
         SceneProgram::DofDown,
         SceneProgram::DofGather,
+        SceneProgram::Outline,
     ];
 
     /// The vertex layout it reads.
@@ -282,6 +288,7 @@ impl SceneProgram {
                 | SceneProgram::Dof
                 | SceneProgram::DofDown
                 | SceneProgram::DofGather
+                | SceneProgram::Outline
         )
     }
 
@@ -1064,6 +1071,23 @@ pub struct DofUniforms {
     pub bound: [f32; 4],
 }
 
+/// The outline pass's uniform block, uniform slot 1 of a
+/// [`SceneProgram::Outline`] draw. 48 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct OutlineUniforms {
+    /// One texel of the picture in its coordinates, then the largest
+    /// coordinates it holds the picture at.
+    pub texel: [f32; 4],
+    /// How far the line reaches in from an edge, in texels; how much
+    /// farther, as a share of the pixel's depth, a neighbour must be for
+    /// a silhouette; how sharply the depth must bend, likewise, for a
+    /// crease (`0` none); then unused.
+    pub params: [f32; 4],
+    /// The line's color, premultiplied linear.
+    pub color: [f32; 4],
+}
+
 /// The motion pass's uniform block, uniform slot 1 of a
 /// [`SceneProgram::Motion`] draw (and of its skinned and extra kin), whose
 /// frame block is the one the view's depth was drawn with. 96 bytes.
@@ -1271,6 +1295,7 @@ as_bytes!(PostUniforms, 144);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
+as_bytes!(OutlineUniforms, 48);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -1416,7 +1441,7 @@ mod shade;
 
 pub use post::{
     DOF_TAPS, shade_bloom_down, shade_bloom_up, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_meter, shade_post, shade_taa,
+    shade_meter, shade_outline, shade_post, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 

@@ -14,8 +14,8 @@ use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT,
     LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
     MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
-    MotionUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading,
-    SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram,
+    Shading, SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -32,8 +32,8 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
-    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, OUTPUT, PREVIOUS, RESOLVED,
-    Step, StepKind, TAA_KEEP, UNFOCUSED,
+    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, OUTLINED, OUTPUT, PREVIOUS,
+    RESOLVED, Step, StepKind, TAA_KEEP, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -838,6 +838,8 @@ struct PostTargets {
     /// With a depth of field, the picture through it, then its downsample
     /// and the blur of that, half the picture's size.
     focus: Option<[TextureId; 3]>,
+    /// With outlines, the picture with them.
+    outlined: Option<TextureId>,
     /// With TAA, its targets, and the steps' groups of an odd fill, which
     /// writes the other history.
     taa: Option<TaaTargets>,
@@ -901,6 +903,8 @@ struct Blended {
 #[derive(Debug, Default)]
 struct Slot {
     frame: SceneFrame,
+    /// The device pixels a point of its draw covers, as last placed.
+    scale: f32,
     /// The buffers the device read `frame`'s batches through, where they
     /// lie: the frame is handed back by a swap only once none is busy.
     through: Vec<BufferId>,
@@ -1083,7 +1087,7 @@ pub(crate) struct SceneLane {
     ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
-    post_pipelines: [[Option<PipelineId>; 8]; 2],
+    post_pipelines: [[Option<PipelineId>; 9]; 2],
     /// The motion program's pipelines by [`depth_index`], into a packed
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -2325,6 +2329,7 @@ impl SceneLane {
             self.stats.allocations += 1;
         }
         slot.used = used;
+        slot.scale = scale;
         if slot.filled != Some((slot.revision, used)) || slot.waiting {
             if slot.filled == Some((slot.revision, used)) {
                 slot.refills += 1;
@@ -3959,6 +3964,7 @@ impl SceneLane {
                 || c.hdr != hdr
                 || c.taa.is_some() != post.taa
                 || c.focus.is_some() != post.focus.on()
+                || c.outlined.is_some() != post.outline.on()
                 || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
@@ -3980,6 +3986,7 @@ impl SceneLane {
                     post.taa,
                     hdr && post.exposure.meters(),
                     post.focus.on(),
+                    post.outline.on(),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -4025,6 +4032,14 @@ impl SceneLane {
                     let mut dof_bytes = [0u8; DofUniforms::SIZE];
                     block_of.write_to(&mut dof_bytes);
                     backend.write_buffer(block, 0, &dof_bytes);
+                    continue;
+                }
+                if step.kind == StepKind::Outline {
+                    let scale = if slot.scale > 0.0 { slot.scale } else { 1.0 };
+                    let block_of = post::outline_uniforms(&post.outline, size, used, scale);
+                    let mut outline_bytes = [0u8; OutlineUniforms::SIZE];
+                    block_of.write_to(&mut outline_bytes);
+                    backend.write_buffer(block, 0, &outline_bytes);
                     continue;
                 }
                 let mut block_of = post::uniforms(step, &post, size, used, hdr);
@@ -4725,6 +4740,10 @@ impl SceneLane {
                             Some(m) => (m.texels[usize::from(odd)], m.depth),
                             None => continue,
                         },
+                        (OUTLINED, _) => match chain.outlined {
+                            Some(o) => (o, targets.depth),
+                            None => continue,
+                        },
                         (FOCUSED | UNFOCUSED | DEFOCUSED, _) => match chain.focus {
                             Some(f) if step.target == FOCUSED => (f[0], targets.depth),
                             Some(f) if step.target == UNFOCUSED => (f[1], chain.depths[0]),
@@ -4829,8 +4848,9 @@ fn make_post<B: GpuBackend>(
     taa: bool,
     meter: bool,
     focus: bool,
+    outline: bool,
 ) -> PostTargets {
-    let (extra, steps) = post::steps(blooms, taa, meter, focus);
+    let (extra, steps) = post::steps(blooms, taa, meter, focus, outline);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
         backend.create_texture(&TextureDesc {
@@ -4861,7 +4881,9 @@ fn make_post<B: GpuBackend>(
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let view_depth = (taa || focus).then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
+    let view_depth =
+        (taa || focus || outline).then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
+    let outlined = outline.then(|| texture(backend, 0, format, "scene-outlined"));
     let focus = focus.then(|| {
         [
             texture(backend, 0, format, "scene-focused"),
@@ -4906,6 +4928,7 @@ fn make_post<B: GpuBackend>(
         }
     });
     let resolve = |t: usize, h: usize| match (t, taa, meter) {
+        (OUTLINED, _, _) => outlined.expect("a chain with outlines"),
         (FOCUSED, _, _) => focus.expect("a chain through a depth of field")[0],
         (UNFOCUSED, _, _) => focus.expect("a chain through a depth of field")[1],
         (DEFOCUSED, _, _) => focus.expect("a chain through a depth of field")[2],
@@ -4920,7 +4943,7 @@ fn make_post<B: GpuBackend>(
         let view_depth = view_depth.unwrap_or(shared.white);
         let (depth, motion) = match (step.kind, taa) {
             (StepKind::Taa, Some(taa)) => (view_depth, taa.motion),
-            (StepKind::DofDown, _) => (view_depth, shared.white),
+            (StepKind::DofDown | StepKind::Outline, _) => (view_depth, shared.white),
             // The last pass reads the downsample's blur in slot 4.
             (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
             // The last pass reads the meter's texel in slot 6.
@@ -4964,6 +4987,7 @@ fn make_post<B: GpuBackend>(
             size: match step.kind {
                 StepKind::Taa => TaaUniforms::SIZE,
                 StepKind::DofDown | StepKind::DofGather | StepKind::Dof => DofUniforms::SIZE,
+                StepKind::Outline => OutlineUniforms::SIZE,
                 _ => PostUniforms::SIZE,
             },
             usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
@@ -4986,6 +5010,7 @@ fn make_post<B: GpuBackend>(
         groups,
         view_depth,
         focus,
+        outlined,
         taa,
         odd,
         meter,
@@ -5054,6 +5079,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(meter)
         .chain(chain.view_depth)
         .chain(chain.focus.into_iter().flatten())
+        .chain(chain.outlined)
     {
         backend.destroy_texture(texture);
     }
@@ -5071,6 +5097,7 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::Dof => 5,
         StepKind::DofDown => 6,
         StepKind::DofGather => 7,
+        StepKind::Outline => 8,
     };
     (k, usize::from(hdr && kind != StepKind::Last))
 }
@@ -5089,6 +5116,7 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::Dof => SceneProgram::Dof,
         StepKind::DofDown => SceneProgram::DofDown,
         StepKind::DofGather => SceneProgram::DofGather,
+        StepKind::Outline => SceneProgram::Outline,
     };
     scene_pipeline(
         backend,

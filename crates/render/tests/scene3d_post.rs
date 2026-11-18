@@ -8,8 +8,8 @@ mod devices;
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, Post, SceneFrame, Shape,
-    ToneCurve, instance,
+    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, Outline, Post, SceneFrame,
+    Shape, ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -931,4 +931,91 @@ fn a_zoom_and_a_shake_move_the_frame_and_a_tint_colors_the_bloom() {
         .filter(|p| p[2] > 12 && p[2] < 200 && p[2] > p[1] + 8 && p[1] >= p[0])
         .count();
     assert!(glow > 100, "{glow} red-orange pixels about the cube");
+}
+
+/// How many pixels are near black.
+fn inked(px: &[u8]) -> usize {
+    px.chunks(4).filter(|p| p[2] < 40).count()
+}
+
+#[test]
+fn outlines_ink_a_cube_s_silhouette_and_its_creases() {
+    let draw = |outline| {
+        let mut k = Kit::new();
+        let mut f = near_and_far(Post {
+            outline,
+            ..Post::NONE
+        });
+        f.background = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        k.draw(f)
+    };
+    let plain = draw(Outline::OFF);
+    let silhouette = draw(Outline {
+        width: 1.0,
+        ..Outline::OFF
+    });
+    let creased = draw(Outline {
+        width: 1.0,
+        ..Outline::INK
+    });
+    let (a, b, c) = (inked(&plain), inked(&silhouette), inked(&creased));
+    assert_eq!(a, 0, "white cubes on white");
+    assert!(b > 150, "the silhouettes: {b} dark pixels");
+    assert!(c > b + 20, "and the creases: {c} dark pixels, {b} without");
+    // The middle of the near cube's face keeps its shade.
+    assert_eq!(at(&creased, 24, 48), at(&plain, 24, 48));
+}
+
+/// An outlined, lit cube drawn on a device.
+struct Inked;
+
+impl devices::Draw for Inked {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let mut frame = near_and_far(Post {
+            outline: Outline::INK,
+            ..Post::NONE
+        });
+        frame.background = LinearStraight::new(0.3, 0.4, 0.5, 1.0);
+        r.swap_scene(SLOT, &mut frame);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "inked",
+        });
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn outlines_draw_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Inked.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Inked) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
 }

@@ -18,11 +18,11 @@ use crate::resource::{
 };
 use crate::scene::{
     AoUniforms, DofUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionUniforms,
-    PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
-    SkinnedVertex, SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS,
-    VertexExtra, normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth,
-    shade_dof, shade_dof_down, shade_dof_gather, shade_gi, shade_mesh, shade_meter, shade_motion,
-    shade_post, shade_sky, shade_taa, skin_vertex,
+    OutlineUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures,
+    SceneVertex, SkinnedVertex, SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms,
+    UNIFORM_SLOTS, VertexExtra, normalize, shade_ao, shade_ao_blur, shade_bloom_down,
+    shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather, shade_gi, shade_mesh,
+    shade_meter, shade_motion, shade_outline, shade_post, shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -186,6 +186,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= DofUniforms::SIZE).then(|| DofUniforms::read_from(bytes))
     }
 
+    /// The outline pass's block, uniform slot 1 of its draw.
+    fn outline(&self) -> Option<OutlineUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= OutlineUniforms::SIZE).then(|| OutlineUniforms::read_from(bytes))
+    }
+
     /// The motion pass's block, uniform slot 1 of its draws.
     fn motion(&self) -> Option<MotionUniforms> {
         let bytes = self.uniforms[1]?;
@@ -332,6 +338,14 @@ pub(super) fn run<P: Px>(
         } else {
             DofUniforms::default()
         };
+        let outline = if program == SceneProgram::Outline {
+            let Some(outline) = bound.outline() else {
+                continue;
+            };
+            outline
+        } else {
+            OutlineUniforms::default()
+        };
         let draw = Draw {
             pipe,
             frame: &frame,
@@ -341,6 +355,7 @@ pub(super) fn run<P: Px>(
             post: &post,
             taa: &taa,
             dof: &dof,
+            outline: &outline,
             motion: &motion,
             bound: &bound,
             program,
@@ -446,6 +461,8 @@ struct Draw<'a> {
     taa: &'a TaaUniforms,
     /// The depth of field's block, for its.
     dof: &'a DofUniforms,
+    /// The outline pass's block, for its.
+    outline: &'a OutlineUniforms,
     /// The motion pass's block, for its.
     motion: &'a MotionUniforms,
     bound: &'a Bound<'a>,
@@ -688,6 +705,7 @@ fn shade(
         SceneProgram::Dof => Some(shade_dof(draw.frame, draw.dof, ndc, draw.bound)),
         SceneProgram::DofDown => Some(shade_dof_down(draw.frame, draw.dof, ndc, draw.bound)),
         SceneProgram::DofGather => Some(shade_dof_gather(draw.dof, ndc, draw.bound)),
+        SceneProgram::Outline => Some(shade_outline(draw.outline, ndc, draw.bound)),
         p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
         p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),
         _ => shade_mesh(draw.frame, draw.material, &fragment, draw.bound),
