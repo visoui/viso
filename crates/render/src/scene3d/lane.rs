@@ -2,7 +2,8 @@
 //! device, each slot's frame, targets, environment and instance buffer, and
 //! the passes that render them.
 
-use std::collections::HashMap;
+use core::ptr::NonNull;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use viso_gpu::backend::{
@@ -175,6 +176,8 @@ pub struct SceneStats {
     /// dispatches that culled them.
     pub gpu_culled_buckets: u32,
     pub gpu_culled_batches: u32,
+    /// Of those, the batches the device read where they lie, uncopied.
+    pub batches_in_place: u32,
     pub gpu_clustered_draws: u32,
     pub compute_dispatches: u32,
     /// Fills drawn straight into the surface they cover, in place of their
@@ -894,6 +897,12 @@ struct Blended {
 #[derive(Debug, Default)]
 struct Slot {
     frame: SceneFrame,
+    /// The buffers the device read `frame`'s batches through, where they
+    /// lie: the frame is handed back by a swap only once none is busy.
+    through: Vec<BufferId>,
+    /// The frames swapped out that the device read where they lie, oldest
+    /// first.
+    retired: VecDeque<Retired>,
     /// Bumped by every swap.
     revision: u64,
     targets: Option<Targets>,
@@ -999,6 +1008,39 @@ struct Slot {
     direct: bool,
 }
 
+/// A frame the device read where its batches lie, through `through`:
+/// `done` once none of them was busy at a fill.
+#[derive(Debug)]
+struct Retired {
+    frame: SceneFrame,
+    through: Vec<BufferId>,
+    done: bool,
+}
+
+impl Retired {
+    /// Notes whether the device is done reading the frame.
+    fn check<B: GpuBackend>(&mut self, backend: &B) {
+        self.done = self.done || !self.through.iter().any(|&b| backend.buffer_busy(b));
+    }
+}
+
+/// The most frames of a slot swapped out and not yet done with: past it a
+/// fill copies its batches instead of reading them where they lie.
+const RETIRED: usize = 3;
+
+/// The fills an imported batch's buffer is kept unread before it goes.
+const IMPORT_FILLS: u64 = 8;
+
+/// A buffer over the pages of a batch's allocation, read in place
+/// ([`GpuBackend::import_host_buffer`]): the allocation's number, and the
+/// fill that last read it.
+#[derive(Debug, Clone, Copy)]
+struct Import {
+    allocation: u64,
+    buffer: BufferId,
+    used: u64,
+}
+
 /// A slot's buffers for what it culls on the GPU: the rows kept, the
 /// draws' arguments then the indices kept, both the device's alone, and the
 /// jobs, a record each.
@@ -1057,6 +1099,13 @@ pub(crate) struct SceneLane {
     slots: Vec<Option<Slot>>,
     /// The bytes of a fill's surviving instances.
     scratch: Vec<u8>,
+    /// The buffers over batches read where they lie, and the fills so far,
+    /// which age them.
+    imports: Vec<Import>,
+    fills: u64,
+    /// The frames of released slots the device may still read where they
+    /// lie, kept until it is done.
+    graveyard: Vec<Retired>,
     /// The batches a fill writes whole: where each goes in the scratch,
     /// and its index in the frame's batches.
     whole: Vec<(usize, usize)>,
@@ -1128,7 +1177,31 @@ impl SceneLane {
             self.slots.resize_with(i + 1, || None);
         }
         let state = self.slots[i].get_or_insert_with(Slot::default);
-        core::mem::swap(&mut state.frame, frame);
+        if state.through.is_empty() && state.retired.is_empty() {
+            core::mem::swap(&mut state.frame, frame);
+        } else {
+            // The device may still read the frame where it lies: it waits
+            // with those swapped out before, and the oldest the device is
+            // done with goes back, or an empty one. Those done past the
+            // most that wait are let go.
+            let through = core::mem::take(&mut state.through);
+            let done = through.is_empty();
+            let shown = core::mem::replace(&mut state.frame, core::mem::take(frame));
+            let retired = &mut state.retired;
+            retired.push_back(Retired {
+                frame: shown,
+                through,
+                done,
+            });
+            if let Some(k) = retired.iter().position(|r| r.done) {
+                *frame = retired.remove(k).expect("a done frame").frame;
+            }
+            while retired.len() > RETIRED
+                && let Some(k) = retired.iter().position(|r| r.done)
+            {
+                retired.remove(k);
+            }
+        }
         state.revision += 1;
     }
 
@@ -1139,7 +1212,18 @@ impl SceneLane {
         backend: &mut B,
         slot: SceneSlot,
     ) -> Option<TextureId> {
-        let state = self.slots.get_mut(slot.0 as usize)?.take()?;
+        let mut state = self.slots.get_mut(slot.0 as usize)?.take()?;
+        // What the device may still read where it lies stays until it is
+        // done.
+        let through = core::mem::take(&mut state.through);
+        if !through.is_empty() {
+            self.graveyard.push(Retired {
+                frame: core::mem::take(&mut state.frame),
+                through,
+                done: false,
+            });
+        }
+        self.graveyard.extend(state.retired.drain(..));
         for h in &mut self.retained {
             h.slots.retain(|&s| s != slot.0);
         }
@@ -2302,7 +2386,60 @@ impl SceneLane {
         })
     }
 
+    /// A buffer over the pages of a batch's allocation `(number, start,
+    /// bytes)`, made the first time it is read; `None` where the device
+    /// reads no host memory.
+    fn import<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        (allocation, bytes, len): (u64, NonNull<u8>, usize),
+    ) -> Option<BufferId> {
+        if let Some(i) = self.imports.iter_mut().find(|i| i.allocation == allocation) {
+            i.used = self.fills;
+            return Some(i.buffer);
+        }
+        // SAFETY: the pages are a batch's of the slot's frame. A swap hands a
+        // frame the device read through this buffer back, to be written or
+        // dropped, only once no work reading it is busy (`Slot::retired`),
+        // and a released slot's such frames wait in `graveyard` likewise; an
+        // allocation's number is never another's.
+        let buffer = unsafe { backend.import_host_buffer(bytes, len, BufferUsage::STORAGE) }?;
+        self.imports.push(Import {
+            allocation,
+            buffer,
+            used: self.fills,
+        });
+        Some(buffer)
+    }
+
+    /// Lets go of the imported buffers no fill read lately and none still
+    /// reads, and of the released slots' frames the device is done with.
+    fn forget_imports<B: GpuBackend>(&mut self, backend: &mut B) {
+        let fills = self.fills;
+        let mut k = 0;
+        while k < self.imports.len() {
+            let i = self.imports[k];
+            if fills - i.used > IMPORT_FILLS && !backend.buffer_busy(i.buffer) {
+                backend.destroy_buffer(i.buffer);
+                self.imports.swap_remove(k);
+            } else {
+                k += 1;
+            }
+        }
+        for r in &mut self.graveyard {
+            r.check(backend);
+        }
+        self.graveyard.retain(|r| !r.done);
+    }
+
     fn fill<B: GpuBackend>(&mut self, backend: &mut B, i: usize, size: [u32; 2], max_size: u32) {
+        self.fills += 1;
+        self.forget_imports(backend);
+        if let Some(slot) = self.slots[i].as_mut() {
+            for r in &mut slot.retired {
+                r.check(backend);
+            }
+        }
         let mut scratch = core::mem::take(&mut self.scratch);
         scratch.clear();
         let mut blended = core::mem::take(&mut self.blended);
@@ -2533,10 +2670,29 @@ impl SceneLane {
                 // A large batch drawn by one program is written whole, from
                 // the frame, and culled row by row on the GPU, drawn through
                 // what the kernel counts.
-                let (rows, from, first) = (batch.len() as u32, total, kept_rows);
-                whole.push((scratch.len(), b));
-                total += rows;
+                let (rows, first) = (batch.len() as u32, kept_rows);
                 kept_rows += rows;
+                // Read where it lies where the device can, while few frames
+                // wait on it; else copied.
+                let in_place = slot
+                    .frame
+                    .batch_region(b)
+                    .filter(|_| slot.retired.iter().filter(|r| !r.done).count() < RETIRED)
+                    .and_then(|region| self.import(backend, region));
+                let (source, from) = match in_place {
+                    Some(buffer) => {
+                        if !slot.through.contains(&buffer) {
+                            slot.through.push(buffer);
+                        }
+                        self.stats.batches_in_place += 1;
+                        (Some(buffer), 0)
+                    }
+                    None => {
+                        whole.push((scratch.len(), b));
+                        total += rows;
+                        (None, total - rows)
+                    }
+                };
                 let (c, h) = (mesh.bounds.centre, mesh.bounds.half);
                 let radius = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
                 draws.push(Draw {
@@ -2551,7 +2707,7 @@ impl SceneLane {
                     indirect: Some(Indirect::Rows(slot.cull_jobs.len() as u32)),
                 });
                 slot.cull_jobs.push(CullJob {
-                    source: None,
+                    source,
                     cull: Cull::Rows {
                         rows,
                         first,
@@ -5095,4 +5251,57 @@ fn used_joints(vertices: &[SkinnedVertex]) -> [u64; MAX_JOINTS / 64] {
         }
     }
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use viso_gpu::CpuRaster;
+    use viso_math::{LinearStraight, Quat, Vec3};
+
+    use super::*;
+    use crate::scene3d::{Shape, instance};
+
+    #[test]
+    fn a_frame_read_where_it_lies_goes_back_only_once_the_device_is_done() {
+        let mut gpu = CpuRaster::new();
+        let read = gpu.create_buffer(&BufferDesc {
+            size: 16,
+            usage: BufferUsage::STORAGE,
+            label: "read",
+        });
+        let mut lane = SceneLane::default();
+        let slot = SceneSlot(0);
+        let mut shown = SceneFrame::new();
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        shown.push(
+            Shape::Cube,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+        );
+        lane.swap(slot, &mut shown);
+        lane.slots[0].as_mut().unwrap().through.push(read);
+        // Read where it lies: an empty frame comes back in its place.
+        let mut next = SceneFrame::new();
+        lane.swap(slot, &mut next);
+        assert_eq!(next.instance_count(), 0);
+        let state = lane.slots[0].as_mut().unwrap();
+        assert_eq!(state.retired.len(), 1);
+        assert!(!state.retired[0].done);
+        // The device is done with it: the next swap hands it back.
+        state.retired[0].check(&gpu);
+        assert!(state.retired[0].done);
+        let mut after = SceneFrame::new();
+        lane.swap(slot, &mut after);
+        assert_eq!(after.instance_count(), 1, "the frame read in place");
+        let state = lane.slots[0].as_ref().unwrap();
+        assert_eq!(
+            state.retired.len(),
+            1,
+            "the one swapped out, not read in place"
+        );
+        assert!(state.retired[0].done);
+        // With nothing read in place since, frames go back as they came.
+        let mut last = SceneFrame::new();
+        lane.swap(slot, &mut last);
+        assert!(lane.slots[0].as_ref().unwrap().retired.len() <= RETIRED);
+    }
 }

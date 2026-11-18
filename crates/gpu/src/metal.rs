@@ -55,13 +55,13 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
 
 use crate::backend::{
-    Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, IndexFormat, LoadOp,
+    Dispatch, DrawCommand, DrawList, Frame, Geometry, GpuBackend, HOST_PAGE, IndexFormat, LoadOp,
     QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::InstanceLayout;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
-    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
+    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
     CompareFunction, ComputePipelineDesc, CullMode, FilterMode, PipelineDesc, SampledFormats,
     SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
@@ -1642,6 +1642,47 @@ impl GpuBackend for MetalBackend {
             let base = buf.buffer.contents().as_ptr() as *mut u8;
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(offset), bytes.len());
         }
+    }
+
+    unsafe fn import_host_buffer(
+        &mut self,
+        bytes: NonNull<u8>,
+        len: usize,
+        _usage: BufferUsage,
+    ) -> Option<BufferId> {
+        if len == 0
+            || !len.is_multiple_of(HOST_PAGE)
+            || !(bytes.as_ptr() as usize).is_multiple_of(HOST_PAGE)
+        {
+            return None;
+        }
+        // SAFETY: `bytes` is valid for `len` page-aligned bytes, kept
+        // allocated and unwritten while the GPU may read them, as the caller
+        // promises; with no deallocator Metal frees nothing.
+        let buffer = unsafe {
+            self.device
+                .newBufferWithBytesNoCopy_length_options_deallocator(
+                    bytes.cast(),
+                    len,
+                    MTLResourceOptions::StorageModeShared,
+                    None,
+                )
+        }?;
+        Some(
+            self.buffers
+                .insert(MetalBuffer {
+                    buffer,
+                    len,
+                    read_at: Cell::new(0),
+                    used: Cell::new(false),
+                    reach: Cell::new(0),
+                })
+                .into(),
+        )
+    }
+
+    fn buffer_busy(&self, id: BufferId) -> bool {
+        self.buffers.get(id.into()).is_some() && self.in_use(id)
     }
 
     fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {

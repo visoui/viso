@@ -185,6 +185,9 @@ pub fn check_batched(stats: &[SceneStats], pixels: &[Vec<u8>]) {
     assert_eq!(stats[0].compute_dispatches, 0);
     assert!(stats[0].culled > 0, "most of the crowd is out of view");
     assert_eq!(stats[1].gpu_culled_batches, 1, "{:?}", stats[1]);
+    // Read where it lies on a device that can, and copied on one that can
+    // not: the pictures match either way.
+    assert!(stats[1].batches_in_place <= 1);
     assert_eq!(stats[1].compute_dispatches, 2);
     assert!(pixels[0].chunks(4).any(|p| p[2] > 60), "the crowd shows");
     assert!(pixels[0].chunks(4).any(|p| p[1] > 150), "the spheres show");

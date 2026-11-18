@@ -11,13 +11,15 @@
 //! the DAG edge one-way: `viso-render → viso-gpu` (render knows about draw
 //! commands; gpu never knows about primitives, batches, or widgets).
 
+use core::ptr::NonNull;
+
 use viso_handle::{ExternalImage, Nv12, RawWindowHandle};
 
 use crate::instance::InstanceLayout;
 use crate::program::ProgramCompiler;
 use crate::resource::{
-    BindGroupDesc, BufferDesc, Caps, ComputePipelineDesc, PipelineDesc, SamplerDesc, TextureDesc,
-    TextureFormat,
+    BindGroupDesc, BufferDesc, BufferUsage, Caps, ComputePipelineDesc, PipelineDesc, SamplerDesc,
+    TextureDesc, TextureFormat,
 };
 use crate::{BindGroupId, BufferId, PipelineId, SamplerId, SurfaceId, TextureId};
 
@@ -373,6 +375,10 @@ impl DrawList<'_> {
 /// The program type a backend's compiler builds.
 pub type ProgramOf<B> = <<B as GpuBackend>::Compiler as ProgramCompiler>::Program;
 
+/// What a host buffer's address and length are multiples of
+/// ([`GpuBackend::import_host_buffer`]): a page on every target.
+pub const HOST_PAGE: usize = 16384;
+
 /// The single RHI trait. Cold-path methods create resources; the hot path is
 /// `write_buffer` + `encode` + `present`.
 pub trait GpuBackend {
@@ -462,6 +468,35 @@ pub trait GpuBackend {
 
     /// Overwrite a region of a buffer with CPU bytes (ring/persistent upload).
     fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8]);
+
+    /// A buffer over the `len` bytes of host memory at `bytes`, which the
+    /// GPU reads where they lie, never copied; `None` where the backend
+    /// cannot, and the caller writes a buffer of its own instead. `bytes`
+    /// and `len` are multiples of [`HOST_PAGE`]. Nothing writes the buffer
+    /// through the backend.
+    ///
+    /// # Safety
+    ///
+    /// The memory stays allocated, and unwritten, while the buffer exists
+    /// and any work that read it is in flight
+    /// ([`buffer_busy`](Self::buffer_busy)).
+    unsafe fn import_host_buffer(
+        &mut self,
+        bytes: NonNull<u8>,
+        len: usize,
+        usage: BufferUsage,
+    ) -> Option<BufferId> {
+        let _ = (bytes, len, usage);
+        None
+    }
+
+    /// Whether work the GPU has not finished, or not yet been handed, reads
+    /// buffer `id`: what an imported buffer's memory must wait for before it
+    /// changes. A backend that imports no host memory may answer `false`.
+    fn buffer_busy(&self, id: BufferId) -> bool {
+        let _ = id;
+        false
+    }
 
     /// Overwrite a region of a texture (atlas dirty-rect upload). `bytes` hold
     /// the region's rows top first, each [`TextureFormat::row_bytes`] long;

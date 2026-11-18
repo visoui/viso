@@ -36,12 +36,14 @@ mod lane;
 mod local;
 pub mod model;
 mod occlusion;
+mod pages;
 mod post;
 mod resident;
 mod shadow;
 mod shapes;
 mod sky;
 
+use core::ptr::NonNull;
 use std::sync::Arc;
 
 use bodies::BodiesRef;
@@ -567,7 +569,8 @@ pub(crate) struct MorphedDraw {
 struct Batch {
     material: MaterialId,
     mesh: MeshId,
-    instances: Vec<SceneInstance>,
+    /// In pages of their own, so a device may read them where they lie.
+    instances: pages::Pages<SceneInstance>,
     /// The [`Kinds`] of its instances, gathered as they are pushed.
     kinds: u8,
 }
@@ -592,7 +595,7 @@ impl Kinds {
     #[inline]
     pub(crate) fn of(instance: &SceneInstance) -> u8 {
         let m = instance.mirrors();
-        let full = (instance.motion[3] != 0.0) | !(instance.color[3] > 0.0);
+        let full = !((instance.motion[3] == 0.0) & (instance.color[3] > 0.0));
         let [x, y, z, _] = instance.motion;
         let moves = (x != 0.0) | (y != 0.0) | (z != 0.0);
         u8::from(m)
@@ -694,7 +697,11 @@ impl Batches {
     }
 
     pub(crate) fn get(&self, b: usize) -> &[SceneInstance] {
-        &self.batches[..self.live][b].instances
+        self.batches[..self.live][b].instances.as_slice()
+    }
+
+    pub(crate) fn region(&self, b: usize) -> Option<(u64, NonNull<u8>, usize)> {
+        self.batches[..self.live][b].instances.region()
     }
 
     pub(crate) fn kinds(&self, b: usize) -> u8 {
@@ -1021,6 +1028,12 @@ impl SceneFrame {
     /// The [`Kinds`] of the instances of batch `b`.
     pub(crate) fn batch_kinds(&self, b: usize) -> u8 {
         self.batches.kinds(b)
+    }
+
+    /// The pages the instances of batch `b` lie in: their allocation's
+    /// number, where it starts and its bytes.
+    pub(crate) fn batch_region(&self, b: usize) -> Option<(u64, NonNull<u8>, usize)> {
+        self.batches.region(b)
     }
 
     /// The sprites, in the order they were pushed.

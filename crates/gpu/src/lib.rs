@@ -52,7 +52,8 @@ pub mod webgpu;
 pub use android::{AndroidBackend, AndroidCompiler, AndroidProgram};
 pub use backend::{
     DISPATCH_BUFFERS, DepthAttachment, Dispatch, DrawCommand, DrawList, Frame, Geometry,
-    GpuBackend, IndexFormat, InlineUniforms, LoadOp, ProgramOf, RenderPass, RenderTarget,
+    GpuBackend, HOST_PAGE, IndexFormat, InlineUniforms, LoadOp, ProgramOf, RenderPass,
+    RenderTarget,
 };
 pub use cpu::{CpuCompiler, CpuRaster, CpuRasterProgram};
 #[cfg(target_os = "windows")]

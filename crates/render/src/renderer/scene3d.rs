@@ -20,7 +20,10 @@ const MAX_TARGET: u32 = 8192;
 impl Renderer {
     /// Hand `frame` to the scene in `slot`, taking back the frame the slot
     /// held (empty for a new slot) in its place: refill that one for the next
-    /// frame, so a steady scene neither copies nor allocates.
+    /// frame, so a steady scene neither copies nor allocates. A frame whose
+    /// batches the device read where they lie comes back only once it is
+    /// done with them: until then the slot hands back an earlier frame it is
+    /// done with, or an empty one, so every field is to be written again.
     ///
     /// The next upload that draws the slot renders the new frame. Its
     /// [`SceneDraw`](crate::SceneDraw) must carry a new revision so the rect
