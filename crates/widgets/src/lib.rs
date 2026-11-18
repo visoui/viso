@@ -20,6 +20,7 @@
 pub mod avatar;
 pub mod badge;
 pub mod camera_view;
+pub mod commands;
 pub mod containers;
 pub mod controls;
 pub mod document;
@@ -51,6 +52,11 @@ pub fn end_run() {
 pub use avatar::{Avatar, avatar};
 pub use badge::{Badge, badge, dot_badge};
 pub use camera_view::{CameraView, camera_view};
+pub use commands::{
+    Command, CommandKeys, CommandMatch, CommandPalette, CommandPaletteHandle, CommandPaletteStyle,
+    Commands, Conflict, LoadError, command, command_keys, command_palette, platform_reserved,
+    shortcut_of,
+};
 pub use containers::{View, ViewStyle, blur_view, view};
 pub use controls::{
     AdaptiveNavigation, AdaptiveNavigationStyle, AdaptiveSplit, AdaptiveSplitStyle,
