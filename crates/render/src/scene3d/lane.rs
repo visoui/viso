@@ -377,6 +377,10 @@ struct Targets {
     size: [u32; 2],
 }
 
+/// How many instance buffers a slot's fills take turns writing: one more
+/// than the frames a device keeps in flight.
+const INSTANCE_RING: usize = 3;
+
 /// One instanced draw of a rendered scene: `count` instances of `mesh` in
 /// `material` from instance `first`, through pipeline `pipeline`, posed by
 /// the slot's palette `skin` for a skinned mesh.
@@ -779,7 +783,12 @@ struct Slot {
     /// The fills made again for what the budget held back: part of what
     /// its image is keyed by, so the picture they change is drawn again.
     refills: u64,
+    /// The buffer the latest fill wrote its instances into, and its size.
     instances: Option<(BufferId, usize)>,
+    /// The instance buffers fills take turns writing, so a fill writes one
+    /// no frame in flight reads, straight into it rather than staged.
+    ring: [Option<(BufferId, usize)>; INSTANCE_RING],
+    ring_at: usize,
     /// The frame's uniform block.
     uniforms: Option<BufferId>,
     /// The environment atlas and the environment it holds.
@@ -993,7 +1002,7 @@ impl SceneLane {
             h.slots.retain(|&s| s != slot.0);
         }
         self.evict_bodies(backend);
-        if let Some((buffer, _)) = state.instances {
+        for (buffer, _) in state.ring.into_iter().flatten() {
             backend.destroy_buffer(buffer);
         }
         for (_, group) in state.groups.into_iter().flatten() {
@@ -2959,7 +2968,9 @@ impl SceneLane {
         self.held_bodies = held_bodies;
         self.body_pages = body_pages;
         if !scratch.is_empty() {
-            let buffer = match slot.instances {
+            slot.ring_at = (slot.ring_at + 1) % INSTANCE_RING;
+            let at = slot.ring_at;
+            let buffer = match slot.ring[at] {
                 Some((buffer, capacity)) if capacity >= scratch.len() => buffer,
                 old => {
                     if let Some((buffer, _)) = old {
@@ -2973,10 +2984,11 @@ impl SceneLane {
                             | BufferUsage::CPU_WRITE,
                         label: "scene-instances",
                     });
-                    slot.instances = Some((buffer, capacity));
+                    slot.ring[at] = Some((buffer, capacity));
                     buffer
                 }
             };
+            slot.instances = slot.ring[at];
             backend.write_buffer(buffer, 0, &scratch);
             self.stats.uploaded += scratch.len() as u64;
         }
