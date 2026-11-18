@@ -9,6 +9,7 @@ pub use viso_text::{FontSlant, FontWeight};
 
 use crate::component::NodeStore;
 use crate::content::TextRequest;
+use crate::drawing::Drawing;
 use crate::length::{LengthEnv, LengthTerms};
 use crate::node::NodeId;
 use viso_render::Rgba;
@@ -199,6 +200,26 @@ pub struct SpanStyle {
     /// Where it leads: a pointer's click or Enter on it activates it, which
     /// the text's handlers hear; the text takes the focus a link at a time.
     pub link: Option<Arc<str>>,
+    /// A box drawn in place of its text: a formula, an icon. The text it
+    /// covers lays out as one unbreakable piece the box's width, its line
+    /// reaching the box's ascent above the baseline and descent below.
+    pub inline_box: Option<InlineBox>,
+}
+
+/// A box a span draws in place of its text, sitting on the line's baseline
+/// like a glyph: [`SpanStyle::inline_box`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineBox {
+    /// Its advance along the line, in dp.
+    pub width: f32,
+    /// How far it reaches above the baseline, in dp.
+    pub ascent: f32,
+    /// How far it reaches below the baseline, in dp.
+    pub descent: f32,
+    /// What it draws: the drawing's space maps onto the box, `width` wide
+    /// and `ascent + descent` high, its top at the ascent above the
+    /// baseline.
+    pub drawing: Drawing,
 }
 
 impl SpanStyle {
@@ -289,6 +310,12 @@ impl SpanStyle {
         self
     }
 
+    /// Draw `inline` in place of the text: see [`SpanStyle::inline_box`].
+    pub fn inline_box(mut self, inline: InlineBox) -> Self {
+        self.inline_box = Some(inline);
+        self
+    }
+
     /// Whether it changes the glyphs of the text it covers, so that text
     /// shapes apart from its neighbours.
     pub fn reshapes(&self) -> bool {
@@ -297,6 +324,7 @@ impl SpanStyle {
             || self.weight.is_some()
             || self.slant.is_some()
             || self.raise.is_some()
+            || self.inline_box.is_some()
     }
 
     /// Whether it changes how the text it covers is painted.

@@ -35,8 +35,8 @@ use viso_text::rasterize_coverage_phased;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
 use viso_text::{
     BakedFace, BaseDirection, Coverage, CoverageBitmap, Direction, FontFaceId, FontRevision,
-    GlyphImageKind, GlyphKey, LineBreakTailoring, LineLimit, MtsdfGenerator, MtsdfGlyph,
-    MtsdfRequest, Segmenter, ShapedGlyph, ShapedRun, Shaper, TextOffset,
+    GlyphId, GlyphImageKind, GlyphKey, LineBreakTailoring, LineLimit, MtsdfGenerator, MtsdfGlyph,
+    MtsdfRequest, RunOffset, Segmenter, ShapedGlyph, ShapedRun, Shaper, TextOffset,
 };
 
 use crate::slot_map::SlotMap;
@@ -72,6 +72,39 @@ pub(crate) struct FaceStyle {
     pub(crate) scale: f32,
     /// How far its baseline sits above the line's, in the text's em.
     pub(crate) raise: f32,
+    /// The box it draws in place of its text, when its span holds one.
+    pub(crate) boxed: Option<BoxEm>,
+}
+
+/// An inline box's extent in the text's em: its advance, and how far it
+/// reaches above and below the baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BoxEm {
+    pub(crate) width: f32,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
+}
+
+impl BoxEm {
+    /// The shape of a text drawn as this box: one glyph drawing nothing,
+    /// as wide as the box, over the whole of `text`.
+    fn shaped(self, face: FontFaceId, text: &str) -> ShapedSpan {
+        ShapedRun {
+            face,
+            glyphs: vec![ShapedGlyph {
+                glyph_id: GlyphId(0),
+                cluster: RunOffset(0),
+                x_advance: self.width,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                unsafe_to_break: false,
+            }],
+            width_ems: self.width,
+            text_len: text.len() as u32,
+            ligature_carets: Vec::new(),
+        }
+        .into()
+    }
 }
 
 /// The styles a text of styled spans shapes in beyond its own, style `0`,
@@ -106,6 +139,9 @@ impl RichShape {
         base.hash(&mut hasher);
         for style in &rich.styles {
             (style.face, style.fallback, style.scale.to_bits()).hash(&mut hasher);
+            if let Some(b) = style.boxed {
+                (b.width.to_bits(), b.ascent.to_bits(), b.descent.to_bits()).hash(&mut hasher);
+            }
         }
         hasher.finish()
     }
@@ -812,10 +848,14 @@ impl WorkerState {
             fallback: job.style,
             scale: 1.0,
             raise: 0.0,
+            boxed: None,
         };
         let locale = &*job.locale;
         let mut shape = |text: &str, direction: Direction, style: u16| {
             let style = RichShape::style(rich.as_deref(), own, style);
+            if let Some(boxed) = style.boxed {
+                return boxed.shaped(style.face, text);
+            }
             self.style = style.fallback;
             let mut span = self.shape_span(style.face, locale, text, direction);
             if style.scale != 1.0 {
@@ -848,7 +888,11 @@ impl WorkerState {
             &[]
         };
         for run in runs.iter().flat_map(|line| &line.runs) {
-            let scale = RichShape::style(rich.as_deref(), own, run.style).scale;
+            let style = RichShape::style(rich.as_deref(), own, run.style);
+            if style.boxed.is_some() {
+                continue;
+            }
+            let scale = style.scale;
             let px = bucket(job.px, scale);
             let phases = subpixel_phases(job.dpi, px);
             let mut pen = run.visual_inline_range.0;

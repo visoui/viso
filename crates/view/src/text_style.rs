@@ -115,6 +115,7 @@ pub(crate) fn spans(value: &Value) -> Option<(String, Vec<TextSpan>)> {
             raise: length(raise),
             link: link.as_str().map(Arc::from),
             cue: false,
+            inline_box: None,
         };
         if style != SpanStyle::default() && start < text.len() {
             spans.push(TextSpan {

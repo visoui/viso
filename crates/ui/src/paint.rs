@@ -957,6 +957,11 @@ pub(crate) fn paint_content(
                     if cues {
                         out.extend(ink.cues.iter().map(mark));
                     }
+                    for inline in &ink.boxes {
+                        let rect = inline.rect;
+                        let at = Rect::new(ox + rect.x, oy + rect.y, rect.w, rect.h);
+                        inline.drawing.paint(at, out);
+                    }
                 }
             }
             // Color-bitmap glyphs (emoji) reuse the Image pipeline: each is one

@@ -41,6 +41,7 @@ pub struct Drawing {
     primitives: Arc<[Primitive]>,
     extent: Vec2,
     scales_strokes: bool,
+    baseline: Option<f32>,
 }
 
 impl PartialEq for Drawing {
@@ -50,6 +51,7 @@ impl PartialEq for Drawing {
         Arc::ptr_eq(&self.primitives, &other.primitives)
             && self.extent == other.extent
             && self.scales_strokes == other.scales_strokes
+            && self.baseline == other.baseline
     }
 }
 
@@ -62,7 +64,20 @@ impl Drawing {
             primitives: primitives.into(),
             extent,
             scales_strokes: false,
+            baseline: None,
         }
+    }
+
+    /// Give it a baseline `at` down its drawing space, which the node's
+    /// box aligns on as a text's first line does: a formula's.
+    pub fn with_baseline(mut self, at: f32) -> Self {
+        self.baseline = Some(at);
+        self
+    }
+
+    /// Its baseline down its drawing space, if it has one.
+    pub fn baseline(&self) -> Option<f32> {
+        self.baseline
     }
 
     /// Scale its paths' strokes with the box: their widths by the mean of

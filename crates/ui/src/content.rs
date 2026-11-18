@@ -327,6 +327,7 @@ impl Content {
     pub fn baseline(&self) -> Option<f32> {
         match self {
             Content::Text { baseline, .. } => Some(*baseline),
+            Content::Drawing(drawing) => drawing.baseline(),
             Content::Image { .. }
             | Content::Path { .. }
             | Content::Asset { .. }
@@ -341,7 +342,6 @@ impl Content {
             | Content::ColorPlane(_)
             | Content::Shimmer(_)
             | Content::Segments(_)
-            | Content::Drawing(_)
             | Content::Days(_) => None,
         }
     }
@@ -446,6 +446,16 @@ pub struct TextInk {
     /// Where its links draw, a box for each line each is on, in node-local
     /// space: what a pointer hits and what the focus ring goes round.
     pub links: Vec<LinkBox>,
+    /// The boxes its spans draw in place of their text, over the glyphs.
+    pub boxes: Vec<InlineDraw>,
+}
+
+/// Where a span's [`InlineBox`](crate::InlineBox) draws, in node-local
+/// space, and what it draws there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineDraw {
+    pub rect: Rect,
+    pub drawing: crate::drawing::Drawing,
 }
 
 /// Where one line of a link draws.

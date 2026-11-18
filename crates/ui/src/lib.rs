@@ -151,7 +151,9 @@ pub use component::{
     LeafStyle, Mount, MountedView, NodeMemory, NodeStore, Painted, PointerHandler, ScrollBehavior,
     ScrollRequest, ScrollStyle, StackStyle, VirtualListStyle,
 };
-pub use content::{BrushImage, Content, InkRun, LinkBox, TextInk, TextMark, TextRequest};
+pub use content::{
+    BrushImage, Content, InkRun, InlineDraw, LinkBox, TextInk, TextMark, TextRequest,
+};
 pub use context::{EventCx, FocusChange, StateWriter};
 pub use control::{ControlHandle, ControlId, ControlTable, Controls};
 pub use dirty::{DirtyCause, DirtyClass, DirtyLists, DirtyMark};
@@ -203,8 +205,8 @@ pub use pinch::{
 pub use row_gesture::{ReorderLift, RowGesture, SwipeEdge, SwipeParts};
 pub use sheet::{SheetDetent, SheetEdge, SheetSpec};
 pub use text_style::{
-    FontFamily, FontSize, FontSlant, FontWeight, SpanStyle, TextAlign, TextOverflow, TextSizing,
-    TextSpan, TextStyle, WidthUse,
+    FontFamily, FontSize, FontSlant, FontWeight, InlineBox, SpanStyle, TextAlign, TextOverflow,
+    TextSizing, TextSpan, TextStyle, WidthUse,
 };
 pub use transform::{TransformTable, Turn};
 pub use video::{

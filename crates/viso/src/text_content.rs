@@ -38,9 +38,9 @@ use viso_text::{
     inspect_face,
 };
 use viso_ui::{
-    Content, EditGeometry, EditLayout, FontFamily, FontSlant, FontWeight, InkRun, LengthTerms,
-    LinkBox, NodeId, TextAlign, TextInk, TextMark, TextOverflow, TextRequest, TextSizing,
-    TextStyle, Vec2, WidthUse,
+    Content, EditGeometry, EditLayout, FontFamily, FontSlant, FontWeight, InkRun, InlineDraw,
+    LengthTerms, LinkBox, NodeId, TextAlign, TextInk, TextMark, TextOverflow, TextRequest,
+    TextSizing, TextStyle, Vec2, WidthUse,
 };
 
 use crate::system_fonts::{LiveFontRegistry, PlatformColorRaster, PlatformFontProvider};
@@ -49,8 +49,8 @@ mod represent;
 mod startup;
 
 use crate::text_worker::{
-    ClusterKey, ContentWidths, FaceStyle, FromWorker, LayoutDone, LayoutJob, Rastered, RichShape,
-    SpanStats, TextWorker, ToWorker, bucket, pen_step, starts_emoji, subpixel_phases,
+    BoxEm, ClusterKey, ContentWidths, FaceStyle, FromWorker, LayoutDone, LayoutJob, Rastered,
+    RichShape, SpanStats, TextWorker, ToWorker, bucket, pen_step, starts_emoji, subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
 use startup::StartupFiles;
@@ -375,6 +375,9 @@ struct PreparedLayout {
     cues: Vec<TextMark>,
     /// Where its links draw, a box for each line of each.
     links: Vec<LinkBox>,
+    /// Where its inline boxes draw, each with its index in
+    /// [`Placing::boxes`].
+    boxes: Vec<(Rect, u16)>,
 }
 
 /// A glyph in no painted span.
@@ -423,6 +426,8 @@ struct Look<'a> {
     top: f32,
     bottom: f32,
     bucket: u16,
+    /// It draws an inline box in place of its glyphs.
+    boxed: bool,
 }
 
 /// What placing a paragraph's lines reads beside them: the size they scale
@@ -438,6 +443,24 @@ struct Placing {
     width: Option<f32>,
     /// The stretches its spans paint their own way, in order.
     paint: Option<Arc<[PaintSpan]>>,
+    /// The boxes its spans draw in place of their text, in order.
+    boxes: Option<Arc<[BoxSpan]>>,
+}
+
+/// What a request's spans add to its text: the styles it shapes in, the
+/// stretches painted their own way, and the boxes drawn in place of text.
+type SpanParts = (
+    Option<Arc<RichShape>>,
+    Option<Arc<[PaintSpan]>>,
+    Option<Arc<[BoxSpan]>>,
+);
+
+/// A stretch of a text drawn as an inline box, in byte offsets of the text.
+#[derive(Debug, Clone, PartialEq)]
+struct BoxSpan {
+    start: u32,
+    end: u32,
+    drawing: viso_ui::Drawing,
 }
 
 /// Which retained paragraph a request belongs to: the node that draws it,
@@ -537,6 +560,7 @@ impl LayoutTarget {
             fallback: self.style,
             scale: 1.0,
             raise: 0.0,
+            boxed: None,
         }
     }
 }
@@ -1500,6 +1524,11 @@ impl TextShaper {
                 }
             };
             let raise = style.raise * placing.font_size;
+            // A box reaches as far as it does, with no leading of its own.
+            let (top, bottom) = match style.boxed {
+                Some(b) => (b.ascent * size, b.descent * size),
+                None => (top, bottom),
+            };
             Look {
                 metrics,
                 size,
@@ -1507,6 +1536,7 @@ impl TextShaper {
                 top: top + raise,
                 bottom: bottom - raise,
                 bucket: bucket(placing.font_size * placing.dpi, style.scale),
+                boxed: style.boxed.is_some(),
             }
         };
         // Plain text has its own style alone; rich text one more per style.
@@ -1534,6 +1564,8 @@ impl TextShaper {
         let mut rows = Vec::with_capacity(lines.len() + 1);
         let (mut fills, mut strokes, mut cues) = (Vec::new(), Vec::new(), Vec::new());
         let mut links: Vec<LinkBox> = Vec::new();
+        let mut boxes: Vec<(Rect, u16)> = Vec::new();
+        let placed_boxes = placing.boxes.as_deref().unwrap_or(&[]);
         let mut first_baseline = None;
         let mut y = 0.0f32;
         for line in lines {
@@ -1568,6 +1600,25 @@ impl TextShaper {
             for run in &line.runs {
                 let look = look(run.style);
                 let ground = baseline - look.raise;
+                if look.boxed {
+                    // The box that starts in this run draws across it.
+                    let (from, to) = run.logical_range;
+                    let at = placed_boxes.partition_point(|b| (b.end as usize) <= from.0);
+                    if let Some(b) = placed_boxes.get(at)
+                        && (b.start as usize) < to.0
+                        && (b.start as usize) >= from.0
+                    {
+                        let (left, right) = run.visual_inline_range;
+                        let rect = Rect::new(
+                            offset + left * size,
+                            ground - look.top,
+                            (right - left) * size,
+                            look.top + look.bottom,
+                        );
+                        boxes.push((rect, at as u16));
+                    }
+                    continue;
+                }
                 let mut pen = run.visual_inline_range.0;
                 let phases = subpixel_phases(placing.dpi, look.bucket);
                 let (from, to) = run.logical_range;
@@ -1692,20 +1743,16 @@ impl TextShaper {
             strokes,
             cues,
             links,
+            boxes,
         }
     }
 
-    /// The styles `request`'s spans shape in beyond its own style `own`, and
-    /// the stretches they paint their own way; `None` for either it has none
-    /// of.
-    fn spans(
-        &mut self,
-        request: &TextRequest,
-        sizing: &TextSizing,
-        own: FaceStyle,
-    ) -> (Option<Arc<RichShape>>, Option<Arc<[PaintSpan]>>) {
+    /// The styles `request`'s spans shape in beyond its own style `own`, the
+    /// stretches they paint their own way, and the boxes drawn in place of
+    /// their text; `None` for any it has none of.
+    fn spans(&mut self, request: &TextRequest, sizing: &TextSizing, own: FaceStyle) -> SpanParts {
         if request.spans.is_empty() {
-            return (None, None);
+            return (None, None, None);
         }
         let text = request.text.as_str();
         let floor = |mut at: usize| {
@@ -1719,6 +1766,7 @@ impl TextShaper {
         let mut styles: Vec<FaceStyle> = Vec::new();
         let mut runs: Vec<StyleRun> = Vec::new();
         let mut paint = Vec::new();
+        let mut boxes = Vec::new();
         let mut links = 0u16;
         for span in &request.spans {
             let look = &span.style;
@@ -1754,15 +1802,33 @@ impl TextShaper {
                     })
                     .unwrap_or(0.0);
                 let per_em = |v: f32| if size > 0.0 { v / size } else { 0.0 };
-                let style = FaceStyle {
-                    face,
-                    fallback: FallbackStyle {
-                        weight,
-                        slant,
-                        ..FallbackStyle::default()
+                let style = match &look.inline_box {
+                    Some(inline) => {
+                        boxes.push(BoxSpan {
+                            start: start as u32,
+                            end: end as u32,
+                            drawing: inline.drawing.clone(),
+                        });
+                        FaceStyle {
+                            boxed: Some(BoxEm {
+                                width: per_em(inline.width.max(0.0)),
+                                ascent: per_em(inline.ascent),
+                                descent: per_em(inline.descent),
+                            }),
+                            ..own
+                        }
+                    }
+                    None => FaceStyle {
+                        face,
+                        fallback: FallbackStyle {
+                            weight,
+                            slant,
+                            ..FallbackStyle::default()
+                        },
+                        scale: if size > 0.0 { span_size / size } else { 1.0 },
+                        raise: per_em(raise),
+                        boxed: None,
                     },
-                    scale: if size > 0.0 { span_size / size } else { 1.0 },
-                    raise: per_em(raise),
                 };
                 let index = if style == own {
                     0
@@ -1811,7 +1877,8 @@ impl TextShaper {
         }
         let rich = (!styles.is_empty()).then(|| Arc::new(RichShape { styles, runs }));
         let paint = (!paint.is_empty()).then(|| Arc::from(paint));
-        (rich, paint)
+        let boxes = (!boxes.is_empty()).then(|| Arc::from(boxes));
+        (rich, paint, boxes)
     }
 
     /// `slot`'s content for `request` at `sizing`: its last good layout,
@@ -1839,7 +1906,7 @@ impl TextShaper {
             slant: request.style.slant,
             ..FallbackStyle::default()
         };
-        let (rich, paint) = self.spans(
+        let (rich, paint, boxes) = self.spans(
             request,
             &sizing,
             FaceStyle {
@@ -1847,6 +1914,7 @@ impl TextShaper {
                 fallback,
                 scale: 1.0,
                 raise: 0.0,
+                boxed: None,
             },
         );
         let locale = match request.locale.as_deref() {
@@ -1927,6 +1995,7 @@ impl TextShaper {
             align: request.style.align,
             width: bound,
             paint,
+            boxes,
         };
         entry.sizing = Some(sizing);
         // A run placed at another size or density looks afresh.
@@ -2113,13 +2182,21 @@ impl TextShaper {
                 color: ink,
             });
         }
-        let ink = paint.map(|_| {
+        let placed_boxes = drawn.placing.boxes.as_deref().unwrap_or(&[]);
+        let boxes: Vec<InlineDraw> = (layout.boxes.iter())
+            .filter_map(|&(rect, at)| {
+                let drawing = placed_boxes.get(usize::from(at))?.drawing.clone();
+                Some(InlineDraw { rect, drawing })
+            })
+            .collect();
+        let ink = (paint.is_some() || !boxes.is_empty()).then(|| {
             Box::new(TextInk {
                 runs: inks,
                 fills: layout.fills.clone(),
                 lines: layout.strokes.clone(),
                 cues: layout.cues.clone(),
                 links: layout.links.clone(),
+                boxes,
             })
         });
         self.upload_dirty(backend);
