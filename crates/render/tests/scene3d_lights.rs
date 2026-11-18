@@ -4,7 +4,8 @@
 //! each tile of the screen with the lights that reach it; a casting spot
 //! shadows the ground behind what stands in its light, a casting point
 //! light behind what stands around it, and a view that sees nothing move
-//! is kept and not drawn again.
+//! is kept and not drawn again; a blob shadow darkens the ground under
+//! it, softly.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
@@ -81,6 +82,11 @@ impl Kit {
         for &l in lights {
             frame.push_light(l);
         }
+        self.draw_frame(frame)
+    }
+
+    /// `frame` drawn anew.
+    fn draw_frame(&mut self, mut frame: SceneFrame) -> Vec<u8> {
         self.r.swap_scene(SLOT, &mut frame);
         self.revision += 1;
         let rect = Rect {
@@ -356,4 +362,52 @@ fn a_rectangle_lights_the_side_it_faces_and_far_off_as_a_point_light_does() {
         i32::from(red(&point, cx, cy)),
     );
     assert!((p - q).abs() <= 3, "a small panel {p} against a point {q}");
+}
+
+#[test]
+fn a_blob_darkens_the_ground_under_it_softly() {
+    let mut k = Kit::new();
+    let frame = |blob: bool| {
+        let mut f = SceneFrame::new();
+        f.camera = Camera {
+            eye: vec3(0.0, 10.0, 0.01),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        f.lighting.shadows = Shadows::NONE;
+        f.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+        f.push(
+            Shape::Plane,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                vec3(20.0, 1.0, 20.0),
+                LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+            ),
+        );
+        if blob {
+            let (radius, darkness) = viso_render::scene3d::blob_under(0.8, 0.0);
+            f.push_blob(Vec3::ZERO, radius, darkness);
+        }
+        f
+    };
+    let open = k.draw_frame(frame(false));
+    let under = k.draw_frame(frame(true));
+    let at = |px: &[u8], x: f32| {
+        let (i, j) = pixel(x, 0.0);
+        f32::from(red(px, i, j))
+    };
+    let (mid, half, out) = (
+        at(&under, 0.0) / at(&open, 0.0),
+        at(&under, 0.45) / at(&open, 0.45),
+        at(&under, 1.2) / at(&open, 1.2),
+    );
+    // Six tenths taken away in linear light, about a third once encoded.
+    assert!(mid < 0.75, "under its middle: {mid}");
+    assert!(half > mid && half < 0.95, "half way out: {half}");
+    assert!(out > 0.99, "past its rim: {out}");
+    // Up off the ground, fainter; three times its width up, none.
+    let (_, high) = viso_render::scene3d::blob_under(0.8, 2.0);
+    assert!(high < 0.6 * 0.5);
+    assert_eq!(viso_render::scene3d::blob_under(0.8, 5.0).1, 0.0);
 }

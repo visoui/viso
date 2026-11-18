@@ -929,6 +929,29 @@ impl SceneFrame {
         })
     }
 
+    /// Add a blob shadow: a soft dark disc of `radius` lying on the ground
+    /// at `at` (its up the world's `+y`), `darkness` dark at its middle
+    /// and fading to nothing at its rim. The cheapest shadow tier, for a
+    /// device too small for shadow maps or a small mover's contact under
+    /// them: no pass, one blended quad. A caster's blob is darker and
+    /// tighter the nearer the ground it is; [`blob_under`] sizes one.
+    pub fn push_blob(&mut self, at: Vec3, radius: f32, darkness: f32) {
+        let r = radius.max(0.0);
+        self.push_with(
+            Shape::Plane,
+            MaterialId::SPRITE,
+            SceneInstance {
+                rows: [
+                    [r, 0.0, 0.0, at.x],
+                    [0.0, 1.0, 0.0, at.y + BLOB_LIFT],
+                    [0.0, 0.0, r, at.z],
+                ],
+                color: [0.0, 0.0, 0.0, darkness.clamp(0.0, 1.0)],
+                motion: [0.0; 4],
+            },
+        );
+    }
+
     /// Add `sprite`, drawn over the meshes; the lane sorts the sprites back
     /// to front.
     pub fn push_sprite(&mut self, sprite: SceneSprite) {
@@ -1016,6 +1039,19 @@ impl Camera {
 fn premultiplied(color: LinearStraight) -> [f32; 4] {
     let a = color.a.clamp(0.0, 1.0);
     [color.r * a, color.g * a, color.b * a, a]
+}
+
+/// How far a blob shadow lies above the ground it is pushed at, so it
+/// draws over it.
+const BLOB_LIFT: f32 = 0.005;
+
+/// The blob ([`SceneFrame::push_blob`]) under a caster `half` wide whose
+/// lowest point is `height` above the ground: its radius and darkness,
+/// widest and darkest touching the ground, gone at three times its width
+/// up.
+pub fn blob_under(half: f32, height: f32) -> (f32, f32) {
+    let up = (height.max(0.0) / (6.0 * half.max(1e-4))).min(1.0);
+    (half * (1.1 + 0.6 * up), 0.6 * (1.0 - up) * (1.0 - up))
 }
 
 /// An instance of a mesh at `position`, turned by `rotation` and scaled by
