@@ -150,11 +150,16 @@ pub enum SceneProgram {
     /// fragment holding only the paths it takes there, so fewer registers
     /// and no discard keep the GPU's hidden-surface removal on.
     LitMesh = 20,
+    /// The picture's brightness, metered for its exposure: one texel, the
+    /// centre-weighted mean log2 luminance of 64 taps of the picture
+    /// (slot 7), eased from the last fill's (slot 5) by a fraction
+    /// ([`shade_meter`]). Uniform slot 1 holds the [`PostUniforms`].
+    Meter = 21,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 21] = [
+    pub const ALL: [SceneProgram; 22] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -176,6 +181,7 @@ impl SceneProgram {
         SceneProgram::ExtraSkinnedMotion,
         SceneProgram::Gi,
         SceneProgram::LitMesh,
+        SceneProgram::Meter,
     ];
 
     /// The vertex layout it reads.
@@ -249,6 +255,7 @@ impl SceneProgram {
                 | SceneProgram::Post
                 | SceneProgram::Taa
                 | SceneProgram::Gi
+                | SceneProgram::Meter
         )
     }
 
@@ -854,7 +861,8 @@ pub struct PostUniforms {
     pub params: [f32; 4],
     /// The largest coordinates the texture in slot 5 holds the picture at;
     /// then `1.0` when the picture is past white, so the last pass tone
-    /// maps it.
+    /// maps it; then `1.0` when the last pass divides its exposure by the
+    /// metered brightness in slot 6.
     pub bound: [f32; 4],
     /// What multiplies a picture past white before its curve, the contrast
     /// and saturation after it, and the curve, a [`ToneCurve`] code.
@@ -1248,7 +1256,7 @@ mod post;
 mod screen;
 mod shade;
 
-pub use post::{shade_bloom_down, shade_bloom_up, shade_post, shade_taa};
+pub use post::{shade_bloom_down, shade_bloom_up, shade_meter, shade_post, shade_taa};
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{

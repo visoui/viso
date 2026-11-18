@@ -5,7 +5,7 @@
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Grade, Material, MaterialId, Post, SceneFrame, Shape, ToneCurve, instance,
+    AutoExposure, Camera, Grade, Material, MaterialId, Post, SceneFrame, Shape, ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -652,4 +652,60 @@ fn grain_and_aberration_move_pixels_and_a_new_seed_moves_the_grain() {
     })));
     assert_eq!(fringe(&plain), 0);
     assert!(fringe(&split) > 30, "{} fringe pixels", fringe(&split));
+}
+
+#[test]
+fn the_meter_brings_a_dim_and_a_bright_picture_towards_middle_grey() {
+    let metered = Post {
+        exposure: AutoExposure::EYE,
+        ..Post::NONE
+    };
+    let plain = Post {
+        grade: Grade {
+            curve: ToneCurve::Reinhard,
+            ..Grade::NONE
+        },
+        ..Post::NONE
+    };
+    let metered = Post {
+        grade: plain.grade,
+        ..metered
+    };
+    let centre = |post: Post, light: f32| {
+        let mut k = Kit::new();
+        let mut f = lit_frame(&mut k, post, [1.0; 3], light);
+        f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+        at(&k.draw(f), 48, 48)[1]
+    };
+    let (dim, bright) = (0.02, 40.0);
+    assert!(centre(metered, dim) > centre(plain, dim) + 40);
+    assert!(centre(metered, bright) + 40 < centre(plain, bright));
+    // Both land near the same grey however far apart the light.
+    assert!(centre(metered, dim).abs_diff(centre(metered, bright)) < 24);
+}
+
+#[test]
+fn the_meter_eases_from_one_fill_to_the_next() {
+    let post = Post {
+        exposure: AutoExposure {
+            speed: 0.1,
+            ..AutoExposure::OFF
+        },
+        ..Post::NONE
+    };
+    let mut k = Kit::new();
+    let mut f = lit_frame(&mut k, post, [1.0; 3], 0.05);
+    f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    let settled = at(&k.draw(f), 48, 48)[1];
+    // The light jumps up: the first fill after it is still exposed for the
+    // dark, so it is brighter than where it settles.
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        let mut f = lit_frame(&mut k, post, [1.0; 3], 2.0);
+        f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+        seen.push(at(&k.draw(f), 48, 48)[1]);
+    }
+    assert!(seen[0] > seen[39] + 30, "{settled} then {seen:?}");
+    assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1), "{seen:?}");
+    assert!(seen[39].abs_diff(settled) < 24, "{settled} then {seen:?}");
 }

@@ -163,7 +163,11 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
         rgb[i] *= post.balance[i];
     }
     if post.bound[2] > 0.5 {
-        rgb = rgb.map(|v| v * post.grade[0]);
+        let mut gain = post.grade[0];
+        if post.bound[3] > 0.5 {
+            gain /= tex.sample(6, [0.5; 2], [0.0; 2], [0.0; 2])[0].exp2();
+        }
+        rgb = rgb.map(|v| v * gain);
         rgb = tone_curve(rgb, ToneCurve::of_code(post.grade[3]));
     }
     let mut rgb = rgb.map(|v| v.clamp(0.0, 1.0));
@@ -194,6 +198,34 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     let rgb = rgb.map(|v| v.clamp(0.0, 1.0));
     let a = c[3].max(rgb[0].max(rgb[1]).max(rgb[2])).min(1.0);
     [rgb[0], rgb[1], rgb[2], a]
+}
+
+/// How many taps a side the meter takes of the picture.
+pub const METER_TAPS: usize = 8;
+
+/// The meter at clip-space `ndc`: the centre-weighted mean log2 luminance of
+/// a grid of taps of the picture (texture slot 7), within `params[2]..=
+/// params[3]`, eased from the last fill's (slot 5) by `params[0]`.
+pub fn shade_meter(post: &PostUniforms, _ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let b = [post.texel[2], post.texel[3]];
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for j in 0..METER_TAPS {
+        for i in 0..METER_TAPS {
+            let f = [
+                (i as f32 + 0.5) / METER_TAPS as f32,
+                (j as f32 + 0.5) / METER_TAPS as f32,
+            ];
+            let c = tap(tex, 7, [f[0] * b[0], f[1] * b[1]], b);
+            let l = (c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722).max(0.0001);
+            let d = [f[0] - 0.5, f[1] - 0.5];
+            let w = 1.0 - (2.0 * (d[0] * d[0] + d[1] * d[1])).min(0.75);
+            sum += l.log2() * w;
+            weight += w;
+        }
+    }
+    let ev = (sum / weight).clamp(post.params[2], post.params[3]);
+    let before = tex.sample(5, [0.5; 2], [0.0; 2], [0.0; 2])[0];
+    [before + (ev - before) * post.params[0], 0.0, 0.0, 1.0]
 }
 
 #[inline]

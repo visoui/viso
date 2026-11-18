@@ -1682,8 +1682,8 @@ static SCENE_POST_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
         IrTexture {
-            name: "unread6",
-            sampler: 2,
+            name: "exposure_tex",
+            sampler: 1,
         },
         IrTexture {
             name: "source_tex",
@@ -1903,6 +1903,20 @@ pub fn scene_post_ir() -> ShaderIr {
     )
 }
 
+/// The picture's metered brightness
+/// (`viso_gpu_abi::scene::SceneProgram::Meter`), as
+/// `viso_gpu_abi::scene::shade_meter` computes it.
+pub fn scene_meter_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_METER_FRAGMENT_BODY,
+    )
+}
+
 /// The mesh program over vertices that each carry a
 /// `viso_gpu_abi::scene::VertexExtra`
 /// (`viso_gpu_abi::scene::SceneProgram::ExtraMesh`): a second texture
@@ -2014,7 +2028,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 19] {
+pub fn scene_program_irs() -> [ShaderIr; 20] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2035,6 +2049,7 @@ pub fn scene_program_irs() -> [ShaderIr; 19] {
         scene_extra_motion_ir(),
         scene_extra_skinned_motion_ir(),
         scene_gi_ir(),
+        scene_meter_ir(),
     ]
 }
 
@@ -4113,6 +4128,27 @@ c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2
 float4 d = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
 return float4((d.x + c.x) * 0.5, (d.y + c.y) * 0.5, (d.z + c.z) * 0.5, 1.0);";
 
+const SCENE_METER_FRAGMENT_BODY: &str = "\
+float4 tx = float4(post.texel);
+float4 pp = float4(post.params);
+float2 b = tx.zw;
+float sum = 0.0;
+float weight = 0.0;
+for (int j = 0; j < 8; ++j) {
+    for (int i = 0; i < 8; ++i) {
+        float2 f = float2((float(i) + 0.5) / 8.0, (float(j) + 0.5) / 8.0);
+        float4 c = source_tex.sample(linear_samp, min(max(f * b, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+        float l = max(c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722, 0.0001);
+        float2 d = f - float2(0.5);
+        float w = 1.0 - min(2.0 * dot(d, d), 0.75);
+        sum = sum + log2(l) * w;
+        weight = weight + w;
+    }
+}
+float ev = clamp(sum / weight, pp.z, pp.w);
+float before = second_tex.sample(linear_samp, float2(0.5), gradient2d(float2(0.0), float2(0.0))).x;
+return float4(before + (ev - before) * pp.x, 0.0, 0.0, 1.0);";
+
 const SCENE_POST_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -4168,7 +4204,11 @@ if (pp.z > 0.0) {
 }
 rgb = rgb * pw.xyz;
 if (pb.z > 0.5) {
-    rgb = tone_curve(rgb * pg.x, pg.w);
+    float gain = pg.x;
+    if (pb.w > 0.5) {
+        gain = gain / exp2(exposure_tex.sample(linear_samp, float2(0.5), gradient2d(float2(0.0), float2(0.0))).x);
+    }
+    rgb = tone_curve(rgb * gain, pg.w);
 }
 rgb = clamp(rgb, float3(0.0), float3(1.0));
 if (pg.y != 1.0) {

@@ -21,7 +21,7 @@ use crate::scene::{
     SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex, SkinnedVertex,
     SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra,
     normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_gi,
-    shade_mesh, shade_motion, shade_post, shade_sky, shade_taa, skin_vertex,
+    shade_mesh, shade_meter, shade_motion, shade_post, shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -300,7 +300,10 @@ pub(super) fn run<P: Px>(
         };
         let post = if matches!(
             program,
-            SceneProgram::BloomDown | SceneProgram::BloomUp | SceneProgram::Post
+            SceneProgram::BloomDown
+                | SceneProgram::BloomUp
+                | SceneProgram::Post
+                | SceneProgram::Meter
         ) {
             let Some(post) = bound.post() else { continue };
             post
@@ -661,6 +664,7 @@ fn shade(
         SceneProgram::BloomDown => Some(shade_bloom_down(draw.post, ndc, draw.bound)),
         SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
         SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),
+        SceneProgram::Meter => Some(shade_meter(draw.post, ndc, draw.bound)),
         SceneProgram::Taa => Some(shade_taa(draw.taa, ndc, draw.bound)),
         p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
         p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),

@@ -27,7 +27,10 @@ use viso_shader::scene_program_code;
 
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
 use super::occlusion::BIAS_PER_DISTANCE;
-use super::post::{self, BLOOM_LEVELS, OUTPUT, PREVIOUS, RESOLVED, Step, StepKind, TAA_KEEP};
+use super::post::{
+    self, BLOOM_LEVELS, METERED, METERED_BEFORE, OUTPUT, PREVIOUS, RESOLVED, Step, StepKind,
+    TAA_KEEP,
+};
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
 use super::{
@@ -718,12 +721,21 @@ struct PostTargets {
     /// writes the other history.
     taa: Option<TaaTargets>,
     odd: Vec<BindGroupId>,
+    /// With a meter, its targets.
+    meter: Option<MeterTargets>,
     /// With TAA, the motion pass's group of each skinned draw, by its
     /// palette.
     motion_skins: Vec<Option<BindGroupId>>,
     /// The motion target holds what a fill wrote, or nothing yet: the next
     /// fill clears it even when nothing moves.
     motion_stale: bool,
+}
+
+/// The meter's two texels, written in turn, and the depth it draws against.
+#[derive(Debug, Clone, Copy)]
+struct MeterTargets {
+    texels: [TextureId; 2],
+    depth: TextureId,
 }
 
 /// The temporal resolve's targets, the picture's size: the view's packed
@@ -846,6 +858,9 @@ struct Slot {
     /// The lag of the last fill, and of the fill the histories hold.
     taa_lag: f32,
     taa_prev_lag: f32,
+    /// The meter's texels hold a fill's brightness, so the next eases from
+    /// it rather than starting there.
+    meter_prev: bool,
     /// The buckets the fill culls on the GPU, and the buffers they cull
     /// into.
     cull_jobs: Vec<CullJob>,
@@ -900,7 +915,7 @@ pub(crate) struct SceneLane {
     ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
-    post_pipelines: [[Option<PipelineId>; 4]; 2],
+    post_pipelines: [[Option<PipelineId>; 5]; 2],
     /// The motion program's pipelines by [`depth_index`], into a packed
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -2174,7 +2189,7 @@ impl SceneLane {
         // device renders half floats, so the bloom is of the light and not
         // of its curve, and the history blends finer than a byte.
         let post = slot.frame.post;
-        let hdr = (post.blooms() || post.taa) && backend.caps().renders_half_float;
+        let hdr = post.past_white() && backend.caps().renders_half_float;
         // The lights the fill lights with, the brightest first, and the
         // brightest spots of them that cast, each fitted to its tile.
         let mut lit = core::mem::take(&mut self.lit);
@@ -3360,6 +3375,7 @@ impl SceneLane {
                 || c.blooms != post.blooms()
                 || c.hdr != hdr
                 || c.taa.is_some() != post.taa
+                || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
         }
@@ -3367,6 +3383,7 @@ impl SceneLane {
             if slot.post.is_none() {
                 // New histories hold nothing yet.
                 slot.taa_prev = None;
+                slot.meter_prev = false;
             }
             let chain = slot.post.get_or_insert_with(|| {
                 make_post(
@@ -3377,6 +3394,7 @@ impl SceneLane {
                     post.blooms(),
                     hdr,
                     post.taa,
+                    hdr && post.exposure.meters(),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -3413,7 +3431,12 @@ impl SceneLane {
                     backend.write_buffer(block, 0, &taa_bytes);
                     continue;
                 }
-                post::uniforms(step, &post, size, used, hdr).write_to(&mut bytes);
+                let mut block_of = post::uniforms(step, &post, size, used, hdr);
+                // A first fill starts where it meters.
+                if step.kind == StepKind::Meter && !slot.meter_prev {
+                    block_of.params[0] = 1.0;
+                }
+                block_of.write_to(&mut bytes);
                 backend.write_buffer(block, 0, &bytes);
             }
             for step in &chain.steps {
@@ -4083,7 +4106,7 @@ impl SceneLane {
             let odd = slot.taa_fills % 2 == 1;
             if let (Some(chain), Some(shared)) = (&slot.post, self.shared) {
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
-                let groups = if odd && chain.taa.is_some() {
+                let groups = if odd && (chain.taa.is_some() || chain.meter.is_some()) {
                     &chain.odd
                 } else {
                     &chain.groups
@@ -4097,9 +4120,17 @@ impl SceneLane {
                     let (target, depth) = match (step.target, chain.taa) {
                         (OUTPUT, _) => (targets.color, targets.depth),
                         (RESOLVED, Some(taa)) => (taa.history[usize::from(odd)], targets.depth),
+                        (METERED, _) => match chain.meter {
+                            Some(m) => (m.texels[usize::from(odd)], m.depth),
+                            None => continue,
+                        },
                         (t, _) => (chain.textures[t], chain.depths[level as usize - 1]),
                     };
-                    let [w, h] = post::level_used(slot.used, targets.size, level);
+                    let [w, h] = if step.target == METERED {
+                        [1, 1]
+                    } else {
+                        post::level_used(slot.used, targets.size, level)
+                    };
                     passes.push(RenderPass {
                         target: RenderTarget::Texture(target),
                         load: LoadOp::Clear([0.0; 4]),
@@ -4126,6 +4157,11 @@ impl SceneLane {
                 slot.taa_fills = slot.taa_fills.wrapping_add(1);
                 slot.taa_prev = Some(slot.taa_view);
                 slot.taa_prev_lag = slot.taa_lag;
+            } else if slot.post.as_ref().is_some_and(|c| c.meter.is_some()) {
+                slot.taa_fills = slot.taa_fills.wrapping_add(1);
+            }
+            if slot.post.as_ref().is_some_and(|c| c.meter.is_some()) {
+                slot.meter_prev = true;
             }
         }
     }
@@ -4182,8 +4218,9 @@ fn make_post<B: GpuBackend>(
     blooms: bool,
     hdr: bool,
     taa: bool,
+    meter: bool,
 ) -> PostTargets {
-    let (extra, steps) = post::steps(blooms, taa);
+    let (extra, steps) = post::steps(blooms, taa, meter);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
         backend.create_texture(&TextureDesc {
@@ -4232,15 +4269,34 @@ fn make_post<B: GpuBackend>(
         }
     });
     // Texture `t` of the chain on a fill writing history `h`.
-    let resolve = |t: usize, h: usize| match (t, taa) {
-        (RESOLVED, Some(taa)) => taa.history[h],
-        (PREVIOUS, Some(taa)) => taa.history[1 - h],
-        (t, _) => textures[t],
+    let meter = meter.then(|| {
+        let texel = |backend: &mut B, format, label| {
+            backend.create_texture(&TextureDesc {
+                width: 1,
+                height: 1,
+                format,
+                render_target: true,
+                label,
+            })
+        };
+        MeterTargets {
+            texels: [0, 1].map(|_| texel(backend, HDR_FORMAT, "scene-meter")),
+            depth: texel(backend, TextureFormat::Depth32Float, "scene-meter-depth"),
+        }
+    });
+    let resolve = |t: usize, h: usize| match (t, taa, meter) {
+        (RESOLVED, Some(taa), _) => taa.history[h],
+        (PREVIOUS, Some(taa), _) => taa.history[1 - h],
+        (METERED, _, Some(m)) => m.texels[h],
+        (METERED_BEFORE, _, Some(m)) => m.texels[1 - h],
+        (t, _, _) => textures[t],
     };
     let group = |backend: &mut B, step: &Step, block: BufferId, h: usize| {
         let second = step.second.map_or(shared.white, |t| resolve(t, h));
         let (depth, motion) = match (step.kind, taa) {
             (StepKind::Taa, Some(taa)) => (taa.view_depth, taa.motion),
+            // The last pass reads the meter's texel in slot 6.
+            (StepKind::Last, _) if meter.is_some() => (resolve(METERED, h), shared.white),
             _ => (shared.white, shared.white),
         };
         let mut bindings = vec![
@@ -4279,7 +4335,7 @@ fn make_post<B: GpuBackend>(
             label: "scene-post",
         });
         groups.push(group(backend, step, block, 0));
-        if taa.is_some() {
+        if taa.is_some() || meter.is_some() {
             odd.push(group(backend, step, block, 1));
         }
         blocks.push(block);
@@ -4295,6 +4351,7 @@ fn make_post<B: GpuBackend>(
         groups,
         taa,
         odd,
+        meter,
         motion_skins: Vec::new(),
         motion_stale: true,
     }
@@ -4347,7 +4404,17 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .taa
         .into_iter()
         .flat_map(|t| [t.view_depth, t.motion, t.history[0], t.history[1]]);
-    for texture in chain.textures.into_iter().chain(chain.depths).chain(taa) {
+    let meter = chain
+        .meter
+        .into_iter()
+        .flat_map(|m| [m.texels[0], m.texels[1], m.depth]);
+    for texture in chain
+        .textures
+        .into_iter()
+        .chain(chain.depths)
+        .chain(taa)
+        .chain(meter)
+    {
         backend.destroy_texture(texture);
     }
 }
@@ -4360,6 +4427,7 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::Up => 1,
         StepKind::Last => 2,
         StepKind::Taa => 3,
+        StepKind::Meter => 4,
     };
     (k, usize::from(hdr && kind != StepKind::Last))
 }
@@ -4374,6 +4442,7 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::Up => SceneProgram::BloomUp,
         StepKind::Last => SceneProgram::Post,
         StepKind::Taa => SceneProgram::Taa,
+        StepKind::Meter => SceneProgram::Meter,
     };
     scene_pipeline(
         backend,

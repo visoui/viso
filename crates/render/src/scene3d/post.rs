@@ -48,6 +48,51 @@ pub struct Post {
     pub taa: bool,
     /// How the last pass grades the picture.
     pub grade: Grade,
+    /// Metering the picture for its exposure, where it is past white.
+    pub exposure: AutoExposure,
+}
+
+/// How a picture past white meters its own exposure: each fill the
+/// centre-weighted mean log luminance of the picture is eased towards, and
+/// the picture scaled to bring it to middle grey, on the GPU, one texel a
+/// fill, nothing read back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoExposure {
+    /// How much of the way to the metered brightness each fill goes, in
+    /// `0..=1`; `0` meters nothing.
+    pub speed: f32,
+    /// Stops added to what the meter picks.
+    pub compensation: f32,
+    /// The darkest and brightest mean the meter adapts to, in stops of
+    /// luminance (`log2`): past them it holds.
+    pub darkest: f32,
+    pub brightest: f32,
+}
+
+impl AutoExposure {
+    pub const OFF: AutoExposure = AutoExposure {
+        speed: 0.0,
+        compensation: 0.0,
+        darkest: -10.0,
+        brightest: 10.0,
+    };
+
+    /// An eye adapting over about a second at sixty fills a second.
+    pub const EYE: AutoExposure = AutoExposure {
+        speed: 0.05,
+        ..AutoExposure::OFF
+    };
+
+    /// Whether it meters.
+    pub fn meters(&self) -> bool {
+        self.speed > 0.0
+    }
+}
+
+impl Default for AutoExposure {
+    fn default() -> AutoExposure {
+        AutoExposure::OFF
+    }
 }
 
 /// How the last pass grades a picture, all in the one pass: exposure, white
@@ -130,6 +175,7 @@ impl Post {
         fxaa: false,
         taa: false,
         grade: Grade::NONE,
+        exposure: AutoExposure::OFF,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -140,6 +186,7 @@ impl Post {
         fxaa: true,
         taa: false,
         grade: Grade::NONE,
+        exposure: AutoExposure::OFF,
     };
 
     /// [`GLOW`](Self::GLOW) smoothed over fills rather than by FXAA.
@@ -151,7 +198,18 @@ impl Post {
 
     /// Whether the picture goes through a pass at all.
     pub fn on(&self) -> bool {
-        self.blooms() || self.fxaa || self.taa || self.grade.grades()
+        self.blooms() || self.fxaa || self.taa || self.grade.grades() || self.exposure.meters()
+    }
+
+    /// Whether the picture is drawn past white, where the device renders
+    /// half floats: for the bloom, the resolve, the meter, or a curve or
+    /// exposure the last pass applies.
+    pub(crate) fn past_white(&self) -> bool {
+        self.blooms()
+            || self.taa
+            || self.exposure.meters()
+            || self.grade.curve != ToneCurve::Neutral
+            || self.grade.exposure != 0.0
     }
 
     pub(crate) fn blooms(&self) -> bool {
@@ -171,6 +229,10 @@ pub(crate) const OUTPUT: usize = usize::MAX;
 pub(crate) const RESOLVED: usize = usize::MAX - 1;
 /// The history the resolve read, written the fill before.
 pub(crate) const PREVIOUS: usize = usize::MAX - 2;
+/// The texel the meter writes this fill, which the last pass reads.
+pub(crate) const METERED: usize = usize::MAX - 3;
+/// The texel the meter wrote the fill before.
+pub(crate) const METERED_BEFORE: usize = usize::MAX - 4;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -198,6 +260,7 @@ pub(crate) enum StepKind {
     Up,
     Last,
     Taa,
+    Meter,
 }
 
 /// One pass of the chain, by index into its textures: 0 the picture, then
@@ -214,8 +277,21 @@ pub(crate) struct Step {
 /// The chain's textures past the picture, and its passes: the resolve
 /// with TAA, down [`BLOOM_LEVELS`] levels and back up when it blooms, then
 /// the last pass; past the resolve the chain reads its [`RESOLVED`].
-pub(crate) fn steps(blooms: bool, taa: bool) -> (usize, Vec<Step>) {
+pub(crate) fn steps(blooms: bool, taa: bool, meter: bool) -> (usize, Vec<Step>) {
     let (extra, mut steps) = bloom_steps(blooms);
+    if meter {
+        // The meter reads the picture before the last pass reads its texel.
+        let last = steps.len() - 1;
+        steps.insert(
+            last,
+            Step {
+                kind: StepKind::Meter,
+                source: 0,
+                second: Some(METERED_BEFORE),
+                target: METERED,
+            },
+        );
+    }
     if taa {
         for s in &mut steps {
             if s.source == 0 {
@@ -276,7 +352,7 @@ fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
 /// The level of texture `t` of the chain: 0 the picture, `k + 1` the
 /// downsample `k` and the upsample the size of it.
 pub(crate) fn level(t: usize) -> u32 {
-    if t == 0 || t >= PREVIOUS {
+    if t == 0 || t >= METERED_BEFORE {
         0
     } else if t <= BLOOM_LEVELS {
         t as u32
@@ -315,7 +391,7 @@ pub(crate) fn uniforms(
     let [cx, cy] = step.second.map_or([1.0; 2], bound);
     let flag = match step.kind {
         StepKind::Down => step.source == 0,
-        StepKind::Up | StepKind::Taa => false,
+        StepKind::Up | StepKind::Taa | StepKind::Meter => false,
         StepKind::Last => post.fxaa,
     };
     let strength = if step.kind == StepKind::Last && step.second.is_some() {
@@ -326,9 +402,32 @@ pub(crate) fn uniforms(
     let last = step.kind == StepKind::Last;
     let g = if last { post.grade } else { Grade::NONE };
     let w = g.balance();
+    let e = post.exposure;
+    let metered = last && hdr && e.meters();
+    // The metered mean is brought to middle grey.
+    let compensation = if metered {
+        0.18 * 2f32.powf(e.compensation)
+    } else {
+        1.0
+    };
+    let params = if step.kind == StepKind::Meter {
+        [
+            e.speed.clamp(0.0, 1.0),
+            0.0,
+            e.darkest.min(e.brightest),
+            e.brightest.max(e.darkest),
+        ]
+    } else {
+        [
+            post.threshold.clamp(0.0, 1.0),
+            post.knee.max(0.0),
+            strength.max(0.0),
+            f32::from(u8::from(flag)),
+        ]
+    };
     PostUniforms {
         grade: [
-            2f32.powf(g.exposure),
+            2f32.powf(g.exposure) * compensation,
             g.contrast.max(0.0),
             g.saturation.max(0.0),
             f32::from(g.curve as u8),
@@ -347,17 +446,12 @@ pub(crate) fn uniforms(
             g.fade_amount.clamp(0.0, 1.0),
         ],
         texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
-        params: [
-            post.threshold.clamp(0.0, 1.0),
-            post.knee.max(0.0),
-            strength.max(0.0),
-            f32::from(u8::from(flag)),
-        ],
+        params,
         bound: [
             cx,
             cy,
             f32::from(u8::from(hdr && step.kind == StepKind::Last)),
-            0.0,
+            f32::from(u8::from(metered)),
         ],
     }
 }
@@ -368,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(true, false);
+        let (extra, chain) = steps(true, false, false);
         assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
         assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
         for s in &chain {
@@ -380,7 +474,7 @@ mod tests {
                     assert_eq!(level(s.second.unwrap()), to, "{s:?}");
                 }
                 StepKind::Last => assert_eq!(level(s.second.unwrap()), 1),
-                StepKind::Taa => unreachable!(),
+                StepKind::Taa | StepKind::Meter => unreachable!(),
             }
         }
         // Each texture is written before it is read.
@@ -390,18 +484,47 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(false, false).1.len(), 1);
+        assert_eq!(steps(false, false, false).1.len(), 1);
     }
 
     #[test]
     fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
         for blooms in [false, true] {
-            let (_, chain) = steps(blooms, true);
+            let (_, chain) = steps(blooms, true, false);
             assert_eq!(chain[0].kind, StepKind::Taa);
             assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
             assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
             assert!(chain[1..].iter().any(|s| s.source == RESOLVED));
         }
+    }
+
+    #[test]
+    fn the_meter_reads_the_picture_and_its_last_texel_before_the_last_pass() {
+        for (blooms, taa) in [(false, false), (true, false), (true, true)] {
+            let (_, chain) = steps(blooms, taa, true);
+            let k = chain.len();
+            assert_eq!(chain[k - 1].kind, StepKind::Last);
+            let meter = chain[k - 2];
+            assert_eq!(meter.kind, StepKind::Meter);
+            assert_eq!(meter.source, if taa { RESOLVED } else { 0 });
+            assert_eq!(
+                (meter.second, meter.target),
+                (Some(METERED_BEFORE), METERED)
+            );
+        }
+        let post = Post {
+            exposure: AutoExposure::EYE,
+            ..Post::NONE
+        };
+        let (_, chain) = steps(false, false, true);
+        let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true);
+        assert_eq!(last.bound[3], 1.0);
+        assert!((last.grade[0] - 0.18).abs() < 1e-6);
+        let flat = uniforms(&chain[1], &post, [64, 64], [64, 64], false);
+        assert_eq!(
+            flat.bound[3], 0.0,
+            "a picture not past white meters nothing"
+        );
     }
 
     #[test]
@@ -420,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(true, false);
+        let (_, chain) = steps(true, false, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
         assert_eq!(u.texel[0], 1.0 / 128.0);
