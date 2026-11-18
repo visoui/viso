@@ -38,11 +38,12 @@ pub const CLUSTER_ROWS: u32 = 4;
 /// What a job culls.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Cull {
-    /// A bucket's `rows`, kept from `first` in the slot's kept rows; its
-    /// mesh's sphere in the mesh's space.
+    /// A bucket's `rows` from row `from` of its source, kept from `first`
+    /// in the slot's kept rows; its mesh's sphere in the mesh's space.
     Rows {
         rows: u32,
         first: u32,
+        from: u32,
         sphere: [f32; 4],
     },
     /// One placement's clusters: the mesh's `clusters` in their buffer,
@@ -83,8 +84,13 @@ impl CullJob {
             Cull::Rows {
                 rows,
                 first,
+                from,
                 sphere,
-            } => (sphere, [rows, first, args, 0], [self.indices, 0, 0, 0, 0]),
+            } => (
+                sphere,
+                [rows, first, args, from],
+                [self.indices, 0, 0, 0, 0],
+            ),
             Cull::Clusters {
                 clusters,
                 row,

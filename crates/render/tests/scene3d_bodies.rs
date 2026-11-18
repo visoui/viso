@@ -403,6 +403,19 @@ impl devices::Draw for Crowd {
     }
 }
 
+struct Batched;
+
+impl devices::Draw for Batched {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let Some(drawn) = driven_pictures::batched(gpu) else {
+            return Vec::new();
+        };
+        let pixels = read_all(gpu, &drawn);
+        driven_pictures::check_batched(&drawn.stats, &pixels);
+        pixels.concat()
+    }
+}
+
 struct Clustered;
 
 impl devices::Draw for Clustered {
@@ -430,6 +443,13 @@ impl devices::Draw for Lightmapped {
 #[test]
 fn a_crowd_culled_on_the_gpu_draws_what_its_pages_draw() {
     for (name, picture) in devices::on_devices(&Crowd) {
+        eprintln!("{name}: {} bytes", picture.len());
+    }
+}
+
+#[test]
+fn a_large_batch_culled_on_the_gpu_draws_what_the_cpu_culls() {
+    for (name, picture) in devices::on_devices(&Batched) {
         eprintln!("{name}: {} bytes", picture.len());
     }
 }

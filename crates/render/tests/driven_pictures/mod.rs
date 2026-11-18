@@ -10,8 +10,8 @@ use std::sync::Arc;
 use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Lightmap, MaterialId, SceneBodies, SceneFrame, SceneGroup, SceneMesh, SceneStats,
-    SceneVertex, Shadows, Shape, instance,
+    Camera, Lightmap, MaterialId, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneMesh,
+    SceneStats, SceneVertex, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -98,16 +98,24 @@ fn computes<B: GpuBackend>(gpu: &B) -> bool {
 }
 
 /// A crowd of `n` cubes on a grid, most of them past the view's edges.
+pub fn crowd_instances(n: u32) -> Vec<SceneInstance> {
+    let side = (n as f32).sqrt().ceil() as u32;
+    (0..n)
+        .map(|k| {
+            let (x, z) = ((k % side) as f32, (k / side) as f32);
+            let at = vec3(x * 0.5 - side as f32 * 0.25, 0.0, -z * 0.5 + 2.0);
+            let c = 0.3 + 0.6 * ((k * 37) % 11) as f32 / 10.0;
+            let color = LinearStraight::new(c, 0.4, 1.0 - c, 1.0);
+            instance(at, Quat::IDENTITY, vec3(0.2, 0.2, 0.2), color)
+        })
+        .collect()
+}
+
+/// The crowd of [`crowd_instances`] as bodies.
 pub fn crowd_bodies(n: u32) -> SceneBodies {
     let mut bodies = SceneBodies::new();
-    let side = (n as f32).sqrt().ceil() as u32;
-    for k in 0..n {
-        let (x, z) = ((k % side) as f32, (k / side) as f32);
-        let at = vec3(x * 0.5 - side as f32 * 0.25, 0.0, -z * 0.5 + 2.0);
-        let c = 0.3 + 0.6 * ((k * 37) % 11) as f32 / 10.0;
-        let color = LinearStraight::new(c, 0.4, 1.0 - c, 1.0);
-        let i = instance(at, Quat::IDENTITY, vec3(0.2, 0.2, 0.2), color);
-        bodies.put(k, Shape::Cube, MaterialId::LIT, 0, i);
+    for (k, i) in crowd_instances(n).into_iter().enumerate() {
+        bodies.put(k as u32, Shape::Cube, MaterialId::LIT, 0, i);
     }
     bodies
 }
@@ -142,6 +150,45 @@ pub fn check_crowd(stats: &[SceneStats], pixels: &[Vec<u8>]) {
     assert!(pixels[0].chunks(4).any(|p| p[2] > 60), "the crowd shows");
     assert_eq!(off(&pixels[0], &pixels[1]), 0);
     // Drawn again on the GPU, unchanged: the arguments start over.
+    assert_eq!(off(&pixels[1], &pixels[2]), 0);
+}
+
+/// A crowd of 4096 cubes pushed as one batch between two small ones of
+/// spheres, in a frame that casts no shadow, drawn culled one by one, then
+/// twice culled on the GPU; `None` on a device without dispatches and
+/// indirect draws.
+pub fn batched<B: GpuBackend>(gpu: &mut B) -> Option<Drawn> {
+    if !computes(gpu) {
+        return None;
+    }
+    let mut drawn = renderer(gpu);
+    let cubes = crowd_instances(4096);
+    for (revision, on) in [(1, false), (2, true), (3, true)] {
+        let mut f = frame();
+        f.lighting.shadows = Shadows::NONE;
+        f.gpu_cull = on;
+        let ball = |x: f32, c: f32| {
+            let color = LinearStraight::new(c, 0.9, 0.2, 1.0);
+            instance(vec3(x, 1.0, 0.0), Quat::IDENTITY, Vec3::splat(0.3), color)
+        };
+        f.push_with(Shape::Sphere, MaterialId::LIT, ball(-1.0, 0.2));
+        f.push_all(Shape::Cube, MaterialId::LIT, &cubes);
+        f.push_with(Shape::Sphere, MaterialId::UNLIT, ball(1.0, 0.8));
+        drawn.draw(gpu, &mut f, revision);
+    }
+    Some(drawn)
+}
+
+/// The pictures match, the spheres either side of the batch drawn where
+/// they are, and the second kernel run starts over.
+pub fn check_batched(stats: &[SceneStats], pixels: &[Vec<u8>]) {
+    assert_eq!(stats[0].compute_dispatches, 0);
+    assert!(stats[0].culled > 0, "most of the crowd is out of view");
+    assert_eq!(stats[1].gpu_culled_batches, 1, "{:?}", stats[1]);
+    assert_eq!(stats[1].compute_dispatches, 2);
+    assert!(pixels[0].chunks(4).any(|p| p[2] > 60), "the crowd shows");
+    assert!(pixels[0].chunks(4).any(|p| p[1] > 150), "the spheres show");
+    assert_eq!(off(&pixels[0], &pixels[1]), 0);
     assert_eq!(off(&pixels[1], &pixels[2]), 0);
 }
 

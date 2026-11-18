@@ -25,6 +25,7 @@ use viso_gpu::{
 use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
 use viso_shader::scene_program_code;
 
+use super::Kinds;
 use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
 use super::local::{self, LocalAtlas, Want};
@@ -169,9 +170,11 @@ pub struct SceneStats {
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
     pub lights: u32,
-    /// Body buckets culled on the GPU, placements of a large mesh culled
-    /// by clusters on the GPU, and the dispatches that culled them.
+    /// Body buckets and frame batches culled on the GPU row by row,
+    /// placements of a large mesh culled by clusters on the GPU, and the
+    /// dispatches that culled them.
     pub gpu_culled_buckets: u32,
+    pub gpu_culled_batches: u32,
     pub gpu_clustered_draws: u32,
     pub compute_dispatches: u32,
     /// Fills drawn straight into the surface they cover, in place of their
@@ -329,6 +332,16 @@ struct Programs {
 }
 
 impl Programs {
+    /// The one pipeline picked for every instance of a batch whose first
+    /// is `first` and whose instances are of `kinds`, and whether any of
+    /// them moved; `None` when they are not all drawn alike.
+    fn uniform(&self, first: &SceneInstance, kinds: u8) -> Option<(usize, bool)> {
+        let both = |a: u8, b: u8| kinds & (a | b) == a | b;
+        let winding_alike = self.kept == self.mirrored || !both(Kinds::MIRRORS, Kinds::KEEPS);
+        let lean_alike = !self.lean || !both(Kinds::FULL, Kinds::LEAN);
+        (winding_alike && lean_alike).then(|| (self.of(first), kinds & Kinds::MOVES != 0))
+    }
+
     #[inline]
     fn of(&self, instance: &SceneInstance) -> usize {
         // A material that culls no face draws either winding alike.
@@ -434,6 +447,7 @@ fn extend_draws(
         Some(d)
             if d.skin.is_none()
                 && d.buffer.is_none()
+                && d.indirect.is_none()
                 && d.pipeline == pipeline
                 && d.material == material
                 && d.mesh == mesh
@@ -455,6 +469,17 @@ fn extend_draws(
         }),
     }
     *total += count;
+}
+
+/// The bytes of `instances` as the programs read them.
+#[cfg(target_endian = "little")]
+fn instance_bytes(instances: &[SceneInstance]) -> &[u8] {
+    SceneInstance::as_bytes(instances)
+}
+
+#[cfg(not(target_endian = "little"))]
+fn instance_bytes(_: &[SceneInstance]) -> &[u8] {
+    unreachable!("batches are written whole on little-endian targets only")
 }
 
 fn moved(instance: &SceneInstance) -> bool {
@@ -572,7 +597,7 @@ fn cull_buffers<B: GpuBackend>(
     let made = |backend: &mut B, size: usize, usage: BufferUsage, label| {
         backend.create_buffer(&BufferDesc { size, usage, label })
     };
-    let mut cull = held.unwrap_or(CullBuffers {
+    let mut cull = held.unwrap_or_else(|| CullBuffers {
         kept: made(backend, 0, BufferUsage::STORAGE, "scene-cull-kept"),
         kept_rows: 0,
         args: made(backend, 0, BufferUsage::STORAGE, "scene-cull-args"),
@@ -1032,6 +1057,9 @@ pub(crate) struct SceneLane {
     slots: Vec<Option<Slot>>,
     /// The bytes of a fill's surviving instances.
     scratch: Vec<u8>,
+    /// The batches a fill writes whole: where each goes in the scratch,
+    /// and its index in the frame's batches.
+    whole: Vec<(usize, usize)>,
     /// A fill's visible blended instances, by their distance along the view.
     blended: Vec<Blended>,
     /// A fill's shadow casters.
@@ -2453,6 +2481,7 @@ impl SceneLane {
                     if skin.is_none()
                         && d.skin.is_none()
                         && d.buffer.is_none()
+                        && d.indirect.is_none()
                         && d.pipeline == pipeline
                         && d.material == material
                         && d.mesh == mesh_id
@@ -2477,7 +2506,14 @@ impl SceneLane {
         };
         let batched: usize = slot.frame.batches().map(|(_, _, batch)| batch.len()).sum();
         scratch.reserve(batched * SceneInstance::SIZE);
-        for (material, mesh_id, batch) in slot.frame.batches() {
+        slot.cull_jobs.clear();
+        let gpu_cull = slot.frame.gpu_cull && self.cull_kernels(backend).is_some();
+        let mut kept_rows = 0u32;
+        // The batches written whole, each where it goes in the scratch: its
+        // instances are copied from the frame straight into the buffer.
+        let mut whole = core::mem::take(&mut self.whole);
+        whole.clear();
+        for (b, (material, mesh_id, batch)) in slot.frame.batches().enumerate() {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
             };
@@ -2485,11 +2521,49 @@ impl SceneLane {
             // An opaque batch that casts nothing goes in runs: each run of
             // seen instances drawn by one program is copied at once and
             // extends one draw.
+            let programs = gpu.programs(&mesh);
             let rest: &[SceneInstance] = if casting || gpu.alpha == Alpha::Blend {
                 batch
+            } else if gpu_cull
+                && cfg!(target_endian = "little")
+                && batch.len() as u32 >= GPU_CULL_ROWS
+                && let Some((pipeline, moves)) =
+                    programs.uniform(&batch[0], slot.frame.batch_kinds(b))
+            {
+                // A large batch drawn by one program is written whole, from
+                // the frame, and culled row by row on the GPU, drawn through
+                // what the kernel counts.
+                let (rows, from, first) = (batch.len() as u32, total, kept_rows);
+                whole.push((scratch.len(), b));
+                total += rows;
+                kept_rows += rows;
+                let (c, h) = (mesh.bounds.centre, mesh.bounds.half);
+                let radius = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+                draws.push(Draw {
+                    material,
+                    mesh: mesh_id,
+                    first,
+                    count: rows,
+                    pipeline,
+                    skin: None,
+                    buffer: None,
+                    moves,
+                    indirect: Some(Indirect::Rows(slot.cull_jobs.len() as u32)),
+                });
+                slot.cull_jobs.push(CullJob {
+                    source: None,
+                    cull: Cull::Rows {
+                        rows,
+                        first,
+                        from,
+                        sphere: [c[0], c[1], c[2], radius],
+                    },
+                    indices: mesh.count,
+                });
+                self.stats.gpu_culled_batches += 1;
+                &[]
             } else {
                 const CULLED: usize = usize::MAX;
-                let programs = gpu.programs(&mesh);
                 let (mut start, mut run, mut moves) = (0, CULLED, false);
                 for (k, instance) in batch.iter().enumerate() {
                     let (centre, half) = mesh.bounds.placed(instance);
@@ -2762,9 +2836,6 @@ impl SceneLane {
         let mut body_pages = core::mem::take(&mut self.body_pages);
         body_pages.clear();
         self.hold_bodies(backend, i as u32, &slot.frame, &mut held_bodies);
-        slot.cull_jobs.clear();
-        let gpu_cull = slot.frame.gpu_cull && self.cull_kernels(backend).is_some();
-        let mut kept_rows = 0u32;
         for (k, (set, &at)) in slot.frame.bodies().zip(&held_bodies).enumerate() {
             for (b, bucket) in set.buckets.iter().enumerate() {
                 let len = bucket.len as usize;
@@ -2851,6 +2922,7 @@ impl SceneLane {
                             cull: Cull::Rows {
                                 rows: len as u32,
                                 first,
+                                from: 0,
                                 sphere: [c[0], c[1], c[2], radius],
                             },
                             indices: mesh.count,
@@ -3003,7 +3075,7 @@ impl SceneLane {
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
         // its targets to its background.
-        if scratch.is_empty() && blended.is_empty() {
+        if scratch.is_empty() && whole.is_empty() && blended.is_empty() {
             push(&mut scratch, &SceneInstance::default());
             total += 1;
         }
@@ -3237,16 +3309,21 @@ impl SceneLane {
         self.write_bodies(backend, &slot.frame, &held_bodies, &body_pages);
         self.held_bodies = held_bodies;
         self.body_pages = body_pages;
-        if !scratch.is_empty() {
+        let written = scratch.len()
+            + whole
+                .iter()
+                .map(|&(_, b)| slot.frame.batch(b).len() * SceneInstance::SIZE)
+                .sum::<usize>();
+        if written > 0 {
             slot.ring_at = (slot.ring_at + 1) % INSTANCE_RING;
             let at = slot.ring_at;
             let buffer = match slot.ring[at] {
-                Some((buffer, capacity)) if capacity >= scratch.len() => buffer,
+                Some((buffer, capacity)) if capacity >= written => buffer,
                 old => {
                     if let Some((buffer, _)) = old {
                         backend.destroy_buffer(buffer);
                     }
-                    let capacity = scratch.len().next_power_of_two();
+                    let capacity = written.next_power_of_two();
                     let buffer = backend.create_buffer(&BufferDesc {
                         size: capacity,
                         usage: BufferUsage::INSTANCE
@@ -3259,8 +3336,22 @@ impl SceneLane {
                 }
             };
             slot.instances = slot.ring[at];
-            backend.write_buffer(buffer, 0, &scratch);
-            self.stats.uploaded += scratch.len() as u64;
+            // The scratch around the whole batches, each written where it
+            // was set aside.
+            let (mut from, mut to) = (0, 0);
+            for &(at, b) in &whole {
+                if at > from {
+                    backend.write_buffer(buffer, to, &scratch[from..at]);
+                    to += at - from;
+                }
+                let bytes = instance_bytes(slot.frame.batch(b));
+                backend.write_buffer(buffer, to, bytes);
+                (from, to) = (at, to + bytes.len());
+            }
+            if scratch.len() > from {
+                backend.write_buffer(buffer, to, &scratch[from..]);
+            }
+            self.stats.uploaded += written as u64;
         }
         // The shadow atlas: made for the tile the fit needs, let go of when
         // nothing casts.
@@ -3985,6 +4076,7 @@ impl SceneLane {
         }
         self.slots[i] = Some(slot);
         self.scratch = scratch;
+        self.whole = whole;
         self.blended = blended;
         self.casters = casters;
         self.group_casters = group_casters;

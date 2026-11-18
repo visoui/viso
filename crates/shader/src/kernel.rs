@@ -11,7 +11,7 @@
 //!   0  planes   6 × vec4   the view's frustum, inward
 //!  96  lag      vec4       x: how far back each row's motion is drawn
 //! 112  sphere   vec4       rows: the mesh's sphere; clusters: the eye, w the cone test
-//! 128  counts   uvec4      rows: (rows, first kept, args, 0)
+//! 128  counts   uvec4      rows: (rows, first kept, args, first row)
 //!                          clusters: (clusters, row, args, first index word)
 //! 144  init     uvec4 + u32  the five words the arguments start each frame at
 //! 164  padding to 256
@@ -293,7 +293,7 @@ kernel void cull_rows(
     if (i >= job.counts.x) {
         return;
     }
-    Row r = rows[i];
+    Row r = rows[job.counts.w + i];
     float3 at = place(r, job.sphere.xyz, job.lag.x);
     float radius = job.sphere.w * sqrt(widest(r));
     if (!seen(job, at, radius)) {
@@ -393,7 +393,7 @@ fn cull_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     if (i >= job.counts.x) {
         return;
     }
-    let r = rows[i];
+    let r = rows[job.counts.w + i];
     let at = place(r, job.sphere.xyz, job.lag.x);
     let radius = job.sphere.w * sqrt(widest(r));
     if (!seen(at, radius)) {
@@ -493,7 +493,7 @@ void cull_rows(uint3 id : SV_DispatchThreadID)
     if (i >= j.counts.x) {
         return;
     }
-    Row r = rows[i];
+    Row r = rows[j.counts.w + i];
     float3 at = place(r, j.sphere.xyz, j.lag.x);
     float radius = j.sphere.w * sqrt(widest(r));
     if (!seen(j, at, radius)) {

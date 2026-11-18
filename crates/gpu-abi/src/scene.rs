@@ -1136,6 +1136,21 @@ macro_rules! as_bytes {
                 }
             }
 
+            /// The bytes of `items`, end to end, as [`write_to`](Self::write_to)
+            /// writes each.
+            #[cfg(target_endian = "little")]
+            #[inline]
+            pub fn as_bytes(items: &[Self]) -> &[u8] {
+                // SAFETY: as in `write_to`, each item is a valid
+                // `[u32; SIZE / 4]` with no padding, so the slice is
+                // `len * SIZE` initialized bytes, borrowed as long as
+                // `items`; on a little-endian target they are the words'
+                // little-endian bytes.
+                unsafe {
+                    core::slice::from_raw_parts(items.as_ptr().cast::<u8>(), items.len() * $size)
+                }
+            }
+
             /// Its bytes appended to `out`, as [`write_to`](Self::write_to)
             /// writes them.
             #[inline]

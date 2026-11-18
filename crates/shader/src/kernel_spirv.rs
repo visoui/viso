@@ -283,7 +283,9 @@ impl Kx {
         let past = self.ge_u(i, total);
         self.return_if(past);
         let zero = self.c(0);
-        let r = self.load(rows, self.row, &[zero, i]);
+        let from = self.f.extract(&mut self.m, self.u32, counts, 3);
+        let src = self.add(from, i);
+        let r = self.load(rows, self.row, &[zero, src]);
         let parts = self.row_parts(r);
         let sphere_at = self.c(SPHERE);
         let sphere = self.load(job, self.v4, &[sphere_at]);

@@ -357,7 +357,8 @@ pub struct SceneFrame {
     pub lag: f32,
     /// Culls each body bucket of at least [`GPU_CULL_ROWS`] rows row by row
     /// on the GPU, where the backend can, rather than by its pages on the
-    /// CPU.
+    /// CPU; and each opaque batch as large whose instances one program
+    /// draws, in a frame that casts no shadow, rather than one by one.
     pub gpu_cull: bool,
     /// What [`Material::reveal`] materials are dithered out in front of.
     pub reveal: Option<Reveal>,
@@ -567,6 +568,39 @@ struct Batch {
     material: MaterialId,
     mesh: MeshId,
     instances: Vec<SceneInstance>,
+    /// The [`Kinds`] of its instances, gathered as they are pushed.
+    kinds: u8,
+}
+
+/// What tells the instances of a batch apart for drawing, a bit each,
+/// gathered as they are pushed so a fill need not read them again to know
+/// whether one program draws them all.
+pub(crate) struct Kinds;
+
+impl Kinds {
+    /// Some instance mirrors its mesh; some keeps its winding.
+    pub(crate) const MIRRORS: u8 = 1;
+    pub(crate) const KEEPS: u8 = 2;
+    /// Some instance fades or is drawn back along its motion, which only
+    /// the full program draws; some is neither.
+    pub(crate) const FULL: u8 = 4;
+    pub(crate) const LEAN: u8 = 8;
+    /// Some instance moved in the latest step.
+    pub(crate) const MOVES: u8 = 16;
+
+    /// The kinds of `instance`, without a branch.
+    #[inline]
+    pub(crate) fn of(instance: &SceneInstance) -> u8 {
+        let m = instance.mirrors();
+        let full = (instance.motion[3] != 0.0) | !(instance.color[3] > 0.0);
+        let [x, y, z, _] = instance.motion;
+        let moves = (x != 0.0) | (y != 0.0) | (z != 0.0);
+        u8::from(m)
+            | u8::from(!m) << 1
+            | u8::from(full) << 2
+            | u8::from(!full) << 3
+            | u8::from(moves) << 4
+    }
 }
 
 impl Default for MaterialId {
@@ -594,6 +628,7 @@ impl Batches {
         for b in &mut self.batches[..self.live] {
             self.by_mesh[b.mesh.index()].clear();
             b.instances.clear();
+            b.kinds = 0;
         }
         self.live = 0;
         self.last = 0;
@@ -607,6 +642,7 @@ impl Batches {
             && b.mesh == mesh
             && b.material == material
         {
+            b.kinds |= Kinds::of(&instance);
             b.instances.push(instance);
             return;
         }
@@ -636,7 +672,9 @@ impl Batches {
                 b
             }
         };
-        self.batches[b].instances.push(instance);
+        let batch = &mut self.batches[b];
+        batch.kinds |= Kinds::of(&instance);
+        batch.instances.push(instance);
         self.last = b;
     }
 
@@ -650,7 +688,17 @@ impl Batches {
             return;
         };
         self.push(mesh, material, *first);
-        self.batches[self.last].instances.extend_from_slice(rest);
+        let batch = &mut self.batches[self.last];
+        batch.kinds |= rest.iter().fold(0, |k, i| k | Kinds::of(i));
+        batch.instances.extend_from_slice(rest);
+    }
+
+    pub(crate) fn get(&self, b: usize) -> &[SceneInstance] {
+        &self.batches[..self.live][b].instances
+    }
+
+    pub(crate) fn kinds(&self, b: usize) -> u8 {
+        self.batches[..self.live][b].kinds
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {
@@ -962,6 +1010,17 @@ impl SceneFrame {
     /// order they were first pushed.
     pub fn batches(&self) -> impl Iterator<Item = (MaterialId, MeshId, &[SceneInstance])> {
         self.batches.iter()
+    }
+
+    /// The instances of batch `b`, counted as [`batches`](Self::batches)
+    /// yields them.
+    pub(crate) fn batch(&self, b: usize) -> &[SceneInstance] {
+        self.batches.get(b)
+    }
+
+    /// The [`Kinds`] of the instances of batch `b`.
+    pub(crate) fn batch_kinds(&self, b: usize) -> u8 {
+        self.batches.kinds(b)
     }
 
     /// The sprites, in the order they were pushed.
