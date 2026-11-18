@@ -9,11 +9,13 @@
 
 pub mod clip;
 pub mod earcut;
+pub mod lines;
 
 use viso_render::MeshVertex;
 
 use self::clip::Square;
 use self::earcut::Earcut;
+use self::lines::LineBuilder;
 
 /// The width of the antialiasing fringe, in points.
 pub const AA: f32 = 1.0;
@@ -71,6 +73,8 @@ pub struct MeshBuilder {
     ring: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
     line: Vec<[f32; 2]>,
+    /// Lines stroked into packed line meshes, beside the mesh.
+    pub lines: LineBuilder,
 }
 
 #[inline]
@@ -113,10 +117,11 @@ impl MeshBuilder {
         Self::default()
     }
 
-    /// Empty the mesh, keeping its storage.
+    /// Empty the mesh and its lines, keeping their storage.
     pub fn clear(&mut self) {
         self.vertices.clear();
         self.indices.clear();
+        self.lines.clear();
     }
 
     /// Whether nothing was built.

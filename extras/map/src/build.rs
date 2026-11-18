@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use viso_render::MeshVertex;
+use viso_render::{LineMesh, LineVertex, Mesh, MeshVertex, Primitive};
 
 use crate::mvt::{self, Feature, GeomType, Value, VectorTile};
 use crate::style::{Paint, Properties, Style};
@@ -31,23 +31,74 @@ pub struct BuildParams<'a> {
     pub tile_points: f32,
 }
 
-/// A built tile: its mesh in tile units.
+/// A built tile: its draws in paint order, in tile units — fills and
+/// circles as meshes, lines as packed line meshes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TileMesh {
-    pub vertices: Vec<MeshVertex>,
-    pub indices: Vec<u32>,
+    pub parts: Vec<Primitive>,
 }
 
 impl TileMesh {
-    /// The bytes the mesh holds.
+    /// The bytes the draws hold.
     pub fn bytes(&self) -> usize {
-        self.vertices.len() * std::mem::size_of::<MeshVertex>() + self.indices.len() * 4
+        self.mesh_bytes() + self.line_bytes()
+    }
+
+    /// The bytes its meshes hold.
+    pub fn mesh_bytes(&self) -> usize {
+        self.meshes()
+            .map(|m| m.vertices.len() * std::mem::size_of::<MeshVertex>() + m.indices.len() * 4)
+            .sum()
+    }
+
+    /// The bytes its line meshes hold.
+    pub fn line_bytes(&self) -> usize {
+        self.lines()
+            .map(|m| m.vertices.len() * std::mem::size_of::<LineVertex>() + m.indices.len() * 4)
+            .sum()
     }
 
     /// Whether it draws nothing.
     pub fn is_empty(&self) -> bool {
-        self.indices.is_empty()
+        self.parts.is_empty()
     }
+
+    /// Its meshes, in paint order.
+    pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
+        self.parts.iter().filter_map(|p| match p {
+            Primitive::Mesh(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// Its line meshes, in paint order.
+    pub fn lines(&self) -> impl Iterator<Item = &LineMesh> {
+        self.parts.iter().filter_map(|p| match p {
+            Primitive::Lines(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The vertices of its meshes, in paint order.
+    pub fn vertices(&self) -> impl Iterator<Item = &MeshVertex> {
+        self.meshes().flat_map(|m| m.vertices.iter())
+    }
+}
+
+/// Ends the mesh `builder` holds as a draw of `parts`.
+fn flush_mesh(builder: &mut MeshBuilder, parts: &mut Vec<Primitive>) {
+    if builder.indices.is_empty() {
+        builder.vertices.clear();
+        return;
+    }
+    let vertices = std::mem::take(&mut builder.vertices);
+    let indices = std::mem::take(&mut builder.indices);
+    parts.push(Primitive::Mesh(Mesh::new(vertices, indices)));
+}
+
+/// Ends the lines `builder` holds as draws of `parts`.
+fn flush_lines(builder: &mut MeshBuilder, parts: &mut Vec<Primitive>) {
+    parts.extend(builder.lines.finish().into_iter().map(Primitive::Lines));
 }
 
 /// A feature of a tile layer, read through its layer's tables.
@@ -207,6 +258,7 @@ pub fn build_layers_in(
     };
     let units_per_point = EXTENT / params.tile_points.max(1.0);
     let zoom = params.zoom;
+    let mut parts = Vec::new();
     let mut layers: Vec<Option<(HashMap<&str, u32>, Decoded)>> = Vec::new();
     layers.resize_with(tile_layers.len(), || None);
     for (index, style_layer) in params.style.layers.iter().enumerate() {
@@ -230,6 +282,13 @@ pub fn build_layers_in(
             continue;
         };
         let layer = tile_layers[li];
+        // Lines draw from their own buffers: a switch between them and the
+        // mesh ends whichever was being built, keeping the style's order.
+        if matches!(style_layer.paint, Paint::Line { .. }) {
+            flush_mesh(builder, &mut parts);
+        } else {
+            flush_lines(builder, &mut parts);
+        }
         let (keys, decoded) =
             layers[li].get_or_insert_with(|| (key_index(layer), Decoded::new(layer)));
         for (fi, feature) in layer.features.iter().enumerate() {
@@ -281,8 +340,8 @@ pub fn build_layers_in(
                     if feature.kind == GeomType::Polygon {
                         outline(points, ends, square, &style, builder);
                     } else {
-                        for part in parts(points, ends) {
-                            builder.line(part, lines, &style);
+                        for part in self::parts(points, ends) {
+                            builder.lines.line(part, lines, &style);
                         }
                     }
                 }
@@ -313,10 +372,9 @@ pub fn build_layers_in(
             }
         }
     }
-    TileMesh {
-        vertices: std::mem::take(&mut builder.vertices),
-        indices: std::mem::take(&mut builder.indices),
-    }
+    flush_mesh(builder, &mut parts);
+    flush_lines(builder, &mut parts);
+    TileMesh { parts }
 }
 
 /// Stroke a polygon's rings, clipped to `square`, leaving out the edges
@@ -345,7 +403,7 @@ fn outline(
             let b = ring[(start + k + 1) % n];
             if k == n || square.on_side(a, b) {
                 if run.len() >= 2 {
-                    builder.line(&run, square, style);
+                    builder.lines.line(&run, square, style);
                 }
                 run.clear();
                 continue;
@@ -418,20 +476,28 @@ mod tests {
         };
         let mesh = build_vector(&tile(), &params, &mut MeshBuilder::new());
         assert!(!mesh.is_empty());
-        let blue = mesh.vertices.iter().filter(|v| v.color[2] > 0.9).count();
+        // The sea, the road over it, the dots over both.
+        assert!(matches!(
+            &mesh.parts[..],
+            [Primitive::Mesh(_), Primitive::Lines(_), Primitive::Mesh(_)]
+        ));
+        let sea = mesh.meshes().next().unwrap();
         // The sea's clipped ring and its fringe: the lake is filtered out.
-        assert_eq!(blue, 8);
-        // The sea comes first, the road over it.
-        assert!(mesh.vertices[..blue].iter().all(|v| v.color[2] > 0.9));
+        assert_eq!(sea.vertices.len(), 8);
+        assert!(sea.vertices.iter().all(|v| v.color[2] > 0.9));
         // The sea is clipped to the tile and fringed only on its open side.
         assert!(
-            mesh.vertices[..blue]
+            sea.vertices
                 .iter()
                 .all(|v| v.pos[0] >= 0.0 && v.pos[0] <= EXTENT && v.pos[1] >= 0.0)
         );
+        let road = mesh.lines().next().unwrap();
+        assert!(road.vertices.iter().all(|v| {
+            let p = road.position(v);
+            (p[1] - 3000.0).abs() < 0.1 && v.half_width() == 2.0
+        }));
         let dots: Vec<_> = mesh
-            .vertices
-            .iter()
+            .vertices()
             .filter(|v| v.pos == [2048.0, 2048.0])
             .collect();
         assert!(
@@ -454,10 +520,17 @@ mod tests {
         let mesh = build_vector(&tile(), &params, &mut MeshBuilder::new());
         // Only the sea's southern edge, at y = 2048, is stroked.
         assert!(!mesh.is_empty());
+        let edge = mesh.lines().next().unwrap();
+        assert_eq!(mesh.parts.len(), 1);
         assert!(
-            mesh.vertices.iter().all(|v| v.pos[1] == 2048.0),
+            edge.vertices
+                .iter()
+                .all(|v| (edge.position(v)[1] - 2048.0).abs() < 0.1),
             "{:?}",
-            mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>()
+            edge.vertices
+                .iter()
+                .map(|v| edge.position(v))
+                .collect::<Vec<_>>()
         );
     }
 }

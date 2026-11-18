@@ -5,7 +5,7 @@
 mod support;
 
 use viso::gpu::{CpuRaster, GpuBackend, RawWindowHandle};
-use viso::render::{Border, Mesh, MeshPlace, Primitive, Quad, Rect, Renderer, Rgba};
+use viso::render::{Border, MeshPlace, Primitive, Quad, Rect, Renderer, Rgba};
 use viso_map::build::{BuildParams, EXTENT, build_vector};
 use viso_map::mvt;
 use viso_map::style::builtin;
@@ -20,25 +20,26 @@ fn draw(mesh: &viso_map::build::TileMesh, background: [f32; 4]) -> Vec<u8> {
     let mut r = Renderer::new(&mut gpu, format);
     r.set_surface_size([SIDE as f32, SIDE as f32], 1.0);
     let k = SIDE as f32 / EXTENT;
-    let frame = vec![
-        Primitive::Quad(Quad {
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: SIDE as f32,
-                h: SIDE as f32,
-            },
-            color: Rgba::new(background[0], background[1], background[2], 1.0),
-            radius: 0.0,
-            border: Border::NONE,
-        }),
-        Primitive::Mesh(
-            Mesh::new(mesh.vertices.clone(), mesh.indices.clone()).placed(MeshPlace {
-                scale: [k, k],
-                offset: [0.0, 0.0],
-            }),
-        ),
-    ];
+    let mut frame = vec![Primitive::Quad(Quad {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: SIDE as f32,
+            h: SIDE as f32,
+        },
+        color: Rgba::new(background[0], background[1], background[2], 1.0),
+        radius: 0.0,
+        border: Border::NONE,
+    })];
+    let place = MeshPlace {
+        scale: [k, k],
+        offset: [0.0, 0.0],
+    };
+    frame.extend(mesh.parts.iter().map(|p| match p {
+        Primitive::Mesh(m) => Primitive::Mesh(m.clone().placed(place)),
+        Primitive::Lines(l) => Primitive::Lines(l.clone().placed(place)),
+        other => other.clone(),
+    }));
     r.upload(&mut gpu, &frame);
     r.submit(
         &mut gpu,
@@ -106,14 +107,24 @@ fn vertices_per_layer() {
             tile_points: SIDE as f32,
         };
         let mesh = build_vector(&tile, &params, &mut MeshBuilder::new());
-        if !mesh.vertices.is_empty() {
-            rows.push((mesh.vertices.len(), l.id.clone()));
+        let (n, _) = counts(&mesh);
+        if n > 0 {
+            rows.push((n, l.id.clone()));
         }
     }
     rows.sort();
     for (n, id) in rows {
         eprintln!("{n:8} {id}");
     }
+}
+
+/// A built tile's vertices and indices, its meshes' and its lines'.
+fn counts(mesh: &viso_map::build::TileMesh) -> (usize, usize) {
+    let meshes = mesh.meshes().map(|m| (m.vertices.len(), m.indices.len()));
+    let lines = mesh.lines().map(|l| (l.vertices.len(), l.indices.len()));
+    meshes
+        .chain(lines)
+        .fold((0, 0), |(v, i), (dv, di)| (v + dv, i + di))
 }
 
 #[test]
@@ -144,11 +155,11 @@ fn real_tiles_preview() {
             let start = std::time::Instant::now();
             let mesh = build_vector(&tile, &params, &mut MeshBuilder::new());
             let took = start.elapsed();
+            let (vertices, indices) = counts(&mesh);
             eprintln!(
-                "{name} {}: {} vertices, {} triangles, {} KiB, built in {took:?}",
+                "{name} {}: {vertices} vertices, {} triangles, {} KiB, built in {took:?}",
                 style.name,
-                mesh.vertices.len(),
-                mesh.indices.len() / 3,
+                indices / 3,
                 mesh.bytes() / 1024
             );
             let bg = style.background.at(z).linear(1.0);

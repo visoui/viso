@@ -865,6 +865,7 @@ impl Tilted {
                 .flat_map(|d| d.primitives().iter())
                 .filter_map(|p| match p {
                     viso_render::Primitive::Mesh(m) => Some(m.clone()),
+                    viso_render::Primitive::Lines(l) => Some(crate::tess::lines::to_mesh(l)),
                     _ => None,
                 })
                 .collect()

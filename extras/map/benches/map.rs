@@ -73,6 +73,7 @@ fn tile_raise(c: &mut Criterion) {
         .flat_map(|d| d.primitives().iter())
         .filter_map(|p| match p {
             viso::render::Primitive::Mesh(m) => Some(m.clone()),
+            viso::render::Primitive::Lines(l) => Some(viso_map::tess::lines::to_mesh(l)),
             _ => None,
         })
         .collect();

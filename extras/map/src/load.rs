@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use viso_render::{Mesh, Primitive};
 use viso_services::{Reply, ServiceError, reply};
 use viso_ui::{Drawing, Vec2};
 
@@ -138,10 +137,7 @@ pub fn build_now(
         + data.iter().map(layer_bytes).sum::<usize>()
         + labels.len() * (std::mem::size_of::<TileLabel>() + 16);
     let drawing_of = |mesh: TileMesh| {
-        (!mesh.is_empty()).then(|| {
-            let mesh = Mesh::new(mesh.vertices, mesh.indices);
-            Drawing::new(vec![Primitive::Mesh(mesh)], Vec2::new(EXTENT, EXTENT))
-        })
+        (!mesh.is_empty()).then(|| Drawing::new(mesh.parts, Vec2::new(EXTENT, EXTENT)))
     };
     let drawing = drawing_of(mesh);
     let over = over.and_then(drawing_of);
