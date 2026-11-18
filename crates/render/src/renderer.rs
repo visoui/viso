@@ -166,6 +166,8 @@ fn batch_instance(
             w: quad.rect.w * p.scale[0],
             h: quad.rect.h * p.scale[1],
         },
+        // Rounded by the lesser scale, as `QuadBatch::placed_quad` places it.
+        radius: quad.radius * p.scale[0].abs().min(p.scale[1].abs()),
         ..*quad
     }
     .to_instance();
