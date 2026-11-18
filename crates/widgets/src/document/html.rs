@@ -63,6 +63,9 @@ enum Kind {
     Style,
     /// A block that only bounds the paragraphs in it.
     Section,
+    /// A disclosure, and the summary it always shows.
+    Details,
+    Summary,
     /// An element shown as its content, a link that would run script, say.
     Plain,
 }
@@ -81,6 +84,7 @@ impl Kind {
                 | Kind::Link
                 | Kind::Style
                 | Kind::Plain
+                | Kind::Summary
         )
     }
 
@@ -121,7 +125,7 @@ struct Reader<'a> {
 
 /// Elements whose content is not text to show.
 const HIDDEN: &[&str] = &[
-    "script", "style", "head", "title", "template", "noscript", "iframe", "object", "svg", "math",
+    "script", "style", "head", "title", "template", "noscript", "iframe", "object", "math",
     "canvas", "video", "audio", "select", "textarea", "button", "form",
 ];
 
@@ -191,6 +195,16 @@ impl Reader<'_> {
         let attrs = &src[name_at + name_len..end - 1];
         if closing {
             self.end_tag(&name, range);
+        } else if name == "svg" {
+            // Its markup is a picture of its own.
+            let close = find_ignoring_case(&src[end..], "</svg").map_or(src.len(), |i| end + i);
+            let after = tag_end(src, close + "</svg".len()).unwrap_or(src.len());
+            if self.inline_room(at) {
+                self.fold.inline_svg(&src[at..after]);
+            }
+            self.last = after;
+            self.space = false;
+            return after;
         } else if HIDDEN.contains(&name.as_str()) {
             let close = format!("</{name}");
             let skip = find_ignoring_case(&src[end..], &close).map_or(src.len(), |i| end + i);
@@ -306,6 +320,14 @@ impl Reader<'_> {
                 self.fold.style_tag(&element.name, true);
                 return;
             }
+            Kind::Details => {
+                self.fold.end_details();
+                return;
+            }
+            Kind::Summary => {
+                self.fold.summary(false);
+                return;
+            }
             // A head's row ends it.
             Kind::Head | Kind::Section | Kind::Plain => return,
         };
@@ -342,7 +364,8 @@ impl Reader<'_> {
             return;
         }
         let block = match name {
-            "p" | "blockquote" | "ul" | "ol" | "li" | "pre" | "table" | "hr" => true,
+            "p" | "blockquote" | "ul" | "ol" | "li" | "pre" | "table" | "hr" | "details"
+            | "summary" => true,
             _ => heading(name).is_some() || SECTIONS.contains(&name),
         };
         if block && self.in_cell() {
@@ -410,6 +433,20 @@ impl Reader<'_> {
                 self.rows = 0;
             }
             "hr" => self.emit(Event::Rule, range),
+            "details" => {
+                self.last = range.end;
+                self.fold.details(attr(attrs, "open").is_some());
+                self.push(name, Kind::Details);
+            }
+            "summary" => {
+                if matches!(self.context(), Some(Kind::Details)) {
+                    self.last = range.end;
+                    self.fold.summary(true);
+                    self.push(name, Kind::Summary);
+                } else {
+                    self.push(name, Kind::Section);
+                }
+            }
             _ if SECTIONS.contains(&name) => self.push(name, Kind::Section),
             _ if heading(name).is_some() => {
                 let level = heading(name).expect("a heading");
@@ -905,8 +942,44 @@ mod tests {
                 url: "cat.png".into(),
                 alt: "a & b".into(),
                 link: None,
+                data: None,
             })]
         );
+    }
+
+    #[test]
+    fn details_summary_and_svg_read_as_their_blocks() {
+        let read =
+            blocks("<details><summary>Title</summary><p>one</p><p>two</p></details><p>after</p>");
+        let [
+            Block::Details {
+                summary,
+                open: false,
+                blocks: inner,
+            },
+            Block::Paragraph(after),
+        ] = &read[..]
+        else {
+            panic!("a disclosure then a paragraph: {read:?}");
+        };
+        assert_eq!(summary.text, "Title");
+        assert_eq!(
+            inner[..],
+            [
+                Block::Paragraph(plain("one")),
+                Block::Paragraph(plain("two"))
+            ]
+        );
+        assert_eq!(after.text, "after");
+        let [Block::Details { open: true, .. }] = &blocks("<details open><p>x</p></details>")[..]
+        else {
+            panic!("an open disclosure");
+        };
+        let svg = "<svg width='4' height='4'><circle r='2'/></svg>";
+        let [Block::Picture(picture)] = &blocks(&format!("<p>{svg}</p>"))[..] else {
+            panic!("an svg picture: {:?}", blocks(svg));
+        };
+        assert_eq!(picture.data.as_deref(), Some(svg.as_bytes()));
     }
 
     #[test]

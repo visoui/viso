@@ -1,13 +1,16 @@
 //! Blocks into nodes: each block one node, its text a label, its
 //! containers flex boxes, its table a grid and its code a scrolling box.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use viso_ui::{
     Align, Axis, BoxStyle, BuildCx, CheckMark, CheckShape, Component, EventCx, FlexStyle,
     FontFamily, FontSize, FontWeight, GridStyle, Handle, Inset, Justify, Key, LeafStyle, Length,
     LengthTerms, NodeId, PointerButtons, PointerPhase, Rgba, Role, ScrollStyle, SemanticState,
-    Semantics, Sizing, SpanStyle, TextAlign, TextRequest, TextSpan, TextStyle, TrackSizing,
+    Semantics, Sizing, SpanStyle, StateValue, TextAlign, TextRequest, TextSpan, TextStyle,
+    TrackSizing,
 };
 
 use super::blocks::{Alert, Block, Column, Inline, Item, MATH_MARK, Picture, Task};
@@ -300,6 +303,11 @@ impl Env<'_> {
                 let gap = self.em(self.look.block_gap);
                 self.blocks(cx, parts, gap).id()
             }
+            Block::Details {
+                summary,
+                open,
+                blocks,
+            } => self.details(cx, summary, *open, blocks),
             Block::Footnote {
                 label: name,
                 blocks,
@@ -675,8 +683,106 @@ impl Env<'_> {
         node.id()
     }
 
+    /// A disclosure: its summary a header with a chevron that opens and
+    /// shuts it, its blocks under it shown while open.
+    fn details(
+        &mut self,
+        cx: &mut BuildCx<'_>,
+        summary: &Inline,
+        open: bool,
+        blocks: &[Block],
+    ) -> NodeId {
+        let gap = self.em(0.5);
+        let block_gap = self.em(self.look.block_gap);
+        let fallback = Inline {
+            text: "Details".to_owned(),
+            spans: Vec::new(),
+            math: Vec::new(),
+        };
+        let summary = if summary.text.is_empty() {
+            &fallback
+        } else {
+            summary
+        };
+        let mut parts = None;
+        let root = cx.flex(self.column(gap), |cx| {
+            let selectable = std::mem::replace(&mut self.selectable, false);
+            let header = self.text(cx, summary, self.look.font_size);
+            self.selectable = selectable;
+            let body = self.blocks(cx, blocks, block_gap);
+            cx.set_hidden(body, !open);
+            parts = Some((header, body.id()));
+        });
+        let (header, body) = parts.expect("built");
+        cx.check_mark(
+            header,
+            CheckMark {
+                shape: CheckShape::Chevron,
+                checked: open,
+            },
+        );
+        cx.semantics(
+            header,
+            Semantics::role(Role::Button).with_label(summary.text.as_str()),
+        );
+        cx.focusable(header, true);
+        let shown = Rc::new(Cell::new(open));
+        let cell = cx.is_reactive().then(|| cx.state(StateValue::Bool(open)));
+        match cell {
+            Some(cell) => {
+                cx.bind_semantic_state(header, move |cx| SemanticState {
+                    expanded: Some(matches!(cx.get(cell), Some(StateValue::Bool(true)))),
+                    ..SemanticState::default()
+                });
+            }
+            None => {
+                cx.semantic_state(
+                    header,
+                    SemanticState {
+                        expanded: Some(open),
+                        ..SemanticState::default()
+                    },
+                );
+            }
+        }
+        let flip = move |ev: &mut EventCx<'_>| {
+            let next = !shown.get();
+            shown.set(next);
+            if let Some(cell) = cell {
+                ev.set(cell, StateValue::Bool(next));
+            }
+            ev.set_hidden(body, !next);
+        };
+        let flip = Rc::new(flip);
+        let on_pointer = Rc::clone(&flip);
+        cx.on_pointer(header, move |ev| {
+            let Some(p) = ev.pointer() else { return };
+            if p.phase == PointerPhase::Up && p.buttons.contains(PointerButtons::PRIMARY) {
+                on_pointer(ev);
+            }
+        });
+        cx.on_key(header, move |ev| {
+            if let Some(k) = ev.key()
+                && k.pressed
+                && !k.repeat
+                && matches!(k.key, Key::Enter | Key::Space)
+            {
+                ev.stop_propagation();
+                flip(ev);
+            }
+        });
+        root.id()
+    }
+
     fn picture(&mut self, cx: &mut BuildCx<'_>, picture: &Picture) -> NodeId {
-        let asset = self.pictures.and_then(|resolve| resolve(&picture.url));
+        let asset = match &picture.data {
+            Some(bytes) => Some(viso_ui::Asset {
+                id: viso_ui::resource::ResourceId::of(&inline_name(bytes)),
+                kind: viso_ui::resource::AssetKind::Vector,
+                source: viso_ui::AssetSource::Bytes(viso_ui::AssetBytes::Shared(Arc::clone(bytes))),
+            }),
+            None => self.pictures.and_then(|resolve| resolve(&picture.url)),
+        };
         let Some(asset) = asset else {
             let alt = if picture.alt.is_empty() {
                 "image"
@@ -703,4 +809,14 @@ impl Env<'_> {
         })
         .id()
     }
+}
+
+/// The name an SVG written in a document goes by: its bytes' hash, so the
+/// same markup is one resource.
+fn inline_name(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("document/inline-{h:016x}.svg")
 }

@@ -9,10 +9,14 @@
 //! `<sup>`, `<kbd>`, `<mark>` and the styles), and math: `$…$` in the text,
 //! `$$…$$` on a line of its own, typeset by the [`MathTypesetter`] the
 //! document is given ([`math`](Document::math)) and shown as its source in
-//! code without one; block HTML shows nothing.
+//! code without one; block HTML shows nothing but a disclosure
+//! (`<details>`, its `<summary>` and `</details>` around Markdown blocks) and
+//! an `<svg>`, drawn as a picture of its own markup.
 //! [`html`] reads a safe subset of HTML into the same blocks: `p`, `h1`–`h6`,
 //! the inline styles, `a`, `ul`/`ol`/`li`, `blockquote`, `pre`/`code`,
-//! `br`, `hr`, `img` and tables; it runs no script and loads nothing, and
+//! `br`, `hr`, `img`, tables, `details`/`summary` (a header with a chevron
+//! that opens and shuts what follows, `open` showing it at first) and
+//! `svg`, drawn from its own markup; it runs no script and loads nothing, and
 //! the tags it does not know show their text. Each top-level block is one
 //! node: a paragraph a wrapping label, a list a column of rows, a table a
 //! grid that scrolls sideways, a code block a monospace label in a box that

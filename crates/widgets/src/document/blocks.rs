@@ -131,6 +131,9 @@ pub(super) struct Picture {
     pub url: String,
     pub alt: String,
     pub link: Option<Arc<str>>,
+    /// The picture's own bytes, an SVG written in the document: shown
+    /// without asking the resolver.
+    pub data: Option<Arc<[u8]>>,
 }
 
 /// How a table's column sits in its cells.
@@ -176,13 +179,21 @@ pub(super) enum Block {
         label: String,
         blocks: Vec<Block>,
     },
+    /// A disclosure: its summary always shown, its blocks while open.
+    Details {
+        summary: Inline,
+        open: bool,
+        blocks: Vec<Block>,
+    },
 }
 
 impl Block {
     /// Each task box in the block, in source order.
     pub(super) fn tasks(&self, out: &mut Vec<Task>) {
         match self {
-            Block::Quote { blocks, .. } | Block::Footnote { blocks, .. } => {
+            Block::Quote { blocks, .. }
+            | Block::Footnote { blocks, .. }
+            | Block::Details { blocks, .. } => {
                 blocks.iter().for_each(|b| b.tasks(out));
             }
             Block::List { items, .. } => {
@@ -235,6 +246,11 @@ enum Frame {
         head: Vec<Inline>,
         rows: Vec<Vec<Inline>>,
         row: Vec<Inline>,
+    },
+    Details {
+        summary: Inline,
+        open: bool,
+        blocks: Vec<Block>,
     },
 }
 
@@ -331,8 +347,14 @@ pub(super) struct Fold<'a> {
     marks: Marks,
     /// The picture whose text alternative is being read.
     picture: Option<Picture>,
-    /// How deep in an HTML or metadata block, whose content shows nothing.
+    /// How deep in a metadata block, whose content shows nothing.
     skip: u32,
+    /// The markup of the HTML block being read, `None` outside one.
+    html: Option<String>,
+    /// A summary is being read: the open run's text is its.
+    summary: bool,
+    /// The markup of an SVG written among a paragraph's words, being read.
+    svg: Option<String>,
 }
 
 impl<'a> Fold<'a> {
@@ -349,6 +371,9 @@ impl<'a> Fold<'a> {
             marks: Marks::default(),
             picture: None,
             skip: 0,
+            html: None,
+            summary: false,
+            svg: None,
         }
     }
 
@@ -365,6 +390,10 @@ impl<'a> Fold<'a> {
                 Some(Frame::Item { .. }) => TagEnd::Item,
                 Some(Frame::Footnote { .. }) => TagEnd::FootnoteDefinition,
                 Some(Frame::Table { .. }) => TagEnd::Table,
+                Some(Frame::Details { .. }) => {
+                    self.end_details();
+                    continue;
+                }
                 None => break,
             };
             self.end(end);
@@ -372,8 +401,151 @@ impl<'a> Fold<'a> {
         self.tops
     }
 
+    /// Open a disclosure, shown open when `open`.
+    pub(super) fn details(&mut self, open: bool) {
+        self.close();
+        self.frames.push(Frame::Details {
+            summary: Inline::default(),
+            open,
+            blocks: Vec::new(),
+        });
+    }
+
+    /// Start or end the summary of the innermost disclosure: the text
+    /// between is its.
+    pub(super) fn summary(&mut self, start: bool) {
+        if start {
+            self.close();
+            self.open(Run::Paragraph);
+            self.summary = true;
+            return;
+        }
+        if !std::mem::take(&mut self.summary) {
+            return;
+        }
+        let text = self.open.take().map(|o| o.text.trimmed_both());
+        if let (Some(text), Some(Frame::Details { summary, .. })) = (text, self.frames.last_mut()) {
+            *summary = text;
+        }
+    }
+
+    /// Close the innermost disclosure.
+    pub(super) fn end_details(&mut self) {
+        self.summary(false);
+        self.close();
+        if !matches!(self.frames.last(), Some(Frame::Details { .. })) {
+            return;
+        }
+        if let Some(Frame::Details {
+            summary,
+            open,
+            blocks,
+        }) = self.frames.pop()
+        {
+            self.emit(Block::Details {
+                summary,
+                open,
+                blocks,
+            });
+        }
+    }
+
+    /// An SVG written in the document, `markup` from `<svg` to `</svg>`,
+    /// shown as a picture.
+    pub(super) fn inline_svg(&mut self, markup: &str) {
+        let picture = Picture {
+            url: String::new(),
+            alt: String::new(),
+            link: self.marks.links.last().cloned(),
+            data: Some(Arc::from(markup.as_bytes())),
+        };
+        self.opened().pictures.push(picture);
+    }
+
+    /// The tags of a Markdown HTML block that mean something here: a
+    /// disclosure's start, summary and end, and an SVG.
+    fn html_block(&mut self, markup: &str) {
+        let mut at = 0;
+        while let Some(i) = markup[at..].find('<') {
+            let start = at + i;
+            let Some(len) = markup[start..].find('>') else {
+                break;
+            };
+            let end = start + len + 1;
+            let tag = &markup[start + 1..end - 1];
+            let (closing, body) = match tag.strip_prefix('/') {
+                Some(b) => (true, b),
+                None => (false, tag),
+            };
+            let name: String = body
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            at = end;
+            match (name.as_str(), closing) {
+                ("details", false) => {
+                    let open = body[name.len()..]
+                        .split(|c: char| c.is_whitespace() || c == '/')
+                        .any(|a| {
+                            a.eq_ignore_ascii_case("open")
+                                || a.to_ascii_lowercase().starts_with("open=")
+                        });
+                    self.details(open);
+                }
+                ("details", true) => self.end_details(),
+                ("summary", false) => {
+                    let close = markup[at..]
+                        .to_ascii_lowercase()
+                        .find("</summary")
+                        .map_or(markup.len(), |i| at + i);
+                    self.summary(true);
+                    let text = strip_tags(&markup[at..close]);
+                    self.text(text.trim());
+                    self.summary(false);
+                    at = close;
+                }
+                ("svg", false) => {
+                    let close = markup[start..]
+                        .to_ascii_lowercase()
+                        .find("</svg>")
+                        .map_or(markup.len(), |i| start + i + "</svg>".len());
+                    self.inline_svg(&markup[start..close]);
+                    self.close();
+                    at = close;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Fold `event`, whose source is `range` of the parsed text.
     pub(super) fn event(&mut self, event: Event<'_>, range: Range<usize>) {
+        if let Some(markup) = &mut self.html {
+            match event {
+                Event::Html(text) => markup.push_str(&text),
+                Event::End(TagEnd::HtmlBlock) => {
+                    let markup = self.html.take().unwrap_or_default();
+                    self.at = self.base + range.end;
+                    self.html_block(&markup);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(markup) = &mut self.svg {
+            match &event {
+                Event::InlineHtml(html) | Event::Html(html) => markup.push_str(html),
+                Event::Text(text) => markup.push_str(text),
+                Event::SoftBreak | Event::HardBreak => markup.push('\n'),
+                _ => {}
+            }
+            if markup.to_ascii_lowercase().contains("</svg") {
+                let markup = self.svg.take().unwrap_or_default();
+                self.inline_svg(&markup);
+            }
+            return;
+        }
         if self.skip > 0 {
             match event {
                 Event::Start(Tag::HtmlBlock | Tag::MetadataBlock(_)) => self.skip += 1,
@@ -493,9 +665,14 @@ impl<'a> Fold<'a> {
                     url: dest_url.into_string(),
                     alt: String::new(),
                     link: self.marks.links.last().cloned(),
+                    data: None,
                 });
             }
-            Tag::HtmlBlock | Tag::MetadataBlock(_) => self.skip += 1,
+            Tag::HtmlBlock => {
+                self.close_implicit();
+                self.html = Some(String::new());
+            }
+            Tag::MetadataBlock(_) => self.skip += 1,
             Tag::TableHead
             | Tag::TableRow
             | Tag::DefinitionList
@@ -568,6 +745,12 @@ impl<'a> Fold<'a> {
                         }
                     }
                     Some(Frame::Item { .. }) | None => return,
+                    // A disclosure the container holds ends with it.
+                    Some(details @ Frame::Details { .. }) => {
+                        self.frames.push(details);
+                        self.end_details();
+                        return self.end(tag);
+                    }
                 };
                 self.emit(block);
             }
@@ -674,6 +857,14 @@ impl<'a> Fold<'a> {
             self.text("\n");
             return;
         }
+        if name == "svg" && !closing {
+            self.svg = Some(html.to_owned());
+            if html.to_ascii_lowercase().contains("</svg") {
+                let markup = self.svg.take().unwrap_or_default();
+                self.inline_svg(&markup);
+            }
+            return;
+        }
         if !tag.trim_end_matches('>').ends_with('/') {
             self.style_tag(&name, closing);
         }
@@ -756,11 +947,27 @@ impl<'a> Fold<'a> {
             Some(
                 Frame::Quote { blocks, .. }
                 | Frame::Item { blocks, .. }
-                | Frame::Footnote { blocks, .. },
+                | Frame::Footnote { blocks, .. }
+                | Frame::Details { blocks, .. },
             ) => blocks.push(block),
             Some(Frame::List { .. } | Frame::Table { .. }) => {}
         }
     }
+}
+
+/// `markup`'s text without its tags.
+fn strip_tags(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut inside = false;
+    for c in markup.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            c if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn alert(kind: BlockQuoteKind) -> Alert {

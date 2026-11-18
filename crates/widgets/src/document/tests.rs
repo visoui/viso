@@ -350,3 +350,40 @@ fn display_math_is_a_drawing_of_its_own_read_as_words() {
     assert_eq!(spoken.as_deref(), Some("formula \\sum_k k"));
     assert_eq!(rx.text(blocks[2]), "Two.");
 }
+
+#[test]
+fn a_disclosure_opens_and_shuts_its_blocks_from_its_summary() {
+    let mut rx = Reactive::new();
+    let root = rx.build(html(
+        "<details><summary>More</summary><p>inside</p></details>",
+    ));
+    let details = rx.blocks(root)[0];
+    let [header, body] = rx.store.arena().children(details).collect::<Vec<_>>()[..] else {
+        panic!("a summary and its blocks");
+    };
+    assert_eq!(rx.text(header), "More");
+    assert_eq!(rx.store.semantics(header).unwrap().role, Role::Button);
+    assert!(rx.store.focusable(header));
+    assert!(rx.store.hidden(body), "shut at first");
+    assert_eq!(
+        rx.store.check_mark(header).map(|m| (m.shape, m.checked)),
+        Some((viso_ui::CheckShape::Chevron, false))
+    );
+    let up = PointerEvent {
+        x: 0.0,
+        y: 0.0,
+        phase: PointerPhase::Up,
+        buttons: PointerButtons::PRIMARY,
+        modifiers: Modifiers::default(),
+    };
+    for open in [true, false] {
+        let mut handler = rx.store.take_handler(header).expect("a pointer handler");
+        let hidden = {
+            let mut cx = EventCx::__new_pointer(&mut rx.states, &rx.bindings, &up);
+            handler(&mut cx);
+            cx.__take_hidden_requests()
+        };
+        rx.store.restore_handler(header, handler);
+        assert_eq!(hidden, [(body, !open)]);
+    }
+}

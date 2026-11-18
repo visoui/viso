@@ -124,6 +124,36 @@ mod tests {
     }
 
     #[test]
+    fn a_details_block_discloses_its_markdown_and_an_svg_is_a_picture() {
+        let read = blocks(
+            "<details open>\n<summary>More <b>here</b></summary>\n\nInner *text*\n\n</details>\n\nafter\n",
+        );
+        let [
+            Block::Details {
+                summary,
+                open: true,
+                blocks: inner,
+            },
+            Block::Paragraph(after),
+        ] = &read[..]
+        else {
+            panic!("a disclosure then a paragraph: {read:?}");
+        };
+        assert_eq!(summary.text, "More here");
+        assert_eq!(inner.len(), 1);
+        assert_eq!(after.text, "after");
+        let [Block::Details { open: false, .. }] = &blocks("<details>\n\nx\n\n</details>\n")[..]
+        else {
+            panic!("a shut disclosure");
+        };
+        let svg = "<svg viewBox=\"0 0 4 4\"><rect width=\"4\" height=\"4\"/></svg>";
+        let [Block::Picture(picture)] = &blocks(&format!("{svg}\n"))[..] else {
+            panic!("an svg picture");
+        };
+        assert_eq!(picture.data.as_deref(), Some(svg.as_bytes()));
+    }
+
+    #[test]
     fn code_tables_quotes_rules_and_pictures_fold_to_their_blocks() {
         assert_eq!(
             blocks("```rust\nfn main() {}\n```\n"),
@@ -151,6 +181,7 @@ mod tests {
                 url: "cat.png".into(),
                 alt: "a cat".into(),
                 link: None,
+                data: None,
             })]
         );
         let [Block::Paragraph(text)] = &blocks("see ![a cat](cat.png) here")[..] else {
