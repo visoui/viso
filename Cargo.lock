@@ -3136,6 +3136,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-editors"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-math",
+ "viso-render",
+ "viso-ui",
+ "viso-widgets",
+]
+
+[[package]]
 name = "viso-ende"
 version = "0.0.0"
 dependencies = [

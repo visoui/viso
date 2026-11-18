@@ -1,0 +1,21 @@
+[package]
+name = "viso-editors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Editors of structured values drawn by the UI's retained drawings: gradient
+# stops, curves, easing, a step sequencer's pattern and a kanban board.
+# Optional, outside the default widget set.
+[dependencies]
+viso-render = { workspace = true }
+viso-ui = { workspace = true }
+viso-widgets = { workspace = true }
+viso-math = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

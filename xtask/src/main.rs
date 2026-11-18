@@ -249,6 +249,17 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso"],
             },
         ),
+        // Value editors (gradients, curves, easing, a step sequencer, a
+        // kanban board) are an optional extra over the widgets. Their tests
+        // drive the facade headless.
+        (
+            "viso-editors",
+            Allowed {
+                dir: "extras/editors",
+                deps: &["viso-ui", "viso-widgets", "viso-render", "viso-math"],
+                dev: &["viso"],
+            },
+        ),
         // Source spans and the one diagnostic shape: a leaf the `.vs`
         // frontend and the shader compiler both report in.
         (
