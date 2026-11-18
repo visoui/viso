@@ -18,7 +18,46 @@
 
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 
-use crate::primitive::{PathCmd, Rect};
+use crate::primitive::{Path, PathCmd, PathPaint, Rect, Stroke};
+
+/// The shape `stroke` draws along `cmds`, as triangles all wound alike, so
+/// their coverage adds up where they meet and overlap: the core of the
+/// stroke's tessellation at quality `bucket`, without its fringe.
+pub(crate) fn stroke_shape(cmds: &[PathCmd], stroke: Stroke, bucket: u16) -> Vec<PathCmd> {
+    let outline = Path {
+        cmds: cmds.to_vec(),
+        fill: None,
+        stroke: Some(stroke),
+        shadow: None,
+        paint: PathPaint::default(),
+    };
+    let geometry = outline.tessellate_geometry_at(bucket);
+    let verts = &geometry.verts;
+    let mut out = Vec::new();
+    let mut corners = geometry.indices.iter_u32();
+    while let (Some(a), Some(b), Some(c)) = (corners.next(), corners.next(), corners.next()) {
+        let [a, b, c] = [a, b, c].map(|i| verts[i as usize]);
+        if a.edge < 1.0 || b.edge < 1.0 || c.edge < 1.0 {
+            continue;
+        }
+        let at = |v: crate::primitive::GeoVertex| crate::primitive::Point::new(v.pos[0], v.pos[1]);
+        let (a, mut b, mut c) = (at(a), at(b), at(c));
+        let turn = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if turn == 0.0 {
+            continue;
+        }
+        if turn < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+        }
+        out.extend([
+            PathCmd::MoveTo(a),
+            PathCmd::LineTo(b),
+            PathCmd::LineTo(c),
+            PathCmd::Close,
+        ]);
+    }
+    out
+}
 
 /// Walks a [`PathCmd`] stream into the rasterizer, mapping world-space command
 /// points to the ROI's device-pixel image space (origin at the ROI top-left).

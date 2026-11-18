@@ -679,6 +679,8 @@ impl Gradient {
             mask_pos,
             mask_size,
             mask_radius,
+            cover_pos: [0.0; 2],
+            cover_size: [0.0; 2],
         }
     }
 }
@@ -2208,6 +2210,103 @@ pub struct Path {
     /// under the path via the tight-mask fallback lane — the path's own coverage
     /// mask, offset and tinted; no analytic SDF exists for an arbitrary outline.
     pub shadow: Option<PathShadow>,
+    /// Gradients the fill and the stroke paint with in place of their colors.
+    pub paint: PathPaint,
+}
+
+/// The gradients a [`Path`] paints with in place of its fill's and its
+/// stroke's colors; the default paints both with their colors.
+///
+/// A painted part draws through the path's own coverage: its shape is
+/// rasterized once into a mask page (kept while the outline holds still) and
+/// the gradient fills it there, so a recolor, a ramp change or a moved
+/// gradient never re-rasterizes the shape.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PathPaint {
+    /// The fill's gradient, the fill color's alpha scaling it; `None` fills
+    /// with the color.
+    pub fill: Option<Arc<GradientPaint>>,
+    /// The stroke's gradient, the stroke color's alpha scaling it; `None`
+    /// strokes with the color.
+    pub stroke: Option<Arc<GradientPaint>>,
+}
+
+impl PathPaint {
+    /// Whether neither part paints with a gradient.
+    pub fn is_solid(&self) -> bool {
+        self.fill.is_none() && self.stroke.is_none()
+    }
+}
+
+/// A gradient a [`Path`] part paints with, in the path's space: a
+/// [`Gradient`] with no rect, the shape it paints being the path's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GradientPaint {
+    /// Which parameterization (linear/radial/sweep).
+    pub kind: GradientKind,
+    /// How the ramp extends for `t` outside `[0, 1]`.
+    pub extend: ExtendMode,
+    /// Gradient origin (linear start / radial center / sweep center).
+    pub p0: Point,
+    /// Linear end / `(radius, _)` / `(start_angle, _)`.
+    pub p1: Point,
+    /// The color stops, ordered by ascending `offset`.
+    pub stops: Vec<GradientStop>,
+    /// The color space the stops are interpolated in.
+    pub interp: InterpolationSpace,
+}
+
+impl GradientPaint {
+    /// A linear ramp from `p0` to `p1` through `stops`, interpolated in
+    /// linear light and clamped past its ends.
+    pub fn linear(p0: Point, p1: Point, stops: Vec<GradientStop>) -> Self {
+        GradientPaint {
+            kind: GradientKind::Linear,
+            extend: ExtendMode::Clamp,
+            p0,
+            p1,
+            stops,
+            interp: InterpolationSpace::LinearRgb,
+        }
+    }
+
+    /// A radial ramp about `center` out to `radius` through `stops`.
+    pub fn radial(center: Point, radius: f32, stops: Vec<GradientStop>) -> Self {
+        GradientPaint {
+            kind: GradientKind::Radial,
+            p1: Point::new(radius, 0.0),
+            ..GradientPaint::linear(center, center, stops)
+        }
+    }
+
+    /// A sweep about `center` starting at `start` radians through `stops`.
+    pub fn sweep(center: Point, start: f32, stops: Vec<GradientStop>) -> Self {
+        GradientPaint {
+            kind: GradientKind::Sweep,
+            p1: Point::new(start, 0.0),
+            ..GradientPaint::linear(center, center, stops)
+        }
+    }
+
+    /// This gradient over `rect`, its stops' alpha scaled by `alpha`.
+    pub fn over(&self, rect: Rect, alpha: f32) -> Gradient {
+        let mut stops = self.stops.clone();
+        if alpha < 1.0 {
+            for stop in &mut stops {
+                stop.color.a *= alpha.max(0.0);
+            }
+        }
+        Gradient {
+            rect,
+            kind: self.kind,
+            extend: self.extend,
+            p0: self.p0,
+            p1: self.p1,
+            stops,
+            interp: self.interp,
+            mask: None,
+        }
+    }
 }
 
 /// A soft shadow cast by an arbitrary [`Path`] silhouette.
@@ -2821,7 +2920,9 @@ pub struct ShadowInstance {
 /// paths blend identically with no branch. `#[repr(C)]` with only 4-byte-aligned
 /// scalars/vectors, so the derive's `offset_of!`-based layout has no padding:
 /// `rect_pos`@0, `rect_size`@8, `kind`@16, `extend`@20, `p0`@24, `p1`@32,
-/// `lut_v`@40, `use_lut`@44, `color0`@48, `color1`@64, stride 80.
+/// `lut_v`@40, `use_lut`@44, `color0`@48, `color1`@64, `mask_pos`@80,
+/// `mask_size`@88, `mask_radius`@96, `cover_pos`@112, `cover_size`@120, stride
+/// 128.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
 pub struct GradientInstance {
@@ -2857,6 +2958,10 @@ pub struct GradientInstance {
     /// The mask's corner radii (left-top, right-top, right-bottom,
     /// left-bottom); all zero leaves the fill unmasked.
     pub mask_radius: [f32; 4],
+    /// The top-left of the coverage-page slot spanning the rect, as uv.
+    pub cover_pos: [f32; 2],
+    /// The slot's size as uv; zero for a fill no coverage page shapes.
+    pub cover_size: [f32; 2],
 }
 
 impl GradientInstance {
@@ -5345,6 +5450,7 @@ mod tests {
             fill: None,
             stroke: Some(stroke),
             shadow: None,
+            paint: Default::default(),
         }
     }
 
@@ -5399,6 +5505,7 @@ mod tests {
             fill: None,
             stroke: Some(stroke),
             shadow: None,
+            paint: Default::default(),
         }
     }
 
@@ -5474,6 +5581,7 @@ mod tests {
                 ..Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
             }),
             shadow: None,
+            paint: Default::default(),
         };
         let center = stroke_bounds(&sq(StrokeAlign::Center));
         let outer = stroke_bounds(&sq(StrokeAlign::Outer));

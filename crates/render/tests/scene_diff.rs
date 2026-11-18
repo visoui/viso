@@ -66,6 +66,7 @@ fn tri_scene(origin: (f32, f32), fill: Option<Rgba>, stroke: Option<Rgba>) -> Ve
         fill,
         shadow: None,
         stroke: stroke.map(|color| Stroke::new(2.0, color)),
+        paint: Default::default(),
     }))]
 }
 
@@ -100,6 +101,7 @@ fn path_geometry_change_retessellates_and_bumps_geometry_alone() {
         fill,
         shadow: None,
         stroke: None,
+        paint: Default::default(),
     }))];
     renderer.upload(&mut gpu, &bigger);
     let after = renderer.scene_revisions();
@@ -334,6 +336,7 @@ fn tri_stroked(origin: (f32, f32), stroke: Stroke) -> Vec<Primitive> {
         fill: None,
         shadow: None,
         stroke: Some(stroke),
+        paint: Default::default(),
     }))]
 }
 

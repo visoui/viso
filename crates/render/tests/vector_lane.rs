@@ -76,6 +76,7 @@ fn button(i: usize) -> Vec<Primitive> {
             fill: None,
             stroke: Some(Stroke::new(2.0, Rgba::new(1.0, 1.0, 1.0, 1.0))),
             shadow: None,
+            paint: Default::default(),
         })),
     ]
 }
@@ -116,6 +117,7 @@ fn blob(cx: f32, cy: f32, r: f32, outlined: bool) -> Primitive {
         fill: Some(Rgba::new(0.9, 0.3, 0.2, 1.0)),
         stroke: outlined.then(|| Stroke::new(1.5, Rgba::new(0.1, 0.1, 0.1, 1.0))),
         shadow: None,
+        paint: Default::default(),
     }))
 }
 

@@ -546,6 +546,7 @@ fn stroked(cmds: Vec<PathCmd>, width: f32, ink: Rgba, out: &mut Vec<Primitive>) 
         fill: None,
         stroke: Some(stroke),
         shadow: None,
+        paint: Default::default(),
     })));
 }
 

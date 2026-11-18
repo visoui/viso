@@ -557,6 +557,7 @@ impl Meter {
                 fill: None,
                 stroke: Some(stroke),
                 shadow: None,
+                paint: Default::default(),
             })));
         };
         band(0.0, zones[0], self.ink.track, out);

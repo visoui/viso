@@ -1355,6 +1355,8 @@ struct InstanceIn {
     packed_float2 mask_pos;
     packed_float2 mask_size;
     packed_float4 mask_radius;
+    packed_float2 cover_pos;
+    packed_float2 cover_size;
 };
 
 struct Uniforms {
@@ -1372,6 +1374,8 @@ struct Uniforms {
 struct VOut {
     float4 position [[position]];
     float2 local;          // pixel-space sample position
+    float2 cover_uv;       // coverage page uv
+    uint covered [[flat]];          // 1 = the coverage page applies
     float2 rect_min;       // rect top-left (pixels)
     float2 rect_max;       // rect bottom-right (pixels)
     uint kind [[flat]];             // 0=linear 1=radial 2=sweep
@@ -1424,6 +1428,9 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
     out.mask_half = float2(inst.mask_size) * 0.5;
     out.mask_radius = float4(inst.mask_radius);
+    float2 cover_size = float2(inst.cover_size);
+    out.cover_uv = float2(inst.cover_pos) + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover_size;
+    out.covered = cover_size.x > 0.0 ? 1u : 0u;
     return out;
 }
 
@@ -1519,6 +1526,7 @@ static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
+                              texture2d<float> dst_tex [[texture(1)]],
                               sampler samp [[sampler(0)]]) {
     // Rectangle coverage: signed distance to the axis-aligned box (negative inside),
     // ramped over ~1 device pixel for AA on the edges.
@@ -1534,6 +1542,10 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
         float md = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
         cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
+    }
+    // A path's coverage, from its slot of the coverage page.
+    if (in.covered != 0u) {
+        cov = cov * dst_tex.sample(samp, in.cover_uv).r;
     }
 
     // Gradient color at this sample: raw parameter → extend wrap → LUT sample or

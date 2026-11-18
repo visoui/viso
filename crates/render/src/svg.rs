@@ -195,6 +195,7 @@ fn lower_path(path: &svg::Path, ts: &svg::Affine2, opacity: f32) -> Option<Primi
         fill,
         stroke,
         shadow: None,
+        paint: crate::primitive::PathPaint::default(),
     })))
 }
 

@@ -1230,6 +1230,7 @@ fn path_grid_scene(count: usize) -> Vec<Primitive> {
             fill: Some(fill),
             shadow: None,
             stroke: Some(Stroke::new(1.0, stroke)),
+            paint: Default::default(),
         })));
     }
     scene
@@ -1352,6 +1353,7 @@ fn svg_like_path_scene(count: usize) -> Vec<Primitive> {
             fill: Some(fill),
             shadow: None,
             stroke: Some(Stroke::new(1.0, stroke)),
+            paint: Default::default(),
         })));
     }
     scene
@@ -1383,6 +1385,7 @@ fn dashed_stroke_scene(count: usize) -> Vec<Primitive> {
             fill: None,
             shadow: None,
             stroke: Some(stroke),
+            paint: Default::default(),
         })));
     }
     scene
@@ -1796,6 +1799,7 @@ fn shadowed_path_at(ox: f32, oy: f32, alpha: f32, off: [f32; 2]) -> Primitive {
             spread: 0.0,
             inner: false,
         }),
+        paint: Default::default(),
     }))
 }
 

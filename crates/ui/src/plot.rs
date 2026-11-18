@@ -442,6 +442,7 @@ impl Plot {
                     ..Stroke::new(1.0, guide.color)
                 }),
                 shadow: None,
+                paint: Default::default(),
             })));
         }
         if let Some(mark) = &self.mark {
@@ -546,6 +547,7 @@ fn stroked(cmds: Vec<PathCmd>, stroke: Stroke) -> Primitive {
         fill: None,
         stroke: Some(stroke),
         shadow: None,
+        paint: Default::default(),
     }))
 }
 
@@ -555,6 +557,7 @@ fn filled(cmds: Vec<PathCmd>, fill: Rgba) -> Primitive {
         fill: Some(fill),
         stroke: None,
         shadow: None,
+        paint: Default::default(),
     }))
 }
 

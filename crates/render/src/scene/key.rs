@@ -91,7 +91,7 @@ impl Scene {
             StoreRef::Gradient(id) => self
                 .gradients
                 .get(id)
-                .map(|e| hashed(pod(key, &e.instance), &e.texture)),
+                .map(|e| hashed(hashed(pod(key, &e.instance), &e.texture), &e.cover)),
             StoreRef::Image(id) => self.images.get(id).map(|e| {
                 hashed(hashed(pod(key, &e.instance), &e.texture), &e.sampler).word(e.revision)
             }),

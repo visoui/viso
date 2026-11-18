@@ -240,6 +240,7 @@ impl Map {
                 fill: path.fill,
                 stroke: path.stroke.map(|s| self.stroke(s)),
                 shadow: path.shadow,
+                paint: Default::default(),
             })),
             // The shared buffers, placed: no vertex is copied.
             Primitive::Mesh(mesh) => Primitive::Mesh(mesh.clone().placed(MeshPlace {
@@ -463,6 +464,7 @@ mod tests {
                     ..Stroke::new(1.0, INK)
                 }),
                 shadow: None,
+                paint: Default::default(),
             }))]
         };
         let world = Rect {

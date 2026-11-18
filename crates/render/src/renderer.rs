@@ -918,6 +918,8 @@ pub(crate) enum SampledSource {
     /// A user program's images, bound with the program's samplers: one bind
     /// group per program and texture set.
     Program(ProgramSlot, ProgramTextures),
+    /// A gradient's LUT and the coverage page shaping it, bound as a pair.
+    Covered(TextureId, TextureId),
 }
 
 /// Which pipeline an offscreen layer's closing composite lowers through.
@@ -2736,9 +2738,10 @@ impl Renderer {
         fn tessellated(prim: &Primitive, coverage: bool) -> Option<&crate::Path> {
             match prim {
                 Primitive::Path(path)
-                    if !(path.fill.is_some()
-                        && path.stroke.is_none()
-                        && (coverage || !path_is_convex(&path.cmds))) =>
+                    if path.paint.is_solid()
+                        && !(path.fill.is_some()
+                            && path.stroke.is_none()
+                            && (coverage || !path_is_convex(&path.cmds))) =>
                 {
                     Some(&**path)
                 }
@@ -2759,6 +2762,166 @@ impl Renderer {
             primitives.iter().filter_map(|p| tessellated(p, coverage)),
             crate::fork::join,
         );
+    }
+
+    /// Lower `path`'s fill and stroke in their colors.
+    fn lower_solid_path<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        path: &crate::primitive::Path,
+        ctx: EmitContext,
+    ) {
+        // A concave or curve-bearing solid-fill-only path is a
+        // self-masked solid fill: its own coverage is one R8
+        // mask, and the fill color times that coverage is exactly the
+        // glyph fragment, so it lowers as a single masked draw sampling
+        // its mask-page slot rather than through tessellation — the lane
+        // where coverage caching beats re-tessellating a complex outline.
+        // A convex straight-edge fill (a triangle, a quad) keeps the
+        // tessellated lane, which fans it trivially and reuses geometry
+        // across pure translations; a stroked path or a degenerate fill
+        // keeps that lane too. A backend that fills by scanline
+        // rather than by triangle sends every solid fill to the mask.
+        // Either way what it records still sizes the offscreen
+        // layer around it.
+        let masked = path.fill.is_some_and(|fill| {
+            path.stroke.is_none()
+                && (self.coverage_paths || !path_is_convex(&path.cmds))
+                && self.mask_solid_fill(backend, path, fill, ctx)
+        });
+        if !masked {
+            self.scene
+                .ingest_path(path, ctx, crate::scene::bounds::Bounds::default());
+        }
+    }
+
+    /// Lower a path a gradient paints: each painted part draws its gradient
+    /// through the part's own coverage ([`Self::mask_gradient`]), each other
+    /// part in its color, the fill under the stroke. A painted part whose
+    /// coverage the mask pages decline draws in its color.
+    fn lower_painted_path<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        path: &crate::primitive::Path,
+        ctx: EmitContext,
+    ) {
+        let part = |fill: bool| crate::primitive::Path {
+            cmds: path.cmds.clone(),
+            fill: path.fill.filter(|_| fill),
+            stroke: path.stroke.filter(|_| !fill),
+            shadow: None,
+            paint: crate::primitive::PathPaint::default(),
+        };
+        if let Some(color) = path.fill {
+            let painted =
+                path.paint.fill.as_ref().is_some_and(|paint| {
+                    self.mask_gradient(backend, path, None, paint, color.a, ctx)
+                });
+            if !painted {
+                self.lower_solid_path(backend, &part(true), ctx);
+            }
+        }
+        if let Some(stroke) = path.stroke {
+            let painted = path.paint.stroke.as_ref().is_some_and(|paint| {
+                self.mask_gradient(backend, path, Some(stroke), paint, stroke.color.a, ctx)
+            });
+            if !painted {
+                self.lower_solid_path(backend, &part(false), ctx);
+            }
+        }
+    }
+
+    /// Draw `paint` through the coverage of `path`'s fill, or of its outline
+    /// stroked by `stroke`: the shape rasterized into a mask-page slot once
+    /// while it holds still (a fill shares the slot its solid fill would
+    /// take), the gradient filling the slot's rect through it, `alpha`
+    /// scaling the ramp. `false` for an empty shape or a slot the pages
+    /// declined.
+    fn mask_gradient<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        path: &crate::primitive::Path,
+        stroke: Option<crate::primitive::Stroke>,
+        paint: &crate::primitive::GradientPaint,
+        alpha: f32,
+        ctx: EmitContext,
+    ) -> bool {
+        let bucket = (self.scale.ceil() as u16).saturating_sub(1);
+        let shape =
+            stroke.map(|stroke| crate::raster_mask::stroke_shape(&path.cmds, stroke, bucket));
+        let cmds = shape.as_deref().unwrap_or(&path.cmds);
+        let roi = self.snap(path_bounds(cmds.iter().copied()));
+        if roi.w <= 0.0 || roi.h <= 0.0 {
+            return false;
+        }
+        // A shape larger than the largest mask page masks at the resolution
+        // one page holds, stretched over its bounds.
+        let side = roi.w.max(roi.h) * self.scale;
+        let scale = self.scale * ((MASK_PAGE_MAX - 1) as f32 / side).min(1.0);
+        let key = MaskKey {
+            kind: MaskKind::Path,
+            source_revision: hash_path_cmds(cmds),
+            transform_bucket: 0,
+            device_scale_q: (scale * 64.0).round() as u32,
+            fill_rule: ClipFillRule::NonZero,
+        };
+        let request = MaskRequest {
+            kind: MaskKind::Path,
+            needs_color: false,
+            roi: Rect {
+                x: roi.x * scale,
+                y: roi.y * scale,
+                w: roi.w * scale,
+                h: roi.h * scale,
+            },
+            key,
+        };
+        let Some(res) = self.mask_cache.resolve(&request) else {
+            return false;
+        };
+        self.sync_mask_pages(backend);
+        if res.rasterized || self.mask_pages.needs_full_reblit() {
+            let cov =
+                rasterize_path_coverage(cmds.iter().copied(), roi, scale, res.slot.w, res.slot.h);
+            self.mask_pages.blit(res.slot, cov);
+            self.mask_builds_this_frame += 1;
+        }
+        let size = self.mask_pages.edge(res.slot.page) as f32;
+        let mut inst = self.gradient_instance(&paint.over(roi, alpha));
+        inst.cover_pos = [res.slot.x as f32 / size, res.slot.y as f32 / size];
+        inst.cover_size = [res.slot.w as f32 / size, res.slot.h as f32 / size];
+        let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
+        let lut = self.gradient_lut.texture();
+        let page = self.mask_pages.texture(res.slot.page);
+        self.scene.ingest_gradient(inst, lut, page, ctx, bounds);
+        true
+    }
+
+    /// `gradient`'s instance, its ramp resolved against the LUT atlas.
+    fn gradient_instance(&mut self, gradient: &crate::primitive::Gradient) -> GradientInstance {
+        // The LUT decision is a lowering-time property the renderer
+        // owns: a 2-stop linear-RGB gradient interpolates exactly in
+        // the shader (inline `color0`/`color1`), so it needs no LUT;
+        // a 3+-stop or non-linear-space gradient bakes a 1D row into
+        // the renderer-internal atlas and samples it.
+        let use_lut = gradient.stops.len() >= 3 || gradient.interp != InterpolationSpace::LinearRgb;
+        let lut_v = if use_lut {
+            let key = LutKey::new(&gradient.stops, gradient.interp, gradient.extend);
+            match self.gradient_lut.alloc(key.clone()) {
+                LutAlloc::Row { v, .. } => v,
+                LutAlloc::Overflow => {
+                    // The atlas wiped and re-based on overflow; the
+                    // retry lands in the freshly cleared atlas.
+                    match self.gradient_lut.alloc(key) {
+                        LutAlloc::Row { v, .. } => v,
+                        LutAlloc::Overflow => 0.0,
+                    }
+                }
+            }
+        } else {
+            0.0
+        };
+        gradient.to_instance(lut_v, use_lut)
     }
 
     /// Lower a solid-fill-only [`Primitive::Path`] as a self-masked solid fill:
@@ -3093,30 +3256,7 @@ impl Renderer {
                     }
                 }
                 Primitive::Gradient(gradient) => {
-                    // The LUT decision is a lowering-time property the renderer
-                    // owns: a 2-stop linear-RGB gradient interpolates exactly in
-                    // the shader (inline `color0`/`color1`), so it needs no LUT;
-                    // a 3+-stop or non-linear-space gradient bakes a 1D row into
-                    // the renderer-internal atlas and samples it.
-                    let use_lut = gradient.stops.len() >= 3
-                        || gradient.interp != InterpolationSpace::LinearRgb;
-                    let lut_v = if use_lut {
-                        let key = LutKey::new(&gradient.stops, gradient.interp, gradient.extend);
-                        match self.gradient_lut.alloc(key.clone()) {
-                            LutAlloc::Row { v, .. } => v,
-                            LutAlloc::Overflow => {
-                                // The atlas wiped and re-based on overflow; the
-                                // retry lands in the freshly cleared atlas.
-                                match self.gradient_lut.alloc(key) {
-                                    LutAlloc::Row { v, .. } => v,
-                                    LutAlloc::Overflow => 0.0,
-                                }
-                            }
-                        }
-                    } else {
-                        0.0
-                    };
-                    let inst = gradient.to_instance(lut_v, use_lut);
+                    let inst = self.gradient_instance(gradient);
                     let bounds = crate::scene::bounds::Bounds::from_world(
                         Rect {
                             x: inst.rect_pos[0],
@@ -3127,8 +3267,8 @@ impl Renderer {
                         0.0,
                         0.0,
                     );
-                    self.scene
-                        .ingest_gradient(inst, self.gradient_lut.texture(), ctx, bounds);
+                    let lut = self.gradient_lut.texture();
+                    self.scene.ingest_gradient(inst, lut, lut, ctx, bounds);
                 }
                 Primitive::Path(path) => {
                     // A path drop shadow lowers first so it sits under the fill:
@@ -3137,27 +3277,10 @@ impl Renderer {
                     if let Some(shadow) = path.shadow.as_ref() {
                         self.mask_path_shadow(backend, path, shadow, ctx);
                     }
-                    // A concave or curve-bearing solid-fill-only path is a
-                    // self-masked solid fill: its own coverage is one R8
-                    // mask, and the fill color times that coverage is exactly the
-                    // glyph fragment, so it lowers as a single masked draw sampling
-                    // its mask-page slot rather than through tessellation — the lane
-                    // where coverage caching beats re-tessellating a complex outline.
-                    // A convex straight-edge fill (a triangle, a quad) keeps the
-                    // tessellated lane, which fans it trivially and reuses geometry
-                    // across pure translations; a stroked path or a degenerate fill
-                    // keeps that lane too. A backend that fills by scanline
-                    // rather than by triangle sends every solid fill to the mask.
-                    // Either way what it records still sizes the offscreen
-                    // layer around it.
-                    let masked = path.fill.is_some_and(|fill| {
-                        path.stroke.is_none()
-                            && (self.coverage_paths || !path_is_convex(&path.cmds))
-                            && self.mask_solid_fill(backend, path, fill, ctx)
-                    });
-                    if !masked {
-                        self.scene
-                            .ingest_path(path, ctx, crate::scene::bounds::Bounds::default());
+                    if path.paint.is_solid() {
+                        self.lower_solid_path(backend, path, ctx);
+                    } else {
+                        self.lower_painted_path(backend, path, ctx);
                     }
                 }
                 Primitive::Shader(draw) => {
@@ -4158,8 +4281,8 @@ impl Renderer {
             StoreRef::Gradient(id) => {
                 let e = self.scene.gradients.get(id).expect("gradient slot");
                 let inst = e.instance.rebased(origin);
-                let texture = e.texture;
-                let bind_group = self.bind_group_for(backend, texture, self.sampler);
+                let (texture, cover) = (e.texture, e.cover);
+                let bind_group = self.blend_bind_group_for(backend, texture, cover);
                 let start = self.gradient_scratch.len() as u32;
                 self.gradient_scratch.push(inst);
                 // Gradients sharing a baked LUT page join one draw, so a screen
@@ -4608,6 +4731,13 @@ impl Renderer {
             backend.destroy_bind_group(tb.bind_group);
             false
         });
+        self.blend_bindings.retain(|bb| {
+            if bb.source != texture && bb.destination != texture {
+                return true;
+            }
+            backend.destroy_bind_group(bb.bind_group);
+            false
+        });
         backend.destroy_texture(texture);
     }
 
@@ -4862,7 +4992,7 @@ impl Renderer {
             }
             StoreRef::Gradient(id) => {
                 let e = self.scene.gradients.get(id).expect("gradient slot");
-                Some(SampledSource::Texture(e.texture, SamplerDesc::LINEAR_CLAMP))
+                Some(SampledSource::Covered(e.texture, e.cover))
             }
             StoreRef::GlyphRun(run) => {
                 let e = self.scene.glyph_runs.run(run).expect("glyph run slot");
@@ -6998,6 +7128,7 @@ mod tests {
             }),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         }))
     }
 
@@ -7055,6 +7186,7 @@ mod tests {
             fill: Some(Rgba::new(0.2, 0.4, 0.6, 1.0)),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         }));
         r.upload(&mut gpu, &[path]);
         assert_eq!(r.frame_stats().clip_mask_builds, 1);
@@ -7089,6 +7221,7 @@ mod tests {
             fill: Some(Rgba::new(0.2, 0.4, 0.6, 1.0)),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         }));
         // The big fill takes a page whole, so the small one opens another.
         r.upload(&mut gpu, &[big, solid_path(4.0, 4.0)]);
@@ -7152,6 +7285,7 @@ mod tests {
                 spread: 0.0,
                 inner,
             }),
+            paint: Default::default(),
         }))
     }
 
@@ -7259,6 +7393,7 @@ mod tests {
                 },
             )),
             shadow: None,
+            paint: Default::default(),
         }));
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
@@ -7323,6 +7458,7 @@ mod tests {
             }),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         }));
         for (coverage, masks) in [(false, 0), (true, 1)] {
             let mut gpu = CpuRaster::new();

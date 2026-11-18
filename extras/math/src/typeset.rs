@@ -189,6 +189,7 @@ impl Typeset {
                     fill: Some(color),
                     stroke: None,
                     shadow: None,
+                    paint: Default::default(),
                 }))
             })
             .collect();

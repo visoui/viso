@@ -153,6 +153,8 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_pos", F2),
             ("mask_size", F2),
             ("mask_radius", F4),
+            ("cover_pos", F2),
+            ("cover_size", F2),
         ],
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
@@ -1362,6 +1364,15 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let (color0, color1) = (i.f4(8), i.f4(9));
     let (mask_pos, mask_size, radius) = (i.f2(10), i.f2(11), i.f4(12));
     let masked = radius.iter().any(|&r| r > 0.0);
+    let (cover_pos, cover_size) = (i.f2(13), i.f2(14));
+    let cover = if cover_size[0] > 0.0 {
+        let Some(page) = texture_bindings(cx, 1) else {
+            return;
+        };
+        Some(page)
+    } else {
+        None
+    };
     let mask_half = [mask_size[0] * 0.5, mask_size[1] * 0.5];
     let mask_center = [mask_pos[0] + mask_half[0], mask_pos[1] + mask_half[1]];
     let lut = if use_lut != 0 {
@@ -1393,6 +1404,13 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             }
             if let Some(round) = &cx.clip {
                 cov *= round.cover([x as f32 + 0.5, y as f32 + 0.5]);
+            }
+            if let Some((page, samp)) = &cover {
+                let uv = [
+                    cover_pos[0] + (p[0] - pos[0]) / size[0] * cover_size[0],
+                    cover_pos[1] + (p[1] - pos[1]) / size[1] * cover_size[1],
+                ];
+                cov *= sample(page, samp, uv[0], uv[1])[0];
             }
             if cov <= 0.0 {
                 *px = [0.0; 4];

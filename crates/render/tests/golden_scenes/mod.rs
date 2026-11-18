@@ -314,6 +314,7 @@ fn path() -> Vec<Primitive> {
         fill: Some(Rgba::new(0.2, 0.6, 0.35, 1.0)),
         shadow: None,
         stroke: Some(stroke),
+        paint: Default::default(),
     };
 
     // Concave: a five-pointed star on the right (alternating outer/inner radii).
@@ -335,6 +336,7 @@ fn path() -> Vec<Primitive> {
         fill: Some(Rgba::new(0.85, 0.55, 0.15, 1.0)),
         shadow: None,
         stroke: Some(stroke),
+        paint: Default::default(),
     };
 
     vec![
@@ -364,6 +366,7 @@ fn stroke() -> Vec<Primitive> {
             join: LineJoin::Round,
             ..Stroke::new(7.0, ink)
         }),
+        paint: Default::default(),
     };
 
     // An open polyline with round caps and a round join.
@@ -381,6 +384,7 @@ fn stroke() -> Vec<Primitive> {
             join: LineJoin::Round,
             ..Stroke::new(7.0, ink)
         }),
+        paint: Default::default(),
     };
 
     // A dashed horizontal stroke across the bottom with round caps per dash.
@@ -397,6 +401,7 @@ fn stroke() -> Vec<Primitive> {
             dash: Some(DashPattern::new(&[10.0, 6.0], 0.0)),
             ..Stroke::new(5.0, Rgba::new(0.7, 0.25, 0.2, 1.0))
         }),
+        paint: Default::default(),
     };
 
     vec![

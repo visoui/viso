@@ -171,6 +171,7 @@ fn every_shape_has_its_own_primitive() {
             fill: None,
             stroke: Some(Stroke::new(2.0, Rgba::new(0.5, 0.2, 0.7, 1.0))),
             shadow: None,
+            paint: Default::default(),
         })),
         // A general path: curved and filled.
         Primitive::Path(Box::new(Path {
@@ -184,6 +185,7 @@ fn every_shape_has_its_own_primitive() {
             fill: Some(Rgba::new(0.2, 0.4, 0.8, 1.0)),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         })),
         // Image.
         Primitive::Image(ImageDraw {
@@ -294,6 +296,7 @@ fn stroke_style_is_honored_in_every_dimension() {
             fill: None,
             stroke: Some(stroke),
             shadow: None,
+            paint: Default::default(),
         }));
         present(&mut r, &mut gpu, surface, [1.0, 1.0, 1.0, 1.0], &[path]);
         gpu.read_pixels_bgra8(surface)
@@ -424,6 +427,7 @@ fn a_stable_path_is_tessellated_once_not_once_per_frame() {
         fill: Some(Rgba::new(0.4, 0.2, 0.6, 1.0)),
         stroke: Some(Stroke::new(2.0, Rgba::new(0.1, 0.1, 0.1, 1.0))),
         shadow: None,
+        paint: Default::default(),
     }))];
 
     let cold = upload(&mut r, &mut gpu, &scene);

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::primitive::{Path, PathCmd, Point, Rect, Rgba};
+use crate::primitive::{GradientKind, GradientPaint, Path, PathCmd, PathPaint, Point, Rect, Rgba};
 
 pub use viso_image::raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
@@ -103,6 +103,32 @@ impl VectorScene {
                 s
             }),
             shadow: path.shadow,
+            paint: if path.paint.is_solid() {
+                PathPaint::default()
+            } else {
+                let place = |g: &Arc<GradientPaint>| {
+                    let mut g = GradientPaint::clone(g);
+                    g.p0 = at(g.p0);
+                    match g.kind {
+                        GradientKind::Linear => g.p1 = at(g.p1),
+                        GradientKind::Radial => g.p1.x *= width_scale,
+                        GradientKind::Sweep => {}
+                    }
+                    // The part's color carries the tint's alpha; the stops
+                    // take its hue.
+                    for stop in &mut g.stops {
+                        stop.color = Rgba {
+                            a: stop.color.a,
+                            ..tinted(stop.color)
+                        };
+                    }
+                    Arc::new(g)
+                };
+                PathPaint {
+                    fill: path.paint.fill.as_ref().map(place),
+                    stroke: path.paint.stroke.as_ref().map(place),
+                }
+            },
         })
     }
 }
@@ -162,6 +188,7 @@ mod tests {
                 },
             )),
             shadow: None,
+            paint: Default::default(),
         };
         let scene = VectorScene {
             paths: Arc::from(vec![path]),

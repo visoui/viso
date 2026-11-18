@@ -415,10 +415,11 @@ impl Scene {
         &mut self,
         instance: GradientInstance,
         lut_texture: TextureId,
+        cover: TextureId,
         context: EmitContext,
         bounds: Bounds,
     ) -> PrimitiveId {
-        let (slot, dirty) = self.gradients.ingest(instance, lut_texture);
+        let (slot, dirty) = self.gradients.ingest(instance, lut_texture, cover);
         self.apply_planes(dirty);
         self.ingest_stats.gradient_instances += 1;
         self.record(StoreRef::Gradient(slot), context, bounds)

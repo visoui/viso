@@ -846,7 +846,11 @@ impl Painted {
                     if shift.is_none()
                         && let (Some(drawn), Some(own)) = (run.glyphs.first(), glyphs.first())
                     {
-                        shift = Some([drawn.rect.x - own.rect.x, drawn.rect.y - own.rect.y]);
+                        // A drawn glyph lies at its run's origin plus its rect.
+                        shift = Some([
+                            run.origin.x + drawn.rect.x - own.rect.x,
+                            run.origin.y + drawn.rect.y - own.rect.y,
+                        ]);
                     }
                     replaced[i] = Some(Vec::new());
                 }

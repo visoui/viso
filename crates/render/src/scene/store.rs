@@ -794,12 +794,16 @@ pub struct GradientEntry {
     pub instance: GradientInstance,
     /// The 1D LUT atlas texture the ramp is baked into (bound per draw).
     pub texture: viso_gpu::TextureId,
+    /// The coverage page a path's gradient samples its shape from; the LUT
+    /// itself for a fill no page shapes.
+    pub cover: viso_gpu::TextureId,
 }
 
 /// Dense store of gradient fills. Same AoS/cursor shape as the analytic
 /// stores, plus the per-draw LUT texture like [`ImageStore`]; the diff splits
 /// `rect_pos` → transform, `rect_size`/`kind`/`extend`/`p0`/`p1`/`lut_v`/
-/// `use_lut` → geometry, `color0`/`color1` → paint, `texture` → resource. A
+/// `use_lut`, the mask and the cover → geometry, `color0`/`color1` → paint,
+/// `texture`/`cover` → resource. A
 /// static gradient resolves to the same instance and LUT row every frame (the
 /// row is content-addressed and stable), so a steady scene diffs to nothing.
 #[derive(Debug, Default)]
@@ -831,6 +835,7 @@ impl GradientStore {
         &mut self,
         instance: GradientInstance,
         texture: viso_gpu::TextureId,
+        cover: viso_gpu::TextureId,
     ) -> (GeometryId, DirtyPlanes) {
         let index = self.cursor;
         let dirty = if index < self.entries.len() {
@@ -844,17 +849,30 @@ impl GradientStore {
                     || pi.p0.moved(&instance.p0)
                     || pi.p1.moved(&instance.p1)
                     || pi.lut_v.moved(&instance.lut_v)
-                    || pi.use_lut.moved(&instance.use_lut),
+                    || pi.use_lut.moved(&instance.use_lut)
+                    || pi.mask_pos.moved(&instance.mask_pos)
+                    || pi.mask_size.moved(&instance.mask_size)
+                    || pi.mask_radius.moved(&instance.mask_radius)
+                    || pi.cover_pos.moved(&instance.cover_pos)
+                    || pi.cover_size.moved(&instance.cover_size),
                 paint: pi.color0.moved(&instance.color0) || pi.color1.moved(&instance.color1),
-                resource: prev.texture != texture,
+                resource: prev.texture != texture || prev.cover != cover,
                 appended: false,
             };
             if dirty.any() {
-                self.entries[index] = GradientEntry { instance, texture };
+                self.entries[index] = GradientEntry {
+                    instance,
+                    texture,
+                    cover,
+                };
             }
             dirty
         } else {
-            self.entries.push(GradientEntry { instance, texture });
+            self.entries.push(GradientEntry {
+                instance,
+                texture,
+                cover,
+            });
             DirtyPlanes::APPENDED
         };
         self.cursor += 1;
@@ -1410,6 +1428,7 @@ fn copy_path(dst: &mut Path, src: &Path) {
     dst.fill = src.fill;
     dst.stroke = src.stroke;
     dst.shadow = src.shadow;
+    dst.paint.clone_from(&src.paint);
 }
 
 /// Commands of the paths a frame misses above which their tessellation is
@@ -2452,6 +2471,7 @@ mod tests {
             fill: Some(Rgba::new(1.0, 0.0, 0.0, 1.0)),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         }
     }
 

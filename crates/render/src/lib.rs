@@ -91,15 +91,16 @@ pub use primitive::{
     AnalyticEllipseInstance, AnalyticLine, AnalyticLineInstance, AnalyticRRect,
     AnalyticRRectInstance, AnalyticShadow, Border, ColorTransformInstance, Corners, DashPattern,
     Fit, FrostedMaterial, GlassUnion, Glint, Glow, GlyphInstance, GlyphInstanceData, GlyphLane,
-    GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientStop, ImageDraw,
-    ImageInstance, ImageRect, LayerClip, Lens, LineCap, LineDash, LineJoin, LineMesh, LineVertex,
-    Luminosity, MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace, MeshVertex, NativeMaterialRegion,
-    NineSlice, Path, PathCmd, PathShadow, Point, Primitive, ProgramSlot, ProgramTextures, Quad,
-    QuadBatch, QuadInstance, Rect, ResourcePolicy, ResourceRoute, ResourceRouteError, Rgba,
-    RoundMask, SceneDraw, SceneSlot, ShaderDraw, ShadowInstance, ShadowShape, SpriteRegion, Stroke,
-    StrokeAlign, TiledImage, TransformSlot, analytic_capsule_schema, analytic_ellipse_schema,
-    analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, color_transform_schema,
-    glyphrun_schema, gradient_schema, image_schema, mesh_schema, quad_schema,
+    GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientPaint,
+    GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, Lens, LineCap, LineDash,
+    LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace,
+    MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint, PathShadow, Point,
+    Primitive, ProgramSlot, ProgramTextures, Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy,
+    ResourceRoute, ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw,
+    ShadowInstance, ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
+    analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,
+    analytic_shadow_schema, color_transform_schema, glyphrun_schema, gradient_schema, image_schema,
+    mesh_schema, quad_schema,
 };
 pub use program::{BrushProgram, IDLE_PIPELINES, ProgramError};
 // The brush profile a `ShaderDraw`'s parameters are encoded by, named in this
@@ -438,6 +439,7 @@ pub fn test_scene(texture: TextureId, glyphs: GlyphRunDraw) -> Vec<Primitive> {
                 },
             )),
             shadow: None,
+            paint: Default::default(),
         })),
         // A caller-supplied triangle mesh (the escape hatch for geometry the
         // higher-level primitives don't cover): a single opaque teal triangle in

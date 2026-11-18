@@ -217,6 +217,7 @@ fn disc(cx: f32, cy: f32, r: f32) -> Primitive {
         fill: Some(Rgba::new(1.0, 1.0, 1.0, 1.0)),
         stroke: None,
         shadow: None,
+        paint: Default::default(),
     }))
 }
 

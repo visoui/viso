@@ -1008,6 +1008,7 @@ pub(crate) fn paint_content(
                 fill: *fill,
                 stroke: *stroke,
                 shadow: None,
+                paint: Default::default(),
             })));
         }
         Content::Shader {
@@ -2495,6 +2496,7 @@ mod tests {
                 fill: Some(WHITE),
                 stroke: None,
                 shadow: None,
+                paint: Default::default(),
             }]),
             size: [20.0, 10.0],
         });
@@ -2723,6 +2725,7 @@ mod tests {
                 fill: Some(WHITE),
                 stroke: None,
                 shadow: None,
+                paint: Default::default(),
             }]),
             size: [20.0, 10.0],
         });

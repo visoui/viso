@@ -1184,8 +1184,11 @@ pub fn analytic_line_ir() -> ShaderIr {
 }
 
 /// Gradient built-in: an axis-aligned rect filled by a 1D gradient. Per-instance
-/// data, uniforms at buffer 0, one texture (the 1D gradient LUT atlas at
-/// `[[texture(0)]]`, sampled at row `lut_v`).
+/// data, uniforms at buffer 0, two textures: the 1D gradient LUT atlas at
+/// `[[texture(0)]]`, sampled at row `lut_v`, and a coverage page at
+/// `[[texture(1)]]` whose `cover_pos`/`cover_size` slot spans the rect — a
+/// path's own coverage, so the gradient paints its shape; a zero `cover_size`
+/// leaves the rect uncovered by it.
 ///
 /// One family serves all three gradient geometries — the `kind` field selects
 /// linear / radial / sweep in the fragment, so they share a pipeline. The stop
@@ -1207,11 +1210,20 @@ pub fn gradient_ir() -> ShaderIr {
         IrField::new("mask_pos", IrType::F32X2),
         IrField::new("mask_size", IrType::F32X2),
         IrField::new("mask_radius", IrType::F32X4),
+        IrField::new("cover_pos", IrType::F32X2),
+        IrField::new("cover_size", IrType::F32X2),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("local", IrType::F32X2, "", "pixel-space sample position"),
+        Varying::new("cover_uv", IrType::F32X2, "", "coverage page uv"),
+        Varying::new(
+            "covered",
+            IrType::U32,
+            " [[flat]]",
+            "1 = the coverage page applies",
+        ),
         Varying::new("rect_min", IrType::F32X2, "", "rect top-left (pixels)"),
         Varying::new("rect_max", IrType::F32X2, "", "rect bottom-right (pixels)"),
         Varying::new(
@@ -1253,7 +1265,7 @@ pub fn gradient_ir() -> ShaderIr {
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
-        texture_count: 1,
+        texture_count: 2,
         bindings: None,
         vertex_body: GRADIENT_VERTEX_BODY,
         helpers: GRADIENT_HELPERS,
@@ -5460,6 +5472,9 @@ out.color1 = float4(inst.color1);
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
+float2 cover_size = float2(inst.cover_size);
+out.cover_uv = float2(inst.cover_pos) + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover_size;
+out.covered = cover_size.x > 0.0 ? 1u : 0u;
 return out;";
 
 const GRADIENT_HELPERS: &str = concat!(
@@ -5531,6 +5546,10 @@ float4 r = in.mask_radius;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
     float md = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
     cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
+}
+// A path's coverage, from its slot of the coverage page.
+if (in.covered != 0u) {
+    cov = cov * dst_tex.sample(samp, in.cover_uv).r;
 }
 
 // Gradient color at this sample: raw parameter → extend wrap → LUT sample or

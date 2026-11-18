@@ -163,7 +163,7 @@ fn glyph_instance_layout_is_frozen() {
 fn gradient_instance_layout_is_frozen() {
     assert_eq!(
         size_of::<GradientInstance>(),
-        112,
+        128,
         "GradientInstance stride"
     );
     assert_eq!(align_of::<GradientInstance>(), 4, "GradientInstance align");
@@ -180,6 +180,8 @@ fn gradient_instance_layout_is_frozen() {
     assert_eq!(offset_of!(GradientInstance, mask_pos), 80);
     assert_eq!(offset_of!(GradientInstance, mask_size), 88);
     assert_eq!(offset_of!(GradientInstance, mask_radius), 96);
+    assert_eq!(offset_of!(GradientInstance, cover_pos), 112);
+    assert_eq!(offset_of!(GradientInstance, cover_size), 120);
 }
 
 #[test]

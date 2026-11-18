@@ -94,6 +94,7 @@ fn lanes() -> Vec<Primitive> {
             fill: Some(white),
             stroke: None,
             shadow: None,
+            paint: Default::default(),
         })),
         Primitive::Layer(LayerClip {
             clip: rect(26.0, 8.0, 14.0, 10.0),

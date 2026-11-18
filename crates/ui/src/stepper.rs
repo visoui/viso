@@ -203,6 +203,7 @@ impl Stepper {
                 fill: None,
                 stroke: Some(stroke),
                 shadow: None,
+                paint: Default::default(),
             })));
         }
     }

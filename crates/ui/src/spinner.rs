@@ -124,6 +124,7 @@ impl Spinner {
                 fill: None,
                 stroke: Some(stroke),
                 shadow: None,
+                paint: Default::default(),
             })));
         }
     }
@@ -153,6 +154,7 @@ impl Spinner {
             fill: None,
             stroke: Some(stroke),
             shadow: None,
+            paint: Default::default(),
         })));
         if arrow > 0.0 {
             // An arrowhead at the head, pointing on round the ring.
@@ -172,6 +174,7 @@ impl Spinner {
                 fill: Some(self.color),
                 stroke: None,
                 shadow: None,
+                paint: Default::default(),
             })));
         }
     }

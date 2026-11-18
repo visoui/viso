@@ -131,6 +131,7 @@ impl Progress {
                 fill: None,
                 stroke: Some(stroke),
                 shadow: None,
+                paint: Default::default(),
             }))
         };
         // Turns clockwise from the top.

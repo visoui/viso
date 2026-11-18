@@ -523,6 +523,7 @@ impl Slider {
                 fill: None,
                 stroke: Some(stroke),
                 shadow: None,
+                paint: Default::default(),
             }))
         };
         let mut ring = Vec::with_capacity(14);
@@ -581,6 +582,7 @@ impl Slider {
                 fill: None,
                 stroke: Some(line),
                 shadow: None,
+                paint: Default::default(),
             })));
         }
     }
