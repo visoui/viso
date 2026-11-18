@@ -327,3 +327,33 @@ fn a_casting_point_light_over_open_ground_lights_it_as_one_that_casts_nothing() 
     }
     assert!(worst.0 <= 2, "the casting light differs by {worst:?}");
 }
+
+#[test]
+fn a_rectangle_lights_the_side_it_faces_and_far_off_as_a_point_light_does() {
+    let mut k = Kit::new();
+    let at = vec3(0.0, 3.0, 0.0);
+    let down = Light::point(at, [1.0; 3], 9.0, 10.0).rect(vec3(0.4, 0.0, 0.0), vec3(0.0, 0.0, 0.4));
+    let up = Light::point(at, [1.0; 3], 9.0, 10.0).rect(vec3(0.0, 0.0, 0.4), vec3(0.4, 0.0, 0.0));
+    let (cx, cy) = pixel(0.0, 0.0);
+    let (ex, ey) = pixel(2.5, 0.0);
+    let facing = k.draw(&[down]);
+    let (under, aside) = (red(&facing, cx, cy), red(&facing, ex, ey));
+    assert!(
+        under > 60 && aside > 10 && aside < under,
+        "{under} under, {aside} aside"
+    );
+    // Turned away from the ground, it lights none of it.
+    let away = k.draw(&[up]);
+    assert!(red(&away, cx, cy) < 3 && red(&away, ex, ey) < 3);
+    // A small panel lights the ground under it as a point light there
+    // does, less what its spread takes at that distance.
+    let small =
+        Light::point(at, [1.0; 3], 9.0, 10.0).rect(vec3(0.05, 0.0, 0.0), vec3(0.0, 0.0, 0.05));
+    let panel = k.draw(&[small]);
+    let point = k.draw(&[Light::point(at, [1.0; 3], 9.0, 10.0)]);
+    let (p, q) = (
+        i32::from(red(&panel, cx, cy)),
+        i32::from(red(&point, cx, cy)),
+    );
+    assert!((p - q).abs() <= 3, "a small panel {p} against a point {q}");
+}

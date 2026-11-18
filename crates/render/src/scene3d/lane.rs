@@ -2311,11 +2311,11 @@ impl SceneLane {
             let lights = slot.frame.lights();
             let brightest = lit
                 .iter()
-                .find(|&&(_, i)| lights[i as usize].shadow)
+                .find(|&&(_, i)| lights[i as usize].shadow && lights[i as usize].area.is_none())
                 .map_or(1.0, |&(w, _)| w.max(1e-12));
             for &(weight, i) in &lit {
                 let l = &lights[i as usize];
-                if !l.shadow {
+                if !l.shadow || l.area.is_some() {
                     continue;
                 }
                 // About as many texels across a tile as the light's reach

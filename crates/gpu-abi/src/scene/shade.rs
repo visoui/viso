@@ -331,6 +331,83 @@ fn smith(nv: f32, nl: f32, a2: f32) -> f32 {
     0.5 / (gv + gl)
 }
 
+/// What a surface point `p` of normal `n` seen along `v` reflects of a
+/// rectangle light about `c`, its half sides `ea` and `eb`, lighting the
+/// side `ea × eb` faces and reaching `range` from its centre, per unit of
+/// its color: the surface's `f0`, `f90`, `albedo`, `a2` and `nv` as the
+/// point lights are lit.
+///
+/// Each half is lit from one point of the rectangle: the diffuse from the
+/// point nearest the surface point, the specular from where the mirrored
+/// view meets it (held to it), its lobe widened by the rectangle's size at
+/// its distance. Both fall off as a disc of the rectangle's area does on
+/// its axis, `cos / (d² + area / π)`.
+pub fn rect_lit(
+    (p, n, v): ([f32; 3], [f32; 3], [f32; 3]),
+    (c, range, ea, eb): ([f32; 3], f32, [f32; 3], [f32; 3]),
+    (f0, f90, albedo, a2, nv): ([f32; 3], f32, [f32; 3], f32, f32),
+) -> [f32; 3] {
+    let la = length(ea).max(0.0001);
+    let lb = length(eb).max(0.0001);
+    let ua = scale(ea, 1.0 / la);
+    let ub = scale(eb, 1.0 / lb);
+    let face = normalize(cross(ea, eb));
+    let off = sub(p, c);
+    let ahead = dot(off, face);
+    if ahead <= 0.0 {
+        return [0.0; 3];
+    }
+    let q = dot(off, off) / (range * range);
+    let window = (1.0 - q * q).clamp(0.0, 1.0);
+    let window = window * window;
+    let spread = 4.0 * la * lb / PI;
+    let on_rect = |o: [f32; 3]| {
+        add(
+            c,
+            add(
+                scale(ua, dot(o, ua).clamp(-la, la)),
+                scale(ub, dot(o, ub).clamp(-lb, lb)),
+            ),
+        )
+    };
+    let qd = on_rect(off);
+    let r = sub(scale(n, 2.0 * dot(n, v)), v);
+    let rf = dot(r, face);
+    let qs = if rf < -0.0001 {
+        on_rect(sub(add(p, scale(r, ahead / -rf)), c))
+    } else {
+        qd
+    };
+    let toward = |q: [f32; 3]| {
+        let t = sub(q, p);
+        let d2 = dot(t, t).max(0.0001);
+        (scale(t, 1.0 / d2.sqrt()), d2)
+    };
+    let fresnel_of = |l: [f32; 3]| {
+        let h = normalize(add(l, v));
+        let k = (1.0 - dot(v, h).max(0.0)).powf(5.0);
+        (
+            h,
+            core::array::from_fn::<f32, 3, _>(|i| f0[i] + (f90 - f0[i]) * k),
+        )
+    };
+    let (ld, dd) = toward(qd);
+    let nld = dot(n, ld).max(0.0);
+    let cosd = (0.0 - dot(ld, face)).max(0.0);
+    let (_, fd) = fresnel_of(ld);
+    let diffuse = nld * cosd / (dd + spread);
+    let (ls, ds) = toward(qs);
+    let nls = dot(n, ls).max(0.0);
+    let coss = (0.0 - dot(ls, face)).max(0.0);
+    let (hs, fs) = fresnel_of(ls);
+    let nh = dot(n, hs).max(0.0);
+    let a = a2.sqrt();
+    let wide = (a + spread.sqrt() / (2.0 * ds.sqrt())).min(1.0);
+    let keep = (a / wide.max(0.0001)) * (a / wide.max(0.0001));
+    let spec = ggx(nh, a2) * smith(nv, nls, a2) * PI * nls * coss * keep / (ds + spread);
+    core::array::from_fn(|i| ((1.0 - fd[i]) * albedo[i] * diffuse + fs[i] * spec) * window)
+}
+
 #[inline]
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     core::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
@@ -1093,6 +1170,24 @@ pub fn shade_mesh(
                     continue;
                 }
                 let lc = light_texel(frame, light, 1, tex);
+                if lc[3] < -2.5 {
+                    let ea = light_texel(frame, light, 2, tex);
+                    let eb = light_texel(frame, light, 3, tex);
+                    let lit = rect_lit(
+                        (f.world, n, v),
+                        (
+                            [lp[0], lp[1], lp[2]],
+                            lp[3],
+                            [ea[0], ea[1], ea[2]],
+                            [eb[0], eb[1], eb[2]],
+                        ),
+                        (f0, f90, albedo, a2, nv),
+                    );
+                    for i in 0..3 {
+                        color[i] += lit[i] * lc[i];
+                    }
+                    continue;
+                }
                 let ld = if lc[3] > -1.5 {
                     light_texel(frame, light, 2, tex)
                 } else {

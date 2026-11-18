@@ -691,9 +691,13 @@ pub const LIGHT_MAP_WIDTH: u32 = 1024;
 ///
 /// - its position, and its range, past which it lights nothing;
 /// - its color times its intensity, and its kind: a spot's cosine of its
-///   outer half angle, or below `-1.5` for a point light;
-/// - a spot's unit direction and the cosine of its inner half angle;
-/// - for a light that casts, one more than its first shadow view in row
+///   outer half angle, below `-1.5` for a point light, below `-2.5` for a
+///   rectangle;
+/// - a spot's unit direction and the cosine of its inner half angle; a
+///   rectangle's first half side;
+/// - a rectangle's second half side, the side it lights the one their
+///   cross product faces; for a light that casts, one more than its first
+///   shadow view in row
 ///   [`LIGHT_MAP_SHADOW_ROW`] and how many it has: one for a spot, six for
 ///   a point light, a cube face each, `+x`, `-x`, `+y`, `-y`, `+z`, `-z`.
 ///
@@ -1338,8 +1342,9 @@ pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
     cluster_entry, cluster_span, cube_face, disc, env_atlas_uv, env_brdf, env_direction_uv,
     faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
-    pack_motion, read_motion, sh_irradiance, shade_depth, shade_mesh, shade_motion, shadow_cascade,
-    shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
+    pack_motion, read_motion, rect_lit, sh_irradiance, shade_depth, shade_mesh, shade_motion,
+    shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth,
+    unpack_motion,
 };
 
 #[inline]

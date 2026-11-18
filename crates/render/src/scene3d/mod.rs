@@ -369,10 +369,10 @@ pub struct SceneFrame {
     lights: Vec<Light>,
 }
 
-/// A point light, or a spot light with a cone: its color linear, lighting a
-/// white diffuse surface it faces from one unit away as a directional light
-/// of `intensity` would, falling off with the square of the distance to
-/// nothing at `range`.
+/// A point light, a spot light with a cone, or a rectangle: its color
+/// linear, lighting a white diffuse surface it faces from one unit away as
+/// a directional light of `intensity` would, falling off with the square
+/// of the distance to nothing at `range`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Light {
     pub position: Vec3,
@@ -382,6 +382,10 @@ pub struct Light {
     /// A spot light's cone: the direction it points along and the inner and
     /// outer half angles, in radians, across which it fades out.
     pub spot: Option<Spot>,
+    /// A rectangle light's half sides about its position: it lights the
+    /// side their cross product faces, each surface point from the
+    /// rectangle's points that light it most. It casts no shadow.
+    pub area: Option<Area>,
     /// Whether it casts shadows, under the frame's [`Shadows`] strength: a
     /// spot through one view, a point light through six, the cube's faces,
     /// each a tile of the shadow atlas sized by how bright and how large on
@@ -390,6 +394,13 @@ pub struct Light {
     /// light unshadowed. A view whose light and casters stand still is
     /// drawn once and kept.
     pub shadow: bool,
+}
+
+/// A rectangle light's half sides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub across: Vec3,
+    pub up: Vec3,
 }
 
 /// A spot light's cone.
@@ -410,6 +421,7 @@ impl Light {
             intensity,
             range,
             spot: None,
+            area: None,
             shadow: false,
         }
     }
@@ -424,11 +436,20 @@ impl Light {
     /// past `outer` (half angles, radians).
     pub fn spot(mut self, direction: Vec3, inner: f32, outer: f32) -> Light {
         let outer = outer.clamp(1e-3, core::f32::consts::FRAC_PI_2);
+        self.area = None;
         self.spot = Some(Spot {
             direction,
             inner: inner.clamp(0.0, outer),
             outer,
         });
+        self
+    }
+
+    /// It as a rectangle about its position, `2 × across` by `2 × up`,
+    /// lighting the side `across × up` faces ([`area`](Self::area)).
+    pub fn rect(mut self, across: Vec3, up: Vec3) -> Light {
+        self.spot = None;
+        self.area = Some(Area { across, up });
         self
     }
 
@@ -476,6 +497,14 @@ impl Light {
             }
             None => (vec3(0.0, -1.0, 0.0), 1.0, -2.0),
         };
+        if let Some(Area { across: a, up: b }) = self.area {
+            return [
+                [p.x, p.y, p.z, self.range.max(1e-3)],
+                [c[0], c[1], c[2], -3.0],
+                [a.x, a.y, a.z, 0.0],
+                [b.x, b.y, b.z, 0.0],
+            ];
+        }
         [
             [p.x, p.y, p.z, self.range.max(1e-3)],
             [c[0], c[1], c[2], outer],

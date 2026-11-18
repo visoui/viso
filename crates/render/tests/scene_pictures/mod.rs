@@ -1,7 +1,8 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
 //! with ambient occlusion, under a low sun's sky, by night under a casting
-//! point and a casting spot light over two fills (the second keeping the
+//! point, a casting spot and a rectangle light over two fills (the second
+//! keeping the
 //! lights' shadow views), through the bloom and FXAA, resolved over
 //! fills, still and with the cube moving, with the cube and sphere half
 //! dithered out, on ground of baked occlusion, and with the sun's cascades
@@ -157,6 +158,11 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         frame.lighting.ambient = 0.1;
         frame.lighting.reflections = 0.1;
         frame.push_light(Light::point(vec3(0.0, 0.6, 1.4), [1.0, 0.7, 0.4], 2.0, 6.0).casting());
+        // A panel over the cube, facing down.
+        frame.push_light(
+            Light::point(vec3(-1.2, 2.2, 0.6), [0.5, 1.0, 0.5], 3.0, 6.0)
+                .rect(vec3(0.6, 0.0, 0.0), vec3(0.0, 0.0, 0.3)),
+        );
         frame.push_light(
             Light::point(vec3(1.2, 2.5, 0.0), [0.4, 0.6, 1.0], 6.0, 8.0)
                 .spot(vec3(0.0, -1.0, 0.0), 0.25, 0.45)
