@@ -618,9 +618,9 @@ impl LayoutTarget {
 /// A layout the worker returned, placed at one font size. It holds one
 /// face-cache pin on each face its lines draw with.
 ///
-/// Its lines, placement and faces are shared: every node laying out the
-/// same text alike draws from one copy of each.
-#[derive(Debug)]
+/// It is shared: every node laying out the same text alike holds the one
+/// `Arc` of it, and a pin of its own on each face.
+#[derive(Debug, Clone)]
 struct Committed {
     target: LayoutTarget,
     lines: Arc<[LineLayout]>,
@@ -766,13 +766,13 @@ struct TextSlot {
     placing: Placing,
     /// The size and direction it was last shaped for.
     sizing: Option<TextSizing>,
-    drawn: Option<Committed>,
-    staged: Option<Committed>,
+    drawn: Option<Arc<Committed>>,
+    staged: Option<Arc<Committed>>,
     /// What drew before `drawn`, when `drawn` was laid out unconstrained
     /// this frame: the frame's layout may give the run a width it wraps at,
     /// and the old lines then draw until the wrapped ones land, rather than
     /// one line running past the box. `Some(None)` when nothing drew.
-    prior: Option<Option<Committed>>,
+    prior: Option<Option<Arc<Committed>>>,
     /// Layouts sent to the worker and not yet returned, oldest first.
     /// Each with whether it was sent for this slot, rather than another's
     /// it follows.
@@ -2187,6 +2187,7 @@ impl TextShaper {
         }
         for committed in [&mut entry.drawn, &mut entry.staged].into_iter().flatten() {
             if committed.placing != entry.placing {
+                let committed = Arc::make_mut(committed);
                 committed.placed = Arc::new(self.place(
                     &committed.target,
                     &committed.lines,
@@ -3212,8 +3213,8 @@ impl TextShaper {
             .flat_map(|line| &line.runs)
             .any(|run| !self.worker_faces.contains(&run.face));
         let faces = faces_of(&lines, &mut self.last_faces);
-        // The placement of the last slot staged, for the next placed alike.
-        let mut shared: Option<(Placing, Arc<PreparedLayout>)> = None;
+        // The layout the last slot staged, for the next laid out alike.
+        let mut shared: Option<Arc<Committed>> = None;
         // The last placement found with every glyph resident.
         let mut resident: Option<Arc<PreparedLayout>> = None;
         for (i, at) in std::iter::once(lead).chain(waiting.drain(..)).enumerate() {
@@ -3257,19 +3258,29 @@ impl TextShaper {
                     if done.relaid && !following {
                         self.counters.record_shape(target.width_em != 0);
                     }
-                    let placed = shared
+                    let alike = shared
                         .as_ref()
-                        .filter(|(placing, _)| *placing == entry.placing)
-                        .map(|(_, placed)| placed.clone());
-                    let staged = self.stage(
-                        target,
-                        lines.clone(),
-                        done.content_em,
-                        faces.clone(),
-                        entry.placing.clone(),
-                        placed,
-                    );
-                    shared = Some((staged.placing.clone(), staged.placed.clone()));
+                        .filter(|staged| staged.placing == entry.placing);
+                    let staged = match alike.filter(|staged| staged.target == target) {
+                        Some(staged) => {
+                            for &face in staged.faces.iter() {
+                                self.faces.pin(face);
+                            }
+                            staged.clone()
+                        }
+                        None => {
+                            let placed = alike.map(|staged| staged.placed.clone());
+                            self.stage(
+                                target,
+                                lines.clone(),
+                                done.content_em,
+                                faces.clone(),
+                                entry.placing.clone(),
+                                placed,
+                            )
+                        }
+                    };
+                    shared = Some(staged.clone());
                     if let Some(old) = entry.staged.replace(staged) {
                         self.unpin(&old.faces);
                     }
@@ -3296,7 +3307,7 @@ impl TextShaper {
         faces: Arc<[FontFaceId]>,
         placing: Placing,
         placed: Option<Arc<PreparedLayout>>,
-    ) -> Committed {
+    ) -> Arc<Committed> {
         for &face in faces.iter() {
             self.faces.pin(face);
         }
@@ -3308,14 +3319,14 @@ impl TextShaper {
                 Arc::new(placed)
             }
         };
-        Committed {
+        Arc::new(Committed {
             target,
             lines,
             content_em,
             placing,
             placed,
             faces,
-        }
+        })
     }
 
     /// Admit the coverage the worker rasterized. A glyph it has no outline
