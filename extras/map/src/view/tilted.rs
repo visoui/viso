@@ -1095,6 +1095,7 @@ impl Tilted {
                     strength: (sun.shadow.a * 2.0).clamp(0.0, 1.0),
                     distance: (d * REACH) as f32,
                     resolution: 2048,
+                    ..Shadows::default()
                 };
                 (vec3(t[0] as f32, t[1] as f32, t[2] as f32), shadows)
             }
