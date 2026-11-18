@@ -67,8 +67,7 @@
 //! [`shed_to_pressure_budget`]: FontCache::shed_to_pressure_budget
 //! [`restore_budget`]: FontCache::restore_budget
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use crate::word_hash::{WordMap, WordSet};
 
 use crate::FontFaceId;
 use crate::inspect::{self, BudgetState, CacheKey, MissLedger};
@@ -102,14 +101,14 @@ struct FaceEntry {
 /// A byte-budgeted Segmented LRU over loaded font faces.
 #[derive(Debug)]
 pub struct FontCache {
-    entries: HashMap<FontFaceId, FaceEntry>,
+    entries: WordMap<FontFaceId, FaceEntry>,
     /// Faces touched in the current epoch, folded into recency by
     /// [`advance_epoch`]. This is the epoch-merge buffer that keeps recency off
     /// the per-glyph path.
-    used_this_epoch: HashSet<FontFaceId>,
+    used_this_epoch: WordSet<FontFaceId>,
     /// Scoped pins with their scope counts: never demoted or evicted while
     /// present.
-    pinned: HashMap<FontFaceId, u32>,
+    pinned: WordMap<FontFaceId, u32>,
     /// Faces evicted since the owner last drained them, in eviction order.
     evicted: Vec<FontFaceId>,
     /// Total resident cost of all entries.
@@ -148,9 +147,9 @@ impl FontCache {
     /// faces without displacing the protected working set.
     pub fn with_budget(budget_bytes: u64) -> Self {
         Self {
-            entries: HashMap::new(),
-            used_this_epoch: HashSet::new(),
-            pinned: HashMap::new(),
+            entries: WordMap::default(),
+            used_this_epoch: WordSet::default(),
+            pinned: WordMap::default(),
             evicted: Vec::new(),
             total_bytes: 0,
             resting_budget_bytes: budget_bytes,

@@ -320,14 +320,29 @@ impl WindowState {
             let slot = ParagraphSlot::from(id);
             let sizing = self.store.text_sizing(id, &request);
             let width = text.box_width(slot);
-            let content = text.shape(&mut gpu.backend, slot, &request, sizing, dpi, width);
+            // A run showing its text may keep showing it while an edit's
+            // lines are on the way.
+            let shown = self
+                .text_sources
+                .get(&id)
+                .map(|shown| &**shown)
+                .filter(|_| {
+                    matches!(
+                        self.store.content_payload(id),
+                        Some(viso_ui::Content::Text { .. })
+                    )
+                });
+            let content =
+                text.shape_or_keep(&mut gpu.backend, slot, &request, sizing, dpi, width, shown);
             // Every run keeps its source so a reflow or a memory trim can
             // reshape it (the store drops the request on drain). Re-declaring a
             // run (edit/rebuild) overwrites its entry; the reflow drain and the
             // trim prune freed nodes.
             self.text_sources.insert(id, request);
-            self.store.set_content_payload(id, content);
-            self.store.set_text_estimated(id, text.is_estimated(slot));
+            if let Some(content) = content {
+                self.store.set_content_payload(id, content);
+                self.store.set_text_estimated(id, text.is_estimated(slot));
+            }
         }
         if !resized {
             return;

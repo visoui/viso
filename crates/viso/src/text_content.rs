@@ -9,7 +9,7 @@
 //! draws has coverage, within a per-frame commit budget.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -620,7 +620,7 @@ const KNOWN_SIZES: usize = 1024;
 /// were laid out and placed for.
 #[derive(Debug, Default)]
 struct KnownSizes {
-    by_text: HashMap<Arc<str>, Vec<(LayoutTarget, Placing, Measured)>>,
+    by_text: crate::slot_map::SlotMap<Arc<str>, Vec<(LayoutTarget, Placing, Measured)>>,
     len: usize,
 }
 
@@ -767,7 +767,7 @@ pub(crate) struct TextShaper {
     primary: Option<FontFaceId>,
     /// The face each family and weight but the primary's resolved to, the
     /// primary for one nothing provides.
-    styled: HashMap<(FontFamily, FontWeight, FontSlant), FontFaceId>,
+    styled: crate::slot_map::SlotMap<(FontFamily, FontWeight, FontSlant), FontFaceId>,
     /// The family a text that names none draws with: the theme's.
     family: FontFamily,
     /// System queries made to resolve the primary face; one at most once it
@@ -787,7 +787,7 @@ pub(crate) struct TextShaper {
     priors: Vec<ParagraphSlot>,
     worker: TextWorker,
     /// Faces whose bytes the worker holds.
-    worker_faces: HashSet<FontFaceId>,
+    worker_faces: crate::slot_map::SlotSet<FontFaceId>,
     /// Messages for the worker, sent as one batch per dispatch.
     outbox: Vec<ToWorker>,
     /// Worker results received and not yet committed.
@@ -843,7 +843,7 @@ pub(crate) struct TextShaper {
     /// than sample the page's new residents.
     lost: Vec<ParagraphSlot>,
     /// The glyphs a reclaim dropped, reused across reclaims.
-    lost_glyphs: HashSet<(FontFaceId, GlyphId)>,
+    lost_glyphs: crate::slot_map::SlotSet<(FontFaceId, GlyphId)>,
     /// The slots with a look, and the count of frames that resolved them.
     looks: Vec<ParagraphSlot>,
     look_frame: u64,
@@ -867,12 +867,12 @@ pub(crate) struct TextShaper {
     known: KnownSizes,
     /// The slots waiting on another slot's layout of the same target, by the
     /// layout they wait on: they commit its lines and send no job of their own.
-    followers: HashMap<u64, Vec<ParagraphSlot>>,
+    followers: crate::slot_map::SlotMap<u64, Vec<ParagraphSlot>>,
     /// Emptied follower lists, kept for the next ones.
     spare_followers: Vec<Vec<ParagraphSlot>>,
     /// The layouts the dispatch in progress sent, by their text: the first
     /// of a chain in `leading`.
-    leads: HashMap<Arc<str>, u32>,
+    leads: crate::slot_map::SlotMap<Arc<str>, u32>,
     /// Each sent layout's sequence, target, whether it was sent to show a
     /// node drawing nothing yet, and the next with the same text.
     leading: Vec<(u64, LayoutTarget, bool, u32)>,
@@ -932,7 +932,7 @@ impl TextShaper {
             startup: StartupFiles::default(),
             retired: Vec::new(),
             primary: None,
-            styled: HashMap::new(),
+            styled: Default::default(),
             family: FontFamily::SystemUi,
             primary_queries: 0,
             next_asset: 0,
@@ -941,7 +941,7 @@ impl TextShaper {
             pending: Vec::new(),
             priors: Vec::new(),
             worker: TextWorker::spawn(budgets.shaping_cache_bytes, crate::footprint::workers() > 0),
-            worker_faces: HashSet::new(),
+            worker_faces: Default::default(),
             outbox: Vec::new(),
             ready: VecDeque::new(),
             in_flight: 0,
@@ -969,7 +969,7 @@ impl TextShaper {
             fields_wanted: Vec::new(),
             fields_reclaimed: false,
             lost: Vec::new(),
-            lost_glyphs: HashSet::new(),
+            lost_glyphs: Default::default(),
             looks: Vec::new(),
             look_frame: 0,
             // Each pool is budgeted from the geometry of the plane that holds it,
@@ -989,9 +989,9 @@ impl TextShaper {
             color_raster: PlatformColorRaster::new(live),
             counters: TextCounters::default(),
             known: KnownSizes::default(),
-            followers: HashMap::new(),
+            followers: Default::default(),
             spare_followers: Vec::new(),
-            leads: HashMap::new(),
+            leads: Default::default(),
             leading: Vec::new(),
         }
     }
@@ -1897,8 +1897,26 @@ impl TextShaper {
         dpi_factor: f32,
         max_width: Option<f32>,
     ) -> Content {
+        self.shape_or_keep(backend, slot, request, sizing, dpi_factor, max_width, None)
+            .unwrap_or_else(|| unreachable!("nothing shown to keep"))
+    }
+
+    /// [`Self::shape`] for a run already drawn from `shown`: `None` when it
+    /// would draw what it drew — its text edited and its new lines still on
+    /// the way, nothing else of it moved — so the node keeps its content.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shape_or_keep<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        slot: ParagraphSlot,
+        request: &TextRequest,
+        sizing: TextSizing,
+        dpi_factor: f32,
+        max_width: Option<f32>,
+        shown: Option<&TextRequest>,
+    ) -> Option<Content> {
         let Some(base) = self.resolve_face(&request.style) else {
-            return empty_content(request, None);
+            return Some(empty_content(request, None));
         };
         self.ensure_worker_face(base);
         let fallback = FallbackStyle {
@@ -1923,6 +1941,11 @@ impl TextShaper {
         };
         let tailoring = LineBreakTailoring::for_locale(locale);
         let stale = self.slots.remove(&slot);
+        // What the node shows, if it may keep it.
+        let kept = shown
+            .filter(|shown| drawn_alike(shown, request))
+            .and_then(|_| stale.as_ref())
+            .and_then(|entry| Some((Arc::as_ptr(&entry.drawn.as_ref()?.placed), entry.bound)));
         let rtl = stale
             .as_ref()
             .and_then(|entry| entry.drawn.as_ref())
@@ -2018,9 +2041,18 @@ impl TextShaper {
             }
         }
         self.try_promote(slot, &mut entry);
+        let drawn = entry.drawn.as_ref().map(|drawn| Arc::as_ptr(&drawn.placed));
+        if kept.is_some_and(|kept| Some(kept) == drawn.map(|d| (d, entry.bound))) {
+            // Still drawn: its faces stay as recent as a draw keeps them.
+            for &face in entry.drawn.iter().flat_map(|drawn| drawn.faces.iter()) {
+                self.faces.touch(face);
+            }
+            self.slots.insert(slot, entry);
+            return None;
+        }
         let content = self.render(backend, slot, &entry, request, dpi_factor);
         self.slots.insert(slot, entry);
-        content
+        Some(content)
     }
 
     /// Draw `entry`'s last good layout. A coverage glyph the atlas does not
@@ -3550,6 +3582,17 @@ fn is_wide(c: char) -> bool {
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
         | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
+}
+
+/// Whether `a` and `b` draw alike but for their text: what a run edited in
+/// place draws until its new lines land.
+fn drawn_alike(a: &TextRequest, b: &TextRequest) -> bool {
+    a.font_size == b.font_size
+        && a.color == b.color
+        && a.soft_wrap == b.soft_wrap
+        && a.locale == b.locale
+        && a.style == b.style
+        && a.spans == b.spans
 }
 
 fn empty_content(request: &TextRequest, shaped_at_width: Option<f32>) -> Content {

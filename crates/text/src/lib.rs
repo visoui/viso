@@ -80,6 +80,7 @@ pub mod outline_cache;
 pub mod raster_a8;
 pub mod raster_color;
 pub mod text_work;
+mod word_hash;
 
 // Introspection.
 pub mod inspect;

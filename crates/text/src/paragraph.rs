@@ -851,46 +851,9 @@ struct ShapeCache<'f, 's> {
     runs: std::collections::HashMap<
         (u32, u32, Direction, u16),
         ShapedSpan,
-        std::hash::BuildHasherDefault<RunHasher>,
+        std::hash::BuildHasherDefault<crate::word_hash::WordHasher>,
     >,
     misses: u64,
-}
-
-/// Hashes a shaped run's key, a few small integers, by one multiply a word:
-/// the paragraph's own offsets need no defence against chosen keys.
-#[derive(Default)]
-struct RunHasher(u64);
-
-impl std::hash::Hasher for RunHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
-        }
-    }
-
-    fn write_u64(&mut self, v: u64) {
-        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-
-    fn write_u32(&mut self, v: u32) {
-        self.write_u64(u64::from(v));
-    }
-
-    fn write_u16(&mut self, v: u16) {
-        self.write_u64(u64::from(v));
-    }
-
-    fn write_u8(&mut self, v: u8) {
-        self.write_u64(u64::from(v));
-    }
-
-    fn write_usize(&mut self, v: usize) {
-        self.write_u64(v as u64);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
 }
 
 impl<'f, 's> ShapeCache<'f, 's> {
@@ -1465,7 +1428,14 @@ mod tests {
     /// as the grapheme walk places them.
     #[test]
     fn byte_caret_stops_match_the_grapheme_walk() {
-        let texts = ["123456", "Hello, world", "a\nb", "x", "AV To.", " ~!@#$%^&*()"];
+        let texts = [
+            "123456",
+            "Hello, world",
+            "a\nb",
+            "x",
+            "AV To.",
+            " ~!@#$%^&*()",
+        ];
         let mut taken = 0;
         for text in texts {
             let shaped = shape_run(text, Direction::LeftToRight);

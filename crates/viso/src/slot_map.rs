@@ -11,6 +11,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 /// A map whose keys are slot numbers.
 pub(crate) type SlotMap<K, V> = HashMap<K, V, BuildHasherDefault<SlotHasher>>;
 
+/// A set whose keys are slot numbers.
+pub(crate) type SlotSet<K> = std::collections::HashSet<K, BuildHasherDefault<SlotHasher>>;
+
 /// Folds each word of a key in with a rotate, an xor and a multiply by an odd
 /// constant: the low bits keep the slot's spread, the multiply carries it
 /// into the high bits the table's control bytes read.

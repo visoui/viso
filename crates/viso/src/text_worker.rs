@@ -18,7 +18,7 @@
 //! it, hands the face over, and lays the paragraph out again.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -657,13 +657,13 @@ fn segment_bytes(span: &ShapedSpan) -> u64 {
 /// cache, every paragraph's retained lines, and the queue of pending jobs.
 #[derive(Debug)]
 pub(crate) struct WorkerState {
-    faces: HashMap<FontFaceId, FaceData>,
+    faces: crate::slot_map::SlotMap<FontFaceId, FaceData>,
     /// The faces of `faces` whose glyphs the build baked.
-    baked: HashMap<FontFaceId, BakedFace<'static>>,
+    baked: crate::slot_map::SlotMap<FontFaceId, BakedFace<'static>>,
     /// Each face and size drawn from another size's baked glyphs, reported
     /// once: a build without a rasterizer that did not bake a size it draws.
     #[cfg(not(feature = "rasterizer"))]
-    resampled: HashSet<(FontFaceId, u16)>,
+    resampled: crate::slot_map::SlotSet<(FontFaceId, u16)>,
     coverage: Coverage,
     /// `coverage` built or dropped a set since a layout last reported it.
     coverage_changed: bool,
@@ -674,16 +674,16 @@ pub(crate) struct WorkerState {
     paragraphs: crate::slot_map::SlotMap<u64, Paragraph>,
     /// The vectors each layout works in, lent to the paragraph it lays out.
     scratch: LineScratch,
-    routes: HashMap<FallbackPlanKey, Vec<FontFaceId>>,
-    assigned: HashMap<ClusterKey, FontFaceId>,
+    routes: crate::slot_map::SlotMap<FallbackPlanKey, Vec<FontFaceId>>,
+    assigned: crate::slot_map::SlotMap<ClusterKey, FontFaceId>,
     /// Glyphs whose coverage went back with a layout, so the next layout
     /// sends only new ones. A glyph the main thread later loses is asked for
     /// again explicitly.
-    sent: HashSet<GlyphKey>,
+    sent: crate::slot_map::SlotSet<GlyphKey>,
     work: TextWork,
     layouts: crate::slot_map::SlotMap<u64, Box<LayoutJob>>,
-    rasters: HashMap<u64, Vec<GlyphKey>>,
-    fields: HashMap<u64, Vec<GlyphKey>>,
+    rasters: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
+    fields: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     generator: MtsdfGenerator,
     /// Graphemes the current layout could not cover, deduplicated.
     needs: Vec<Need>,
@@ -698,10 +698,10 @@ pub(crate) struct WorkerState {
 impl WorkerState {
     pub(crate) fn new(span_budget_bytes: u64) -> Self {
         Self {
-            faces: HashMap::new(),
-            baked: HashMap::new(),
+            faces: Default::default(),
+            baked: Default::default(),
             #[cfg(not(feature = "rasterizer"))]
-            resampled: HashSet::new(),
+            resampled: Default::default(),
             coverage: Coverage::new(),
             coverage_changed: false,
             coverage_reported: 0,
@@ -709,13 +709,13 @@ impl WorkerState {
             spans: SpanCache::with_budget(span_budget_bytes),
             paragraphs: Default::default(),
             scratch: LineScratch::default(),
-            routes: HashMap::new(),
-            assigned: HashMap::new(),
-            sent: HashSet::new(),
+            routes: Default::default(),
+            assigned: Default::default(),
+            sent: Default::default(),
             work: TextWork::default(),
             layouts: Default::default(),
-            rasters: HashMap::new(),
-            fields: HashMap::new(),
+            rasters: Default::default(),
+            fields: Default::default(),
             generator: MtsdfGenerator::default(),
             needs: Vec::new(),
             style: FallbackStyle::default(),
