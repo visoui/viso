@@ -36,7 +36,7 @@ use crate::color_effect::{ColorOp, fuse};
 use crate::effect_plan::{LayerPlan, LayerRequest, plan_layer};
 use crate::gradient_lut::{GradientLutAtlas, LUT_WIDTH, LutAlloc, LutKey};
 use crate::graph::{PassLoad, PassWork, RenderGraph};
-use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest};
+use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest, MaskSlot};
 use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
 use crate::pool::{FamilyPool, InstancePool, LoweredArray};
@@ -54,6 +54,7 @@ use crate::scene::store::{ClipFillRule, StoreRef};
 use crate::scene::{EmitContext, PaintEntry, Scene};
 use crate::transform::{NO_CHAIN, NO_ROUND, Space, TransformUpdate, Transforms};
 use crate::transient::{TargetDesc, TargetId, TargetUsage, TransientTargets};
+use std::borrow::Cow;
 use viso_math::InterpolationSpace;
 
 mod output;
@@ -145,6 +146,38 @@ fn hash_path_cmds(cmds: &[PathCmd]) -> u64 {
             PathCmd::Close => 4u8.hash(&mut h),
         }
     }
+    h.finish()
+}
+
+/// The key of a path mask whose coverage `revision` names, rasterized at
+/// `scale`.
+fn path_mask_key(revision: u64, scale: f32) -> MaskKey {
+    MaskKey {
+        kind: MaskKind::Path,
+        source_revision: revision,
+        transform_bucket: 0,
+        device_scale_q: (scale * 64.0).round() as u32,
+        fill_rule: ClipFillRule::NonZero,
+    }
+}
+
+/// What the coverage of `cmds` stroked by `stroke` at tessellation quality
+/// `bucket` depends on: the commands, the stroke's geometry (not its color)
+/// and the bucket, apart from any fill's [`hash_path_cmds`].
+fn stroke_revision(cmds: &[PathCmd], stroke: &crate::primitive::Stroke, bucket: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let geometry = crate::primitive::Path {
+        cmds: Vec::new(),
+        fill: None,
+        stroke: Some(*stroke),
+        shadow: None,
+        paint: crate::primitive::PathPaint::default(),
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "stroke".hash(&mut h);
+    hash_path_cmds(cmds).hash(&mut h);
+    geometry.geometry_fingerprint().hash(&mut h);
+    bucket.hash(&mut h);
     h.finish()
 }
 
@@ -1339,6 +1372,10 @@ pub struct Renderer {
     /// [`FrameStats::clip_mask_builds`]. Steady state evicts/rasterizes nothing,
     /// so this returns to 0.
     mask_builds_this_frame: u32,
+    /// Where each gradient stroke's coverage the mask cache holds lies and the
+    /// scale it was rasterized at, by its key: a held stroke draws again
+    /// without its outline tessellated to find its bounds.
+    painted_strokes: std::collections::HashMap<MaskKey, (Rect, f32)>,
     /// The general triangle-mesh pipeline (Path/Mesh), registered once.
     mesh_pipeline: PipelineId,
     /// Persistent mesh vertex pool (slot-diff upload; vertices, not instances).
@@ -2313,6 +2350,7 @@ impl Renderer {
             mask_cache: MaskCache::new(MASK_PAGE_MIN, MASK_PAGE_MAX),
             mask_pages: MaskPages::default(),
             mask_builds_this_frame: 0,
+            painted_strokes: std::collections::HashMap::new(),
             mesh_pipeline,
             mesh_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "mesh-vertices"),
             mesh_index_pool: InstancePool::new(BufferUsage::INDEX, "mesh-indices"),
@@ -2798,35 +2836,49 @@ impl Renderer {
     /// Lower a path a gradient paints: each painted part draws its gradient
     /// through the part's own coverage ([`Self::mask_gradient`]), each other
     /// part in its color, the fill under the stroke. A painted part whose
-    /// coverage the mask pages decline draws in its color.
+    /// coverage the mask pages decline draws in its ramp's mean color.
     fn lower_painted_path<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         path: &crate::primitive::Path,
         ctx: EmitContext,
     ) {
-        let part = |fill: bool| crate::primitive::Path {
-            cmds: path.cmds.clone(),
-            fill: path.fill.filter(|_| fill),
-            stroke: path.stroke.filter(|_| !fill),
-            shadow: None,
-            paint: crate::primitive::PathPaint::default(),
+        // A part drawn in its color: the ramp's mean when its gradient could
+        // not draw, so a declined slot still draws near what was asked.
+        let part = |fill: bool, paint: Option<&crate::primitive::GradientPaint>| {
+            let solid = |color: crate::primitive::Rgba| match paint {
+                Some(paint) => paint.mean(color.a),
+                None => color,
+            };
+            crate::primitive::Path {
+                cmds: path.cmds.clone(),
+                fill: path.fill.filter(|_| fill).map(solid),
+                stroke: path
+                    .stroke
+                    .filter(|_| !fill)
+                    .map(|stroke| crate::primitive::Stroke {
+                        color: solid(stroke.color),
+                        ..stroke
+                    }),
+                shadow: None,
+                paint: crate::primitive::PathPaint::default(),
+            }
         };
         if let Some(color) = path.fill {
-            let painted =
-                path.paint.fill.as_ref().is_some_and(|paint| {
-                    self.mask_gradient(backend, path, None, paint, color.a, ctx)
-                });
+            let paint = path.paint.fill.as_deref();
+            let painted = paint
+                .is_some_and(|paint| self.mask_gradient(backend, path, None, paint, color.a, ctx));
             if !painted {
-                self.lower_solid_path(backend, &part(true), ctx);
+                self.lower_solid_path(backend, &part(true, paint), ctx);
             }
         }
         if let Some(stroke) = path.stroke {
-            let painted = path.paint.stroke.as_ref().is_some_and(|paint| {
+            let paint = path.paint.stroke.as_deref();
+            let painted = paint.is_some_and(|paint| {
                 self.mask_gradient(backend, path, Some(stroke), paint, stroke.color.a, ctx)
             });
             if !painted {
-                self.lower_solid_path(backend, &part(false), ctx);
+                self.lower_solid_path(backend, &part(false, paint), ctx);
             }
         }
     }
@@ -2846,25 +2898,94 @@ impl Renderer {
         alpha: f32,
         ctx: EmitContext,
     ) -> bool {
-        let bucket = (self.scale.ceil() as u16).saturating_sub(1);
-        let shape =
-            stroke.map(|stroke| crate::raster_mask::stroke_shape(&path.cmds, stroke, bucket));
-        let cmds = shape.as_deref().unwrap_or(&path.cmds);
+        let placed = match stroke {
+            None => self.fill_coverage(backend, &path.cmds),
+            Some(stroke) => self.stroke_coverage(backend, &path.cmds, stroke),
+        };
+        let Some((roi, slot)) = placed else {
+            return false;
+        };
+        let mut inst = self.gradient_instance(&paint.over(roi, alpha));
+        (inst.cover_pos, inst.cover_size) = self.slot_uv(slot);
+        let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
+        let lut = self.gradient_lut.texture();
+        let page = self.mask_pages.texture(slot.page);
+        self.scene.ingest_gradient(inst, lut, page, ctx, bounds);
+        true
+    }
+
+    /// The coverage of the outline `cmds` fills: its bounds and the slot
+    /// holding it, keyed on the commands. `None` for an empty outline or a
+    /// slot the pages declined.
+    fn fill_coverage<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        cmds: &[PathCmd],
+    ) -> Option<(Rect, MaskSlot)> {
         let roi = self.snap(path_bounds(cmds.iter().copied()));
         if roi.w <= 0.0 || roi.h <= 0.0 {
-            return false;
+            return None;
         }
-        // A shape larger than the largest mask page masks at the resolution
-        // one page holds, stretched over its bounds.
-        let side = roi.w.max(roi.h) * self.scale;
-        let scale = self.scale * ((MASK_PAGE_MAX - 1) as f32 / side).min(1.0);
-        let key = MaskKey {
-            kind: MaskKind::Path,
-            source_revision: hash_path_cmds(cmds),
-            transform_bucket: 0,
-            device_scale_q: (scale * 64.0).round() as u32,
-            fill_rule: ClipFillRule::NonZero,
+        let scale = self.mask_scale(roi);
+        let key = path_mask_key(hash_path_cmds(cmds), scale);
+        let slot = self.coverage_slot(backend, key, roi, scale, || Cow::Borrowed(cmds))?;
+        Some((roi, slot))
+    }
+
+    /// The coverage of `cmds` stroked by `stroke`: its bounds and the slot
+    /// holding it, keyed on the outline and the stroke. A held stroke's bounds
+    /// are remembered, so its outline is tessellated only when its coverage is
+    /// rasterized. `None` for an empty stroke or a slot the pages declined.
+    fn stroke_coverage<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        cmds: &[PathCmd],
+        stroke: crate::primitive::Stroke,
+    ) -> Option<(Rect, MaskSlot)> {
+        let bucket = (self.scale.ceil() as u16).saturating_sub(1);
+        let key = path_mask_key(stroke_revision(cmds, &stroke, bucket), self.scale);
+        let shape = || crate::raster_mask::stroke_shape(cmds, stroke, bucket);
+        let (roi, scale, outline) = match self.painted_strokes.get(&key) {
+            Some(&(roi, scale)) => (roi, scale, None),
+            None => {
+                let outline = shape();
+                let roi = self.snap(path_bounds(outline.iter().copied()));
+                if roi.w <= 0.0 || roi.h <= 0.0 {
+                    return None;
+                }
+                (roi, self.mask_scale(roi), Some(outline))
+            }
         };
+        let fresh = outline.is_some();
+        let slot = self.coverage_slot(backend, key, roi, scale, || {
+            Cow::Owned(outline.unwrap_or_else(shape))
+        })?;
+        if fresh {
+            self.painted_strokes.insert(key, (roi, scale));
+        }
+        Some((roi, slot))
+    }
+
+    /// The scale a shape over `roi` masks at: the device's, or for a shape
+    /// larger than the largest mask page the resolution one page holds,
+    /// stretched over its bounds: softer, but its shape.
+    fn mask_scale(&self, roi: Rect) -> f32 {
+        let side = roi.w.max(roi.h) * self.scale;
+        self.scale * ((MASK_PAGE_MAX - 1) as f32 / side).min(1.0)
+    }
+
+    /// The slot holding `shape`'s coverage over `roi` at `scale` under `key`,
+    /// rasterized on a cold build or after a repack moved slot origins (the
+    /// whole page is blitted again then, hit or not). `None` for an ROI the
+    /// packer declined.
+    fn coverage_slot<'a, B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        key: MaskKey,
+        roi: Rect,
+        scale: f32,
+        shape: impl FnOnce() -> Cow<'a, [PathCmd]>,
+    ) -> Option<MaskSlot> {
         let request = MaskRequest {
             kind: MaskKind::Path,
             needs_color: false,
@@ -2876,25 +2997,29 @@ impl Renderer {
             },
             key,
         };
-        let Some(res) = self.mask_cache.resolve(&request) else {
-            return false;
-        };
+        let res = self.mask_cache.resolve(&request)?;
         self.sync_mask_pages(backend);
         if res.rasterized || self.mask_pages.needs_full_reblit() {
-            let cov =
-                rasterize_path_coverage(cmds.iter().copied(), roi, scale, res.slot.w, res.slot.h);
+            let cov = rasterize_path_coverage(
+                shape().iter().copied(),
+                roi,
+                scale,
+                res.slot.w,
+                res.slot.h,
+            );
             self.mask_pages.blit(res.slot, cov);
             self.mask_builds_this_frame += 1;
         }
-        let size = self.mask_pages.edge(res.slot.page) as f32;
-        let mut inst = self.gradient_instance(&paint.over(roi, alpha));
-        inst.cover_pos = [res.slot.x as f32 / size, res.slot.y as f32 / size];
-        inst.cover_size = [res.slot.w as f32 / size, res.slot.h as f32 / size];
-        let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
-        let lut = self.gradient_lut.texture();
-        let page = self.mask_pages.texture(res.slot.page);
-        self.scene.ingest_gradient(inst, lut, page, ctx, bounds);
-        true
+        Some(res.slot)
+    }
+
+    /// `slot`'s top-left and size in its page, as uv.
+    fn slot_uv(&self, slot: MaskSlot) -> ([f32; 2], [f32; 2]) {
+        let size = self.mask_pages.edge(slot.page) as f32;
+        (
+            [slot.x as f32 / size, slot.y as f32 / size],
+            [slot.w as f32 / size, slot.h as f32 / size],
+        )
     }
 
     /// `gradient`'s instance, its ramp resolved against the LUT atlas.
@@ -2957,67 +3082,30 @@ impl Renderer {
             return false;
         }
 
-        // A fill larger than the largest mask page masks at the resolution
-        // one page holds, stretched over its bounds: softer, but its shape.
-        let side = roi.w.max(roi.h) * self.scale;
-        let scale = self.scale * ((MASK_PAGE_MAX - 1) as f32 / side).min(1.0);
-
         // Key the mask on its geometry: the path's coverage is a function of its
         // command stream (NonZero at the primitive level), so a stable path builds
-        // its mask once and reuses the slot every frame after.
-        let key = MaskKey {
-            kind: MaskKind::Path,
-            source_revision: hash_path_cmds(&path.cmds),
-            transform_bucket: 0,
-            device_scale_q: (scale * 64.0).round() as u32,
-            fill_rule: ClipFillRule::NonZero,
-        };
-        let request = MaskRequest {
-            kind: MaskKind::Path,
-            needs_color: false,
-            roi: Rect {
-                x: roi.x * scale,
-                y: roi.y * scale,
-                w: roi.w * scale,
-                h: roi.h * scale,
-            },
-            key,
-        };
-        let Some(res) = self.mask_cache.resolve(&request) else {
-            // An ROI the packer declined — fall through to the tessellated
-            // fill within the active scissor.
+        // its mask once and reuses the slot every frame after. An ROI the packer
+        // declined falls through to the tessellated fill within the active
+        // scissor.
+        let scale = self.mask_scale(roi);
+        let key = path_mask_key(hash_path_cmds(&path.cmds), scale);
+        let Some(slot) = self.coverage_slot(backend, key, roi, scale, || Cow::Borrowed(&path.cmds))
+        else {
             return false;
         };
-        self.sync_mask_pages(backend);
-
-        // Rasterize on a cold build, a key change, or after a repack moved slot
-        // origins (the whole page must be re-blitted regardless of cache-hit).
-        if res.rasterized || self.mask_pages.needs_full_reblit() {
-            let cov = rasterize_path_coverage(
-                path.cmds.iter().copied(),
-                roi,
-                scale,
-                res.slot.w,
-                res.slot.h,
-            );
-            self.mask_pages.blit(res.slot, cov);
-            self.mask_builds_this_frame += 1;
-        }
-
-        // Sample the slot sub-rect of the shared page as normalized UVs.
-        let size = self.mask_pages.edge(res.slot.page) as f32;
+        let (uv_pos, uv_size) = self.slot_uv(slot);
         let inst = GlyphInstance {
             rect_pos: [roi.x, roi.y],
             rect_size: [roi.w, roi.h],
-            uv_pos: [res.slot.x as f32 / size, res.slot.y as f32 / size],
-            uv_size: [res.slot.w as f32 / size, res.slot.h as f32 / size],
+            uv_pos,
+            uv_size,
             color: [fill.r, fill.g, fill.b, fill.a],
             turn: [1.0, 0.0],
         };
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
         self.scene.ingest_glyph_run(
             std::iter::once(inst),
-            self.mask_pages.texture(res.slot.page),
+            self.mask_pages.texture(slot.page),
             crate::GlyphLane::CoverageA8,
             ctx,
             bounds,
@@ -3199,6 +3287,8 @@ impl Renderer {
         // repack has every mask this walk resolves blitted again where it now
         // lies.
         let repacked = self.mask_cache.end_frame();
+        let cache = &self.mask_cache;
+        self.painted_strokes.retain(|key, _| cache.holds(key));
         self.mask_pages.set_needs_full_reblit(repacked);
         if repacked {
             self.sync_mask_pages(backend);
@@ -7162,6 +7252,60 @@ mod tests {
         assert_eq!(r.frame_stats().clip_mask_builds, 1);
         r.upload(&mut gpu, &[solid_path(4.0, 4.0)]);
         assert_eq!(r.frame_stats().clip_mask_builds, 0);
+    }
+
+    /// A gradient stroke held still draws from its retained coverage without
+    /// its outline tessellated again, and forgets its bounds once its
+    /// coverage is reclaimed.
+    #[test]
+    fn a_held_gradient_stroke_keeps_its_coverage_and_bounds() {
+        use crate::primitive::{GradientPaint, GradientStop, PathPaint, Point as P, Stroke};
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        let ramp = std::sync::Arc::new(GradientPaint::linear(
+            P::new(4.0, 0.0),
+            P::new(40.0, 0.0),
+            vec![
+                GradientStop {
+                    offset: 0.0,
+                    color: Rgba::new(1.0, 0.0, 0.0, 1.0),
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: Rgba::new(0.0, 0.0, 1.0, 1.0),
+                },
+            ],
+        ));
+        let ring = |width: f32| {
+            Primitive::Path(Box::new(crate::primitive::Path {
+                cmds: vec![
+                    PathCmd::MoveTo(P::new(8.0, 8.0)),
+                    PathCmd::LineTo(P::new(40.0, 8.0)),
+                    PathCmd::LineTo(P::new(24.0, 40.0)),
+                    PathCmd::Close,
+                ],
+                fill: None,
+                stroke: Some(Stroke::new(width, Rgba::new(1.0, 1.0, 1.0, 1.0))),
+                shadow: None,
+                paint: PathPaint {
+                    fill: None,
+                    stroke: Some(ramp.clone()),
+                },
+            }))
+        };
+        r.upload(&mut gpu, &[ring(4.0)]);
+        assert_eq!(r.frame_stats().clip_mask_builds, 1);
+        assert_eq!(r.painted_strokes.len(), 1);
+        r.upload(&mut gpu, &[ring(4.0)]);
+        assert_eq!(r.frame_stats().clip_mask_builds, 0);
+        // A wider stroke is another shape; the narrow one's bounds go with
+        // its coverage.
+        r.upload(&mut gpu, &[ring(6.0)]);
+        assert_eq!(r.frame_stats().clip_mask_builds, 1);
+        r.upload(&mut gpu, &[ring(6.0)]);
+        assert_eq!(r.painted_strokes.len(), 1);
     }
 
     /// A concave fill larger than the largest mask page still masks, at the

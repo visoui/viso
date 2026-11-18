@@ -2288,6 +2288,30 @@ impl GradientPaint {
         }
     }
 
+    /// The color the ramp averages to across `[0, 1]`, in straight linear
+    /// light, its alpha scaled by `alpha`: what a part draws in when its
+    /// gradient cannot.
+    pub fn mean(&self, alpha: f32) -> Rgba {
+        let mut sum = [0.0f32; 4];
+        let mut add = |c: Rgba, w: f32| {
+            for (s, v) in sum.iter_mut().zip([c.r, c.g, c.b, c.a]) {
+                *s += v * w;
+            }
+        };
+        let (Some(first), Some(last)) = (self.stops.first(), self.stops.last()) else {
+            return Rgba::new(0.0, 0.0, 0.0, 0.0);
+        };
+        add(first.color, first.offset.clamp(0.0, 1.0));
+        add(last.color, 1.0 - last.offset.clamp(0.0, 1.0));
+        for pair in self.stops.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let span = b.offset.clamp(0.0, 1.0) - a.offset.clamp(0.0, 1.0);
+            add(a.color, span * 0.5);
+            add(b.color, span * 0.5);
+        }
+        Rgba::new(sum[0], sum[1], sum[2], sum[3] * alpha.max(0.0))
+    }
+
     /// This gradient over `rect`, its stops' alpha scaled by `alpha`.
     pub fn over(&self, rect: Rect, alpha: f32) -> Gradient {
         let mut stops = self.stops.clone();
@@ -5545,6 +5569,21 @@ mod tests {
             tv < wv,
             "tight miter ({tv}) should drop the apex vertex ({wv})"
         );
+    }
+
+    #[test]
+    fn a_ramps_mean_weighs_each_color_by_the_span_it_covers() {
+        let stop = |offset: f32, r: f32| GradientStop {
+            offset,
+            color: Rgba::new(r, 0.0, 0.0, 1.0),
+        };
+        let ramp = |stops| GradientPaint::linear(Point::new(0.0, 0.0), Point::new(1.0, 0.0), stops);
+        let even = ramp(vec![stop(0.0, 0.0), stop(1.0, 1.0)]).mean(0.5);
+        assert!((even.r - 0.5).abs() < 1e-6 && (even.a - 0.5).abs() < 1e-6);
+        // Red holds from 0.5 on: three quarters of the ramp's area.
+        let held = ramp(vec![stop(0.0, 0.0), stop(0.5, 1.0)]).mean(1.0);
+        assert!((held.r - 0.75).abs() < 1e-6, "{held:?}");
+        assert_eq!(ramp(Vec::new()).mean(1.0).a, 0.0);
     }
 
     #[test]

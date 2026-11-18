@@ -316,6 +316,11 @@ impl MaskCache {
         })
     }
 
+    /// Whether a mask is retained under `key`.
+    pub fn holds(&self, key: &MaskKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     /// Reclaim masks not touched this frame, repacking the pages from the
     /// survivors and releasing the trailing pages none of them landed in.
     /// Returns whether anything was evicted. A steady scene touches every

@@ -400,7 +400,16 @@ fn lerp_color(
             );
             let mix = |i: usize| x[i] * g + y[i] * f;
             let [r, gr, bl] = oklab_to_linear_srgb([mix(0), mix(1), mix(2)]);
-            LinearStraight::new(r, gr, bl, alpha)
+            // A straight line in OkLab can leave the gamut its ends lie in
+            // (blue to white overshoots red by 8%): keep each channel within
+            // `[0, 1]`, or the ends' own range for an extended-range stop.
+            let keep = |c: f32, ca: f32, cb: f32| c.clamp(ca.min(cb).min(0.0), ca.max(cb).max(1.0));
+            LinearStraight::new(
+                keep(r, a.r, b.r),
+                keep(gr, a.g, b.g),
+                keep(bl, a.b, b.b),
+                alpha,
+            )
         }
     }
 }
@@ -580,7 +589,9 @@ mod tests {
             let t = i as f32 / 8.0;
             let want = blue + (yellow - blue) * t;
             let got = lightness(ramp.sample(t));
-            assert!((got - want).abs() < 1e-3, "at {t}: {got} for {want}");
+            // Near blue the line dips just below the gamut, and the clip
+            // back into it lifts the lightness a little.
+            assert!((got - want).abs() < 5e-3, "at {t}: {got} for {want}");
         }
         let mid = ramp.sample(0.5);
         let grey = |c: LinearStraight| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
@@ -589,6 +600,17 @@ mod tests {
             grey(mid) > grey(linear.sample(0.5)) + 0.1,
             "{mid:?} keeps its hue"
         );
+        // Blue to white overshoots the gamut along the line; the ramp stays
+        // inside it.
+        let white = vec![stop(0.0, 0.0, 0.0, 1.0, 1.0), stop(1.0, 1.0, 1.0, 1.0, 1.0)];
+        let ramp = LutKey::new(&white, InterpolationSpace::OkLab, ExtendMode::Clamp);
+        for i in 0..=16 {
+            let c = ramp.sample(i as f32 / 16.0);
+            assert!(
+                [c.r, c.g, c.b].iter().all(|v| (0.0..=1.0).contains(v)),
+                "{c:?}"
+            );
+        }
         // It bakes like any other space.
         let mut atlas = GradientLutAtlas::new(1, TextureId::new(0), TextureFormat::Rgba8Unorm);
         assert!(matches!(atlas.alloc(ramp), LutAlloc::Row { .. }));
