@@ -42,13 +42,14 @@ const LAZY_KEYS: usize = 1024;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Edit {
     /// Paint-order entry `entry` takes the primitive at stream index `source`
-    /// under group opacity `fold`, over new bounds when `moved`. Its instance
+    /// under group opacity `fold`, over the new bounds `moved` holds when it
+    /// moved. Its instance
     /// is made again where it is applied: cheaper than carrying it.
     Draw {
         entry: u32,
         source: u32,
         fold: f32,
-        moved: bool,
+        moved: Option<Bounds>,
     },
     /// Layer record `record` takes `layer`, whose opacity alone moved; an
     /// offscreen layer re-tints composite entry `composite`.
@@ -167,16 +168,15 @@ impl Renderer {
                             self.scene.glyph_runs.set(run, draw.instances())
                         }
                         (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
-                            if moved && let Some(world) = batch.bounds() {
-                                self.scene.paint_order[index].bounds =
-                                    Bounds::from_world(world, 0.0, 0.0);
+                            if let Some(bounds) = moved {
+                                self.scene.paint_order[index].bounds = bounds;
                                 grows = true;
                             }
                             self.scene.quad_batches.set(id, batch)
                         }
                         (prim, store) => match self.leaf_instance(prim, fold) {
                             Some((instance, bounds)) => {
-                                if moved {
+                                if moved.is_some() {
                                     self.scene.paint_order[index].bounds = bounds;
                                     grows = true;
                                 }
@@ -360,11 +360,13 @@ impl Renderer {
                 }
                 // Glyphs over other rects move the run's extent, as a leaf
                 // that moves does.
-                let moved = !self.scene.glyph_runs.covers(run, draw.instances());
-                if moved && !self.moves_in_place(entry, index) {
+                if self.scene.glyph_runs.covers(run, draw.instances()) {
+                    None
+                } else if self.moves_in_place(entry, index) {
+                    Some(entry.bounds)
+                } else {
                     return None;
                 }
-                moved
             }
             (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
                 let held = self.scene.quad_batches.get(id)?;
@@ -372,11 +374,13 @@ impl Renderer {
                     return None;
                 }
                 let bounds = Bounds::from_world(batch.bounds()?, 0.0, 0.0);
-                let moved = bounds != entry.bounds;
-                if moved && !self.moves_in_place(entry, index) {
+                if bounds == entry.bounds {
+                    None
+                } else if self.moves_in_place(entry, index) {
+                    Some(bounds)
+                } else {
                     return None;
                 }
-                moved
             }
             _ => {
                 let bounds = match plain_bounds(prim, entry.store) {
@@ -389,11 +393,13 @@ impl Renderer {
                         bounds
                     }
                 };
-                let moved = bounds != entry.bounds;
-                if moved && (fold != entry.context.fold || !self.moves_in_place(entry, index)) {
+                if bounds == entry.bounds {
+                    None
+                } else if fold == entry.context.fold && self.moves_in_place(entry, index) {
+                    Some(bounds)
+                } else {
                     return None;
                 }
-                moved
             }
         };
         Some(Edit::Draw {

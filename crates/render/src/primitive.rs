@@ -145,27 +145,28 @@ impl QuadBatch {
         }
     }
 
-    /// What the placed quads cover, or `None` for an empty batch.
+    /// What the placed quads cover, or `None` for an empty batch: what their
+    /// rects cover, placed, as a placing scales and shifts.
     pub fn bounds(&self) -> Option<Rect> {
-        let mut quads = self.quads.iter();
-        let first = self.placed_quad(quads.next()?).rect;
-        let (mut x0, mut y0) = (
-            first.x.min(first.x + first.w),
-            first.y.min(first.y + first.h),
-        );
-        let (mut x1, mut y1) = (
-            first.x.max(first.x + first.w),
-            first.y.max(first.y + first.h),
-        );
-        for q in quads {
-            let r = self.placed_quad(q).rect;
-            let (ax, bx) = (r.x.min(r.x + r.w), r.x.max(r.x + r.w));
-            let (ay, by) = (r.y.min(r.y + r.h), r.y.max(r.y + r.h));
-            x0 = x0.min(ax);
-            y0 = y0.min(ay);
-            x1 = x1.max(bx);
-            y1 = y1.max(by);
+        if self.quads.is_empty() {
+            return None;
         }
+        // The least of each rect's left, top, and of its right and bottom
+        // negated, four lanes kept together.
+        let mut least = [f32::INFINITY; 4];
+        for q in self.quads.iter() {
+            let r = q.rect;
+            let (x0, x1) = (r.x.min(r.x + r.w), r.x.max(r.x + r.w));
+            let (y0, y1) = (r.y.min(r.y + r.h), r.y.max(r.y + r.h));
+            for (l, v) in least.iter_mut().zip([x0, y0, -x1, -y1]) {
+                *l = l.min(v);
+            }
+        }
+        let p = self.place;
+        let [ax, ay] = p.apply([least[0], least[1]]);
+        let [bx, by] = p.apply([-least[2], -least[3]]);
+        let (x0, x1) = (ax.min(bx), ax.max(bx));
+        let (y0, y1) = (ay.min(by), ay.max(by));
         Some(Rect {
             x: x0,
             y: y0,

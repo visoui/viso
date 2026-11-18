@@ -700,20 +700,16 @@ fn shift_line(line: &LineLayout, from: TextOffset, delta: isize) -> LineLayout {
 
 /// The version key a paragraph's cached layout was computed against.
 ///
-/// Layout is reused only when this key is unchanged (unchanged
-/// text/font/features/width must not reshape or reflow). It deliberately
-/// excludes nothing that changes glyph geometry or fit: the source text, the
-/// base direction, a caller-opaque style epoch standing for font + shaping
-/// features, and the target width. Two keys comparing equal guarantees the same
-/// laid-out result, so a cache hit is a true no-op.
+/// Layout is reused only when this key is unchanged and no edit is pending
+/// (unchanged text/font/features/width must not reshape or reflow). The text
+/// is not in it: every change of the text marks the paragraph dirty, so a
+/// clean paragraph holds the text its lines were laid out for. With the base
+/// direction, a caller-opaque style epoch standing for font + shaping
+/// features, and the target width, two keys comparing equal on a clean
+/// paragraph guarantee the same laid-out result, so a cache hit is a true
+/// no-op.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LayoutKey {
-    /// Hash of the source text — cheap to compare, and combined with `text_len`
-    /// makes an accidental collision changing the result astronomically
-    /// unlikely.
-    text_hash: u64,
-    /// Source length in bytes, guarding the hash.
-    text_len: usize,
     /// The paragraph base direction.
     base: BaseDirection,
     /// A caller-opaque epoch standing for the font faces and shaping features in
@@ -726,13 +722,8 @@ struct LayoutKey {
 }
 
 impl LayoutKey {
-    fn new(text: &str, base: BaseDirection, style_epoch: u64, width: f32) -> Self {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut hasher);
+    fn new(base: BaseDirection, style_epoch: u64, width: f32) -> Self {
         Self {
-            text_hash: hasher.finish(),
-            text_len: text.len(),
             base,
             style_epoch,
             width_bits: width.to_bits(),
@@ -1133,7 +1124,7 @@ impl Paragraph {
     /// (unchanged text/font/features/width does no work). The result is
     /// guaranteed identical to [`Self::layout_full`] with the same inputs.
     pub fn layout(&mut self, width: f32, shape: &mut ShapeFn<'_>) -> bool {
-        let key = LayoutKey::new(&self.text, self.base, self.style_epoch, width);
+        let key = LayoutKey::new(self.base, self.style_epoch, width);
 
         // Cache gate: same key and no pending edit means the retained lines are
         // still valid — a true no-op, no BiDi, no shaping, no reflow.

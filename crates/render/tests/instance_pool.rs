@@ -311,6 +311,59 @@ fn a_rewritten_array_uploads_whole_until_a_frame_keeps_an_end() {
     assert_eq!(pool.last_upload_bytes(), 2 * stride);
 }
 
+/// Whether `gpu` holds `frame` in `pool`'s buffer.
+fn held(gpu: &CpuRaster, pool: &InstancePool<QuadInstance>, frame: &[QuadInstance]) -> bool {
+    let bytes = gpu.buffer_bytes(pool.buffer().unwrap()).unwrap();
+    // SAFETY: `QuadInstance` is plain `f32`s with no padding; the slice is
+    // borrowed for as long as its bytes are read.
+    let want =
+        unsafe { core::slice::from_raw_parts(frame.as_ptr().cast::<u8>(), size_of_val(frame)) };
+    bytes[..want.len()] == *want
+}
+
+/// Slots rewritten whole go up without a look at each; a change inside them
+/// (back to an older value), one outside them, and a sync all leave the
+/// device holding the array.
+#[test]
+fn slots_rewritten_whole_leave_the_device_holding_the_array() {
+    let mut gpu = CpuRaster::new();
+    let mut pool: InstancePool<QuadInstance> =
+        InstancePool::new(BufferUsage::INSTANCE, "test-quads");
+    let stride = size_of::<QuadInstance>();
+    let n = 1000;
+    let first = shifted(n, 0.0);
+    let mut frame = first.clone();
+    pool.sync(&mut gpu, &frame);
+    for (i, q) in frame[100..900].iter_mut().enumerate() {
+        *q = quad(5_000.0 + i as f32);
+    }
+    assert_eq!(
+        pool.write_slots(&mut gpu, &frame, [(100, 800)].into_iter()),
+        1
+    );
+    assert_eq!(pool.last_upload_bytes(), 800 * stride);
+    assert!(held(&gpu, &pool, &frame));
+    frame[500] = first[500];
+    pool.write_slots(&mut gpu, &frame, [(500, 1)].into_iter());
+    assert!(held(&gpu, &pool, &frame), "a slot back to its old value");
+    frame[50] = quad(-1.0);
+    assert_eq!(pool.write_slots(&mut gpu, &frame, [(50, 1)].into_iter()), 1);
+    assert_eq!(
+        pool.last_upload_bytes(),
+        stride,
+        "outside, only what changed"
+    );
+    assert!(held(&gpu, &pool, &frame));
+    frame[700] = quad(-2.0);
+    pool.sync(&mut gpu, &frame);
+    assert!(held(&gpu, &pool, &frame));
+    assert_eq!(
+        pool.sync(&mut gpu, &frame),
+        0,
+        "the shadow holds it all again"
+    );
+}
+
 /// Syncing by taking the array leaves the pool as a copying sync would: the
 /// same array again uploads nothing.
 #[test]

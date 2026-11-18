@@ -304,22 +304,56 @@ impl<T: Copy + 'static> InstancePool<T> {
         let mut upload = |pool: &mut Self, backend: &mut B, run: Range| {
             let slots = run.start..run.start + run.len;
             pool.upload_run(backend, run.start, &instances[slots.clone()]);
-            pool.shadow[slots].copy_from_slice(&instances[run.start..run.start + run.len]);
+            pool.shadow[slots.clone()].copy_from_slice(&instances[slots]);
             writes += 1;
             uploaded_slots += run.len;
         };
+        let differs = |r: &[T], s: &[T]| gpu_pod_bytes(r) != gpu_pod_bytes(s);
         let mut next = 0;
         for (start, len) in ranges {
             let from = start.max(next);
             let end = start + len;
-            for (i, new) in instances.iter().enumerate().take(end).skip(from) {
-                if !same(&self.shadow[i], new)
-                    && let Some(run) = runs.push(i)
-                {
+            next = next.max(end);
+            if from >= end {
+                continue;
+            }
+            // A long range that differs at both ends was most likely
+            // rewritten whole (a batch that moved): it goes up without a
+            // look at each slot.
+            let whole = end - from > 2 * DIFF_BLOCK && {
+                let head = from..from + DIFF_BLOCK;
+                let tail = end - DIFF_BLOCK..end;
+                differs(&self.shadow[head.clone()], &instances[head])
+                    && differs(&self.shadow[tail.clone()], &instances[tail])
+            };
+            if whole {
+                if let Some(run) = runs.push_run(from, end - from) {
                     upload(self, backend, run);
                 }
+                continue;
             }
-            next = next.max(end);
+            // A block the shadow holds alike is passed over at once.
+            let mut at = from;
+            while at < end {
+                let block = (at + DIFF_BLOCK).min(end);
+                if differs(&self.shadow[at..block], &instances[at..block]) {
+                    let mut i = at;
+                    while i < block {
+                        if same(&self.shadow[i], &instances[i]) {
+                            i += 1;
+                            continue;
+                        }
+                        let changed = i;
+                        while i < block && !same(&self.shadow[i], &instances[i]) {
+                            i += 1;
+                        }
+                        if let Some(run) = runs.push_run(changed, i - changed) {
+                            upload(self, backend, run);
+                        }
+                    }
+                }
+                at = block;
+            }
         }
         if let Some(run) = runs.finish() {
             upload(self, backend, run);

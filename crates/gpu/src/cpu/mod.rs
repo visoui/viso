@@ -483,6 +483,11 @@ impl CpuRaster {
         self.res.buffers.created()
     }
 
+    /// What buffer `id` holds, `None` for a buffer it does not hold.
+    pub fn buffer_bytes(&self, id: BufferId) -> Option<&[u8]> {
+        self.res.buffers.get(id.into()).map(Vec::as_slice)
+    }
+
     /// Textures created over this backend's lifetime.
     pub fn texture_count(&self) -> usize {
         self.res.textures.created()

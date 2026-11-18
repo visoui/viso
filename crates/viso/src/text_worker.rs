@@ -837,8 +837,8 @@ impl WorkerState {
     /// Lay `job`'s paragraph out: its retained lines take the new text as one
     /// range edit, so only the neighbourhood of the edit reflows.
     pub(crate) fn layout(&mut self, job: LayoutJob) -> LayoutDone {
-        let rich = job.rich.clone();
-        let epoch = RichShape::epoch(rich.as_deref(), job.base);
+        let rich = job.rich.as_deref();
+        let epoch = RichShape::epoch(rich, job.base);
         let short = job.text.len() <= SHORT_PARAGRAPH_BYTES;
         let kept = self.paragraphs.remove(&job.slot);
         let mut paragraph = match (short, kept) {
@@ -865,7 +865,7 @@ impl WorkerState {
         };
         let calls = paragraph.shape_call_count();
         paragraph.set_tailoring(job.tailoring);
-        paragraph.set_styles(rich.as_ref().map_or(&[][..], |rich| &rich.runs[..]));
+        paragraph.set_styles(rich.map_or(&[][..], |rich| &rich.runs[..]));
         self.needs.clear();
         self.shaped = 0;
         paragraph.swap_scratch(&mut self.scratch);
@@ -878,7 +878,7 @@ impl WorkerState {
         };
         let locale = &*job.locale;
         let mut shape = |text: &str, direction: Direction, style: u16| {
-            let style = RichShape::style(rich.as_deref(), own, style);
+            let style = RichShape::style(rich, own, style);
             if let Some(boxed) = style.boxed {
                 return boxed.shaped(style.face, text);
             }
@@ -914,7 +914,7 @@ impl WorkerState {
             &[]
         };
         for run in runs.iter().flat_map(|line| &line.runs) {
-            let style = RichShape::style(rich.as_deref(), own, run.style);
+            let style = RichShape::style(rich, own, run.style);
             if style.boxed.is_some() {
                 continue;
             }
