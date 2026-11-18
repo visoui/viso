@@ -34,6 +34,11 @@ fn path_scene_matches_golden() {
 }
 
 #[test]
+fn lines_scene_matches_golden() {
+    check(GoldenScene::Lines);
+}
+
+#[test]
 fn stroke_scene_matches_golden() {
     check(GoldenScene::Stroke);
 }

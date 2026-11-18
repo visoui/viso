@@ -17,7 +17,8 @@ use std::mem::{align_of, offset_of, size_of};
 
 use viso_render::{
     AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance, AnalyticRRectInstance,
-    GlyphInstance, GradientInstance, ImageInstance, MeshVertex, QuadInstance, ShadowInstance,
+    GlyphInstance, GradientInstance, ImageInstance, LineVertex, MeshVertex, QuadInstance,
+    ShadowInstance,
 };
 
 #[test]
@@ -189,4 +190,16 @@ fn mesh_vertex_layout_is_frozen() {
     assert_eq!(offset_of!(MeshVertex, color), 8);
     assert_eq!(offset_of!(MeshVertex, edge), 24);
     assert_eq!(offset_of!(MeshVertex, extrude), 28);
+}
+
+#[test]
+fn line_vertex_layout_is_frozen() {
+    assert_eq!(size_of::<LineVertex>(), 24, "LineVertex stride");
+    assert_eq!(align_of::<LineVertex>(), 4, "LineVertex align");
+    assert_eq!(offset_of!(LineVertex, pos), 0);
+    assert_eq!(offset_of!(LineVertex, extrude), 4);
+    assert_eq!(offset_of!(LineVertex, color), 8);
+    assert_eq!(offset_of!(LineVertex, dist), 12);
+    assert_eq!(offset_of!(LineVertex, shape), 16);
+    assert_eq!(offset_of!(LineVertex, dash), 20);
 }

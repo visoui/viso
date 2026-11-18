@@ -603,6 +603,10 @@ pub enum BuiltinShader {
     Path,
     /// A triangle mesh with per-vertex color.
     Mesh,
+    /// A stroked line's triangle strip from packed vertices: quantized
+    /// positions, its color in sRGB bytes, and its distance along the line,
+    /// with its edges antialiased and its dash pattern applied per fragment.
+    LineMesh,
     /// An analytic rounded rectangle with an independent radius per corner
     /// (AnalyticRRect primitive).
     AnalyticRRect,

@@ -150,6 +150,8 @@ pub enum BatchPipeline {
     Material,
     /// A run of adjacent boxes of one user program (that program's pipeline).
     Program,
+    /// One line mesh (the packed-line pipeline).
+    Lines,
 }
 
 impl BatchPipeline {
@@ -173,6 +175,7 @@ impl BatchPipeline {
             BatchPipeline::AdvancedBlend => "advanced-blend",
             BatchPipeline::Material => "material",
             BatchPipeline::Program => "program",
+            BatchPipeline::Lines => "lines",
         }
     }
 
@@ -197,6 +200,7 @@ impl BatchPipeline {
             BatchPipeline::AdvancedBlend => BatchFamily::AdvancedBlend,
             BatchPipeline::Material => BatchFamily::Material,
             BatchPipeline::Program => BatchFamily::Program,
+            BatchPipeline::Lines => BatchFamily::Lines,
         }
     }
 }
@@ -473,6 +477,7 @@ impl Renderer {
                 None,
             ),
             SegmentKind::Mesh => (BatchPipeline::Mesh, self.mesh_pipeline_id(), None),
+            SegmentKind::Lines { .. } => (BatchPipeline::Lines, self.line_pipeline_id(), None),
             SegmentKind::ColorTransform { bind_group } => (
                 BatchPipeline::ColorTransform,
                 self.color_transform_pipeline_id(),
@@ -694,6 +699,13 @@ impl Renderer {
                     index_cursor += count;
                     (BatchPipeline::Mesh, start, count)
                 }
+                StoreRef::Lines(id) => {
+                    let e = self.scene_snapshot().lines.get(id).expect("line slot");
+                    let start = index_cursor;
+                    let count = e.indices.len() as u32;
+                    index_cursor += count;
+                    (BatchPipeline::Lines, start, count)
+                }
             };
 
             // A zero-count mesh (empty path/mesh) emits no segment at all
@@ -701,7 +713,7 @@ impl Renderer {
             // untouched. Attribute the empty range to the current batch without
             // opening a new one, so `primitive.batch` always indexes a real
             // batch (or stays −1 when nothing has been emitted yet).
-            if pipeline == BatchPipeline::Mesh && count == 0 {
+            if matches!(pipeline, BatchPipeline::Mesh | BatchPipeline::Lines) && count == 0 {
                 primitives.push(PrimitiveRange {
                     id: entry.id,
                     source: entry.source,
@@ -895,6 +907,10 @@ impl Renderer {
                 StoreRef::Mesh(id) => {
                     let e = self.scene_snapshot().meshes.get(id).expect("mesh slot");
                     (BatchFamily::Mesh, !e.indices.is_empty())
+                }
+                StoreRef::Lines(id) => {
+                    let e = self.scene_snapshot().lines.get(id).expect("line slot");
+                    (BatchFamily::Lines, !e.indices.is_empty())
                 }
             };
             if !emits {

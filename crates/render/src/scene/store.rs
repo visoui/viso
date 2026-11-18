@@ -1818,6 +1818,99 @@ impl MeshStore {
     }
 }
 
+/// One retained [`LineMesh`](crate::primitive::LineMesh): its shared
+/// buffers, its frame and where it goes.
+#[derive(Debug, Clone)]
+pub struct LineEntry {
+    pub vertices: Arc<[crate::primitive::LineVertex]>,
+    pub indices: Arc<[u32]>,
+    pub frame: crate::primitive::MeshPlace,
+    pub place: crate::primitive::MeshPlace,
+}
+
+impl LineEntry {
+    /// Where its unorm16 positions land: its frame, then its place.
+    pub fn mapping(&self) -> crate::primitive::MeshPlace {
+        self.frame.then(self.place)
+    }
+}
+
+/// Dense store of line meshes. Entries persist across frames.
+#[derive(Debug, Default)]
+pub struct LineStore {
+    entries: Vec<LineEntry>,
+    cursor: usize,
+}
+
+impl LineStore {
+    /// Reset the cursor for a new frame, keeping entries.
+    pub fn begin_frame(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Trim entries the frame did not revisit. Returns whether a trim ran.
+    pub fn finish_frame(&mut self) -> bool {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Diff `lines` against the retained entry at the cursor: the same
+    /// shared buffers in the same frame and place are a no-op without a look
+    /// at a vertex; another place is a geometry change; other buffers are
+    /// compared whole.
+    pub fn ingest(&mut self, lines: &crate::primitive::LineMesh) -> (MeshId, DirtyPlanes) {
+        let index = self.cursor;
+        let entry = || LineEntry {
+            vertices: Arc::clone(&lines.vertices),
+            indices: Arc::clone(&lines.indices),
+            frame: lines.frame,
+            place: lines.place,
+        };
+        let dirty = if index < self.entries.len() {
+            let prev = &self.entries[index];
+            let same = Arc::ptr_eq(&prev.vertices, &lines.vertices)
+                && Arc::ptr_eq(&prev.indices, &lines.indices);
+            let moved = prev.frame != lines.frame || prev.place != lines.place;
+            let geometry = moved
+                || (!same && (prev.vertices != lines.vertices || prev.indices != lines.indices));
+            if !same || moved {
+                self.entries[index] = entry();
+            }
+            DirtyPlanes {
+                geometry,
+                paint: false,
+                transform: false,
+                resource: false,
+                appended: false,
+            }
+        } else {
+            self.entries.push(entry());
+            DirtyPlanes::APPENDED
+        };
+        self.cursor += 1;
+        (MeshId::new(index as u32), dirty)
+    }
+
+    /// The entry at `id`, or `None` if out of range.
+    pub fn get(&self, id: MeshId) -> Option<&LineEntry> {
+        self.entries.get(id.index() as usize)
+    }
+
+    /// Number of line meshes this frame.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the store holds none.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// One retained [`QuadBatch`](crate::primitive::QuadBatch): its shared
 /// quads, their place, and the revision of what it draws.
 #[derive(Debug, Clone)]
@@ -2291,6 +2384,8 @@ pub enum StoreRef {
     Mesh(MeshId),
     /// Slot in the [`QuadBatchStore`].
     QuadBatch(GeometryId),
+    /// Slot in the [`LineStore`].
+    Lines(MeshId),
     /// A composite draw emitted when a translucent layer closes: an image draw
     /// sampling offscreen pass `pass`, whose resolved instance is the scene's
     /// composite `slot` so lowering reproduces it. The pass index resolves the
@@ -2329,6 +2424,7 @@ impl std::fmt::Display for StoreRef {
             StoreRef::Path(_) => write!(f, "path"),
             StoreRef::Mesh(_) => write!(f, "mesh"),
             StoreRef::QuadBatch(_) => write!(f, "quad-batch"),
+            StoreRef::Lines(_) => write!(f, "lines"),
             StoreRef::Composite { .. } => write!(f, "composite"),
             StoreRef::BackdropComposite { .. } => write!(f, "backdrop-composite"),
             StoreRef::MaterialComposite { .. } => write!(f, "material-composite"),

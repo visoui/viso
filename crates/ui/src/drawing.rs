@@ -251,6 +251,11 @@ impl Map {
                 scale: [self.sx, self.sy],
                 offset: [self.ox, self.oy],
             })),
+            // The shared lines, placed: no vertex is copied.
+            Primitive::Lines(lines) => Primitive::Lines(lines.clone().placed(MeshPlace {
+                scale: [self.sx, self.sy],
+                offset: [self.ox, self.oy],
+            })),
             _ => return None,
         })
     }

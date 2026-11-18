@@ -157,6 +157,14 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
         }
+        BuiltinShader::LineMesh => &[
+            ("pos", U1),
+            ("extrude", U1),
+            ("color", U1),
+            ("dist", F1),
+            ("shape", U1),
+            ("dash", U1),
+        ],
         // The scene pass reads its vertices and instances whole (`scene`).
         BuiltinShader::Layer | BuiltinShader::Scene => &[],
     }
@@ -513,7 +521,11 @@ pub(super) fn bounds(
             }
             centers(pos, size, place, scale)
         }
-        BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::Layer | BuiltinShader::Scene => {
+        BuiltinShader::Path
+        | BuiltinShader::Mesh
+        | BuiltinShader::LineMesh
+        | BuiltinShader::Layer
+        | BuiltinShader::Scene => {
             return None;
         }
     })
@@ -763,8 +775,11 @@ pub(super) fn draw(
         BuiltinShader::Material => material(cx, i, out, clip),
         BuiltinShader::AdvancedBlend => advanced_blend(cx, i, out, clip),
         BuiltinShader::Gradient => gradient(cx, i, out, clip),
-        BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::Layer | BuiltinShader::Scene => {
-        }
+        BuiltinShader::Path
+        | BuiltinShader::Mesh
+        | BuiltinShader::LineMesh
+        | BuiltinShader::Layer
+        | BuiltinShader::Scene => {}
     }
 }
 
@@ -1458,6 +1473,135 @@ impl Triangle {
                 }
                 let col: [f32; 4] = std::array::from_fn(|c| w0 * c0[c] + w1 * c1[c] + w2 * c2[c]);
                 let a = col[3] * cov;
+                if a <= 0.0 {
+                    continue;
+                }
+                row[k] = [col[0] * a, col[1] * a, col[2] * a, a];
+                first = first.min(x);
+                last = x + 1;
+            }
+            if first < last {
+                let from = (first - clip[0]) as usize;
+                let to = (last - clip[0]) as usize;
+                out.blend(y, first, &row[from..to]);
+            }
+        }
+    }
+}
+
+/// One triangle of a stroked line's strip, its vertices decoded and placed
+/// in target pixels.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LineTriangle {
+    pub pos: [[f32; 2]; 3],
+    /// Straight linear RGBA.
+    pub color: [[f32; 4]; 3],
+    /// Along the line, in pattern units.
+    pub dist: [f32; 3],
+    /// Across the line, in points.
+    pub across: [f32; 3],
+    /// Half the line's width in points, negative when its dash ends round.
+    pub half_width: f32,
+    /// Dash, gap, dash, gap in quarter pattern units; zero is solid.
+    pub dash: u32,
+    /// Target pixels a point.
+    pub px: f32,
+    pub clip: Option<RoundClip>,
+}
+
+/// How far past the nearest dash of `dash` the point `t` along a line
+/// lies, in pattern units, negative inside one: the line fragment's
+/// `dash_outside`.
+pub(super) fn dash_outside(t: f32, dash: u32) -> f32 {
+    let q = |shift: u32| ((dash >> shift) & 255) as f32 * 0.25;
+    let (d0, g0, d1, g1) = (q(0), q(8), q(16), q(24));
+    let period = (d0 + g0 + d1 + g1).max(1e-6);
+    let p = t - (t / period).floor() * period;
+    let o = d0 + g0;
+    let mut s = (-p).max(p - d0).min((period - p).max(p - period - d0));
+    if d1 > 0.0 {
+        s = s.min(
+            (o - p)
+                .max(p - o - d1)
+                .min((o - period - p).max(p + period - o - d1)),
+        );
+    }
+    s
+}
+
+impl LineTriangle {
+    pub(super) fn bounds(&self) -> [f32; 4] {
+        let [a, b, c] = self.pos;
+        [
+            a[0].min(b[0]).min(c[0]).floor(),
+            a[1].min(b[1]).min(c[1]).floor(),
+            a[0].max(b[0]).max(c[0]).ceil(),
+            a[1].max(b[1]).max(c[1]).ceil(),
+        ]
+    }
+
+    /// Scan-fills the triangle over `clip` at pixel centers under the
+    /// top-left rule, shading each as the line fragment does: its sides
+    /// antialiased from the offset across, its dashes cut from the distance
+    /// along, that distance's step a pixel the triangle's own slope.
+    pub(super) fn draw(&self, out: &mut dyn Rows, clip: PxRect) {
+        let [p0, p1, p2] = self.pos;
+        let area = edge_fn(p0, p1, p2);
+        if area == 0.0 {
+            return;
+        }
+        let inv_area = 1.0 / area;
+        let owns = [
+            owns_boundary(p1, p2, area),
+            owns_boundary(p2, p0, area),
+            owns_boundary(p0, p1, area),
+        ];
+        let inside = |w: f32, owns: bool| w > 0.0 || (w == 0.0 && owns);
+        let weights = |p: [f32; 2]| {
+            [
+                edge_fn(p1, p2, p) * inv_area,
+                edge_fn(p2, p0, p) * inv_area,
+                edge_fn(p0, p1, p) * inv_area,
+            ]
+        };
+        let along = |w: [f32; 3]| w[0] * self.dist[0] + w[1] * self.dist[1] + w[2] * self.dist[2];
+        // The distance's change a pixel right and a pixel down: the
+        // derivatives a device takes.
+        let at0 = along(weights([0.0, 0.0]));
+        let step = (along(weights([1.0, 0.0])) - at0).hypot(along(weights([0.0, 1.0])) - at0);
+        let h = self.half_width.abs();
+        let span = (h * self.px).max(0.5);
+        let thin = (2.0 * h * self.px).min(1.0);
+        let mut row = [[0.0f32; 4]; TILE as usize];
+        for y in clip[1]..clip[3] {
+            let (mut first, mut last) = (u32::MAX, 0);
+            for x in clip[0]..clip[2] {
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                let w = weights(p);
+                let k = (x - clip[0]) as usize;
+                row[k] = [0.0; 4];
+                if !(inside(w[0], owns[0]) && inside(w[1], owns[1]) && inside(w[2], owns[2])) {
+                    continue;
+                }
+                let across =
+                    (w[0] * self.across[0] + w[1] * self.across[1] + w[2] * self.across[2]).abs()
+                        * self.px;
+                let mut cov = (span + 0.5 - across).clamp(0.0, 1.0);
+                if self.dash != 0 {
+                    let outside = dash_outside(along(w), self.dash) / step.max(1e-6);
+                    cov = if self.half_width < 0.0 {
+                        (span + 0.5 - outside.max(0.0).hypot(across)).clamp(0.0, 1.0)
+                    } else {
+                        cov * (0.5 - outside).clamp(0.0, 1.0)
+                    };
+                }
+                if let Some(round) = &self.clip {
+                    cov *= round.cover(p);
+                }
+                let col: [f32; 4] = std::array::from_fn(|c| {
+                    w[0] * self.color[0][c] + w[1] * self.color[1][c] + w[2] * self.color[2][c]
+                });
+                let a = col[3] * cov * thin;
                 if a <= 0.0 {
                     continue;
                 }

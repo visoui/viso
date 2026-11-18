@@ -2668,7 +2668,9 @@ impl GpuBackend for D3D12Backend {
                 (desc.instance_schema, per_vertex),
                 (scene::INSTANCE_SCHEMA, per_instance),
             ],
-            BuiltinShader::Path | BuiltinShader::Mesh => &[(desc.instance_schema, per_vertex)],
+            BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::LineMesh => {
+                &[(desc.instance_schema, per_vertex)]
+            }
             _ => &[(desc.instance_schema, per_instance)],
         };
         let mut elements = Vec::new();

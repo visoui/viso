@@ -33,7 +33,9 @@ struct NagaMetal {
 /// sampler take fragment slots 0, 1 and sampler 0.
 fn slots(builtin: BuiltinShader) -> (u8, u8, msl::VertexBufferStepMode) {
     match builtin {
-        BuiltinShader::Path | BuiltinShader::Mesh => (0, 1, msl::VertexBufferStepMode::ByVertex),
+        BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::LineMesh => {
+            (0, 1, msl::VertexBufferStepMode::ByVertex)
+        }
         _ => (1, 0, msl::VertexBufferStepMode::ByInstance),
     }
 }

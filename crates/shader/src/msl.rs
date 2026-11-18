@@ -37,7 +37,7 @@ use crate::ir::codegen_msl::{emit_msl, emit_schema_attrs, schema_from_attrs};
 use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, glyphrun_ir, gradient_ir,
-    image_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir, scene_ir,
+    image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir, scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -100,6 +100,9 @@ pub enum PrimitiveKind {
     /// The sRGB encode of a frame drawn into a working target, for a surface
     /// whose format cannot encode.
     OutputEncode,
+    /// A stroked line's strip of packed vertices, antialiased and dashed per
+    /// fragment.
+    LineMesh,
 }
 
 /// The MSL source for `kind`, or `None` if that primitive has no shader.
@@ -123,6 +126,7 @@ pub fn shader_source(kind: PrimitiveKind) -> Option<&'static str> {
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(MESH_MSL()),
         PrimitiveKind::Scene => Some(SCENE_MSL()),
         PrimitiveKind::OutputEncode => Some(OUTPUT_ENCODE_MSL()),
+        PrimitiveKind::LineMesh => Some(LINE_MESH_MSL()),
         _ => None,
     }
 }
@@ -150,6 +154,7 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(mesh_schema()),
         PrimitiveKind::Scene => Some(scene_schema()),
         PrimitiveKind::OutputEncode => Some(output_encode_schema()),
+        PrimitiveKind::LineMesh => Some(line_mesh_schema()),
         _ => None,
     }
 }
@@ -269,6 +274,13 @@ pub fn mtsdf_schema() -> InstanceSchema {
 pub fn mesh_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
     cached_schema(&CELL, &mesh_ir())
+}
+
+/// The per-vertex schema the stroked-line shader declares — projected from
+/// [`line_mesh_ir`].
+pub fn line_mesh_schema() -> InstanceSchema {
+    static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
+    cached_schema(&CELL, &line_mesh_ir())
 }
 
 /// The instance schema the AnalyticRRect shader declares — projected from
@@ -544,6 +556,14 @@ pub fn MTSDF_MSL() -> &'static str {
 pub fn MESH_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&mesh_ir()))
+}
+
+/// Inline MSL for the stroked-line built-in (Metal backend), derived from
+/// [`line_mesh_ir`]: a per-vertex buffer at index 0, uniforms at index 1.
+#[allow(non_snake_case)]
+pub fn LINE_MESH_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&line_mesh_ir()))
 }
 
 /// Inline MSL for the AnalyticRRect built-in (Metal backend), derived from

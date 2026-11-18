@@ -33,8 +33,8 @@ use crate::code::shader_code;
 use crate::msl::{
     PrimitiveKind, advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema,
     analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, blur_schema,
-    color_transform_schema, glyphrun_schema, gradient_schema, image_schema, material_schema,
-    mesh_schema, mtsdf_schema, output_encode_schema, quad_schema,
+    color_transform_schema, glyphrun_schema, gradient_schema, image_schema, line_mesh_schema,
+    material_schema, mesh_schema, mtsdf_schema, output_encode_schema, quad_schema,
 };
 use std::sync::OnceLock;
 
@@ -115,6 +115,10 @@ pub enum PipelineFamily {
     /// exactly once, by the last pass. Built against the surface's format, not
     /// the working one, and written with [`BlendMode::Replace`].
     OutputEncode,
+    /// A stroked line's strip of packed vertices — the LineMesh built-in:
+    /// quantized positions, sRGB colors and the distance along the line, its
+    /// sides antialiased and its dashes cut per fragment.
+    LineMesh,
 }
 
 /// The color-target class a pipeline renders into. Part of [`VariantKey`]
@@ -311,6 +315,16 @@ pub fn standard_manifest() -> &'static PipelineManifest {
                 fragment_entry: "fragment_main",
             },
             PipelineEntry {
+                family: PipelineFamily::LineMesh,
+                variant: VariantKey::standard(PipelineFamily::LineMesh),
+                builtin: BuiltinShader::LineMesh,
+                kind: PrimitiveKind::LineMesh,
+                schema: line_mesh_schema(),
+                blend: BlendMode::PremultipliedOver,
+                vertex_entry: "vertex_main",
+                fragment_entry: "fragment_main",
+            },
+            PipelineEntry {
                 family: PipelineFamily::AnalyticRRect,
                 variant: VariantKey::standard(PipelineFamily::AnalyticRRect),
                 builtin: BuiltinShader::AnalyticRRect,
@@ -437,7 +451,7 @@ mod tests {
     #[test]
     fn manifest_enumerates_the_standard_builtins() {
         let m = standard_manifest();
-        assert_eq!(m.entries().len(), 16);
+        assert_eq!(m.entries().len(), 17);
         assert!(m.entry(PipelineFamily::SolidRect).is_some());
         assert!(m.entry(PipelineFamily::Image).is_some());
         assert!(m.entry(PipelineFamily::MaskComposite).is_some());
@@ -454,6 +468,7 @@ mod tests {
         assert!(m.entry(PipelineFamily::MaterialComposite).is_some());
         assert!(m.entry(PipelineFamily::AdvancedBlend).is_some());
         assert!(m.entry(PipelineFamily::OutputEncode).is_some());
+        assert!(m.entry(PipelineFamily::LineMesh).is_some());
     }
 
     /// The rule that default UI does not globally enable MSAA, stated as the

@@ -2192,6 +2192,113 @@ impl Mesh {
     }
 }
 
+/// A stroked line's triangles from packed vertices: the line lane.
+///
+/// Each vertex holds its position as two unorm16 steps of `frame`, its
+/// screen extrusion, its color in sRGB bytes and its distance along the
+/// line, so a vertex is 24 bytes; the fragment antialiases the line's sides
+/// from each vertex's offset across it and cuts its dashes from the
+/// distance along it, so a dashed line is one strip of two vertices a
+/// station, however many dashes it holds.
+///
+/// The buffers are shared, as a [`Mesh`]'s are: drawn again, or placed
+/// elsewhere, nothing is copied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineMesh {
+    pub vertices: Arc<[LineVertex]>,
+    /// Triangle-list indices into `vertices`.
+    pub indices: Arc<[u32]>,
+    /// Where a vertex's unorm16 position lands, before `place`.
+    pub frame: MeshPlace,
+    /// Where the framed positions go when drawn.
+    pub place: MeshPlace,
+}
+
+impl LineMesh {
+    /// The triangles `indices` of `vertices`, their positions in `frame`.
+    pub fn new(
+        vertices: impl Into<Arc<[LineVertex]>>,
+        indices: impl Into<Arc<[u32]>>,
+        frame: MeshPlace,
+    ) -> Self {
+        Self {
+            vertices: vertices.into(),
+            indices: indices.into(),
+            frame,
+            place: MeshPlace::IDENTITY,
+        }
+    }
+
+    /// The frame whose unorm16 steps span `lo` to `hi`; a span under one
+    /// unit (a level line, a lone point) is widened to one, so the frame
+    /// stays invertible.
+    pub fn frame_over(lo: [f32; 2], hi: [f32; 2]) -> MeshPlace {
+        let step = |a: f32, b: f32| (b - a).max(1.0) / 65535.0;
+        MeshPlace {
+            scale: [step(lo[0], hi[0]), step(lo[1], hi[1])],
+            offset: lo,
+        }
+    }
+
+    /// Point `p` as the nearest unorm16 steps of `frame`.
+    pub fn quantize(frame: MeshPlace, p: [f32; 2]) -> [u16; 2] {
+        let q = |v: f32, k: usize| {
+            ((v - frame.offset[k]) / frame.scale[k])
+                .round()
+                .clamp(0.0, 65535.0) as u16
+        };
+        [q(p[0], 0), q(p[1], 1)]
+    }
+
+    /// The lines drawn with their positions mapped by `place` after their own.
+    pub fn placed(mut self, place: MeshPlace) -> Self {
+        self.place = self.place.then(place);
+        self
+    }
+
+    /// Where vertex `v` lies, before its extrusion: its frame and its place.
+    pub fn position(&self, v: &LineVertex) -> [f32; 2] {
+        let [x, y] = v.at();
+        self.place
+            .apply(self.frame.apply([f32::from(x), f32::from(y)]))
+    }
+}
+
+/// A line's dash pattern as a vertex holds it: dash, gap, dash, gap, each in
+/// quarters of the pattern's unit, up to 63.75 units; zero draws solid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct LineDash(pub u32);
+
+impl LineDash {
+    /// No dashes.
+    pub const SOLID: LineDash = LineDash(0);
+
+    /// The pattern of dash and gap lengths `lengths` (dash first, two or
+    /// four of them), or solid when it has no gap or no dash.
+    pub fn new(lengths: &[f32]) -> LineDash {
+        let quarter = |v: f32| (v * 4.0).round().clamp(0.0, 255.0) as u32;
+        let q: [u32; 4] = match lengths {
+            [d, g] => [quarter(*d), quarter(*g), 0, 0],
+            [d0, g0, d1, g1, ..] => [quarter(*d0), quarter(*g0), quarter(*d1), quarter(*g1)],
+            _ => return LineDash::SOLID,
+        };
+        if q[0] + q[2] == 0 || q[1] + q[3] == 0 {
+            return LineDash::SOLID;
+        }
+        LineDash(q[0] | (q[1] << 8) | (q[2] << 16) | (q[3] << 24))
+    }
+
+    /// Its lengths, in pattern units.
+    pub fn lengths(self) -> [f32; 4] {
+        std::array::from_fn(|i| ((self.0 >> (i * 8)) & 255) as f32 * 0.25)
+    }
+
+    /// Whether it draws the line solid.
+    pub fn is_solid(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// A mesh's positions mapped into place: scaled on each axis, then shifted.
 /// Extrusions are screen offsets and are left alone.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2322,6 +2429,8 @@ pub enum Primitive {
     Path(Box<Path>),
     /// A colored triangle mesh.
     Mesh(Mesh),
+    /// A stroked line's strip of packed vertices, dashed per fragment.
+    Lines(LineMesh),
     /// A box painted by a user program.
     Shader(Box<ShaderDraw>),
     /// A 3D scene, rendered into its own target and composited into a rect.
@@ -2431,6 +2540,7 @@ impl Primitive {
             Primitive::Frosted(_) => "material",
             Primitive::Path(_) => "path",
             Primitive::Mesh(_) => "mesh",
+            Primitive::Lines(_) => "lines",
             Primitive::Quads(_) => "quads",
             Primitive::Shader(_) => "shader",
             Primitive::Scene(_) => "scene",
@@ -3036,6 +3146,111 @@ impl MeshVertex {
             edge,
             extrude: [0.0, 0.0],
         }
+    }
+}
+
+/// A vertex of a [`LineMesh`], 24 bytes, its fields packed as the line
+/// shader reads them; see [`LineVertex::new`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
+pub struct LineVertex {
+    /// The position's unorm16 steps of the mesh's frame, `x` in the low half.
+    pub pos: u32,
+    /// The screen offset in points, as two half floats.
+    pub extrude: u32,
+    /// Straight RGBA, the color sRGB-encoded, red in the low byte.
+    pub color: u32,
+    /// The distance along the line, in units of its dash pattern.
+    pub dist: f32,
+    /// Half the line's width and the vertex's offset across it, in points,
+    /// as two half floats; a negative half width rounds the dash ends.
+    pub shape: u32,
+    /// The dash pattern, a [`LineDash`].
+    pub dash: u32,
+}
+
+impl LineVertex {
+    /// A vertex at frame steps `at`, extruded `extrude` points, of straight
+    /// linear `color`, `dist` along its line, `across` points from its middle
+    /// (signed), on a line `half_width` points wide each side dashed by
+    /// `dash`, its dash ends round if `round`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        at: [u16; 2],
+        extrude: [f32; 2],
+        color: [f32; 4],
+        dist: f32,
+        half_width: f32,
+        across: f32,
+        dash: LineDash,
+        round: bool,
+    ) -> Self {
+        let halves = |a: f32, b: f32| {
+            u32::from(viso_gpu::f32_to_f16(a)) | (u32::from(viso_gpu::f32_to_f16(b)) << 16)
+        };
+        let alpha = (color[3].clamp(0.0, 1.0) * 255.0).round() as u32;
+        let rgb = |c: f32| u32::from(viso_gpu::srgb::encode(c));
+        let half = if round {
+            -half_width.abs()
+        } else {
+            half_width.abs()
+        };
+        Self {
+            pos: u32::from(at[0]) | (u32::from(at[1]) << 16),
+            extrude: halves(extrude[0], extrude[1]),
+            color: rgb(color[0]) | (rgb(color[1]) << 8) | (rgb(color[2]) << 16) | (alpha << 24),
+            dist,
+            shape: halves(half, across),
+            dash: dash.0,
+        }
+    }
+
+    /// Its frame steps.
+    pub fn at(&self) -> [u16; 2] {
+        [self.pos as u16, (self.pos >> 16) as u16]
+    }
+
+    fn halves(word: u32) -> [f32; 2] {
+        [
+            viso_gpu::f16_to_f32(word as u16),
+            viso_gpu::f16_to_f32((word >> 16) as u16),
+        ]
+    }
+
+    /// Its screen offset, in points.
+    pub fn extrude(&self) -> [f32; 2] {
+        Self::halves(self.extrude)
+    }
+
+    /// Its straight linear RGBA.
+    pub fn color(&self) -> [f32; 4] {
+        let byte = |s: u32| ((self.color >> s) & 255) as u8;
+        [
+            viso_gpu::srgb::decode(byte(0)),
+            viso_gpu::srgb::decode(byte(8)),
+            viso_gpu::srgb::decode(byte(16)),
+            f32::from(byte(24)) / 255.0,
+        ]
+    }
+
+    /// Half its line's width, in points.
+    pub fn half_width(&self) -> f32 {
+        Self::halves(self.shape)[0].abs()
+    }
+
+    /// How far across its line it lies, in points, signed.
+    pub fn across(&self) -> f32 {
+        Self::halves(self.shape)[1]
+    }
+
+    /// Whether its line's dash ends are round.
+    pub fn round_ends(&self) -> bool {
+        Self::halves(self.shape)[0] < 0.0
+    }
+
+    /// Its line's dash pattern.
+    pub fn dash(&self) -> LineDash {
+        LineDash(self.dash)
     }
 }
 

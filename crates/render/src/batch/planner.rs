@@ -109,10 +109,14 @@ pub enum BatchFamily {
     /// buffer through the image pipeline whose blend is destination-out, so
     /// its coverage cuts what lies under it in its parent target.
     Erase,
+    /// One stroked line mesh, drawn indexed from the shared line vertex
+    /// buffer. It stands alone: its frame and place are the draw's own
+    /// uniforms, so two line meshes are two draws.
+    Lines,
 }
 
 impl BatchFamily {
-    /// The 4-bit family tag packed into a [`BatchKey`]. Stable across builds so a
+    /// The 5-bit family tag packed into a [`BatchKey`]. Stable across builds so a
     /// frozen key round-trips (see [`BatchKey`] field layout).
     const fn tag(self) -> u64 {
         match self {
@@ -132,10 +136,11 @@ impl BatchFamily {
             BatchFamily::MtsdfRun => 13,
             BatchFamily::Program => 14,
             BatchFamily::Erase => 15,
+            BatchFamily::Lines => 16,
         }
     }
 
-    /// Recover the family from its 4-bit tag. `None` for an unassigned tag.
+    /// Recover the family from its 5-bit tag. `None` for an unassigned tag.
     const fn from_tag(tag: u64) -> Option<BatchFamily> {
         match tag {
             0 => Some(BatchFamily::Quad),
@@ -154,6 +159,7 @@ impl BatchFamily {
             13 => Some(BatchFamily::MtsdfRun),
             14 => Some(BatchFamily::Program),
             15 => Some(BatchFamily::Erase),
+            16 => Some(BatchFamily::Lines),
             _ => None,
         }
     }
@@ -243,8 +249,8 @@ impl BatchTarget {
 ///
 /// | bits    | width | field                | today                     |
 /// |---------|-------|----------------------|---------------------------|
-/// | 0..4    | 4     | pipeline family      | [`BatchFamily`]           |
-/// | 4..8    | 4     | blend class          | reserved, `0` (src-over)  |
+/// | 0..5    | 5     | pipeline family      | [`BatchFamily`]           |
+/// | 5..8    | 3     | blend class          | reserved, `0` (src-over)  |
 /// | 8..10   | 2     | sample count class   | reserved, `0` (1×)        |
 /// | 10..12  | 2     | color-target class   | reserved, `0` (BGRA8)     |
 /// | 12..14  | 2     | depth/stencil class  | reserved, `0` (none)      |
@@ -264,7 +270,7 @@ pub struct BatchKey(u64);
 
 impl BatchKey {
     const FAMILY_SHIFT: u64 = 0;
-    const FAMILY_MASK: u64 = 0b1111;
+    const FAMILY_MASK: u64 = 0b1_1111;
     const TARGET_SHIFT: u64 = 14;
     const TARGET_MASK: u64 = 0x3ff; // 10 bits
     const RESOURCE_SHIFT: u64 = 24;

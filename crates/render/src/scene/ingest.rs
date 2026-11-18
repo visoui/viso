@@ -493,6 +493,18 @@ impl Scene {
         self.record(StoreRef::Mesh(slot), context, bounds)
     }
 
+    /// Diff a line mesh into its store and record its paint-order slot.
+    pub fn ingest_lines(
+        &mut self,
+        lines: &crate::primitive::LineMesh,
+        context: EmitContext,
+        bounds: Bounds,
+    ) -> PrimitiveId {
+        let (slot, dirty) = self.lines.ingest(lines);
+        self.apply_planes(dirty);
+        self.record(StoreRef::Lines(slot), context, bounds)
+    }
+
     /// Diff a quad batch into its store and record its paint-order slot.
     pub fn ingest_quad_batch(
         &mut self,
@@ -637,6 +649,7 @@ impl Scene {
         shrank |= self.paths.finish_frame();
         shrank |= self.meshes.finish_frame();
         shrank |= self.quad_batches.finish_frame();
+        shrank |= self.lines.finish_frame();
         shrank |= self.clips.finish_frame();
         shrank |= self.clip_chains.finish_frame();
         shrank |= self.transforms.finish_frame();

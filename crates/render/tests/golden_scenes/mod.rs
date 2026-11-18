@@ -14,8 +14,9 @@ use viso_gpu::{
 };
 use viso_render::{
     Align, Align2, AnalyticCapsule, AnalyticLine, Border, DashPattern, Fit, GlyphLane,
-    GlyphRunDraw, ImageRect, LineCap, LineJoin, NineSlice, Path, PathCmd, Point, Primitive, Rect,
-    Renderer, Rgba, Stroke, TiledImage, test_glyphs, test_scene, test_texture,
+    GlyphRunDraw, ImageRect, LineCap, LineDash, LineJoin, LineMesh, LineVertex, MeshPlace,
+    NineSlice, Path, PathCmd, Point, Primitive, Rect, Renderer, Rgba, Stroke, TiledImage,
+    test_glyphs, test_scene, test_texture,
 };
 
 pub const W: u32 = 128;
@@ -31,15 +32,17 @@ pub enum GoldenScene {
     Path,
     Stroke,
     Analytic,
+    Lines,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 5] = [
+    pub const ALL: [GoldenScene; 6] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
         Self::Stroke,
         Self::Analytic,
+        Self::Lines,
     ];
 
     /// The baseline: a PNG under `tests/golden/`.
@@ -50,6 +53,7 @@ impl GoldenScene {
             Self::Path => "path_scene",
             Self::Stroke => "stroke_scene",
             Self::Analytic => "analytic_scene",
+            Self::Lines => "lines_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
@@ -62,6 +66,7 @@ impl GoldenScene {
             Self::Path => path(),
             Self::Stroke => stroke(),
             Self::Analytic => analytic(),
+            Self::Lines => lines(),
         }
     }
 }
@@ -463,4 +468,93 @@ fn analytic() -> Vec<Primitive> {
         },
     }));
     out
+}
+
+/// Straight packed lines, each a strip of two stations with a pixel of
+/// fringe each side: butt dashes, round dashes over a translucent solid
+/// line, a hairline, and a dashed mesh placed at half scale.
+fn lines() -> Vec<Primitive> {
+    struct Seg {
+        a: [f32; 2],
+        b: [f32; 2],
+        half: f32,
+        color: [f32; 4],
+        dash: &'static [f32],
+        round: bool,
+    }
+    let mesh = |segs: &[Seg]| {
+        let frame = LineMesh::frame_over([0.0, 0.0], [2.0 * W as f32, 2.0 * H as f32]);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for s in segs {
+            let (dx, dy) = (s.b[0] - s.a[0], s.b[1] - s.a[1]);
+            let len = dx.hypot(dy);
+            let n = [-dy / len, dx / len];
+            let outer = s.half.max(0.5) + 0.5;
+            let width = 2.0 * s.half;
+            let base = vertices.len() as u32;
+            for (p, dist) in [(s.a, 0.0), (s.b, len / width)] {
+                for side in [1.0, -1.0] {
+                    vertices.push(LineVertex::new(
+                        LineMesh::quantize(frame, p),
+                        [n[0] * outer * side, n[1] * outer * side],
+                        s.color,
+                        dist,
+                        s.half,
+                        outer * side,
+                        LineDash::new(s.dash),
+                        s.round,
+                    ));
+                }
+            }
+            indices.extend([0, 1, 2, 1, 3, 2].map(|i| base + i));
+        }
+        LineMesh::new(vertices, indices, frame)
+    };
+    let main = mesh(&[
+        Seg {
+            a: [8.0, 14.0],
+            b: [120.0, 14.0],
+            half: 3.0,
+            color: [0.95, 0.55, 0.1, 1.0],
+            dash: &[2.0, 1.0],
+            round: false,
+        },
+        Seg {
+            a: [8.0, 30.0],
+            b: [120.0, 62.0],
+            half: 5.0,
+            color: [0.2, 0.5, 0.95, 0.6],
+            dash: &[],
+            round: false,
+        },
+        Seg {
+            a: [8.0, 62.0],
+            b: [120.0, 30.0],
+            half: 2.5,
+            color: [0.95, 0.95, 0.95, 1.0],
+            dash: &[1.5, 1.0, 0.5, 1.0],
+            round: true,
+        },
+        Seg {
+            a: [6.0, 90.0],
+            b: [122.0, 78.0],
+            half: 0.3,
+            color: [0.9, 0.9, 0.3, 1.0],
+            dash: &[],
+            round: false,
+        },
+    ]);
+    let placed = mesh(&[Seg {
+        a: [8.0, 140.0],
+        b: [240.0, 140.0],
+        half: 1.5,
+        color: [0.4, 0.95, 0.4, 1.0],
+        dash: &[2.0, 2.0],
+        round: true,
+    }])
+    .placed(MeshPlace {
+        scale: [0.5, 0.5],
+        offset: [0.0, 0.0],
+    });
+    vec![Primitive::Lines(main), Primitive::Lines(placed)]
 }

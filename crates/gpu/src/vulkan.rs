@@ -3335,9 +3335,10 @@ impl GpuBackend for VulkanBackend {
         let module = unsafe { self.device.create_shader_module(&module_info, None) }
             .expect("failed to create a Vulkan shader module");
         let input_rate = match desc.builtin {
-            BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::Scene => {
-                vk::VertexInputRate::VERTEX
-            }
+            BuiltinShader::Path
+            | BuiltinShader::Mesh
+            | BuiltinShader::LineMesh
+            | BuiltinShader::Scene => vk::VertexInputRate::VERTEX,
             _ => vk::VertexInputRate::INSTANCE,
         };
         // A scene draw adds its instances as a second, instance-rate stream at

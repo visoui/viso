@@ -36,6 +36,7 @@ fn pipeline_family(pipeline: BatchPipeline) -> BatchFamily {
         BatchPipeline::GlyphRun => BatchFamily::GlyphRun,
         BatchPipeline::MtsdfRun => BatchFamily::MtsdfRun,
         BatchPipeline::Mesh => BatchFamily::Mesh,
+        BatchPipeline::Lines => BatchFamily::Lines,
         BatchPipeline::Gradient => BatchFamily::Gradient,
         BatchPipeline::AnalyticShadow => BatchFamily::AnalyticShadow,
         BatchPipeline::ColorTransform => BatchFamily::ColorTransform,

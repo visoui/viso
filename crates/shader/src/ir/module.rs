@@ -845,6 +845,55 @@ pub fn mesh_ir() -> ShaderIr {
     }
 }
 
+/// Stroked-line built-in: a triangle strip of packed per-vertex records at
+/// buffer index 0, uniforms at index 1, no instances, no texture.
+///
+/// A record is six words: the position as two unorm16 in the draw's frame
+/// (the uniform place maps it out), the screen extrusion in points as two
+/// halves, the straight color as sRGB bytes, the distance along the line in
+/// pattern units, the half width and the signed offset across the line in
+/// points as two halves (a negative half width rounds the dash ends), and
+/// the dash pattern as four bytes of dash, gap, dash, gap in quarter units
+/// (zero for a solid line). The fragment antialiases the line's sides from
+/// the offset across it and its dash ends from the distance along it.
+pub fn line_mesh_ir() -> ShaderIr {
+    static ATTRS: &[IrField] = &[
+        IrField::new("pos", IrType::U32),
+        IrField::new("extrude", IrType::U32),
+        IrField::new("color", IrType::U32),
+        IrField::new("dist", IrType::F32),
+        IrField::new("shape", IrType::U32),
+        IrField::new("dash", IrType::U32),
+    ];
+    static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new("color", IrType::F32X4, "", "straight linear color"),
+        Varying::new("dist", IrType::F32, "", "along the line, pattern units"),
+        Varying::new("across", IrType::F32, "", "offset across the line, points"),
+        Varying::new(
+            "half_width",
+            IrType::F32,
+            " [[flat]]",
+            "points; negative rounds the dash ends",
+        ),
+        Varying::new("dash", IrType::U32, " [[flat]]", "dash, gap, dash, gap"),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::LineMesh,
+        vertex_source: VertexSource::PerVertex,
+        attributes: ATTRS,
+        instance_attributes: &[],
+        uniforms: UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 0,
+        bindings: None,
+        vertex_body: LINE_MESH_VERTEX_BODY,
+        helpers: LINE_MESH_HELPERS,
+        fragment_body: LINE_MESH_FRAGMENT_BODY,
+    }
+}
+
 /// Analytic rounded-rectangle built-in: an axis-aligned rectangle with an
 /// independent corner radius per corner (`radius[4]`, ordered left-top,
 /// right-top, right-bottom, left-bottom) and an optional inner/outer
@@ -2097,7 +2146,7 @@ pub fn every_ir() -> Vec<ShaderIr> {
 }
 
 /// Every built-in's IR, in [`PrimitiveKind`] declaration order.
-pub fn builtin_irs() -> [ShaderIr; 17] {
+pub fn builtin_irs() -> [ShaderIr; 18] {
     [
         quad_ir(),
         image_ir(),
@@ -2116,6 +2165,7 @@ pub fn builtin_irs() -> [ShaderIr; 17] {
         gradient_ir(),
         scene_ir(),
         output_encode_ir(),
+        line_mesh_ir(),
     ]
 }
 
@@ -3395,6 +3445,76 @@ return out;";
 const MESH_FRAGMENT_BODY: &str = "\
 float cov = clamp(in.edge, 0.0, 1.0);
 float a = in.color.a * cov;
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+
+const LINE_MESH_HELPERS: &str = concat!(
+    clip_helper!(),
+    "
+
+// How far past the nearest dash of `dash` (dash, gap, dash, gap in quarter
+// units) a point `t` along the line lies, in pattern units: negative
+// inside a dash.
+static inline float dash_outside(float t, uint dash) {
+    float d0 = float(dash & 255u) * 0.25;
+    float g0 = float((dash >> 8u) & 255u) * 0.25;
+    float d1 = float((dash >> 16u) & 255u) * 0.25;
+    float g1 = float(dash >> 24u) * 0.25;
+    float period = max(d0 + g0 + d1 + g1, 0.000001);
+    float p = t - floor(t / period) * period;
+    float o = d0 + g0;
+    float s = min(max(-p, p - d0), max(period - p, p - period - d0));
+    if (d1 > 0.0) {
+        s = min(s, min(max(o - p, p - o - d1), max(o - period - p, p + period - o - d1)));
+    }
+    return s;
+}"
+);
+
+const LINE_MESH_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+
+float2 vp = float2(u.viewport);
+float2 ax = float2(u.axis_x);
+float2 ay = float2(u.axis_y);
+uint p = v.pos;
+float2 q = float2(float(p & 65535u), float(p >> 16u));
+float2 ex = unpack_half2(v.extrude);
+float2 at = ax * q.x + ay * q.y + float2(u.shift)
+    + ax * (ex.x / max(length(ax), 0.000001)) + ay * (ex.y / max(length(ay), 0.000001));
+float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
+                    1.0 - at.y / vp.y * 2.0);
+uint c = v.color;
+float3 e = float3(float(c & 255u), float((c >> 8u) & 255u), float((c >> 16u) & 255u)) / 255.0;
+float3 lo = e / 12.92;
+float3 hi = pow((e + 0.055) / 1.055, float3(2.4));
+float2 shape = unpack_half2(v.shape);
+
+VOut out;
+out.position = float4(ndc, 0.0, 1.0);
+out.color = float4(mix(hi, lo, step(e, float3(0.04045))), float(c >> 24u) / 255.0);
+out.dist = v.dist;
+out.across = shape.y;
+out.half_width = shape.x;
+out.dash = v.dash;
+return out;";
+
+const LINE_MESH_FRAGMENT_BODY: &str = "\
+float px = u.density.x;
+float h = abs(in.half_width);
+float span = max(h * px, 0.5);
+float thin = min(2.0 * h * px, 1.0);
+float across = abs(in.across) * px;
+float cov = clamp(span + 0.5 - across, 0.0, 1.0);
+float step_along = length(float2(dfdx(in.dist), dfdy(in.dist)));
+if (in.dash != 0u) {
+    float outside = dash_outside(in.dist, in.dash) / max(step_along, 0.000001);
+    if (in.half_width < 0.0) {
+        cov = clamp(span + 0.5 - length(float2(max(outside, 0.0), across)), 0.0, 1.0);
+    } else {
+        cov = cov * clamp(0.5 - outside, 0.0, 1.0);
+    }
+}
+float a = in.color.a * cov * thin;
 return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 /// The opening of a mesh's vertex body: its vertex and instance, and the

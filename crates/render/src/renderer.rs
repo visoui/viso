@@ -43,9 +43,9 @@ use crate::pool::InstancePool;
 use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
-    ImageInstance, MaterialInstance, MaterialLane, MeshVertex, NativeMaterialRegion, PathCmd,
-    Primitive, ProgramSlot, ProgramTextures, QuadInstance, Rect, RoundMask, ShadowInstance,
-    rgba_array,
+    ImageInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace, MeshVertex,
+    NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures, QuadInstance, Rect,
+    RoundMask, ShadowInstance, rgba_array,
 };
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
 use crate::raster_mask::{path_bounds, rasterize_path_coverage};
@@ -291,6 +291,10 @@ pub(crate) enum SegmentKind {
     /// **indices** in the mesh index buffer (vertices are addressed by the
     /// absolute indices baked into the index data).
     Mesh,
+    /// One line mesh, in the line vertex buffer and the shared mesh index
+    /// buffer, its unorm16 positions mapped by `place` before the pass's
+    /// own. `start`/`count` count indices.
+    Lines { place: MeshPlace },
     /// One fused color op applied to `bind_group`'s source texture, in the
     /// color-transform buffer: an affine color matrix plus an optional gamma.
     /// `start`/`count` count instances in that buffer.
@@ -332,6 +336,7 @@ impl SegmentKind {
             SegmentKind::Gradient { .. } => BatchFamily::Gradient,
             SegmentKind::AnalyticShadow => BatchFamily::AnalyticShadow,
             SegmentKind::Mesh => BatchFamily::Mesh,
+            SegmentKind::Lines { .. } => BatchFamily::Lines,
             SegmentKind::ColorTransform { .. } => BatchFamily::ColorTransform,
             SegmentKind::AdvancedBlend { .. } => BatchFamily::AdvancedBlend,
             SegmentKind::Material { .. } => BatchFamily::Material,
@@ -367,7 +372,8 @@ impl SegmentKind {
             | SegmentKind::AnalyticCapsule
             | SegmentKind::AnalyticLine
             | SegmentKind::AnalyticShadow
-            | SegmentKind::Mesh => None,
+            | SegmentKind::Mesh
+            | SegmentKind::Lines { .. } => None,
         }
     }
 }
@@ -968,10 +974,11 @@ impl SamplerCache {
 /// AnalyticLine, Image, MaskComposite (glyph), PathFill (mesh), Gradient,
 /// AnalyticShadow, ContentBlur (blur), ColorTransform (fused color effects),
 /// AdvancedBlend (isolated destination-read blends), MaterialComposite
-/// (frosted material surfaces), and ScalableText (the MTSDF glyph lane).
+/// (frosted material surfaces), ScalableText (the MTSDF glyph lane), and
+/// LineMesh (packed, shader-dashed lines).
 /// Reported as `FrameStats::shader_pipeline_creations` — a construction-time
 /// constant, since no draw ever triggers a runtime shader compile.
-const SHADER_PIPELINE_PREWARM_COUNT: u32 = 15;
+const SHADER_PIPELINE_PREWARM_COUNT: u32 = 16;
 
 /// Draw-call and instance counts for the frame the renderer has just lowered.
 ///
@@ -1336,6 +1343,10 @@ pub struct Renderer {
     mesh_vertex_pool: InstancePool<MeshVertex>,
     /// Persistent mesh index pool (slot-diff upload of the `u32` index stream).
     mesh_index_pool: InstancePool<u32>,
+    /// The packed-line pipeline, registered once.
+    line_pipeline: PipelineId,
+    /// Persistent line vertex pool; its indices share the mesh index pool.
+    line_vertex_pool: InstancePool<LineVertex>,
     /// Cached per-texture bind groups, reused across frames.
     texture_bindings: Vec<TextureBinding>,
     /// Cached two-texture bind groups for isolated advanced-blend composites,
@@ -1445,6 +1456,8 @@ pub struct Renderer {
     mesh_vertex_scratch: Vec<MeshVertex>,
     /// Scratch mesh index data, reused each frame.
     mesh_index_scratch: Vec<u32>,
+    /// Scratch line vertex data, reused each frame.
+    line_vertex_scratch: Vec<LineVertex>,
     /// Draw segments in submission order, reused each frame.
     segments: Vec<Segment>,
     /// The segments folded into the draws the encoder issues, in order.
@@ -2164,6 +2177,13 @@ impl Renderer {
             )
             .expect("MeshVertex layout matches the mesh shader schema");
 
+        let line_pipeline = backend
+            .create_pipeline(
+                &desc(entry(PipelineFamily::LineMesh), "lines"),
+                &LineVertex::LAYOUT,
+            )
+            .expect("LineVertex layout matches the line shader schema");
+
         let gradient_pipeline = backend
             .create_pipeline(
                 &desc(entry(PipelineFamily::Gradient), "gradient"),
@@ -2297,6 +2317,8 @@ impl Renderer {
             mesh_pipeline,
             mesh_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "mesh-vertices"),
             mesh_index_pool: InstancePool::new(BufferUsage::INDEX, "mesh-indices"),
+            line_pipeline,
+            line_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "line-vertices"),
             texture_bindings: Vec::with_capacity(8),
             blend_bindings: Vec::with_capacity(4),
             blend_isolations: 0,
@@ -2343,6 +2365,7 @@ impl Renderer {
             native_material_regions: Vec::new(),
             mesh_vertex_scratch: Vec::with_capacity(1024),
             mesh_index_scratch: Vec::with_capacity(2048),
+            line_vertex_scratch: Vec::new(),
             segments: Vec::with_capacity(8),
             draws: Vec::with_capacity(8),
             plan_chunks: Vec::new(),
@@ -3162,6 +3185,10 @@ impl Renderer {
                     self.scene
                         .ingest_mesh(mesh, ctx, crate::scene::bounds::Bounds::default());
                 }
+                Primitive::Lines(lines) => {
+                    self.scene
+                        .ingest_lines(lines, ctx, crate::scene::bounds::Bounds::default());
+                }
                 Primitive::Quads(batch) => {
                     if let Some(world) = batch.bounds() {
                         let bounds = crate::scene::bounds::Bounds::from_world(world, 0.0, 0.0);
@@ -3725,6 +3752,9 @@ impl Renderer {
                 .mesh_vertex_pool
                 .sync_taking(backend, &mut self.mesh_vertex_scratch)
             + self
+                .line_vertex_pool
+                .sync_taking(backend, &mut self.line_vertex_scratch)
+            + self
                 .mesh_index_pool
                 .sync_taking(backend, &mut self.mesh_index_scratch);
         let (program_ranges, program_bytes) = self.programs.sync(backend);
@@ -3748,6 +3778,7 @@ impl Renderer {
             + self.advanced_blend_pool.last_upload_bytes()
             + self.material_pool.last_upload_bytes()
             + self.mesh_vertex_pool.last_upload_bytes()
+            + self.line_vertex_pool.last_upload_bytes()
             + self.mesh_index_pool.last_upload_bytes()
             + program_bytes;
     }
@@ -3793,6 +3824,7 @@ impl Renderer {
         self.material_scratch.clear();
         self.mesh_vertex_scratch.clear();
         self.mesh_index_scratch.clear();
+        self.line_vertex_scratch.clear();
         self.programs.begin_lowering();
         self.segments.clear();
         self.segment_entries.clear();
@@ -4351,6 +4383,31 @@ impl Renderer {
                 let count = self.mesh_index_scratch.len() as u32 - index_start;
                 self.push_mesh_segment(index_start, count, clip, target, space, region);
             }
+            StoreRef::Lines(id) => {
+                let e = self.scene.lines.get(id).expect("line slot");
+                let index_start = self.mesh_index_scratch.len() as u32;
+                let base = self.line_vertex_scratch.len() as u32;
+                self.line_vertex_scratch.extend_from_slice(&e.vertices);
+                self.mesh_index_scratch
+                    .extend(e.indices.iter().map(|&i| base + i));
+                let count = self.mesh_index_scratch.len() as u32 - index_start;
+                // The pass's origin moves the positions as the place does.
+                let place = e.mapping().then(MeshPlace {
+                    scale: [1.0, 1.0],
+                    offset: [-origin[0], -origin[1]],
+                });
+                if count > 0 {
+                    self.merge_or_push(Segment {
+                        kind: SegmentKind::Lines { place },
+                        start: index_start,
+                        count,
+                        clip,
+                        target,
+                        space,
+                        cover: region,
+                    });
+                }
+            }
             StoreRef::BackdropComposite { capture, slot } => {
                 let capture = capture as usize;
                 let (rect, opacity) = self.scene.backdrops[slot as usize];
@@ -4523,6 +4580,7 @@ impl Renderer {
             self.advanced_blend_pool.bytes(),
             self.material_pool.bytes(),
             self.mesh_vertex_pool.bytes(),
+            self.line_vertex_pool.bytes(),
             self.mesh_index_pool.bytes(),
         ];
         let programs = self.programs.buffer_bytes();
@@ -4846,6 +4904,11 @@ impl Renderer {
     /// The Mesh pipeline handle, for batch introspection.
     pub(crate) fn mesh_pipeline_id(&self) -> PipelineId {
         self.mesh_pipeline
+    }
+
+    /// The packed-line pipeline's id.
+    pub(crate) fn line_pipeline_id(&self) -> PipelineId {
+        self.line_pipeline
     }
 
     /// The Gradient pipeline handle, for batch introspection.
@@ -6261,6 +6324,19 @@ impl Renderer {
         // A rounded clip in an offscreen pass stays where its pass drew it; on
         // the surface, and in a capture of it, it moves with its root.
         let moves = !matches!(seg.target, PassTarget::Offscreen(_));
+        // A line mesh's frame and place map its positions before the pass's.
+        let place = match seg.kind {
+            SegmentKind::Lines { place: p } => Affine2 {
+                a: p.scale[0],
+                b: 0.0,
+                c: 0.0,
+                d: p.scale[1],
+                e: p.offset[0],
+                f: p.offset[1],
+            }
+            .then(&place),
+            _ => place,
+        };
         let uniforms = view_uniforms(
             viewport,
             density,
@@ -6460,6 +6536,29 @@ impl Renderer {
                     // The mesh draw reads its per-vertex buffer at index 0 and has
                     // no per-instance data; the instance buffer is unused (the
                     // vertex buffer is passed only to fill the field).
+                    instance_buffer: vertex_buffer,
+                    instance_offset: 0,
+                    uniforms,
+                    scissor,
+                }
+            }
+            SegmentKind::Lines { .. } => {
+                let vertex_buffer = self
+                    .line_vertex_pool
+                    .buffer()
+                    .expect("line vertex pool buffer exists when a line segment references it");
+                DrawCommand {
+                    pipeline: self.line_pipeline,
+                    bind_group: None,
+                    geometry: Geometry::IndexedMesh {
+                        vertex_buffer,
+                        index_buffer: self.mesh_index_pool.buffer().expect(
+                            "mesh index pool buffer exists when a line segment references it",
+                        ),
+                        index_format: IndexFormat::U32,
+                        index_offset: seg.start,
+                        index_count: seg.count,
+                    },
                     instance_buffer: vertex_buffer,
                     instance_offset: 0,
                     uniforms,

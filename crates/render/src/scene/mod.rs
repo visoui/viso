@@ -57,7 +57,7 @@ use revision::Revisions;
 use store::{
     AnalyticCapsuleStore, AnalyticEllipseStore, AnalyticLineStore, AnalyticRRectStore,
     AnalyticShadowStore, ClipChainStore, ClipStore, GlyphRunStore, GradientStore, ImageStore,
-    MeshStore, QuadBatchStore, ShaderStore, SolidQuadStore, StoreRef, TransformStore,
+    LineStore, MeshStore, QuadBatchStore, ShaderStore, SolidQuadStore, StoreRef, TransformStore,
     VectorPathStore,
 };
 
@@ -144,6 +144,8 @@ pub struct Scene {
     pub meshes: MeshStore,
     /// Batches of quads drawn as one.
     pub quad_batches: QuadBatchStore,
+    /// Stroked lines of packed vertices.
+    pub lines: LineStore,
     /// Effective clip rects (identity-separated).
     pub clips: ClipStore,
     /// Resolved clip chains: nested clips pre-intersected once into a
@@ -217,6 +219,7 @@ impl Scene {
         self.paths.begin_frame();
         self.meshes.begin_frame();
         self.quad_batches.begin_frame();
+        self.lines.begin_frame();
         self.clips.begin_frame();
         self.clip_chains.begin_frame();
         self.transforms.begin_frame();

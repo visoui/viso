@@ -21,13 +21,13 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::fill::{self, Cx, Place, PxRect, RoundClip, Rows, Triangle, to_pixels};
+use super::fill::{self, Cx, LineTriangle, Place, PxRect, RoundClip, Rows, Triangle, to_pixels};
 use super::pixels::{Fmt, Px};
 use super::pool::Pool;
 use super::sample::View;
 use super::{Pipeline, Resources, TILE};
 use crate::backend::{DrawCommand, Geometry, IndexFormat, LoadOp};
-use crate::resource::{Binding, BlendMode, SamplerDesc, TextureFormat};
+use crate::resource::{Binding, BlendMode, BuiltinShader, SamplerDesc, TextureFormat};
 use crate::{
     CpuDraw, CpuTarget, CpuTexels, CpuTexture, PROGRAM_SAMPLERS, PROGRAM_TEXTURES, TextureId,
 };
@@ -89,6 +89,8 @@ enum Draw {
     Instance(u32),
     /// Triangle `n` of the pass's decoded mesh triangles.
     Triangle(u32),
+    /// Triangle `n` of the pass's decoded line triangles.
+    Line(u32),
     /// The command's whole user-program draw, clipped to the tile.
     Program,
 }
@@ -105,6 +107,7 @@ struct Item {
 pub(super) struct Scratch {
     items: Vec<Item>,
     triangles: Vec<Triangle>,
+    lines: Vec<LineTriangle>,
     /// Per tile, its first entry; one past the last tile, the entry count.
     starts: Vec<u32>,
     /// Item indices, grouped by tile, each group in submission order.
@@ -318,6 +321,7 @@ fn pipeline<'a>(res: &'a Resources, cmd: &DrawCommand) -> &'a Pipeline {
 fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &mut Scratch) {
     scratch.items.clear();
     scratch.triangles.clear();
+    scratch.lines.clear();
     for (ci, cmd) in commands.iter().enumerate() {
         let target = [0, 0, w, h];
         let clip = match cmd.scissor {
@@ -371,6 +375,58 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
             } => {
                 let vertices = &res.buffer(vertex_buffer)[..];
                 let indices = &res.buffer(index_buffer)[..];
+                if pipe.builtin == BuiltinShader::LineMesh {
+                    let clip_round = uniform_clip(cmd, scale);
+                    let vertex = |i: u32| {
+                        let v = pipe
+                            .instance(vertices, 0, i)
+                            .expect("a line index past its vertices");
+                        let q = v.u1(0);
+                        let p = place.apply([(q & 0xffff) as f32, (q >> 16) as f32]);
+                        let e = place.turn(halves(v.u1(1)));
+                        let c = v.u1(2);
+                        let byte = |s: u32| ((c >> s) & 255) as u8;
+                        let color = [
+                            crate::srgb::decode(byte(0)),
+                            crate::srgb::decode(byte(8)),
+                            crate::srgb::decode(byte(16)),
+                            f32::from(byte(24)) / 255.0,
+                        ];
+                        let shape = halves(v.u1(4));
+                        (
+                            [(p[0] + e[0]) * scale, (p[1] + e[1]) * scale],
+                            color,
+                            v.f1(3),
+                            shape,
+                            v.u1(5),
+                        )
+                    };
+                    for t in 0..index_count / 3 {
+                        let at = index_offset + t * 3;
+                        let [a, b, c] =
+                            [0, 1, 2].map(|k| vertex(read_index(indices, index_format, at + k)));
+                        let line = LineTriangle {
+                            pos: [a.0, b.0, c.0],
+                            color: [a.1, b.1, c.1],
+                            dist: [a.2, b.2, c.2],
+                            across: [a.3[1], b.3[1], c.3[1]],
+                            half_width: a.3[0],
+                            dash: a.4,
+                            px: scale,
+                            clip: clip_round,
+                        };
+                        let rect = to_pixels(line.bounds(), w, h).and_then(|r| intersect(r, clip));
+                        if let Some(rect) = rect {
+                            scratch.items.push(Item {
+                                cmd: cmd_index,
+                                draw: Draw::Line(scratch.lines.len() as u32),
+                                rect,
+                            });
+                            scratch.lines.push(line);
+                        }
+                    }
+                    continue;
+                }
                 let vertex = |i: u32| {
                     let v = pipe
                         .instance(vertices, 0, i)
@@ -450,6 +506,14 @@ fn bin(scratch: &mut Scratch, tiles_x: usize, tiles_y: usize) {
         scratch.starts[t] = scratch.starts[t - 1];
     }
     scratch.starts[0] = 0;
+}
+
+/// The two half floats of `word`, the low half first.
+fn halves(word: u32) -> [f32; 2] {
+    [
+        crate::resource::f16_to_f32(word as u16),
+        crate::resource::f16_to_f32((word >> 16) as u16),
+    ]
 }
 
 fn read_index(bytes: &[u8], format: IndexFormat, n: u32) -> u32 {
@@ -641,6 +705,7 @@ fn draw<P: Px>(
             fill::draw(pipe.builtin, &cx, &inst, rows, clip);
         }
         Draw::Triangle(t) => pass.scratch.triangles[t as usize].draw(rows, clip),
+        Draw::Line(t) => pass.scratch.lines[t as usize].draw(rows, clip),
         Draw::Program => program(
             res,
             cmd,

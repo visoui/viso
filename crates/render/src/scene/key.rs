@@ -142,6 +142,30 @@ impl Scene {
                         e.place.offset[1],
                     ])
             }),
+            StoreRef::Lines(id) => self.lines.get(id).map(|e| {
+                let map = e.mapping();
+                extent = e
+                    .vertices
+                    .iter()
+                    .map(|v| {
+                        let [x, y] = v.at();
+                        let p = map.apply([f32::from(x), f32::from(y)]);
+                        Rect::new(p[0], p[1], 0.0, 0.0)
+                    })
+                    .reduce(Rect::union);
+                reach = e
+                    .vertices
+                    .iter()
+                    .map(|v| {
+                        let x = v.extrude();
+                        x[0].abs().max(x[1].abs())
+                    })
+                    .fold(0.0, f32::max)
+                    * std::f32::consts::SQRT_2;
+                key.bytes(pod_bytes(&e.vertices))
+                    .bytes(index_bytes(&e.indices))
+                    .f32s(&[map.scale[0], map.scale[1], map.offset[0], map.offset[1]])
+            }),
             StoreRef::QuadBatch(id) => self.quad_batches.get(id).map(|e| {
                 let p = e.place;
                 key.word(e.revision)
@@ -182,5 +206,6 @@ fn store_kind(store: StoreRef) -> u64 {
         StoreRef::BackdropComposite { .. } => 14,
         StoreRef::MaterialComposite { .. } => 15,
         StoreRef::QuadBatch(_) => 16,
+        StoreRef::Lines(_) => 17,
     }
 }
