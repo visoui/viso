@@ -494,6 +494,7 @@ impl WindowState {
             || self.store.is_rippling()
             || self.store.is_materializing()
             || self.store.is_progressing()
+            || self.store.is_metering()
             || self.store.is_sliding()
             || self.store.refreshes_due()
             || self.store.snaps_due()

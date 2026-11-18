@@ -158,6 +158,9 @@ pub enum Content {
     PageDots(crate::page_dots::PageDots),
     /// A progress indicator: how far work has come.
     Progress(crate::progress::Progress),
+    /// A meter: a level, a reading on a dial, a recorded wave or a voice
+    /// heard, drawn into the node's box.
+    Meter(Box<crate::meter::Meter>),
     /// A plot: data drawn into the node's box. Its leaf sizes it.
     Plot(Box<crate::plot::Plot>),
     /// A stepper: a minus and a plus that step a number.
@@ -227,6 +230,7 @@ impl Content {
                 f(&mut d.style.current_color);
             }
             Content::Progress(p) => f(&mut p.color),
+            Content::Meter(m) => m.ink.each().into_iter().for_each(f),
             Content::Stepper(s) => {
                 f(&mut s.ink);
                 f(&mut s.fill);
@@ -281,6 +285,7 @@ impl Content {
             | Content::Asset { natural, .. } => *natural,
             Content::Spinner(spinner) => spinner.natural,
             Content::Progress(progress) => progress.natural,
+            Content::Meter(meter) => meter.natural,
             Content::PageDots(dots) => dots.natural(),
             Content::Stepper(stepper) => stepper.natural,
             Content::Slider(slider) => slider.natural,
@@ -306,6 +311,7 @@ impl Content {
             | Content::Asset { natural, .. } => natural.x,
             Content::Spinner(spinner) => spinner.natural.x,
             Content::Progress(progress) => progress.natural.x,
+            Content::Meter(meter) => meter.natural.x,
             Content::PageDots(dots) => dots.natural().x,
             Content::Stepper(stepper) => stepper.natural.x,
             Content::Slider(slider) => slider.natural.x,
@@ -335,6 +341,7 @@ impl Content {
             | Content::Scene { .. }
             | Content::Spinner(_)
             | Content::Progress(_)
+            | Content::Meter(_)
             | Content::Plot(_)
             | Content::PageDots(_)
             | Content::Stepper(_)

@@ -1085,6 +1085,8 @@ pub struct NodeStore {
     pub(crate) shimmers: crate::shimmer::Shimmers,
     /// Cold: the progress indicators that move.
     pub(crate) progresses: crate::progress::Progresses,
+    /// Cold: the meters that move.
+    pub(crate) meters: crate::meter::Meters,
     pub(crate) sliders: crate::slider::Sliders,
     /// Cold: the nodes pinned at their viewport's start edge.
     pub(crate) stickies: crate::sticky::Stickies,
@@ -1310,6 +1312,7 @@ impl NodeStore {
         self.spinners.clear();
         self.shimmers.clear();
         self.progresses.clear();
+        self.meters.clear();
         self.sliders.clear();
         self.stickies.clear();
         self.snaps.clear();
@@ -6685,6 +6688,7 @@ impl NodeStore {
         self.spinners.forget(i as u32);
         self.shimmers.forget(i as u32);
         self.progresses.forget(i as u32);
+        self.meters.forget(i as u32);
         self.sliders.forget(i as u32);
         self.stickies.forget(i as u32);
         self.snaps.forget(i as u32);

@@ -686,6 +686,7 @@ fn kind_of(content: Option<&Content>) -> InspectKind {
             Content::Path { .. }
             | Content::Spinner(_)
             | Content::Progress(_)
+            | Content::Meter(_)
             | Content::PageDots(_)
             | Content::Stepper(_)
             | Content::Slider(_)

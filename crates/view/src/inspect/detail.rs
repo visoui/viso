@@ -443,6 +443,17 @@ fn groups(store: &NodeStore, id: NodeId) -> Vec<PropertyGroup> {
             let value = progress.value.map_or("none".into(), number);
             add(&mut content, "value", value);
         }
+        Some(Content::Meter(meter)) => {
+            add(&mut content, "kind", "meter".into());
+            let kind = match meter.kind {
+                viso_ui::meter::MeterKind::Level { .. } => "level",
+                viso_ui::meter::MeterKind::Needle { .. } => "needle",
+                viso_ui::meter::MeterKind::Wave { .. } => "wave",
+                viso_ui::meter::MeterKind::Voice { .. } => "voice",
+            };
+            add(&mut content, "shape", kind.into());
+            add(&mut content, "value", number(meter.value));
+        }
         Some(Content::Plot(plot)) => {
             add(&mut content, "kind", "plot".into());
             add(&mut content, "layers", plot.layers.len().to_string());

@@ -1497,6 +1497,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     if ws.store.is_progressing() {
                         ws.store.tick_progress(cx.frame_delta());
                     }
+                    // The meters fall, hold their peaks, ease or ripple.
+                    if ws.store.is_metering() {
+                        ws.store.tick_meters(cx.frame_delta());
+                    }
                     // The sliders' thumbs ease to where they were told.
                     if ws.store.is_sliding() {
                         ws.store.tick_sliders(cx.frame_delta());
