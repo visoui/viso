@@ -6,14 +6,16 @@
 //! accumulated transform *baked into the coordinates* (an SVG transform is a
 //! parse-time one-shot, never a per-frame matrix) and into the stroke
 //! width/dashes (by the transform's mean scale), its solid fill/stroke paint
-//! converted to straight-linear [`Rgba`], and its stroke cap/join/miter mapped
-//! onto [`Stroke`].
+//! converted to straight-linear [`Rgba`], a linear or radial gradient paint
+//! to the path's [`PathPaint`] (its spread as the extend, interpolated in
+//! sRGB), and its stroke cap/join/miter mapped onto [`Stroke`].
 //!
-//! Scope this round: paths with solid fill and/or solid stroke. Group opacity is
-//! multiplied into each descendant's paint alpha (exact for non-overlapping
-//! content). Gradient/pattern paints, images, and text are skipped rather than
-//! mis-rendered; clip-paths, masks, and filters are ignored (their content
-//! paths still render) until the renderer grows layers.
+//! Group opacity is multiplied into each descendant's paint alpha (exact for
+//! non-overlapping content). A radial gradient draws as a circle about its
+//! end circle's center, its focal point and any stretch left out. Pattern
+//! paints, images, and text are skipped rather than mis-rendered; clip-paths,
+//! masks, and filters are ignored (their content paths still render) until
+//! the renderer grows layers.
 
 use viso_math::{Point as MPoint, Rect};
 
@@ -138,10 +140,13 @@ pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError> {
     })
 }
 
+use std::sync::Arc;
+
 use crate::primitive::{
-    DashPattern, LineCap, LineJoin, Path, PathCmd, Point, Primitive, Rgba, Stroke, StrokeAlign,
+    DashPattern, GradientPaint, GradientStop, LineCap, LineJoin, Path, PathCmd, PathPaint, Point,
+    Primitive, Rgba, Stroke, StrokeAlign,
 };
-use viso_math::Srgb;
+use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 
 use viso_svg::tree as svg;
 
@@ -173,16 +178,16 @@ fn walk_group(group: &svg::Group, parent: &svg::Affine2, opacity: f32, out: &mut
 }
 
 /// Lower a single tree path to a [`Primitive::Path`], or `None` when it has no
-/// solid fill or stroke we can represent (a gradient/pattern-only paint).
+/// fill or stroke we can represent (a pattern-only paint).
 fn lower_path(path: &svg::Path, ts: &svg::Affine2, opacity: f32) -> Option<Primitive> {
     let fill = path
         .fill
         .as_ref()
-        .and_then(|f| solid_color(&f.paint, f.opacity * opacity));
-    let stroke = path
-        .stroke
-        .as_ref()
-        .and_then(|s| solid_stroke(s, ts, opacity));
+        .and_then(|f| lower_paint(&f.paint, ts, f.opacity * opacity));
+    let stroke = path.stroke.as_ref().and_then(|s| {
+        let (color, paint) = lower_paint(&s.paint, ts, s.opacity * opacity)?;
+        Some((solid_stroke(s, ts, color), paint))
+    });
     if fill.is_none() && stroke.is_none() {
         return None;
     }
@@ -190,12 +195,17 @@ fn lower_path(path: &svg::Path, ts: &svg::Affine2, opacity: f32) -> Option<Primi
     if cmds.is_empty() {
         return None;
     }
+    let (fill, fill_paint) = fill.unzip();
+    let (stroke, stroke_paint) = stroke.unzip();
     Some(Primitive::Path(Box::new(Path {
         cmds,
         fill,
         stroke,
         shadow: None,
-        paint: crate::primitive::PathPaint::default(),
+        paint: PathPaint {
+            fill: fill_paint.flatten(),
+            stroke: stroke_paint.flatten(),
+        },
     })))
 }
 
@@ -218,12 +228,11 @@ fn lower_geometry(data: &svg::PathData, ts: &svg::Affine2) -> Vec<PathCmd> {
         .collect()
 }
 
-/// The solid stroke of a tree path mapped to a [`Stroke`], or `None` for a
-/// gradient/pattern paint. Width and dashes are scaled by the baked transform
-/// (unless `vector-effect: non-scaling-stroke`); the stroke sits centered on
-/// the outline (SVG's model).
-fn solid_stroke(stroke: &svg::Stroke, ts: &svg::Affine2, opacity: f32) -> Option<Stroke> {
-    let color = solid_color(&stroke.paint, stroke.opacity * opacity)?;
+/// A tree path's stroke of `color` mapped to a [`Stroke`]. Width and dashes
+/// are scaled by the baked transform (unless `vector-effect:
+/// non-scaling-stroke`); the stroke sits centered on the outline (SVG's
+/// model).
+fn solid_stroke(stroke: &svg::Stroke, ts: &svg::Affine2, color: Rgba) -> Stroke {
     let scale = if stroke.non_scaling {
         1.0
     } else {
@@ -233,7 +242,7 @@ fn solid_stroke(stroke: &svg::Stroke, ts: &svg::Affine2, opacity: f32) -> Option
         let d: Vec<f32> = d.iter().map(|v| v * scale).collect();
         DashPattern::new(&d, stroke.dashoffset * scale)
     });
-    Some(Stroke {
+    Stroke {
         width: stroke.width * scale,
         color,
         cap: map_cap(stroke.cap),
@@ -242,7 +251,91 @@ fn solid_stroke(stroke: &svg::Stroke, ts: &svg::Affine2, opacity: f32) -> Option
         align: StrokeAlign::Center,
         dash,
         hairline: false,
-    })
+    }
+}
+
+/// A tree paint as the color a part draws in and the gradient it paints with
+/// instead, if any, `opacity` its color's alpha; `None` for a paint that
+/// draws nothing (a gradient without stops) or a pattern.
+fn lower_paint(
+    paint: &svg::Paint,
+    ts: &svg::Affine2,
+    opacity: f32,
+) -> Option<(Rgba, Option<Arc<GradientPaint>>)> {
+    let (stops, spread, gradient) = match paint {
+        svg::Paint::Color(_) => return Some((solid_color(paint, opacity)?, None)),
+        svg::Paint::LinearGradient(g) => (&g.stops, g.spread, Gradient::Linear(g)),
+        svg::Paint::RadialGradient(g) => (&g.stops, g.spread, Gradient::Radial(g)),
+        svg::Paint::Pattern(_) => return None,
+    };
+    let color = |c: svg::Color| Srgb::from_u8(c.r, c.g, c.b, c.a).into_linear_straight();
+    match stops.as_slice() {
+        [] => return None,
+        [only] => {
+            let mut c = color(only.color);
+            c.a *= opacity;
+            return Some((c, None));
+        }
+        _ => {}
+    }
+    let stops = stops
+        .iter()
+        .map(|s| GradientStop {
+            offset: s.offset,
+            color: color(s.color),
+        })
+        .collect();
+    let at = |m: &svg::Affine2, x: f32, y: f32| {
+        let q = m.transform_point(svg::Vec2::new(x, y));
+        Point::new(q.x, q.y)
+    };
+    let mut lowered = match gradient {
+        Gradient::Linear(g) => {
+            // The ramp's parameter is linear in world space, `t = (x - p0) · w`
+            // with `w` the gradient's axis carried by the inverse transpose,
+            // so a skewed or stretched ramp keeps its isolines.
+            let m = ts.pre_concat(&g.transform);
+            let p0 = at(&m, g.x1, g.y1);
+            let (dx, dy) = (g.x2 - g.x1, g.y2 - g.y1);
+            let len2 = dx * dx + dy * dy;
+            let inv = m.invert()?;
+            let p1 = if len2 > 0.0 {
+                let w = [
+                    (inv.a * dx + inv.b * dy) / len2,
+                    (inv.c * dx + inv.d * dy) / len2,
+                ];
+                let w2 = w[0] * w[0] + w[1] * w[1];
+                if w2 > 0.0 {
+                    Point::new(p0.x + w[0] / w2, p0.y + w[1] / w2)
+                } else {
+                    p0
+                }
+            } else {
+                p0
+            };
+            GradientPaint::linear(p0, p1, stops)
+        }
+        // A circle about the end circle's center: a focal point and a
+        // stretched ellipse draw as that circle.
+        Gradient::Radial(g) => {
+            let m = ts.pre_concat(&g.transform);
+            GradientPaint::radial(at(&m, g.cx, g.cy), g.r * m.mean_scale(), stops)
+        }
+    };
+    lowered.extend = match spread {
+        svg::SpreadMethod::Pad => ExtendMode::Clamp,
+        svg::SpreadMethod::Reflect => ExtendMode::Mirror,
+        svg::SpreadMethod::Repeat => ExtendMode::Repeat,
+    };
+    // SVG interpolates in sRGB unless asked otherwise.
+    lowered.interp = InterpolationSpace::Srgb;
+    Some((Rgba::new(1.0, 1.0, 1.0, opacity), Some(Arc::new(lowered))))
+}
+
+/// The two gradient kinds a tree paint names.
+enum Gradient<'a> {
+    Linear(&'a svg::LinearGradient),
+    Radial(&'a svg::RadialGradient),
 }
 
 /// Resolve a tree [`Paint`](svg::Paint) to straight-linear [`Rgba`] when it is

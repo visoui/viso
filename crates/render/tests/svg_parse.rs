@@ -162,19 +162,84 @@ fn dashed_stroke_carries_the_pattern() {
     assert_eq!(dash.offset, 1.0);
 }
 
+/// The ramp parameter a linear paint gives `p`.
+fn ramp_t(g: &viso_render::GradientPaint, p: Point) -> f32 {
+    let (ax, ay) = (g.p1.x - g.p0.x, g.p1.y - g.p0.y);
+    ((p.x - g.p0.x) * ax + (p.y - g.p0.y) * ay) / (ax * ax + ay * ay)
+}
+
 #[test]
-fn gradient_only_path_is_skipped() {
-    // A path whose only paint is a gradient has no solid color we represent this
-    // round, so it produces no primitive rather than a mis-colored one.
+fn a_linear_gradient_paints_its_path() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
         <defs>
-            <linearGradient id="g"><stop offset="0" stop-color="red"/>
+            <linearGradient id="g" spreadMethod="reflect"><stop offset="0" stop-color="red"/>
                 <stop offset="1" stop-color="blue"/></linearGradient>
         </defs>
-        <rect x="0" y="0" width="10" height="10" fill="url(#g)"/>
+        <rect x="0" y="0" width="10" height="10" fill="url(#g)" fill-opacity="0.5"/>
     </svg>"##;
     let scene = parse_svg(svg).expect("valid svg");
-    assert!(scene.prims.is_empty(), "gradient-only path is skipped");
+    let path = only_path(&scene);
+    assert_eq!(
+        path.fill.map(|c| c.a),
+        Some(0.5),
+        "the opacity scales the ramp"
+    );
+    let g = path.paint.fill.as_ref().expect("a gradient fill");
+    assert_eq!(g.kind, viso_render::GradientKind::Linear);
+    assert_eq!(g.extend, viso_math::ExtendMode::Mirror);
+    assert_eq!(g.interp, viso_math::InterpolationSpace::Srgb);
+    assert_eq!(g.stops.len(), 2);
+    assert_eq!((g.stops[1].color.b, g.stops[1].color.r), (1.0, 0.0));
+    // Its box runs the ramp left to right.
+    assert!(ramp_t(g, Point::new(0.0, 5.0)).abs() < 1e-4);
+    assert!((ramp_t(g, Point::new(10.0, 3.0)) - 1.0).abs() < 1e-4);
+    assert!(path.paint.stroke.is_none());
+}
+
+#[test]
+fn a_skewed_linear_gradient_keeps_its_isolines() {
+    // Under a skew the ramp's isolines are the skewed images of vertical
+    // lines: the points the skew carries `x = 5` to all sit at t = 0.5.
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+        <defs>
+            <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="10" y2="0">
+                <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </linearGradient>
+        </defs>
+        <g transform="skewX(30)"><rect x="0" y="0" width="10" height="10" fill="url(#g)"/></g>
+    </svg>"##;
+    let scene = parse_svg(svg).expect("valid svg");
+    let g = only_path(&scene)
+        .paint
+        .fill
+        .clone()
+        .expect("a gradient fill");
+    let k = 30f32.to_radians().tan();
+    for y in [0.0, 4.0, 10.0] {
+        let t = ramp_t(&g, Point::new(5.0 + k * y, y));
+        assert!((t - 0.5).abs() < 1e-4, "at y {y}: {t}");
+    }
+}
+
+#[test]
+fn a_radial_gradient_paints_about_its_center_and_one_stop_is_a_color() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <defs>
+            <radialGradient id="r" gradientUnits="userSpaceOnUse" cx="10" cy="10" r="5">
+                <stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/>
+            </radialGradient>
+            <linearGradient id="one"><stop offset="0" stop-color="lime"/></linearGradient>
+        </defs>
+        <g transform="scale(2)"><circle cx="10" cy="10" r="5" fill="url(#r)" stroke="url(#one)"/></g>
+    </svg>"##;
+    let scene = parse_svg(svg).expect("valid svg");
+    let path = only_path(&scene);
+    let g = path.paint.fill.as_ref().expect("a gradient fill");
+    assert_eq!(g.kind, viso_render::GradientKind::Radial);
+    assert_eq!((g.p0.x, g.p0.y, g.p1.x), (20.0, 20.0, 10.0));
+    let stroke = path.stroke.expect("a stroke");
+    assert!(path.paint.stroke.is_none(), "one stop strokes in its color");
+    assert_eq!((stroke.color.r, stroke.color.g), (0.0, 1.0));
 }
 
 #[test]
@@ -204,13 +269,10 @@ fn content_bounds_includes_control_points() {
 
 #[test]
 fn content_bounds_of_empty_scene_is_none() {
-    // A gradient-only rect lowers to zero primitives, so there is no content to
-    // bound.
+    // A rect painted by a gradient without stops paints nothing and lowers
+    // to zero primitives, so there is no content to bound.
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
-        <defs>
-            <linearGradient id="g"><stop offset="0" stop-color="red"/>
-                <stop offset="1" stop-color="blue"/></linearGradient>
-        </defs>
+        <defs><linearGradient id="g"></linearGradient></defs>
         <rect x="0" y="0" width="10" height="10" fill="url(#g)"/>
     </svg>"##;
     let scene = parse_svg(svg).expect("valid svg");

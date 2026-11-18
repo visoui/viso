@@ -262,3 +262,22 @@ fn a_painted_fill_under_a_solid_stroke_keeps_both() {
     let [b0, _, r0, _] = at(&pixels, 12, 16);
     assert!(b0 > 200 && r0 < 100, "blue at the left now: {b0} {r0}");
 }
+
+#[test]
+fn an_svg_gradient_fill_draws() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">
+        <defs>
+            <linearGradient id="g"><stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/></linearGradient>
+        </defs>
+        <path d="M8 8 H88 V24 H24 V56 H8 Z" fill="url(#g)"/>
+    </svg>"##;
+    let scene = viso_render::svg::parse_svg(svg).expect("valid svg");
+    let mut kit = Kit::new();
+    let pixels = kit.draw(&scene.prims);
+    let [b0, _, r0, _] = at(&pixels, 10, 16);
+    let [b1, _, r1, _] = at(&pixels, 86, 16);
+    assert!(r0 > 200 && b0 < 60, "red at the left: {b0} {r0}");
+    assert!(b1 > 200 && r1 < 60, "blue at the right: {b1} {r1}");
+    assert_eq!(at(&pixels, 60, 44), [0, 0, 0, 255], "the notch");
+}
