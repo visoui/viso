@@ -26,7 +26,9 @@
 mod coalescer;
 mod instance_pool;
 mod lowered;
+mod resident;
 
 pub use coalescer::{GAP_THRESHOLD, Range, Runs, coalesce};
 pub use instance_pool::{InstancePool, SHRINK_AFTER, SHRINK_FLOOR};
 pub use lowered::{FamilyPool, LoweredArray};
+pub(crate) use resident::{Lowered, Owner, ResidentMeshes};

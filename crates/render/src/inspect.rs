@@ -551,7 +551,10 @@ impl Renderer {
         let mut material_cursor: u32 = 0;
         let mut color_transform_cursor: u32 = 0;
         let mut advanced_blend_cursor: u32 = 0;
-        let mut index_cursor: u32 = 0;
+        let mut line_cursor: u32 = 0;
+        // Where the last path or mesh's indices end in the resident buffer:
+        // one joins it only over the indices that follow.
+        let mut mesh_end: Option<u32> = None;
         // Each program's buffer end, in bytes, by slot.
         let mut program_ends: Vec<usize> = Vec::new();
 
@@ -685,25 +688,15 @@ impl Renderer {
                     };
                     (pipeline, start, e.count)
                 }
-                StoreRef::Path(id) => {
-                    let e = self.scene_snapshot().paths.get(id).expect("path slot");
-                    let start = index_cursor;
-                    let count = e.geometry.indices.len() as u32;
-                    index_cursor += count;
-                    (BatchPipeline::Mesh, start, count)
-                }
-                StoreRef::Mesh(id) => {
-                    let e = self.scene_snapshot().meshes.get(id).expect("mesh slot");
-                    let start = index_cursor;
-                    let count = e.indices.len() as u32;
-                    index_cursor += count;
+                StoreRef::Path(_) | StoreRef::Mesh(_) => {
+                    let (start, count) = self.resident_indices(entry.store);
                     (BatchPipeline::Mesh, start, count)
                 }
                 StoreRef::Lines(id) => {
                     let e = self.scene_snapshot().lines.get(id).expect("line slot");
-                    let start = index_cursor;
+                    let start = line_cursor;
                     let count = e.indices.len() as u32;
-                    index_cursor += count;
+                    line_cursor += count;
                     (BatchPipeline::Lines, start, count)
                 }
             };
@@ -749,11 +742,15 @@ impl Renderer {
                 space: entry.context.space,
                 mergeable: family.mergeable(),
             };
-            let merges = last_item.is_some_and(|prev| joins(&prev, &item));
+            let merges = last_item.is_some_and(|prev| joins(&prev, &item))
+                && (pipeline != BatchPipeline::Mesh || mesh_end == Some(start));
             if !merges {
                 batch += 1;
             }
             last_item = Some(item);
+            if pipeline == BatchPipeline::Mesh {
+                mesh_end = Some(start + count);
+            }
             let mut start = start;
             if let Some((slot, stride)) = self.entry_program(entry.store) {
                 let slot = slot.0 as usize;
@@ -858,6 +855,7 @@ impl Renderer {
         let mut spans: Vec<(u32, u32)> = Vec::new();
         let mut last_item: Option<BatchItem> = None;
         let mut resources = ResourceIndex::default();
+        let mut mesh_end: Option<u32> = None;
 
         for (pos, entry) in self.scene_snapshot().paint_order.iter().enumerate() {
             let pos = pos as u32;
@@ -900,13 +898,8 @@ impl Renderer {
                         .expect("glyph run slot");
                     (BatchFamily::GlyphRun, e.count > 0)
                 }
-                StoreRef::Path(id) => {
-                    let e = self.scene_snapshot().paths.get(id).expect("path slot");
-                    (BatchFamily::Mesh, !e.geometry.indices.is_empty())
-                }
-                StoreRef::Mesh(id) => {
-                    let e = self.scene_snapshot().meshes.get(id).expect("mesh slot");
-                    (BatchFamily::Mesh, !e.indices.is_empty())
+                StoreRef::Path(_) | StoreRef::Mesh(_) => {
+                    (BatchFamily::Mesh, self.resident_indices(entry.store).1 > 0)
                 }
                 StoreRef::Lines(id) => {
                     let e = self.scene_snapshot().lines.get(id).expect("line slot");
@@ -932,7 +925,12 @@ impl Renderer {
                 space: entry.context.space,
                 mergeable: family.mergeable(),
             };
-            let merges = last_item.is_some_and(|prev| joins(&prev, &item));
+            let mut merges = last_item.is_some_and(|prev| joins(&prev, &item));
+            if family == BatchFamily::Mesh {
+                let (start, count) = self.resident_indices(entry.store);
+                merges &= mesh_end == Some(start);
+                mesh_end = Some(start + count);
+            }
             if merges {
                 if let Some(span) = spans.last_mut() {
                     span.1 = pos + 1;
@@ -943,6 +941,17 @@ impl Renderer {
             last_item = Some(item);
         }
         spans
+    }
+
+    /// Where a path or mesh entry's indices lie in the resident buffer, as
+    /// `(start, count)`: nothing for one not lowered.
+    fn resident_indices(&self, store: StoreRef) -> (u32, u32) {
+        let owner = match store {
+            StoreRef::Path(id) => crate::pool::Owner::Path(id.index()),
+            StoreRef::Mesh(id) => crate::pool::Owner::Mesh(id.index()),
+            _ => return (0, 0),
+        };
+        self.resident_meshes().indices_of(owner).unwrap_or((0, 0))
     }
 
     /// A dev-only debug overlay dump: the frame's [`FrameStats`] counters

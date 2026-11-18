@@ -364,6 +364,67 @@ impl<T: Copy + 'static> InstancePool<T> {
         writes
     }
 
+    /// The slots the device buffer holds, for a caller that rewrites them in
+    /// place and then [`flush`](Self::flush)es what it rewrote: the array is
+    /// kept here alone, with no copy of its own to diff against.
+    pub fn resident_mut(&mut self) -> &mut Vec<T> {
+        &mut self.shadow
+    }
+
+    /// Upload the slots of `ranges` (each `(start, len)`, sorted by start
+    /// here) of the array [`resident_mut`](Self::resident_mut) holds, after
+    /// a frame rewrote those alone; a buffer the array outgrew grows and takes
+    /// it whole. Runs closer than the coalescer's gap go up as one. Returns
+    /// the number of `write_buffer` calls.
+    pub fn flush<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        ranges: &mut [(usize, usize)],
+    ) -> usize {
+        self.churned = false;
+        let len = self.shadow.len();
+        if len > self.capacity {
+            let held = core::mem::take(&mut self.shadow);
+            self.grow(backend, len);
+            self.shadow = held;
+            self.upload_run(backend, 0, &self.shadow);
+            self.last_upload_bytes = len * Self::STRIDE;
+            return 1;
+        }
+        ranges.sort_unstable_by_key(|&(start, _)| start);
+        let mut runs = Runs::default();
+        let (mut writes, mut slots) = (0, 0);
+        let mut next = 0;
+        for &(start, n) in ranges.iter() {
+            let from = start.max(next);
+            let end = (start + n).min(len);
+            next = next.max(end);
+            if from >= end {
+                continue;
+            }
+            if let Some(run) = runs.push_run(from, end - from) {
+                self.upload_run(
+                    backend,
+                    run.start,
+                    &self.shadow[run.start..run.start + run.len],
+                );
+                writes += 1;
+                slots += run.len;
+            }
+        }
+        if let Some(run) = runs.finish() {
+            self.upload_run(
+                backend,
+                run.start,
+                &self.shadow[run.start..run.start + run.len],
+            );
+            writes += 1;
+            slots += run.len;
+        }
+        self.last_upload_bytes = slots * Self::STRIDE;
+        writes
+    }
+
     /// Upload the slots `instances` holds past the array the last upload left,
     /// after a frame only appended to it; a buffer too small grows and takes
     /// the whole array. Returns the number of `write_buffer` calls.

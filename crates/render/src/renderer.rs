@@ -39,7 +39,7 @@ use crate::graph::{PassLoad, PassWork, RenderGraph};
 use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest, MaskSlot};
 use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
-use crate::pool::{FamilyPool, InstancePool, LoweredArray};
+use crate::pool::{FamilyPool, InstancePool, Lowered, LoweredArray, Owner, ResidentMeshes};
 use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
@@ -412,6 +412,14 @@ impl SegmentKind {
 }
 
 impl PassTarget {
+    /// The backdrop capture this pass renders, if it renders one.
+    pub(crate) fn capture(self) -> Option<u32> {
+        match self {
+            PassTarget::Capture(i) => Some(i as u32),
+            _ => None,
+        }
+    }
+
     /// The batch-planner target this pass maps to (surface vs. offscreen `i` vs.
     /// backdrop capture `i`).
     pub(crate) fn batch_target(self) -> BatchTarget {
@@ -1378,14 +1386,15 @@ pub struct Renderer {
     painted_strokes: std::collections::HashMap<MaskKey, (Rect, f32)>,
     /// The general triangle-mesh pipeline (Path/Mesh), registered once.
     mesh_pipeline: PipelineId,
-    /// Persistent mesh vertex pool (slot-diff upload; vertices, not instances).
-    mesh_vertex_pool: InstancePool<MeshVertex>,
-    /// Persistent mesh index pool (slot-diff upload of the `u32` index stream).
-    mesh_index_pool: InstancePool<u32>,
+    /// The paths' and meshes' vertices and indices, resident across frames:
+    /// a slot lowered as before draws from where it lies, writing nothing.
+    meshes: ResidentMeshes,
     /// The packed-line pipeline, registered once.
     line_pipeline: PipelineId,
-    /// Persistent line vertex pool; its indices share the mesh index pool.
+    /// Persistent line vertex pool.
     line_vertex_pool: InstancePool<LineVertex>,
+    /// Persistent line index pool (slot-diff upload of the `u32` index stream).
+    line_index_pool: InstancePool<u32>,
     /// Cached per-texture bind groups, reused across frames.
     texture_bindings: Vec<TextureBinding>,
     /// Cached two-texture bind groups for isolated advanced-blend composites,
@@ -1491,10 +1500,8 @@ pub struct Renderer {
     /// back with [`native_material_regions`](Self::native_material_regions) after
     /// [`upload`](Self::upload).
     native_material_regions: Vec<NativeMaterialRegion>,
-    /// Scratch mesh vertex data, reused each frame.
-    mesh_vertex_scratch: Vec<MeshVertex>,
-    /// Scratch mesh index data, reused each frame.
-    mesh_index_scratch: Vec<u32>,
+    /// Scratch line index data, reused each frame.
+    line_index_scratch: Vec<u32>,
     /// Scratch line vertex data, reused each frame.
     line_vertex_scratch: Vec<LineVertex>,
     /// Draw segments in submission order, reused each frame.
@@ -2352,10 +2359,10 @@ impl Renderer {
             mask_builds_this_frame: 0,
             painted_strokes: std::collections::HashMap::new(),
             mesh_pipeline,
-            mesh_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "mesh-vertices"),
-            mesh_index_pool: InstancePool::new(BufferUsage::INDEX, "mesh-indices"),
+            meshes: ResidentMeshes::new(),
             line_pipeline,
             line_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "line-vertices"),
+            line_index_pool: InstancePool::new(BufferUsage::INDEX, "line-indices"),
             texture_bindings: Vec::with_capacity(8),
             blend_bindings: Vec::with_capacity(4),
             blend_isolations: 0,
@@ -2400,8 +2407,7 @@ impl Renderer {
             material_scratch: Vec::with_capacity(8),
             material_records: Vec::with_capacity(8),
             native_material_regions: Vec::new(),
-            mesh_vertex_scratch: Vec::with_capacity(1024),
-            mesh_index_scratch: Vec::with_capacity(2048),
+            line_index_scratch: Vec::new(),
             line_vertex_scratch: Vec::new(),
             segments: Vec::with_capacity(8),
             draws: Vec::with_capacity(8),
@@ -3998,17 +4004,18 @@ impl Renderer {
                 .advanced_blend_pool
                 .sync(backend, &self.advanced_blend_scratch)
             + self.material_pool.sync(backend, &self.material_scratch)
-            // Lowering clears and refills the mesh arrays each frame, so
-            // they hand their contents to the shadow rather than copying.
+            // The paths and meshes write only the ranges they rewrote. Lines
+            // are lowered anew each frame, so their arrays hand their contents
+            // to the shadow rather than copying.
             + self
-                .mesh_vertex_pool
-                .sync_taking(backend, &mut self.mesh_vertex_scratch)
+                .meshes
+                .finish(backend, self.scene.paths.len(), self.scene.meshes.len())
             + self
                 .line_vertex_pool
                 .sync_taking(backend, &mut self.line_vertex_scratch)
             + self
-                .mesh_index_pool
-                .sync_taking(backend, &mut self.mesh_index_scratch);
+                .line_index_pool
+                .sync_taking(backend, &mut self.line_index_scratch);
         let (program_ranges, program_bytes) = self.programs.sync(backend);
         self.uploaded_ranges += program_ranges;
 
@@ -4029,9 +4036,9 @@ impl Renderer {
             + self.color_transform_pool.last_upload_bytes()
             + self.advanced_blend_pool.last_upload_bytes()
             + self.material_pool.last_upload_bytes()
-            + self.mesh_vertex_pool.last_upload_bytes()
+            + self.meshes.last_upload_bytes()
             + self.line_vertex_pool.last_upload_bytes()
-            + self.mesh_index_pool.last_upload_bytes()
+            + self.line_index_pool.last_upload_bytes()
             + program_bytes;
     }
 
@@ -4075,8 +4082,8 @@ impl Renderer {
         self.gradient_scratch.clear();
         self.analytic_shadow_scratch.clear();
         self.material_scratch.clear();
-        self.mesh_vertex_scratch.clear();
-        self.mesh_index_scratch.clear();
+        self.meshes.begin();
+        self.line_index_scratch.clear();
         self.line_vertex_scratch.clear();
         self.programs.begin_lowering();
         self.segments.clear();
@@ -4584,75 +4591,92 @@ impl Renderer {
             }
             StoreRef::Path(id) => {
                 let e = self.scene.paths.get(id).expect("path slot");
-                let index_start = self.mesh_index_scratch.len() as u32;
-                let base = self.mesh_vertex_scratch.len() as u32;
                 // Color and place the retained colorless geometry here at
                 // lowering: apply the per-primitive transform to position and
                 // the per-primitive paint to color, producing the frozen
                 // `MeshVertex` layout. The cached geometry stays colorless and
                 // in its own local space, so a recolor/transform-only change
-                // reuses it without re-tessellating.
-                //
-                // The colored vertices flow through the `mesh_vertex_pool`
-                // ring, whose CPU shadow diff makes an unchanged geometry +
-                // paint + transform frame a zero-byte upload — the "static
-                // geometry stays off the ring" guarantee in effect for the
-                // steady state. A dedicated device-local geometry buffer that
-                // keeps the colorless mesh resident and passes paint/transform
-                // through a per-primitive uniform (so even a dirty recolor
-                // uploads no vertices) needs a mesh-shader uniform dimension
-                // and is a follow-up.
+                // reuses it without re-tessellating, and a path lowered as
+                // before draws from the vertices it left resident.
                 let geo = &e.geometry;
                 let [ox, oy] = e.xform.offset;
                 let scale = e.xform.scale;
                 let fill_col = e.paint.fill.map(rgba_array).unwrap_or([0.0; 4]);
                 let stroke_col = e.paint.stroke_color.map(rgba_array).unwrap_or([0.0; 4]);
                 let opacity = e.paint.opacity;
-                // The fill's vertices, then the stroke's.
-                let split = (geo.fill_vert_end as usize).min(geo.verts.len());
-                for (verts, mut col) in [
-                    (&geo.verts[..split], fill_col),
-                    (&geo.verts[split..], stroke_col),
-                ] {
-                    col[3] *= opacity;
-                    self.mesh_vertex_scratch.extend(verts.iter().map(|v| {
-                        MeshVertex::new([v.pos[0] * scale + ox, v.pos[1] * scale + oy], col, v.edge)
-                    }));
-                }
-                geo.indices
-                    .extend_offset(&mut self.mesh_index_scratch, base);
-                self.translate_vertices(base as usize, origin);
-                let count = self.mesh_index_scratch.len() as u32 - index_start;
-                self.push_mesh_segment(index_start, count, clip, target, space, region);
+                let lowered = Lowered::new(
+                    e.revision,
+                    fill_col
+                        .into_iter()
+                        .chain(stroke_col)
+                        .chain([opacity, ox, oy, scale, origin[0], origin[1]]),
+                );
+                let (start, count) = self.meshes.place(
+                    Owner::Path(id.index()),
+                    target.capture(),
+                    lowered,
+                    (geo.verts.len(), geo.indices.len()),
+                    |out| {
+                        // The fill's vertices, then the stroke's.
+                        let split = (geo.fill_vert_end as usize).min(geo.verts.len());
+                        for (range, mut col) in
+                            [(0..split, fill_col), (split..geo.verts.len(), stroke_col)]
+                        {
+                            col[3] *= opacity;
+                            for (o, v) in out[range.clone()].iter_mut().zip(&geo.verts[range]) {
+                                *o = MeshVertex::new(
+                                    [
+                                        (v.pos[0] * scale + ox) - origin[0],
+                                        (v.pos[1] * scale + oy) - origin[1],
+                                    ],
+                                    col,
+                                    v.edge,
+                                );
+                            }
+                        }
+                    },
+                    |indices, base| geo.indices.write_offset(indices, base),
+                );
+                self.push_mesh_segment(start, count, clip, target, space, region);
             }
             StoreRef::Mesh(id) => {
                 let e = self.scene.meshes.get(id).expect("mesh slot");
-                let index_start = self.mesh_index_scratch.len() as u32;
-                let base = self.mesh_vertex_scratch.len() as u32;
-                if e.place.is_identity() {
-                    self.mesh_vertex_scratch.extend_from_slice(&e.vertices);
-                } else {
-                    let place = e.place;
-                    self.mesh_vertex_scratch
-                        .extend(e.vertices.iter().map(|v| MeshVertex {
-                            pos: place.apply(v.pos),
-                            ..*v
-                        }));
-                }
-                self.mesh_index_scratch
-                    .extend(e.indices.iter().map(|&i| base + i));
-                self.translate_vertices(base as usize, origin);
-                let count = self.mesh_index_scratch.len() as u32 - index_start;
-                self.push_mesh_segment(index_start, count, clip, target, space, region);
+                let place = e.place;
+                let lowered = Lowered::new(
+                    e.revision,
+                    place.scale.into_iter().chain(place.offset).chain(origin),
+                );
+                let (start, count) = self.meshes.place(
+                    Owner::Mesh(id.index()),
+                    target.capture(),
+                    lowered,
+                    (e.vertices.len(), e.indices.len()),
+                    |out| {
+                        let identity = place.is_identity();
+                        for (o, v) in out.iter_mut().zip(e.vertices.iter()) {
+                            let pos = if identity { v.pos } else { place.apply(v.pos) };
+                            *o = MeshVertex {
+                                pos: [pos[0] - origin[0], pos[1] - origin[1]],
+                                ..*v
+                            };
+                        }
+                    },
+                    |indices, base| {
+                        for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
+                            *o = base + i;
+                        }
+                    },
+                );
+                self.push_mesh_segment(start, count, clip, target, space, region);
             }
             StoreRef::Lines(id) => {
                 let e = self.scene.lines.get(id).expect("line slot");
-                let index_start = self.mesh_index_scratch.len() as u32;
+                let index_start = self.line_index_scratch.len() as u32;
                 let base = self.line_vertex_scratch.len() as u32;
                 self.line_vertex_scratch.extend_from_slice(&e.vertices);
-                self.mesh_index_scratch
+                self.line_index_scratch
                     .extend(e.indices.iter().map(|&i| base + i));
-                let count = self.mesh_index_scratch.len() as u32 - index_start;
+                let count = self.line_index_scratch.len() as u32 - index_start;
                 // The pass's origin moves the positions as the place does.
                 let place = e.mapping().then(MeshPlace {
                     scale: [1.0, 1.0],
@@ -4848,9 +4872,9 @@ impl Renderer {
             self.color_transform_pool.bytes(),
             self.advanced_blend_pool.bytes(),
             self.material_pool.bytes(),
-            self.mesh_vertex_pool.bytes(),
+            self.meshes.bytes(),
             self.line_vertex_pool.bytes(),
-            self.mesh_index_pool.bytes(),
+            self.line_index_pool.bytes(),
         ];
         let programs = self.programs.buffer_bytes();
         let transient = self.transient.stats();
@@ -5021,6 +5045,11 @@ impl Renderer {
     /// them.
     pub(crate) fn draws_snapshot(&self) -> &[Segment] {
         &self.draws
+    }
+
+    /// Where the paths' and meshes' vertices and indices lie resident.
+    pub(crate) fn resident_meshes(&self) -> &ResidentMeshes {
+        &self.meshes
     }
 
     /// The retained scene, for the cold-path primitive introspection surface
@@ -5232,6 +5261,12 @@ impl Renderer {
     /// answer.
     fn merge_or_push(&mut self, segment: Segment) {
         let joined = self.segments.last().is_some_and(|prev| {
+            // Segments join only over consecutive instances or indices: a path
+            // or mesh draws from where it lies resident, which need not follow
+            // the last.
+            if segment.kind == SegmentKind::Mesh && prev.start + prev.count != segment.start {
+                return false;
+            }
             if prev.kind == segment.kind && prev.target == segment.target {
                 let joined = segment.kind.family().mergeable()
                     && prev.clip == segment.clip
@@ -5501,19 +5536,6 @@ impl Renderer {
         match self.layer_stack.last() {
             Some(entry) => entry.fold_opacity,
             None => 1.0,
-        }
-    }
-
-    /// Translate the mesh vertices staged since `vertex_start` by `-origin`, so
-    /// geometry drawn into an offscreen pass has the layer's top-left at the
-    /// texture origin. A no-op for the main pass (origin is zero).
-    fn translate_vertices(&mut self, vertex_start: usize, origin: [f32; 2]) {
-        if origin == [0.0, 0.0] {
-            return;
-        }
-        for v in &mut self.mesh_vertex_scratch[vertex_start..] {
-            v.pos[0] -= origin[0];
-            v.pos[1] -= origin[1];
         }
     }
 
@@ -6783,19 +6805,19 @@ impl Renderer {
             },
             SegmentKind::Mesh => {
                 let vertex_buffer = self
-                    .mesh_vertex_pool
-                    .buffer()
-                    .expect("mesh vertex pool buffer exists when a mesh segment references it");
+                    .meshes
+                    .vertex_buffer()
+                    .expect("mesh vertex buffer exists when a mesh segment references it");
                 DrawCommand {
                     pipeline: self.mesh_pipeline,
                     bind_group: None,
                     geometry: Geometry::IndexedMesh {
                         vertex_buffer,
-                        index_buffer: self.mesh_index_pool.buffer().expect(
-                            "mesh index pool buffer exists when a mesh segment references it",
+                        index_buffer: self.meshes.index_buffer().expect(
+                            "mesh index buffer exists when a mesh segment references it",
                         ),
-                        // Path/Mesh indices are rebased into the shared 32-bit
-                        // index ring, so the frame draw is always U32. Native
+                        // Path/Mesh indices are rebased into the resident 32-bit
+                        // index buffer, so the frame draw is always U32. Native
                         // 16-bit index buffers live on the static geometry store,
                         // which selects its own width.
                         index_format: IndexFormat::U32,
@@ -6821,8 +6843,8 @@ impl Renderer {
                     bind_group: None,
                     geometry: Geometry::IndexedMesh {
                         vertex_buffer,
-                        index_buffer: self.mesh_index_pool.buffer().expect(
-                            "mesh index pool buffer exists when a line segment references it",
+                        index_buffer: self.line_index_pool.buffer().expect(
+                            "line index pool buffer exists when a line segment references it",
                         ),
                         index_format: IndexFormat::U32,
                         index_offset: seg.start,

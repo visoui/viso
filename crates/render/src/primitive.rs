@@ -3543,6 +3543,23 @@ impl IndexBuffer {
         }
     }
 
+    /// Write every index plus `base` over `out`, which holds as many, as
+    /// `u32`, regardless of the stored width.
+    pub fn write_offset(&self, out: &mut [u32], base: u32) {
+        match self {
+            IndexBuffer::U16(v) => {
+                for (o, &i) in out.iter_mut().zip(v) {
+                    *o = base + i as u32;
+                }
+            }
+            IndexBuffer::U32(v) => {
+                for (o, &i) in out.iter_mut().zip(v) {
+                    *o = base + i;
+                }
+            }
+        }
+    }
+
     /// Iterate the indices as `u32` regardless of the stored width.
     pub fn iter_u32(&self) -> impl Iterator<Item = u32> + '_ {
         // Two concrete iterators unified into one enum so callers get a single

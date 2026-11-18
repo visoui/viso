@@ -1397,6 +1397,9 @@ pub struct PathEntry {
     /// The full source outline, retained so the next frame's diff can classify a
     /// change as geometry / transform-only / paint-only.
     pub path: Path,
+    /// Which tessellation `geometry` is: a new one, never an earlier one's,
+    /// each time the store builds it.
+    pub revision: u64,
 }
 
 /// Dense store of vector paths with an in-line retessellation cache. A
@@ -1419,6 +1422,8 @@ pub struct VectorPathStore {
     /// Geometries an entry let go of, whose buffers the next tessellation
     /// made ahead fills.
     spare: Vec<PathGeometry>,
+    /// The revision the next tessellation takes.
+    revisions: u64,
 }
 
 /// `dst` made `src`, keeping its command buffer.
@@ -1614,9 +1619,11 @@ impl VectorPathStore {
                 };
                 let mut geometry = std::mem::take(&mut self.entries[index].geometry);
                 self.geometry(path, geom_key, &mut geometry);
+                self.revisions += 1;
                 let entry = &mut self.entries[index];
                 entry.geom_key = geom_key;
                 entry.geometry = geometry;
+                entry.revision = self.revisions;
                 entry.paint = PathPaint::from_path(path);
                 entry.xform = PathTransform::IDENTITY;
                 copy_path(&mut entry.path, path);
@@ -1661,12 +1668,14 @@ impl VectorPathStore {
             };
             let mut geometry = self.spare.pop().unwrap_or_default();
             self.geometry(path, geom_key, &mut geometry);
+            self.revisions += 1;
             self.entries.push(PathEntry {
                 geom_key,
                 geometry,
                 paint: PathPaint::from_path(path),
                 xform: PathTransform::IDENTITY,
                 path: path.clone(),
+                revision: self.revisions,
             });
             DirtyPlanes::APPENDED
         };
@@ -1753,6 +1762,9 @@ pub struct MeshEntry {
     pub indices: Arc<[u32]>,
     /// Where the vertices' positions go.
     pub place: crate::primitive::MeshPlace,
+    /// Which buffers the entry holds: a new revision, never an earlier one's,
+    /// each time it takes others.
+    pub revision: u64,
 }
 
 /// Dense store of caller-supplied meshes. Entries persist across frames.
@@ -1760,6 +1772,8 @@ pub struct MeshEntry {
 pub struct MeshStore {
     entries: Vec<MeshEntry>,
     cursor: usize,
+    /// The revision the next buffers taken take.
+    revisions: u64,
 }
 
 impl MeshStore {
@@ -1805,10 +1819,17 @@ impl MeshStore {
                 }
             }
             if geometry || paint || !same {
+                let revision = if same {
+                    prev.revision
+                } else {
+                    self.revisions += 1;
+                    self.revisions
+                };
                 self.entries[index] = MeshEntry {
                     vertices: Arc::clone(&mesh.vertices),
                     indices: Arc::clone(&mesh.indices),
                     place: mesh.place,
+                    revision,
                 };
             }
             DirtyPlanes {
@@ -1819,10 +1840,12 @@ impl MeshStore {
                 appended: false,
             }
         } else {
+            self.revisions += 1;
             self.entries.push(MeshEntry {
                 vertices: Arc::clone(&mesh.vertices),
                 indices: Arc::clone(&mesh.indices),
                 place: mesh.place,
+                revision: self.revisions,
             });
             DirtyPlanes::APPENDED
         };
