@@ -15,9 +15,34 @@ use super::DocumentStyle;
 pub(super) struct Inline {
     pub text: String,
     pub spans: Vec<TextSpan>,
+    /// The formulas in it, in order, each at its placeholder.
+    pub math: Vec<InlineMath>,
 }
 
+/// A formula in a run of text: the byte of the text its placeholder
+/// [`MATH_MARK`] starts at, its source, and whether it was displayed.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct InlineMath {
+    pub at: usize,
+    pub source: String,
+    pub display: bool,
+}
+
+/// What stands in a run's text for a formula until it is typeset.
+pub(super) const MATH_MARK: char = '\u{fffc}';
+
 impl Inline {
+    /// A formula, in place of its source, in `style`.
+    fn push_math(&mut self, source: &str, display: bool, style: &SpanStyle) {
+        let at = self.text.len();
+        self.push(MATH_MARK.encode_utf8(&mut [0; 4]), style);
+        self.math.push(InlineMath {
+            at,
+            source: source.trim().to_owned(),
+            display,
+        });
+    }
+
     fn push(&mut self, piece: &str, style: &SpanStyle) {
         if piece.is_empty() {
             return;
@@ -53,6 +78,25 @@ impl Inline {
             });
         }
         self
+    }
+
+    /// The run with the space at both its ends cut, as a paragraph's text
+    /// beside a displayed formula has.
+    fn trimmed_both(self) -> Self {
+        let mut run = self.trimmed();
+        let cut = run.text.len() - run.text.trim_start().len();
+        if cut > 0 {
+            run.text.drain(..cut);
+            run.spans.retain_mut(|s| {
+                s.range.start = s.range.start.saturating_sub(cut);
+                s.range.end = s.range.end.saturating_sub(cut);
+                s.range.start < s.range.end
+            });
+            for math in &mut run.math {
+                math.at = math.at.saturating_sub(cut);
+            }
+        }
+        run
     }
 }
 
@@ -123,6 +167,11 @@ pub(super) enum Block {
     },
     Rule,
     Picture(Picture),
+    /// A formula displayed on a line of its own.
+    Math(String),
+    /// A paragraph broken by displayed formulas: its text and formulas in
+    /// order.
+    Parts(Vec<Block>),
     Footnote {
         label: String,
         blocks: Vec<Block>,
@@ -203,6 +252,8 @@ enum Run {
 struct Open {
     run: Run,
     text: Inline,
+    /// A paragraph's text and formulas before a displayed formula broke it.
+    parts: Vec<Block>,
     /// The pictures in it, and whether it holds anything else: a paragraph
     /// of pictures alone shows them.
     pictures: Vec<Picture>,
@@ -348,11 +399,8 @@ impl<'a> Fold<'a> {
                 self.text(&code);
                 self.marks.code -= 1;
             }
-            Event::InlineMath(math) | Event::DisplayMath(math) => {
-                self.marks.code += 1;
-                self.text(&math);
-                self.marks.code -= 1;
-            }
+            Event::InlineMath(math) => self.math(&math, false),
+            Event::DisplayMath(math) => self.math(&math, true),
             Event::InlineHtml(html) => self.inline_html(&html),
             Event::Html(_) => {}
             Event::FootnoteReference(label) => {
@@ -558,6 +606,7 @@ impl<'a> Fold<'a> {
         self.open = Some(Open {
             run,
             text: Inline::default(),
+            parts: Vec::new(),
             pictures: Vec::new(),
             words: false,
         });
@@ -580,6 +629,28 @@ impl<'a> Fold<'a> {
         }
         open.words |= !text.trim().is_empty();
         open.text.push(text, &style);
+    }
+
+    /// A formula: inline in the open run, or displayed. A displayed one
+    /// breaks a paragraph's text to stand on its own line; in a heading or
+    /// a table's cell it stays in the text, set as displayed.
+    fn math(&mut self, source: &str, display: bool) {
+        let style = self.marks.style(self.look);
+        let open = self.opened();
+        if open.run == Run::Code {
+            open.text.text.push_str(source);
+            return;
+        }
+        if display && matches!(open.run, Run::Paragraph | Run::Implicit) {
+            let text = std::mem::take(&mut open.text);
+            if std::mem::take(&mut open.words) {
+                open.parts.push(Block::Paragraph(text.trimmed_both()));
+            }
+            open.parts.push(Block::Math(source.trim().to_owned()));
+            return;
+        }
+        open.words = true;
+        open.text.push_math(source, display, &style);
     }
 
     /// An inline tag of Markdown's: the line break, and the styles the
@@ -636,6 +707,16 @@ impl<'a> Fold<'a> {
             return;
         };
         match open.run {
+            Run::Paragraph | Run::Implicit if !open.parts.is_empty() => {
+                let mut parts = open.parts;
+                if open.words {
+                    parts.push(Block::Paragraph(open.text.trimmed_both()));
+                }
+                match parts.len() {
+                    1 => self.emit(parts.pop().expect("one part")),
+                    _ => self.emit(Block::Parts(parts)),
+                }
+            }
             Run::Paragraph | Run::Implicit => {
                 if !open.words && !open.pictures.is_empty() {
                     for picture in open.pictures {

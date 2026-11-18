@@ -10,8 +10,8 @@ use viso_ui::{
     Semantics, Sizing, SpanStyle, TextAlign, TextRequest, TextSpan, TextStyle, TrackSizing,
 };
 
-use super::blocks::{Alert, Block, Column, Inline, Item, Picture, Task};
-use super::{DocumentStyle, Pictures};
+use super::blocks::{Alert, Block, Column, Inline, Item, MATH_MARK, Picture, Task};
+use super::{DocumentStyle, MathTypesetter, Pictures, TypesetMath};
 use crate::{image_asset, label};
 
 /// What a task box runs when it is toggled.
@@ -22,6 +22,8 @@ pub(super) struct Env<'a> {
     pub look: &'a DocumentStyle,
     pub selectable: bool,
     pub pictures: Option<&'a Pictures>,
+    /// What sets its formulas; `None` shows them as their source.
+    pub math: Option<&'a dyn MathTypesetter>,
     /// What a task box runs when toggled; `None` leaves the boxes read-only.
     pub toggle: Option<&'a Toggle>,
     /// The task boxes built, in source order.
@@ -102,8 +104,9 @@ impl Env<'_> {
 
     /// A run of text `size` big, wrapping to its box.
     fn text(&self, cx: &mut BuildCx<'_>, text: &Inline, size: f32) -> Handle {
-        let mut text = label(text.text.clone())
-            .with_spans(text.spans.clone())
+        let (shown, spans, spoken) = self.typeset(text, size);
+        let mut text = label(shown)
+            .with_spans(spans)
             .font_size(size)
             .color(self.color)
             .line_height(size * self.look.line_height)
@@ -112,7 +115,157 @@ impl Env<'_> {
         if self.selectable {
             text = text.selectable();
         }
-        text.build_node(cx)
+        let node = text.build_node(cx);
+        if let Some(spoken) = spoken {
+            cx.semantics(node, Semantics::role(Role::Label).with_label(spoken));
+        }
+        node
+    }
+
+    /// A formula set by the typesetter, `size` big.
+    fn set_math(&self, source: &str, display: bool, size: f32) -> Option<TypesetMath> {
+        self.math?.typeset(source, display, size, self.color)
+    }
+
+    /// `text` with its formulas in it: each placeholder a box drawing its
+    /// formula, or the formula's source in code where none is set; and,
+    /// when it holds formulas, the text as read aloud, each formula as it
+    /// is spoken.
+    fn typeset(&self, text: &Inline, size: f32) -> (String, Vec<TextSpan>, Option<String>) {
+        if text.math.is_empty() {
+            return (text.text.clone(), text.spans.clone(), None);
+        }
+        let mark = MATH_MARK.len_utf8();
+        let mut shown = String::with_capacity(text.text.len());
+        let mut spoken = String::with_capacity(text.text.len());
+        // Each formula's place in the old text and the new, its new
+        // length, and the style it is drawn in beyond its span's.
+        let mut moved: Vec<(usize, usize, usize, SpanStyle)> = Vec::with_capacity(text.math.len());
+        let mut from = 0;
+        for math in &text.math {
+            let at = math.at.min(text.text.len());
+            shown.push_str(&text.text[from..at]);
+            spoken.push_str(&text.text[from..at]);
+            let new_at = shown.len();
+            match self.set_math(&math.source, math.display, size) {
+                Some(set) => {
+                    shown.push(MATH_MARK);
+                    spoken.push_str(&set.spoken);
+                    let style = SpanStyle::default().inline_box(set.inline);
+                    moved.push((at, new_at, mark, style));
+                }
+                None => {
+                    shown.push_str(&math.source);
+                    spoken.push_str(&math.source);
+                    let style = SpanStyle::default()
+                        .monospace()
+                        .scale(self.look.code_scale)
+                        .background(self.look.code_background);
+                    moved.push((at, new_at, math.source.len(), style));
+                }
+            }
+            from = (at + mark).min(text.text.len());
+        }
+        shown.push_str(&text.text[from..]);
+        spoken.push_str(&text.text[from..]);
+        let grown: Vec<(usize, isize)> = moved
+            .iter()
+            .map(|&(at, _, len, _)| (at, len as isize - mark as isize))
+            .collect();
+        let place = |old: usize| -> usize {
+            let delta: isize = grown
+                .iter()
+                .filter(|&&(at, _)| old > at)
+                .map(|&(_, d)| d)
+                .sum();
+            (old as isize + delta) as usize
+        };
+        let mut spans = Vec::with_capacity(text.spans.len() + moved.len());
+        for span in &text.spans {
+            let (start, end) = (place(span.range.start), place(span.range.end));
+            let mut cut = start;
+            for &(_, new_at, len, _) in &moved {
+                let (a, b) = (new_at, new_at + len);
+                if b <= cut || a >= end {
+                    continue;
+                }
+                if a > cut {
+                    spans.push(TextSpan {
+                        range: cut..a,
+                        style: span.style.clone(),
+                    });
+                }
+                cut = b;
+            }
+            if cut < end {
+                spans.push(TextSpan {
+                    range: cut..end,
+                    style: span.style.clone(),
+                });
+            }
+        }
+        for (_, new_at, len, style) in moved {
+            let range = new_at..new_at + len;
+            // The formula keeps what the text around it does: a link.
+            let around = text
+                .spans
+                .iter()
+                .find(|s| place(s.range.start) <= range.start && place(s.range.end) >= range.end);
+            let mut style = SpanStyle {
+                link: around.and_then(|s| s.style.link.clone()),
+                color: around.and_then(|s| s.style.color),
+                ..style
+            };
+            if style.link.is_some() && style.inline_box.is_none() {
+                style.underline = true;
+            }
+            spans.push(TextSpan { range, style });
+        }
+        spans.sort_by_key(|s| s.range.start);
+        (shown, spans, Some(spoken))
+    }
+
+    /// A formula displayed on its own line, centered; one wider than the
+    /// document scrolls sideways.
+    fn display_math(&mut self, cx: &mut BuildCx<'_>, source: &str) -> NodeId {
+        let Some(set) = self.set_math(source, true, self.look.font_size) else {
+            return self.code(cx, source);
+        };
+        let inline = set.inline;
+        let size = Sizing::fixed(inline.width, inline.ascent + inline.descent);
+        let gap = self.em(0.25);
+        let node = cx.flex(
+            FlexStyle {
+                axis: Axis::Row,
+                justify: Justify::Center,
+                padding: Inset {
+                    top: gap,
+                    bottom: gap,
+                    ..Inset::all(0.0)
+                },
+                size: FILL_FIT,
+                ..FlexStyle::default()
+            },
+            |cx| {
+                // As wide as the formula, or the room there is, scrolled.
+                cx.scroll(
+                    ScrollStyle {
+                        axis: Axis::Row,
+                        size: Sizing {
+                            width: Length::Fit,
+                            height: Length::Fit,
+                        },
+                        style: BoxStyle::NONE,
+                        ..Default::default()
+                    },
+                    |cx| {
+                        let formula = cx.drawing(size, inline.drawing);
+                        cx.semantics(formula, Semantics::role(Role::Label).with_label(set.spoken));
+                    },
+                );
+            },
+        );
+        node.id()
     }
 
     /// Build `block` as one node and return it.
@@ -142,6 +295,11 @@ impl Env<'_> {
                 })
                 .id(),
             Block::Picture(picture) => self.picture(cx, picture),
+            Block::Math(source) => self.display_math(cx, source),
+            Block::Parts(parts) => {
+                let gap = self.em(self.look.block_gap);
+                self.blocks(cx, parts, gap).id()
+            }
             Block::Footnote {
                 label: name,
                 blocks,
@@ -532,6 +690,7 @@ impl Env<'_> {
                     range: 0..alt.len(),
                     style: SpanStyle::default().italic(),
                 }],
+                math: Vec::new(),
             };
             let ink = std::mem::replace(&mut self.color, ink);
             let node = self.text(cx, &text, self.look.font_size);

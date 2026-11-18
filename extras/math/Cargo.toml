@@ -1,0 +1,28 @@
+[package]
+name = "viso-latex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+include = ["src/**", "fonts/**", "tests/**", "Cargo.toml"]
+
+# LaTeX math: a parser, a TeX layout driven by an OpenType MATH font, and
+# the formulas drawn as retained drawings, alone or inline in a text.
+# Optional, outside the default widget set.
+[dependencies]
+viso-render = { workspace = true }
+viso-ui = { workspace = true }
+viso-widgets = { workspace = true }
+ttf-parser = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[features]
+default = ["font"]
+# New Computer Modern Math built in (1.1 MB, parsed on first use); without
+# it the app hands a MATH font of its own to `MathFont::new`.
+font = []
+
+[lints]
+workspace = true

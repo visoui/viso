@@ -195,6 +195,17 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso"],
             },
         ),
+        // LaTeX math is an optional extra over the widgets: formulas drawn
+        // as the UI's retained drawings, alone or as a text's inline boxes,
+        // and a document's typesetter. Its tests drive the facade headless.
+        (
+            "viso-latex",
+            Allowed {
+                dir: "extras/math",
+                deps: &["viso-ui", "viso-widgets", "viso-render"],
+                dev: &["viso"],
+            },
+        ),
         // The map view is an optional extra over the widgets: retained
         // drawings and transform roots of the UI, meshes of the renderer,
         // labels shaped by the text runtime, the services' replies for

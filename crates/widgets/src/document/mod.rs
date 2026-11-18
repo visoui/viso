@@ -6,7 +6,10 @@
 //! quotes and GitHub alerts, ordered, bullet and task lists, fenced and
 //! indented code, tables with their column alignment, rules, footnotes,
 //! pictures and the inline HTML the GitHub sanitizer keeps (`<br>`, `<sub>`,
-//! `<sup>`, `<kbd>`, `<mark>` and the styles); block HTML shows nothing.
+//! `<sup>`, `<kbd>`, `<mark>` and the styles), and math: `$…$` in the text,
+//! `$$…$$` on a line of its own, typeset by the [`MathTypesetter`] the
+//! document is given ([`math`](Document::math)) and shown as its source in
+//! code without one; block HTML shows nothing.
 //! [`html`] reads a safe subset of HTML into the same blocks: `p`, `h1`–`h6`,
 //! the inline styles, `a`, `ul`/`ol`/`li`, `blockquote`, `pre`/`code`,
 //! `br`, `hr`, `img` and tables; it runs no script and loads nothing, and
@@ -47,8 +50,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use viso_ui::{
-    Asset, BuildCx, CheckMark, CheckShape, Component, DirtyClass, EventCx, NodeId, NodeStore, Rgba,
-    SemanticState, Sizing, StateId, StateValue, StateWriter, StructureCx,
+    Asset, BuildCx, CheckMark, CheckShape, Component, DirtyClass, EventCx, InlineBox, NodeId,
+    NodeStore, Rgba, SemanticState, Sizing, StateId, StateValue, StateWriter, StructureCx,
 };
 
 use blocks::{Parsed, Task, Top};
@@ -141,6 +144,31 @@ impl Default for DocumentStyle {
 
 /// What finds a picture's pixels from where it is.
 pub(crate) type Pictures = dyn Fn(&str) -> Option<Asset>;
+
+/// What typesets a document's math. The widgets draw no formula of their
+/// own; a math extra implements this and is handed to
+/// [`Document::math`].
+pub trait MathTypesetter {
+    /// `source`, LaTeX math without its dollars, set `font_size` dp big in
+    /// `color`: displayed, as `$$…$$` is, or inline, as `$…$` is. `None`
+    /// shows the source as code.
+    fn typeset(
+        &self,
+        source: &str,
+        display: bool,
+        font_size: f32,
+        color: Rgba,
+    ) -> Option<TypesetMath>;
+}
+
+/// A formula a [`MathTypesetter`] set: the box it draws in, sitting on the
+/// baseline of the text it is in, and what assistive technology reads for
+/// it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypesetMath {
+    pub inline: InlineBox,
+    pub spoken: String,
+}
 
 type LinkHandler = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, &str)>>;
 type TaskHandler = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, usize, bool)>>;
@@ -253,6 +281,7 @@ pub struct Document {
     on_link: Option<LinkHandler>,
     on_task: Option<TaskHandler>,
     pictures: Option<Rc<Pictures>>,
+    math: Option<Rc<dyn MathTypesetter>>,
 }
 
 /// Construct a [`Document`] of Markdown `source`: a text, or a
@@ -277,6 +306,7 @@ impl Document {
             on_link: None,
             on_task: None,
             pictures: None,
+            math: None,
         }
     }
 
@@ -335,6 +365,13 @@ impl Document {
         self.pictures = Some(Rc::new(resolve));
         self
     }
+
+    /// Typeset its math with `typesetter`: `$…$` in the text, `$$…$$` on a
+    /// line of its own. Without one a formula shows as its source in code.
+    pub fn math(mut self, typesetter: impl MathTypesetter + 'static) -> Self {
+        self.math = Some(Rc::new(typesetter));
+        self
+    }
 }
 
 /// One shown document: what it builds with and the blocks it shows.
@@ -344,6 +381,7 @@ struct Shown {
     style: DocumentStyle,
     selectable: bool,
     pictures: Option<Rc<Pictures>>,
+    math: Option<Rc<dyn MathTypesetter>>,
     on_task: Option<TaskHandler>,
     doc: RefCell<Doc>,
 }
@@ -407,6 +445,7 @@ impl Component for Document {
             style: self.style,
             selectable: self.selectable,
             pictures: self.pictures.clone(),
+            math: self.math.clone(),
             on_task: self.on_task.clone(),
             doc: RefCell::new(Doc::default()),
         });
@@ -475,6 +514,7 @@ impl Shown {
             look: &self.style,
             selectable: self.selectable,
             pictures: self.pictures.as_deref(),
+            math: self.math.as_deref(),
             toggle,
             tasks: Vec::new(),
             color: self.style.color,

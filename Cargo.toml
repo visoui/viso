@@ -33,6 +33,7 @@ members = [
     "crates/lsp",
     "crates/services",
     "extras/charts",
+    "extras/math",
     "extras/map",
     "extras/code-editor",
     "extras/game/sim",
@@ -121,6 +122,7 @@ viso-ui = { path = "crates/ui", version = "0.0.0" }
 viso-ui-macros = { path = "crates/ui-macros", version = "0.0.0" }
 viso-widgets = { path = "crates/widgets", version = "0.0.0" }
 viso-charts = { path = "extras/charts", version = "0.0.0" }
+viso-latex = { path = "extras/math", version = "0.0.0" }
 viso-map = { path = "extras/map", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
 viso-game = { path = "extras/game/sim", version = "0.0.0" }

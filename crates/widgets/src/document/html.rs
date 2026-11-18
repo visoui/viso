@@ -791,7 +791,7 @@ mod tests {
     fn plain(text: &str) -> Inline {
         Inline {
             text: text.into(),
-            spans: Vec::new(),
+            ..Inline::default()
         }
     }
 
@@ -919,6 +919,7 @@ mod tests {
                     range: 6..9,
                     style: viso_ui::SpanStyle::default().bold(),
                 }],
+                math: Vec::new(),
             })]
         );
         assert_eq!(blocks("<p>Hi</p><blockqu"), [Block::Paragraph(plain("Hi"))]);

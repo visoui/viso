@@ -86,6 +86,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("extras/game/view/src/session.rs", "AUDIO"),
     ("extras/game/view/src/threaded.rs", "EXECUTOR"),
     ("extras/map/src/load.rs", "SCRATCH"),
+    ("extras/math/src/typeset.rs", "KEPT_BOXES"),
     ("extras/map/src/view/mod.rs", "AROUND"),
 ];
 

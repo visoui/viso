@@ -10,7 +10,8 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_FOOTNOTES)
-    .union(Options::ENABLE_GFM);
+    .union(Options::ENABLE_GFM)
+    .union(Options::ENABLE_MATH);
 
 /// Parse `src`, which starts at byte `base` of the document. The link
 /// reference definitions reach every block, so the parse names them.
@@ -49,7 +50,7 @@ mod tests {
     fn plain(text: &str) -> Inline {
         Inline {
             text: text.into(),
-            spans: Vec::new(),
+            ..Inline::default()
         }
     }
 
@@ -157,6 +158,52 @@ mod tests {
         };
         assert_eq!(text.text, "see a cat here");
         assert_eq!(blocks("<div>\nhidden\n</div>\n\n***"), [Block::Rule]);
+    }
+
+    #[test]
+    fn math_stands_in_its_text_or_breaks_its_paragraph() {
+        use crate::document::blocks::{InlineMath, MATH_MARK};
+        let [Block::Paragraph(text)] = &blocks(r"Euler: $e^{i\pi} + 1 = 0$ holds.")[..] else {
+            panic!("one paragraph");
+        };
+        assert_eq!(text.text, format!("Euler: {MATH_MARK} holds."));
+        assert_eq!(
+            text.math,
+            [InlineMath {
+                at: "Euler: ".len(),
+                source: r"e^{i\pi} + 1 = 0".into(),
+                display: false,
+            }]
+        );
+        assert_eq!(
+            blocks("One.\n\n$$\n\\sum_k k\n$$\n\nTwo."),
+            [
+                Block::Paragraph(plain("One.")),
+                Block::Math(r"\sum_k k".into()),
+                Block::Paragraph(plain("Two.")),
+            ]
+        );
+        assert_eq!(
+            blocks("so $$x^2$$ and"),
+            [Block::Parts(vec![
+                Block::Paragraph(plain("so")),
+                Block::Math("x^2".into()),
+                Block::Paragraph(plain("and")),
+            ])]
+        );
+        assert_eq!(blocks("$$x$$"), [Block::Math("x".into())]);
+        // In a heading a displayed formula stays in the text.
+        let [Block::Heading { text, .. }] = &blocks("# Sum $$k$$")[..] else {
+            panic!("a heading");
+        };
+        assert_eq!(text.math.len(), 1);
+        assert!(text.math[0].display);
+        // In code it is only text.
+        let [Block::Paragraph(code)] = &blocks("`$x$`")[..] else {
+            panic!("a paragraph");
+        };
+        assert!(code.math.is_empty());
+        assert_eq!(code.text, "$x$");
     }
 
     #[test]

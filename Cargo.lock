@@ -3495,6 +3495,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-latex"
+version = "0.0.0"
+dependencies = [
+ "ttf-parser",
+ "viso",
+ "viso-render",
+ "viso-ui",
+ "viso-widgets",
+]
+
+[[package]]
 name = "viso-lexer"
 version = "0.0.0"
 dependencies = [

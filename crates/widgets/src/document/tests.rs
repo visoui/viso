@@ -260,3 +260,93 @@ fn a_table_is_a_table_of_header_and_body_cells() {
         ]
     );
 }
+
+/// Sets each formula as a box a tenth of an em per byte of its source,
+/// read as `formula` and its source.
+struct Boxes;
+
+impl MathTypesetter for Boxes {
+    fn typeset(
+        &self,
+        source: &str,
+        display: bool,
+        font_size: f32,
+        _color: Rgba,
+    ) -> Option<TypesetMath> {
+        let width = source.len() as f32 * font_size * 0.1;
+        let (ascent, descent) = if display { (20.0, 10.0) } else { (10.0, 4.0) };
+        Some(TypesetMath {
+            inline: InlineBox {
+                width,
+                ascent,
+                descent,
+                drawing: viso_ui::Drawing::new(
+                    Vec::new(),
+                    viso_ui::Vec2::new(width, ascent + descent),
+                ),
+            },
+            spoken: format!("formula {source}"),
+        })
+    }
+}
+
+#[test]
+fn inline_math_is_a_box_in_its_text_read_as_words() {
+    let mut rx = Reactive::new();
+    let root = rx.build(markdown("so **$x^2$** is").math(Boxes));
+    let block = rx.blocks(root)[0];
+    let request = rx.store.text_request(block).unwrap();
+    assert_eq!(request.text, "so \u{fffc} is");
+    let boxed: Vec<_> = request
+        .spans
+        .iter()
+        .filter(|s| s.style.inline_box.is_some())
+        .collect();
+    assert_eq!(boxed.len(), 1);
+    assert_eq!(&request.text[boxed[0].range.clone()], "\u{fffc}");
+    let inline = boxed[0].style.inline_box.as_ref().unwrap();
+    let size = DocumentStyle::default().font_size;
+    assert!((inline.width - 3.0 * size * 0.1).abs() < 1e-3);
+    // The bold around it does not cover the box.
+    assert!(
+        request
+            .spans
+            .iter()
+            .filter(|s| s.style.inline_box.is_none())
+            .all(|s| s.range.end <= boxed[0].range.start || s.range.start >= boxed[0].range.end)
+    );
+    let semantics = rx.store.semantics(block).unwrap();
+    assert_eq!(semantics.label.as_deref(), Some("so formula x^2 is"));
+}
+
+#[test]
+fn math_without_a_typesetter_shows_its_source_in_code() {
+    let mut rx = Reactive::new();
+    let root = rx.build(markdown("so $x^2$ is\n\n$$y$$"));
+    let blocks = rx.blocks(root);
+    let request = rx.store.text_request(blocks[0]).unwrap();
+    assert_eq!(request.text, "so x^2 is");
+    let span = &request.spans[0];
+    assert_eq!(&request.text[span.range.clone()], "x^2");
+    assert!(span.style.inline_box.is_none());
+    assert!(span.style.background.is_some());
+    assert_eq!(blocks.len(), 2, "the displayed one is a code block");
+}
+
+#[test]
+fn display_math_is_a_drawing_of_its_own_read_as_words() {
+    let mut rx = Reactive::new();
+    let root = rx.build(markdown("One.\n\n$$\\sum_k k$$\n\nTwo.").math(Boxes));
+    let blocks = rx.blocks(root);
+    assert_eq!(blocks.len(), 3);
+    let mut stack = vec![blocks[1]];
+    let mut spoken = None;
+    while let Some(node) = stack.pop() {
+        if let Some(label) = rx.store.semantics(node).and_then(|s| s.label.clone()) {
+            spoken = Some(label);
+        }
+        stack.extend(rx.store.arena().children(node));
+    }
+    assert_eq!(spoken.as_deref(), Some("formula \\sum_k k"));
+    assert_eq!(rx.text(blocks[2]), "Two.");
+}
