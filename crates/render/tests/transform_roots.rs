@@ -480,3 +480,121 @@ fn a_layer_of_its_own_in_a_turned_root_fills_and_keeps_to_the_clip_around_it() {
         assert!(!red(&frame, x, y), "kept out of ({x}, {y})");
     }
 }
+
+#[test]
+fn a_translucent_layer_holds_a_root_zoomed_inside_its_turned_root() {
+    use viso_render::{Mesh, MeshVertex};
+    // A 10-point red square in a root that zooms it twice over, inside a
+    // half-opaque layer, inside a root zoomed 1.8 times and shifted: the
+    // layer holds all of the square, as large as it draws without the
+    // layer.
+    let square = |alpha: f32| {
+        let c = [1.0, 0.0, 0.0, alpha];
+        let v = |x: f32, y: f32| MeshVertex::new([x, y], c, 1.0);
+        Primitive::Mesh(Mesh::new(
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)],
+            vec![0, 1, 2, 0, 2, 3],
+        ))
+    };
+    let outer = Affine2 {
+        a: 1.8,
+        b: 0.0,
+        c: 0.0,
+        d: 1.8,
+        e: 10.0,
+        f: 6.0,
+    };
+    let inner = Affine2 {
+        a: 2.0,
+        b: 0.0,
+        c: 0.0,
+        d: 2.0,
+        e: 0.0,
+        f: 0.0,
+    }
+    .then(&outer);
+    let frame = |layered: bool| {
+        let (mut gpu, surface, mut r) = renderer();
+        let mut s = vec![Primitive::Transform(TransformSlot(0))];
+        if layered {
+            s.push(Primitive::Layer(LayerClip {
+                clip: rect(0.0, 0.0, 20.0, 20.0),
+                opacity: 0.5,
+                blur_sigma: 0.0,
+                backdrop_sigma: 0.0,
+            }));
+        }
+        s.push(Primitive::Transform(TransformSlot(1)));
+        s.push(square(if layered { 1.0 } else { 0.5 }));
+        s.push(Primitive::TransformEnd);
+        if layered {
+            s.push(Primitive::LayerEnd);
+        }
+        s.push(Primitive::TransformEnd);
+        r.upload_with_transforms(&mut gpu, &s, &[outer, inner]);
+        draw(&mut gpu, surface, &mut r)
+    };
+    let (plain, layered) = (frame(false), frame(true));
+    let reds = |f: &[u8]| (0..W * H).filter(|i| f[(i * 4 + 2) as usize] > 50).count();
+    // 36 points across, from 10 to 46 and from 6 to 42.
+    assert!(reds(&plain) >= 34 * 34, "{}", reds(&plain));
+    assert_eq!(reds(&layered), reds(&plain));
+    for (x, y) in [(12, 8), (44, 8), (12, 40), (44, 40)] {
+        let i = ((y * W + x) * 4 + 2) as usize;
+        assert!(
+            (i32::from(layered[i]) - i32::from(plain[i])).abs() <= 2,
+            "({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn a_translucent_layer_draws_quads_of_a_root_shifted_inside_it() {
+    use viso_render::{MeshPlace, QuadBatch};
+    // A batch of one disc, placed small and far off, in a root that zooms
+    // it twice over and shifts it back on screen, inside a half-opaque
+    // layer: the layer draws it where it draws without the layer.
+    let inner = Affine2 {
+        a: 2.0,
+        b: 0.0,
+        c: 0.0,
+        d: 2.0,
+        e: 352.0,
+        f: 392.0,
+    };
+    let place = MeshPlace {
+        scale: [0.125, 0.125],
+        offset: [-352.0, -392.0],
+    };
+    let frame = |layered: bool| {
+        let disc = Quad {
+            rect: rect(1448.0, 1608.0, 80.0, 80.0),
+            color: Rgba::new(1.0, 0.0, 0.0, if layered { 1.0 } else { 0.5 }),
+            radius: 40.0,
+            border: Border::NONE,
+        };
+        let (mut gpu, surface, mut r) = renderer();
+        let mut s = vec![Primitive::Transform(TransformSlot(0))];
+        if layered {
+            s.push(Primitive::Layer(LayerClip {
+                clip: rect(0.0, 0.0, 64.0, 64.0),
+                opacity: 0.5,
+                blur_sigma: 0.0,
+                backdrop_sigma: 0.0,
+            }));
+        }
+        s.push(Primitive::Transform(TransformSlot(1)));
+        s.push(Primitive::Quads(QuadBatch::new(vec![disc]).placed(place)));
+        s.push(Primitive::TransformEnd);
+        if layered {
+            s.push(Primitive::LayerEnd);
+        }
+        s.push(Primitive::TransformEnd);
+        r.upload_with_transforms(&mut gpu, &s, &[Affine2::IDENTITY, inner]);
+        draw(&mut gpu, surface, &mut r)
+    };
+    let (plain, layered) = (frame(false), frame(true));
+    let reds = |f: &[u8]| (0..W * H).filter(|i| f[(i * 4 + 2) as usize] > 50).count();
+    assert!(reds(&plain) > 300, "{}", reds(&plain));
+    assert_eq!(reds(&layered), reds(&plain));
+}

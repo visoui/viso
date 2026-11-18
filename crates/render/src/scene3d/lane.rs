@@ -4545,6 +4545,7 @@ fn mesh_pipeline<B: GpuBackend>(
 
 /// A post chain for targets of `size`, blooming or not, resolving over
 /// fills or not, its groups over the frame's block `frame`.
+#[allow(clippy::too_many_arguments)]
 fn make_post<B: GpuBackend>(
     backend: &mut B,
     shared: &Shared,

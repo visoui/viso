@@ -3610,8 +3610,14 @@ impl Renderer {
             // offscreen accumulates; the composite a nested LayerEnd records
             // carries the inner pass's own paint bounds and rolls up here.
             if let Some(top) = self.layer_stack.last()
-                && let PassTarget::Offscreen(_) = top.target
+                && let PassTarget::Offscreen(pass) = top.target
             {
+                // Bounds are recorded where their own root paints; a root
+                // placed apart from the pass's (one zoomed or turned inside
+                // it) carries them into the pass's space.
+                let here = self.transforms.place(self.transforms.slot());
+                let base = self.transforms.place(self.offscreen_passes[pass].slot);
+                let into_pass = (here != base).then(|| here.then(&base.inverse()));
                 // A path, mesh or glyph run records no bounds; its retained
                 // extent stands in, as it does for damage.
                 let mut union = top.content_union;
@@ -3621,6 +3627,10 @@ impl Renderer {
                             extent.inflate(self.scene.reach(i))
                         }
                         _ => entry.bounds.paint,
+                    };
+                    let paint = match &into_pass {
+                        Some(m) if paint.has_area() => paint.transform_bounds(m),
+                        _ => paint,
                     };
                     union = union.accumulate(paint);
                 }
@@ -3853,8 +3863,17 @@ impl Renderer {
                 // mesh / glyph carry a default), not "outside the ROI"; only
                 // cull a primitive that has real bounds and misses the ROI.
                 if paint.w > 0.0 && paint.h > 0.0 {
-                    let roi = self.offscreen_passes[idx].rect;
-                    let hit = paint.intersect(roi);
+                    let pass = &self.offscreen_passes[idx];
+                    // The bounds lie where the child's own root paints; one
+                    // placed apart from the pass's carries them into its space.
+                    let here = self.transforms.place(entry.context.space.slot);
+                    let base = self.transforms.place(pass.slot);
+                    let paint = if here == base {
+                        paint
+                    } else {
+                        paint.transform_bounds(&here.then(&base.inverse()))
+                    };
+                    let hit = paint.intersect(pass.rect);
                     if hit.w <= 0.0 || hit.h <= 0.0 {
                         self.culled_this_frame += 1;
                         self.lowered.push(patch::NOT_LOWERED);
