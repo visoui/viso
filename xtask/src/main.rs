@@ -237,6 +237,18 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso", "viso-lsp"],
             },
         ),
+        // The terminal view is an optional extra over the widgets: an
+        // escape-sequence parser driving a cell grid, drawn by the UI's
+        // retained drawings and text runs. Its tests drive the facade
+        // headless.
+        (
+            "viso-terminal",
+            Allowed {
+                dir: "extras/terminal",
+                deps: &["viso-ui", "viso-widgets", "viso-render", "viso-math"],
+                dev: &["viso"],
+            },
+        ),
         // Source spans and the one diagnostic shape: a leaf the `.vs`
         // frontend and the shader compiler both report in.
         (

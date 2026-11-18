@@ -36,6 +36,7 @@ members = [
     "extras/math",
     "extras/map",
     "extras/code-editor",
+    "extras/terminal",
     "extras/game/sim",
     "extras/game/view",
     "extras/game/race",
@@ -125,6 +126,7 @@ viso-charts = { path = "extras/charts", version = "0.0.0" }
 viso-latex = { path = "extras/math", version = "0.0.0" }
 viso-map = { path = "extras/map", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
+viso-terminal = { path = "extras/terminal", version = "0.0.0" }
 viso-game = { path = "extras/game/sim", version = "0.0.0" }
 viso-game-view = { path = "extras/game/view", version = "0.0.0" }
 viso-game-race = { path = "extras/game/race", version = "0.0.0" }

@@ -1,0 +1,28 @@
+[package]
+name = "viso-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A terminal view: an escape-sequence parser (a VT100/xterm subset) driving a
+# grid of cells with scrollback, drawn a visible row at a time. Optional,
+# outside the default widget set.
+[dependencies]
+viso-render = { workspace = true }
+viso-ui = { workspace = true }
+viso-widgets = { workspace = true }
+viso-math = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = "0.7"
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true
