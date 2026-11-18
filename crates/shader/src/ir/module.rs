@@ -1884,7 +1884,10 @@ static SCENE_POST_BINDINGS: SceneBindings = SceneBindings {
         unread("unread1"),
         unread("unread2"),
         unread("unread3"),
-        unread("unread4"),
+        IrTexture {
+            name: "lut_tex",
+            sampler: 0,
+        },
         IrTexture {
             name: "second_tex",
             sampler: 1,
@@ -1898,7 +1901,7 @@ static SCENE_POST_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
     ],
-    samplers: &["unread_samp0", "linear_samp", "unread_samp2"],
+    samplers: &["lut_samp", "linear_samp", "unread_samp2"],
 };
 
 /// A scene program over vertices `attributes`.
@@ -5095,6 +5098,21 @@ if (pg.z != 1.0) {
     float l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
     rgb = float3(l) + (rgb - float3(l)) * pg.z;
 }
+// The look: the display color through the table's two slices either side
+// of its blue, mixed in.
+float lut_amount = float4(post.glow).w;
+if (lut_amount > 0.0) {
+    float n = pl.w;
+    float3 e = float3(srgb_encode(rgb.x), srgb_encode(rgb.y), srgb_encode(rgb.z));
+    float3 x = clamp(e, float3(0.0), float3(1.0)) * (n - 1.0);
+    float b0 = min(floor(x.z), n - 2.0);
+    float2 at = float2((x.x + 0.5 + b0 * n) / (n * n), (x.y + 0.5) / n);
+    float4 c0 = lut_tex.sample(lut_samp, at, gradient2d(float2(0.0), float2(0.0)));
+    float4 c1 = lut_tex.sample(lut_samp, at + float2(1.0 / n, 0.0), gradient2d(float2(0.0), float2(0.0)));
+    float3 g = c0.xyz + (c1.xyz - c0.xyz) * (x.z - b0);
+    float3 to = float3(srgb_decode(g.x), srgb_decode(g.y), srgb_decode(g.z));
+    rgb = rgb + (to - rgb) * lut_amount;
+}
 if (ps.x > 0.0) {
     float d = length((screen - centre) / centre) * 0.70710678;
     rgb = rgb * (1.0 - ps.x * smoothstep(1.0 - ps.y, 1.0, d));
@@ -5136,6 +5154,22 @@ static inline float3 tonemap(float3 c) {
 const SCENE_POST_HELPERS: &str = concat!(
     scene_tonemap!(),
     "
+// Linear light in [0, 1] as sRGB encodes it.
+static inline float srgb_encode(float v) {
+    if (v <= 0.0031308) {
+        return v * 12.92;
+    }
+    return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
+// An sRGB encoded value as linear light.
+static inline float srgb_decode(float v) {
+    if (v <= 0.04045) {
+        return v / 12.92;
+    }
+    return pow((v + 0.055) / 1.055, 2.4);
+}
+
 // The Uncharted 2 filmic shoulder and toe.
 static inline float hable(float x) {
     return (x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.5) + 0.06) - 0.06666667;

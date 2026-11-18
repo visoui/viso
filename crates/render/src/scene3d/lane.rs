@@ -41,6 +41,7 @@ use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, Mater
 use super::{
     BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
 };
+use super::{ColorLut, LutId};
 use super::{fit_view, jitter_view};
 use crate::primitive::{ImageDraw, Rect, SceneDraw, SceneSlot};
 
@@ -846,6 +847,8 @@ struct PostTargets {
     streak: Option<[TextureId; 5]>,
     /// The picture's texels across a motion blur tile this fill.
     tile: u32,
+    /// The look's table the last pass reads.
+    lut: Option<TextureId>,
     /// With TAA or a motion blur, the motion vectors.
     motion: Option<MotionTargets>,
     /// With TAA, its histories, and the steps' groups of an odd fill, which
@@ -1104,6 +1107,11 @@ pub(crate) struct SceneLane {
     materials: Vec<Option<GpuMaterial>>,
     /// Material ids free for reuse.
     free_materials: Vec<u32>,
+    /// The color lookup tables, each a strip of its blue slices and its
+    /// size, by id.
+    luts: Vec<Option<(TextureId, u32)>>,
+    /// Table ids free for reuse.
+    free_luts: Vec<u32>,
     generation: u32,
     shared: Option<Shared>,
     /// Every sampler a material samples through, made once each.
@@ -2147,6 +2155,45 @@ impl SceneLane {
             }
         }
         self.free_materials.push(id.0);
+    }
+
+    /// Upload `lut` as a strip of its blue slices side by side.
+    pub(crate) fn create_lut<B: GpuBackend>(&mut self, backend: &mut B, lut: &ColorLut) -> LutId {
+        let n = lut.size();
+        let texture = backend.create_texture(&TextureDesc {
+            width: n * n,
+            height: n,
+            format: TextureFormat::Rgba8Data,
+            render_target: false,
+            label: "scene-lut",
+        });
+        backend.write_texture(texture, 0, 0, n * n, n, &lut.strip());
+        let entry = Some((texture, n));
+        match self.free_luts.pop() {
+            Some(i) => {
+                self.luts[i as usize] = entry;
+                LutId(i)
+            }
+            None => {
+                self.luts.push(entry);
+                LutId(self.luts.len() as u32 - 1)
+            }
+        }
+    }
+
+    /// Destroy a table [`create_lut`](Self::create_lut) made, and the post
+    /// chains that read it.
+    pub(crate) fn release_lut<B: GpuBackend>(&mut self, backend: &mut B, id: LutId) {
+        let Some((texture, _)) = self.luts.get_mut(id.0 as usize).and_then(Option::take) else {
+            return;
+        };
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.post.as_ref().is_some_and(|c| c.lut == Some(texture)) {
+                release_post(backend, slot.post.take().expect("checked"));
+            }
+        }
+        backend.destroy_texture(texture);
+        self.free_luts.push(id.0);
     }
 
     /// The mesh `id` on the device: a built-in shape is generated and
@@ -3964,6 +4011,10 @@ impl SceneLane {
         slot.sky_drawn = slot.frame.sky.is_some();
         // The post chain: made for the targets' size while the frame has
         // one, its blocks written for the pixels drawn.
+        let look = post
+            .grade
+            .lut
+            .and_then(|id| self.luts.get(id.0 as usize).copied().flatten());
         if slot.post.as_ref().is_some_and(|c| {
             !post.on()
                 || c.size != size
@@ -3973,6 +4024,7 @@ impl SceneLane {
                 || c.focus.is_some() != post.focus.on()
                 || c.outlined.is_some() != post.outline.on()
                 || c.streak.is_some() != post.motion_blur.on()
+                || c.lut != look.map(|(t, _)| t)
                 || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
@@ -3996,6 +4048,7 @@ impl SceneLane {
                     post.focus.on(),
                     post.outline.on(),
                     post.motion_blur.on(),
+                    look.map(|(t, _)| t),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -4072,7 +4125,7 @@ impl SceneLane {
                     backend.write_buffer(block, 0, &outline_bytes);
                     continue;
                 }
-                let mut block_of = post::uniforms(step, &post, size, used, hdr);
+                let mut block_of = post::uniforms(step, &post, size, used, hdr, look.map(|l| l.1));
                 // A first fill starts where it meters.
                 if step.kind == StepKind::Meter && !slot.meter_prev {
                     block_of.params[0] = 1.0;
@@ -4896,6 +4949,7 @@ fn make_post<B: GpuBackend>(
     focus: bool,
     outline: bool,
     motion_blur: bool,
+    lut: Option<TextureId>,
 ) -> PostTargets {
     let (extra, steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur);
     let texture = |backend: &mut B, level: u32, format, label| {
@@ -5023,8 +5077,12 @@ fn make_post<B: GpuBackend>(
             (StepKind::DofDown | StepKind::Outline, _) => (view_depth, shared.white),
             // The last pass reads the downsample's blur in slot 4.
             (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
-            // The last pass reads the meter's texel in slot 6.
-            (StepKind::Last, _) if meter.is_some() => (resolve(METERED, h), shared.white),
+            // The last pass reads the meter's texel in slot 6 and the
+            // look's table in slot 4.
+            (StepKind::Last, _) => (
+                meter.map_or(shared.white, |_| resolve(METERED, h)),
+                lut.unwrap_or(shared.white),
+            ),
             _ => (shared.white, shared.white),
         };
         let mut bindings = vec![
@@ -5036,7 +5094,7 @@ fn make_post<B: GpuBackend>(
         // The motion target is read texel by texel, through the nearest
         // sampler in slot 0; the depth of field's downsample, through the
         // linear one.
-        let first = if step.kind == StepKind::Dof {
+        let first = if matches!(step.kind, StepKind::Dof | StepKind::Last) {
             shared.linear
         } else {
             shared.point
@@ -5094,6 +5152,7 @@ fn make_post<B: GpuBackend>(
         outlined,
         streak,
         tile: 8,
+        lut,
         motion,
         history,
         odd,

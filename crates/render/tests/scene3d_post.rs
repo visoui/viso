@@ -2,15 +2,16 @@
 //! leaves flat color alone; the bloom spreads light past what is near white;
 //! a frame without a chain draws as it did, and lets the chain go; the
 //! depth of field blurs what is out of focus alone; the motion blur
-//! streaks what moved along its motion alone.
+//! streaks what moved along its motion alone; a look's table maps each
+//! color through it.
 
 mod devices;
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, MotionBlur, Outline, Post,
-    SceneFrame, Shape, ToneCurve, instance,
+    AutoExposure, Camera, ColorLut, DepthOfField, Grade, Material, MaterialId, MotionBlur, Outline,
+    Post, SceneFrame, Shape, ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -1231,5 +1232,138 @@ fn the_motion_blur_draws_alike_on_every_device_here() {
                 "{off} pixels differ between the CPU raster and {device}, TAA {taa}"
             );
         }
+    }
+}
+
+/// A gray cube on a lighter gray, graded through `lut` by `amount`.
+fn looked(k: &mut Kit, lut: Option<viso_render::scene3d::LutId>, amount: f32) -> Vec<u8> {
+    let post = graded(Grade {
+        lut,
+        lut_amount: amount,
+        ..Grade::NONE
+    });
+    let f = lit_frame(k, post, [0.2; 3], 1.0);
+    k.draw(f)
+}
+
+#[test]
+fn a_look_maps_each_color_through_its_table() {
+    let mut k = Kit::new();
+    let plain = looked(&mut k, None, 1.0);
+    let id = k.r.create_color_lut(&mut k.gpu, &ColorLut::identity(17));
+    let same = looked(&mut k, Some(id), 1.0);
+    let worst = same
+        .iter()
+        .zip(&plain)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "an identity moves a color {worst}");
+    // A table that inverts the display color, and swaps red and blue.
+    let invert = ColorLut::from_fn(33, |c| [1.0 - c[2], 1.0 - c[1], 1.0 - c[0]]);
+    let inverted = k.r.create_color_lut(&mut k.gpu, &invert);
+    let out = looked(&mut k, Some(inverted), 1.0);
+    for (x, y) in [(48, 48), (2, 2)] {
+        let [r, g, b] = at(&plain, x, y);
+        let [r2, g2, b2] = at(&out, x, y);
+        for (a, b) in [(r2, b), (g2, g), (b2, r)] {
+            assert!(
+                a.abs_diff(255 - b) <= 3,
+                "{x} {y}: {:?} of {:?}",
+                at(&out, x, y),
+                at(&plain, x, y)
+            );
+        }
+    }
+    // Half of it: half way between, in linear light.
+    let half = looked(&mut k, Some(inverted), 0.5);
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (p, o, h) = (
+        at(&plain, 48, 48)[1],
+        at(&out, 48, 48)[1],
+        at(&half, 48, 48)[1],
+    );
+    assert!(
+        ((lin(p) + lin(o)) * 0.5 - lin(h)).abs() < 0.01,
+        "{h} between {p} and {o}"
+    );
+    // Let go, the grade looks through nothing.
+    k.r.release_color_lut(&mut k.gpu, inverted);
+    let gone = looked(&mut k, Some(inverted), 1.0);
+    assert!(
+        at(&gone, 48, 48)
+            .iter()
+            .zip(at(&plain, 48, 48))
+            .all(|(a, b)| a.abs_diff(b) <= 2)
+    );
+}
+
+#[test]
+fn a_look_draws_alike_on_every_device_here() {
+    struct Looked;
+    impl devices::Draw for Looked {
+        fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+            use viso_gpu::{TextureDesc, TextureFormat};
+            let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+            r.set_surface_size([W as f32, H as f32], 1.0);
+            // A teal-orange look, warm highlights and cool shadows.
+            let lut = r.create_color_lut(
+                gpu,
+                &ColorLut::from_fn(17, |c| {
+                    let l = c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
+                    [
+                        l + (c[0] - l) * 1.3 + 0.1 * l,
+                        c[1],
+                        c[2] * 0.8 + 0.2 * (1.0 - l),
+                    ]
+                }),
+            );
+            let mut frame = near_and_far(graded(Grade {
+                lut: Some(lut),
+                ..Grade::NONE
+            }));
+            frame.background = LinearStraight::new(0.3, 0.4, 0.5, 1.0);
+            r.swap_scene(SLOT, &mut frame);
+            let rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            };
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision: 1,
+                    mask: None,
+                })],
+            );
+            let target = gpu.create_texture(&TextureDesc {
+                width: W,
+                height: H,
+                format: TextureFormat::Bgra8Unorm,
+                render_target: true,
+                label: "looked",
+            });
+            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+            gpu.read(target)
+        }
+    }
+    use devices::Draw as _;
+    let cpu = Looked.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Looked) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
     }
 }

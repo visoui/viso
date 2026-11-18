@@ -183,6 +183,10 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
         let l = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
         rgb = rgb.map(|v| l + (v - l) * post.grade[2]);
     }
+    if post.glow[3] > 0.0 {
+        let to = look(tex, rgb.map(srgb_encode), post.lens[3]).map(srgb_decode);
+        rgb = core::array::from_fn(|i| rgb[i] + (to[i] - rgb[i]) * post.glow[3]);
+    }
     if post.screen[0] > 0.0 {
         let d = (((screen[0] - centre[0]) / centre[0]).powi(2)
             + ((screen[1] - centre[1]) / centre[1]).powi(2))
@@ -203,6 +207,40 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     let rgb = rgb.map(|v| v.clamp(0.0, 1.0));
     let a = c[3].max(rgb[0].max(rgb[1]).max(rgb[2])).min(1.0);
     [rgb[0], rgb[1], rgb[2], a]
+}
+
+/// Linear light in `[0, 1]` as sRGB encodes it.
+#[inline]
+fn srgb_encode(v: f32) -> f32 {
+    if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// An sRGB encoded value as linear light.
+#[inline]
+fn srgb_decode(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// What a color lookup table of `n` points an axis (texture slot 4, its
+/// blue slices side by side) maps display color `e` to: two bilinear taps
+/// in the slices either side of its blue, mixed between.
+fn look(tex: &dyn SceneTextures, e: [f32; 3], n: f32) -> [f32; 3] {
+    let x = e.map(|v| v.clamp(0.0, 1.0) * (n - 1.0));
+    let b0 = x[2].floor().min(n - 2.0);
+    let f = x[2] - b0;
+    let u = (x[0] + 0.5 + b0 * n) / (n * n);
+    let v = (x[1] + 0.5) / n;
+    let c0 = tex.sample(4, [u, v], [0.0; 2], [0.0; 2]);
+    let c1 = tex.sample(4, [u + 1.0 / n, v], [0.0; 2], [0.0; 2]);
+    core::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * f)
 }
 
 /// How many taps a side the meter takes of the picture.

@@ -10,8 +10,8 @@ use crate::scene::ingest::Instance;
 use crate::scene3d::SceneLane;
 use crate::scene3d::model::ModelAsset;
 use crate::scene3d::{
-    Material, MaterialId, MeshId, SceneFrame, SceneModel, SceneStats, SceneVertex, SkinnedVertex,
-    VertexExtra,
+    ColorLut, LutId, Material, MaterialId, MeshId, SceneFrame, SceneModel, SceneStats, SceneVertex,
+    SkinnedVertex, VertexExtra,
 };
 
 /// The largest scene target edge, in pixels.
@@ -120,6 +120,20 @@ impl Renderer {
     /// stays.
     pub fn release_scene_material<B: GpuBackend>(&mut self, backend: &mut B, material: MaterialId) {
         self.scene3d.release_material(backend, material);
+    }
+
+    /// Upload a color lookup table for a [`Grade::lut`] to name.
+    ///
+    /// [`Grade::lut`]: crate::scene3d::Grade::lut
+    pub fn create_color_lut<B: GpuBackend>(&mut self, backend: &mut B, lut: &ColorLut) -> LutId {
+        self.scene3d.create_lut(backend, lut)
+    }
+
+    /// Destroy a table [`create_color_lut`](Self::create_color_lut) made.
+    /// Its id may be handed out again; a grade that still names it looks
+    /// through whatever table holds the id then, or none.
+    pub fn release_color_lut<B: GpuBackend>(&mut self, backend: &mut B, lut: LutId) {
+        self.scene3d.release_lut(backend, lut);
     }
 
     /// Upload `asset`'s geometry, materials and images for scenes to draw

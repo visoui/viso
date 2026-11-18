@@ -28,6 +28,8 @@ pub use viso_gpu::scene::ToneCurve;
 use viso_gpu::scene::{DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms};
 use viso_math::LinearStraight;
 
+use super::LutId;
+
 /// How many half-size levels the bloom goes down.
 pub(crate) const BLOOM_LEVELS: usize = 4;
 
@@ -268,8 +270,8 @@ impl Default for AutoExposure {
 
 /// How the last pass grades a picture, all in the one pass: a zoom and a
 /// shake of the frame, exposure, white balance and the tone curve where
-/// the picture is past white, then contrast, saturation, vignette,
-/// chromatic aberration, grain and a fade.
+/// the picture is past white, then contrast, saturation, a look through a
+/// color lookup table, vignette, chromatic aberration, grain and a fade.
 /// Each costs nothing while it is at its [`Grade::NONE`] value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grade {
@@ -306,6 +308,12 @@ pub struct Grade {
     /// height: a shake, a new offset each frame. Its edge holds where it
     /// moves past it.
     pub shake: [f32; 2],
+    /// A look: a [`ColorLut`](super::ColorLut) each display color is
+    /// mapped through after the contrast and saturation, mixed in by
+    /// `lut_amount` in `0..=1`. Naming another table makes the chain
+    /// again, its histories new.
+    pub lut: Option<LutId>,
+    pub lut_amount: f32,
 }
 
 impl Grade {
@@ -325,6 +333,8 @@ impl Grade {
         fade_amount: 0.0,
         zoom: 1.0,
         shake: [0.0; 2],
+        lut: None,
+        lut_amount: 1.0,
     };
 
     /// Whether it changes the picture at all.
@@ -706,6 +716,7 @@ pub(crate) fn uniforms(
     size: [u32; 2],
     used: [u32; 2],
     hdr: bool,
+    lut: Option<u32>,
 ) -> PostUniforms {
     let bound = |t: usize| {
         let l = level(t);
@@ -738,6 +749,8 @@ pub(crate) fn uniforms(
     let last = step.kind == StepKind::Last;
     let g = if last { post.grade } else { Grade::NONE };
     let w = g.balance();
+    // The look's table, its size, in the last pass alone.
+    let look = lut.filter(|_| last && g.lut.is_some());
     let e = post.exposure;
     let metered = last && hdr && e.meters();
     // The metered mean is brought to middle grey.
@@ -781,12 +794,17 @@ pub(crate) fn uniforms(
             g.fade[2],
             g.fade_amount.clamp(0.0, 1.0),
         ],
-        lens: [g.zoom.max(0.01), g.shake[0], g.shake[1], 0.0],
+        lens: [
+            g.zoom.max(0.01),
+            g.shake[0],
+            g.shake[1],
+            look.map_or(0.0, |n| n as f32),
+        ],
         glow: [
             post.bloom_tint[0].max(0.0),
             post.bloom_tint[1].max(0.0),
             post.bloom_tint[2].max(0.0),
-            0.0,
+            look.map_or(0.0, |_| g.lut_amount.clamp(0.0, 1.0)),
         ],
         texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
         params,
@@ -979,10 +997,10 @@ mod tests {
             ..Post::NONE
         };
         let (_, chain) = steps(false, false, true, false, false, false);
-        let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true);
+        let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true, None);
         assert_eq!(last.bound[3], 1.0);
         assert!((last.grade[0] - 0.18).abs() < 1e-6);
-        let flat = uniforms(&chain[1], &post, [64, 64], [64, 64], false);
+        let flat = uniforms(&chain[1], &post, [64, 64], [64, 64], false, None);
         assert_eq!(
             flat.bound[3], 0.0,
             "a picture not past white meters nothing"
@@ -1028,7 +1046,7 @@ mod tests {
         // thresholds.
         let (_, chain) = steps(true, true, false, true, false, false);
         let down = chain.iter().find(|s| s.kind == StepKind::Down).unwrap();
-        let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false);
+        let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false, None);
         assert_eq!(u.params[3], 1.0);
         let lens = DepthOfField {
             blur: 0.01,
@@ -1140,12 +1158,19 @@ mod tests {
     fn a_step_reads_only_the_texels_holding_the_picture() {
         let (_, chain) = steps(true, false, false, false, false, false);
         let post = Post::GLOW;
-        let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
+        let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false, None);
         assert_eq!(u.texel[0], 1.0 / 128.0);
         assert!((u.texel[2] - 99.5 / 128.0).abs() < 1e-6);
         assert_eq!(u.params[3], 1.0, "the first downsample thresholds");
         assert_eq!(level_used([100, 50], [128, 64], 2), [25, 13]);
-        let last = uniforms(chain.last().unwrap(), &post, [128, 64], [100, 50], true);
+        let last = uniforms(
+            chain.last().unwrap(),
+            &post,
+            [128, 64],
+            [100, 50],
+            true,
+            None,
+        );
         assert_eq!(last.params[2], post.bloom);
         assert_eq!(
             last.bound[2], 1.0,

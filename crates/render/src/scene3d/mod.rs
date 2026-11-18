@@ -34,6 +34,7 @@ mod environment;
 mod group;
 mod lane;
 mod local;
+mod lut;
 pub mod model;
 mod occlusion;
 mod pages;
@@ -54,6 +55,7 @@ use group::GroupRef;
 pub use group::{Lightmap, SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
+pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, Gi};
 pub use post::{AutoExposure, DepthOfField, Grade, MotionBlur, Outline, Post, ToneCurve};
@@ -165,6 +167,12 @@ impl Material {
         reveal: false,
     };
 }
+
+/// A color lookup table
+/// [`Renderer::create_color_lut`](crate::Renderer::create_color_lut)
+/// uploaded, for a [`Grade::lut`] to name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LutId(pub(crate) u32);
 
 /// A mesh the scene lane draws: a built-in [`Shape`] or an uploaded mesh.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
