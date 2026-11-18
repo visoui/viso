@@ -7,8 +7,8 @@
 
 use super::screen::{unproject, view_depth};
 use super::{
-    DofUniforms, FrameUniforms, OutlineUniforms, PostUniforms, SceneTextures, TaaUniforms,
-    ToneCurve, read_motion, tone_curve, tonemap,
+    DofUniforms, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SceneTextures,
+    TaaUniforms, ToneCurve, motion_texel, read_motion, tone_curve, tonemap,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -572,6 +572,236 @@ fn ndc_of(uv: [f32; 2]) -> [f32; 2] {
     [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0]
 }
 
+/// How many taps each way across a tile the motion blur reads its streaks
+/// at.
+pub const MOTION_TILE_TAPS: usize = 8;
+
+/// The most taps of the picture the motion blur gathers along a streak.
+pub const MOTION_BLUR_TAPS: usize = 16;
+
+/// How much farther, as a share of its depth, a surface must lie than
+/// another to be wholly behind it for the motion blur.
+const MOTION_SOFT_DEPTH: f32 = 0.05;
+
+/// The half streak of the surface at `uv`, of clip depth `z`, in the
+/// picture's texels: half how far it moved since the fill before, times
+/// the shutter, by the motion target (texture slot 4) where that holds it,
+/// else by the depth unprojected and reprojected through the view before
+/// (none where it was behind the camera); at most the longest.
+fn streak(m: &MotionBlurUniforms, uv: [f32; 2], z: f32, tex: &dyn SceneTextures) -> [f32; 2] {
+    let moved = read_motion(tex.sample(4, uv, [0.0; 2], [0.0; 2]), m.params[2] > 0.5);
+    let d = match moved {
+        Some(d) => d,
+        None => {
+            let p = unproject(&m.inv_view_proj, ndc_of(uv), z.max(0.000001));
+            let w = &m.prev_view_proj;
+            let q: [f32; 4] = core::array::from_fn(|i| {
+                w[i] * p[0] + w[4 + i] * p[1] + w[8 + i] * p[2] + w[12 + i]
+            });
+            if q[3] <= 0.000001 {
+                return [0.0; 2];
+            }
+            let was = uv_of([q[0] / q[3], q[1] / q[3]]);
+            [uv[0] - was[0], uv[1] - was[1]]
+        }
+    };
+    let k = m.params[0] * 0.5;
+    let v = [d[0] * k / m.texel[0], d[1] * k / m.texel[1]];
+    let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if l > m.params[1] {
+        let s = m.params[1] / l;
+        [v[0] * s, v[1] * s]
+    } else {
+        v
+    }
+}
+
+/// A streak texel: half streak `v`, in the picture's texels, and clip depth
+/// `z`; as they are in half floats (`half`), else `v` over the longest,
+/// `reach`, in eight bits each way, its still exact, and `sqrt(z)` in
+/// sixteen.
+fn streak_texel(v: [f32; 2], z: f32, half: bool, reach: f32) -> [f32; 4] {
+    if half {
+        return [v[0], v[1], z, 1.0];
+    }
+    let code = |x: f32| ((x / reach).clamp(-1.0, 1.0) * 127.0 + 127.0 + 0.5).floor() / 255.0;
+    let q = (z.clamp(0.0, 1.0).sqrt() * 65535.0 + 0.5).floor();
+    let hi = (q / 256.0).floor();
+    [code(v[0]), code(v[1]), hi / 255.0, (q - hi * 256.0) / 255.0]
+}
+
+/// The half streak and clip depth a [`streak_texel`] holds.
+fn read_streak(t: [f32; 4], half: bool, reach: f32) -> ([f32; 2], f32) {
+    if half {
+        return ([t[0], t[1]], t[2]);
+    }
+    let b = |c: f32| (c * 255.0 + 0.5).floor();
+    let v = |c: f32| (b(c) / 127.0 - 1.0) * reach;
+    let s = (b(t[2]) * 256.0 + b(t[3])) / 65535.0;
+    ([v(t[0]), v(t[1])], s * s)
+}
+
+/// The motion blur's streaks at clip-space `ndc`: the pixel's half streak
+/// ([`streak`]) and the view's depth (slot 6) as a [`streak_texel`], read
+/// once here for every tap past it.
+pub fn shade_motion_streak(
+    m: &MotionBlurUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let z = view_depth(tex, uv);
+    let v = streak(m, uv, z, tex);
+    streak_texel(v, z, m.params[2] > 0.5, m.params[1])
+}
+
+/// The half streak and clip depth the streaks (texture slot 6) hold at
+/// `uv`.
+#[inline]
+fn streak_at(m: &MotionBlurUniforms, uv: [f32; 2], tex: &dyn SceneTextures) -> ([f32; 2], f32) {
+    let t = tex.sample(6, uv, [0.0; 2], [0.0; 2]);
+    read_streak(t, m.params[2] > 0.5, m.params[1])
+}
+
+/// A motion blur tile at clip-space `ndc`: the longest half streak of
+/// [`MOTION_TILE_TAPS`] squared pixel centres spread over the tile's pixels
+/// of the streaks (texture slot 6), as a [`motion_texel`] in the picture's
+/// coordinates.
+pub fn shade_motion_tile(
+    m: &MotionBlurUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let tuv = uv_of(ndc);
+    let n = m.params[3];
+    let origin = [
+        (tuv[0] / m.tile[0]).floor() * n,
+        (tuv[1] / m.tile[1]).floor() * n,
+    ];
+    let step = n / MOTION_TILE_TAPS as f32;
+    let (mut best, mut longest) = ([0.0; 2], 0.0);
+    for j in 0..MOTION_TILE_TAPS {
+        for i in 0..MOTION_TILE_TAPS {
+            let px = [
+                origin[0] + ((i as f32 + 0.5) * step).floor() + 0.5,
+                origin[1] + ((j as f32 + 0.5) * step).floor() + 0.5,
+            ];
+            let uv = [
+                (px[0] * m.texel[0]).min(m.texel[2]),
+                (px[1] * m.texel[1]).min(m.texel[3]),
+            ];
+            let (v, _) = streak_at(m, uv, tex);
+            let l = v[0] * v[0] + v[1] * v[1];
+            if l > longest {
+                longest = l;
+                best = v;
+            }
+        }
+    }
+    let half = m.params[2] > 0.5;
+    motion_texel([best[0] * m.texel[0], best[1] * m.texel[1]], half)
+}
+
+/// A motion blur neighbourhood at clip-space `ndc`: the longest of the
+/// tile's half streak and the eight about it (texture slot 7).
+pub fn shade_motion_near(
+    m: &MotionBlurUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let half = m.params[2] > 0.5;
+    let b = [m.tile[2], m.tile[3]];
+    let (mut best, mut longest) = ([0.0; 2], -1.0);
+    for y in [-1.0, 0.0, 1.0] {
+        for x in [-1.0, 0.0, 1.0] {
+            let at = [uv[0] + x * m.tile[0], uv[1] + y * m.tile[1]];
+            let v = read_motion(tap(tex, 7, at, b), half).unwrap_or([0.0; 2]);
+            let l = (v[0] / m.texel[0]).powi(2) + (v[1] / m.texel[1]).powi(2);
+            if l > longest {
+                longest = l;
+                best = v;
+            }
+        }
+    }
+    motion_texel(best, half)
+}
+
+/// The motion blur at clip-space `ndc`: the picture (texture slot 7)
+/// gathered along the longest half streak about its tile (slot 5), each
+/// tap's own streak and depth from the streaks (slot 6), by
+/// pairs of taps either side of the pixel a texel and a half apart, at most
+/// [`MOTION_BLUR_TAPS`], each pair a little aside per pixel. A tap counts as far as its own streak reaches
+/// the pixel where it is in front, as far as the pixel's streak reaches it
+/// where it is behind; of a pair, a still one behind a moving one counts
+/// as that one does, so a moving edge blurs into what is behind it on both
+/// sides. What the taps leave of the whole is the pixel's own. A pixel
+/// whose tiles hold no streak is the picture.
+pub fn shade_motion_blur(
+    m: &MotionBlurUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let t = [m.texel[0], m.texel[1]];
+    let b = [m.texel[2], m.texel[3]];
+    let c = tap(tex, 7, uv, b);
+    let n = m.params[3];
+    let tu = [
+        (((uv[0] / t[0] / n).floor() + 0.5) * m.tile[0]).min(m.tile[2]),
+        (((uv[1] / t[1] / n).floor() + 0.5) * m.tile[1]).min(m.tile[3]),
+    ];
+    let near = tex.sample(5, tu, [0.0; 2], [0.0; 2]);
+    let vn = read_motion(near, m.params[2] > 0.5).unwrap_or([0.0; 2]);
+    let ln = ((vn[0] / t[0]).powi(2) + (vn[1] / t[1]).powi(2)).sqrt();
+    if ln < 0.5 {
+        return c;
+    }
+    let (vc, zc) = streak_at(m, uv, tex);
+    let lc = (vc[0] * vc[0] + vc[1] * vc[1]).sqrt();
+    // How far the tap lies in front of the pixel, and behind it, softly.
+    let sides = |z: f32| {
+        let k = (z - zc) / z.max(zc).max(0.000001) / MOTION_SOFT_DEPTH;
+        ((0.5 + k).clamp(0.0, 1.0), (0.5 - k).clamp(0.0, 1.0))
+    };
+    let reach = |v: f32, d: f32| (1.0 + v - d).clamp(0.0, 1.0);
+    let jitter = grain([(uv[0] / t[0]).floor(), (uv[1] / t[1]).floor()]) - 0.5;
+    // A pair a texel and a half apart along the half streak, at most
+    // all of them.
+    let pairs = (ln / 1.5).ceil().clamp(1.0, (MOTION_BLUR_TAPS / 2) as f32);
+    let (mut acc, mut total) = ([0.0; 4], 0.0);
+    for k in 0..pairs as usize {
+        let s = (k as f32 + 0.5 + jitter * 0.5) / pairs;
+        let d = s * ln;
+        // Each tap of the pair: its weight, depth, streak and color.
+        let tap_at = |sign: f32| {
+            let at = [
+                (uv[0] + vn[0] * s * sign).clamp(0.0, b[0]),
+                (uv[1] + vn[1] * s * sign).clamp(0.0, b[1]),
+            ];
+            let (v, z) = streak_at(m, at, tex);
+            let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
+            let (front, back) = sides(z);
+            let w = front * reach(l, d) + back * reach(lc, d);
+            (w, z, l, tex.sample(7, at, [0.0; 2], [0.0; 2]))
+        };
+        let (mut w1, z1, l1, c1) = tap_at(1.0);
+        let (mut w2, z2, l2, c2) = tap_at(-1.0);
+        // Nearer is larger: the first behind the second, the second the
+        // faster.
+        let (behind, faster) = (z1 < z2, l2 > l1);
+        if behind && faster {
+            w1 = w2;
+        } else if !behind && !faster {
+            w2 = w1;
+        }
+        acc = mad(mad(acc, c1, w1), c2, w2);
+        total += w1 + w2;
+    }
+    let n = pairs * 2.0;
+    core::array::from_fn(|i| acc[i] / n + (1.0 - total / n) * c[i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,5 +1246,227 @@ mod tests {
         assert_eq!(shade_outline(&lines(1.0, 0.0), ridge, &Ridge)[0], 1.0);
         assert!(shade_outline(&lines(1.0, 0.01), ridge, &Ridge)[0] < 0.1);
         assert_eq!(shade_outline(&lines(1.0, 0.01), [0.5, 0.0], &Ridge)[0], 1.0);
+    }
+
+    /// A white bar across `x` in `[0.45, 0.55)` on black, nearer than the
+    /// floor behind it (clip depth 0.4 against 0.2); the motion target
+    /// holds a half float displacement `bar` on the bar, none elsewhere,
+    /// and the tiles (slot 5) hold `tiles`.
+    struct Bar {
+        bar: [f32; 2],
+        tiles: [f32; 2],
+    }
+
+    impl Bar {
+        fn on(uv: [f32; 2]) -> bool {
+            (0.45..0.55).contains(&uv[0])
+        }
+    }
+
+    impl SceneTextures for Bar {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            let on = Bar::on(uv);
+            match slot {
+                7 if on => [1.0; 4],
+                7 => [0.0, 0.0, 0.0, 1.0],
+                4 if on => [self.bar[0], self.bar[1], 0.0, 1.0],
+                4 => [0.0; 4],
+                5 => [self.tiles[0], self.tiles[1], 0.0, 1.0],
+                _ => crate::scene::pack_depth(1.0 - if on { 0.4 } else { 0.2 }),
+            }
+        }
+    }
+
+    /// The streaks the pre-pass draws over `inner` (slot 6), the rest of
+    /// it as it is.
+    struct Streaks<'a, T> {
+        m: &'a MotionBlurUniforms,
+        inner: &'a T,
+    }
+
+    impl<T: SceneTextures> SceneTextures for Streaks<'_, T> {
+        fn sample(&self, slot: usize, uv: [f32; 2], dx: [f32; 2], dy: [f32; 2]) -> [f32; 4] {
+            match slot {
+                6 => shade_motion_streak(self.m, ndc_of(uv), self.inner),
+                _ => self.inner.sample(slot, uv, dx, dy),
+            }
+        }
+    }
+
+    #[test]
+    fn a_packed_streak_holds_its_streak_and_depth() {
+        for (v, z) in [
+            ([0.0, 0.0], 0.0),
+            ([3.0, -12.0], 0.4),
+            ([-16.0, 16.0], 0.002),
+        ] {
+            let (w, y) = read_streak(streak_texel(v, z, false, 16.0), false, 16.0);
+            assert!((w[0] - v[0]).abs() <= 16.0 / 127.0 && (w[1] - v[1]).abs() <= 16.0 / 127.0);
+            assert!((y - z).abs() <= z * 0.001 + 1e-9, "{y} of {z}");
+        }
+        assert_eq!(
+            read_streak(streak_texel([0.0; 2], 0.3, false, 9.0), false, 9.0).0,
+            [0.0; 2]
+        );
+        assert_eq!(
+            read_streak(streak_texel([1.5, 2.0], 0.3, true, 9.0), true, 9.0),
+            ([1.5, 2.0], 0.3)
+        );
+    }
+
+    /// The blur's block over a 64-texel square picture in tiles of 8, a
+    /// whole fill's motion a streak, the frame before `prev_x` aside.
+    fn blurring(prev_x: f32) -> MotionBlurUniforms {
+        let mut identity = [0.0; 16];
+        for i in 0..4 {
+            identity[i * 5] = 1.0;
+        }
+        let mut prev = identity;
+        prev[12] = prev_x;
+        MotionBlurUniforms {
+            inv_view_proj: identity,
+            prev_view_proj: prev,
+            texel: [1.0 / 64.0, 1.0 / 64.0, 63.5 / 64.0, 63.5 / 64.0],
+            params: [1.0, 16.0, 1.0, 8.0],
+            tile: [1.0 / 8.0, 1.0 / 8.0, 7.5 / 8.0, 7.5 / 8.0],
+        }
+    }
+
+    #[test]
+    fn a_tile_holds_its_longest_streak_and_its_neighbourhood_the_longest_about_it() {
+        let u = blurring(0.0);
+        // The bar moved eight texels right: a half streak of four.
+        let bar = Bar {
+            bar: [8.0 / 64.0, 0.0],
+            tiles: [0.0; 2],
+        };
+        let x = |tile: f32| (tile + 0.5) / 8.0 * 2.0 - 1.0;
+        let on = shade_motion_tile(&u, [x(3.0), 0.0], &Streaks { m: &u, inner: &bar });
+        assert!((on[0] - 4.0 / 64.0).abs() < 1e-6 && on[1] == 0.0, "{on:?}");
+        let off = shade_motion_tile(&u, [x(0.0), 0.0], &Streaks { m: &u, inner: &bar });
+        assert_eq!(off, [0.0, 0.0, 0.0, 1.0]);
+        // The view panned: the floor streaks too, at most sixteen texels.
+        let panning = blurring(-1.0);
+        let pan = shade_motion_tile(
+            &panning,
+            [x(0.0), 0.0],
+            &Streaks {
+                m: &panning,
+                inner: &bar,
+            },
+        );
+        assert!((pan[0] - 16.0 / 64.0).abs() < 1e-6, "{pan:?}");
+        // A neighbourhood takes the longest of the tiles about it.
+        struct Tiles;
+        impl SceneTextures for Tiles {
+            fn sample(&self, _: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                let v = if (0.25..0.375).contains(&uv[0]) {
+                    0.1
+                } else {
+                    0.01
+                };
+                [v, -v, 0.0, 1.0]
+            }
+        }
+        let near = shade_motion_near(&u, [x(3.0), 0.0], &Tiles);
+        assert_eq!(near, [0.1, -0.1, 0.0, 1.0]);
+        let far = shade_motion_near(&u, [x(5.0), 0.0], &Tiles);
+        assert_eq!(far, [0.01, -0.01, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_moving_bar_streaks_over_what_is_behind_it_and_stills_stay_sharp() {
+        let u = blurring(0.0);
+        let x = |px: f32| (px + 0.5) / 64.0 * 2.0 - 1.0;
+        // No streak in the tiles: the picture as it is.
+        let still = Bar {
+            bar: [0.0; 2],
+            tiles: [0.0; 2],
+        };
+        assert_eq!(
+            shade_motion_blur(
+                &u,
+                [x(26.0), 0.0],
+                &Streaks {
+                    m: &u,
+                    inner: &still
+                }
+            )[0],
+            0.0
+        );
+        assert_eq!(
+            shade_motion_blur(
+                &u,
+                [x(30.0), 0.0],
+                &Streaks {
+                    m: &u,
+                    inner: &still
+                }
+            )[0],
+            1.0
+        );
+        // The bar (texels 28.8 to 35.2) moved twelve texels right: its
+        // light spreads onto the still floor beside it, less the farther,
+        // and its own middle grays as the floor shows through its streak.
+        let moving = Bar {
+            bar: [12.0 / 64.0, 0.0],
+            tiles: [6.0 / 64.0, 0.0],
+        };
+        let beside = shade_motion_blur(
+            &u,
+            [x(26.0), 0.0],
+            &Streaks {
+                m: &u,
+                inner: &moving,
+            },
+        )[0];
+        let farther = shade_motion_blur(
+            &u,
+            [x(24.0), 0.0],
+            &Streaks {
+                m: &u,
+                inner: &moving,
+            },
+        )[0];
+        let middle = shade_motion_blur(
+            &u,
+            [x(32.0), 0.0],
+            &Streaks {
+                m: &u,
+                inner: &moving,
+            },
+        )[0];
+        assert!(beside > 0.1 && farther < beside, "{beside} {farther}");
+        assert!(middle < 0.95 && middle > 0.4, "{middle}");
+        // Past the streak's reach, the floor as it is.
+        assert_eq!(
+            shade_motion_blur(
+                &u,
+                [x(16.0), 0.0],
+                &Streaks {
+                    m: &u,
+                    inner: &moving
+                }
+            )[0],
+            0.0
+        );
+        // A moving floor behind a still bar never streaks over the bar.
+        let floor = Bar {
+            bar: [0.0; 2],
+            tiles: [6.0 / 64.0, 0.0],
+        };
+        let mut panned = blurring(-12.0 / 32.0);
+        panned.params[1] = 6.0;
+        // The bar's streak in the view before: none, the motion target
+        // holds its texels as still.
+        let on_bar = shade_motion_blur(
+            &panned,
+            [x(32.0), 0.0],
+            &Streaks {
+                m: &panned,
+                inner: &floor,
+            },
+        )[0];
+        assert!(on_bar > 0.99, "{on_bar}");
     }
 }

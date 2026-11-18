@@ -1,15 +1,16 @@
 //! The scene's post chain: FXAA smooths a silhouette's stair steps and
 //! leaves flat color alone; the bloom spreads light past what is near white;
 //! a frame without a chain draws as it did, and lets the chain go; the
-//! depth of field blurs what is out of focus alone.
+//! depth of field blurs what is out of focus alone; the motion blur
+//! streaks what moved along its motion alone.
 
 mod devices;
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, Outline, Post, SceneFrame,
-    Shape, ToneCurve, instance,
+    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, MotionBlur, Outline, Post,
+    SceneFrame, Shape, ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -1017,5 +1018,218 @@ fn outlines_draw_alike_on_every_device_here() {
             off * 100 < (W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
+    }
+}
+
+/// A whole fill's motion a streak, as long as a pass takes.
+const STREAKING: Post = Post {
+    motion_blur: MotionBlur {
+        shutter: 1.0,
+        most: MotionBlur::MOST,
+    },
+    ..Post::NONE
+};
+
+/// A white unturned cube at `x` on black, moved by `motion` in the latest
+/// step, drawn `lag` behind it, seen from `eye`: its sides upright on the
+/// screen, its top and bottom level.
+fn upright(post: Post, x: f32, motion: f32, lag: f32, eye: Vec3) -> SceneFrame {
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye,
+        target: vec3(eye.x, 0.0, 0.0),
+        ..Camera::default()
+    };
+    f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    f.post = post;
+    let mut cube = instance(
+        vec3(x, 0.0, 0.0),
+        Quat::IDENTITY,
+        Vec3::splat(1.2),
+        LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+    );
+    cube.motion = [motion, 0.0, 0.0, 0.0];
+    f.push_with(Shape::Cube, MaterialId::UNLIT, cube);
+    f.lag = lag;
+    f
+}
+
+/// How many pixels of row `y` are neither black nor white.
+fn between_across(px: &[u8], y: u32) -> usize {
+    (0..W)
+        .filter(|&x| (13..243).contains(&red(px, x, y)))
+        .count()
+}
+
+/// How many pixels of column `x` are neither black nor white.
+fn between_down(px: &[u8], x: u32) -> usize {
+    (0..H)
+        .filter(|&y| (13..243).contains(&red(px, x, y)))
+        .count()
+}
+
+/// The upright cube moving right by `v` a step for `steps` steps, two
+/// fills a step as a simulation draws them; the last fill and where the
+/// cube was drawn in it.
+fn streak_sweep(k: &mut Kit, post: Post, v: f32, steps: u32) -> (Vec<u8>, f32) {
+    let eye = vec3(0.0, 0.0, 5.0);
+    let mut x = -1.0;
+    let mut last = Vec::new();
+    for _ in 0..steps {
+        x += v;
+        for lag in [0.5, 0.0] {
+            last = k.draw(upright(post, x, v, lag, eye));
+        }
+    }
+    (last, x)
+}
+
+#[test]
+fn the_motion_blur_streaks_a_moving_cube_along_its_motion_alone() {
+    let eye = vec3(0.0, 0.0, 5.0);
+    let mut k = Kit::new();
+    let (blurred, x) = streak_sweep(&mut k, STREAKING, 0.8, 3);
+    let sharp = Kit::new().draw(upright(Post::NONE, x, 0.0, 0.0, eye));
+    // Across, its sides streak; down, its top and bottom stay sharp.
+    let (across, sharp_across) = (between_across(&blurred, 48), between_across(&sharp, 48));
+    assert!(
+        across >= sharp_across + 8,
+        "{across} soft pixels across, {sharp_across} sharp"
+    );
+    let centre = (0..W).find(|&x| red(&sharp, x, 48) > 128).unwrap() + 8;
+    let down = between_down(&blurred, centre);
+    assert!(
+        down <= between_down(&sharp, centre) + 2,
+        "{down} soft pixels down its middle"
+    );
+    // Its middle and the far corners are as they were.
+    for (x, y) in [(centre, 48), (2, 2), (93, 93)] {
+        assert!(
+            red(&blurred, x, y).abs_diff(red(&sharp, x, y)) <= 2,
+            "{x} {y}"
+        );
+    }
+    // Held still, it draws as it does without the blur.
+    let mut k = Kit::new();
+    let mut still = Vec::new();
+    for _ in 0..3 {
+        still = k.draw(upright(STREAKING, x, 0.0, 0.0, eye));
+    }
+    let worst = still
+        .iter()
+        .zip(&sharp)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "a still cube {worst} off its sharp picture");
+    assert!(k.r.take_scene_stats().motion_draws == 0);
+}
+
+#[test]
+fn the_motion_blur_streaks_the_still_world_as_the_camera_moves() {
+    let mut k = Kit::new();
+    k.draw(upright(STREAKING, 0.0, 0.0, 0.0, vec3(0.0, 0.0, 5.0)));
+    let panned = k.draw(upright(STREAKING, 0.0, 0.0, 0.0, vec3(0.4, 0.0, 5.0)));
+    let sharp = Kit::new().draw(upright(Post::NONE, 0.0, 0.0, 0.0, vec3(0.4, 0.0, 5.0)));
+    let (across, sharp_across) = (between_across(&panned, 48), between_across(&sharp, 48));
+    assert!(
+        across >= sharp_across + 6,
+        "{across} soft pixels across, {sharp_across} sharp"
+    );
+    // A fill later, held still, it is sharp again.
+    let held = k.draw(upright(STREAKING, 0.0, 0.0, 0.0, vec3(0.4, 0.0, 5.0)));
+    assert_eq!(between_across(&held, 48), sharp_across);
+}
+
+#[test]
+fn the_motion_blur_runs_under_taa_and_the_bloom_and_lets_its_targets_go() {
+    let mut k = Kit::new();
+    let post = Post {
+        motion_blur: MotionBlur::FILM,
+        ..Post::TEMPORAL
+    };
+    let (blurred, _) = streak_sweep(&mut k, post, 0.8, 3);
+    assert!(k.r.take_scene_stats().motion_draws > 0);
+    let mut plain = Kit::new();
+    let (resolved, _) = streak_sweep(&mut plain, Post::TEMPORAL, 0.8, 3);
+    // Behind its trailing edge, more of its light: the streak.
+    let trailing = |px: &[u8]| (40..50).map(|x| u32::from(red(px, x, 48))).sum::<u32>();
+    assert!(
+        trailing(&blurred) > trailing(&resolved) + 60,
+        "{} behind the edge, {} without the blur",
+        trailing(&blurred),
+        trailing(&resolved)
+    );
+    // Turned off, the chain is made again without it.
+    let eye = vec3(0.0, 0.0, 5.0);
+    let off = k.draw(upright(Post::TEMPORAL, 0.0, 0.0, 0.0, eye));
+    assert!(red(&off, 48, 48) > 200);
+}
+
+/// The upright cube moving under a motion blur, then the view panned,
+/// drawn on a device; under TAA, past white.
+struct Streaked {
+    taa: bool,
+}
+
+impl devices::Draw for Streaked {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "streaked",
+        });
+        let post = Post {
+            taa: self.taa,
+            ..STREAKING
+        };
+        let fills = [
+            (-0.6, 0.0, 0.0, 0.0),
+            (-0.2, 0.4, 0.5, 0.0),
+            (0.2, 0.4, 0.0, 0.0),
+            (0.2, 0.0, 0.0, 0.3),
+        ];
+        for (revision, (x, motion, lag, eye)) in fills.into_iter().enumerate() {
+            let mut frame = upright(post, x, motion, lag, vec3(eye, 0.0, 5.0));
+            r.swap_scene(SLOT, &mut frame);
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision: revision as u64 + 1,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn the_motion_blur_draws_alike_on_every_device_here() {
+    use devices::Draw as _;
+    for taa in [false, true] {
+        let streaked = Streaked { taa };
+        let cpu = streaked.draw(&mut CpuRaster::new());
+        for (device, px) in devices::on_devices(&streaked) {
+            let off = devices::differing(&cpu, &px, 4);
+            assert!(
+                off * 100 < (W * H) as usize,
+                "{off} pixels differ between the CPU raster and {device}, TAA {taa}"
+            );
+        }
     }
 }

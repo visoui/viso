@@ -1774,6 +1774,59 @@ static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["unread_samp0", "linear_samp", "point_samp"],
 };
 
+/// The motion blur's uniform block, `blur`:
+/// `viso_gpu_abi::scene::MotionBlurUniforms`, its matrices as four columns
+/// each.
+const SCENE_MOTION_BLUR: IrBlock = IrBlock {
+    name: "blur",
+    struct_name: "MotionBlurBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("tile", IrType::F32X4),
+    ],
+};
+
+/// The motion blur's resources past the frame's: its block, the motion
+/// target in texture slot 4 through the nearest sampler in sampler slot 0,
+/// the tiles' neighbourhoods in slot 5 and the picture (or the tiles) in
+/// slot 7 through the linear sampler, the view's depth (or the streaks) in
+/// slot 6 through the nearest.
+static SCENE_MOTION_BLUR_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_MOTION_BLUR],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        IrTexture {
+            name: "motion_tex",
+            sampler: 0,
+        },
+        IrTexture {
+            name: "second_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["motion_samp", "linear_samp", "point_samp"],
+};
+
 /// The motion pass's uniform block, `mvec`:
 /// `viso_gpu_abi::scene::MotionUniforms`, its matrix as four columns.
 const SCENE_MOTION: IrBlock = IrBlock {
@@ -2125,6 +2178,61 @@ pub fn scene_outline_ir() -> ShaderIr {
     )
 }
 
+/// The motion blur's streaks
+/// (`viso_gpu_abi::scene::SceneProgram::MotionStreak`), as
+/// `viso_gpu_abi::scene::shade_motion_streak` computes them.
+pub fn scene_motion_streak_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_MOTION_BLUR_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_MOTION_BLUR_HELPERS,
+        SCENE_MOTION_STREAK_FRAGMENT_BODY,
+    )
+}
+
+/// The motion blur's tiles
+/// (`viso_gpu_abi::scene::SceneProgram::MotionTile`), as
+/// `viso_gpu_abi::scene::shade_motion_tile` computes them.
+pub fn scene_motion_tile_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_MOTION_BLUR_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_MOTION_BLUR_HELPERS,
+        SCENE_MOTION_TILE_FRAGMENT_BODY,
+    )
+}
+
+/// The motion blur's neighbourhoods
+/// (`viso_gpu_abi::scene::SceneProgram::MotionNear`), as
+/// `viso_gpu_abi::scene::shade_motion_near` computes them.
+pub fn scene_motion_near_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_MOTION_BLUR_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_MOTION_BLUR_HELPERS,
+        SCENE_MOTION_NEAR_FRAGMENT_BODY,
+    )
+}
+
+/// The motion blur (`viso_gpu_abi::scene::SceneProgram::MotionBlur`), as
+/// `viso_gpu_abi::scene::shade_motion_blur` computes it.
+pub fn scene_motion_blur_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_MOTION_BLUR_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_MOTION_BLUR_HELPERS,
+        SCENE_MOTION_BLUR_FRAGMENT_BODY,
+    )
+}
+
 /// The scene's last pass (`viso_gpu_abi::scene::SceneProgram::Post`):
 /// FXAA and the bloom, as `viso_gpu_abi::scene::shade_post` computes them.
 pub fn scene_post_ir() -> ShaderIr {
@@ -2263,7 +2371,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 24] {
+pub fn scene_program_irs() -> [ShaderIr; 28] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2289,6 +2397,10 @@ pub fn scene_program_irs() -> [ShaderIr; 24] {
         scene_dof_down_ir(),
         scene_dof_gather_ir(),
         scene_outline_ir(),
+        scene_motion_streak_ir(),
+        scene_motion_tile_ir(),
+        scene_motion_near_ir(),
+        scene_motion_blur_ir(),
     ]
 }
 
@@ -4643,6 +4755,232 @@ if (params.z > 0.0 && ahead <= threshold) {
 }
 float a = color.w * edge;
 return float4(c.xyz * (1.0 - a) + color.xyz * edge, c.w * (1.0 - a) + a);";
+
+const SCENE_MOTION_BLUR_HELPERS: &str = concat!(
+    scene_depth_helpers!(),
+    "
+
+// The half streak, in the picture's texels, of the surface at `uv` of clip
+// depth `z` whose motion texel is `mt`: half how far it moved since the
+// fill before, times the shutter, by the motion target where that holds
+// it, else by the depth reprojected through the view before; at most the
+// longest.
+static inline float2 streak(float4 mt, float2 uv, float z, float4 i0, float4 i1, float4 i2, float4 i3, float4 p0, float4 p1, float4 p2, float4 p3, float4 texel, float4 params) {
+    float2 d = float2(mt.x, mt.y);
+    float has = mt.w;
+    if (params.z < 0.5) {
+        float4 mb = floor(mt * 255.0 + 0.5);
+        float2 mq = float2(mb.x * 256.0 + mb.y, mb.z * 256.0 + mb.w);
+        d = ((mq - 1.0) / 65534.0 - 0.5) * 2.0;
+        has = mq.x > 0.5 ? 1.0 : 0.0;
+    }
+    if (has < 0.5) {
+        float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        float3 p = unproject(i0, i1, i2, i3, ndc, max(z, 0.000001));
+        float4 q = p0 * p.x + p1 * p.y + p2 * p.z + p3;
+        if (q.w <= 0.000001) {
+            return float2(0.0);
+        }
+        float2 qn = q.xy / q.w;
+        d = uv - float2(qn.x * 0.5 + 0.5, 0.5 - qn.y * 0.5);
+    }
+    float2 v = d * (params.x * 0.5) / texel.xy;
+    float l = sqrt(v.x * v.x + v.y * v.y);
+    if (l > params.y) {
+        v = v * (params.y / l);
+    }
+    return v;
+}
+
+// The displacement a motion texel holds, none as zero.
+static inline float2 moved_of(float4 mt, float half_floats) {
+    if (half_floats > 0.5) {
+        if (mt.w > 0.5) {
+            return float2(mt.x, mt.y);
+        }
+        return float2(0.0);
+    }
+    float4 mb = floor(mt * 255.0 + 0.5);
+    float2 mq = float2(mb.x * 256.0 + mb.y, mb.z * 256.0 + mb.w);
+    if (mq.x < 0.5) {
+        return float2(0.0);
+    }
+    return ((mq - 1.0) / 65534.0 - 0.5) * 2.0;
+}
+
+// Displacement `d` as a motion texel.
+static inline float4 motion_texel(float2 d, float half_floats) {
+    if (half_floats > 0.5) {
+        return float4(d, 0.0, 1.0);
+    }
+    float2 e = clamp(d * 0.5 + 0.5, 0.0, 1.0);
+    float2 q = floor(e * 65534.0 + 0.5) + 1.0;
+    float2 hi = floor(q * (1.0 / 256.0));
+    float2 lo = q - hi * 256.0;
+    return float4(hi.x, lo.x, hi.y, lo.y) / 255.0;
+}
+
+// A value in [0, 1) scattered over the pixels at `p`.
+static inline float grain(float2 p) {
+    float3 q = float3(fract(p.x * 0.1031), fract(p.y * 0.1031), fract(p.x * 0.1031));
+    float d = q.x * (q.y + 33.33) + q.y * (q.z + 33.33) + q.z * (q.x + 33.33);
+    q = q + float3(d);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Half streak `v` and clip depth `z` as a streak texel: as they are in half
+// floats, else `v` over the longest `reach` in eight bits each way and
+// `sqrt(z)` in sixteen.
+static inline float4 streak_texel(float2 v, float z, float half_floats, float reach) {
+    if (half_floats > 0.5) {
+        return float4(v, z, 1.0);
+    }
+    float2 code = floor(clamp(v / reach, -1.0, 1.0) * 127.0 + 127.0 + 0.5) / 255.0;
+    float q = floor(sqrt(clamp(z, 0.0, 1.0)) * 65535.0 + 0.5);
+    float hi = floor(q / 256.0);
+    return float4(code, hi / 255.0, (q - hi * 256.0) / 255.0);
+}
+
+// The half streak and clip depth a streak texel holds.
+static inline float3 read_streak(float4 t, float half_floats, float reach) {
+    if (half_floats > 0.5) {
+        return t.xyz;
+    }
+    float4 b = floor(t * 255.0 + 0.5);
+    float s = (b.z * 256.0 + b.w) / 65535.0;
+    return float3((b.xy / 127.0 - 1.0) * reach, s * s);
+}"
+);
+
+const SCENE_MOTION_STREAK_FRAGMENT_BODY: &str = "\
+float4 texel = float4(blur.texel);
+float4 params = float4(blur.params);
+float4 i0 = float4(blur.inv_view_proj0);
+float4 i1 = float4(blur.inv_view_proj1);
+float4 i2 = float4(blur.inv_view_proj2);
+float4 i3 = float4(blur.inv_view_proj3);
+float4 p0 = float4(blur.prev_view_proj0);
+float4 p1 = float4(blur.prev_view_proj1);
+float4 p2 = float4(blur.prev_view_proj2);
+float4 p3 = float4(blur.prev_view_proj3);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 mt = motion_tex.sample(motion_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float2 v = streak(mt, uv, z, i0, i1, i2, i3, p0, p1, p2, p3, texel, params);
+return streak_texel(v, z, params.z, params.y);";
+
+const SCENE_MOTION_TILE_FRAGMENT_BODY: &str = "\
+float4 texel = float4(blur.texel);
+float4 params = float4(blur.params);
+float4 tile = float4(blur.tile);
+float2 ndc = in.ndc;
+float2 tuv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float n = params.w;
+float2 origin = floor(tuv / tile.xy) * n;
+float step = n / 8.0;
+float2 best = float2(0.0);
+float longest = 0.0;
+// The longest half streak of 8x8 pixel centres spread over the tile.
+for (int j = 0; j < 8; ++j) {
+    for (int i = 0; i < 8; ++i) {
+        float2 px = origin + floor((float2(float(i), float(j)) + 0.5) * step) + 0.5;
+        float2 uv = min(px * texel.xy, texel.zw);
+        float2 v = read_streak(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))), params.z, params.y).xy;
+        float l = v.x * v.x + v.y * v.y;
+        if (l > longest) {
+            longest = l;
+            best = v;
+        }
+    }
+}
+return motion_texel(best * texel.xy, params.z);";
+
+const SCENE_MOTION_NEAR_FRAGMENT_BODY: &str = "\
+float4 texel = float4(blur.texel);
+float4 params = float4(blur.params);
+float4 tile = float4(blur.tile);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 best = float2(0.0);
+float longest = -1.0;
+// The longest of the tile's half streak and the eight about it.
+for (int y = -1; y < 2; ++y) {
+    for (int x = -1; x < 2; ++x) {
+        float2 at = min(max(uv + float2(float(x), float(y)) * tile.xy, float2(0.0)), tile.zw);
+        float2 v = moved_of(source_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))), params.z);
+        float2 vp = v / texel.xy;
+        float l = vp.x * vp.x + vp.y * vp.y;
+        if (l > longest) {
+            longest = l;
+            best = v;
+        }
+    }
+}
+return motion_texel(best, params.z);";
+
+const SCENE_MOTION_BLUR_FRAGMENT_BODY: &str = "\
+float4 texel = float4(blur.texel);
+float4 params = float4(blur.params);
+float4 tile = float4(blur.tile);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 t = texel.xy;
+float2 b = texel.zw;
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float n = params.w;
+float2 tu = min((floor(uv / t / n) + 0.5) * tile.xy, tile.zw);
+float2 vn = moved_of(second_tex.sample(linear_samp, tu, gradient2d(float2(0.0), float2(0.0))), params.z);
+float2 vnp = vn / t;
+float ln = sqrt(vnp.x * vnp.x + vnp.y * vnp.y);
+if (ln < 0.5) {
+    return c;
+}
+float3 sc = read_streak(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+float2 vc = sc.xy;
+float zc = sc.z;
+float lc = sqrt(vc.x * vc.x + vc.y * vc.y);
+float jitter = grain(floor(uv / t)) - 0.5;
+float4 acc = float4(0.0);
+float total = 0.0;
+
+// Pairs of taps either side along the neighbourhood's streak, a texel and
+// a half apart, at most eight: one in front counts as far as its own streak
+// reaches the pixel, one behind as far as the pixel's reaches it; of a
+// pair, a still one behind a moving one counts as that one does.
+float pairs = clamp(ceil(ln / 1.5), 1.0, 8.0);
+int count = int(pairs);
+for (int k = 0; k < count; ++k) {
+    float s = (float(k) + 0.5 + jitter * 0.5) / pairs;
+    float d = s * ln;
+    float2 a1 = min(max(uv + vn * s, float2(0.0)), b);
+    float3 s1 = read_streak(depth_tex.sample(point_samp, a1, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+    float2 v1 = s1.xy;
+    float z1 = s1.z;
+    float l1 = sqrt(v1.x * v1.x + v1.y * v1.y);
+    float k1 = (z1 - zc) / max(max(z1, zc), 0.000001) / 0.05;
+    float w1 = clamp(0.5 + k1, 0.0, 1.0) * clamp(1.0 + l1 - d, 0.0, 1.0)
+        + clamp(0.5 - k1, 0.0, 1.0) * clamp(1.0 + lc - d, 0.0, 1.0);
+    float2 a2 = min(max(uv - vn * s, float2(0.0)), b);
+    float3 s2 = read_streak(depth_tex.sample(point_samp, a2, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+    float2 v2 = s2.xy;
+    float z2 = s2.z;
+    float l2 = sqrt(v2.x * v2.x + v2.y * v2.y);
+    float k2 = (z2 - zc) / max(max(z2, zc), 0.000001) / 0.05;
+    float w2 = clamp(0.5 + k2, 0.0, 1.0) * clamp(1.0 + l2 - d, 0.0, 1.0)
+        + clamp(0.5 - k2, 0.0, 1.0) * clamp(1.0 + lc - d, 0.0, 1.0);
+    bool behind = z1 < z2;
+    bool faster = l2 > l1;
+    if (behind && faster) {
+        w1 = w2;
+    } else if (!behind && !faster) {
+        w2 = w1;
+    }
+    acc = acc + source_tex.sample(linear_samp, a1, gradient2d(float2(0.0), float2(0.0))) * w1
+        + source_tex.sample(linear_samp, a2, gradient2d(float2(0.0), float2(0.0))) * w2;
+    total = total + w1 + w2;
+}
+return acc / (pairs * 2.0) + c * (1.0 - total / (pairs * 2.0));";
 
 const SCENE_BLOOM_UP_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

@@ -13,7 +13,7 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, DepthOfField, Light, Outline, Post, SceneFrame, Shadows, Shape, instance,
+    Camera, DepthOfField, Light, MotionBlur, Outline, Post, SceneFrame, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -208,6 +208,13 @@ fn what_the_post_chain_costs() {
                 "temporal + outlines",
                 Post {
                     outline: Outline::INK,
+                    ..Post::TEMPORAL
+                },
+            ),
+            (
+                "temporal + motion blur",
+                Post {
+                    motion_blur: MotionBlur::FILM,
                     ..Post::TEMPORAL
                 },
             ),

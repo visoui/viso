@@ -14,8 +14,9 @@ use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT,
     LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
     MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
-    MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram,
-    Shading, SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
+    SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms,
+    VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -32,8 +33,8 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
-    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, OUTLINED, OUTPUT, PREVIOUS,
-    RESOLVED, Step, StepKind, TAA_KEEP, UNFOCUSED,
+    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT,
+    PREVIOUS, RESOLVED, STREAKED, STREAKS, Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -840,9 +841,16 @@ struct PostTargets {
     focus: Option<[TextureId; 3]>,
     /// With outlines, the picture with them.
     outlined: Option<TextureId>,
-    /// With TAA, its targets, and the steps' groups of an odd fill, which
+    /// With a motion blur, the picture through it, its streaks, their
+    /// tiles, the tiles' neighbourhoods and the tiles' depth.
+    streak: Option<[TextureId; 5]>,
+    /// The picture's texels across a motion blur tile this fill.
+    tile: u32,
+    /// With TAA or a motion blur, the motion vectors.
+    motion: Option<MotionTargets>,
+    /// With TAA, its histories, and the steps' groups of an odd fill, which
     /// writes the other history.
-    taa: Option<TaaTargets>,
+    history: Option<[TextureId; 2]>,
     odd: Vec<BindGroupId>,
     /// With a meter, its targets.
     meter: Option<MeterTargets>,
@@ -865,9 +873,8 @@ struct MeterTargets {
 /// of how far what moved did, and the two histories it writes in turn; the
 /// motion pass's block and its group for draws that are not skinned.
 #[derive(Debug, Clone, Copy)]
-struct TaaTargets {
+struct MotionTargets {
     motion: TextureId,
-    history: [TextureId; 2],
     motion_block: BufferId,
     motion_group: BindGroupId,
 }
@@ -1087,7 +1094,7 @@ pub(crate) struct SceneLane {
     ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
-    post_pipelines: [[Option<PipelineId>; 9]; 2],
+    post_pipelines: [[Option<PipelineId>; 13]; 2],
     /// The motion program's pipelines by [`depth_index`], into a packed
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -3962,9 +3969,10 @@ impl SceneLane {
                 || c.size != size
                 || c.blooms != post.blooms()
                 || c.hdr != hdr
-                || c.taa.is_some() != post.taa
+                || c.history.is_some() != post.taa
                 || c.focus.is_some() != post.focus.on()
                 || c.outlined.is_some() != post.outline.on()
+                || c.streak.is_some() != post.motion_blur.on()
                 || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
@@ -3987,6 +3995,7 @@ impl SceneLane {
                     hdr && post.exposure.meters(),
                     post.focus.on(),
                     post.outline.on(),
+                    post.motion_blur.on(),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -4034,6 +4043,27 @@ impl SceneLane {
                     backend.write_buffer(block, 0, &dof_bytes);
                     continue;
                 }
+                if matches!(
+                    step.kind,
+                    StepKind::MotionStreak
+                        | StepKind::MotionTile
+                        | StepKind::MotionNear
+                        | StepKind::MotionBlur
+                ) {
+                    chain.tile = post.motion_blur.tile(used[1]);
+                    let block_of = post::motion_blur_uniforms(
+                        &post.motion_blur,
+                        size,
+                        used,
+                        half,
+                        fitted.invert().v,
+                        slot.taa_prev.unwrap_or(fitted.v),
+                    );
+                    let mut blur_bytes = [0u8; MotionBlurUniforms::SIZE];
+                    block_of.write_to(&mut blur_bytes);
+                    backend.write_buffer(block, 0, &blur_bytes);
+                    continue;
+                }
                 if step.kind == StepKind::Outline {
                     let scale = if slot.scale > 0.0 { slot.scale } else { 1.0 };
                     let block_of = post::outline_uniforms(&post.outline, size, used, scale);
@@ -4063,7 +4093,7 @@ impl SceneLane {
                     }
                 }
             }
-            if let (Some(taa), Some(view_depth)) = (chain.taa, chain.view_depth) {
+            if let (Some(taa), Some(view_depth)) = (chain.motion, chain.view_depth) {
                 // How much of its motion an instance moved since the fill
                 // the history holds: as much as the lag fell, or one step
                 // less than it rose, a step having passed.
@@ -4074,12 +4104,14 @@ impl SceneLane {
                     }
                     None => 0.0,
                 };
+                // The view is jittered with TAA alone.
+                let shift = if post.taa { jitter } else { [0.0; 2] };
                 let block = MotionUniforms {
                     prev_view_proj: slot.taa_prev.unwrap_or(fitted.v),
                     params: [
                         k,
-                        2.0 * jitter[0] / size[0] as f32,
-                        -2.0 * jitter[1] / size[1] as f32,
+                        2.0 * shift[0] / size[0] as f32,
+                        -2.0 * shift[1] / size[1] as f32,
                         f32::from(u8::from(half)),
                     ],
                     texel: [1.0 / size[0] as f32, 1.0 / size[1] as f32, 0.0, 0.0],
@@ -4588,11 +4620,11 @@ impl SceneLane {
                 });
                 self.stats.passes += 1;
             }
-            // With TAA, how far what moved did, where the view's depth holds
-            // it; cleared to no motion even when nothing moves, once after
-            // a fill something did.
+            // With TAA or a motion blur, how far what moved did, where the
+            // view's depth holds it; cleared to no motion even when nothing
+            // moves, once after a fill something did.
             if let Some(chain) = slot.post.as_mut()
-                && let Some(taa) = chain.taa
+                && let Some(taa) = chain.motion
             {
                 let half = usize::from(chain.hdr);
                 let first_command = commands.len() as u32;
@@ -4722,7 +4754,7 @@ impl SceneLane {
             let odd = slot.taa_fills % 2 == 1;
             if let (Some(chain), Some(shared)) = (&slot.post, self.shared) {
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
-                let groups = if odd && (chain.taa.is_some() || chain.meter.is_some()) {
+                let groups = if odd && (chain.history.is_some() || chain.meter.is_some()) {
                     &chain.odd
                 } else {
                     &chain.groups
@@ -4733,9 +4765,16 @@ impl SceneLane {
                         continue;
                     };
                     let level = post::level(step.target);
-                    let (target, depth) = match (step.target, chain.taa) {
+                    let (target, depth) = match (step.target, chain.history) {
                         (OUTPUT, _) => (targets.color, targets.depth),
-                        (RESOLVED, Some(taa)) => (taa.history[usize::from(odd)], targets.depth),
+                        (RESOLVED, Some(history)) => (history[usize::from(odd)], targets.depth),
+                        (STREAKED | STREAKS | TILED | NEARED, _) => match chain.streak {
+                            Some(m) if step.target == STREAKED => (m[0], targets.depth),
+                            Some(m) if step.target == STREAKS => (m[1], targets.depth),
+                            Some(m) if step.target == TILED => (m[2], m[4]),
+                            Some(m) => (m[3], m[4]),
+                            None => continue,
+                        },
                         (METERED, _) => match chain.meter {
                             Some(m) => (m.texels[usize::from(odd)], m.depth),
                             None => continue,
@@ -4754,6 +4793,8 @@ impl SceneLane {
                     };
                     let [w, h] = if step.target == METERED {
                         [1, 1]
+                    } else if step.target == TILED || step.target == NEARED {
+                        post::tiles_used(chain.tile, slot.used, targets.size)
                     } else {
                         post::level_used(slot.used, targets.size, level)
                     };
@@ -4779,11 +4820,16 @@ impl SceneLane {
                 }
                 self.stats.post_passes += 1;
             }
-            if slot.post.as_ref().is_some_and(|c| c.taa.is_some()) {
-                slot.taa_fills = slot.taa_fills.wrapping_add(1);
+            // The view the motion vectors and the resolve reach back to.
+            if slot.post.as_ref().is_some_and(|c| c.motion.is_some()) {
                 slot.taa_prev = Some(slot.taa_view);
                 slot.taa_prev_lag = slot.taa_lag;
-            } else if slot.post.as_ref().is_some_and(|c| c.meter.is_some()) {
+            }
+            if slot
+                .post
+                .as_ref()
+                .is_some_and(|c| c.history.is_some() || c.meter.is_some())
+            {
                 slot.taa_fills = slot.taa_fills.wrapping_add(1);
             }
             if slot.post.as_ref().is_some_and(|c| c.meter.is_some()) {
@@ -4849,8 +4895,9 @@ fn make_post<B: GpuBackend>(
     meter: bool,
     focus: bool,
     outline: bool,
+    motion_blur: bool,
 ) -> PostTargets {
-    let (extra, steps) = post::steps(blooms, taa, meter, focus, outline);
+    let (extra, steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
         backend.create_texture(&TextureDesc {
@@ -4881,8 +4928,34 @@ fn make_post<B: GpuBackend>(
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let view_depth =
-        (taa || focus || outline).then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
+    let view_depth = (taa || focus || outline || motion_blur)
+        .then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
+    // Half floats where the picture is past white, else packed.
+    let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
+    let streak = motion_blur.then(|| {
+        // Tiles of the narrowest width, so any fits.
+        let [width, height] = post::tile_size(size);
+        let tile = |backend: &mut B, format, label| {
+            backend.create_texture(&TextureDesc {
+                width,
+                height,
+                format,
+                render_target: true,
+                label,
+            })
+        };
+        [
+            texture(backend, 0, format, "scene-streaked"),
+            texture(backend, 0, motion_format, "scene-streaks"),
+            tile(backend, motion_format, "scene-motion-tiles"),
+            tile(backend, motion_format, "scene-motion-near"),
+            tile(
+                backend,
+                TextureFormat::Depth32Float,
+                "scene-motion-tile-depth",
+            ),
+        ]
+    });
     let outlined = outline.then(|| texture(backend, 0, format, "scene-outlined"));
     let focus = focus.then(|| {
         [
@@ -4891,17 +4964,15 @@ fn make_post<B: GpuBackend>(
             texture(backend, 1, format, "scene-defocused"),
         ]
     });
-    let taa = view_depth.filter(|_| taa).map(|view_depth| {
-        // Half floats where the picture is past white, else packed.
-        let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
+    let history = taa.then(|| [0, 1].map(|_| texture(backend, 0, format, "scene-history")));
+    let motion = view_depth.filter(|_| taa || motion_blur).map(|view_depth| {
         let motion_block = backend.create_buffer(&BufferDesc {
             size: MotionUniforms::SIZE,
             usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
             label: "scene-motion",
         });
-        TaaTargets {
+        MotionTargets {
             motion: texture(backend, 0, motion_format, "scene-motion"),
-            history: [0, 1].map(|_| texture(backend, 0, format, "scene-history")),
             motion_block,
             motion_group: motion_group(
                 backend,
@@ -4927,13 +4998,17 @@ fn make_post<B: GpuBackend>(
             depth: texel(backend, TextureFormat::Depth32Float, "scene-meter-depth"),
         }
     });
-    let resolve = |t: usize, h: usize| match (t, taa, meter) {
+    let resolve = |t: usize, h: usize| match (t, history, meter) {
         (OUTLINED, _, _) => outlined.expect("a chain with outlines"),
+        (STREAKED, _, _) => streak.expect("a chain through a motion blur")[0],
+        (STREAKS, _, _) => streak.expect("a chain through a motion blur")[1],
+        (TILED, _, _) => streak.expect("a chain through a motion blur")[2],
+        (NEARED, _, _) => streak.expect("a chain through a motion blur")[3],
         (FOCUSED, _, _) => focus.expect("a chain through a depth of field")[0],
         (UNFOCUSED, _, _) => focus.expect("a chain through a depth of field")[1],
         (DEFOCUSED, _, _) => focus.expect("a chain through a depth of field")[2],
-        (RESOLVED, Some(taa), _) => taa.history[h],
-        (PREVIOUS, Some(taa), _) => taa.history[1 - h],
+        (RESOLVED, Some(history), _) => history[h],
+        (PREVIOUS, Some(history), _) => history[1 - h],
         (METERED, _, Some(m)) => m.texels[h],
         (METERED_BEFORE, _, Some(m)) => m.texels[1 - h],
         (t, _, _) => textures[t],
@@ -4941,8 +5016,10 @@ fn make_post<B: GpuBackend>(
     let group = |backend: &mut B, step: &Step, block: BufferId, h: usize| {
         let second = step.second.map_or(shared.white, |t| resolve(t, h));
         let view_depth = view_depth.unwrap_or(shared.white);
-        let (depth, motion) = match (step.kind, taa) {
-            (StepKind::Taa, Some(taa)) => (view_depth, taa.motion),
+        let (depth, motion) = match (step.kind, motion) {
+            (StepKind::Taa | StepKind::MotionStreak, Some(m)) => (view_depth, m.motion),
+            // The tiles and the blur read the streaks in slot 6.
+            (StepKind::MotionTile | StepKind::MotionBlur, _) => (resolve(STREAKS, h), shared.white),
             (StepKind::DofDown | StepKind::Outline, _) => (view_depth, shared.white),
             // The last pass reads the downsample's blur in slot 4.
             (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
@@ -4988,13 +5065,17 @@ fn make_post<B: GpuBackend>(
                 StepKind::Taa => TaaUniforms::SIZE,
                 StepKind::DofDown | StepKind::DofGather | StepKind::Dof => DofUniforms::SIZE,
                 StepKind::Outline => OutlineUniforms::SIZE,
+                StepKind::MotionStreak
+                | StepKind::MotionTile
+                | StepKind::MotionNear
+                | StepKind::MotionBlur => MotionBlurUniforms::SIZE,
                 _ => PostUniforms::SIZE,
             },
             usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
             label: "scene-post",
         });
         groups.push(group(backend, step, block, 0));
-        if taa.is_some() || meter.is_some() {
+        if history.is_some() || meter.is_some() {
             odd.push(group(backend, step, block, 1));
         }
         blocks.push(block);
@@ -5011,7 +5092,10 @@ fn make_post<B: GpuBackend>(
         view_depth,
         focus,
         outlined,
-        taa,
+        streak,
+        tile: 8,
+        motion,
+        history,
         odd,
         meter,
         motion_skins: Vec::new(),
@@ -5046,7 +5130,7 @@ fn motion_group<B: GpuBackend>(
 
 /// Destroy a slot's post chain.
 fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
-    let motion_groups = chain.taa.map(|t| t.motion_group);
+    let motion_groups = chain.motion.map(|t| t.motion_group);
     for group in chain
         .groups
         .into_iter()
@@ -5059,14 +5143,11 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
     for buffer in chain
         .blocks
         .into_iter()
-        .chain(chain.taa.map(|t| t.motion_block))
+        .chain(chain.motion.map(|t| t.motion_block))
     {
         backend.destroy_buffer(buffer);
     }
-    let taa = chain
-        .taa
-        .into_iter()
-        .flat_map(|t| [t.motion, t.history[0], t.history[1]]);
+    let motion = chain.motion.map(|t| t.motion);
     let meter = chain
         .meter
         .into_iter()
@@ -5075,11 +5156,13 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .textures
         .into_iter()
         .chain(chain.depths)
-        .chain(taa)
+        .chain(motion)
+        .chain(chain.history.into_iter().flatten())
         .chain(meter)
         .chain(chain.view_depth)
         .chain(chain.focus.into_iter().flatten())
         .chain(chain.outlined)
+        .chain(chain.streak.into_iter().flatten())
     {
         backend.destroy_texture(texture);
     }
@@ -5098,6 +5181,10 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::DofDown => 6,
         StepKind::DofGather => 7,
         StepKind::Outline => 8,
+        StepKind::MotionTile => 9,
+        StepKind::MotionNear => 10,
+        StepKind::MotionBlur => 11,
+        StepKind::MotionStreak => 12,
     };
     (k, usize::from(hdr && kind != StepKind::Last))
 }
@@ -5117,7 +5204,17 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::DofDown => SceneProgram::DofDown,
         StepKind::DofGather => SceneProgram::DofGather,
         StepKind::Outline => SceneProgram::Outline,
+        StepKind::MotionStreak => SceneProgram::MotionStreak,
+        StepKind::MotionTile => SceneProgram::MotionTile,
+        StepKind::MotionNear => SceneProgram::MotionNear,
+        StepKind::MotionBlur => SceneProgram::MotionBlur,
     };
+    // The streaks and tiles hold motion: half floats past white, else
+    // packed.
+    let tiles = matches!(
+        kind,
+        StepKind::MotionStreak | StepKind::MotionTile | StepKind::MotionNear
+    );
     scene_pipeline(
         backend,
         &PipelineDesc {
@@ -5127,7 +5224,11 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
             code: scene_program_code(program, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            color_format: match (hdr, tiles) {
+                (true, _) => HDR_FORMAT,
+                (false, true) => SHADOW_FORMAT,
+                (false, false) => COLOR_FORMAT,
+            },
             depth: Some(DepthState {
                 format: TextureFormat::Depth32Float,
                 compare: CompareFunction::Always,

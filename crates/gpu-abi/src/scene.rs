@@ -180,11 +180,27 @@ pub enum SceneProgram {
     /// [`pack_depth`]ed `1 - z`) steps away behind the pixel's surface or
     /// creases. Uniform slot 1 holds the [`OutlineUniforms`].
     Outline = 25,
+    /// The motion blur's streaks ([`shade_motion_streak`]): each pixel's
+    /// streak, by the motion target (slot 4) or the view's depth (slot 6)
+    /// reprojected, and that depth. Uniform slot 1 holds the
+    /// [`MotionBlurUniforms`].
+    MotionStreak = 26,
+    /// The motion blur's tiles ([`shade_motion_tile`]): each texel the
+    /// longest streak (slot 6) of a tile of the picture's pixels.
+    MotionTile = 27,
+    /// The motion blur's neighbourhoods ([`shade_motion_near`]): each
+    /// tile's longest streak of itself and the eight about it (slot 7).
+    MotionNear = 28,
+    /// The motion blur ([`shade_motion_blur`]): the picture (slot 7)
+    /// gathered along its tile's neighbourhood's streak (slot 5), each tap
+    /// weighed by which of it and the pixel is in front and how far each
+    /// one's own streak (slot 6) reaches.
+    MotionBlur = 29,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 26] = [
+    pub const ALL: [SceneProgram; 30] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -211,6 +227,10 @@ impl SceneProgram {
         SceneProgram::DofDown,
         SceneProgram::DofGather,
         SceneProgram::Outline,
+        SceneProgram::MotionStreak,
+        SceneProgram::MotionTile,
+        SceneProgram::MotionNear,
+        SceneProgram::MotionBlur,
     ];
 
     /// The vertex layout it reads.
@@ -289,6 +309,10 @@ impl SceneProgram {
                 | SceneProgram::DofDown
                 | SceneProgram::DofGather
                 | SceneProgram::Outline
+                | SceneProgram::MotionStreak
+                | SceneProgram::MotionTile
+                | SceneProgram::MotionNear
+                | SceneProgram::MotionBlur
         )
     }
 
@@ -1088,6 +1112,32 @@ pub struct OutlineUniforms {
     pub color: [f32; 4],
 }
 
+/// The motion blur's uniform block, uniform slot 1 of a
+/// [`SceneProgram::MotionStreak`], [`SceneProgram::MotionTile`],
+/// [`SceneProgram::MotionNear`] or [`SceneProgram::MotionBlur`] draw. 176
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct MotionBlurUniforms {
+    /// Clip to world space of this frame without its jitter, column-major:
+    /// a texel's depth is unprojected by it.
+    pub inv_view_proj: [f32; 16],
+    /// World to clip space of the frame before, without its jitter.
+    pub prev_view_proj: [f32; 16],
+    /// One texel of the picture in its coordinates, then the largest
+    /// coordinates holding it.
+    pub texel: [f32; 4],
+    /// How much of a fill's motion a streak spans; the longest half
+    /// streak, in the picture's texels; `1.0` when the motion target
+    /// (texture slot 4) and the tiles hold half floats, else `0.0`,
+    /// [`pack_motion`]ed texels, and the streaks hold half floats too;
+    /// the picture's texels across a tile.
+    pub params: [f32; 4],
+    /// One texel of the tiles in their coordinates, then the largest
+    /// coordinates holding them.
+    pub tile: [f32; 4],
+}
+
 /// The motion pass's uniform block, uniform slot 1 of a
 /// [`SceneProgram::Motion`] draw (and of its skinned and extra kin), whose
 /// frame block is the one the view's depth was drawn with. 96 bytes.
@@ -1296,6 +1346,7 @@ as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 48);
+as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -1440,8 +1491,9 @@ mod screen;
 mod shade;
 
 pub use post::{
-    DOF_TAPS, shade_bloom_down, shade_bloom_up, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_meter, shade_outline, shade_post, shade_taa,
+    DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
+    shade_dof_down, shade_dof_gather, shade_meter, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 

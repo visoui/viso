@@ -25,7 +25,7 @@
 //! picture's neighbourhood. The chain past it reads the resolved picture.
 
 pub use viso_gpu::scene::ToneCurve;
-use viso_gpu::scene::{DofUniforms, OutlineUniforms, PostUniforms};
+use viso_gpu::scene::{DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms};
 use viso_math::LinearStraight;
 
 /// How many half-size levels the bloom goes down.
@@ -58,7 +58,74 @@ pub struct Post {
     pub focus: DepthOfField,
     /// Lines along the silhouettes and creases the view's depth shows.
     pub outline: Outline,
+    /// Streaking what moved on the picture, as a camera's open shutter.
+    pub motion_blur: MotionBlur,
 }
+
+/// A camera's motion blur, after the depth of field and before the bloom:
+/// each pixel is streaked along how far its surface moved on the target
+/// since the fill before, by the motion target where an instance moved,
+/// else by its depth reprojected through the view before, so a turning or
+/// moving camera blurs the still world too. The picture is cut into tiles
+/// about as wide as the longest streak, each holding the longest streak
+/// of itself and its neighbours, and each pixel gathers taps along its
+/// tile's: a moving surface in front streaks over a still one behind it,
+/// never one behind over a still one in front. The motion vectors are
+/// drawn for it as for TAA, with or without it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    /// How much of a fill's motion a streak spans, as a shutter open that
+    /// share of the frame: `0.5` a film camera's half-open shutter, `0`
+    /// blurs nothing.
+    pub shutter: f32,
+    /// The longest streak, half of it as a fraction of the picture's
+    /// height. At most [`MotionBlur::MOST`].
+    pub most: f32,
+}
+
+impl MotionBlur {
+    pub const OFF: MotionBlur = MotionBlur {
+        shutter: 0.0,
+        most: 0.03,
+    };
+
+    /// A film camera's half-open shutter.
+    pub const FILM: MotionBlur = MotionBlur {
+        shutter: 0.5,
+        ..MotionBlur::OFF
+    };
+
+    /// The longest half streak a pass takes, as a fraction of the
+    /// picture's height.
+    pub const MOST: f32 = 0.05;
+
+    /// Whether it blurs anything.
+    pub fn on(&self) -> bool {
+        self.shutter > 0.0 && self.most > 0.0
+    }
+
+    /// Its longest half streak, in texels of a picture `height` texels
+    /// tall: at least one, at most [`MOTION_TILE_MOST`].
+    pub(crate) fn reach(&self, height: u32) -> f32 {
+        (self.most.min(Self::MOST) * height as f32).clamp(1.0, MOTION_TILE_MOST as f32)
+    }
+
+    /// The picture's texels across a tile of a picture `height` texels
+    /// tall: its longest half streak, so a tile and its neighbours hold
+    /// every streak that reaches a pixel, and at least eight.
+    pub(crate) fn tile(&self, height: u32) -> u32 {
+        (self.reach(height).ceil() as u32).max(8)
+    }
+}
+
+impl Default for MotionBlur {
+    fn default() -> MotionBlur {
+        MotionBlur::OFF
+    }
+}
+
+/// The widest motion blur tile, in texels: the longest half streak.
+pub(crate) const MOTION_TILE_MOST: u32 = 64;
 
 /// Lines drawn along the edges the view's depth shows, after the temporal
 /// resolve and before the depth of field: a silhouette on the nearer side
@@ -293,6 +360,7 @@ impl Post {
         exposure: AutoExposure::OFF,
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
+        motion_blur: MotionBlur::OFF,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -307,6 +375,7 @@ impl Post {
         exposure: AutoExposure::OFF,
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
+        motion_blur: MotionBlur::OFF,
     };
 
     /// A film's halation: a red-orange glow bleeding from the
@@ -335,6 +404,7 @@ impl Post {
             || self.exposure.meters()
             || self.focus.on()
             || self.outline.on()
+            || self.motion_blur.on()
     }
 
     /// Whether the picture is drawn past white, where the device renders
@@ -378,6 +448,14 @@ pub(crate) const UNFOCUSED: usize = usize::MAX - 6;
 pub(crate) const DEFOCUSED: usize = usize::MAX - 7;
 /// The picture with its outlines, which the chain past it reads.
 pub(crate) const OUTLINED: usize = usize::MAX - 8;
+/// The picture through the motion blur, which the chain past it reads.
+pub(crate) const STREAKED: usize = usize::MAX - 9;
+/// The motion blur's tiles, each its longest streak.
+pub(crate) const TILED: usize = usize::MAX - 10;
+/// The tiles' neighbourhoods, each the longest streak about it.
+pub(crate) const NEARED: usize = usize::MAX - 11;
+/// The motion blur's streaks: each pixel's streak and depth.
+pub(crate) const STREAKS: usize = usize::MAX - 12;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -411,6 +489,12 @@ pub(crate) enum StepKind {
     DofGather,
     Dof,
     Outline,
+    /// The motion blur's streaks, their tiles, the tiles' neighbourhoods
+    /// and the blur.
+    MotionStreak,
+    MotionTile,
+    MotionNear,
+    MotionBlur,
 }
 
 /// One pass of the chain, by index into its textures: 0 the picture, then
@@ -434,6 +518,7 @@ pub(crate) fn steps(
     meter: bool,
     focus: bool,
     outline: bool,
+    motion_blur: bool,
 ) -> (usize, Vec<Step>) {
     let (extra, mut steps) = bloom_steps(blooms);
     if meter {
@@ -447,6 +532,42 @@ pub(crate) fn steps(
                 second: Some(METERED_BEFORE),
                 target: METERED,
             },
+        );
+    }
+    if motion_blur {
+        for s in &mut steps {
+            if s.source == 0 {
+                s.source = STREAKED;
+            }
+        }
+        steps.splice(
+            0..0,
+            [
+                Step {
+                    kind: StepKind::MotionStreak,
+                    source: 0,
+                    second: None,
+                    target: STREAKS,
+                },
+                Step {
+                    kind: StepKind::MotionTile,
+                    source: STREAKS,
+                    second: None,
+                    target: TILED,
+                },
+                Step {
+                    kind: StepKind::MotionNear,
+                    source: TILED,
+                    second: None,
+                    target: NEARED,
+                },
+                Step {
+                    kind: StepKind::MotionBlur,
+                    source: 0,
+                    second: Some(NEARED),
+                    target: STREAKED,
+                },
+            ],
         );
     }
     if focus {
@@ -557,7 +678,7 @@ fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
 pub(crate) fn level(t: usize) -> u32 {
     if t == UNFOCUSED || t == DEFOCUSED {
         1
-    } else if t == 0 || t >= OUTLINED {
+    } else if t == 0 || t >= STREAKS {
         0
     } else if t <= BLOOM_LEVELS {
         t as u32
@@ -602,7 +723,11 @@ pub(crate) fn uniforms(
         | StepKind::DofDown
         | StepKind::DofGather
         | StepKind::Dof
-        | StepKind::Outline => false,
+        | StepKind::Outline
+        | StepKind::MotionStreak
+        | StepKind::MotionTile
+        | StepKind::MotionNear
+        | StepKind::MotionBlur => false,
         StepKind::Last => post.fxaa,
     };
     let strength = if step.kind == StepKind::Last && step.second.is_some() {
@@ -740,13 +865,66 @@ pub(crate) fn outline_uniforms(
     }
 }
 
+/// The motion blur tiles' texels over targets of `size`: as many as the
+/// narrowest tiles take, so any fits.
+pub(crate) fn tile_size(size: [u32; 2]) -> [u32; 2] {
+    size.map(|n| n.div_ceil(8).max(1))
+}
+
+/// The tiles' texels `tile` texels wide holding the picture, `used` of
+/// targets of `size`.
+pub(crate) fn tiles_used(tile: u32, used: [u32; 2], size: [u32; 2]) -> [u32; 2] {
+    let s = tile_size(size);
+    [0, 1].map(|i| used[i].min(size[i]).div_ceil(tile.max(1)).clamp(1, s[i]))
+}
+
+/// The motion blur's block over targets of `size`, `used` of them, the
+/// motion vectors half floats or not; `inv` this fill's clip to world
+/// space and `prev` the fill before's world to clip space, both without
+/// their jitter.
+pub(crate) fn motion_blur_uniforms(
+    blur: &MotionBlur,
+    size: [u32; 2],
+    used: [u32; 2],
+    half: bool,
+    inv: [f32; 16],
+    prev: [f32; 16],
+) -> MotionBlurUniforms {
+    let u = level_used(used, size, 0);
+    let tile = blur.tile(u[1]);
+    let ts = tile_size(size);
+    let tu = tiles_used(tile, used, size);
+    MotionBlurUniforms {
+        inv_view_proj: inv,
+        prev_view_proj: prev,
+        texel: [
+            1.0 / size[0] as f32,
+            1.0 / size[1] as f32,
+            (u[0] as f32 - 0.5) / size[0] as f32,
+            (u[1] as f32 - 0.5) / size[1] as f32,
+        ],
+        params: [
+            blur.shutter.clamp(0.0, 1.0),
+            blur.reach(u[1]),
+            f32::from(u8::from(half)),
+            tile as f32,
+        ],
+        tile: [
+            1.0 / ts[0] as f32,
+            1.0 / ts[1] as f32,
+            (tu[0] as f32 - 0.5) / ts[0] as f32,
+            (tu[1] as f32 - 0.5) / ts[1] as f32,
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(true, false, false, false, false);
+        let (extra, chain) = steps(true, false, false, false, false, false);
         assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
         assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
         for s in &chain {
@@ -768,13 +946,13 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(false, false, false, false, false).1.len(), 1);
+        assert_eq!(steps(false, false, false, false, false, false).1.len(), 1);
     }
 
     #[test]
     fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
         for blooms in [false, true] {
-            let (_, chain) = steps(blooms, true, false, false, false);
+            let (_, chain) = steps(blooms, true, false, false, false, false);
             assert_eq!(chain[0].kind, StepKind::Taa);
             assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
             assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
@@ -785,7 +963,7 @@ mod tests {
     #[test]
     fn the_meter_reads_the_picture_and_its_last_texel_before_the_last_pass() {
         for (blooms, taa) in [(false, false), (true, false), (true, true)] {
-            let (_, chain) = steps(blooms, taa, true, false, false);
+            let (_, chain) = steps(blooms, taa, true, false, false, false);
             let k = chain.len();
             assert_eq!(chain[k - 1].kind, StepKind::Last);
             let meter = chain[k - 2];
@@ -800,7 +978,7 @@ mod tests {
             exposure: AutoExposure::EYE,
             ..Post::NONE
         };
-        let (_, chain) = steps(false, false, true, false, false);
+        let (_, chain) = steps(false, false, true, false, false, false);
         let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true);
         assert_eq!(last.bound[3], 1.0);
         assert!((last.grade[0] - 0.18).abs() < 1e-6);
@@ -818,7 +996,7 @@ mod tests {
             (true, false, true),
             (true, true, true),
         ] {
-            let (_, chain) = steps(blooms, taa, meter, true, false);
+            let (_, chain) = steps(blooms, taa, meter, true, false, false);
             let k = usize::from(taa);
             let from = if taa { RESOLVED } else { 0 };
             let kinds: Vec<_> = chain[k..k + 3].iter().map(|s| s.kind).collect();
@@ -848,7 +1026,7 @@ mod tests {
         );
         // The first downsample of what was resolved and focused still
         // thresholds.
-        let (_, chain) = steps(true, true, false, true, false);
+        let (_, chain) = steps(true, true, false, true, false, false);
         let down = chain.iter().find(|s| s.kind == StepKind::Down).unwrap();
         let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false);
         assert_eq!(u.params[3], 1.0);
@@ -862,7 +1040,7 @@ mod tests {
         assert!(!DepthOfField::OFF.on() && lens.on());
         // The gather reads the downsample in its own texels, the last pass
         // the picture in its own and the blur where it holds it.
-        let (_, chain) = steps(false, false, false, true, false);
+        let (_, chain) = steps(false, false, false, true, false, false);
         let [down, gather, last] = [0, 1, 2]
             .map(|i| dof_uniforms(&chain[i], &lens, [128, 128], [100, 100], true, [0.0; 16]));
         assert_eq!(down.texel[0], 1.0 / 128.0);
@@ -877,7 +1055,7 @@ mod tests {
 
     #[test]
     fn outlines_come_after_the_resolve_and_before_the_depth_of_field() {
-        let (_, chain) = steps(true, true, false, true, true);
+        let (_, chain) = steps(true, true, false, true, true, false);
         let kinds: Vec<_> = chain[..3].iter().map(|s| s.kind).collect();
         assert_eq!(kinds, [StepKind::Taa, StepKind::Outline, StepKind::DofDown]);
         assert_eq!((chain[1].source, chain[1].target), (RESOLVED, OUTLINED));
@@ -888,6 +1066,60 @@ mod tests {
         assert_eq!(u.params[0], 3.0, "a point and a half at two texels a point");
         assert_eq!(u.color, [0.0, 0.0, 0.0, 1.0]);
         assert!(Outline::INK.on() && !Outline::OFF.on());
+    }
+
+    #[test]
+    fn the_motion_blur_comes_after_the_depth_of_field_and_before_the_bloom() {
+        let (_, chain) = steps(true, true, true, true, false, true);
+        let kinds: Vec<_> = chain[..8].iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                StepKind::Taa,
+                StepKind::DofDown,
+                StepKind::DofGather,
+                StepKind::Dof,
+                StepKind::MotionStreak,
+                StepKind::MotionTile,
+                StepKind::MotionNear,
+                StepKind::MotionBlur,
+            ]
+        );
+        assert_eq!((chain[4].source, chain[4].target), (FOCUSED, STREAKS));
+        assert_eq!((chain[5].source, chain[5].target), (STREAKS, TILED));
+        assert_eq!((chain[6].source, chain[6].target), (TILED, NEARED));
+        assert_eq!(
+            (chain[7].source, chain[7].second, chain[7].target),
+            (FOCUSED, Some(NEARED), STREAKED)
+        );
+        assert!(chain[8..].iter().all(|s| s.source != FOCUSED), "{chain:?}");
+        assert_eq!(chain[8].source, STREAKED, "the bloom reads the blur");
+        let meter = chain.iter().find(|s| s.kind == StepKind::Meter).unwrap();
+        assert_eq!(meter.source, STREAKED);
+        assert!(
+            [STREAKED, STREAKS, TILED, NEARED]
+                .iter()
+                .all(|&t| level(t) == 0)
+        );
+        // At 720 texels tall a film's streak reaches 21.6 texels, its tiles
+        // 22 wide; a tall picture's is held to the widest tile.
+        let film = MotionBlur::FILM;
+        assert_eq!(film.tile(720), 22);
+        assert_eq!(film.tile(4000), MOTION_TILE_MOST);
+        assert_eq!(
+            MotionBlur {
+                most: 0.001,
+                ..film
+            }
+            .tile(720),
+            8
+        );
+        let u = motion_blur_uniforms(&film, [1280, 720], [1000, 700], true, [0.0; 16], [0.0; 16]);
+        assert_eq!(u.params, [0.5, 21.0, 1.0, 21.0]);
+        assert_eq!(tile_size([1280, 720]), [160, 90]);
+        assert_eq!(tiles_used(21, [1000, 700], [1280, 720]), [48, 34]);
+        assert!((u.tile[2] - 47.5 / 160.0).abs() < 1e-6);
+        assert!(film.on() && !MotionBlur::OFF.on());
     }
 
     #[test]
@@ -906,7 +1138,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(true, false, false, false, false);
+        let (_, chain) = steps(true, false, false, false, false, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
         assert_eq!(u.texel[0], 1.0 / 128.0);
