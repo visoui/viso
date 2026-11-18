@@ -1,6 +1,6 @@
-//! A program as backend source: Metal Shading Language, WGSL, HLSL and GLSL
+//! A program as backend code: Metal Shading Language, WGSL, HLSL and GLSL
 //! ES 3.00 from one walk of the typed body, each spelling its interface from
-//! the layout.
+//! the layout, and SPIR-V written from the same body.
 //!
 //! Every target reads the same buffers:
 //!
@@ -25,6 +25,7 @@
 mod glsl;
 mod hlsl;
 mod msl;
+mod spirv;
 mod wgsl;
 
 pub use self::glsl::INSTANCE_BLOCK_BYTES;
@@ -46,7 +47,7 @@ use super::{
 pub enum Target {
     /// Metal Shading Language 2.
     Msl,
-    /// WGSL, for WebGPU and, through SPIR-V, Vulkan.
+    /// WGSL, for WebGPU.
     Wgsl,
     /// HLSL shader model 5.1, for Direct3D 12.
     Hlsl,
@@ -55,15 +56,13 @@ pub enum Target {
 }
 
 /// The program, laid out by `interface`, as code in `lang` for a backend's
-/// program compiler: source for Metal, WebGPU, Direct3D 12 and OpenGL ES;
-/// for Vulkan,
-/// SPIR-V from the WGSL through naga (the `spirv` feature), clip-space y
-/// flipped in the vertex stage as the built-in shaders do; for the headless
-/// raster, the reference interpreter.
+/// program compiler: source for Metal, WebGPU, Direct3D 12 and OpenGL ES; a
+/// SPIR-V module for Vulkan; for the headless raster, the reference
+/// interpreter.
 ///
 /// # Errors
 ///
-/// SPIR-V without the `spirv` feature, or naga rejecting the WGSL.
+/// None today: every program that validates has code in every language.
 pub fn code(
     program: &Program,
     interface: &ShaderInterface,
@@ -74,35 +73,9 @@ pub fn code(
         ShaderLang::Wgsl => ProgramCode::Wgsl(emit(program, interface, Target::Wgsl)),
         ShaderLang::Hlsl => ProgramCode::Hlsl(emit(program, interface, Target::Hlsl)),
         ShaderLang::Glsl => ProgramCode::Glsl(emit(program, interface, Target::Glsl)),
-        ShaderLang::SpirV => ProgramCode::SpirV(spirv(&emit(program, interface, Target::Wgsl))?),
+        ShaderLang::SpirV => ProgramCode::SpirV(spirv::spirv(program, interface)),
         ShaderLang::None => ProgramCode::Cpu(Arc::new(CpuShader::new(program.clone()))),
     })
-}
-
-#[cfg(feature = "spirv")]
-fn spirv(wgsl: &str) -> Result<Vec<u8>, String> {
-    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .map_err(|e| e.emit_to_string(wgsl))?;
-    let options = naga::back::spv::Options {
-        lang_version: (1, 0),
-        flags: naga::back::spv::WriterFlags::ADJUST_COORDINATE_SPACE,
-        // Every loop of a program is bounded by construction.
-        force_loop_bounding: false,
-        ..Default::default()
-    };
-    let words =
-        naga::back::spv::write_vec(&module, &info, &options, None).map_err(|e| e.to_string())?;
-    Ok(words.iter().flat_map(|w| w.to_le_bytes()).collect())
-}
-
-#[cfg(not(feature = "spirv"))]
-fn spirv(_: &str) -> Result<Vec<u8>, String> {
-    Err("SPIR-V is written by `viso-shader`'s `spirv` feature".to_owned())
 }
 
 /// The program as `target` source, laid out by `interface`.

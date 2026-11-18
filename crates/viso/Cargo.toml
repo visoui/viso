@@ -158,7 +158,7 @@ viso-dev-protocol = { workspace = true }
 # The dev runtime's tests reload a game a view runs, on the official session.
 viso-game-view = { workspace = true }
 # The shader goldens draw a program on Vulkan from the SPIR-V its code writes.
-viso-shader = { workspace = true, features = ["spirv"] }
+viso-shader = { workspace = true }
 # The CoreText provider's sfnt-reassembly tests parse their output to prove the
 # reassembled directory is valid, and the system-font smoke tests shape through
 # the resolved face. Only used in tests, so they stay dev-dependencies.
@@ -167,9 +167,8 @@ rustybuzz = { workspace = true }
 # The DSL macros' diagnostics are checked against the spans rustc reports.
 trybuild = "1"
 # The reference WGSL front end + validator: checks the WGSL shader programs
-# lower to, reflects their uniform and instance layouts, and writes the SPIR-V
-# the Vulkan backend draws them from.
-naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+# lower to and reflects their uniform and instance layouts.
+naga = { version = "30", features = ["wgsl-in"] }
 
 # Web: the WebGPU device opens asynchronously before the scheduler starts.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

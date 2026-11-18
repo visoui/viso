@@ -1,4 +1,4 @@
-//! IR → WGSL codegen, for WebGPU and (through SPIR-V) Vulkan.
+//! IR → WGSL codegen, for WebGPU.
 //!
 //! [`emit_wgsl`] prints the interface of one [`ShaderIr`] from its typed field
 //! lists and lowers the checked body tree with the WGSL [`Printer`]:
@@ -9,11 +9,8 @@
 //!   is the entry's `viso_attrs` parameter;
 //! - `VOut` numbers its varyings after `@builtin(position)`; integer and
 //!   `[[flat]]` varyings are `@interpolate(flat)`;
-//! - the uniform block is a `var<uniform>` at `@group(0) @binding(0)` on
-//!   [`WgslTarget::Web`], and a `var<immediate>` (push constants) on
-//!   [`WgslTarget::Native`], the form the SPIR-V artifacts are made from;
-//! - textures and the shared sampler sit in `@group(1)` on the web and
-//!   `@group(0)` natively (the only descriptor set): `tex` at binding 0,
+//! - the uniform block is a `var<uniform>` at `@group(0) @binding(0)`;
+//! - textures and the shared sampler sit in `@group(1)`: `tex` at binding 0,
 //!   `dst_tex` at 1, `samp` at 2.
 //!
 //! The module opens with `diagnostic(off, derivative_uniformity)`: the analytic
@@ -30,17 +27,8 @@ use crate::ir::body::{BodyError, parse_ir};
 use crate::ir::module::{IrField, ShaderIr, Varying, VertexSource};
 use crate::ir::types::{IrType, ScalarType};
 
-/// Which WGSL consumer the module is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WgslTarget {
-    /// A WebGPU device: uniforms in a bound uniform buffer.
-    Web,
-    /// SPIR-V generation for Vulkan: uniforms as push constants.
-    Native,
-}
-
 /// Emit the complete WGSL module for `ir`.
-pub fn emit_wgsl(ir: &ShaderIr, target: WgslTarget) -> Result<String, BodyError> {
+pub fn emit_wgsl(ir: &ShaderIr) -> Result<String, BodyError> {
     let parsed = parse_ir(ir)?;
     let names = Printer::new(Lang::Wgsl);
     let mut out = String::with_capacity(4096);
@@ -92,50 +80,23 @@ pub fn emit_wgsl(ir: &ShaderIr, target: WgslTarget) -> Result<String, BodyError>
     }
     out.push_str("}\n\n");
 
-    match (target, ir.vertex_source.uniform_buffer()) {
-        (WgslTarget::Web, _) => {
-            out.push_str("@group(0) @binding(0) var<uniform> uniforms: Uniforms;\n");
-        }
-        // A uniform buffer takes the binding after the textures and sampler
-        // in the only set.
-        (WgslTarget::Native, true) => {
-            out.push_str("@group(0) @binding(3) var<uniform> uniforms: Uniforms;\n");
-        }
-        (WgslTarget::Native, false) => out.push_str("var<immediate> uniforms: Uniforms;\n"),
-    }
-    // With the uniforms in push constants, the textures take the only set.
-    let group = match target {
-        WgslTarget::Web => 1,
-        WgslTarget::Native => 0,
-    };
+    out.push_str("@group(0) @binding(0) var<uniform> uniforms: Uniforms;\n");
+    let group = 1;
     if let Some(b) = bindings {
-        // A scene program's slots: on the web the blocks follow `u` in group
-        // 0 and the samplers the textures in group 1; natively each slot has
-        // its binding in the one set.
-        use viso_gpu_abi::scene::{
-            NATIVE_SAMPLER_BINDINGS, NATIVE_TEXTURE_BINDINGS, NATIVE_UNIFORM_BINDINGS,
-            TEXTURE_SLOTS,
-        };
-        let web = target == WgslTarget::Web;
+        // A scene program's slots: the blocks follow `u` in group 0, the
+        // samplers the textures in group 1.
+        use viso_gpu_abi::scene::TEXTURE_SLOTS;
         for (i, block) in b.blocks.iter().enumerate() {
-            let (g, at) = if web {
-                (0, 1 + i as u32)
-            } else {
-                (0, NATIVE_UNIFORM_BINDINGS[1 + i])
-            };
+            let at = 1 + i as u32;
             let _ = writeln!(
                 out,
-                "@group({g}) @binding({at}) var<uniform> {}: {};",
+                "@group(0) @binding({at}) var<uniform> {}: {};",
                 names.ident(block.name),
                 block.struct_name
             );
         }
         for (i, t) in b.textures.iter().enumerate() {
-            let at = if web {
-                i as u32
-            } else {
-                NATIVE_TEXTURE_BINDINGS[i]
-            };
+            let at = i as u32;
             let _ = writeln!(
                 out,
                 "@group({group}) @binding({at}) var {}: texture_2d<f32>;",
@@ -143,11 +104,7 @@ pub fn emit_wgsl(ir: &ShaderIr, target: WgslTarget) -> Result<String, BodyError>
             );
         }
         for (i, name) in b.samplers.iter().enumerate() {
-            let at = if web {
-                (TEXTURE_SLOTS + i) as u32
-            } else {
-                NATIVE_SAMPLER_BINDINGS[i]
-            };
+            let at = (TEXTURE_SLOTS + i) as u32;
             let _ = writeln!(
                 out,
                 "@group({group}) @binding({at}) var {}: sampler;",
@@ -263,29 +220,17 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_is_valid_web_wgsl() {
+    fn every_builtin_is_valid_wgsl() {
         for ir in every_ir() {
-            let src = emit_wgsl(&ir, WgslTarget::Web).unwrap();
+            let src = emit_wgsl(&ir).unwrap();
             // Half-float packing is core WGSL; naga asks for it by name.
             validate(&src, naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32);
         }
     }
 
     #[test]
-    fn every_builtin_is_valid_native_wgsl() {
-        for ir in every_ir() {
-            let src = emit_wgsl(&ir, WgslTarget::Native).unwrap();
-            validate(
-                &src,
-                naga::valid::Capabilities::IMMEDIATES
-                    | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-            );
-        }
-    }
-
-    #[test]
     fn interface_locations_follow_declaration_order() {
-        let src = emit_wgsl(&quad_ir(), WgslTarget::Web).unwrap();
+        let src = emit_wgsl(&quad_ir()).unwrap();
         let ir = quad_ir();
         for (i, f) in ir.attributes.iter().enumerate() {
             assert!(
@@ -296,7 +241,5 @@ mod tests {
         }
         assert!(src.contains("@builtin(position)"));
         assert!(src.contains("@group(0) @binding(0) var<uniform> uniforms: Uniforms;"));
-        let native = emit_wgsl(&ir, WgslTarget::Native).unwrap();
-        assert!(native.contains("var<immediate> uniforms: Uniforms;"));
     }
 }

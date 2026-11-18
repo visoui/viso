@@ -4,12 +4,9 @@
 //! compiled backend consumes, so a build only ever materializes its own
 //! language:
 //!
-//! - MSL and the three text dialects (WGSL, HLSL, GLSL ES) are printed from the shader IR
-//!   on first request and cached to `'static` — a cold, device-init cost;
-//! - SPIR-V is frozen: the committed `spirv/<name>.spv` modules are generated
-//!   from the native WGSL by the reference compiler and embedded as bytes, so no
-//!   shader compiler ships in the binary. A test regenerates every module and
-//!   requires byte equality (`BLESS=1` rewrites them).
+//! MSL, the three text dialects (WGSL, HLSL, GLSL ES) and SPIR-V are all
+//! written from the shader IR on first request and cached to `'static` — a
+//! cold, device-init cost, and only the backend's own language is ever made.
 
 use std::sync::OnceLock;
 
@@ -19,7 +16,8 @@ use viso_gpu_abi::{ShaderCode, ShaderLang};
 use crate::ir::codegen_glsl::emit_glsl;
 use crate::ir::codegen_hlsl::emit_hlsl;
 use crate::ir::codegen_msl::emit_msl;
-use crate::ir::codegen_wgsl::{WgslTarget, emit_wgsl};
+use crate::ir::codegen_spirv::emit_spirv;
+use crate::ir::codegen_wgsl::emit_wgsl;
 use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, glyphrun_ir, gradient_ir,
@@ -32,15 +30,13 @@ use crate::ir::module::{
 };
 use crate::msl::{PrimitiveKind, shader_source};
 
-/// One built-in program: its artifact name, IR constructor and frozen SPIR-V.
+/// One built-in program: its name and IR constructor.
 pub(crate) struct Program {
-    /// The `spirv/<name>.spv` stem.
+    /// Its name, for test reports.
     #[cfg(test)]
     pub name: &'static str,
-    /// The IR it is printed from.
+    /// The IR it is written from.
     pub ir: fn() -> ShaderIr,
-    /// The frozen SPIR-V module.
-    pub spirv: &'static [u8],
 }
 
 macro_rules! programs {
@@ -49,7 +45,6 @@ macro_rules! programs {
             #[cfg(test)]
             name: $name,
             ir: $ir,
-            spirv: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/spirv/", $name, ".spv")),
         }),*];
     };
 }
@@ -129,6 +124,7 @@ pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> 
     static WGSL: [OnceLock<String>; 17] = [const { OnceLock::new() }; 17];
     static HLSL: [OnceLock<String>; 17] = [const { OnceLock::new() }; 17];
     static GLSL: [OnceLock<String>; 17] = [const { OnceLock::new() }; 17];
+    static SPIRV: [OnceLock<Vec<u8>>; 17] = [const { OnceLock::new() }; 17];
 
     let i = program_index(kind)?;
     if lang == ShaderLang::Msl {
@@ -138,6 +134,7 @@ pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> 
         &PROGRAMS[i],
         lang,
         [&WGSL[i], &HLSL[i], &GLSL[i]],
+        &SPIRV[i],
         None,
     ))
 }
@@ -150,6 +147,7 @@ pub fn scene_program_code(program: SceneProgram, lang: ShaderLang) -> ShaderCode
     static WGSL: [OnceLock<String>; N] = [const { OnceLock::new() }; N];
     static HLSL: [OnceLock<String>; N] = [const { OnceLock::new() }; N];
     static GLSL: [OnceLock<String>; N] = [const { OnceLock::new() }; N];
+    static SPIRV: [OnceLock<Vec<u8>>; N] = [const { OnceLock::new() }; N];
 
     let Some(i) = (program as usize).checked_sub(1) else {
         return shader_code(PrimitiveKind::Scene, lang).expect("the scene built-in is shaded");
@@ -158,16 +156,18 @@ pub fn scene_program_code(program: SceneProgram, lang: ShaderLang) -> ShaderCode
         &SCENE_PROGRAMS[i],
         lang,
         [&WGSL[i], &HLSL[i], &GLSL[i]],
+        &SPIRV[i],
         Some(&MSL[i]),
     )
 }
 
-/// `program` in `lang`, printed into its cell of `text` (WGSL, HLSL and
-/// GLSL) or of `msl` on first request.
+/// `program` in `lang`, written into its cell of `text` (WGSL, HLSL and
+/// GLSL), `spirv` or `msl` on first request.
 fn code(
     program: &Program,
     lang: ShaderLang,
     text: [&'static OnceLock<String>; 3],
+    spirv: &'static OnceLock<Vec<u8>>,
     msl: Option<&'static OnceLock<String>>,
 ) -> ShaderCode {
     let [wgsl, hlsl, glsl] = text;
@@ -178,13 +178,14 @@ fn code(
                 .get_or_init(|| emit_msl(&(program.ir)())),
         ),
         ShaderLang::Wgsl => ShaderCode::Wgsl(wgsl.get_or_init(|| {
-            emit_wgsl(&(program.ir)(), WgslTarget::Web)
-                .expect("every built-in body passes the checker (tested)")
+            emit_wgsl(&(program.ir)()).expect("every built-in body passes the checker (tested)")
         })),
         ShaderLang::Hlsl => ShaderCode::Hlsl(hlsl.get_or_init(|| {
             emit_hlsl(&(program.ir)()).expect("every built-in body passes the checker (tested)")
         })),
-        ShaderLang::SpirV => ShaderCode::SpirV(program.spirv),
+        ShaderLang::SpirV => ShaderCode::SpirV(spirv.get_or_init(|| {
+            emit_spirv(&(program.ir)()).expect("every built-in body passes the checker (tested)")
+        })),
         ShaderLang::Glsl => ShaderCode::Glsl(glsl.get_or_init(|| {
             emit_glsl(&(program.ir)()).expect("every built-in body passes the checker (tested)")
         })),
@@ -195,36 +196,6 @@ fn code(
 mod tests {
     use super::*;
     use crate::ir::module::builtin_irs;
-    use std::path::PathBuf;
-
-    /// The SPIR-V the reference compiler makes from `ir`'s native WGSL.
-    fn compile_spirv(ir: &ShaderIr) -> Vec<u8> {
-        let src = emit_wgsl(ir, WgslTarget::Native).unwrap();
-        let module = naga::front::wgsl::parse_str(&src).unwrap();
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            // Half-float packing is core WGSL; naga asks for it by name.
-            naga::valid::Capabilities::IMMEDIATES
-                | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-        )
-        .validate(&module)
-        .unwrap();
-        let options = naga::back::spv::Options {
-            lang_version: (1, 0),
-            // Clip-space y is flipped in the vertex stage so the Vulkan viewport
-            // stays the plain top-left one; no debug names ship.
-            flags: naga::back::spv::WriterFlags::ADJUST_COORDINATE_SPACE,
-            // Every loop in the bodies is bounded by construction.
-            force_loop_bounding: false,
-            ..Default::default()
-        };
-        let words = naga::back::spv::write_vec(&module, &info, &options, None).unwrap();
-        words.iter().flat_map(|w| w.to_le_bytes()).collect()
-    }
-
-    fn spirv_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("spirv")
-    }
 
     #[test]
     fn programs_cover_every_builtin_in_order() {
@@ -240,43 +211,21 @@ mod tests {
     }
 
     #[test]
-    fn frozen_spirv_matches_the_ir() {
-        let bless = std::env::var_os("BLESS").is_some();
+    fn every_programs_spirv_passes_the_khronos_validator() {
         for p in PROGRAMS.iter().chain(SCENE_PROGRAMS) {
-            let fresh = compile_spirv(&(p.ir)());
-            if bless {
-                std::fs::create_dir_all(spirv_dir()).unwrap();
-                std::fs::write(spirv_dir().join(format!("{}.spv", p.name)), &fresh).unwrap();
-                continue;
+            let spirv = emit_spirv(&(p.ir)()).unwrap();
+            assert_eq!(&spirv[..4], &0x0723_0203u32.to_le_bytes(), "{}", p.name);
+            if let Some(Err(e)) = viso_spirv::khronos_validate(&spirv, "vulkan1.0") {
+                panic!("{}: {e}", p.name);
             }
-            assert!(
-                fresh == p.spirv,
-                "spirv/{}.spv is stale; regenerate with BLESS=1",
-                p.name
-            );
         }
     }
 
     #[test]
-    fn frozen_spirv_passes_the_khronos_validator() {
+    fn spirv_is_written_the_same_every_time() {
+        // A pipeline cache keys on the module's bytes.
         for p in PROGRAMS.iter().chain(SCENE_PROGRAMS) {
-            assert_eq!(p.spirv.len() % 4, 0, "{}", p.name);
-            assert_eq!(&p.spirv[..4], &0x0723_0203u32.to_le_bytes(), "{}", p.name);
-            let path = spirv_dir().join(format!("{}.spv", p.name));
-            let Ok(out) = std::process::Command::new("spirv-val")
-                .args(["--target-env", "vulkan1.0"])
-                .arg(&path)
-                .output()
-            else {
-                eprintln!("spirv-val not installed; SPIR-V structure unchecked");
-                return;
-            };
-            assert!(
-                out.status.success(),
-                "{}: {}",
-                p.name,
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert_eq!(emit_spirv(&(p.ir)()), emit_spirv(&(p.ir)()), "{}", p.name);
         }
     }
 

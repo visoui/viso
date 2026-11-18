@@ -53,7 +53,7 @@ impl PackedBrush {
     ///
     /// # Errors
     ///
-    /// SPIR-V without the `spirv` feature, or naga rejecting the WGSL.
+    /// A language a program has no code in.
     pub fn pack(
         program: &Program,
         layout: BrushLayout,

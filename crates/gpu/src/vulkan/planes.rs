@@ -18,8 +18,6 @@ use super::ycbcr::{self, Target};
 use crate::Nv12;
 use crate::retire::Epoch;
 
-const FRAGMENT: &[u8] = include_bytes!("nv12.frag.spv");
-
 /// The bytes of the push constants: the region, the matrix's three rows and
 /// the chroma site.
 const PUSHED: usize = 80;
@@ -174,8 +172,8 @@ impl Planar {
         cache: vk::PipelineCache,
         pass: vk::RenderPass,
     ) -> Planar {
-        let vertex = ycbcr::module(device, ycbcr::VERTEX);
-        let fragment = ycbcr::module(device, FRAGMENT);
+        let vertex = ycbcr::module(device, &super::picture_shaders::region_vertex());
+        let fragment = ycbcr::module(device, &super::picture_shaders::nv12_fragment());
         // Linear: chroma, at half resolution, is reconstructed between its
         // samples; luma is sampled at its texel centers, so exactly.
         let sampler_info = vk::SamplerCreateInfo::default()
@@ -544,28 +542,6 @@ pub(super) unsafe fn destroy_planes(device: &ash::Device, planes: Planes) {
 mod tests {
     use super::super::VulkanBackend;
     use crate::{GpuBackend, Nv12, YuvMatrix};
-
-    /// The frozen module, compiled from `nv12.frag` with
-    /// `glslangValidator -V --target-env vulkan1.0`, passes the Khronos
-    /// validator.
-    #[test]
-    fn the_planar_shader_is_valid_spir_v() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vulkan/nv12.frag.spv");
-        let Ok(out) = std::process::Command::new("spirv-val")
-            .args(["--target-env", "vulkan1.0"])
-            .arg(path)
-            .output()
-        else {
-            eprintln!("spirv-val not installed; SPIR-V structure unchecked");
-            return;
-        };
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
 
     /// NV12 planes in padded rows — a red block and a white one, studio
     /// range in BT.601 — convert into opaque sRGB-encoded RGBA, and a second

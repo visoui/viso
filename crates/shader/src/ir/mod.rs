@@ -10,14 +10,16 @@
 //! - [`body`] — the vertex/helper/fragment bodies as a parsed, typed tree that
 //!   prints to MSL, WGSL, HLSL and GLSL.
 //! - [`codegen_msl`] — IR → MSL (`emit_msl`) and IR → schema attributes.
-//! - [`codegen_wgsl`] — IR → WGSL (`emit_wgsl`) for WebGPU and SPIR-V.
+//! - [`codegen_wgsl`] — IR → WGSL (`emit_wgsl`) for WebGPU.
 //! - [`codegen_hlsl`] — IR → HLSL shader model 5.1 (`emit_hlsl`) for D3D12.
 //! - [`codegen_glsl`] — IR → GLSL ES 3.00 (`emit_glsl`) for OpenGL ES 3.
+//! - [`codegen_spirv`] — IR → SPIR-V (`emit_spirv`) for Vulkan.
 
 pub mod body;
 pub mod codegen_glsl;
 pub mod codegen_hlsl;
 pub mod codegen_msl;
+pub mod codegen_spirv;
 pub mod codegen_wgsl;
 pub mod module;
 pub mod types;

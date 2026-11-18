@@ -12,9 +12,8 @@ repository.workspace = true
 # report through a `Reporter` each front end implements; none parses
 # arguments or renders.
 [dependencies]
-# The compiler, SPIR-V included: a build or dev session for any target packs
-# its shaders.
-viso-dsl = { workspace = true, features = ["spirv"] }
+# The compiler: a build or dev session for any target packs its shaders.
+viso-dsl = { workspace = true }
 # The dev channel's wire protocol and the inspection, profile and scenario
 # data a running app reports, shared with it.
 viso-dev-protocol = { workspace = true }

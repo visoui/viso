@@ -13,6 +13,7 @@ members = [
     "crates/gpu",
     "crates/gpu-abi",
     "crates/shader",
+    "crates/spirv",
     "crates/text",
     "crates/glyph-a8",
     "crates/render",
@@ -110,6 +111,7 @@ viso-handle = { path = "crates/handle", version = "0.0.0" }
 viso-gpu = { path = "crates/gpu", version = "0.0.0", default-features = false }
 viso-gpu-abi = { path = "crates/gpu-abi", version = "0.0.0" }
 viso-shader = { path = "crates/shader", version = "0.0.0" }
+viso-spirv = { path = "crates/spirv", version = "0.0.0" }
 viso-text = { path = "crates/text", version = "0.0.0", default-features = false }
 viso-glyph-a8 = { path = "crates/glyph-a8", version = "0.0.0", default-features = false }
 viso-render = { path = "crates/render", version = "0.0.0" }

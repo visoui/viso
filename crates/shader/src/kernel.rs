@@ -1,5 +1,5 @@
 //! The renderer's compute kernels, in every language a backend that
-//! dispatches reads: MSL, WGSL, HLSL, and SPIR-V frozen from the WGSL.
+//! dispatches reads: MSL, WGSL, HLSL, and SPIR-V written to match the WGSL.
 //!
 //! A kernel binds four buffers, slots `0..4`; [`Kernel::writes`] names the
 //! slots it writes. Slot 2 is always the draws' arguments, slot 3 a job
@@ -16,6 +16,8 @@
 //! 144  init     uvec4 + u32  the five words the arguments start each frame at
 //! 164  padding to 256
 //! ```
+
+use std::sync::OnceLock;
 
 use viso_gpu_abi::{ShaderCode, ShaderLang};
 
@@ -253,16 +255,16 @@ impl Kernel {
             ShaderLang::Msl => ShaderCode::Msl(self.source(MSL)),
             ShaderLang::Wgsl => ShaderCode::Wgsl(self.wgsl()),
             ShaderLang::Hlsl => ShaderCode::Hlsl(self.source(HLSL)),
-            ShaderLang::SpirV => ShaderCode::SpirV(match self {
-                Kernel::CullRows => CULL_ROWS_SPIRV,
-                Kernel::CullClusters => CULL_CLUSTERS_SPIRV,
-                Kernel::ResetArgs => RESET_SPIRV,
-            }),
+            ShaderLang::SpirV => {
+                static SPIRV: [OnceLock<Vec<u8>>; 3] = [const { OnceLock::new() }; 3];
+                let i = self as usize;
+                ShaderCode::SpirV(SPIRV[i].get_or_init(|| crate::kernel_spirv::kernel_spirv(self)))
+            }
             _ => return None,
         })
     }
 
-    /// Its WGSL, which the SPIR-V is frozen from.
+    /// Its WGSL.
     pub const fn wgsl(self) -> &'static str {
         self.source(WGSL)
     }
@@ -275,19 +277,6 @@ impl Kernel {
         }
     }
 }
-
-const CULL_ROWS_SPIRV: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/spirv/kernel_cull_rows.spv"
-));
-const CULL_CLUSTERS_SPIRV: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/spirv/kernel_cull_clusters.spv"
-));
-const RESET_SPIRV: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/spirv/kernel_reset_args.spv"
-));
 
 const MSL: [&str; 3] = [
     concat!(
@@ -582,7 +571,6 @@ void reset_args(uint3 id : SV_DispatchThreadID)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const ALL: [(Kernel, &str); 3] = [
         (Kernel::CullRows, "kernel_cull_rows"),
@@ -590,40 +578,29 @@ mod tests {
         (Kernel::ResetArgs, "kernel_reset_args"),
     ];
 
-    /// The SPIR-V naga makes of `wgsl`.
-    fn compile(wgsl: &str) -> Vec<u8> {
-        let module = naga::front::wgsl::parse_str(wgsl).unwrap();
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
-        let options = naga::back::spv::Options {
-            lang_version: (1, 0),
-            flags: naga::back::spv::WriterFlags::empty(),
-            force_loop_bounding: false,
-            ..Default::default()
-        };
-        let words = naga::back::spv::write_vec(&module, &info, &options, None).unwrap();
-        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    #[test]
+    fn the_kernels_spirv_passes_the_khronos_validator() {
+        for (kernel, name) in ALL {
+            let Some(ShaderCode::SpirV(spirv)) = kernel.code(ShaderLang::SpirV) else {
+                panic!("{name} has SPIR-V");
+            };
+            if let Some(Err(e)) = viso_spirv::khronos_validate(spirv, "vulkan1.0") {
+                panic!("{name}: {e}");
+            }
+        }
     }
 
     #[test]
-    fn the_kernels_spirv_is_what_their_wgsl_compiles_to() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("spirv");
-        let bless = std::env::var_os("BLESS").is_some();
+    fn the_kernels_wgsl_is_valid() {
         for (kernel, name) in ALL {
-            let spirv = compile(kernel.wgsl());
-            let path = dir.join(format!("{name}.spv"));
-            if bless {
-                std::fs::write(&path, &spirv).unwrap();
-                continue;
-            }
-            let Some(ShaderCode::SpirV(frozen)) = kernel.code(ShaderLang::SpirV) else {
-                panic!("{name} has SPIR-V");
-            };
-            assert!(frozen == spirv.as_slice(), "{name}.spv is stale: BLESS=1");
+            let module = naga::front::wgsl::parse_str(kernel.wgsl())
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(kernel.wgsl())));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
     }
 

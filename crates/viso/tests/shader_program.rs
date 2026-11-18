@@ -12,7 +12,9 @@ use viso_gpu::{
     TextureFormat,
 };
 
-use viso_shader::program::{FRAGMENT_ENTRY, Program, ShaderInterface, Target, VERTEX_ENTRY, emit};
+use viso_shader::program::{
+    FRAGMENT_ENTRY, Program, ShaderInterface, ShaderLang, Target, VERTEX_ENTRY, code, emit,
+};
 
 fn program(source: &str) -> Program {
     let origin = Origin {
@@ -34,13 +36,41 @@ fn program(source: &str) -> Program {
 
 /// Emits `source`'s program for every target and builds each: Metal
 /// compiles the MSL, naga validates the WGSL and reflects its layout against
-/// the descriptors, glslang compiles the HLSL when it is installed.
+/// the descriptors, glslang compiles the HLSL and the Khronos validator
+/// passes the SPIR-V when they are installed.
 fn compiles(source: &str) {
     let p = program(source);
     let interface = p.interface();
     metal(&p, &interface);
     wgsl(&p, &interface);
     hlsl(&p, &interface);
+    spirv(&p, &interface);
+}
+
+fn spirv(p: &Program, interface: &ShaderInterface) {
+    let Ok(ProgramCode::SpirV(bytes)) = code(p, interface, ShaderLang::SpirV) else {
+        panic!("{}: no SPIR-V", p.name);
+    };
+    let dir = std::env::temp_dir().join("viso_program_spirv");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join(format!("{}.spv", p.name));
+    std::fs::write(&file, &bytes).expect("write SPIR-V");
+    let out = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.0"])
+        .arg(&file)
+        .output();
+    let _ = std::fs::remove_file(&file);
+    let Ok(out) = out else {
+        eprintln!("spirv-val is not installed; SPIR-V unchecked");
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "{}: {}{}",
+        p.name,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn metal(p: &Program, interface: &ShaderInterface) {

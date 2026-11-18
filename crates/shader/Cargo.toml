@@ -15,19 +15,13 @@ viso-diag = { workspace = true }
 viso-gpu-abi = { workspace = true }
 # The codec a view package carries a brush's layout and code in.
 viso-ende = { workspace = true }
-# The reference WGSL front end and SPIR-V writer: a program's Vulkan code.
-# Only the tools that generate a program's code at build time and in the dev
-# host enable it; no runtime crate links it.
-naga = { version = "30", features = ["wgsl-in", "spv-out"], optional = true }
-
-[features]
-spirv = ["dep:naga"]
+# The SPIR-V module writer a program's Vulkan code is written through.
+viso-spirv = { workspace = true }
 
 [dev-dependencies]
-# The reference WGSL front end + validator and SPIR-V writer: checks every
-# emitted WGSL module and produces the frozen SPIR-V artifacts the Vulkan
-# backend embeds. Test-only; never linked into a build.
-naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+# The reference WGSL front end + validator: checks every emitted WGSL module.
+# Test-only; never linked into a build.
+naga = { version = "30", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

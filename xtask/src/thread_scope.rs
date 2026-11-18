@@ -51,6 +51,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/platform/src/stdio.rs", "PENDING"),
     ("crates/platform/src/thread.rs", "ON_MESSAGE"),
     ("crates/platform/src/thread.rs", "WORKERS"),
+    ("crates/render/src/primitive.rs", "TESSELLATION"),
     ("crates/ui/src/color_plane.rs", "MESHES"),
     ("crates/ui/src/node.rs", "NEXT_OWNER"),
     ("crates/ui/src/state_origin.rs", "ALLOCATED"),

@@ -69,12 +69,6 @@ const GENERATORS: &[Generator] = &[
         filter: "the_facade_s_startup_fixture_is_current",
     },
     Generator {
-        what: "frozen SPIR-V (crates/shader/spirv/)",
-        package: "viso-shader",
-        target: Target::Lib,
-        filter: "spirv",
-    },
-    Generator {
         what: "CLI goldens (tools/cli/tests/golden/)",
         package: "viso-cli",
         target: Target::Test("golden"),

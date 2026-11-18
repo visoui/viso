@@ -419,7 +419,17 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
             "viso-shader",
             Allowed {
                 dir: "crates/shader",
-                deps: &["viso-gpu-abi", "viso-ende", "viso-diag"],
+                deps: &["viso-gpu-abi", "viso-ende", "viso-diag", "viso-spirv"],
+                dev: &[],
+            },
+        ),
+        // The SPIR-V module writer the shader generators and the Vulkan
+        // backend's own shaders write through. A leaf.
+        (
+            "viso-spirv",
+            Allowed {
+                dir: "crates/spirv",
+                deps: &[],
                 dev: &[],
             },
         ),
@@ -437,7 +447,7 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
             "viso-gpu",
             Allowed {
                 dir: "crates/gpu",
-                deps: &["viso-handle", "viso-macros", "viso-gpu-abi"],
+                deps: &["viso-handle", "viso-macros", "viso-gpu-abi", "viso-spirv"],
                 dev: &[],
             },
         ),

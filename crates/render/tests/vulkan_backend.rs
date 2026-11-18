@@ -407,7 +407,7 @@ fn offscreen_work_is_stamped_but_not_reported_as_a_frame() {
 }
 
 /// The renderer's device-init prewarm builds every standard pipeline from the
-/// frozen SPIR-V, and a frame's upload path runs, with no validation error.
+/// SPIR-V the shader crate writes, and a frame's upload path runs, with no validation error.
 #[test]
 fn renderer_prewarms_every_standard_pipeline_on_vulkan() {
     let Some(mut gpu) = device() else { return };

@@ -1,0 +1,15 @@
+[package]
+name = "viso-spirv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A SPIR-V module writer: instruction encoding, the module's sections in
+# their required order, interned types and constants, and function bodies
+# built block by block. The shader generators and the Vulkan backend's own
+# shaders write through it; it knows nothing of shading languages.
+[dependencies]
+
+[lints]
+workspace = true

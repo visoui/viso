@@ -3,8 +3,9 @@
 //!
 //! ## Design decisions
 //!
-//! - **Programs are frozen SPIR-V** ([`ShaderCode::SpirV`]): no shader compiler
-//!   ships. Each module declares the uniforms as a push-constant block, the
+//! - **Programs are SPIR-V** ([`ShaderCode::SpirV`]) the shader crate writes
+//!   straight from its IR on first use: no shader compiler ships. Each module
+//!   declares the uniforms as a push-constant block, the
 //!   attributes at locations `0..n`, and `tex`/`dst_tex`/`samp` at bindings
 //!   0/1/2 of set 0. Clip-space y is flipped in the vertex stage, so the viewport
 //!   is the plain top-left one and every pixel-space convention (scissor,
@@ -364,6 +365,7 @@ pub struct VulkanBackend {
     hardware_buffers: Option<ash::android::external_memory_android_hardware_buffer::Device>,
 }
 
+mod picture_shaders;
 mod planes;
 mod ycbcr;
 

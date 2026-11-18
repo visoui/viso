@@ -32,10 +32,10 @@ default = ["native-vulkan"]
 # beside it, chosen at run time where Vulkan does not open, unless the build's
 # `VISO_GPU` pins one (`[target.android] gpu`). A CPU-drawn or GLES
 # build leaves it off and has no Vulkan code.
-native-vulkan = ["dep:ash", "dep:libloading"]
+native-vulkan = ["dep:ash", "dep:libloading", "dep:viso-spirv"]
 # The Vulkan backend on every target: beside the native one where another is
 # native (MoltenVK on macOS, the Vulkan runtime on Windows).
-vulkan = ["dep:ash", "dep:libloading"]
+vulkan = ["dep:ash", "dep:libloading", "dep:viso-spirv"]
 # The OpenGL ES 3 backend as this build's backend on Linux and Android, for
 # the GPUs whose drivers are GL only (the embedded-gpu profile, ADR 0044).
 gles = ["dep:libloading"]
@@ -53,6 +53,9 @@ cpu = []
 # feature has no Vulkan code.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ash = { version = "0.38", optional = true }
+# The SPIR-V module writer the Vulkan backend's own picture shaders are
+# written through.
+viso-spirv = { workspace = true, optional = true }
 # OpenGL ES 3 through EGL (and `libwayland-egl`), loaded at run time; no
 # link-time dependency. On with Vulkan too: an Android build falls back to
 # GLES (`build.rs`). The web loads no library.

@@ -19,10 +19,12 @@
 pub mod code;
 pub mod ir;
 pub mod kernel;
+mod kernel_spirv;
 pub mod manifest;
 pub mod msl;
 pub mod program;
 pub mod reload;
+mod spirv_lower;
 
 pub use code::{scene_program_code, shader_code};
 pub use manifest::{

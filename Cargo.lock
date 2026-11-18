@@ -1663,7 +1663,6 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash",
- "spirv",
  "thiserror 2.0.20",
  "unicode-ident",
 ]
@@ -2615,15 +2614,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
 
 [[package]]
-name = "spirv"
-version = "0.4.0+sdk-1.4.341.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3465,6 +3455,7 @@ dependencies = [
  "viso-gpu-abi",
  "viso-handle",
  "viso-macros",
+ "viso-spirv",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "windows",
@@ -3699,7 +3690,12 @@ dependencies = [
  "viso-diag",
  "viso-ende",
  "viso-gpu-abi",
+ "viso-spirv",
 ]
+
+[[package]]
+name = "viso-spirv"
+version = "0.0.0"
 
 [[package]]
 name = "viso-svg"

@@ -13,7 +13,6 @@
 // planes of their own.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-use std::io::Cursor;
 use std::sync::Arc;
 
 use ash::vk;
@@ -21,10 +20,7 @@ use viso_handle::ExternalHolds;
 
 use crate::retire::Epoch;
 
-pub(super) const VERTEX: &[u8] = include_bytes!("ycbcr.vert.spv");
-/// The vertex stage of a conversion, turning the picture upright.
-const TURNED: &[u8] = include_bytes!("turned.vert.spv");
-const FRAGMENT: &[u8] = include_bytes!("ycbcr.frag.spv");
+use super::picture_shaders;
 
 /// How many sources stay made: a few players' buffers.
 const SOURCES: usize = 16;
@@ -109,8 +105,8 @@ pub(super) struct Target {
 impl Converter {
     pub(super) fn new(device: &ash::Device) -> Converter {
         Converter {
-            vertex: module(device, TURNED),
-            fragment: module(device, FRAGMENT),
+            vertex: module(device, &picture_shaders::turned_vertex()),
+            fragment: module(device, &picture_shaders::ycbcr_fragment()),
             kinds: Vec::new(),
             sources: Vec::new(),
             dead: Vec::new(),
@@ -502,11 +498,11 @@ impl Converter {
     }
 }
 
-/// A shader module of the frozen SPIR-V `bytes`.
-pub(super) fn module(device: &ash::Device, bytes: &[u8]) -> vk::ShaderModule {
-    let words = ash::util::read_spv(&mut Cursor::new(bytes)).expect("malformed SPIR-V");
-    let info = vk::ShaderModuleCreateInfo::default().code(&words);
-    // SAFETY: `words` is a whole SPIR-V module, validated when frozen.
+/// A shader module of the SPIR-V `words`.
+pub(super) fn module(device: &ash::Device, words: &[u32]) -> vk::ShaderModule {
+    let info = vk::ShaderModuleCreateInfo::default().code(words);
+    // SAFETY: `words` is a whole SPIR-V module, the validator passes it
+    // (tested).
     unsafe { device.create_shader_module(&info, None) }
         .expect("failed to create a Vulkan shader module")
 }
@@ -647,30 +643,6 @@ mod tests {
         assert_eq!(corners(2), [[0.75, 0.75], [0.25, 0.75]]);
         assert_eq!(corners(3), [[0.75, 0.5], [0.75, 0.75]]);
         assert_eq!(corners(4), corners(0));
-    }
-
-    /// The frozen modules, compiled from `ycbcr.vert` (the planar
-    /// conversion's) and `turned.vert` with `glslangValidator -V
-    /// --target-env vulkan1.0` and `ycbcr.frag` with `--target-env
-    /// vulkan1.1`, pass the Khronos validator.
-    #[test]
-    fn the_conversion_shaders_are_valid_spir_v() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vulkan");
-        for name in ["ycbcr.vert.spv", "turned.vert.spv", "ycbcr.frag.spv"] {
-            let Ok(out) = std::process::Command::new("spirv-val")
-                .args(["--target-env", "vulkan1.1"])
-                .arg(dir.join(name))
-                .output()
-            else {
-                eprintln!("spirv-val not installed; SPIR-V structure unchecked");
-                return;
-            };
-            assert!(
-                out.status.success(),
-                "{name}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
     }
 
     /// A picture in NV12 planes — a red half and a white one, studio range
