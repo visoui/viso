@@ -42,6 +42,10 @@ name = "large_list"
 harness = false
 
 [[bench]]
+name = "qr_encode"
+harness = false
+
+[[bench]]
 name = "grid_layout"
 harness = false
 

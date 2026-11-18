@@ -73,6 +73,7 @@ pub mod plate;
 pub mod plot;
 pub mod pointer_lock;
 pub mod progress;
+pub mod qr;
 pub mod reactive;
 pub mod refresh;
 pub mod router;
@@ -249,6 +250,7 @@ pub use plot::{
     PlotMark, PlotView, PlotWedge,
 };
 pub use progress::{Progress, ProgressShape};
+pub use qr::{QrCode, QrEcc, QrError, QrMode};
 pub use reactive::{
     Cleanup, ComputeCx, ComputedId, ComputedStore, CycleEffect, DepCursor, EffectCx, EffectId,
     EffectOrigin, EffectStore, ProjectId, SemanticProjector,

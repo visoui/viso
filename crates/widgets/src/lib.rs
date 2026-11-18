@@ -33,6 +33,7 @@ pub mod list;
 pub mod meter;
 pub mod pager;
 pub mod progress;
+pub mod qr_code;
 pub mod reorder_handle;
 pub mod scroll;
 pub mod skeleton;
@@ -110,6 +111,7 @@ pub use meter::{
 };
 pub use pager::{Carousel, CarouselStyle, Pager, PagerStyle, carousel, pager};
 pub use progress::{ProgressIndicator, Spinner, progress_bar, progress_ring, spinner};
+pub use qr_code::{QrCodeHandle, QrCodeView, qr_code};
 pub use reorder_handle::{ReorderHandle, ReorderHandleStyle, reorder_handle};
 pub use scroll::{Scroll, ScrollViewStyle, scroll};
 pub use skeleton::{
