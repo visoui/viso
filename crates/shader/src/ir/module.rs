@@ -1563,6 +1563,10 @@ const SCENE_POST: IrBlock = IrBlock {
         IrField::new("texel", IrType::F32X4),
         IrField::new("params", IrType::F32X4),
         IrField::new("bound", IrType::F32X4),
+        IrField::new("grade", IrType::F32X4),
+        IrField::new("balance", IrType::F32X4),
+        IrField::new("screen", IrType::F32X4),
+        IrField::new("fade", IrType::F32X4),
     ],
 };
 
@@ -4146,13 +4150,44 @@ if (pp.w > 0.5) {
         }
     }
 }
+float4 pg = float4(post.grade);
+float4 pw = float4(post.balance);
+float4 ps = float4(post.screen);
+float4 pf = float4(post.fade);
+float2 centre = b * 0.5;
+if (ps.z > 0.0) {
+    float2 k = (uv - centre) * ps.z;
+    float4 red = source_tex.sample(linear_samp, min(max(uv + k, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+    float4 blue = source_tex.sample(linear_samp, min(max(uv - k, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+    c = float4(red.x, c.y, blue.z, c.w);
+}
 float3 rgb = c.xyz;
 if (pp.z > 0.0) {
     float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
     rgb = rgb + bloom.xyz * pp.z;
 }
+rgb = rgb * pw.xyz;
 if (pb.z > 0.5) {
-    rgb = tonemap(rgb);
+    rgb = tone_curve(rgb * pg.x, pg.w);
+}
+rgb = clamp(rgb, float3(0.0), float3(1.0));
+if (pg.y != 1.0) {
+    rgb = float3(0.18) * pow(rgb / 0.18, float3(pg.y));
+}
+if (pg.z != 1.0) {
+    float l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    rgb = float3(l) + (rgb - float3(l)) * pg.z;
+}
+if (ps.x > 0.0) {
+    float d = length((uv - centre) / centre) * 0.70710678;
+    rgb = rgb * (1.0 - ps.x * smoothstep(1.0 - ps.y, 1.0, d));
+}
+if (pw.w > 0.0) {
+    float n = grain(float2(floor(uv.x / t.x) + ps.w, floor(uv.y / t.y)));
+    rgb = rgb + float3((n - 0.5) * pw.w);
+}
+if (pf.w > 0.0) {
+    rgb = rgb + (pf.xyz - rgb) * pf.w;
 }
 rgb = clamp(rgb, float3(0.0), float3(1.0));
 float alpha = min(max(c.w, max(rgb.x, max(rgb.y, rgb.z))), 1.0);
@@ -4184,6 +4219,64 @@ static inline float3 tonemap(float3 c) {
 const SCENE_POST_HELPERS: &str = concat!(
     scene_tonemap!(),
     "
+// The Uncharted 2 filmic shoulder and toe.
+static inline float hable(float x) {
+    return (x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.5) + 0.06) - 0.06666667;
+}
+
+// AgX: into its working space, a log encoding fitted by a polynomial to its
+// base contrast, and back out to linear light.
+static inline float agx_contrast(float v) {
+    float x = (clamp(log2(max(v, 0.0000000001)), -12.47393, 4.026069) + 12.47393) / 16.499999;
+    float x2 = x * x;
+    float x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+
+static inline float3 agx(float3 c0) {
+    float3 c = max(c0, float3(0.0000000001));
+    float3 v = float3(
+        dot(c, float3(0.84247906, 0.0784336, 0.079223745)),
+        dot(c, float3(0.042328242, 0.87846864, 0.07916613)),
+        dot(c, float3(0.042375655, 0.0784336, 0.87914297)));
+    float3 e = float3(agx_contrast(v.x), agx_contrast(v.y), agx_contrast(v.z));
+    float3 o = float3(
+        dot(e, float3(1.196879, -0.09802088, -0.09902974)),
+        dot(e, float3(-0.05289685, 1.1519031, -0.09896118)),
+        dot(e, float3(-0.052971635, -0.09804345, 1.1510737)));
+    return clamp(pow(max(o, float3(0.0)), float3(2.2)), float3(0.0), float3(1.0));
+}
+
+// Linear light into [0, 1] by the curve of code `k`.
+static inline float3 tone_curve(float3 c, float k) {
+    if (k < 0.5) {
+        return tonemap(c);
+    }
+    float3 x = max(c, float3(0.0));
+    if (k < 1.5) {
+        return x / (float3(1.0) + x);
+    }
+    if (k < 2.5) {
+        float3 a = x * 0.6;
+        return clamp(a * (a * 2.51 + float3(0.03)) / (a * (a * 2.43 + float3(0.59)) + float3(0.14)), float3(0.0), float3(1.0));
+    }
+    if (k < 3.5) {
+        return agx(x);
+    }
+    if (k < 4.5) {
+        float w = hable(11.2);
+        return clamp(float3(hable(x.x * 2.0), hable(x.y * 2.0), hable(x.z * 2.0)) / w, float3(0.0), float3(1.0));
+    }
+    return clamp(x, float3(0.0), float3(1.0));
+}
+
+// A value in [0, 1) scattered over the pixels at `p`.
+static inline float grain(float2 p) {
+    float3 q = float3(fract(p.x * 0.1031), fract(p.y * 0.1031), fract(p.x * 0.1031));
+    float d = q.x * (q.y + 33.33) + q.y * (q.z + 33.33) + q.z * (q.x + 33.33);
+    q = q + float3(d);
+    return fract((q.x + q.y) * q.z);
+}
 // The perceived brightness FXAA compares: of the color's square root,
 // about its sRGB encoding, tone mapped first from a picture past white.
 static inline float luma(float4 c, float hdr) {

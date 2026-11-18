@@ -52,7 +52,7 @@ pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, Gi};
-pub use post::Post;
+pub use post::{Grade, Post, ToneCurve};
 pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;

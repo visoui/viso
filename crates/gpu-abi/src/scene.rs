@@ -840,7 +840,8 @@ pub struct AoUniforms {
 
 /// The post passes' uniform block, uniform slot 1 of a
 /// [`SceneProgram::BloomDown`], [`SceneProgram::BloomUp`] or
-/// [`SceneProgram::Post`] draw. 48 bytes.
+/// [`SceneProgram::Post`] draw. 112 bytes; the last four rows are read by
+/// the last pass alone.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct PostUniforms {
@@ -855,6 +856,49 @@ pub struct PostUniforms {
     /// then `1.0` when the picture is past white, so the last pass tone
     /// maps it.
     pub bound: [f32; 4],
+    /// What multiplies a picture past white before its curve, the contrast
+    /// and saturation after it, and the curve, a [`ToneCurve`] code.
+    pub grade: [f32; 4],
+    /// The white balance's gain on each channel, then the grain's strength.
+    pub balance: [f32; 4],
+    /// The vignette's strength and softness, the chromatic aberration's
+    /// reach as a fraction of the way to the edge, and the grain's seed.
+    pub screen: [f32; 4],
+    /// The color the picture fades towards, and how far, `0` none.
+    pub fade: [f32; 4],
+}
+
+/// The curve a picture past white is tone mapped by into `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum ToneCurve {
+    /// The Khronos PBR Neutral curve: hues kept, only the highlights rolled.
+    #[default]
+    Neutral = 0,
+    /// Each channel over one plus itself.
+    Reinhard = 1,
+    /// The ACES filmic fit: contrasty, highlights desaturating.
+    Aces = 2,
+    /// AgX: highlights desaturating towards white without hue shifts.
+    Agx = 3,
+    /// The Uncharted 2 filmic curve, white at 11.2.
+    Filmic = 4,
+    /// None: clamped.
+    Linear = 5,
+}
+
+impl ToneCurve {
+    /// The curve of code `code`, [`ToneCurve::Neutral`] for none.
+    pub fn of_code(code: f32) -> ToneCurve {
+        match code as u32 {
+            1 => ToneCurve::Reinhard,
+            2 => ToneCurve::Aces,
+            3 => ToneCurve::Agx,
+            4 => ToneCurve::Filmic,
+            5 => ToneCurve::Linear,
+            _ => ToneCurve::Neutral,
+        }
+    }
 }
 
 /// The temporal resolve's uniform block, uniform slot 1 of a
@@ -1058,7 +1102,7 @@ impl Default for FrameUniforms {
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
-as_bytes!(PostUniforms, 48);
+as_bytes!(PostUniforms, 112);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 
@@ -1210,8 +1254,8 @@ pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 pub use shade::{
     MOTION_RANGE, MeshFragment, SceneTextures, disc, env_atlas_uv, env_brdf, env_direction_uv,
     faces_away, motion_texel, pack_depth, pack_motion, read_motion, sh_irradiance, shade_depth,
-    shade_mesh, shade_motion, shadow_visibility, spot_visibility, tonemap, unpack_depth,
-    unpack_motion,
+    shade_mesh, shade_motion, shadow_visibility, spot_visibility, tone_curve, tonemap,
+    unpack_depth, unpack_motion,
 };
 
 #[inline]

@@ -6,7 +6,9 @@
 //! order.
 
 use super::screen::{unproject, view_depth};
-use super::{PostUniforms, SceneTextures, TaaUniforms, read_motion, tonemap};
+use super::{
+    PostUniforms, SceneTextures, TaaUniforms, ToneCurve, read_motion, tone_curve, tonemap,
+};
 
 /// The target coordinate of clip-space `ndc`, `y` down.
 #[inline]
@@ -140,6 +142,16 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             c = if lw < lo || lw > hi { a } else { wide };
         }
     }
+    let centre = [b[0] * 0.5, b[1] * 0.5];
+    if post.screen[2] > 0.0 {
+        // Red and blue spread apart towards the edge.
+        let k = [
+            (uv[0] - centre[0]) * post.screen[2],
+            (uv[1] - centre[1]) * post.screen[2],
+        ];
+        c[0] = tap(tex, 7, [uv[0] + k[0], uv[1] + k[1]], b)[0];
+        c[2] = tap(tex, 7, [uv[0] - k[0], uv[1] - k[1]], b)[2];
+    }
     let mut rgb = [c[0], c[1], c[2]];
     if post.params[2] > 0.0 {
         let bloom = tap(tex, 5, uv, [post.bound[0], post.bound[1]]);
@@ -147,12 +159,61 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             rgb[i] += bloom[i] * post.params[2];
         }
     }
+    for i in 0..3 {
+        rgb[i] *= post.balance[i];
+    }
     if post.bound[2] > 0.5 {
-        rgb = tonemap(rgb);
+        rgb = rgb.map(|v| v * post.grade[0]);
+        rgb = tone_curve(rgb, ToneCurve::of_code(post.grade[3]));
+    }
+    let mut rgb = rgb.map(|v| v.clamp(0.0, 1.0));
+    if post.grade[1] != 1.0 {
+        rgb = rgb.map(|v| 0.18 * (v / 0.18).powf(post.grade[1]));
+    }
+    if post.grade[2] != 1.0 {
+        let l = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        rgb = rgb.map(|v| l + (v - l) * post.grade[2]);
+    }
+    if post.screen[0] > 0.0 {
+        let d = (((uv[0] - centre[0]) / centre[0]).powi(2)
+            + ((uv[1] - centre[1]) / centre[1]).powi(2))
+        .sqrt()
+            * core::f32::consts::FRAC_1_SQRT_2;
+        rgb = rgb.map(|v| v * (1.0 - post.screen[0] * smoothstep(1.0 - post.screen[1], 1.0, d)));
+    }
+    if post.balance[3] > 0.0 {
+        let n = grain([
+            (uv[0] / t[0]).floor() + post.screen[3],
+            (uv[1] / t[1]).floor(),
+        ]);
+        rgb = rgb.map(|v| v + (n - 0.5) * post.balance[3]);
+    }
+    if post.fade[3] > 0.0 {
+        rgb = core::array::from_fn(|i| rgb[i] + (post.fade[i] - rgb[i]) * post.fade[3]);
     }
     let rgb = rgb.map(|v| v.clamp(0.0, 1.0));
     let a = c[3].max(rgb[0].max(rgb[1]).max(rgb[2])).min(1.0);
     [rgb[0], rgb[1], rgb[2], a]
+}
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A value in `[0, 1)` scattered over the pixels at `p`.
+#[inline]
+fn grain(p: [f32; 2]) -> f32 {
+    let fract = |v: f32| v - v.floor();
+    let mut q = [
+        fract(p[0] * 0.1031),
+        fract(p[1] * 0.1031),
+        fract(p[0] * 0.1031),
+    ];
+    let d = q[0] * (q[1] + 33.33) + q[1] * (q[2] + 33.33) + q[2] * (q[0] + 33.33);
+    q = q.map(|v| v + d);
+    fract((q[0] + q[1]) * q[2])
 }
 
 /// The temporal resolve at clip-space `ndc`: this frame's jittered picture
@@ -387,6 +448,10 @@ mod tests {
             texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
             params,
             bound: [1.0, 1.0, 0.0, 0.0],
+            grade: [1.0, 1.0, 1.0, 0.0],
+            balance: [1.0, 1.0, 1.0, 0.0],
+            screen: [0.0, 0.5, 0.0, 0.0],
+            fade: [0.0; 4],
         }
     }
 

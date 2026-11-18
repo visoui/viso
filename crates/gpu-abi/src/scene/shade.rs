@@ -216,6 +216,64 @@ pub fn tonemap(c: [f32; 3]) -> [f32; 3] {
     core::array::from_fn(|i| d[i] + (new_peak - d[i]) * g)
 }
 
+/// Linear light `c` into `[0, 1]` by `curve`.
+pub fn tone_curve(c: [f32; 3], curve: super::ToneCurve) -> [f32; 3] {
+    use super::ToneCurve;
+    match curve {
+        ToneCurve::Neutral => tonemap(c),
+        ToneCurve::Reinhard => c.map(|v| {
+            let v = v.max(0.0);
+            v / (1.0 + v)
+        }),
+        ToneCurve::Aces => c.map(|v| {
+            let x = v.max(0.0) * 0.6;
+            (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+        }),
+        ToneCurve::Agx => agx(c),
+        ToneCurve::Filmic => {
+            let white = hable(11.2);
+            c.map(|v| (hable(v.max(0.0) * 2.0) / white).clamp(0.0, 1.0))
+        }
+        ToneCurve::Linear => c.map(|v| v.clamp(0.0, 1.0)),
+    }
+}
+
+/// The Uncharted 2 filmic shoulder and toe.
+#[inline]
+fn hable(x: f32) -> f32 {
+    let (a, b, c, d, e, f) = (0.15, 0.50, 0.10, 0.20, 0.02, 0.30);
+    (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f
+}
+
+/// AgX: into its working space, a log encoding fitted by a polynomial to
+/// its base contrast, and back out to linear light.
+fn agx(c: [f32; 3]) -> [f32; 3] {
+    const INSET: [[f32; 3]; 3] = [
+        [0.842_479_06, 0.078_433_6, 0.079_223_745],
+        [0.042_328_242, 0.878_468_64, 0.079_166_13],
+        [0.042_375_655, 0.078_433_6, 0.879_142_97],
+    ];
+    const OUTSET: [[f32; 3]; 3] = [
+        [1.196_879, -0.098_020_88, -0.099_029_74],
+        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+        [-0.052_971_635, -0.098_043_45, 1.151_073_7],
+    ];
+    const MIN_EV: f32 = -12.473_93;
+    const MAX_EV: f32 = 4.026_069;
+    let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| {
+        core::array::from_fn::<f32, 3, _>(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+    };
+    let v = mul(&INSET, c.map(|v| v.max(1e-10)));
+    let v = v.map(|v| {
+        let x = (v.max(1e-10).log2().clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+            - 0.00232
+    });
+    mul(&OUTSET, v).map(|v| v.max(0.0).powf(2.2).clamp(0.0, 1.0))
+}
+
 /// The linear light [`tonemap`] takes to `m`, a color in `[0, 1]`: what
 /// an unlit color is drawn as in a picture tone mapped once presented.
 ///
@@ -866,6 +924,31 @@ pub fn shade_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_curve_rises_from_black_into_white_and_stays_in_range() {
+        use crate::scene::ToneCurve;
+        for curve in [
+            ToneCurve::Neutral,
+            ToneCurve::Reinhard,
+            ToneCurve::Aces,
+            ToneCurve::Agx,
+            ToneCurve::Filmic,
+            ToneCurve::Linear,
+        ] {
+            assert!(tone_curve([0.0; 3], curve)[1] < 0.01, "{curve:?}");
+            let mut last = -1.0;
+            for k in 0..64 {
+                let v = 0.01 * 1.25f32.powi(k);
+                let c = tone_curve([v; 3], curve);
+                assert!(c.iter().all(|x| (0.0..=1.0).contains(x)), "{curve:?} {c:?}");
+                assert!(c[1] >= last - 1e-4, "{curve:?} falls at {v}");
+                last = c[1];
+            }
+            assert!(last > 0.8, "{curve:?} reaches {last}");
+            assert_eq!(ToneCurve::of_code(f32::from(curve as u8)), curve);
+        }
+    }
 
     /// Every texture white and the environment black.
     struct Plain;

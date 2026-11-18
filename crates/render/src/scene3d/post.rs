@@ -25,6 +25,7 @@
 //! picture's neighbourhood. The chain past it reads the resolved picture.
 
 use viso_gpu::scene::PostUniforms;
+pub use viso_gpu::scene::ToneCurve;
 
 /// How many half-size levels the bloom goes down.
 pub(crate) const BLOOM_LEVELS: usize = 4;
@@ -45,6 +46,80 @@ pub struct Post {
     /// Smooths the picture's edges over fills: each drawn jittered and
     /// blended into the ones before.
     pub taa: bool,
+    /// How the last pass grades the picture.
+    pub grade: Grade,
+}
+
+/// How the last pass grades a picture, all in the one pass: exposure, white
+/// balance and the tone curve where the picture is past white, then
+/// contrast, saturation, vignette, chromatic aberration, grain and a fade.
+/// Each costs nothing while it is at its [`Grade::NONE`] value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grade {
+    /// The curve a picture past white is tone mapped by.
+    pub curve: ToneCurve,
+    /// Stops added to a picture past white before its curve.
+    pub exposure: f32,
+    /// Contrast about middle grey, `1` none.
+    pub contrast: f32,
+    /// Saturation, `0` grey, `1` none.
+    pub saturation: f32,
+    /// White balance: warmer above `0`, cooler below, in `-1..=1`.
+    pub temperature: f32,
+    /// Magenta above `0`, green below, in `-1..=1`.
+    pub tint: f32,
+    /// How much the corners darken, in `0..=1`, and over how much of the
+    /// way out from the centre, in `0..=1`.
+    pub vignette: f32,
+    pub vignette_softness: f32,
+    /// Red and blue spread apart towards the edge, as a fraction of the way
+    /// there; `0.005` is a lens's.
+    pub aberration: f32,
+    /// Film grain's strength, and its seed: a new seed each frame moves it.
+    pub grain: f32,
+    pub grain_seed: f32,
+    /// The straight linear color the picture fades to, and how far, in
+    /// `0..=1`: a flash or a fade to black.
+    pub fade: [f32; 3],
+    pub fade_amount: f32,
+}
+
+impl Grade {
+    pub const NONE: Grade = Grade {
+        curve: ToneCurve::Neutral,
+        exposure: 0.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        temperature: 0.0,
+        tint: 0.0,
+        vignette: 0.0,
+        vignette_softness: 0.5,
+        aberration: 0.0,
+        grain: 0.0,
+        grain_seed: 0.0,
+        fade: [0.0; 3],
+        fade_amount: 0.0,
+    };
+
+    /// Whether it changes the picture at all.
+    pub fn grades(&self) -> bool {
+        *self != Grade::NONE
+    }
+
+    /// The gain on each channel its white balance gives, brightness kept.
+    pub fn balance(&self) -> [f32; 3] {
+        let t = self.temperature.clamp(-1.0, 1.0);
+        let m = self.tint.clamp(-1.0, 1.0);
+        let g = [1.0 + 0.25 * t, 1.0 - 0.2 * m, 1.0 - 0.25 * t];
+        let l = g[0] * 0.2126 + g[1] * 0.7152 + g[2] * 0.0722;
+        g.map(|v| v / l)
+    }
+}
+
+impl Default for Grade {
+    fn default() -> Grade {
+        Grade::NONE
+    }
 }
 
 impl Post {
@@ -54,6 +129,7 @@ impl Post {
         knee: 0.2,
         fxaa: false,
         taa: false,
+        grade: Grade::NONE,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -63,6 +139,7 @@ impl Post {
         knee: 0.1,
         fxaa: true,
         taa: false,
+        grade: Grade::NONE,
     };
 
     /// [`GLOW`](Self::GLOW) smoothed over fills rather than by FXAA.
@@ -74,7 +151,7 @@ impl Post {
 
     /// Whether the picture goes through a pass at all.
     pub fn on(&self) -> bool {
-        self.blooms() || self.fxaa || self.taa
+        self.blooms() || self.fxaa || self.taa || self.grade.grades()
     }
 
     pub(crate) fn blooms(&self) -> bool {
@@ -246,7 +323,29 @@ pub(crate) fn uniforms(
     } else {
         0.0
     };
+    let last = step.kind == StepKind::Last;
+    let g = if last { post.grade } else { Grade::NONE };
+    let w = g.balance();
     PostUniforms {
+        grade: [
+            2f32.powf(g.exposure),
+            g.contrast.max(0.0),
+            g.saturation.max(0.0),
+            f32::from(g.curve as u8),
+        ],
+        balance: [w[0], w[1], w[2], g.grain.max(0.0)],
+        screen: [
+            g.vignette.clamp(0.0, 1.0),
+            g.vignette_softness.clamp(0.01, 1.0),
+            g.aberration.max(0.0),
+            g.grain_seed,
+        ],
+        fade: [
+            g.fade[0],
+            g.fade[1],
+            g.fade[2],
+            g.fade_amount.clamp(0.0, 1.0),
+        ],
         texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
         params: [
             post.threshold.clamp(0.0, 1.0),

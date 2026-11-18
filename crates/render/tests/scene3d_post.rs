@@ -4,7 +4,9 @@
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Material, MaterialId, Post, SceneFrame, Shape, instance};
+use viso_render::scene3d::{
+    Camera, Grade, Material, MaterialId, Post, SceneFrame, Shape, ToneCurve, instance,
+};
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -484,4 +486,170 @@ fn a_still_scene_draws_no_motion_and_resolves_as_it_did() {
     // Pixel for pixel the twelve fills the resolve made before it read
     // motion vectors.
     assert_eq!(hash, STILL_HASH, "{hash:#018x}");
+}
+
+fn graded(grade: Grade) -> Post {
+    Post {
+        grade,
+        ..Post::NONE
+    }
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i + 2], px[i + 1], px[i]]
+}
+
+/// A cube of `color`, glowing `light` times past white, filling the view.
+fn lit_frame(k: &mut Kit, post: Post, color: [f32; 3], light: f32) -> SceneFrame {
+    let material = k.r.create_scene_material(
+        &mut k.gpu,
+        &Material {
+            base_color: LinearStraight::new(0.0, 0.0, 0.0, 1.0),
+            emissive: color.map(|c| c * light),
+            ..Material::default()
+        },
+    );
+    let mut f = frame(post);
+    f.background = LinearStraight::new(0.6, 0.6, 0.6, 1.0);
+    f.clear_instances();
+    f.push_with(
+        Shape::Cube,
+        material,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::splat(2.5),
+            LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        ),
+    );
+    f
+}
+
+#[test]
+fn a_grade_left_at_none_runs_no_pass() {
+    let mut k = Kit::new();
+    k.draw(frame(graded(Grade::NONE)));
+    assert_eq!(k.r.take_scene_stats().post_passes, 0);
+}
+
+#[test]
+fn a_vignette_darkens_the_corners_and_keeps_the_centre() {
+    let mut plain = Kit::new();
+    let f = lit_frame(&mut plain, Post::NONE, [0.6; 3], 1.0);
+    let flat = plain.draw(f);
+    assert!(at(&flat, 3, 3)[0] > 150);
+    let mut k = Kit::new();
+    let vignette = Grade {
+        vignette: 0.8,
+        vignette_softness: 0.8,
+        ..Grade::NONE
+    };
+    let f = lit_frame(&mut k, graded(vignette), [0.6; 3], 1.0);
+    let px = k.draw(f);
+    assert_eq!(k.r.take_scene_stats().post_passes, 1);
+    let centre = at(&px, 48, 48)[0];
+    assert!(centre.abs_diff(at(&flat, 48, 48)[0]) <= 2, "{centre}");
+    assert!(
+        at(&px, 3, 3)[0] + 40 < centre,
+        "{:?} {centre}",
+        at(&px, 3, 3)
+    );
+}
+
+#[test]
+fn no_saturation_draws_grey_and_a_fade_reaches_its_color() {
+    let mut k = Kit::new();
+    let grey = Grade {
+        saturation: 0.0,
+        ..Grade::NONE
+    };
+    let f = lit_frame(&mut k, graded(grey), [0.8, 0.1, 0.1], 1.0);
+    let [r, g, b] = at(&k.draw(f), 48, 48);
+    assert!(r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2, "{r} {g} {b}");
+    let mut k = Kit::new();
+    let fade = Grade {
+        fade: [0.0, 0.0, 1.0],
+        fade_amount: 1.0,
+        ..Grade::NONE
+    };
+    let f = lit_frame(&mut k, graded(fade), [0.8, 0.1, 0.1], 1.0);
+    let px = k.draw(f);
+    for (x, y) in [(48, 48), (2, 2)] {
+        let [r, g, b] = at(&px, x, y);
+        assert!(r < 3 && g < 3 && b > 250, "{r} {g} {b}");
+    }
+}
+
+#[test]
+fn the_curves_take_light_past_white_each_its_own_way() {
+    let look = |curve: ToneCurve, exposure: f32| {
+        let mut k = Kit::new();
+        let post = Post {
+            bloom: 0.01,
+            grade: Grade {
+                curve,
+                exposure,
+                ..Grade::NONE
+            },
+            ..Post::NONE
+        };
+        let f = lit_frame(&mut k, post, [0.9, 0.3, 0.1], 0.6);
+        at(&k.draw(f), 48, 48)
+    };
+    let curves = [
+        ToneCurve::Neutral,
+        ToneCurve::Reinhard,
+        ToneCurve::Aces,
+        ToneCurve::Agx,
+        ToneCurve::Filmic,
+        ToneCurve::Linear,
+    ];
+    let looks: Vec<_> = curves.iter().map(|&c| look(c, 0.0)).collect();
+    for (i, a) in looks.iter().enumerate() {
+        for b in &looks[i + 1..] {
+            assert_ne!(a, b, "{looks:?}");
+        }
+    }
+    // A stop brighter is brighter under every curve.
+    for (&c, dim) in curves.iter().zip(&looks) {
+        let bright = look(c, 1.0);
+        assert!(bright[1] > dim[1], "{c:?}: {bright:?} vs {dim:?}");
+    }
+}
+
+#[test]
+fn grain_and_aberration_move_pixels_and_a_new_seed_moves_the_grain() {
+    let draw = |grade: Grade| {
+        let mut k = Kit::new();
+        let f = lit_frame(&mut k, graded(grade), [0.5; 3], 1.0);
+        k.draw(f)
+    };
+    let flat = draw(Grade {
+        contrast: 1.0001,
+        ..Grade::NONE
+    });
+    let grain = |seed: f32| {
+        draw(Grade {
+            grain: 0.2,
+            grain_seed: seed,
+            ..Grade::NONE
+        })
+    };
+    let (one, two) = (grain(0.0), grain(17.0));
+    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count();
+    assert!(moved(&flat, &one) > 4000, "{}", moved(&flat, &one));
+    assert!(moved(&one, &two) > 4000, "{}", moved(&one, &two));
+    // The aberration splits the white cube's turned edges into red and
+    // blue over black.
+    let fringe = |px: &[u8]| px.chunks(4).filter(|p| p[2].abs_diff(p[0]) > 20).count();
+    let mut k = Kit::new();
+    let plain = k.draw(frame(Post::NONE));
+    let mut k = Kit::new();
+    let split = k.draw(frame(graded(Grade {
+        aberration: 0.2,
+        ..Grade::NONE
+    })));
+    assert_eq!(fringe(&plain), 0);
+    assert!(fringe(&split) > 30, "{} fringe pixels", fringe(&split));
 }
