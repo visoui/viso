@@ -277,6 +277,38 @@ shader Lit {
 }
 
 #[test]
+fn the_sdf2d_library_compiles() {
+    compiles(
+        r#"
+shader Shapes {
+    varying local: Vec2F32;
+
+    vertex(vertex_id: U32) -> VertexOutput {
+        let unit = quad_vertex(vertex_id);
+        local = unit * rect_size;
+        return VertexOutput { clip_position: to_clip(rect_pos + unit * rect_size, viewport_size) };
+    }
+
+    fragment() -> Vec4F32 {
+        let p = local;
+        let c = Vec2F32(32.0, 32.0);
+        let a = sdf_union(sdf_circle(p, c, 8.0), sdf_ellipse(p, c, Vec2F32(9.0, 4.0)));
+        let b = sdf_intersect(sdf_box(p, c, c, 2.0), sdf_box_corners(p, c, c, Vec4F32(1.0, 2.0, 3.0, 4.0)));
+        let e = sdf_smooth_subtract(sdf_capsule(p, c, p, 1.0), sdf_triangle(p, c, c * 0.5, p), 2.0);
+        let f = sdf_smooth_intersect(sdf_hexagon(p, c, 4.0), sdf_star(p, c, 8.0, 5.0, 0.5), 1.0);
+        let g = sdf_onion(sdf_arc(p, c, 8.0, 0.0, 2.0, 1.0), 1.0) + sdf_bezier(p, c, p, c * 2.0);
+        let q = sdf_repeat(sdf_rotate(p, c, 0.5), Vec2F32(8.0, 8.0));
+        let k = sdf_fill(a) + sdf_stroke(b, 1.0) + sdf_glow(e, 4.0) + sdf_soft(f, 2.0)
+            + sdf_box_shadow(q, c, c, 2.0, 3.0) + sdf_cover(g, 1.0)
+            + sdf_smooth_union(a, b, 1.0) + sdf_subtract(a, b);
+        return sdf_over(Vec4F32(0.0, 0.0, 0.0, 1.0), sdf_paint(Vec4F32(1.0, 0.5, 0.25, 1.0), k));
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn a_vertex_entry_samples_a_texture() {
     compiles(
         r#"

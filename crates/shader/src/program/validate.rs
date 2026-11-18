@@ -26,6 +26,7 @@ impl Program {
         let mut v = Validator {
             program: self,
             errors: Vec::new(),
+            stages: self.function_stages(),
         };
         v.interface();
         for (index, function) in self.functions.iter().enumerate() {
@@ -45,6 +46,8 @@ impl Program {
 struct Validator<'p> {
     program: &'p Program,
     errors: Vec<Diagnostic>,
+    /// The stage each function may run in (see [`Program::function_stages`]).
+    stages: Vec<Option<StageUse>>,
 }
 
 /// Where in a function the walk is.
@@ -453,6 +456,10 @@ impl Validator<'_> {
                     self.error(SUBSET, span, "a shader function calls only functions declared before it in call order; recursion is not allowed");
                 }
                 let f = p.functions.get(*callee as usize)?;
+                if cx.function.stage.is_some() {
+                    let need = self.stages.get(*callee as usize).copied().flatten();
+                    self.stage_needs(need, &f.name, cx);
+                }
                 let params: Vec<Ty> = f.locals[..f.params as usize].iter().map(|l| l.ty).collect();
                 (params == args).then_some(f.ret)
             }
@@ -486,6 +493,24 @@ impl Validator<'_> {
                 );
                 None
             }
+        }
+    }
+
+    /// An entry calling a function that needs `need`.
+    fn stage_needs(&mut self, need: Option<StageUse>, name: &str, cx: &Cx<'_>) {
+        let stage = cx.function.stage;
+        let bad = match need {
+            Some(StageUse::Any) => false,
+            Some(StageUse::FragmentOnly) => stage == Some(Stage::Vertex),
+            Some(StageUse::VertexOnly) => stage == Some(Stage::Fragment),
+            None => true,
+        };
+        if bad {
+            self.error(
+                STAGE,
+                cx.span,
+                format!("`{name}` is not available in this stage"),
+            );
         }
     }
 

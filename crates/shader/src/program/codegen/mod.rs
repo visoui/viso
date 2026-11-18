@@ -39,7 +39,7 @@ use super::interp::CpuShader;
 use super::layout::{ShaderInterface, VERTEX_ENTRY};
 use super::{
     BinaryOp, Block, Builtin, Expr, ExprKind, Function, Intrinsic, Lane, Loop, Place, Program,
-    Root, Scalar, Stage, Stmt, Texel, Ty, UnaryOp,
+    Root, Scalar, Stage, StageUse, Stmt, Texel, Ty, UnaryOp,
 };
 
 /// The source language to emit.
@@ -250,7 +250,23 @@ impl Gen<'_> {
 
     /// The program's helper functions, in call order.
     fn functions(&mut self) {
+        // One GLSL source builds both stages: a function only one stage may
+        // run is left out of the other.
+        let stages = if self.t == Target::Glsl {
+            self.p.function_stages()
+        } else {
+            Vec::new()
+        };
         for (index, f) in self.p.functions.iter().enumerate() {
+            let only = match stages.get(index) {
+                Some(Some(StageUse::FragmentOnly)) => Some("!defined(VISO_VERTEX)"),
+                Some(Some(StageUse::VertexOnly)) => Some("defined(VISO_VERTEX)"),
+                Some(None) => Some("0"),
+                _ => None,
+            };
+            if let Some(only) = only {
+                self.line(&format!("#if {only}"));
+            }
             let ret = self.ty(f.ret);
             let params = &f.locals[..f.params as usize];
             let head = match self.t {
@@ -287,7 +303,11 @@ impl Gen<'_> {
             }
             self.block(&f.body, f);
             self.depth = 0;
-            self.out.push_str("}\n\n");
+            self.out.push_str("}\n");
+            if only.is_some() {
+                self.out.push_str("#endif\n");
+            }
+            self.out.push('\n');
         }
     }
 

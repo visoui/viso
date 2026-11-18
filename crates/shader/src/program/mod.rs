@@ -358,6 +358,42 @@ impl Program {
         ty.spelling(&self.records)
     }
 
+    /// The stage each function may run in, by what it and the functions it
+    /// calls use: a function that takes a derivative or samples runs only in
+    /// the fragment stage. `None` for one that needs both, which no entry
+    /// can call. Functions are in call order, callees first.
+    pub fn function_stages(&self) -> Vec<Option<StageUse>> {
+        let mut stages: Vec<Option<StageUse>> = Vec::with_capacity(self.functions.len());
+        for f in &self.functions {
+            let mut fragment = false;
+            let mut vertex = false;
+            f.body.visit(&mut |e| {
+                let need = match &e.kind {
+                    ExprKind::Intrinsic(i, _) => Some(i.stages()),
+                    // A call out of order is the validator's to report.
+                    ExprKind::Call(callee, _) => match stages.get(*callee as usize) {
+                        Some(need) => *need,
+                        None => Some(StageUse::Any),
+                    },
+                    _ => Some(StageUse::Any),
+                };
+                match need {
+                    Some(StageUse::FragmentOnly) => fragment = true,
+                    Some(StageUse::VertexOnly) => vertex = true,
+                    Some(StageUse::Any) => {}
+                    None => (fragment, vertex) = (true, true),
+                }
+            });
+            stages.push(match (fragment, vertex) {
+                (false, false) => Some(StageUse::Any),
+                (true, false) => Some(StageUse::FragmentOnly),
+                (false, true) => Some(StageUse::VertexOnly),
+                (true, true) => None,
+            });
+        }
+        stages
+    }
+
     /// The fields of a record or `VertexOutput`, by name and type.
     pub fn fields(&self, ty: Ty) -> Option<Vec<(&str, Ty)>> {
         match ty {

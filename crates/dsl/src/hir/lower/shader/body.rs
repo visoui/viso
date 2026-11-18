@@ -2023,7 +2023,9 @@ impl<'s, 'e, 'p> Body<'s, 'e, 'p> {
             _ => Some(Ty::F32),
         };
         let values = self.args(args, default, out)?;
+        // A `fn` may use either; the entry that calls it is checked.
         let stage_ok = match intrinsic.stages() {
+            _ if self.stage.is_none() => true,
             StageUse::Any => true,
             StageUse::FragmentOnly => self.stage == Some(Stage::Fragment),
             StageUse::VertexOnly => self.stage == Some(Stage::Vertex),

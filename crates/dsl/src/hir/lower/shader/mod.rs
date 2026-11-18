@@ -11,13 +11,14 @@
 //! subset `E8105` and a stage rule `E8106`.
 
 mod body;
+mod library;
 
 use std::collections::{HashMap, HashSet};
 
 use viso_shader::program::brush::{self, LOCAL, RECT_POS, RECT_SIZE, TIME, UV, VIEWPORT_SIZE};
 use viso_shader::program::{
-    AddressMode, Binding, BrushLayout, FilterMode, Function, ParamKind, Program, SamplerDesc,
-    Scalar, Span, Stage, Texel, Ty,
+    AddressMode, Binding, BrushLayout, ExprKind, FilterMode, Function, ParamKind, Program,
+    SamplerDesc, Scalar, Span, Stage, StageUse, Texel, Ty,
 };
 
 use super::{ModuleEnv, name_of};
@@ -568,7 +569,7 @@ pub(super) fn check(
     );
     builtins(&mut sh, default_vertex, at);
     interface(&mut sh, &members, default_vertex);
-    let fns = signatures(&mut sh, &members);
+    let fns = signatures(&mut sh, &members, library::used_by(decl));
     let mut functions = Vec::with_capacity(fns.len());
     let mut calls = Vec::with_capacity(fns.len());
     for f in &fns {
@@ -615,6 +616,7 @@ pub(super) fn check(
     sh.program.vertex = vertex.map(|(f, _)| f);
     sh.program.fragment = fragment.map(|(f, _)| f);
     order_functions(&mut sh, functions, calls);
+    stage_calls(&mut sh);
     brush::finish_builtins(&mut sh.program, default_vertex, span(at));
 
     let clean = !sh.diagnostics[sh.errors_before..]
@@ -948,16 +950,26 @@ enum Setting {
 }
 
 /// Types every `fn`'s signature, so a body calls a `fn` declared after it.
-fn signatures(sh: &mut Shader<'_, '_>, members: &[ShaderMember]) -> Vec<crate::ast::ShaderFn> {
+fn signatures(
+    sh: &mut Shader<'_, '_>,
+    members: &[ShaderMember],
+    library: Vec<crate::ast::ShaderFn>,
+) -> Vec<crate::ast::ShaderFn> {
     let mut fns = Vec::new();
-    for member in members {
-        let ShaderMember::Fn(f) = member else {
-            continue;
-        };
+    let own = members.iter().filter_map(|m| match m {
+        ShaderMember::Fn(f) => Some((f.clone(), false)),
+        _ => None,
+    });
+    for (f, from_library) in own.chain(library.into_iter().map(|f| (f, true))) {
+        let f = &f;
         let Some(name) = f.name() else {
             continue;
         };
         let (text, at) = (name.text(), name.text_range());
+        // A name the shader gives something else hides the library's.
+        if from_library && (sh.globals.contains_key(&text) || sh.fns.contains_key(&text)) {
+            continue;
+        }
         if let Some((_, first)) = sh.globals.get(&text) {
             let first = *first;
             let mut d = Diagnostic::error(
@@ -992,6 +1004,46 @@ fn signatures(sh: &mut Shader<'_, '_>, members: &[ShaderMember]) -> Vec<crate::a
         fns.push(f.clone());
     }
     fns
+}
+
+/// Reports an entry calling a `fn` that takes a derivative or samples from
+/// the vertex stage, or one that uses `quad_vertex` from the fragment stage
+/// (`E8106`).
+fn stage_calls(sh: &mut Shader<'_, '_>) {
+    let stages = sh.program.function_stages();
+    let mut bad = Vec::new();
+    for entry in sh.program.vertex.iter().chain(sh.program.fragment.iter()) {
+        let stage = entry.stage;
+        entry.body.visit(&mut |e| {
+            let ExprKind::Call(callee, _) = &e.kind else {
+                return;
+            };
+            let need = stages.get(*callee as usize).copied().flatten();
+            let ok = match need {
+                Some(StageUse::Any) => true,
+                Some(StageUse::FragmentOnly) => stage == Some(Stage::Fragment),
+                Some(StageUse::VertexOnly) => stage == Some(Stage::Vertex),
+                None => false,
+            };
+            if !ok {
+                let name = &sh.program.functions[*callee as usize].name;
+                let why = match need {
+                    Some(StageUse::FragmentOnly) => {
+                        "takes a derivative or samples, which only the fragment entry may"
+                    }
+                    Some(StageUse::VertexOnly) => {
+                        "uses `quad_vertex`, which only the vertex entry may"
+                    }
+                    _ => "needs both the vertex and the fragment stage",
+                };
+                bad.push((entry.span, format!("`{name}` {why}")));
+            }
+        });
+    }
+    for (at, message) in bad {
+        let range = TextRange::new(TextSize::from(at.start), TextSize::from(at.end));
+        sh.error("E8106", range, message);
+    }
 }
 
 /// Puts each `fn` after the ones it calls, reporting recursion (`E8105`), and
