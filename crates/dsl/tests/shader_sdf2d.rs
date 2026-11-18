@@ -67,6 +67,26 @@ const SHAPES: &str = r#"
         if shape == 12.0 { d = sdf_onion(sdf_circle(p, c, 20.0), 4.0); }
         if shape == 13.0 { d = sdf_box(sdf_rotate(p, c, 0.7853982), c, Vec2F32(16.0, 4.0), 0.0); }
         if shape == 14.0 { d = sdf_circle(sdf_repeat(p, Vec2F32(16.0, 16.0)), Vec2F32(0.0, 0.0), 4.0); }
+        if shape == 16.0 {
+            let mut path = sdf_path_start();
+            path = sdf_line_to(path, p, Vec2F32(12.0, 12.0), Vec2F32(52.0, 12.0));
+            path = sdf_line_to(path, p, Vec2F32(52.0, 12.0), Vec2F32(52.0, 52.0));
+            path = sdf_quad_to(path, p, Vec2F32(52.0, 52.0), Vec2F32(32.0, 72.0), Vec2F32(12.0, 52.0));
+            path = sdf_line_to(path, p, Vec2F32(12.0, 52.0), Vec2F32(12.0, 12.0));
+            d = sdf_path_nonzero(path);
+        }
+        if shape == 17.0 || shape == 18.0 {
+            // A pentagram, its centre wound twice.
+            let mut path = sdf_path_start();
+            let mut prev = Vec2F32(32.0, 4.0);
+            for i in 1..6 {
+                let a = (i as F32) * 2.5132742;
+                let next = Vec2F32(32.0 + 28.0 * sin(a), 32.0 - 28.0 * cos(a));
+                path = sdf_line_to(path, p, prev, next);
+                prev = next;
+            }
+            if shape == 17.0 { d = sdf_path_nonzero(path); } else { d = sdf_path_evenodd(path); }
+        }
         if shape == 15.0 {
             let k = sdf_box_shadow(p, c, Vec2F32(16.0, 16.0), 4.0, 8.0);
             return sdf_paint(Vec4F32(1.0, 1.0, 1.0, 1.0), k);
@@ -169,6 +189,17 @@ fn each_shape_covers_inside_and_not_outside() {
             assert!(c < 0.1, "shape {shape} outside at {point:?}: {c}");
         }
     }
+    // A path of lines and a curve, filled.
+    let path = covered(&p, 16.0, &[[32, 32], [32, 58], [8, 32], [32, 63]]);
+    assert!(path[0] > 0.9 && path[1] > 0.9, "{path:?}");
+    assert!(path[2] < 0.1 && path[3] < 0.1, "{path:?}");
+    // The pentagram's centre is inside by nonzero, outside by even-odd; a
+    // point fills either way.
+    let points = [[32, 32], [32, 8]];
+    let nonzero = covered(&p, 17.0, &points);
+    let evenodd = covered(&p, 18.0, &points);
+    assert!(nonzero[0] > 0.9 && nonzero[1] > 0.9, "{nonzero:?}");
+    assert!(evenodd[0] < 0.1 && evenodd[1] > 0.9, "{evenodd:?}");
     // The shadow is full inside, half at the edge, gone far away.
     let shadow = covered(&p, 15.0, &[[32, 32], [48, 32], [63, 32]]);
     assert!(shadow[0] > 0.95, "{shadow:?}");
@@ -190,10 +221,14 @@ fn every_function_emits_for_every_target() {
         let k = sdf_fill(a) + sdf_stroke(b, 1.0) + sdf_glow(e, 4.0) + sdf_soft(f, 2.0)
             + sdf_box_shadow(q, c, c, 2.0, 3.0) + sdf_cover(g, 1.0)
             + sdf_smooth_union(a, b, 1.0) + sdf_subtract(a, b);
-        return sdf_over(Vec4F32(0.0, 0.0, 0.0, 1.0), sdf_paint(Vec4F32(1.0, 0.5, 0.25, 1.0), k));
+        let mut path = sdf_path_start();
+        path = sdf_line_to(path, p, c, q);
+        path = sdf_quad_to(path, p, q, c * 0.5, c);
+        let h = sdf_path_nonzero(path) + sdf_path_evenodd(path);
+        return sdf_over(Vec4F32(0.0, 0.0, 0.0, 1.0), sdf_paint(Vec4F32(1.0, 0.5, 0.25, 1.0), k + h));
 "#;
     let p = program(&brush("", body));
-    assert_eq!(p.functions.len(), 28, "every library function");
+    assert_eq!(p.functions.len(), 33, "every library function");
     let interface = p.interface();
     for target in [Target::Msl, Target::Wgsl, Target::Hlsl, Target::Glsl] {
         assert!(!emit(&p, &interface, target).is_empty());

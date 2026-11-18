@@ -131,6 +131,68 @@ shader Sdf2d {
         return sqrt(res);
     }
 
+    // A path of edges: its state is the nearest edge's distance and the
+    // winding about `p` of a ray towards +x. Start it, add each edge from
+    // the end of the one before, and read it by the fill rule.
+    fn sdf_path_start() -> Vec2F32 {
+        return Vec2F32(1000000000.0, 0.0);
+    }
+
+    fn sdf_line_to(path: Vec2F32, p: Vec2F32, a: Vec2F32, b: Vec2F32) -> Vec2F32 {
+        let cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        let mut w = 0.0;
+        if a.y <= p.y && b.y > p.y && cross > 0.0 { w = 1.0; }
+        if b.y <= p.y && a.y > p.y && cross < 0.0 { w = -1.0; }
+        return Vec2F32(min(path.x, sdf_segment(p, a, b)), path.y + w);
+    }
+
+    fn sdf_quad_to(path: Vec2F32, p: Vec2F32, a: Vec2F32, c: Vec2F32, b: Vec2F32) -> Vec2F32 {
+        let qa = a.y - 2.0 * c.y + b.y;
+        let qb = 2.0 * (c.y - a.y);
+        let qc = a.y - p.y;
+        let mut w = 0.0;
+        let mut t0 = -1.0;
+        let mut t1 = -1.0;
+        if abs(qa) < 0.000001 {
+            if abs(qb) > 0.000001 { t0 = -qc / qb; }
+        } else {
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc >= 0.0 {
+                let r = sqrt(disc);
+                t0 = (-qb - r) / (2.0 * qa);
+                t1 = (-qb + r) / (2.0 * qa);
+            }
+        }
+        if t0 >= 0.0 && t0 < 1.0 {
+            let s = 1.0 - t0;
+            let x = s * s * a.x + 2.0 * s * t0 * c.x + t0 * t0 * b.x;
+            let dy = 2.0 * qa * t0 + qb;
+            if x > p.x && dy != 0.0 { w = w + sign(dy); }
+        }
+        if t1 >= 0.0 && t1 < 1.0 && t1 != t0 {
+            let s = 1.0 - t1;
+            let x = s * s * a.x + 2.0 * s * t1 * c.x + t1 * t1 * b.x;
+            let dy = 2.0 * qa * t1 + qb;
+            if x > p.x && dy != 0.0 { w = w + sign(dy); }
+        }
+        return Vec2F32(min(path.x, sdf_bezier(p, a, c, b)), path.y + w);
+    }
+
+    fn sdf_path_nonzero(path: Vec2F32) -> F32 {
+        if abs(path.y) > 0.5 {
+            return -path.x;
+        }
+        return path.x;
+    }
+
+    fn sdf_path_evenodd(path: Vec2F32) -> F32 {
+        let n = abs(path.y);
+        if n - 2.0 * floor(n * 0.5) > 0.5 {
+            return -path.x;
+        }
+        return path.x;
+    }
+
     fn sdf_union(a: F32, b: F32) -> F32 {
         return min(a, b);
     }

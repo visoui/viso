@@ -301,7 +301,11 @@ shader Shapes {
         let k = sdf_fill(a) + sdf_stroke(b, 1.0) + sdf_glow(e, 4.0) + sdf_soft(f, 2.0)
             + sdf_box_shadow(q, c, c, 2.0, 3.0) + sdf_cover(g, 1.0)
             + sdf_smooth_union(a, b, 1.0) + sdf_subtract(a, b);
-        return sdf_over(Vec4F32(0.0, 0.0, 0.0, 1.0), sdf_paint(Vec4F32(1.0, 0.5, 0.25, 1.0), k));
+        let mut path = sdf_path_start();
+        path = sdf_line_to(path, p, c, q);
+        path = sdf_quad_to(path, p, q, c * 0.5, c);
+        let h = sdf_path_nonzero(path) + sdf_path_evenodd(path);
+        return sdf_over(Vec4F32(0.0, 0.0, 0.0, 1.0), sdf_paint(Vec4F32(1.0, 0.5, 0.25, 1.0), k + h));
     }
 }
 "#,
