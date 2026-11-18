@@ -12,8 +12,8 @@ use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc, TextureDesc, Te
 use viso_math::Mat4;
 
 use super::model::{
-    AlphaMode, ModelAsset, ModelMaterial, ModelRig, ModelSkin, ModelTexture, MorphTarget, Pose,
-    TextureRef, Wrap,
+    AlphaMode, ModelAsset, ModelLight, ModelMaterial, ModelRig, ModelSkin, ModelTexture,
+    MorphTarget, Pose, TextureRef, Wrap,
 };
 use super::{LinearStraight, MaterialId, MeshId, SceneFrame, SceneInstance, SceneLane};
 use super::{MAX_JOINTS, SceneVertex, SkinnedVertex, VertexExtra, premultiplied};
@@ -37,6 +37,7 @@ pub struct SceneModel {
     morphs: Arc<Vec<Morph>>,
     /// The bytes its buffers and textures take on the device.
     bytes: u64,
+    lights: Vec<ModelLight>,
 }
 
 /// A morphing primitive's vertices as uploaded, and its targets.
@@ -375,6 +376,7 @@ impl SceneModel {
             textures,
             morphs: Arc::new(morphs),
             bytes,
+            lights: asset.lights.clone(),
         }
     }
 
@@ -444,6 +446,11 @@ impl SceneModel {
     pub fn rig(&self) -> &Arc<ModelRig> {
         &self.rig
     }
+
+    /// Its `KHR_lights_punctual` lights, each at a node.
+    pub fn lights(&self) -> &[ModelLight] {
+        &self.lights
+    }
 }
 
 /// The uniform block of glTF material `m`, `normal_map` when its normal
@@ -506,6 +513,27 @@ fn placed(m: &Mat4, color: [f32; 4]) -> SceneInstance {
 }
 
 impl SceneFrame {
+    /// Lights the frame with `model`'s point and spot lights in `pose`
+    /// (solved against its rig), placed in the world by `transform`, each
+    /// its intensity times `scale` ([`ModelLight::light`]).
+    pub fn push_model_lights(
+        &mut self,
+        model: &SceneModel,
+        pose: &Pose,
+        transform: &Mat4,
+        scale: f32,
+    ) {
+        for l in &model.lights {
+            let world = pose
+                .world
+                .get(l.node as usize)
+                .map_or(*transform, |at| transform.mul(at));
+            if let Some(light) = l.light(&world, scale) {
+                self.push_light(light);
+            }
+        }
+    }
+
     /// Draws `model` in `pose` (solved against its rig), placed in the world
     /// by `transform` and tinted by `tint`: every node of the model's scene
     /// that holds a mesh, each primitive in its material; a skinned one

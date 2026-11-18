@@ -12,7 +12,8 @@
 //! - its [`ModelRig`]: the node hierarchy of its default scene, its skins and
 //!   its animations. The rig is small and shared; a model resident in a
 //!   renderer keeps it after the geometry and images are uploaded and let go
-//!   of.
+//!   of;
+//! - its `KHR_lights_punctual` [`ModelLight`]s, each at a node.
 //!
 //! The rig, its [`Pose`]s and their sampling are `viso-rig`'s, re-exported
 //! here.
@@ -30,6 +31,8 @@ mod gltf;
 
 use std::sync::{Arc, OnceLock};
 
+use viso_math::{Mat4, Vec3, vec3};
+
 pub use gltf::ModelError;
 pub use viso_image::mips::ImageKind;
 pub use viso_rig::{
@@ -43,7 +46,7 @@ type Decode = fn(&[u8], &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Model
 /// The decoder, once something draws models.
 static DECODE: OnceLock<Decode> = OnceLock::new();
 
-/// A decoded glTF asset: its geometry, materials, images and rig.
+/// A decoded glTF asset: its geometry, materials, images, rig and lights.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelAsset {
     pub rig: Arc<ModelRig>,
@@ -51,6 +54,59 @@ pub struct ModelAsset {
     pub materials: Vec<ModelMaterial>,
     pub textures: Vec<ModelTexture>,
     pub images: Vec<ModelImage>,
+    pub lights: Vec<ModelLight>,
+}
+
+/// A `KHR_lights_punctual` light at a node of the model: at the node's
+/// origin, pointing along its `-z`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelLight {
+    pub node: u32,
+    pub kind: ModelLightKind,
+    /// Linear.
+    pub color: [f32; 3],
+    /// In candela for a point or a spot light, in lux for a directional
+    /// one.
+    pub intensity: f32,
+    /// How far it reaches; `None` for no bound.
+    pub range: Option<f32>,
+}
+
+/// What kind of light a [`ModelLight`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModelLightKind {
+    Directional,
+    Point,
+    /// Its cone's inner and outer half angles, in radians.
+    Spot {
+        inner: f32,
+        outer: f32,
+    },
+}
+
+impl ModelLight {
+    /// It as a scene light placed by `world`, its node's transform in the
+    /// world, its intensity times `scale` (a scene's lights are relative to
+    /// its sun's intensity, not in candela); `None` for a directional
+    /// light, which a scene lights by its sun. A light of no bound reaches
+    /// where it lights a surface it faces at a 256th of the sun.
+    pub fn light(&self, world: &Mat4, scale: f32) -> Option<crate::scene3d::Light> {
+        let intensity = self.intensity * scale;
+        let range = self
+            .range
+            .unwrap_or_else(|| (intensity.max(0.0) * 256.0).sqrt())
+            .max(1e-3);
+        let at = world.transform_point(Vec3::ZERO);
+        let light = crate::scene3d::Light::point(at, self.color, intensity, range);
+        match self.kind {
+            ModelLightKind::Directional => None,
+            ModelLightKind::Point => Some(light),
+            ModelLightKind::Spot { inner, outer } => {
+                let ahead = world.transform_point(vec3(0.0, 0.0, -1.0)) - at;
+                Some(light.spot(ahead, inner, outer))
+            }
+        }
+    }
 }
 
 impl ModelAsset {

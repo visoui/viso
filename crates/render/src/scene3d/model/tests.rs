@@ -298,3 +298,69 @@ fn sample_models_decode() {
         }
     }
 }
+
+#[test]
+fn punctual_lights_come_at_their_nodes_and_light_the_scene_from_there() {
+    let json = r#"{
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": {"KHR_lights_punctual": {"lights": [
+            {"type": "spot", "color": [1, 0.5, 0.25], "intensity": 40, "range": 6,
+             "spot": {"innerConeAngle": 0.2, "outerConeAngle": 0.5}},
+            {"type": "point", "intensity": 4},
+            {"type": "directional"}
+        ]}},
+        "nodes": [
+            {"translation": [1, 2, 3], "rotation": [-0.70710677, 0, 0, 0.70710677],
+             "extensions": {"KHR_lights_punctual": {"light": 0}}},
+            {"children": [2], "translation": [0, 5, 0]},
+            {"translation": [1, 0, 0], "extensions": {"KHR_lights_punctual": {"light": 1}}},
+            {"extensions": {"KHR_lights_punctual": {"light": 2}}}
+        ],
+        "scenes": [{"nodes": [0, 1, 3]}],
+        "scene": 0
+    }"#;
+    let model = ModelAsset::decode_embedded(json.as_bytes()).unwrap();
+    let kinds: Vec<(u32, ModelLightKind)> = model.lights.iter().map(|l| (l.node, l.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (
+                0,
+                ModelLightKind::Spot {
+                    inner: 0.2,
+                    outer: 0.5
+                }
+            ),
+            (2, ModelLightKind::Point),
+            (3, ModelLightKind::Directional),
+        ]
+    );
+    assert_eq!(model.lights[0].color, [1.0, 0.5, 0.25]);
+    assert_eq!(model.lights[0].range, Some(6.0));
+    assert_eq!(model.lights[1].range, None);
+    let pose = model.rig.rest_pose();
+    let lift = Mat4::from_translation(vec3(0.0, 1.0, 0.0));
+    let at = |l: &ModelLight| lift.mul(&pose.world[l.node as usize]);
+    // The spot at its node, pointing down its turned -z, a tenth as bright.
+    let spot = model.lights[0].light(&at(&model.lights[0]), 0.1).unwrap();
+    assert!(
+        (spot.position - vec3(1.0, 3.0, 3.0)).length() < 1e-5,
+        "{:?}",
+        spot.position
+    );
+    assert!((spot.intensity - 4.0).abs() < 1e-5);
+    let s = spot.spot.unwrap();
+    assert!(
+        (s.direction.normalize() - vec3(0.0, -1.0, 0.0)).length() < 1e-5,
+        "{s:?}"
+    );
+    assert_eq!((s.inner, s.outer), (0.2, 0.5));
+    // The point under its parent; of no bound, it reaches where it lights a
+    // 256th of the sun.
+    let point = model.lights[1].light(&at(&model.lights[1]), 1.0).unwrap();
+    assert!((point.position - vec3(1.0, 6.0, 0.0)).length() < 1e-5);
+    assert!((point.range - 32.0).abs() < 1e-3, "{}", point.range);
+    // The sun's a scene's own.
+    assert!(model.lights[2].light(&Mat4::IDENTITY, 1.0).is_none());
+}

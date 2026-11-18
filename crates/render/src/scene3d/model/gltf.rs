@@ -16,8 +16,8 @@ use viso_math::{Mat4, Quat, Vec3, vec3};
 use super::geometry;
 use super::{
     AlphaMode, Channel, ChannelPath, Interpolation, ModelAnimation, ModelAsset, ModelImage,
-    ModelMaterial, ModelMesh, ModelNode, ModelPrimitive, ModelRig, ModelSkin, ModelTexture,
-    MorphTarget, NodeMorph, TextureRef, Trs, Wrap,
+    ModelLight, ModelLightKind, ModelMaterial, ModelMesh, ModelNode, ModelPrimitive, ModelRig,
+    ModelSkin, ModelTexture, MorphTarget, NodeMorph, TextureRef, Trs, Wrap,
 };
 use viso_image::mips::{self, ImageKind};
 
@@ -40,6 +40,7 @@ fn err<T>(message: impl Into<String>) -> Result<T, ModelError> {
 /// The extensions a file may require: those whose absence would change what
 /// it shows and that this reader honours.
 const SUPPORTED: &[&str] = &[
+    "KHR_lights_punctual",
     "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
     "KHR_mesh_quantization",
@@ -138,6 +139,7 @@ pub(super) fn decode(
         skin.reach = reach(skin, s as u32, &nodes, &meshes);
     }
     let animations = doc.animations(nodes.len())?;
+    let lights = doc.lights()?;
     let morphs = doc.morphs(&nodes, &meshes);
     let mesh_bounds = meshes
         .iter()
@@ -166,6 +168,7 @@ pub(super) fn decode(
         materials,
         textures,
         images,
+        lights,
     })
 }
 
@@ -1081,6 +1084,55 @@ impl<'a> Doc<'a> {
             });
         }
         out
+    }
+
+    /// The `KHR_lights_punctual` lights, one at each node that names one.
+    fn lights(&self) -> Result<Vec<ModelLight>, ModelError> {
+        let defined = self
+            .root
+            .get("extensions")
+            .and_then(|e| e.get("KHR_lights_punctual"))
+            .map_or(&[][..], |e| array(e, "lights"));
+        let mut lights = Vec::new();
+        for (i, n) in array(self.root, "nodes").iter().enumerate() {
+            let Some(at) = n
+                .get("extensions")
+                .and_then(|e| e.get("KHR_lights_punctual"))
+            else {
+                continue;
+            };
+            let Some(l) = index_of(at, "light", defined.len(), "node")?.map(|l| &defined[l]) else {
+                continue;
+            };
+            let kind = match l.get("type").and_then(JsonValue::as_str) {
+                Some("directional") => ModelLightKind::Directional,
+                Some("point") => ModelLightKind::Point,
+                Some("spot") => {
+                    let cone = l.get("spot");
+                    let angle = |key: &str, default: f64| {
+                        cone.and_then(|c| c.get(key))
+                            .and_then(JsonValue::as_f64)
+                            .unwrap_or(default) as f32
+                    };
+                    let outer = angle("outerConeAngle", core::f64::consts::FRAC_PI_4)
+                        .clamp(1e-3, core::f32::consts::FRAC_PI_2);
+                    ModelLightKind::Spot {
+                        inner: angle("innerConeAngle", 0.0).clamp(0.0, outer),
+                        outer,
+                    }
+                }
+                other => return err(format!("light of node {i} is of kind {other:?}")),
+            };
+            let number = |key: &str| l.get(key).and_then(JsonValue::as_f64).map(|v| v as f32);
+            lights.push(ModelLight {
+                node: i as u32,
+                kind,
+                color: floats(l, "color", [1.0; 3]),
+                intensity: number("intensity").unwrap_or(1.0).max(0.0),
+                range: number("range").filter(|r| *r > 0.0),
+            });
+        }
+        Ok(lights)
     }
 
     /// The nodes, the default scene's roots, and its nodes parents first.
