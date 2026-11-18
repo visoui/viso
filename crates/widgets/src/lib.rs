@@ -85,6 +85,10 @@ pub use controls::{DatePicker, DatePickerStyle, date_picker};
 pub use controls::{
     Field, FieldValue, Fieldset, Form, FormControl, FormStyle, OnSubmit, OnValue, field, fieldset,
 };
+pub use controls::{
+    RADIAL_SWEEP, RadialItem, RadialMenu, RadialMenuHandle, RadialMenuStyle, radial_item,
+    radial_menu,
+};
 pub use controls::{SearchField, SearchFieldHandle, SearchFieldStyle, search_field};
 pub use controls::{SegmentedControl, SegmentedStyle, segmented_control};
 pub use controls::{

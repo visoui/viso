@@ -30,6 +30,7 @@ mod modal;
 mod navigation_stack;
 mod number_field;
 mod popup;
+mod radial_menu;
 mod radio;
 mod search_field;
 mod segmented;
@@ -85,6 +86,10 @@ pub use modal::{Modal, ModalHandle, ModalStyle, modal};
 pub use navigation_stack::{NavHandle, NavigationStack, NavigationStackStyle, navigation_stack};
 pub use number_field::{NumberField, number_field};
 pub use popup::{Popup, PopupArrow, PopupHandle, PopupStyle, popover, popup};
+pub use radial_menu::{
+    RADIAL_SWEEP, RadialItem, RadialMenu, RadialMenuHandle, RadialMenuStyle, radial_item,
+    radial_menu,
+};
 pub use radio::{RadioGroup, RadioStyle, radio_group};
 pub use search_field::{SearchField, SearchFieldHandle, SearchFieldStyle, search_field};
 pub use segmented::{SegmentedControl, SegmentedStyle, segmented_control};
