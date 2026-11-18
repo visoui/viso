@@ -6,8 +6,9 @@
 
 use viso_gpu::scene::{
     CLUSTER_ENTRIES, CLUSTER_LIGHTS, CLUSTER_SLICES, CLUSTERS, CLUSTERS_X, CLUSTERS_Y,
-    FrameUniforms, LIGHT_MAP_CLUSTER_ROW, LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_HEIGHT, LIGHT_MAP_WIDTH,
-    LIGHT_TEXELS, MAX_LIGHTS, cluster_slice,
+    FrameUniforms, LIGHT_MAP_CLUSTER_ROW, LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_HEIGHT,
+    LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MAX_LIGHTS, SHADOW_VIEW_TEXELS,
+    cluster_slice,
 };
 use viso_math::Vec3;
 
@@ -32,9 +33,11 @@ pub(crate) struct LightMap {
     starts: Vec<u32>,
     /// The entries, each the index of a light in the map.
     list: Vec<u16>,
-    /// How many lights the map holds, and how many entries.
+    /// How many lights the map holds, how many entries, and how many
+    /// shadow views.
     pub lights: usize,
     pub entries: usize,
+    pub views: usize,
 }
 
 impl LightMap {
@@ -63,6 +66,7 @@ impl LightMap {
         let lit = &lit[..lit.len().min(MAX_LIGHTS)];
         self.lights = lit.len();
         self.entries = 0;
+        self.views = 0;
         uniforms.cluster = [forward.x, forward.y, forward.z, -forward.dot(eye)];
         uniforms.light_params = [0.0; 4];
         if lit.is_empty() {
@@ -191,6 +195,28 @@ impl LightMap {
         }
     }
 
+    /// Light `k` casting through views `first..first + count` of the
+    /// shadow row: its range turned negative, and its last texel pointing
+    /// at them.
+    pub(crate) fn cast(&mut self, k: usize, first: usize, count: usize) {
+        let at = (k * LIGHT_TEXELS) * TEXEL + 12;
+        let range = f32::from_le_bytes(self.bytes[at..at + 4].try_into().expect("four bytes"));
+        self.bytes[at..at + 4].copy_from_slice(&(-range.abs()).to_le_bytes());
+        self.put(
+            k * LIGHT_TEXELS + 3,
+            [(first + 1) as f32, count as f32, 0.0, 0.0],
+        );
+    }
+
+    /// Shadow view `v` of the shadow row set to `texels`.
+    pub(crate) fn view(&mut self, v: usize, texels: [[f32; 4]; SHADOW_VIEW_TEXELS]) {
+        let row = (LIGHT_MAP_SHADOW_ROW * LIGHT_MAP_WIDTH) as usize;
+        for (t, texel) in texels.into_iter().enumerate() {
+            self.put(row + v * SHADOW_VIEW_TEXELS + t, texel);
+        }
+        self.views = self.views.max(v + 1);
+    }
+
     /// Texel `i` of the map set to `v`.
     fn put(&mut self, i: usize, v: [f32; 4]) {
         let at = i * TEXEL;
@@ -200,8 +226,8 @@ impl LightMap {
     }
 
     /// The regions of the map the last build wrote, each `(x, y, width,
-    /// height, bytes)`: the lights' rows, the clusters' spans and the rows
-    /// of entries in use.
+    /// height, bytes)`: the lights' rows, the clusters' spans, the shadow
+    /// views and the rows of entries in use.
     pub(crate) fn regions(&self) -> impl Iterator<Item = (u32, u32, u32, u32, &[u8])> {
         let w = LIGHT_MAP_WIDTH as usize;
         let rows = |first: u32, texels: usize| {
@@ -235,8 +261,9 @@ impl LightMap {
             LIGHT_MAP_CLUSTER_ROW,
             if lit { CLUSTERS.div_ceil(4) } else { 0 },
         );
+        let views = rows(LIGHT_MAP_SHADOW_ROW, self.views * SHADOW_VIEW_TEXELS);
         let entries = rows(LIGHT_MAP_ENTRY_ROW, self.entries.div_ceil(8));
-        lights.chain(spans).chain(entries)
+        lights.chain(spans).chain(views).chain(entries)
     }
 }
 

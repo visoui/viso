@@ -62,15 +62,11 @@ impl Shadows {
     /// The cascade edge, in texels, of a view `used` pixels large on a
     /// device whose textures are at most `max_size` texels wide: the
     /// smallest power of two at least the view's larger side, within
-    /// `256..=resolution`, and even, so the atlas's two and a half tiles
-    /// down fit the device.
+    /// `256..=resolution`, and a multiple of 16, so the atlas's three tiles
+    /// down fit the device and the lights' views cut it in sixteenths.
     pub(crate) fn tile(&self, used: [u32; 2], max_size: u32) -> u32 {
         let want = used[0].max(used[1]).max(1).next_power_of_two();
-        (want
-            .clamp(256, self.resolution.max(256))
-            .min(max_size * 2 / 5)
-            & !1)
-            .max(2)
+        (want.clamp(256, self.resolution.max(256)).min(max_size / 3) & !15).max(16)
     }
 }
 
@@ -478,6 +474,7 @@ mod tests {
         assert_eq!(s.tile([200, 120], 16384), 256);
         assert_eq!(s.tile([700, 400], 16384), 1024);
         assert_eq!(s.tile([4000, 2000], 16384), 1024);
-        assert_eq!(s.tile([4000, 2000], 2048), 818);
+        // Three tiles down fit the device, in sixteenths.
+        assert_eq!(s.tile([4000, 2000], 2048), 672);
     }
 }

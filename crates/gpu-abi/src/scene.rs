@@ -693,7 +693,11 @@ pub const LIGHT_MAP_WIDTH: u32 = 1024;
 /// - its color times its intensity, and its kind: a spot's cosine of its
 ///   outer half angle, or below `-1.5` for a point light;
 /// - a spot's unit direction and the cosine of its inner half angle;
-/// - unused.
+/// - for a light that casts, one more than its first shadow view in row
+///   [`LIGHT_MAP_SHADOW_ROW`] and how many it has: one for a spot, six for
+///   a point light, a cube face each, `+x`, `-x`, `+y`, `-y`, `+z`, `-z`.
+///
+/// A light whose range is negative casts, and its last texel is read.
 pub const LIGHT_TEXELS: usize = 4;
 
 /// The light map's row of the clusters' lists: per cluster, a float of the
@@ -704,8 +708,27 @@ pub const LIGHT_MAP_CLUSTER_ROW: u32 = (MAX_LIGHTS * LIGHT_TEXELS) as u32 / LIGH
 /// times 1024 plus the odd one, each an index into its lights.
 pub const LIGHT_MAP_ENTRY_ROW: u32 = LIGHT_MAP_CLUSTER_ROW + 2;
 
-// The programs spell the rows' first texels, 4096 and 6144.
-const _: () = assert!(LIGHT_MAP_CLUSTER_ROW == 4 && LIGHT_MAP_ENTRY_ROW == 6);
+/// The light map's row of shadow views, [`SHADOW_VIEW_TEXELS`] texels
+/// apiece.
+pub const LIGHT_MAP_SHADOW_ROW: u32 = LIGHT_MAP_CLUSTER_ROW + 1;
+
+/// The texels of one shadow view of a light in the light map:
+///
+/// - four rows that take a world point `p` to the view's clip space,
+///   `dot(row.xyz, p) + row.w` for x, y, z and w (reversed depth: `1.0` at
+///   its near plane, `0.0` at the light's range);
+/// - its tile in the shadow atlas: its least corner and its size, in the
+///   atlas's coordinates;
+/// - the world size of a texel a metre from the light, the depth bias a
+///   metre from it, one over the tile's edge in texels, and how dark the
+///   shadow makes the light.
+pub const SHADOW_VIEW_TEXELS: usize = 6;
+
+// The programs spell the rows' first texels, 4096, 5120 and 6144.
+const _: () =
+    assert!(LIGHT_MAP_CLUSTER_ROW == 4 && LIGHT_MAP_SHADOW_ROW == 5 && LIGHT_MAP_ENTRY_ROW == 6);
+const _: () = assert!(CLUSTERS / 4 <= LIGHT_MAP_WIDTH as usize);
+const _: () = assert!(LOCAL_SHADOWS * SHADOW_VIEW_TEXELS <= LIGHT_MAP_WIDTH as usize);
 
 /// The light map's height in texels.
 pub const LIGHT_MAP_HEIGHT: u32 =
@@ -748,7 +771,7 @@ pub fn cluster_slice(frame: &FrameUniforms, depth: f32) -> usize {
     s.clamp(0.0, (CLUSTER_SLICES - 1) as f32) as usize
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 880 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 640 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -804,15 +827,6 @@ pub struct FrameUniforms {
     /// The view's unit forward axis and its offset: a world point's depth
     /// along the view is `dot(cluster.xyz, p) + cluster.w`.
     pub cluster: [f32; 4],
-    /// Each of the [`SPOT_SHADOWS`] shadowed spots, five rows apiece: four
-    /// that take a world point `p` to the spot's clip space,
-    /// `dot(row.xyz, p) + row.w` for x, y, z and w (reversed depth: `1.0`
-    /// at its near plane, `0.0` at its range); then one more than the
-    /// index into the light map of the spot it shadows (`0.0` none), the world
-    /// size of a texel a metre from the spot, the depth bias a metre from
-    /// it, and how dark the shadow makes the light. Its tile is tile
-    /// `index` of the atlas's second row.
-    pub spot_shadow: [[f32; 4]; SPOT_SHADOWS * 5],
     /// How far behind the latest step the frame draws, in `x`: `0.0` where
     /// the step left everything, `1.0` where it found it. An instance is
     /// drawn at its place less its `motion` times this. In `y`, the height
@@ -1077,12 +1091,15 @@ pub const ENV_LEVELS: u32 = 6;
 /// nearest sampler.
 pub const SHADOW_CASCADES: usize = 4;
 
-/// How many spot lights cast shadows at most, each into a tile half a
-/// cascade's size in a row below the cascades'.
-pub const SPOT_SHADOWS: usize = 3;
+/// How many views of point and spot lights' shadows the atlas holds at
+/// most: a spot's one, a point light's six cube faces. They are tiles a
+/// half to a sixteenth of a cascade's edge in the two cascade tiles' room
+/// below the cascades', each a view of the light map's shadow row
+/// ([`SHADOW_VIEW_TEXELS`]).
+pub const LOCAL_SHADOWS: usize = 32;
 
-/// How many tiles the shadow atlas holds: the cascades', then the spots'.
-pub const SHADOW_TILES: usize = SHADOW_CASCADES + SPOT_SHADOWS;
+/// How many tiles the shadow atlas holds: the cascades', then the lights'.
+pub const SHADOW_TILES: usize = SHADOW_CASCADES + LOCAL_SHADOWS;
 
 macro_rules! as_bytes {
     ($ty:ty, $size:expr) => {
@@ -1157,7 +1174,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 880);
+as_bytes!(FrameUniforms, 640);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.
@@ -1319,10 +1336,10 @@ pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
-    cluster_entry, cluster_span, disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away,
-    kernel_tap, kernel_turn, light_texel, motion_texel, pack_depth, pack_motion, read_motion,
-    sh_irradiance, shade_depth, shade_mesh, shade_motion, shadow_cascade, shadow_visibility,
-    spot_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
+    cluster_entry, cluster_span, cube_face, disc, env_atlas_uv, env_brdf, env_direction_uv,
+    faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
+    pack_motion, read_motion, sh_irradiance, shade_depth, shade_mesh, shade_motion, shadow_cascade,
+    shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
 };
 
 #[inline]

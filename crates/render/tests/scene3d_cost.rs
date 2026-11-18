@@ -18,8 +18,9 @@ const W: u32 = 1280;
 const H: u32 = 720;
 const FRAMES: u32 = 120;
 
-/// The scene at turn `t`, lit by `lights` lights of which `casting` cast.
-fn frame(t: f32, lights: usize, casting: usize, shadows: Shadows) -> SceneFrame {
+/// The scene at turn `t`, lit by `lights` lights of which `casting` cast,
+/// each rising and falling when `moving`.
+fn frame(t: f32, lights: usize, casting: usize, moving: bool, shadows: Shadows) -> SceneFrame {
     let mut frame = SceneFrame::new();
     let a = 0.6 + t * 0.01;
     frame.camera = Camera {
@@ -65,7 +66,12 @@ fn frame(t: f32, lights: usize, casting: usize, shadows: Shadows) -> SceneFrame 
             0.6,
             1.0 - (k % 4) as f32 * 0.2,
         ];
-        let mut light = Light::point(vec3(x, 1.5, z), color, 3.0, 5.0);
+        let y = if moving {
+            1.5 + 0.3 * (t * 0.2 + k as f32).sin()
+        } else {
+            1.5
+        };
+        let mut light = Light::point(vec3(x, y, z), color, 3.0, 5.0);
         if k % 2 == 1 {
             light = light.spot(vec3(0.2, -1.0, 0.1), 0.4, 0.7);
         }
@@ -77,9 +83,10 @@ fn frame(t: f32, lights: usize, casting: usize, shadows: Shadows) -> SceneFrame 
     frame
 }
 
-/// Frames of `lights` lights, `casting` of them casting, filled and drawn;
-/// prints the mean fill and the mean frame through the device.
-fn run(name: &str, lights: usize, casting: usize, shadows: Shadows) {
+/// Frames of `lights` lights, `casting` of them casting, moving or not,
+/// filled and drawn; prints the mean fill and the mean frame through the
+/// device.
+fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -108,7 +115,7 @@ fn run(name: &str, lights: usize, casting: usize, shadows: Shadows) {
             fill = 0.0;
             start = Instant::now();
         }
-        let mut next = frame(f as f32, lights, casting, shadows);
+        let mut next = frame(f as f32, lights, casting, moving, shadows);
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
         r.upload(
@@ -127,23 +134,28 @@ fn run(name: &str, lights: usize, casting: usize, shadows: Shadows) {
     let total = start.elapsed().as_secs_f64();
     let stats = r.take_scene_stats();
     println!(
-        "{name:>24}: fill {:6.3} ms, frame {:6.3} ms ({} shadow draws, {} lights)",
+        "{name:>30}: fill {:6.3} ms, frame {:6.3} ms ({} shadow draws, {} lights, {} of {} views kept)",
         fill * 1e3 / f64::from(FRAMES),
         total * 1e3 / f64::from(FRAMES),
         stats.shadow_draws / (FRAMES + 10),
         stats.lights / (FRAMES + 10),
+        stats.shadow_views_kept / (FRAMES + 10),
+        stats.shadow_views / (FRAMES + 10),
     );
 }
 
 #[test]
 #[ignore]
 fn what_a_scene_costs() {
-    run("sun, no shadows", 0, 0, Shadows::NONE);
-    run("sun shadows", 0, 0, Shadows::default());
-    run("sun + 8 lights", 8, 0, Shadows::default());
-    run("sun + 64 lights", 64, 0, Shadows::default());
-    run("sun + 64 lights, 3 cast", 64, 3, Shadows::default());
-    run("sun + 256 lights", 256, 0, Shadows::default());
-    run("sun + 1024 lights", 1024, 0, Shadows::default());
-    run("sun + 256 lights, 16 cast", 256, 16, Shadows::default());
+    let on = Shadows::default();
+    run("sun, no shadows", 0, 0, false, Shadows::NONE);
+    run("sun shadows", 0, 0, false, on);
+    run("sun + 8 lights", 8, 0, false, on);
+    run("sun + 64 lights", 64, 0, false, on);
+    run("sun + 64 lights, 3 cast", 64, 3, false, on);
+    run("sun + 64 lights, 3 cast moving", 64, 3, true, on);
+    run("sun + 256 lights", 256, 0, false, on);
+    run("sun + 1024 lights", 1024, 0, false, on);
+    run("sun + 256 lights, 16 cast", 256, 16, false, on);
+    run("sun + 256 lights, 16 cast moving", 256, 16, true, on);
 }

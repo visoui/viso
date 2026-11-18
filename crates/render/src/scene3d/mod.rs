@@ -33,6 +33,7 @@ mod cull;
 mod environment;
 mod group;
 mod lane;
+mod local;
 pub mod model;
 mod occlusion;
 mod post;
@@ -59,8 +60,8 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms,
-    SPOT_SHADOWS, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
+    CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
+    MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
 };
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
@@ -381,10 +382,13 @@ pub struct Light {
     /// A spot light's cone: the direction it points along and the inner and
     /// outer half angles, in radians, across which it fades out.
     pub spot: Option<Spot>,
-    /// Whether, as a spot, it casts shadows: the brightest
-    /// [`SPOT_SHADOWS`] casting spots a fill lights with do, each into a
-    /// tile of the shadow atlas, under the frame's [`Shadows`] strength. A
-    /// point light casts none.
+    /// Whether it casts shadows, under the frame's [`Shadows`] strength: a
+    /// spot through one view, a point light through six, the cube's faces,
+    /// each a tile of the shadow atlas sized by how bright and how large on
+    /// screen the light is. Of the casting lights a fill lights with, the
+    /// most telling take tiles while [`LOCAL_SHADOWS`] views fit; the rest
+    /// light unshadowed. A view whose light and casters stand still is
+    /// drawn once and kept.
     pub shadow: bool,
 }
 
@@ -410,7 +414,7 @@ impl Light {
         }
     }
 
-    /// It casting shadows, as a spot ([`shadow`](Self::shadow)).
+    /// It casting shadows ([`shadow`](Self::shadow)).
     pub fn casting(mut self) -> Light {
         self.shadow = true;
         self

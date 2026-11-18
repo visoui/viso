@@ -1,7 +1,8 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
-//! with ambient occlusion, under a low sun's sky, by night under a point
-//! and a casting spot light, through the bloom and FXAA, resolved over
+//! with ambient occlusion, under a low sun's sky, by night under a casting
+//! point and a casting spot light over two fills (the second keeping the
+//! lights' shadow views), through the bloom and FXAA, resolved over
 //! fills, still and with the cube moving, with the cube and sphere half
 //! dithered out, on ground of baked occlusion, and with the sun's cascades
 //! tinted.
@@ -86,6 +87,7 @@ pub fn lane_pictures() -> [LanePicture; 12] {
         picture("lane-sky", Some(low_sun), ao, 16),
         LanePicture {
             lights: true,
+            fills: 2,
             ..picture("lane-lights", None, AmbientOcclusion::NONE, 3)
         },
         LanePicture {
@@ -154,7 +156,7 @@ pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId
         frame.lighting.intensity = 0.05;
         frame.lighting.ambient = 0.1;
         frame.lighting.reflections = 0.1;
-        frame.push_light(Light::point(vec3(0.0, 0.6, 1.4), [1.0, 0.7, 0.4], 2.0, 6.0));
+        frame.push_light(Light::point(vec3(0.0, 0.6, 1.4), [1.0, 0.7, 0.4], 2.0, 6.0).casting());
         frame.push_light(
             Light::point(vec3(1.2, 2.5, 0.0), [0.4, 0.6, 1.0], 6.0, 8.0)
                 .spot(vec3(0.0, -1.0, 0.0), 0.25, 0.45)

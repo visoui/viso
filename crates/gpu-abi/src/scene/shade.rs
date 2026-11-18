@@ -5,10 +5,11 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
-    LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading, add, cluster_of,
-    cross, dither_keeps, dot, length, light_map_uv, normalize, scale, sub,
+    LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, SHADOW_CASCADES,
+    SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot, length, light_map_uv,
+    normalize, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -398,15 +399,14 @@ impl ShadowTile {
         }
     }
 
-    /// Shadowed spot `s`'s tile: a row of half-size tiles below the
-    /// cascades'.
+    /// Shadow view `v`'s tile, as the light map's shadow row places it.
     #[inline]
-    pub fn spot(frame: &FrameUniforms, s: usize) -> ShadowTile {
-        let (su, sv) = (frame.shadow_atlas[0] * 0.5, frame.shadow_atlas[1] * 0.5);
+    pub fn view(frame: &FrameUniforms, v: usize, tex: &dyn SceneTextures) -> ShadowTile {
+        let rect = shadow_view_texel(frame, v, 4, tex);
         ShadowTile {
-            origin: [s as f32 * su, 4.0 * sv],
-            size: [su, sv],
-            texel: frame.shadow_params[1] * 2.0,
+            origin: [rect[0], rect[1]],
+            size: [rect[2], rect[3]],
+            texel: shadow_view_texel(frame, v, 5, tex)[2],
         }
     }
 
@@ -684,37 +684,70 @@ pub fn cascade_tint(c: usize) -> [f32; 3] {
     }
 }
 
-/// The shadowed spot, of the [`SPOT_SHADOWS`], that shadows light
-/// `light` of the light map, if one does.
+/// Texel `k` of shadow view `v` in the light map's shadow row
+/// ([`SHADOW_VIEW_TEXELS`]).
 #[inline]
-pub fn spot_of(frame: &FrameUniforms, light: usize) -> Option<usize> {
-    (0..SPOT_SHADOWS).find(|&s| frame.spot_shadow[s * 5 + 4][0] == (light + 1) as f32)
+pub fn shadow_view_texel(
+    frame: &FrameUniforms,
+    v: usize,
+    k: usize,
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let row = (LIGHT_MAP_SHADOW_ROW * LIGHT_MAP_WIDTH) as usize;
+    let at = light_map_uv(row + v * SHADOW_VIEW_TEXELS + k, frame.light_params[3]);
+    tex.sample(8, at, [0.0; 2], [0.0; 2])
 }
 
-/// How much of shadowed spot `s`'s light, at `light`, reaches world point
-/// `p` of a surface whose unit geometric normal, turned toward the viewer,
-/// is `n`, lit from unit direction `l`: `1.0` lit, down to `1 - strength`
-/// in full shadow. Outside the spot's tile, lit.
+/// The cube face of a point light's shadow direction `d` from the light
+/// falls on: `+x`, `-x`, `+y`, `-y`, `+z`, `-z` by its longest axis.
+#[inline]
+pub fn cube_face(d: [f32; 3]) -> usize {
+    let a = d.map(f32::abs);
+    if a[0] >= a[1] && a[0] >= a[2] {
+        usize::from(d[0] < 0.0)
+    } else if a[1] >= a[2] {
+        2 + usize::from(d[1] < 0.0)
+    } else {
+        4 + usize::from(d[2] < 0.0)
+    }
+}
+
+/// How much of casting light `light`'s light, from `at`, reaches world
+/// point `p` of a surface whose unit geometric normal, turned toward the
+/// viewer, is `n`, lit from unit direction `l`: `1.0` lit, down to
+/// `1 - strength` in full shadow. Lit where the light has no view, or
+/// outside its view's tile.
 ///
-/// The point is nudged along its normal by a texel at its distance, more
-/// as the light grazes it, and compared with a bias that falls off with
-/// the distance as the depth does.
-pub fn spot_visibility(
+/// A spot's view is its one; a point light's the cube face the point lies
+/// toward. The point is nudged along its normal by half a texel at its
+/// distance, up to two as the light grazes it, and compared with a bias
+/// that grows with the slope across the filter and falls off with the
+/// distance as the depth does.
+pub fn light_visibility(
     frame: &FrameUniforms,
-    s: usize,
-    light: [f32; 3],
+    light: usize,
+    at: [f32; 3],
     p: [f32; 3],
     n: [f32; 3],
     l: [f32; 3],
     tex: &dyn SceneTextures,
 ) -> f32 {
-    let extra = frame.spot_shadow[s * 5 + 4];
-    let d = length(sub(light, p)).max(1e-4);
-    let slope = 1.0 - dot(n, l).clamp(0.0, 1.0);
-    let at = add(p, scale(n, extra[1] * d * 1.5 * slope));
+    let record = light_texel(frame, light, 3, tex);
+    if record[0] < 0.5 {
+        return 1.0;
+    }
+    let to = sub(p, at);
+    let face = if record[1] > 1.5 { cube_face(to) } else { 0 };
+    let v = (record[0] - 1.0) as usize + face;
+    let params = shadow_view_texel(frame, v, 5, tex);
+    let d = length(to).max(1e-4);
+    let nl = dot(n, l).clamp(0.0, 1.0);
+    let sin_t = (1.0 - nl * nl).max(0.0).sqrt();
+    let tan_t = (sin_t / nl.max(0.05)).min(8.0);
+    let moved = add(p, scale(n, params[0] * d * (0.5 + 1.5 * sin_t)));
     let row = |k: usize| {
-        let r = frame.spot_shadow[s * 5 + k];
-        r[0] * at[0] + r[1] * at[1] + r[2] * at[2] + r[3]
+        let r = shadow_view_texel(frame, v, k, tex);
+        r[0] * moved[0] + r[1] * moved[1] + r[2] * moved[2] + r[3]
     };
     let w = row(3);
     if w <= 1e-4 {
@@ -724,9 +757,10 @@ pub fn spot_visibility(
     if q[0].abs().max(q[1].abs()) >= 1.0 || q[2] < 0.0 || q[2] > 1.0 {
         return 1.0;
     }
-    let reference = 1.0 - q[2] - extra[2] * (1.0 + 2.0 * slope) / d;
-    let lit = ShadowTile::spot(frame, s).tent([q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5], reference, tex);
-    1.0 - extra[3] * (1.0 - lit)
+    let reference = 1.0 - q[2] - params[1] * (1.0 + 2.0 * tan_t) / d;
+    let lit =
+        ShadowTile::view(frame, v, tex).tent([q[0] * 0.5 + 0.5, 0.5 - q[1] * 0.5], reference, tex);
+    1.0 - params[3] * (1.0 - lit)
 }
 
 /// The shadow atlas texel of depth fragment `f` in `material` under
@@ -1078,11 +1112,10 @@ pub fn shade_mesh(
                 let nl = dot(n, ll).max(0.0);
                 if falloff * cone > 0.0 && nl > 0.0 {
                     let at = [lp[0], lp[1], lp[2]];
-                    let shadow = match spot_of(frame, light) {
-                        Some(s) => {
-                            spot_visibility(frame, s, at, f.world, scale(n_geom, side), ll, tex)
-                        }
-                        None => 1.0,
+                    let shadow = if lp[3] < 0.0 {
+                        light_visibility(frame, light, at, f.world, scale(n_geom, side), ll, tex)
+                    } else {
+                        1.0
                     };
                     let h = normalize(add(ll, v));
                     let nh = dot(n, h).max(0.0);

@@ -1232,7 +1232,6 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("occlusion", IrType::F32X4),
     IrField::new("light_params", IrType::F32X4),
     IrField::new("cluster", IrType::F32X4),
-    IrField::array("spot_shadow", IrType::F32X4, 15),
     IrField::new("motion", IrType::F32X4),
 ];
 
@@ -4849,27 +4848,50 @@ if (mode.x > 1.5) {
                 cone = t * t;
             }
             if (falloff * cone > 0.0 && dot(n, ll) > 0.0) {
-                // A shadowed spot's share: the point nudged along its normal
-                // by a texel at its distance, a 4x4 tent of comparisons in
-                // its tile of the atlas's second row.
+                // A casting light's share through its view: a spot's one, a
+                // point light's cube face the point lies toward. The point
+                // nudged along its normal by half a texel at its distance,
+                // up to two as the light grazes it, the bias grown with the
+                // slope; a 4x4 tent of comparisons in the view's tile.
                 float shade = 1.0;
-                for (int ss = 0; ss < 3; ++ss) {
-                    float4 se = float4(u.spot_shadow[ss * 5 + 4]);
-                    if (se.x == float(li + 1)) {
+                if (lp.w < 0.0) {
+                    float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    if (rec.x > 0.5) {
+                        float3 fd = in.world - lp.xyz;
+                        float3 fa = abs(fd);
+                        int face = 0;
+                        if (rec.y > 1.5) {
+                            face = fa.x >= fa.y && fa.x >= fa.z ? (fd.x < 0.0 ? 1 : 0)
+                                : (fa.y >= fa.z ? (fd.y < 0.0 ? 3 : 2) : (fd.z < 0.0 ? 5 : 4));
+                        }
+                        int vi = 5120 + (int(rec.x) - 1 + face) * 6;
+                        float4 vparams = light_tex.sample(point_samp, light_map_uv(vi + 5, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
                         float3 sn = n_geom * side;
-                        float dl = max(length(lp.xyz - in.world), 0.0001);
-                        float sslope = 1.0 - clamp(dot(sn, ll), 0.0, 1.0);
-                        float3 sat = in.world + sn * (se.y * dl * 1.5 * sslope);
-                        float sw = dot(float4(u.spot_shadow[ss * 5 + 3]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 3]).w;
+                        float dl = max(length(fd), 0.0001);
+                        float snl = clamp(dot(sn, ll), 0.0, 1.0);
+                        float ssin = sqrt(max(1.0 - snl * snl, 0.0));
+                        float stan = min(ssin / max(snl, 0.05), 8.0);
+                        float3 sat = in.world + sn * (vparams.x * dl * (0.5 + 1.5 * ssin));
+                        float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
+                        float sw = dot(sr3.xyz, sat) + sr3.w;
                         if (sw > 0.0001) {
-                            float sx = (dot(float4(u.spot_shadow[ss * 5]).xyz, sat) + float4(u.spot_shadow[ss * 5]).w) / sw;
-                            float sy = (dot(float4(u.spot_shadow[ss * 5 + 1]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 1]).w) / sw;
-                            float sz = (dot(float4(u.spot_shadow[ss * 5 + 2]).xyz, sat) + float4(u.spot_shadow[ss * 5 + 2]).w) / sw;
+                            float4 sr0 = light_tex.sample(point_samp, light_map_uv(vi, lparams.w),
+                                gradient2d(float2(0.0), float2(0.0)));
+                            float4 sr1 = light_tex.sample(point_samp, light_map_uv(vi + 1, lparams.w),
+                                gradient2d(float2(0.0), float2(0.0)));
+                            float4 sr2 = light_tex.sample(point_samp, light_map_uv(vi + 2, lparams.w),
+                                gradient2d(float2(0.0), float2(0.0)));
+                            float sx = (dot(sr0.xyz, sat) + sr0.w) / sw;
+                            float sy = (dot(sr1.xyz, sat) + sr1.w) / sw;
+                            float sz = (dot(sr2.xyz, sat) + sr2.w) / sw;
                             if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
-                                float4 spa = float4(u.shadow_atlas);
-                                float e = float4(u.shadow_params).y * 2.0;
-                                float2 tile_size = float2(spa.x * 0.5, spa.y * 0.5);
-                                float reference = 1.0 - sz - se.z * (1.0 + 2.0 * sslope) / dl;
+                                float4 srect = light_tex.sample(point_samp, light_map_uv(vi + 4, lparams.w),
+                                    gradient2d(float2(0.0), float2(0.0)));
+                                float e = vparams.z;
+                                float reference = 1.0 - sz - vparams.y * (1.0 + 2.0 * stan) / dl;
                                 float tu = (sx * 0.5 + 0.5) / e - 0.5;
                                 float tv = (0.5 - sy * 0.5) / e - 0.5;
                                 float fu = tu - floor(tu);
@@ -4884,14 +4906,14 @@ if (mode.x > 1.5) {
                                         float su = clamp(bu + (float(i) - 1.0) * e, 0.5 * e, 1.0 - 0.5 * e);
                                         float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
                                         float4 st = shadow_tex.sample(point_samp,
-                                            float2((float(ss) + su) * tile_size.x, (4.0 + sv) * tile_size.y),
+                                            float2(srect.x + su * srect.z, srect.y + sv * srect.w),
                                             gradient2d(float2(0.0), float2(0.0)));
                                         if (reference <= unpack_depth(st)) {
                                             sum = sum + wu * wv;
                                         }
                                     }
                                 }
-                                shade = 1.0 - se.w * (1.0 - min(sum / 9.0, 1.0));
+                                shade = 1.0 - vparams.w * (1.0 - min(sum / 9.0, 1.0));
                             }
                         }
                     }

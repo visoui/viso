@@ -2,7 +2,9 @@
 //! ground near it and nothing past its range, a spot lights inside its cone
 //! only, a fill lights with the brightest of more lights than it holds, and
 //! each tile of the screen with the lights that reach it; a casting spot
-//! shadows the ground behind what stands in its light.
+//! shadows the ground behind what stands in its light, a casting point
+//! light behind what stands around it, and a view that sees nothing move
+//! is kept and not drawn again.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
@@ -241,4 +243,87 @@ fn a_casting_spot_shadows_the_ground_behind_a_cube() {
     // Without shadows, none.
     let none = k.draw_over(&[spot.casting()], &cube, Shadows::NONE);
     assert!(u32::from(red(&none, sx, sy)) * 2 > u32::from(red(&none, ox, oy)));
+}
+
+#[test]
+fn a_casting_point_light_shadows_every_way_round() {
+    let mut k = Kit::new();
+    // A light 1.5 m up between four cubes 1.5 m away on each side: each
+    // cube's shadow falls on the ground beyond it, through the cube face
+    // that looks that way, and the ground between the cubes stays lit.
+    let light = Light::point(vec3(0.0, 1.5, 0.0), [1.0, 1.0, 1.0], 24.0, 8.0).casting();
+    let cubes = [
+        (vec3(1.5, 0.5, 0.0), 0.3),
+        (vec3(-1.5, 0.5, 0.0), 0.3),
+        (vec3(0.0, 0.5, 1.5), 0.3),
+        (vec3(0.0, 0.5, -1.5), 0.3),
+    ];
+    let px = k.draw_over(&[light], &cubes, Shadows::default());
+    let stats = k.r.take_scene_stats();
+    assert!(stats.shadow_draws >= 4, "{stats:?}");
+    for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let (sx, sy) = pixel(dx * 3.0, dz * 3.0);
+        // The same distance a little round, past the shadow's edge.
+        let (ox, oy) = pixel(dx * 2.6 - dz * 1.5, dz * 2.6 + dx * 1.5);
+        let (shade, open) = (u32::from(red(&px, sx, sy)), u32::from(red(&px, ox, oy)));
+        assert!(open > 20, "lit beside the shadow toward {dx}, {dz}: {open}");
+        assert!(
+            shade * 3 < open,
+            "shadow toward {dx}, {dz}: {shade} against {open}"
+        );
+    }
+}
+
+#[test]
+fn a_view_that_sees_nothing_move_is_kept_and_one_that_does_is_drawn_again() {
+    let mut k = Kit::new();
+    let light = Light::point(vec3(0.0, 1.5, 0.0), [1.0, 1.0, 1.0], 24.0, 8.0).casting();
+    let mut cubes = vec![(vec3(1.5, 0.5, 0.0), 0.3), (vec3(-1.5, 0.5, 0.0), 0.3)];
+    let first = k.draw_over(&[light], &cubes, Shadows::default());
+    let drawn = k.r.take_scene_stats();
+    assert!(
+        drawn.shadow_passes == 1 && drawn.shadow_draws > 0,
+        "{drawn:?}"
+    );
+    assert_eq!((drawn.shadow_views, drawn.shadow_views_kept), (6, 0));
+    // The same again: every view is kept, so no pass at all, and the same
+    // picture.
+    let again = k.draw_over(&[light], &cubes, Shadows::default());
+    let kept = k.r.take_scene_stats();
+    assert_eq!(kept.shadow_passes, 0, "{kept:?}");
+    assert_eq!((kept.shadow_views, kept.shadow_views_kept), (6, 6));
+    assert_eq!(first, again);
+    // One cube moved: only the views that see it are drawn, over the kept
+    // ones, and the picture is as if every view were drawn anew.
+    cubes[0].0.z = 0.4;
+    let moved = k.draw_over(&[light], &cubes, Shadows::default());
+    let redrawn = k.r.take_scene_stats();
+    assert_eq!(redrawn.shadow_passes, 1, "{redrawn:?}");
+    assert!(
+        redrawn.shadow_views_kept > 0 && redrawn.shadow_views_kept < 6,
+        "{redrawn:?}"
+    );
+    let mut fresh = Kit::new();
+    let whole = fresh.draw_over(&[light], &cubes, Shadows::default());
+    assert_eq!(moved, whole);
+}
+
+#[test]
+fn a_casting_point_light_over_open_ground_lights_it_as_one_that_casts_nothing() {
+    // Its cube faces meet along the ground's diagonals and under it: no
+    // seam, and no ground shadowing itself.
+    let mut k = Kit::new();
+    let light = Light::point(vec3(0.3, 1.2, -0.2), [1.0, 1.0, 1.0], 24.0, 8.0);
+    let open = k.draw_over(&[light], &[], Shadows::default());
+    let cast = k.draw_over(&[light.casting()], &[], Shadows::default());
+    let mut worst = (0, 0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let d = red(&open, x, y).abs_diff(red(&cast, x, y));
+            if d > worst.0 {
+                worst = (d, x, y);
+            }
+        }
+    }
+    assert!(worst.0 <= 2, "the casting light differs by {worst:?}");
 }
