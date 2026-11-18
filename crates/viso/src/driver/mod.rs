@@ -457,7 +457,7 @@ pub(crate) struct WindowState {
     /// so it cannot outlive the pages it points into). Entries are pruned when a
     /// node is freed (checked live at drain time) and overwritten when a run is
     /// re-declared.
-    pub(crate) text_sources: crate::slot_map::SlotMap<NodeId, Box<TextRequest>>,
+    pub(crate) text_sources: crate::slot_map::SlotTable<NodeId, Box<TextRequest>>,
     /// Reusable buffer the Layout phase drains the store's queued text reflows
     /// into (`take_text_reflows`), so servicing a reflow allocates only the
     /// reshaped payloads. Empty and allocation-free on the steady path with no

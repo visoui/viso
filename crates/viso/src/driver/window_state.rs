@@ -339,7 +339,7 @@ impl WindowState {
             // reshape it (the store drops the request on drain). Re-declaring a
             // run (edit/rebuild) overwrites its entry; the reflow drain and the
             // trim prune freed nodes.
-            if let Some(old) = self.text_sources.insert(id, request) {
+            if let Some((_, old)) = self.text_sources.insert(id, request) {
                 self.store.recycle_text_request(old);
             }
             if let Some(content) = content {
@@ -352,7 +352,7 @@ impl WindowState {
         }
         // Shaping is in em, so a run whose size moved is only placed again; a
         // run of the default family shapes anew when that family moved.
-        for (&id, request) in &self.text_sources {
+        for (&id, request) in self.text_sources.iter() {
             let slot = ParagraphSlot::from(id);
             let sizing = self.store.text_sizing(id, request);
             let refaced = refamilied && request.style.family.is_none();
@@ -689,7 +689,7 @@ impl WindowState {
         self.attach_gpu(backend, raw, fonts);
         // Every table is served again, uploading into the new device.
         self.assets_served = u64::MAX;
-        for (&id, request) in &self.text_sources {
+        for (&id, request) in self.text_sources.iter() {
             self.store.set_text_request(id, (**request).clone());
         }
         self.shape_pending_text();
@@ -719,7 +719,7 @@ impl WindowState {
         self.store
             .assets_mut()
             .evict_unshown(|texture| gpu.renderer.release_texture(&mut gpu.backend, texture));
-        for (&id, request) in &self.text_sources {
+        for (&id, request) in self.text_sources.iter() {
             self.store.set_text_request(id, (**request).clone());
         }
         self.shape_pending_text();

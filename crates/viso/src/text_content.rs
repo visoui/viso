@@ -509,122 +509,6 @@ impl ParagraphSlot {
     }
 }
 
-/// Values by [`ParagraphSlot`], each a vector index away and tagged with
-/// the generation it belongs to: a newer node at the index finds nothing.
-struct SlotTable<V> {
-    cells: Vec<Option<(u32, V)>>,
-}
-
-impl<V> Default for SlotTable<V> {
-    fn default() -> Self {
-        Self { cells: Vec::new() }
-    }
-}
-
-impl<V> SlotTable<V> {
-    #[inline]
-    fn get(&self, at: &ParagraphSlot) -> Option<&V> {
-        match self.cells.get(at.index as usize) {
-            Some(Some((generation, value))) if *generation == at.generation => Some(value),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    fn get_mut(&mut self, at: &ParagraphSlot) -> Option<&mut V> {
-        match self.cells.get_mut(at.index as usize) {
-            Some(Some((generation, value))) if *generation == at.generation => Some(value),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    fn remove(&mut self, at: &ParagraphSlot) -> Option<V> {
-        let cell = self.cells.get_mut(at.index as usize)?;
-        if cell.as_ref()?.0 != at.generation {
-            return None;
-        }
-        cell.take().map(|(_, value)| value)
-    }
-
-    /// Put `value` at `at`, handing back what held its index before, with
-    /// the slot it held it for.
-    #[inline]
-    fn insert(&mut self, at: ParagraphSlot, value: V) -> Option<(ParagraphSlot, V)> {
-        let i = at.index as usize;
-        if i >= self.cells.len() {
-            self.cells.resize_with(i + 1, || None);
-        }
-        self.cells[i]
-            .replace((at.generation, value))
-            .map(|(generation, value)| {
-                (
-                    ParagraphSlot {
-                        index: at.index,
-                        generation,
-                    },
-                    value,
-                )
-            })
-    }
-
-    fn iter(&self) -> impl Iterator<Item = (ParagraphSlot, &V)> {
-        self.cells.iter().enumerate().filter_map(|(i, cell)| {
-            let (generation, value) = cell.as_ref()?;
-            Some((
-                ParagraphSlot {
-                    index: i as u32,
-                    generation: *generation,
-                },
-                value,
-            ))
-        })
-    }
-
-    #[cfg(feature = "hot-reload")]
-    fn iter_mut(&mut self) -> impl Iterator<Item = (ParagraphSlot, &mut V)> {
-        self.cells.iter_mut().enumerate().filter_map(|(i, cell)| {
-            let (generation, value) = cell.as_mut()?;
-            Some((
-                ParagraphSlot {
-                    index: i as u32,
-                    generation: *generation,
-                },
-                value,
-            ))
-        })
-    }
-
-    fn values(&self) -> impl Iterator<Item = &V> {
-        self.cells
-            .iter()
-            .filter_map(|cell| cell.as_ref().map(|(_, value)| value))
-    }
-
-    /// Keep the values `keep` accepts.
-    fn retain(&mut self, mut keep: impl FnMut(&ParagraphSlot, &mut V) -> bool) {
-        for (i, cell) in self.cells.iter_mut().enumerate() {
-            if let Some((generation, value)) = cell {
-                let at = ParagraphSlot {
-                    index: i as u32,
-                    generation: *generation,
-                };
-                if !keep(&at, value) {
-                    *cell = None;
-                }
-            }
-        }
-    }
-}
-
-impl<V> std::ops::Index<&ParagraphSlot> for SlotTable<V> {
-    type Output = V;
-
-    fn index(&self, at: &ParagraphSlot) -> &V {
-        self.get(at).expect("no value at the slot")
-    }
-}
-
 /// Let go of what `entry`, the slot of a node gone, holds: its faces' pins
 /// and the worker's paragraph. Its layouts are cancelled, so what waited on
 /// them goes onto `orphans` to lay out on its own.
@@ -646,6 +530,13 @@ fn release_slot(
         if own && let Some(waiting) = followers.remove(&seq) {
             orphans.push((seq, waiting));
         }
+    }
+}
+
+impl crate::slot_map::SlotKey for ParagraphSlot {
+    #[inline]
+    fn slot(self) -> usize {
+        self.index as usize
     }
 }
 
@@ -985,7 +876,7 @@ pub(crate) struct TextShaper {
     quad_scratch: Vec<GlyphInstanceData>,
     /// Every mounted text node by its slot, pruned with the tree. Boxed: a
     /// slot is taken out and put back each time it is shaped or committed.
-    slots: SlotTable<Box<TextSlot>>,
+    slots: crate::slot_map::SlotTable<ParagraphSlot, Box<TextSlot>>,
     /// Slots whose target changed since the last dispatch.
     pending: Vec<ParagraphSlot>,
     /// The locale the latest layout target named, shared by the next that
@@ -1419,7 +1310,7 @@ impl TextShaper {
             }
         }
         let mut affected = Vec::new();
-        for (at, entry) in self.slots.iter_mut() {
+        for (&at, entry) in self.slots.iter_mut() {
             let uses = retired.contains(&entry.target.base)
                 || [&entry.drawn, &entry.staged]
                     .into_iter()
@@ -3776,7 +3667,7 @@ impl TextShaper {
             return;
         }
         let lost = &self.lost_glyphs;
-        for (at, entry) in self.slots.iter() {
+        for (&at, entry) in self.slots.iter() {
             let draws_lost = [
                 entry.drawn.as_ref(),
                 entry.prior.as_ref().and_then(Option::as_ref),
