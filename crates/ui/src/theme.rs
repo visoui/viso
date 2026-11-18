@@ -695,6 +695,12 @@ impl Tokens {
                 line_gap,
                 padding,
                 ..
+            }
+            | LayoutInput::Masonry {
+                gap,
+                line_gap,
+                padding,
+                ..
             } => {
                 self.length(i, LengthSlot::Gap, gap);
                 self.length(i, LengthSlot::LineGap, line_gap);
@@ -861,6 +867,7 @@ impl NodeStore {
                 match self.layout_input_mut(id) {
                     LayoutInput::Flex { padding, .. }
                     | LayoutInput::Flow { padding, .. }
+                    | LayoutInput::Masonry { padding, .. }
                     | LayoutInput::Grid { padding, .. }
                     | LayoutInput::Stack { padding, .. }
                     | LayoutInput::Absolute { padding, .. } => write(padding),
@@ -875,6 +882,7 @@ impl NodeStore {
                 match (slot, self.layout_input_mut(id)) {
                     (LengthSlot::Gap, LayoutInput::Flex { gap, .. })
                     | (LengthSlot::Gap, LayoutInput::Flow { gap, .. })
+                    | (LengthSlot::Gap, LayoutInput::Masonry { gap, .. })
                     | (
                         LengthSlot::Gap,
                         LayoutInput::Grid {
@@ -882,7 +890,8 @@ impl NodeStore {
                         },
                     )
                     | (LengthSlot::RowGap, LayoutInput::Grid { row_gap: gap, .. })
-                    | (LengthSlot::LineGap, LayoutInput::Flow { line_gap: gap, .. }) => {
+                    | (LengthSlot::LineGap, LayoutInput::Flow { line_gap: gap, .. })
+                    | (LengthSlot::LineGap, LayoutInput::Masonry { line_gap: gap, .. }) => {
                         std::mem::replace(gap, value) != value
                     }
                     _ => false,

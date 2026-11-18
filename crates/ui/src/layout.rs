@@ -120,6 +120,26 @@ pub enum LayoutInput {
         /// The container's own size request within its parent.
         size: Sizing,
     },
+    /// A container that packs its children into columns of equal width,
+    /// each child under the column that ends soonest, in order: a board of
+    /// cards of uneven height with no row lines. Each child is as wide as a
+    /// column and as tall as it measures (or asks for). It counts its
+    /// columns at the width it was last laid out in.
+    Masonry {
+        /// The most columns it lays; `0` for no limit but `min_lane`'s.
+        lanes: u16,
+        /// The narrowest a column may be, which sets how many fit; `0` to
+        /// lay `lanes` columns at any width.
+        min_lane: f32,
+        /// Gap between adjacent columns.
+        gap: f32,
+        /// Gap between a column's adjacent children.
+        line_gap: f32,
+        /// Inner padding on all four edges.
+        padding: Inset,
+        /// The container's own size request within its parent.
+        size: Sizing,
+    },
     /// A container that layers its children in its content box: each sits
     /// where its own [`StackPlacement::align`] or the stack's `align` puts it,
     /// and the stack fits the largest.
@@ -226,6 +246,7 @@ impl LayoutInput {
         match self {
             LayoutInput::Flex { size, .. }
             | LayoutInput::Flow { size, .. }
+            | LayoutInput::Masonry { size, .. }
             | LayoutInput::Stack { size, .. }
             | LayoutInput::Absolute { size, .. }
             | LayoutInput::Leaf { size }
@@ -243,6 +264,7 @@ impl LayoutInput {
         match self {
             LayoutInput::Flex { size, .. }
             | LayoutInput::Flow { size, .. }
+            | LayoutInput::Masonry { size, .. }
             | LayoutInput::Stack { size, .. }
             | LayoutInput::Absolute { size, .. }
             | LayoutInput::Leaf { size }
@@ -564,6 +586,16 @@ impl Basis {
                 };
                 Self::pack(axis, main, cross)
             }
+            // A column's width is set by the container, a child's height by
+            // its content unless it asks for its own.
+            LayoutInput::Masonry { .. } => Self {
+                width: self.width,
+                height: match size.height {
+                    Length::Fixed(_) => true,
+                    Length::Relative { fixed, .. } => self.height || fixed != 0.0,
+                    _ => false,
+                },
+            },
             // An absolute child pinned to both edges of an axis lays out on
             // what `placed` gives it; its parent's pass passes that.
             LayoutInput::Stack { .. } | LayoutInput::Absolute { .. } => {
@@ -766,6 +798,37 @@ fn measure_from<const KEEP: bool>(
             let min_w = match axis {
                 Axis::Row => min_w,
                 Axis::Column => content.x - padding.main(Axis::Row),
+            };
+            Measured::sized(size, content, min_w + padding.main(Axis::Row))
+        }
+        LayoutInput::Masonry {
+            lanes,
+            min_lane,
+            gap,
+            line_gap,
+            padding,
+            size,
+        } => {
+            // As wide as its columns side by side at their widest child, as
+            // tall as they pack at the width it was last laid out in.
+            let children = &scratch[start..start + child_count];
+            let (mut widest, mut min_w) = (0.0f32, 0.0f32);
+            for &child in children {
+                if tree.folded(child) {
+                    continue;
+                }
+                let m = tree.measured(child);
+                let margin = margin_of(tree, child, INDEFINITE);
+                widest = widest.max(m.w + margin.main(Axis::Row));
+                min_w = min_w.max(m.min_w + margin.main(Axis::Row));
+            }
+            let extent = tree.flow_extent(root);
+            let count = masonry_lanes(lanes, min_lane, gap, extent);
+            let tall = masonry_pack(tree, children, count, line_gap);
+            let wide = widest * count as f32 + gap * (count as f32 - 1.0);
+            let content = Vec2 {
+                x: wide + padding.main(Axis::Row),
+                y: tall + padding.main(Axis::Column),
             };
             Measured::sized(size, content, min_w + padding.main(Axis::Row))
         }
@@ -1248,6 +1311,10 @@ pub fn layout_on(
         }
         LayoutInput::Flow { .. } => {
             layout_flow(tree, root, bounds, basis, within, scratch);
+            return;
+        }
+        LayoutInput::Masonry { .. } => {
+            layout_masonry(tree, root, bounds, basis, within, scratch);
             return;
         }
         LayoutInput::AbsoluteRows { axis, .. } => {
@@ -1756,6 +1823,165 @@ fn flow_lines(
         line_count += 1;
     }
     lines + line_cross
+}
+
+/// How many columns a masonry of at most `lanes` (`0` for no limit) at
+/// least `min_lane` wide (`0` for any) lays across a content box `extent`
+/// wide, `gap` apart: `lanes`, or one, before its first layout.
+fn masonry_lanes(lanes: u16, min_lane: f32, gap: f32, extent: f32) -> usize {
+    let most = if lanes == 0 {
+        usize::MAX
+    } else {
+        lanes as usize
+    };
+    if min_lane <= 0.0 || extent.is_nan() {
+        return if lanes == 0 { 1 } else { most };
+    }
+    let fit = ((extent + gap + LINE_SLACK) / (min_lane + gap))
+        .floor()
+        .max(1.0) as usize;
+    fit.min(most)
+}
+
+/// Where masonry columns end: the top the next child of each would take.
+/// Columns past sixteen spill to the heap.
+struct Lanes {
+    small: [f32; 16],
+    large: Vec<f32>,
+    count: usize,
+    tallest: f32,
+}
+
+impl Lanes {
+    fn new(count: usize) -> Lanes {
+        let mut large = Vec::new();
+        if count > 16 {
+            large.resize(count, 0.0);
+        }
+        Lanes {
+            small: [0.0; 16],
+            large,
+            count,
+            tallest: 0.0,
+        }
+    }
+
+    fn tops(&mut self) -> &mut [f32] {
+        if self.count > 16 {
+            &mut self.large
+        } else {
+            &mut self.small[..self.count]
+        }
+    }
+
+    /// Put a child `tall` under the column that ends soonest, the leftmost of
+    /// those that tie, `line_gap` under what is there: its column and top.
+    fn place(&mut self, tall: f32, line_gap: f32) -> (usize, f32) {
+        let tops = self.tops();
+        let mut lane = 0;
+        for (i, &t) in tops.iter().enumerate() {
+            if t < tops[lane] - LINE_SLACK {
+                lane = i;
+            }
+        }
+        let top = tops[lane];
+        tops[lane] = top + tall + line_gap;
+        self.tallest = self.tallest.max(top + tall);
+        (lane, top)
+    }
+}
+
+/// How tall masonry `children` pack into `count` columns, `line_gap` apart
+/// down each.
+fn masonry_pack(tree: &impl LayoutTree, children: &[u32], count: usize, line_gap: f32) -> f32 {
+    let mut lanes = Lanes::new(count);
+    for &child in children {
+        if !tree.folded(child) {
+            lanes.place(masonry_height(tree, child), line_gap);
+        }
+    }
+    lanes.tallest
+}
+
+/// The height masonry child `child` takes with its margin: what it asks for
+/// when fixed, else what it measures.
+fn masonry_height(tree: &impl LayoutTree, child: u32) -> f32 {
+    let margin = margin_of(tree, child, INDEFINITE);
+    let h = match tree.input(child).size().height {
+        Length::Fixed(v) => v,
+        _ => tree.measured(child).h,
+    };
+    h + margin.main(Axis::Column)
+}
+
+/// Lay out masonry container `root` in `bounds`: count its columns at its
+/// content width, then put each child under the column that ends soonest, as
+/// wide as a column. Right to left, the first column is the rightmost. A
+/// hidden child takes no room, not even a gap.
+fn layout_masonry(
+    tree: &mut impl LayoutTree,
+    root: u32,
+    bounds: Rect,
+    basis: Basis,
+    within: Vec2,
+    scratch: &mut Vec<u32>,
+) {
+    let LayoutInput::Masonry {
+        lanes,
+        min_lane,
+        gap,
+        line_gap,
+        padding,
+        ..
+    } = tree.input(root)
+    else {
+        return;
+    };
+    let padding = padded(padding, tree.keep_within(root, within), within);
+    let extent = bounds.w - padding.main(Axis::Row);
+    let start = scratch.len();
+    tree.children(root, scratch);
+    let end = scratch.len();
+    let count = masonry_lanes(lanes, min_lane, gap, extent);
+    // In a new width it measures again only when its column count turns.
+    let was = tree.flow_extent(root);
+    if was != extent {
+        let recounts = was.is_nan() || masonry_lanes(lanes, min_lane, gap, was) != count;
+        tree.flow_laid(root, extent, recounts);
+    }
+    let lane_w = ((extent - gap * (count as f32 - 1.0)) / count as f32).max(0.0);
+    let inner = content_within(bounds, padding, basis);
+    let (left, top) = (bounds.x + padding.left, bounds.y + padding.top);
+    let rtl = tree.rtl(root);
+    let mut columns = Lanes::new(count);
+    for at in start..end {
+        let child = scratch[at];
+        let input = tree.input(child);
+        let child_basis = basis.child(tree.input(root), input);
+        if tree.folded(child) {
+            let child_box = Rect::new(left, top, 0.0, 0.0);
+            layout_on(tree, child, child_box, child_basis, inner, scratch);
+            continue;
+        }
+        let (lane, y) = columns.place(masonry_height(tree, child), line_gap);
+        let margin = margin_of(tree, child, inner);
+        let w = (lane_w - margin.main(Axis::Row)).max(0.0);
+        let h = masonry_height(tree, child) - margin.main(Axis::Column);
+        let (w, h) = match tree.rules(child) {
+            Some(r) => (
+                r.clamp(Axis::Row, w, lane_w, basis.width),
+                r.clamp(Axis::Column, h, f32::NAN, false),
+            ),
+            None => (w, h),
+        };
+        let column = if rtl { count - 1 - lane } else { lane };
+        let lead = if rtl { margin.right } else { margin.left };
+        let x = left + column as f32 * (lane_w + gap) + lead;
+        let child_box = Rect::new(x, top + y + margin.top, w, h);
+        tree.request_text_reflow(child, w);
+        layout_on(tree, child, child_box, child_basis, inner, scratch);
+    }
+    scratch.truncate(start);
 }
 
 /// The margin `rules` keep in a content box `within`.

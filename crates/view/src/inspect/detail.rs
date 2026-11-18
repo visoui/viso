@@ -206,6 +206,25 @@ fn groups(store: &NodeStore, id: NodeId) -> Vec<PropertyGroup> {
             add(&mut layout, "align", align_name(align).into());
             add(&mut layout, "justify", justify_name(justify).into());
         }
+        LayoutInput::Masonry {
+            lanes,
+            min_lane,
+            gap,
+            line_gap,
+            padding,
+            ..
+        } => {
+            add(&mut layout, "kind", "masonry".into());
+            add(&mut layout, "lanes", number(f32::from(lanes)));
+            add(&mut layout, "min_lane", number(min_lane));
+            add(&mut layout, "gap", number(gap));
+            add(&mut layout, "line_gap", number(line_gap));
+            add(
+                &mut layout,
+                "padding",
+                inset([padding.top, padding.right, padding.bottom, padding.left]),
+            );
+        }
         LayoutInput::Stack { padding, align, .. } => {
             add(&mut layout, "kind", "stack".into());
             add(

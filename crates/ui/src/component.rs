@@ -252,6 +252,42 @@ impl Default for FlowStyle {
     }
 }
 
+/// Parameters for a masonry declared via [`BuildCx::masonry`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MasonryStyle {
+    /// The most columns it lays; `0` for as many as `min_lane` lets fit.
+    pub lanes: u16,
+    /// The narrowest a column may be; `0` to lay `lanes` at any width.
+    pub min_lane: f32,
+    /// Gap between adjacent columns.
+    pub gap: f32,
+    /// Gap between a column's adjacent children.
+    pub line_gap: f32,
+    /// Inner padding on all four edges.
+    pub padding: Inset,
+    /// The container's own size request within its parent.
+    pub size: Sizing,
+    /// The container's own background/border.
+    pub style: BoxStyle,
+}
+
+impl Default for MasonryStyle {
+    fn default() -> Self {
+        MasonryStyle {
+            lanes: 2,
+            min_lane: 0.0,
+            gap: 0.0,
+            line_gap: 0.0,
+            padding: Inset::default(),
+            size: Sizing {
+                width: Length::fill(),
+                height: Length::Fit,
+            },
+            style: BoxStyle::NONE,
+        }
+    }
+}
+
 /// Parameters for a stack declared via [`BuildCx::stack`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackStyle {
@@ -2971,7 +3007,9 @@ impl NodeStore {
                 .length(i, crate::theme::LengthSlot::RowGap, &mut row);
         }
         match &mut self.layout[i] {
-            LayoutInput::Flex { gap, .. } | LayoutInput::Flow { gap, .. } => {
+            LayoutInput::Flex { gap, .. }
+            | LayoutInput::Flow { gap, .. }
+            | LayoutInput::Masonry { gap, .. } => {
                 if *gap == value {
                     return;
                 }
@@ -3007,7 +3045,9 @@ impl NodeStore {
         let mut value = value;
         self.tokens
             .length(i, crate::theme::LengthSlot::LineGap, &mut value);
-        let LayoutInput::Flow { line_gap, .. } = &mut self.layout[i] else {
+        let (LayoutInput::Flow { line_gap, .. } | LayoutInput::Masonry { line_gap, .. }) =
+            &mut self.layout[i]
+        else {
             return;
         };
         if *line_gap == value {
@@ -3061,6 +3101,7 @@ impl NodeStore {
         match &mut self.layout[i] {
             LayoutInput::Flex { padding, .. }
             | LayoutInput::Flow { padding, .. }
+            | LayoutInput::Masonry { padding, .. }
             | LayoutInput::Grid { padding, .. }
             | LayoutInput::Stack { padding, .. }
             | LayoutInput::Absolute { padding, .. } => {
@@ -8181,6 +8222,25 @@ impl<'a> BuildCx<'a> {
         self.container(input, style.style, children)
     }
 
+    /// Declare a masonry and its children: they pack into columns of equal
+    /// width, each under the column that ends soonest, as wide as a column
+    /// and as tall as it measures.
+    pub fn masonry(
+        &mut self,
+        style: MasonryStyle,
+        children: impl FnOnce(&mut BuildCx<'_>),
+    ) -> Handle {
+        let input = LayoutInput::Masonry {
+            lanes: style.lanes,
+            min_lane: style.min_lane,
+            gap: style.gap,
+            line_gap: style.line_gap,
+            padding: style.padding,
+            size: style.size,
+        };
+        self.container(input, style.style, children)
+    }
+
     /// Declare a stack and its children: each child sits in the stack's
     /// content box at its own alignment (a preceding [`BuildCx::place`] of a
     /// [`StackPlacement`]) or the stack's, and the stack fits the largest.
@@ -10350,6 +10410,125 @@ mod tests {
         store.layout(root, surface(100.0, 200.0), &mut Vec::new());
         let xs: Vec<_> = kids.iter().map(|&k| store.bounds(k).x).collect();
         assert_eq!(xs, [70.0, 30.0, 70.0, 10.0]);
+    }
+
+    fn masonry_scene(
+        style: MasonryStyle,
+        heights: &[f32],
+    ) -> (NodeStore, NodeId, NodeId, Vec<NodeId>, NodeId) {
+        let mut store = NodeStore::new();
+        let mut kids = Vec::new();
+        let (mut wall, mut below) = (None, None);
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(
+                FlexStyle {
+                    axis: Axis::Column,
+                    size: Sizing::fixed(100.0, 300.0),
+                    ..FlexStyle::default()
+                },
+                |cx| {
+                    wall = Some(
+                        cx.masonry(style, |cx| {
+                            for &h in heights {
+                                kids.push(cx.leaf(leaf(20.0, h)).id());
+                            }
+                        })
+                        .id(),
+                    );
+                    below = Some(cx.leaf(leaf(10.0, 10.0)).id());
+                },
+            )
+            .id()
+        };
+        (store, root, wall.unwrap(), kids, below.unwrap())
+    }
+
+    const CARDS: [f32; 5] = [40.0, 10.0, 20.0, 30.0, 10.0];
+
+    #[test]
+    fn a_masonry_packs_each_child_under_the_column_that_ends_soonest() {
+        let style = MasonryStyle {
+            lanes: 3,
+            gap: 5.0,
+            line_gap: 4.0,
+            ..MasonryStyle::default()
+        };
+        let (mut store, root, wall, kids, below) = masonry_scene(style, &CARDS);
+        store.layout(root, surface(100.0, 300.0), &mut Vec::new());
+        let boxes: Vec<_> = kids.iter().map(|&k| at(store.bounds(k))).collect();
+        assert_eq!(
+            boxes,
+            [
+                (0.0, 0.0, 30.0, 40.0),
+                (35.0, 0.0, 30.0, 10.0),
+                (70.0, 0.0, 30.0, 20.0),
+                (35.0, 14.0, 30.0, 30.0),
+                (70.0, 24.0, 30.0, 10.0),
+            ]
+        );
+        assert_eq!(at(store.bounds(wall)), (0.0, 0.0, 100.0, 44.0));
+        assert_eq!(store.bounds(below).y, 44.0, "the next sibling follows it");
+        store.set_layout_direction(root, Some(crate::adaptive::LayoutDirection::Rtl));
+        store.layout(root, surface(100.0, 300.0), &mut Vec::new());
+        let xs: Vec<_> = kids.iter().map(|&k| store.bounds(k).x).collect();
+        assert_eq!(
+            xs,
+            [70.0, 35.0, 0.0, 35.0, 0.0],
+            "the first column is the rightmost"
+        );
+    }
+
+    #[test]
+    fn a_masonry_counts_its_columns_by_their_narrowest_and_measures_again_when_they_turn() {
+        let style = MasonryStyle {
+            lanes: 0,
+            min_lane: 40.0,
+            gap: 10.0,
+            ..MasonryStyle::default()
+        };
+        let (mut store, root, wall, kids, below) = masonry_scene(style, &CARDS);
+        store.layout(root, surface(100.0, 300.0), &mut Vec::new());
+        // Two columns of 45 fit in 100; three of 40 would need 140.
+        assert_eq!(store.bounds(kids[1]).w, 45.0);
+        assert_eq!(store.bounds(wall).h, 60.0);
+        store.clear_dirty();
+        for (width, columns, height) in [(150.0, 3, 40.0), (60.0, 1, 110.0), (140.0, 3, 40.0)] {
+            store.set_fixed_size(
+                root,
+                Sizing {
+                    width: Length::Fixed(width),
+                    height: Length::Fixed(300.0),
+                },
+            );
+            store.relayout_dirty(
+                root,
+                surface(width, 300.0),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            store.clear_dirty();
+            let lane = (width - 10.0 * (columns as f32 - 1.0)) / columns as f32;
+            assert_eq!(store.bounds(kids[0]).w, lane, "at {width}");
+            assert_eq!(store.bounds(wall).h, height, "at {width}");
+            assert_eq!(store.bounds(below).y, height);
+        }
+    }
+
+    #[test]
+    fn a_hidden_child_of_a_masonry_takes_no_room() {
+        let style = MasonryStyle {
+            lanes: 2,
+            line_gap: 4.0,
+            ..MasonryStyle::default()
+        };
+        let (mut store, root, wall, kids, _) = masonry_scene(style, &CARDS);
+        store.set_hidden(kids[0], true);
+        store.layout(root, surface(100.0, 300.0), &mut Vec::new());
+        assert_eq!(at(store.bounds(kids[1])), (0.0, 0.0, 50.0, 10.0));
+        assert_eq!(at(store.bounds(kids[2])), (50.0, 0.0, 50.0, 20.0));
+        assert_eq!(at(store.bounds(kids[3])), (0.0, 14.0, 50.0, 30.0));
+        assert_eq!(store.bounds(wall).h, 44.0);
     }
 
     #[test]

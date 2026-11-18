@@ -445,6 +445,7 @@ fn incoming(nodes: &NodeStore, node: NodeId, axis: Axis) -> Option<f32> {
             }
             LayoutInput::Flex { padding, .. }
             | LayoutInput::Flow { padding, .. }
+            | LayoutInput::Masonry { padding, .. }
             | LayoutInput::Grid { padding, .. } => {
                 inset += padding_on(padding, axis);
             }
