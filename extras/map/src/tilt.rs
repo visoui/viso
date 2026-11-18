@@ -3,7 +3,8 @@
 //! A tile becomes one 3D model in its own points ([`SIDE`] across at its
 //! zoom; x east, y up, z south): an opaque base of the background's color,
 //! its flat drawing laid just above the base and blended in its own order,
-//! and the polygons of its extrusion layers raised into lit solids. Over
+//! the polygons of its extrusion layers raised into lit solids, and its
+//! trees standing as low solids of a few faces each. Over
 //! relief the base is a lattice of planar triangles on the elevations, and
 //! every triangle of the drawing is cut along the lattice so that each
 //! piece lies in one of its planes, shaded by how the slope under it faces
@@ -25,9 +26,10 @@ use crate::build::{EXTENT, FeatureRef, feature_base, feature_height, key_index, 
 use crate::camera::TILE_SIZE;
 use crate::geo::tile_square;
 use crate::mvt::{self, GeomType};
+use crate::props::Tree;
 use crate::raster::Around;
 use crate::source::TileId;
-use crate::style::{Paint, Style};
+use crate::style::{Paint, Style, Treeline};
 use crate::tess::clip::{Square, clip_ring};
 use crate::tess::earcut::Earcut;
 
@@ -82,10 +84,17 @@ pub struct Raise<'a> {
     /// those beneath the style's image layers, and those over them.
     pub meshes: &'a [Mesh],
     pub over: &'a [Mesh],
+    /// Which of `meshes` and of `over` layers below the treeline drew:
+    /// over relief they fade out across it. Shorter than the meshes, the
+    /// rest do not.
+    pub below: &'a [bool],
+    pub below_over: &'a [bool],
     /// How many image layers the style draws between the two.
     pub images: usize,
     /// Its decoded layers, for the extrusion layers.
     pub layers: &'a [&'a mvt::Layer],
+    /// The trees its build placed.
+    pub trees: &'a [Tree],
     pub style: &'a Style,
     /// The background's straight linear color.
     pub background: [f32; 4],
@@ -433,19 +442,38 @@ fn flat(v: &MeshVertex, units: f32, k: f32, palette: &mut Palette) -> Flat {
     }
 }
 
+/// How the meshes laid below the treeline fade: which they are, and the
+/// treeline over the relief's heights, model units per meter.
+#[derive(Clone, Copy)]
+struct Fade<'a> {
+    below: &'a [bool],
+    treeline: Treeline,
+    scale: f32,
+}
+
+impl Fade<'_> {
+    /// How much shows at height `h`, in model units.
+    fn cover(&self, h: f32) -> f32 {
+        self.treeline.cover(h / self.scale.max(1e-9))
+    }
+}
+
 /// Lays `meshes` (points of `units` model units each, extruded at `k`
 /// points per model unit) into `part`: flat at `lift`, or over `lattice`
 /// `lift` above it, pieces past the tile left out.
+#[allow(clippy::too_many_arguments)]
 fn lay(
     meshes: &[Mesh],
     units: f32,
     k: f32,
     lift: f32,
     lattice: Option<&Lattice>,
+    fade: Fade<'_>,
     palette: &mut Palette,
     part: &mut Part,
 ) {
-    for mesh in meshes {
+    for (i, mesh) in meshes.iter().enumerate() {
+        let below = fade.below.get(i).copied().unwrap_or(false);
         let at = |v: &MeshVertex, palette: &mut Palette| flat(v, units, k, palette);
         match lattice {
             None => {
@@ -476,7 +504,12 @@ fn lay(
                         let base = part.positions.len() as u32;
                         for v in piece {
                             let (h, s) = lattice.on(t, v.p);
-                            part.push([v.p[0], h + lift, v.p[1]], UP, (v.color, v.edge, s));
+                            let edge = if below {
+                                v.edge * fade.cover(h)
+                            } else {
+                                v.edge
+                            };
+                            part.push([v.p[0], h + lift, v.p[1]], UP, (v.color, edge, s));
                         }
                         for i in 1..piece.len() as u32 - 1 {
                             part.indices.extend([base, base + i, base + i + 1]);
@@ -663,6 +696,125 @@ fn extrude(r: &Raise<'_>, lattice: Option<&Lattice>, palette: &mut Palette, part
     }
 }
 
+/// The sides of a tree's crown and trunk.
+const FACES: usize = 6;
+
+/// A 64-bit mix of a tree's place, for which trees thin out first across
+/// the treeline.
+fn pick(at: [f32; 2]) -> f32 {
+    let mut h = (u64::from(at[0].to_bits()) << 32) | u64::from(at[1].to_bits());
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((h ^ (h >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// The trees standing on the ground, true to scale: a thin trunk of three
+/// sides under a crown of [`FACES`] sides, a cone for a conifer, else a
+/// rounded one of two rings, all smoothly shaded. Over relief, trees of a
+/// layer below the treeline thin out across it.
+fn plant(
+    r: &Raise<'_>,
+    lattice: Option<&Lattice>,
+    treeline: Treeline,
+    palette: &mut Palette,
+    part: &mut Part,
+) {
+    if r.trees.is_empty() {
+        return;
+    }
+    let units = SIDE / EXTENT;
+    let meters = units_per_meter(r.tile);
+    let scale = r.relief.as_ref().map_or(1.0, |r| r.scale).max(1e-9);
+    let bark = palette.id([0.13, 0.09, 0.06, 1.0]);
+    let ring: [[f32; 2]; FACES] = std::array::from_fn(|i| {
+        let a = std::f32::consts::TAU * i as f32 / FACES as f32;
+        [a.cos(), a.sin()]
+    });
+    let unit = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    for t in r.trees {
+        let p = [t.at[0] * units, t.at[1] * units];
+        let ground = lattice.map_or(0.0, |l| l.height(p));
+        if lattice.is_some()
+            && r.style
+                .layers
+                .get(usize::from(t.layer))
+                .is_some_and(|l| l.below_treeline)
+            && pick(t.at) >= treeline.cover(ground / scale)
+        {
+            continue;
+        }
+        let (h, w) = (t.height * meters, t.radius * meters);
+        let at = |x: f32, y: f32, z: f32| [p[0] + x, ground + y, p[1] + z];
+        // The trunk, up into the crown.
+        let look = (bark, 1.0, 1.0);
+        let (stem, up_to) = (w * 0.12, h * 0.4);
+        let s = part.positions.len() as u32;
+        for k in 0..3 {
+            let a = std::f32::consts::TAU * k as f32 / 3.0;
+            let (x, z) = (a.cos(), a.sin());
+            let n = [x, 0.0, z];
+            part.push(at(x * stem, 0.0, z * stem), n, look);
+            part.push(at(x * stem, up_to, z * stem), n, look);
+        }
+        for k in 0..3u32 {
+            let (a, b) = (s + 2 * k, s + 2 * ((k + 1) % 3));
+            part.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+        }
+        let look = (palette.id(t.color), 1.0, 1.0);
+        let s = part.positions.len() as u32;
+        let f = FACES as u32;
+        if t.conifer {
+            // A cone from a fifth of the way up to the top.
+            let (base, top) = (h * 0.2, h);
+            let slope = w / (top - base);
+            for d in ring {
+                let n = unit([d[0], slope, d[1]]);
+                part.push(at(d[0] * w, base, d[1] * w), n, look);
+            }
+            part.push(at(0.0, top, 0.0), UP, look);
+            for k in 0..f {
+                part.indices.extend([s + k, s + (k + 1) % f, s + f]);
+            }
+            // Its underside.
+            part.push(at(0.0, base, 0.0), [0.0, -1.0, 0.0], look);
+            for k in 0..f {
+                part.indices.extend([s + (k + 1) % f, s + k, s + f + 1]);
+            }
+        } else {
+            // A rounded crown: two rings between a top and a bottom, the
+            // rings turned half a side apart.
+            let (middle, half) = (h * 0.62, h * 0.38);
+            let tilt = std::f32::consts::PI / FACES as f32;
+            for (k, y) in [(0.0, 0.45), (tilt, -0.45)] {
+                let (sin, cos) = k.sin_cos();
+                let across = (1.0f32 - y * y).sqrt();
+                for d in ring {
+                    let d = [d[0] * cos - d[1] * sin, d[0] * sin + d[1] * cos];
+                    let n = unit([d[0] * across / w, y / half, d[1] * across / w]);
+                    part.push(
+                        at(d[0] * w * across, middle + y * half, d[1] * w * across),
+                        n,
+                        look,
+                    );
+                }
+            }
+            part.push(at(0.0, middle + half, 0.0), UP, look);
+            part.push(at(0.0, middle - half, 0.0), [0.0, -1.0, 0.0], look);
+            let (upper, lower, top, bottom) = (s, s + f, s + 2 * f, s + 2 * f + 1);
+            for k in 0..f {
+                let k1 = (k + 1) % f;
+                part.indices.extend([upper + k1, upper + k, top]);
+                part.indices.extend([upper + k, upper + k1, lower + k]);
+                part.indices.extend([lower + k, upper + k1, lower + k1]);
+                part.indices.extend([lower + k1, lower + k, bottom]);
+            }
+        }
+    }
+}
+
 /// The materials a model draws with, all reading the palette.
 fn material(unlit: bool, alpha: AlphaMode) -> ModelMaterial {
     ModelMaterial {
@@ -780,12 +932,24 @@ pub fn raise(r: &Raise<'_>) -> Option<ModelAsset> {
     base(lattice.as_ref(), background, &mut floor);
     let units = SIDE / EXTENT;
     let lift = LIFT / k;
+    let treeline = r
+        .style
+        .terrain
+        .as_ref()
+        .map_or_else(Treeline::default, |t| t.treeline);
+    let scale = r.relief.as_ref().map_or(1.0, |r| r.scale);
+    let fade = |below| Fade {
+        below,
+        treeline,
+        scale,
+    };
     lay(
         r.meshes,
         units,
         k,
         lift,
         lattice.as_ref(),
+        fade(r.below),
         &mut palette,
         &mut ground,
     );
@@ -802,6 +966,7 @@ pub fn raise(r: &Raise<'_>) -> Option<ModelAsset> {
         k,
         lift,
         lattice.as_ref(),
+        fade(r.below_over),
         &mut palette,
         split,
     );
@@ -816,6 +981,7 @@ pub fn raise(r: &Raise<'_>) -> Option<ModelAsset> {
         }
     }
     extrude(r, lattice.as_ref(), &mut palette, &mut solids);
+    plant(r, lattice.as_ref(), treeline, &mut palette, &mut solids);
     assemble(
         vec![floor, ground, over, solids],
         vec![
@@ -1059,8 +1225,11 @@ mod tests {
             band: 14,
             meshes: &[quad([0.2, 0.4, 0.8, 1.0])],
             over: &[],
+            below: &[],
+            below_over: &[],
             images: 0,
             layers: &layers,
+            trees: &[],
             style: &style,
             background: [1.0; 4],
             relief,
@@ -1126,8 +1295,11 @@ mod tests {
             band: 14,
             meshes: &[quad([0.2, 0.4, 0.8, 1.0])],
             over: &[quad([0.9, 0.1, 0.1, 1.0])],
+            below: &[],
+            below_over: &[],
             images: 1,
             layers: &layers,
+            trees: &[],
             style: &style,
             background: [1.0; 4],
             relief: None,
@@ -1275,6 +1447,125 @@ mod tests {
             .map(|p| p[1])
             .fold(f32::MAX, f32::min);
         assert!(low > 10.0, "{low}");
+    }
+
+    #[test]
+    fn a_layer_below_the_treeline_fades_out_up_the_slope() {
+        // A ramp from 1 500 m in the west to 2 300 m in the east: forest
+        // full to 1 750 m, gone by 2 050 m.
+        let dem = Dem {
+            width: 64,
+            height: 64,
+            meters: (0..64 * 64)
+                .map(|i| 1500.0 + (i % 64) as f32 / 63.0 * 800.0)
+                .collect(),
+        };
+        let relief = Relief {
+            dem: Around::alone(&dem),
+            origin: [0.0, 0.0],
+            span: 1.0,
+            scale: 0.1,
+        };
+        let tile = TileId::new(14, 8469, 5582);
+        let decoded = features();
+        let layers: Vec<&mvt::Layer> = decoded.layers.iter().collect();
+        let style = style();
+        let forest = quad([0.1, 0.4, 0.1, 1.0]);
+        let raised = |below: &[bool]| {
+            raise(&Raise {
+                tile,
+                band: 14,
+                meshes: std::slice::from_ref(&forest),
+                over: &[],
+                below,
+                below_over: &[],
+                images: 0,
+                layers: &layers,
+                trees: &[],
+                style: &style,
+                background: [1.0; 4],
+                relief: Some(relief),
+            })
+            .expect("draws")
+        };
+        // Coverage by the meters under each vertex of the drawing.
+        let covers = |m: &ModelAsset| -> Vec<(f32, f32)> {
+            let ground = &m.meshes[0].primitives[1];
+            ground
+                .positions
+                .iter()
+                .zip(&ground.uvs)
+                .map(|(p, uv)| (p[1] / 0.1, (uv[0] - 0.25) / 0.5))
+                .collect()
+        };
+        let faded = covers(&raised(&[true]));
+        let kept = covers(&raised(&[]));
+        let treeline = Treeline::default();
+        let (mut low, mut high) = (0, 0);
+        for &(meters, cover) in &faded {
+            let want = treeline.cover(meters);
+            assert!(
+                (cover - want).abs() < 0.02,
+                "{meters} m: {cover} for {want}"
+            );
+            low += usize::from(meters < 1700.0 && cover > 0.99);
+            high += usize::from(meters > 2100.0 && cover < 0.01);
+        }
+        assert!(low > 0 && high > 0);
+        // A layer not below it keeps its cover all the way up.
+        assert!(kept.iter().all(|&(_, c)| c > 0.99));
+        // Trees stand true to scale on the ground under them, and thin out
+        // across the treeline: all of them low on the ramp, none high on
+        // it.
+        let n = style.layers.len() as u16;
+        let wooded = style
+            .clone()
+            .with(Layer::trees("t", "landcover", 50.0, Color::rgb(40, 90, 40)).below_treeline());
+        let row = |x: f32| -> Vec<Tree> {
+            (0..50)
+                .map(|i| Tree {
+                    layer: n,
+                    at: [x * 4096.0, (i as f32 + 0.5) / 50.0 * 4096.0],
+                    height: 10.0,
+                    radius: 3.0,
+                    color: [0.1, 0.3, 0.1, 1.0],
+                    conifer: i % 2 == 0,
+                })
+                .collect()
+        };
+        let solids = |trees: &[Tree]| -> Vec<[f32; 3]> {
+            raise(&Raise {
+                tile,
+                band: 14,
+                meshes: &[],
+                over: &[],
+                below: &[],
+                below_over: &[],
+                images: 0,
+                layers: &[],
+                trees,
+                style: &wooded,
+                background: [1.0; 4],
+                relief: Some(relief),
+            })
+            .expect("draws")
+            .meshes[0]
+                .primitives
+                .iter()
+                .find(|p| p.material == Some(3))
+                .map_or_else(Vec::new, |p| p.positions.clone())
+        };
+        // Fourteen vertices a conifer, twenty a rounded tree.
+        let low = solids(&row(0.1));
+        assert_eq!(low.len(), 25 * 14 + 25 * 20);
+        let top = low.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        let ground = low.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        let meters = units_per_meter(tile);
+        assert!(((top - ground) - 10.0 * meters).abs() < 0.05 * meters);
+        assert!((ground / 0.1 - (1500.0 + 0.1 * 800.0)).abs() < 20.0);
+        assert!(solids(&row(0.95)).is_empty());
+        let middle = solids(&row(0.47)).len();
+        assert!(middle > 0 && middle < low.len(), "{middle}");
     }
 
     #[test]

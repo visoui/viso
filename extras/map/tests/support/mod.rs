@@ -262,3 +262,26 @@ pub fn patient(cx: &mut BuildCx<'_>, content: impl FnOnce(&mut BuildCx<'_>)) {
             .add_frame_client(root.id(), Rc::new(RefCell::new(Patience)));
     });
 }
+
+/// Steps `app` until the map of `handle` has nothing in flight, then a few
+/// frames more to draw what arrived: the other tests' builds may hold the
+/// workers well past a script's frames. Gives up after twenty seconds.
+pub fn settle<A: viso::prelude::Application>(
+    app: &mut viso::__test_support::DrivenApp<A>,
+    handle: MapHandle,
+) {
+    let redraws = |n: usize| {
+        (0..n).map(|_| viso::platform::RawEvent::RedrawRequested {
+            window: viso::platform::WindowId(1),
+        })
+    };
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        if handle.tiles(app.states()).is_some_and(|t| t.in_flight == 0) {
+            break;
+        }
+        app.step(redraws(2), 2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.step(redraws(5), 5);
+}

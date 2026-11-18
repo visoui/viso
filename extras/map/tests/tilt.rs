@@ -16,7 +16,7 @@ use viso::platform::{
 };
 use viso::prelude::*;
 use viso::ui::{BuildCx, WindowConfig};
-use viso_map::style::{Color, DemEncoding, Terrain, builtin};
+use viso_map::style::{Color, DemEncoding, Style, Terrain, builtin};
 use viso_map::{
     Camera, LngLat, MapHandle, MapView, MemorySource, Padding, Polyline, RasterSource, TileId,
     View, WorldPoint, map_view,
@@ -130,6 +130,15 @@ fn colors(px: &(u32, u32, Vec<u8>), rows: std::ops::Range<usize>) -> usize {
 const LUXEMBOURG: &[u8] = include_bytes!("fixtures/luxembourg-14-8469-5582.mvt.gz");
 
 /// Rollingergrund, where the tile's streets and buildings are.
+/// `style` without its trees: they stand over the route and keep their
+/// contrast into the haze, where these tests look at the ground.
+fn treeless(mut style: Style) -> Style {
+    style
+        .layers
+        .retain(|l| !matches!(l.paint, viso_map::style::Paint::Trees { .. }));
+    style
+}
+
 fn rollingergrund() -> LngLat {
     let n = f64::from(1u32 << 14);
     WorldPoint::new((8469.0 + 0.72) / n, (5582.0 + 0.78) / n).to_lng_lat()
@@ -148,11 +157,11 @@ fn a_tilted_view_raises_its_buildings_and_draws_its_shapes_where_the_projection_
         let line = route.clone();
         let (app, handle) = run(
             move |slot| {
-                let style = if dark {
+                let style = treeless(if dark {
                     builtin::shortbread_dark()
                 } else {
                     builtin::shortbread_light()
-                };
+                });
                 map_view(MemorySource::new().with(tile, LUXEMBOURG))
                     .camera(
                         Camera::new(at, 16.4)
@@ -211,11 +220,11 @@ fn the_far_ground_fades_into_a_haze_that_hides_its_edge() {
                         top: 280.0,
                         ..Padding::default()
                     })
-                    .style(if dark {
+                    .style(treeless(if dark {
                         builtin::shortbread_dark()
                     } else {
                         builtin::shortbread_light()
-                    })
+                    }))
                     .handle(slot)
             },
             redraws(60),

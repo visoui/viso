@@ -18,6 +18,7 @@ pub mod label;
 pub mod load;
 pub mod mvt;
 pub mod overlay;
+pub mod props;
 pub mod pyramid;
 pub mod query;
 pub mod raster;

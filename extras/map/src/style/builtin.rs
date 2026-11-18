@@ -468,9 +468,12 @@ fn build(name: &str, s: &Schema, p: &Palette) -> Style {
         ]
     };
     for (id, values, color) in cover {
-        style.layers.push(
-            Layer::fill(&format!("landcover-{id}"), s.landcover, *color).filter(kinds(s, values)),
-        );
+        let mut layer =
+            Layer::fill(&format!("landcover-{id}"), s.landcover, *color).filter(kinds(s, values));
+        if *id == "wood" {
+            layer = layer.below_treeline();
+        }
+        style.layers.push(layer);
     }
     let uses: &[(&str, &[&str], Color, f32)] = if omt {
         &[
@@ -598,6 +601,15 @@ fn build(name: &str, s: &Schema, p: &Palette) -> Style {
             ])),
         );
     }
+    // Trees standing in the woods, close up, over the ground and the
+    // shadows on it and under the roads.
+    let woods: &[&str] = if omt { &["wood"] } else { &["forest"] };
+    style.layers.push(
+        Layer::trees("trees", s.landcover, 45.0, p.wood.mix(Color::BLACK, 0.3))
+            .filter(kinds(s, woods))
+            .zooms(15.0, 24.0)
+            .below_treeline(),
+    );
     style.layers.push(
         Layer::extrusion(
             "building",

@@ -1247,9 +1247,10 @@ fn a_hillshade_shows_no_seams_at_its_tiles_edges() {
                 .build(cx);
         }))
     });
-    let app = drive_scripted::<MapApp>(redraws(60), STEP);
-    let px = picture(&app, "raster-hillshade-hills");
+    let mut app = drive_scripted::<MapApp>(redraws(60), STEP);
     let handle = slot.get().expect("built");
+    support::settle(&mut app, handle);
+    let px = picture(&app, "raster-hillshade-hills");
     assert!(
         handle.tiles(app.states()).expect("the map").images >= 2,
         "{:?}",
@@ -1320,13 +1321,14 @@ fn a_real_shortbread_tile_draws_light_and_dark_at_several_zooms_and_turns() {
                     .build(cx);
             }))
         });
-        let app = drive_scripted::<MapApp>(redraws(30), STEP);
+        let mut app = drive_scripted::<MapApp>(redraws(30), STEP);
+        let handle = slot.get().expect("built");
+        support::settle(&mut app, handle);
         let name = format!(
             "luxembourg-z{zoom}-b{bearing}-{}",
             if dark { "dark" } else { "light" }
         );
         let px = picture(&app, &name);
-        let handle = slot.get().expect("built");
         let tiles = handle.tiles(app.states()).expect("the map");
         assert!(tiles.drawn.iter().any(|d| d.tile == tile), "{tiles:?}");
         // Streets, buildings and land: many colors, not one background.

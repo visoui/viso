@@ -466,6 +466,18 @@ pub enum Paint {
         /// The light's direction, degrees clockwise from north.
         illumination: f32,
     },
+    /// Trees scattered over polygons: flat crowns looking straight down,
+    /// standing trees when the camera tilts, their shadows cast under a
+    /// sun.
+    Trees {
+        /// Trees to the hectare.
+        density: Prop<f32>,
+        /// Meters, each tree a little taller or shorter.
+        height: Prop<f32>,
+        color: Prop<Color>,
+        /// The share of them with pointed crowns, `0` to `1`.
+        conifers: f32,
+    },
 }
 
 /// One layer of a style.
@@ -480,6 +492,9 @@ pub struct Layer {
     pub max_zoom: f32,
     pub filter: Filter,
     pub paint: Paint,
+    /// Laid over relief, it fades out across the terrain's treeline
+    /// ([`Terrain::treeline`]): forest, and the trees standing in it.
+    pub below_treeline: bool,
 }
 
 impl Layer {
@@ -492,6 +507,7 @@ impl Layer {
             max_zoom: 24.0,
             filter: Filter::All,
             paint,
+            below_treeline: false,
         }
     }
 
@@ -566,6 +582,27 @@ impl Layer {
         )
     }
 
+    /// Trees standing `density` to the hectare in `source_layer`'s
+    /// polygons, crowned in `color`, about 12 meters tall, a third of them
+    /// conifers.
+    pub fn trees(
+        id: &str,
+        source_layer: &str,
+        density: impl Into<Prop<f32>>,
+        color: impl Into<Prop<Color>>,
+    ) -> Self {
+        Self::new(
+            id,
+            source_layer,
+            Paint::Trees {
+                density: density.into(),
+                height: Prop::Const(12.0),
+                color: color.into(),
+                conifers: 0.35,
+            },
+        )
+    }
+
     /// Labels of `source_layer`'s features.
     pub fn symbol(id: &str, source_layer: &str, symbol: Symbol) -> Self {
         Self::new(id, source_layer, Paint::Symbol(Box::new(symbol)))
@@ -601,6 +638,13 @@ impl Layer {
                 },
             )
         }
+    }
+
+    /// The layer fading out across the terrain's treeline when laid over
+    /// relief.
+    pub fn below_treeline(mut self) -> Self {
+        self.below_treeline = true;
+        self
     }
 
     /// The layer shown from `min` to `max` zoom.
@@ -664,16 +708,55 @@ pub struct Terrain {
     pub source: String,
     pub encoding: DemEncoding,
     pub exaggeration: f32,
+    /// Where the layers [below the treeline](Layer::below_treeline) give
+    /// way to bare ground.
+    pub treeline: Treeline,
+}
+
+/// The elevation above which forest gives way to bare ground: full below
+/// `elevation`, gone `fade` meters above it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Treeline {
+    /// Meters.
+    pub elevation: f32,
+    pub fade: f32,
+}
+
+impl Default for Treeline {
+    /// The treeline of the Alps: forest to 1 750 m, gone by 2 050 m.
+    fn default() -> Self {
+        Self {
+            elevation: 1750.0,
+            fade: 300.0,
+        }
+    }
+}
+
+impl Treeline {
+    /// How much of a layer below the treeline shows at `meters`, `0` to
+    /// `1`, easing across the fade.
+    pub fn cover(&self, meters: f32) -> f32 {
+        let t = ((meters - self.elevation) / self.fade.max(1e-3)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
 }
 
 impl Terrain {
-    /// Relief from terrain source `source`, true to scale.
+    /// Relief from terrain source `source`, true to scale, under the
+    /// default treeline.
     pub fn new(source: &str, encoding: DemEncoding) -> Self {
         Self {
             source: source.to_owned(),
             encoding,
             exaggeration: 1.0,
+            treeline: Treeline::default(),
         }
+    }
+
+    /// The forest giving way at `treeline`.
+    pub fn treeline(mut self, treeline: Treeline) -> Self {
+        self.treeline = treeline;
+        self
     }
 
     /// The relief raised `exaggeration` times.

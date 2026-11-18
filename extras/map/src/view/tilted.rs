@@ -862,19 +862,29 @@ impl Tilted {
         built: &Rc<Built>,
         relief: Option<Under>,
     ) -> Stage {
-        let meshes_of = |d: &[Option<viso_ui::Drawing>]| -> Vec<viso_render::Mesh> {
-            d.iter()
-                .flatten()
-                .flat_map(|d| d.primitives().iter())
-                .filter_map(|p| match p {
-                    viso_render::Primitive::Mesh(m) => Some(m.clone()),
-                    viso_render::Primitive::Lines(l) => Some(crate::tess::lines::to_mesh(l)),
-                    _ => None,
-                })
-                .collect()
+        // The meshes of parts `parts`, and which layers below the treeline
+        // drew.
+        let meshes_of = |parts: std::ops::Range<usize>| {
+            let mut meshes = Vec::new();
+            let mut below = Vec::new();
+            for p in parts {
+                let Some(d) = &built.parts[p] else {
+                    continue;
+                };
+                for (i, prim) in d.primitives().iter().enumerate() {
+                    let mesh = match prim {
+                        viso_render::Primitive::Mesh(m) => m.clone(),
+                        viso_render::Primitive::Lines(l) => crate::tess::lines::to_mesh(l),
+                        _ => continue,
+                    };
+                    meshes.push(mesh);
+                    below.push(built.below_treeline[p].contains(&i));
+                }
+            }
+            (meshes, below)
         };
-        let (under, over) = built.around_images(crate::load::Breaks::of(f.style));
-        let (meshes, over) = (meshes_of(under), meshes_of(over));
+        let split = crate::load::Breaks::of(f.style).images_after();
+        let ((meshes, below), (over, below_over)) = (meshes_of(0..split), meshes_of(split..3));
         let images = f
             .style
             .layers
@@ -882,6 +892,7 @@ impl Tilted {
             .filter(|l| matches!(l.paint, Paint::Raster { .. } | Paint::Hillshade { .. }))
             .count();
         let decoded = Arc::clone(&built.tile);
+        let trees = Arc::clone(&built.trees);
         let style = Arc::clone(f.style);
         let band = built.key.band;
         let background = style.background.at(f32::from(band)).linear(1.0);
@@ -895,8 +906,11 @@ impl Tilted {
                 band,
                 meshes: &meshes,
                 over: &over,
+                below: &below,
+                below_over: &below_over,
                 images,
                 layers: &layers,
+                trees: &trees,
                 style: &style,
                 background,
                 relief,

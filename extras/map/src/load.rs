@@ -13,11 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use viso_services::{Reply, ServiceError, reply};
 use viso_ui::{Drawing, Vec2};
 
-use crate::build::{BuildParams, EXTENT, TileMesh, build_layers_in, shadows};
+use crate::build::{BuildParams, EXTENT, Props, TileMesh, build_layers_with, shadows};
 use crate::camera::TILE_SIZE;
 use crate::geojson::DataLayer;
 use crate::label::{TileLabel, extract};
 use crate::mvt::{self, VectorTile};
+use crate::props::Tree;
 use crate::pyramid::BuildKey;
 use crate::source::TileId;
 use crate::style::{Paint, Style};
@@ -33,10 +34,14 @@ pub struct Built {
     /// The app's data layers' parts in the tile.
     pub data: Vec<mvt::Layer>,
     /// The style's layers in three runs, cut where its image layers start
-    /// and where its extrusion layers start ([`Breaks`]).
+    /// and where its solids, extrusions or trees, start ([`Breaks`]).
     pub parts: [Option<Drawing>; 3],
     /// The shadows its solids cast, under the sun of the build.
     pub shadows: Option<Drawing>,
+    /// The trees it places, which a tilted view stands up.
+    pub trees: Arc<[Tree]>,
+    /// The primitives of each part drawn by layers below the treeline.
+    pub below_treeline: [Vec<usize>; 3],
     /// The labels it offers, in the order they place.
     pub labels: Vec<TileLabel>,
     /// What it holds: its mesh and, roughly, its decoded features.
@@ -59,7 +64,7 @@ impl Built {
 
 /// Where a style's layers break into a tile's parts: before its first
 /// image layer, whose images draw between the parts, and before its first
-/// extrusion layer, where the shadows draw.
+/// extrusion or tree layer, where the shadows draw: under what casts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Breaks {
     pub images: usize,
@@ -80,7 +85,7 @@ impl Breaks {
         };
         Self {
             images: first(&|p| matches!(p, Paint::Raster { .. } | Paint::Hillshade { .. })),
-            solids: first(&|p| matches!(p, Paint::Extrusion { .. })),
+            solids: first(&|p| matches!(p, Paint::Extrusion { .. } | Paint::Trees { .. })),
             layers,
         }
     }
@@ -176,6 +181,12 @@ pub fn build_now(
     let data: Vec<mvt::Layer> = recipe.data.iter().filter_map(|d| d.slice(tile)).collect();
     let layers: Vec<&mvt::Layer> = decoded.layers.iter().chain(&data).collect();
     let breaks = Breaks::of(style);
+    let trees: Arc<[Tree]> = crate::props::trees(tile, &layers, style, zoom).into();
+    let props = Props {
+        trees: &trees,
+        points_per_meter: (units_per_meter_of(tile, EXTENT) * f64::from(tile_points)
+            / f64::from(EXTENT)) as f32,
+    };
     let cast = recipe.sun.and_then(|sun| sun.cast()).map(|c| {
         let k = units_per_meter_of(tile, EXTENT);
         [(c[0] * k) as f32, (c[1] * k) as f32]
@@ -184,10 +195,10 @@ pub fn build_now(
         let b = &mut b.borrow_mut();
         let parts = breaks
             .ranges()
-            .map(|r| (!r.is_empty()).then(|| build_layers_in(&layers, &params, r, b)));
+            .map(|r| (!r.is_empty()).then(|| build_layers_with(&layers, &params, r, props, b)));
         let shadows = cast.zip(recipe.sun).map(|(cast, sun)| {
             let c = sun.shadow.linear(1.0);
-            shadows(&layers, &params, cast, [c[0], c[1], c[2]], b)
+            shadows(&layers, &params, cast, [c[0], c[1], c[2]], props, b)
         });
         (parts, shadows)
     });
@@ -202,12 +213,17 @@ pub fn build_now(
     );
     let bytes = parts.iter().flatten().map(TileMesh::bytes).sum::<usize>()
         + shadows.as_ref().map_or(0, TileMesh::bytes)
+        + trees.len() * std::mem::size_of::<Tree>()
         + decoded_bytes(&decoded).max(raw * 2)
         + data.iter().map(layer_bytes).sum::<usize>()
         + labels.len() * (std::mem::size_of::<TileLabel>() + 16);
     let drawing_of = |mesh: TileMesh| {
         (!mesh.is_empty()).then(|| Drawing::new(mesh.parts, Vec2::new(EXTENT, EXTENT)))
     };
+    let below_treeline = parts.each_ref().map(|p| {
+        p.as_ref()
+            .map_or_else(Vec::new, |m| m.below_treeline.clone())
+    });
     let parts = parts.map(|p| p.and_then(drawing_of));
     let shadows = shadows.and_then(drawing_of);
     Ok(Built {
@@ -215,6 +231,8 @@ pub fn build_now(
         data,
         parts,
         shadows,
+        trees,
+        below_treeline,
         labels,
         bytes,
         key,

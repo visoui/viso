@@ -120,12 +120,20 @@ fn at(p: [f64; 2]) -> [f64; 2] {
 }
 
 fn draw(sun: Option<Sun>) -> (u32, u32, Vec<u8>) {
+    draw_with(town(), style(), 16.0, sun)
+}
+
+fn draw_with(tile: Vec<u8>, style: Style, zoom: f64, sun: Option<Sun>) -> (u32, u32, Vec<u8>) {
+    // A bound handle has each frame wait on the map's builds.
+    let slot = support::slot();
+    let s = std::rc::Rc::clone(&slot);
     SETUP.with(|setup| {
         *setup.borrow_mut() = Some(Box::new(move |cx| {
-            let mut map = map_view(MemorySource::new().with(TILE, town()))
+            let mut map = map_view(MemorySource::new().with(TILE, tile.clone()))
                 .source_zooms(0, 16)
-                .camera(Camera::new(middle(), 16.0))
-                .style(style());
+                .camera(Camera::new(middle(), zoom))
+                .style(style.clone())
+                .handle(support::bind(cx, &s));
             if let Some(sun) = sun {
                 map = map.sun(sun);
             }
@@ -136,6 +144,7 @@ fn draw(sun: Option<Sun>) -> (u32, u32, Vec<u8>) {
         .map(|_| RawEvent::RedrawRequested { window: WIN })
         .collect();
     let app: DrivenApp<App> = drive_scripted(redraws, STEP);
+    drop(slot);
     app.pixels().expect("a software surface")
 }
 
@@ -189,6 +198,99 @@ fn buildings_cast_their_shadows_away_from_the_sun_and_darken_once() {
     assert!((luma(&shaded, yard_lit) - luma(&lit, yard_lit)).abs() <= 3);
     golden::check_bgra8(
         &golden::path(env!("CARGO_MANIFEST_DIR"), "sun-shadows"),
+        shaded.0,
+        shaded.1,
+        &shaded.2,
+        2,
+    );
+}
+
+/// A wood west of a meadow, the line between them north to south through
+/// the tile's middle.
+fn woods() -> Vec<u8> {
+    let mut t = TileEncoder::new();
+    let mut cover = t.layer("landcover", 4096);
+    let west: &[[i32; 2]] = &[[-64, -64], [2048, -64], [2048, 4160], [-64, 4160]];
+    cover.feature(
+        None,
+        GeomType::Polygon,
+        &[west],
+        &[("kind", "forest".into())],
+    );
+    let east: &[[i32; 2]] = &[[2048, -64], [4160, -64], [4160, 4160], [2048, 4160]];
+    cover.feature(
+        None,
+        GeomType::Polygon,
+        &[east],
+        &[("kind", "meadow".into())],
+    );
+    cover.finish();
+    t.finish()
+}
+
+fn woods_style() -> Style {
+    use viso_map::style::Filter;
+    let forest = Filter::eq("kind", "forest");
+    Style::new("woods", Color::rgb(236, 232, 224))
+        .with(Layer::fill(
+            "meadow",
+            "landcover",
+            Color::rgb(205, 226, 180),
+        ))
+        .with(
+            Layer::fill("forest", "landcover", Color::rgb(170, 204, 150))
+                .filter(forest.clone())
+                .below_treeline(),
+        )
+        .with(
+            Layer::trees("trees", "landcover", 60.0, Color::rgb(70, 120, 60))
+                .filter(forest)
+                .zooms(15.0, 24.0)
+                .below_treeline(),
+        )
+}
+
+#[test]
+fn trees_stand_in_the_woods_the_same_each_time_and_cast_shadows() {
+    let zoom = 17.0;
+    let trees = draw_with(woods(), woods_style(), zoom, None);
+    let again = draw_with(woods(), woods_style(), zoom, None);
+    assert_eq!(trees.2, again.2, "the same trees each time");
+    let sun = Sun::new(200.0, 30.0);
+    let shaded = draw_with(woods(), woods_style(), zoom, Some(sun));
+    support::save("trees", trees.0, trees.1, &trees.2);
+    support::save("trees-shadows", shaded.0, shaded.1, &shaded.2);
+    // Crowns: pixels darker than the wood's fill, only west of the edge.
+    let (w, h) = (trees.0 as usize, trees.1 as usize);
+    let crowns = |px: &[u8], x0: usize, x1: usize| {
+        (0..h)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * w + x) * 4;
+                i32::from(px[i]) + i32::from(px[i + 1]) + i32::from(px[i + 2]) < 400
+            })
+            .count()
+    };
+    // A crown at the wood's edge reaches a little over it.
+    let west = crowns(&trees.2, 0, w / 2 - 4);
+    let east = crowns(&trees.2, w / 2 + 16, w);
+    assert!(west > w * h / 20, "{west}");
+    assert_eq!(east, 0);
+    // The sun in the south-southwest casts the edge trees' shadows onto
+    // the meadow to the north-northeast: darker pixels east of the edge.
+    let east_shaded = crowns(&shaded.2, w / 2 + 16, w);
+    let darker = (0..h)
+        .flat_map(|y| (w / 2 + 2..w / 2 + 40).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let i = (y * w + x) * 4;
+            let l = |px: &[u8]| i32::from(px[i]) + i32::from(px[i + 1]) + i32::from(px[i + 2]);
+            l(&shaded.2) + 30 < l(&trees.2)
+        })
+        .count();
+    assert_eq!(east_shaded, 0);
+    assert!(darker > 50, "{darker}");
+    golden::check_bgra8(
+        &golden::path(env!("CARGO_MANIFEST_DIR"), "trees-shadows"),
         shaded.0,
         shaded.1,
         &shaded.2,

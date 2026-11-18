@@ -1,6 +1,6 @@
 //! What the map costs: a tile's build off the loop (decode, tessellate,
 //! extract labels), a Cloud Optimized GeoTIFF tile decoded and resampled,
-//! its raise into a 3D model for a tilted camera (flat and
+//! trees scattered over a wood, its raise into a 3D model for a tilted camera (flat and
 //! over relief), and the view's own work in a frame of a drag (its pointer
 //! handler and structure hook, the frame's layout and paint aside).
 //!
@@ -46,6 +46,22 @@ fn tile_build(c: &mut Criterion) {
             ))
         });
     });
+    // A real tile close up, its woods full of trees.
+    let lux = TileId::new(14, 8469, 5582);
+    let shortbread = Recipe::of(builtin::shortbread_light());
+    for band in [14, 16] {
+        let key = BuildKey { style: 1, band };
+        c.bench_function(&format!("tile_build/luxembourg_z14_band{band}"), |b| {
+            b.iter(|| {
+                black_box(build_now(
+                    Input::Bytes(LUXEMBOURG.to_vec()),
+                    lux,
+                    &shortbread,
+                    key,
+                ))
+            });
+        });
+    }
     if let Some(dir) = support::tiles_dir() {
         let real = TileId::new(14, 8802, 5373);
         if let Ok(bytes) = std::fs::read(dir.join(format!("{}-{}-{}.pbf", real.z, real.x, real.y)))
@@ -105,8 +121,11 @@ fn tile_raise(c: &mut Criterion) {
             band: 16,
             meshes: &meshes,
             over: &[],
+            below: &[],
+            below_over: &[],
             images: 0,
             layers: &layers,
+            trees: &built.trees,
             style: &style,
             background: [1.0; 4],
             relief,
@@ -284,7 +303,49 @@ fn wind_step(c: &mut Criterion) {
     });
 }
 
+/// Trees scattered over a ragged wood that covers a tile at zoom 15, up to
+/// a tile's cap, and the whole build of that tile with its trees and their
+/// shadows.
+fn tree_scatter(c: &mut Criterion) {
+    use viso_map::Sun;
+    use viso_map::mvt::{GeomType, TileEncoder, decode};
+    use viso_map::style::{Color, Layer, Style};
+    let tile = TileId::new(15, 17_000, 11_000);
+    let mut t = TileEncoder::new();
+    let mut cover = t.layer("landcover", 4096);
+    let ring: Vec<[i32; 2]> = (0..256)
+        .map(|i| {
+            let a = f64::from(i) / 256.0 * std::f64::consts::TAU;
+            let r = 2400.0 + 300.0 * (a * 7.0).sin();
+            [(2048.0 + r * a.cos()) as i32, (2048.0 - r * a.sin()) as i32]
+        })
+        .collect();
+    cover.feature(None, GeomType::Polygon, &[&ring], &[]);
+    cover.finish();
+    let bytes = t.finish();
+    let style = Style::new("woods", Color::rgb(236, 232, 224))
+        .with(Layer::fill("wood", "landcover", Color::rgb(170, 204, 150)))
+        .with(Layer::trees("trees", "landcover", 45.0, Color::rgb(70, 120, 60)).zooms(15.0, 24.0));
+    let decoded = decode(&bytes).expect("a tile");
+    let layers: Vec<_> = decoded.layers.iter().collect();
+    c.bench_function("props/trees_z15_wood", |b| {
+        b.iter(|| black_box(viso_map::props::trees(tile, &layers, &style, 17.0).len()));
+    });
+    let mut recipe = Recipe::of(style);
+    recipe.sun = Some(Sun::new(160.0, 35.0));
+    let key = BuildKey { style: 1, band: 17 };
+    c.bench_function("props/tile_build_z15_wood_shadows", |b| {
+        b.iter(|| black_box(build_now(Input::Bytes(bytes.clone()), tile, &recipe, key)));
+    });
+}
+
 criterion_group!(
-    benches, tile_build, cog_tile, wind_step, tile_raise, pan_frame
+    benches,
+    tile_build,
+    cog_tile,
+    wind_step,
+    tree_scatter,
+    tile_raise,
+    pan_frame
 );
 criterion_main!(benches);

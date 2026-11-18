@@ -7,9 +7,12 @@
 
 use std::collections::HashMap;
 
-use viso_render::{LineMesh, LineVertex, Mesh, MeshVertex, Primitive};
+use viso_render::{
+    Border, LineMesh, LineVertex, Mesh, MeshVertex, Primitive, Quad, QuadBatch, Rect, Rgba,
+};
 
 use crate::mvt::{self, Feature, GeomType, Value, VectorTile};
+use crate::props::Tree;
 use crate::style::{Paint, Properties, Style};
 use crate::tess::clip::{self, Square};
 use crate::tess::{LineStyle, MeshBuilder};
@@ -36,12 +39,25 @@ pub struct BuildParams<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TileMesh {
     pub parts: Vec<Primitive>,
+    /// The parts drawn by layers [below the treeline](crate::style::Layer::below_treeline).
+    pub below_treeline: Vec<usize>,
 }
 
 impl TileMesh {
     /// The bytes the draws hold.
     pub fn bytes(&self) -> usize {
-        self.mesh_bytes() + self.line_bytes()
+        self.mesh_bytes() + self.line_bytes() + self.quad_bytes()
+    }
+
+    /// The bytes its batches of discs hold.
+    pub fn quad_bytes(&self) -> usize {
+        self.parts
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Quads(q) => Some(q.quads.len() * std::mem::size_of::<Quad>()),
+                _ => None,
+            })
+            .sum()
     }
 
     /// The bytes its meshes hold.
@@ -247,6 +263,34 @@ pub fn build_layers_in(
     range: std::ops::Range<usize>,
     builder: &mut MeshBuilder,
 ) -> TileMesh {
+    build_layers_with(tile_layers, params, range, Props::NONE, builder)
+}
+
+/// What a tile's props draw with: the trees it places ([`props::trees`])
+/// and the points a meter on its ground spans at the build's zoom.
+#[derive(Debug, Clone, Copy)]
+pub struct Props<'a> {
+    pub trees: &'a [Tree],
+    pub points_per_meter: f32,
+}
+
+impl Props<'_> {
+    /// No props.
+    pub const NONE: Props<'static> = Props {
+        trees: &[],
+        points_per_meter: 0.0,
+    };
+}
+
+/// [`build_layers_in`], its tree layers drawing `props`' trees: each a disc
+/// of its crown, a round one lit a little toward the northwest.
+pub fn build_layers_with(
+    tile_layers: &[&mvt::Layer],
+    params: &BuildParams<'_>,
+    range: std::ops::Range<usize>,
+    props: Props<'_>,
+    builder: &mut MeshBuilder,
+) -> TileMesh {
     builder.clear();
     let square = Square {
         lo: 0.0,
@@ -259,6 +303,7 @@ pub fn build_layers_in(
     let units_per_point = EXTENT / params.tile_points.max(1.0);
     let zoom = params.zoom;
     let mut parts = Vec::new();
+    let mut below_treeline = Vec::new();
     let mut layers: Vec<Option<(HashMap<&str, u32>, Decoded)>> = Vec::new();
     layers.resize_with(tile_layers.len(), || None);
     for (index, style_layer) in params.style.layers.iter().enumerate() {
@@ -266,115 +311,153 @@ pub fn build_layers_in(
         {
             continue;
         }
-        if !matches!(
-            style_layer.paint,
-            Paint::Fill { .. }
-                | Paint::Extrusion { .. }
-                | Paint::Line { .. }
-                | Paint::Circle { .. }
-        ) {
-            continue;
-        }
-        let Some(li) = tile_layers
-            .iter()
-            .position(|l| l.name == style_layer.source_layer)
-        else {
-            continue;
-        };
-        let layer = tile_layers[li];
-        // Lines draw from their own buffers: a switch between them and the
-        // mesh ends whichever was being built, keeping the style's order.
-        if matches!(style_layer.paint, Paint::Line { .. }) {
+        // A layer below the treeline draws parts of its own, so that laid
+        // over relief they fade by its elevation.
+        let below = style_layer.below_treeline;
+        if below {
             flush_mesh(builder, &mut parts);
-        } else {
             flush_lines(builder, &mut parts);
         }
-        let (keys, decoded) =
-            layers[li].get_or_insert_with(|| (key_index(layer), Decoded::new(layer)));
-        for (fi, feature) in layer.features.iter().enumerate() {
-            let props = FeatureRef::new(layer, feature, keys);
-            if !style_layer.filter.test(&props) {
-                continue;
-            }
-            match &style_layer.paint {
-                Paint::Fill { color, opacity } | Paint::Extrusion { color, opacity, .. } => {
-                    if feature.kind != GeomType::Polygon {
-                        continue;
+        let first = parts.len();
+        'layer: {
+            if matches!(style_layer.paint, Paint::Trees { .. }) {
+                // Crowns as one batch of discs, each a single instance.
+                flush_mesh(builder, &mut parts);
+                flush_lines(builder, &mut parts);
+                let mut crowns = Vec::new();
+                for tree in props.trees.iter().filter(|t| usize::from(t.layer) == index) {
+                    let r = (tree.radius * props.points_per_meter).max(0.9);
+                    let u = r * units_per_point;
+                    crowns.push(disc(tree.at, u, tree.color));
+                    if !tree.conifer && r >= 3.0 {
+                        let lit = tree.color.map(|c| (c * 1.7 + 0.02).min(1.0));
+                        let at = [tree.at[0] - u * 0.22, tree.at[1] - u * 0.22];
+                        crowns.push(disc(at, u * 0.5, [lit[0], lit[1], lit[2], 0.55]));
                     }
-                    let c = color.eval(zoom, &props).linear(opacity.eval(zoom, &props));
-                    if c[3] <= 0.0 {
-                        continue;
-                    }
-                    let Some((points, ends)) = decoded.get(layer, fi) else {
-                        continue;
-                    };
-                    polygons(points, ends, |rings| {
-                        builder.fill(rings.iter().copied(), square, c);
-                    });
                 }
-                Paint::Line {
-                    color,
-                    width,
-                    opacity,
-                    dashes,
-                    join,
-                    cap,
-                } => {
-                    let c = color.eval(zoom, &props).linear(opacity.eval(zoom, &props));
-                    let w = width.eval(zoom, &props);
-                    if c[3] <= 0.0 || w <= 0.0 || feature.kind == GeomType::Point {
-                        continue;
+                if !crowns.is_empty() {
+                    parts.push(Primitive::Quads(QuadBatch::new(crowns)));
+                }
+                break 'layer;
+            }
+            if !matches!(
+                style_layer.paint,
+                Paint::Fill { .. }
+                    | Paint::Extrusion { .. }
+                    | Paint::Line { .. }
+                    | Paint::Circle { .. }
+            ) {
+                break 'layer;
+            }
+            let Some(li) = tile_layers
+                .iter()
+                .position(|l| l.name == style_layer.source_layer)
+            else {
+                break 'layer;
+            };
+            let layer = tile_layers[li];
+            // Lines draw from their own buffers: a switch between them and the
+            // mesh ends whichever was being built, keeping the style's order.
+            if matches!(style_layer.paint, Paint::Line { .. }) {
+                flush_mesh(builder, &mut parts);
+            } else {
+                flush_lines(builder, &mut parts);
+            }
+            let (keys, decoded) =
+                layers[li].get_or_insert_with(|| (key_index(layer), Decoded::new(layer)));
+            for (fi, feature) in layer.features.iter().enumerate() {
+                let props = FeatureRef::new(layer, feature, keys);
+                if !style_layer.filter.test(&props) {
+                    continue;
+                }
+                match &style_layer.paint {
+                    Paint::Fill { color, opacity } | Paint::Extrusion { color, opacity, .. } => {
+                        if feature.kind != GeomType::Polygon {
+                            continue;
+                        }
+                        let c = color.eval(zoom, &props).linear(opacity.eval(zoom, &props));
+                        if c[3] <= 0.0 {
+                            continue;
+                        }
+                        let Some((points, ends)) = decoded.get(layer, fi) else {
+                            continue;
+                        };
+                        polygons(points, ends, |rings| {
+                            builder.fill(rings.iter().copied(), square, c);
+                        });
                     }
-                    let style = LineStyle {
-                        width: w,
-                        color: c,
-                        join: *join,
-                        cap: *cap,
-                        miter_limit: 2.0,
+                    Paint::Line {
+                        color,
+                        width,
+                        opacity,
                         dashes,
-                        units_per_point,
-                    };
-                    let Some((points, ends)) = decoded.get(layer, fi) else {
-                        continue;
-                    };
-                    if feature.kind == GeomType::Polygon {
-                        outline(points, ends, square, &style, builder);
-                    } else {
-                        for part in self::parts(points, ends) {
-                            builder.lines.line(part, lines, &style);
+                        join,
+                        cap,
+                    } => {
+                        let c = color.eval(zoom, &props).linear(opacity.eval(zoom, &props));
+                        let w = width.eval(zoom, &props);
+                        if c[3] <= 0.0 || w <= 0.0 || feature.kind == GeomType::Point {
+                            continue;
+                        }
+                        let style = LineStyle {
+                            width: w,
+                            color: c,
+                            join: *join,
+                            cap: *cap,
+                            miter_limit: 2.0,
+                            dashes,
+                            units_per_point,
+                        };
+                        let Some((points, ends)) = decoded.get(layer, fi) else {
+                            continue;
+                        };
+                        if feature.kind == GeomType::Polygon {
+                            outline(points, ends, square, &style, builder);
+                        } else {
+                            for part in self::parts(points, ends) {
+                                builder.lines.line(part, lines, &style);
+                            }
                         }
                     }
-                }
-                Paint::Circle {
-                    radius,
-                    color,
-                    stroke_width,
-                    stroke_color,
-                } => {
-                    if feature.kind != GeomType::Point {
-                        continue;
-                    }
-                    let r = radius.eval(zoom, &props);
-                    let c = color.eval(zoom, &props).linear(1.0);
-                    let sw = stroke_width.eval(zoom, &props);
-                    let stroke =
-                        (sw > 0.0).then(|| (sw, stroke_color.eval(zoom, &props).linear(1.0)));
-                    let Some((points, _)) = decoded.get(layer, fi) else {
-                        continue;
-                    };
-                    for &p in points {
-                        if square.contains(p) {
-                            builder.circle(p, r, c, stroke);
+                    Paint::Circle {
+                        radius,
+                        color,
+                        stroke_width,
+                        stroke_color,
+                    } => {
+                        if feature.kind != GeomType::Point {
+                            continue;
+                        }
+                        let r = radius.eval(zoom, &props);
+                        let c = color.eval(zoom, &props).linear(1.0);
+                        let sw = stroke_width.eval(zoom, &props);
+                        let stroke =
+                            (sw > 0.0).then(|| (sw, stroke_color.eval(zoom, &props).linear(1.0)));
+                        let Some((points, _)) = decoded.get(layer, fi) else {
+                            continue;
+                        };
+                        for &p in points {
+                            if square.contains(p) {
+                                builder.circle(p, r, c, stroke);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
+        }
+        if below {
+            flush_mesh(builder, &mut parts);
+            flush_lines(builder, &mut parts);
+            below_treeline.extend(first..parts.len());
         }
     }
     flush_mesh(builder, &mut parts);
     flush_lines(builder, &mut parts);
-    TileMesh { parts }
+    TileMesh {
+        parts,
+        below_treeline,
+    }
 }
 
 /// How far past its tile a shadow is kept, in tile units: a shadow cast
@@ -392,6 +475,7 @@ pub fn shadows(
     params: &BuildParams<'_>,
     cast: [f32; 2],
     color: [f32; 3],
+    props: Props<'_>,
     builder: &mut MeshBuilder,
 ) -> TileMesh {
     builder.clear();
@@ -497,7 +581,40 @@ pub fn shadows(
         }
     }
     flush_mesh(builder, &mut parts);
-    TileMesh { parts }
+    // A tree's shadow: its crown's, cast from its height, and its trunk's
+    // between, as two discs along the cast.
+    let units_per_point = EXTENT / params.tile_points.max(1.0);
+    let mut discs = Vec::with_capacity(props.trees.len() * 2);
+    for tree in props.trees {
+        let u = (tree.radius * props.points_per_meter).max(0.9) * units_per_point;
+        for (along, size) in [(0.75, 0.95), (0.4, 0.6)] {
+            let k = tree.height * along;
+            let at = [tree.at[0] + cast[0] * k, tree.at[1] + cast[1] * k];
+            discs.push(disc(at, u * size, color));
+        }
+    }
+    if !discs.is_empty() {
+        parts.push(Primitive::Quads(QuadBatch::new(discs)));
+    }
+    TileMesh {
+        parts,
+        below_treeline: Vec::new(),
+    }
+}
+
+/// A disc about `at` of `radius`, tile units, of straight linear `color`.
+fn disc(at: [f32; 2], radius: f32, color: [f32; 4]) -> Quad {
+    Quad {
+        rect: Rect {
+            x: at[0] - radius,
+            y: at[1] - radius,
+            w: 2.0 * radius,
+            h: 2.0 * radius,
+        },
+        color: Rgba::new(color[0], color[1], color[2], color[3]),
+        radius,
+        border: Border::NONE,
+    }
 }
 
 /// A numeric property, also when written as text ("12", "12.5 m").
@@ -725,6 +842,7 @@ mod tests {
             &params,
             cast,
             [0.1, 0.1, 0.1],
+            Props::NONE,
             &mut MeshBuilder::new(),
         )
     }
