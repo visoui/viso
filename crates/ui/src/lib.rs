@@ -139,7 +139,7 @@ pub use animation::{
 };
 pub use theme::{
     ColorToken, EasingToken, ElevationScale, ElevationToken, LengthToken, MotionScale, MotionToken,
-    Palette, RadiusScale, SpacingScale, Theme, TypographyScale, fade,
+    Palette, RadiusScale, SpacingScale, Theme, TypographyScale, contrast_ratio, fade,
 };
 pub use timeline::{
     StaggerFrom, Timeline, TimelineControl, TimelineEnd, TimelineEndHandler, TimelineId,

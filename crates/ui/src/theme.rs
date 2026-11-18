@@ -17,6 +17,13 @@
 //! spacing MEASURE | LAYOUT, radius and elevation PAINT, typography a
 //! re-measure and reshape of the text. Motion marks nothing: a control reads
 //! [`NodeStore::theme_motion`](crate::NodeStore::theme_motion) as an animation starts.
+//!
+//! [`Theme::from_seed`] grows a whole palette from one color, light or dark,
+//! every text role holding WCAG AA against what it is drawn on.
+
+mod seed;
+
+pub use seed::{TEXT_CONTRAST, TEXT_PAIRS, UI_CONTRAST, UI_PAIRS, contrast_ratio, luminance};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
