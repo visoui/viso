@@ -1,0 +1,32 @@
+  1 #version 450
+    Macro`#version` Number`450`
+  2 layout(location = 0) in vec3 position;
+    Keyword`layout` Bracket`(` Variable`location` Operator`=` Number`0` Bracket`)` Keyword`in` Type`vec3` Variable`position` Punctuation`;`
+  3 layout(set = 0, binding = 0) uniform Camera {
+    Keyword`layout` Bracket`(` Variable`set` Operator`=` Number`0` Punctuation`,` Variable`binding` Operator`=` Number`0` Bracket`)` Keyword`uniform` Type`Camera` Bracket`{`
+  4     mat4 view_proj;
+    Type`mat4` Variable`view_proj` Punctuation`;`
+  5 } camera;
+    Bracket`}` Variable`camera` Punctuation`;`
+  6 
+  7 out vec4 frag_color;
+    Keyword`out` Type`vec4` Variable`frag_color` Punctuation`;`
+  8 
+  9 /* Lighting. */
+    Comment`/* Lighting. */`
+ 10 float lambert(vec3 n, vec3 l) {
+    Type`float` Function`lambert` Bracket`(` Type`vec3` Variable`n` Punctuation`,` Type`vec3` Variable`l` Bracket`)` Bracket`{`
+ 11     return max(dot(n, l), 0.0);
+    Keyword`return` Function`max` Bracket`(` Function`dot` Bracket`(` Variable`n` Punctuation`,` Variable`l` Bracket`)` Punctuation`,` Number`0.0` Bracket`)` Punctuation`;`
+ 12 }
+    Bracket`}`
+ 13 
+ 14 void main() {
+    Type`void` Function`main` Bracket`()` Bracket`{`
+ 15     gl_Position = camera.view_proj * vec4(position, 1.0);
+    Builtin`gl_Position` Operator`=` Variable`camera` Punctuation`.` Property`view_proj` Operator`*` Type`vec4` Bracket`(` Variable`position` Punctuation`,` Number`1.0` Bracket`)` Punctuation`;`
+ 16     frag_color = vec4(vec3(lambert(normalize(position), vec3(0.0, 1.0, 0.0))), 1.0f);
+    Variable`frag_color` Operator`=` Type`vec4` Bracket`(` Type`vec3` Bracket`(` Function`lambert` Bracket`(` Function`normalize` Bracket`(` Variable`position` Bracket`)` Punctuation`,` Type`vec3` Bracket`(` Number`0.0` Punctuation`,` Number`1.0` Punctuation`,` Number`0.0` Bracket`)))` Punctuation`,` Number`1.0f` Bracket`)` Punctuation`;`
+ 17 }
+    Bracket`}`
+ 18 

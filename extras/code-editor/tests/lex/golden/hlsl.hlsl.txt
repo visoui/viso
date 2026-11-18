@@ -1,0 +1,25 @@
+  1 cbuffer Camera : register(b0)
+    Keyword`cbuffer` Type`Camera` Punctuation`:` Keyword`register` Bracket`(` Variable`b0` Bracket`)`
+  2 {
+    Bracket`{`
+  3     float4x4 ViewProj;
+    Type`float4x4` Type`ViewProj` Punctuation`;`
+  4 };
+    Bracket`}` Punctuation`;`
+  5 
+  6 Texture2D Albedo : register(t0);
+    Type`Texture2D` Type`Albedo` Punctuation`:` Keyword`register` Bracket`(` Variable`t0` Bracket`)` Punctuation`;`
+  7 SamplerState Linear : register(s0);
+    Type`SamplerState` Type`Linear` Punctuation`:` Keyword`register` Bracket`(` Variable`s0` Bracket`)` Punctuation`;`
+  8 
+  9 [numthreads(8, 8, 1)]
+    Bracket`[` Function`numthreads` Bracket`(` Number`8` Punctuation`,` Number`8` Punctuation`,` Number`1` Bracket`)]`
+ 10 void CSMain(uint3 id : SV_DispatchThreadID)
+    Type`void` Type`CSMain` Bracket`(` Type`uint3` Variable`id` Punctuation`:` Type`SV_DispatchThreadID` Bracket`)`
+ 11 {
+    Bracket`{`
+ 12     float4 c = Albedo.SampleLevel(Linear, float2(0.5, 0.5), 0);
+    Type`float4` Variable`c` Operator`=` Type`Albedo` Punctuation`.` Type`SampleLevel` Bracket`(` Type`Linear` Punctuation`,` Type`float2` Bracket`(` Number`0.5` Punctuation`,` Number`0.5` Bracket`)` Punctuation`,` Number`0` Bracket`)` Punctuation`;`
+ 13 }
+    Bracket`}`
+ 14 

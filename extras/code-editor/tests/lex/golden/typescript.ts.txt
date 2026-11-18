@@ -1,0 +1,43 @@
+  1 import type { Config } from './config';
+    Keyword`import` Keyword`type` Bracket`{` Type`Config` Bracket`}` Keyword`from` String`'./config'` Punctuation`;`
+  2 
+  3 export interface Shape {
+    Keyword`export` Keyword`interface` Type`Shape` Bracket`{`
+  4   readonly kind: 'circle' | 'square';
+    Keyword`readonly` Variable`kind` Punctuation`:` String`'circle'` Operator`|` String`'square'` Punctuation`;`
+  5   area(): number;
+    Function`area` Bracket`()` Punctuation`:` Type`number` Punctuation`;`
+  6 }
+    Bracket`}`
+  7 
+  8 type Pair<T> = [T, T];
+    Keyword`type` Type`Pair` Operator`<` Type`T` Operator`>` Operator`=` Bracket`[` Type`T` Punctuation`,` Type`T` Bracket`]` Punctuation`;`
+  9 
+ 10 enum Color { Red, Green = 'green' }
+    Keyword`enum` Type`Color` Bracket`{` Type`Red` Punctuation`,` Type`Green` Operator`=` String`'green'` Bracket`}`
+ 11 
+ 12 @decorator()
+    Attribute`@decorator` Bracket`()`
+ 13 abstract class Base<T extends object> implements Shape {
+    Keyword`abstract` Keyword`class` Type`Base` Operator`<` Type`T` Keyword`extends` Type`object` Operator`>` Keyword`implements` Type`Shape` Bracket`{`
+ 14   readonly kind = 'circle' as const;
+    Keyword`readonly` Variable`kind` Operator`=` String`'circle'` Keyword`as` Keyword`const` Punctuation`;`
+ 15   private cache: Map<string, T> = new Map();
+    Keyword`private` Variable`cache` Punctuation`:` Type`Map` Operator`<` Type`string` Punctuation`,` Type`T` Operator`>` Operator`=` Keyword`new` Type`Map` Bracket`()` Punctuation`;`
+ 16   abstract area(): number;
+    Keyword`abstract` Function`area` Bracket`()` Punctuation`:` Type`number` Punctuation`;`
+ 17 }
+    Bracket`}`
+ 18 
+ 19 export function sum(xs: number[]): number {
+    Keyword`export` Keyword`function` Function`sum` Bracket`(` Variable`xs` Punctuation`:` Type`number` Bracket`[])` Punctuation`:` Type`number` Bracket`{`
+ 20   return xs.reduce((a, b) => a + b, 0) satisfies number;
+    Keyword`return` Variable`xs` Punctuation`.` Function`reduce` Bracket`((` Variable`a` Punctuation`,` Variable`b` Bracket`)` Operator`=>` Variable`a` Operator`+` Variable`b` Punctuation`,` Number`0` Bracket`)` Keyword`satisfies` Type`number` Punctuation`;`
+ 21 }
+    Bracket`}`
+ 22 
+ 23 let v: unknown = undefined;
+    Keyword`let` Variable`v` Punctuation`:` Type`unknown` Operator`=` Builtin`undefined` Punctuation`;`
+ 24 const generic = identity<string>('x');
+    Keyword`const` Variable`generic` Operator`=` Variable`identity` Operator`<` Type`string` Operator`>` Bracket`(` String`'x'` Bracket`)` Punctuation`;`
+ 25 

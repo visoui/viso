@@ -1,0 +1,66 @@
+  1 ---
+    Punctuation`---`
+  2 title: A document
+    Property`title` Punctuation`:` String`A document`
+  3 tags: [a, b]
+    Property`tags` Punctuation`:` Bracket`[` String`a` Punctuation`,` String`b` Bracket`]`
+  4 ---
+    Punctuation`---`
+  5 
+  6 # Heading one
+    Heading`# Heading one`
+  7 
+  8 Some *emphasis*, **strong**, ~~struck~~ and `code` text with a [link](https://example.com "title").
+    Text`Some` Emphasis`*emphasis*` Text`,` Strong`**strong**` Text`,` Deleted`~~struck~~` Text`and` String``code`` Text`text with a` Punctuation`[` Link`link` Punctuation`](` String`https://example.com "title"` Punctuation`)` Text`.`
+  9 An image ![alt](img.png) and <https://auto.link> and https://bare.link here.
+    Text`An image` Punctuation`![` Link`alt` Punctuation`](` String`img.png` Punctuation`)` Text`and` Link`<https://auto.link>` Text`and` Link`https://bare.link` Text`here.`
+ 10 
+ 11 > A quote with _emphasis_.
+    Punctuation`>` Text`A quote with` Emphasis`_emphasis_` Text`.`
+ 12 
+ 13 - item one
+    Punctuation`-` Text`item one`
+ 14 - [x] done task
+    Punctuation`-` Keyword`[x]` Text`done task`
+ 15 1. numbered
+    Punctuation`1.` Text`numbered`
+ 16 
+ 17 ```rust
+    Punctuation````` Attribute`rust`
+ 18 fn main() { println!("hi"); }
+    Keyword`fn` Function`main` Bracket`()` Bracket`{` Macro`println!` Bracket`(` String`"hi"` Bracket`)` Punctuation`;` Bracket`}`
+ 19 ```
+    Punctuation`````
+ 20 
+ 21 ~~~
+    Punctuation`~~~`
+ 22 plain fence
+    String`plain fence`
+ 23 ~~~
+    Punctuation`~~~`
+ 24 
+ 25 <!-- a comment
+    Comment`<!-- a comment`
+ 26 over lines -->
+    Comment`over lines -->`
+ 27 
+ 28 | a | b |
+    Punctuation`|` Text`a` Punctuation`|` Text`b` Punctuation`|`
+ 29 |---|---|
+    Punctuation`|` Text`---` Punctuation`|` Text`---` Punctuation`|`
+ 30 | 1 | 2 |
+    Punctuation`|` Text`1` Punctuation`|` Text`2` Punctuation`|`
+ 31 
+ 32 Setext heading
+    Text`Setext heading`
+ 33 ==============
+    Heading`==============`
+ 34 
+ 35 [ref]: https://example.com/ref "Ref"
+    Label`[ref]` Punctuation`:` Link`https://example.com/ref` String`"Ref"`
+ 36 Escaped \*not emphasis\* and &amp; entity.
+    Text`Escaped` Escape`\*` Text`not emphasis` Escape`\*` Text`and` Escape`&amp;` Text`entity.`
+ 37 
+ 38 ***
+    Punctuation`***`
+ 39 

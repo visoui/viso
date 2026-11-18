@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <!-- dependencies -->
+  <dependency scope="test">
+    <groupId>junit</groupId>
+    <version>4.13</version>
+  </dependency>
+  <script>not &lt;code&gt;</script>
+  <data><![CDATA[ raw <text> ]]></data>
+  <empty/>
+</project>

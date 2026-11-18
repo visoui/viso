@@ -1,0 +1,26 @@
+# A manifest.
+[package]
+name = "viso"
+version = "1.0.0"
+edition = 2024
+authors = ["A <a@b.c>", 'literal']
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tokio.workspace = true
+
+[[bin]]
+name = "tool"
+path = "src/main.rs"
+
+[server]
+started = 1979-05-27T07:32:00Z
+ratio = 0.5
+enabled = false
+motd = """
+multi
+line"""
+paths = [
+  "a",
+  "b",
+]

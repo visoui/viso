@@ -1,0 +1,28 @@
+  1 syntax = "proto3";
+    Keyword`syntax` Operator`=` String`"proto3"` Punctuation`;`
+  2 
+  3 package demo.v1;
+    Keyword`package` Variable`demo` Punctuation`.` Property`v1` Punctuation`;`
+  4 
+  5 // A user.
+    Comment`// A user.`
+  6 message User {
+    Keyword`message` Type`User` Bracket`{`
+  7   string name = 1;
+    Type`string` Variable`name` Operator`=` Number`1` Punctuation`;`
+  8   repeated int64 ids = 2;
+    Keyword`repeated` Type`int64` Variable`ids` Operator`=` Number`2` Punctuation`;`
+  9   map<string, Address> addresses = 3;
+    Keyword`map` Operator`<` Type`string` Punctuation`,` Type`Address` Operator`>` Variable`addresses` Operator`=` Number`3` Punctuation`;`
+ 10   oneof contact { string email = 4; }
+    Keyword`oneof` Variable`contact` Bracket`{` Type`string` Variable`email` Operator`=` Number`4` Punctuation`;` Bracket`}`
+ 11 }
+    Bracket`}`
+ 12 
+ 13 service Users {
+    Keyword`service` Type`Users` Bracket`{`
+ 14   rpc Get(GetRequest) returns (stream User);
+    Keyword`rpc` Type`Get` Bracket`(` Type`GetRequest` Bracket`)` Keyword`returns` Bracket`(` Keyword`stream` Type`User` Bracket`)` Punctuation`;`
+ 15 }
+    Bracket`}`
+ 16 

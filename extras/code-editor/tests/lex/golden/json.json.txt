@@ -1,0 +1,19 @@
+  1 {
+    Bracket`{`
+  2   "name": "viso",
+    Property`"name"` Punctuation`:` String`"viso"` Punctuation`,`
+  3   "version": "1.0.0",
+    Property`"version"` Punctuation`:` String`"1.0.0"` Punctuation`,`
+  4   "private": true,
+    Property`"private"` Punctuation`:` Builtin`true` Punctuation`,`
+  5   "count": -12.5e3,
+    Property`"count"` Punctuation`:` Operator`-` Number`12.5e3` Punctuation`,`
+  6   "nothing": null,
+    Property`"nothing"` Punctuation`:` Builtin`null` Punctuation`,`
+  7   "list": [1, 2, "three", {"nested": false}],
+    Property`"list"` Punctuation`:` Bracket`[` Number`1` Punctuation`,` Number`2` Punctuation`,` String`"three"` Punctuation`,` Bracket`{` Property`"nested"` Punctuation`:` Builtin`false` Bracket`}]` Punctuation`,`
+  8   "escaped": "tab\tquote\"unicodeé"
+    Property`"escaped"` Punctuation`:` String`"tab` Escape`\t` String`quote` Escape`\"` String`unicodeé"`
+  9 }
+    Bracket`}`
+ 10 

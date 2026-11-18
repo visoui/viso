@@ -1,0 +1,39 @@
+  1 <!DOCTYPE html>
+    Macro`<!DOCTYPE html>`
+  2 <html lang="en">
+    Punctuation`<` Tag`html` Property`lang` Operator`=` String`"en"` Punctuation`>`
+  3 <head>
+    Punctuation`<` Tag`head` Punctuation`>`
+  4   <meta charset="utf-8">
+    Punctuation`<` Tag`meta` Property`charset` Operator`=` String`"utf-8"` Punctuation`>`
+  5   <title>Page &amp; title</title>
+    Punctuation`<` Tag`title` Punctuation`>` Text`Page` Escape`&amp;` Text`title` Punctuation`</` Tag`title` Punctuation`>`
+  6   <style>
+    Punctuation`<` Tag`style` Punctuation`>`
+  7     body { margin: 0; color: #333; }
+    Tag`body` Bracket`{` Property`margin` Punctuation`:` Number`0` Punctuation`;` Property`color` Punctuation`:` Constant`#333` Punctuation`;` Bracket`}`
+  8   </style>
+    Punctuation`</` Tag`style` Punctuation`>`
+  9 </head>
+    Punctuation`</` Tag`head` Punctuation`>`
+ 10 <body class="main"
+    Punctuation`<` Tag`body` Property`class` Operator`=` String`"main"`
+ 11       data-x='y'>
+    Property`data-x` Operator`=` String`'y'` Punctuation`>`
+ 12   <!-- a comment -->
+    Comment`<!-- a comment -->`
+ 13   <p>Hello <b>world</b>!</p>
+    Punctuation`<` Tag`p` Punctuation`>` Text`Hello` Punctuation`<` Tag`b` Punctuation`>` Text`world` Punctuation`</` Tag`b` Punctuation`>` Text`!` Punctuation`</` Tag`p` Punctuation`>`
+ 14   <script type="module">
+    Punctuation`<` Tag`script` Property`type` Operator`=` String`"module"` Punctuation`>`
+ 15     const x = `template ${1 + 2}`;
+    Keyword`const` Variable`x` Operator`=` String``template` Escape`${` Number`1` Operator`+` Number`2` Escape`}` String``` Punctuation`;`
+ 16     if (x < 3) { console.log("<b>not a tag</b>"); }
+    Keyword`if` Bracket`(` Variable`x` Operator`<` Number`3` Bracket`)` Bracket`{` Variable`console` Punctuation`.` Function`log` Bracket`(` String`"<b>not a tag</b>"` Bracket`)` Punctuation`;` Bracket`}`
+ 17   </script>
+    Punctuation`</` Tag`script` Punctuation`>`
+ 18 </body>
+    Punctuation`</` Tag`body` Punctuation`>`
+ 19 </html>
+    Punctuation`</` Tag`html` Punctuation`>`
+ 20 

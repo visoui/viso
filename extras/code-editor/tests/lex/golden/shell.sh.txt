@@ -1,0 +1,38 @@
+  1 #!/usr/bin/env bash
+    Comment`#!/usr/bin/env bash`
+  2 # A script.
+    Comment`# A script.`
+  3 set -euo pipefail
+    Keyword`set` Parameter`-euo` Text`pipefail`
+  4 
+  5 NAME="world"
+    Variable`NAME` Operator`=` String`"world"`
+  6 count=0
+    Variable`count` Operator`=` Number`0`
+  7 for f in "$@"; do
+    Keyword`for` Variable`f` Keyword`in` String`"` Variable`$@` String`"` Operator`;` Keyword`do`
+  8   if [[ -f "$f" ]]; then
+    Keyword`if` Bracket`[[` Parameter`-f` String`"` Variable`$f` String`"` Bracket`]]` Operator`;` Keyword`then`
+  9     echo "file: ${f} in $(pwd)" | grep -v --color=never x
+    Function`echo` String`"file:` Variable`${f}` String`in` Macro`$(pwd)` String`"` Operator`|` Function`grep` Parameter`-v` Parameter`--color` Text`=never x`
+ 10     count=$((count + 1))
+    Variable`count` Operator`=` Escape`$((` Text`count +` Number`1` Bracket`))`
+ 11   fi
+    Keyword`fi`
+ 12 done
+    Keyword`done`
+ 13 
+ 14 cat <<EOF
+    Function`cat` Operator`<<` Constant`EOF`
+ 15 heredoc $NAME
+    String`heredoc $NAME`
+ 16 EOF
+    Keyword`EOF`
+ 17 
+ 18 msg='single
+    Variable`msg` Operator`=` String`'single`
+ 19 quoted'
+    String`quoted'`
+ 20 ls -la /tmp && exit 0
+    Function`ls` Parameter`-la` Text`/tmp` Operator`&&` Keyword`exit` Number`0`
+ 21 

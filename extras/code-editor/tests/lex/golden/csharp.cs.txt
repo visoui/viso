@@ -1,0 +1,43 @@
+  1 using System;
+    Keyword`using` Type`System` Punctuation`;`
+  2 
+  3 namespace App
+    Keyword`namespace` Type`App`
+  4 {
+    Bracket`{`
+  5     /// <summary>A record.</summary>
+    DocComment`/// <summary>A record.</summary>`
+  6     public record Point(int X, int Y);
+    Keyword`public` Keyword`record` Type`Point` Bracket`(` Type`int` Type`X` Punctuation`,` Type`int` Type`Y` Bracket`)` Punctuation`;`
+  7 
+  8     [Serializable]
+    Bracket`[` Type`Serializable` Bracket`]`
+  9     public class Program
+    Keyword`public` Keyword`class` Type`Program`
+ 10     {
+    Bracket`{`
+ 11         #region Main
+    Macro`#region` Type`Main`
+ 12         static async Task Main(string[] args)
+    Keyword`static` Keyword`async` Type`Task` Type`Main` Bracket`(` Type`string` Bracket`[]` Variable`args` Bracket`)`
+ 13         {
+    Bracket`{`
+ 14             var p = new Point(1, 2);
+    Keyword`var` Variable`p` Operator`=` Keyword`new` Type`Point` Bracket`(` Number`1` Punctuation`,` Number`2` Bracket`)` Punctuation`;`
+ 15             string s = "hello\n";
+    Type`string` Variable`s` Operator`=` String`"hello` Escape`\n` String`"` Punctuation`;`
+ 16             char c = 'x';
+    Type`char` Variable`c` Operator`=` Char`'x'` Punctuation`;`
+ 17             await Task.Delay(10);
+    Keyword`await` Type`Task` Punctuation`.` Type`Delay` Bracket`(` Number`10` Bracket`)` Punctuation`;`
+ 18             Console.WriteLine($"{p.X} {s}");
+    Type`Console` Punctuation`.` Type`WriteLine` Bracket`(` Text`$` String`"{p.X} {s}"` Bracket`)` Punctuation`;`
+ 19         }
+    Bracket`}`
+ 20         #endregion
+    Macro`#endregion`
+ 21     }
+    Bracket`}`
+ 22 }
+    Bracket`}`
+ 23 

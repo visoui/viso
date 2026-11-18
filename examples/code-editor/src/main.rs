@@ -90,7 +90,10 @@ impl Application for Editor {
     fn build(&mut self, cx: &mut BuildCx<'_>) {
         let file = file_of(self.path.as_deref());
         let mut editor = code_editor(self.text.clone())
-            .language(viso_code_editor::lang::for_path(&file.to_string_lossy()))
+            .language(viso_code_editor::lang::detect(
+                &file.to_string_lossy(),
+                &self.text,
+            ))
             .size(Sizing::fill())
             .label(file.to_string_lossy())
             .handle(&self.slot);

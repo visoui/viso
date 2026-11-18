@@ -1,0 +1,23 @@
+  1 <?xml version="1.0" encoding="UTF-8"?>
+    Macro`<?xml version="1.0" encoding="UTF-8"?>`
+  2 <project xmlns="http://maven.apache.org/POM/4.0.0">
+    Punctuation`<` Tag`project` Property`xmlns` Operator`=` String`"http://maven.apache.org/POM/4.0.0"` Punctuation`>`
+  3   <!-- dependencies -->
+    Comment`<!-- dependencies -->`
+  4   <dependency scope="test">
+    Punctuation`<` Tag`dependency` Property`scope` Operator`=` String`"test"` Punctuation`>`
+  5     <groupId>junit</groupId>
+    Punctuation`<` Tag`groupId` Punctuation`>` Text`junit` Punctuation`</` Tag`groupId` Punctuation`>`
+  6     <version>4.13</version>
+    Punctuation`<` Tag`version` Punctuation`>` Text`4.13` Punctuation`</` Tag`version` Punctuation`>`
+  7   </dependency>
+    Punctuation`</` Tag`dependency` Punctuation`>`
+  8   <script>not &lt;code&gt;</script>
+    Punctuation`<` Tag`script` Punctuation`>` Text`not` Escape`&lt;` Text`code` Escape`&gt;` Punctuation`</` Tag`script` Punctuation`>`
+  9   <data><![CDATA[ raw <text> ]]></data>
+    Punctuation`<` Tag`data` Punctuation`><![CDATA[` String`raw <text> ]]>` Punctuation`</` Tag`data` Punctuation`>`
+ 10   <empty/>
+    Punctuation`<` Tag`empty` Punctuation`/>`
+ 11 </project>
+    Punctuation`</` Tag`project` Punctuation`>`
+ 12 

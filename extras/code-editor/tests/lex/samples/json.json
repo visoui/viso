@@ -1,0 +1,9 @@
+{
+  "name": "viso",
+  "version": "1.0.0",
+  "private": true,
+  "count": -12.5e3,
+  "nothing": null,
+  "list": [1, 2, "three", {"nested": false}],
+  "escaped": "tab\tquote\"unicodeé"
+}

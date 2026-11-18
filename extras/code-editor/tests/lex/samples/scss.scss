@@ -1,0 +1,14 @@
+// SCSS.
+$primary: #333;
+
+@mixin center {
+  display: flex;
+}
+
+.card {
+  color: $primary;
+  &:hover {
+    color: darken($primary, 10%);
+  }
+  .title { font-weight: bold; }
+}

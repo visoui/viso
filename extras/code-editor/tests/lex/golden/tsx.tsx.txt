@@ -1,0 +1,13 @@
+  1 import * as React from 'react';
+    Keyword`import` Operator`*` Keyword`as` Type`React` Keyword`from` String`'react'` Punctuation`;`
+  2 
+  3 interface Props { label: string; count?: number }
+    Keyword`interface` Type`Props` Bracket`{` Variable`label` Punctuation`:` Type`string` Punctuation`;` Variable`count` Operator`?` Punctuation`:` Type`number` Bracket`}`
+  4 
+  5 export const Button: React.FC<Props> = ({ label, count = 0 }) => {
+    Keyword`export` Keyword`const` Type`Button` Punctuation`:` Type`React` Punctuation`.` Property`FC` Operator`<` Type`Props` Operator`>` Operator`=` Bracket`({` Variable`label` Punctuation`,` Variable`count` Operator`=` Number`0` Bracket`})` Operator`=>` Bracket`{`
+  6   return <button disabled={count > 3} data-x="y">{label}: {count}</button>;
+    Keyword`return` Punctuation`<` Tag`button` Property`disabled` Operator`=` Escape`{` Variable`count` Operator`>` Number`3` Escape`}` Property`data-x` Operator`=` String`"y"` Punctuation`>` Bracket`{` Variable`label` Bracket`}` Punctuation`:` Bracket`{` Variable`count` Bracket`}` Punctuation`</` Tag`button` Punctuation`>;`
+  7 };
+    Bracket`}` Punctuation`;`
+  8 

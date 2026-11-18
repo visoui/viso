@@ -68,11 +68,25 @@ pub enum TokenKind {
     Label,
     /// Text the lexer rejects.
     Invalid,
+    /// A markup tag's name: `div` in `<div>`.
+    Tag,
+    /// A heading in a document.
+    Heading,
+    /// Emphasized text.
+    Emphasis,
+    /// Strong text.
+    Strong,
+    /// A link's text or address.
+    Link,
+    /// A line a patch adds.
+    Inserted,
+    /// A line a patch removes.
+    Deleted,
 }
 
 impl TokenKind {
     /// Every kind, in order: what a theme is a table of.
-    pub const ALL: [TokenKind; 23] = [
+    pub const ALL: [TokenKind; 30] = [
         TokenKind::Text,
         TokenKind::Keyword,
         TokenKind::Builtin,
@@ -96,6 +110,13 @@ impl TokenKind {
         TokenKind::Attribute,
         TokenKind::Label,
         TokenKind::Invalid,
+        TokenKind::Tag,
+        TokenKind::Heading,
+        TokenKind::Emphasis,
+        TokenKind::Strong,
+        TokenKind::Link,
+        TokenKind::Inserted,
+        TokenKind::Deleted,
     ];
 
     /// Whether text of this kind is a comment or a string: where brackets
@@ -226,6 +247,11 @@ impl LineStates {
                 if at >= a + r { at + n - r } else { at.min(a) }
             };
             let dirty = self.dirty_end > self.valid;
+            // Lexing since an edit before this one stopped short of where
+            // the lines ended as before: the states up to there are of the
+            // text after that edit, the ones past it of the text before it,
+            // so a line can only be known to end as before past there.
+            let frontier = (self.valid < self.known).then(|| shift(self.valid) + 1);
             self.valid = self.valid.min(a);
             self.known = shift(self.known);
             self.dirty_end = if dirty && self.dirty_end > a + r {
@@ -233,6 +259,9 @@ impl LineStates {
             } else {
                 a + n
             };
+            if let Some(f) = frontier {
+                self.dirty_end = self.dirty_end.max(f);
+            }
         }
     }
 

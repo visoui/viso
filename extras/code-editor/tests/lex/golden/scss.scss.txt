@@ -1,0 +1,27 @@
+  1 // SCSS.
+    Comment`// SCSS.`
+  2 $primary: #333;
+    Variable`$primary` Attribute`:` Constant`#333` Punctuation`;`
+  3 
+  4 @mixin center {
+    Keyword`@mixin` Constant`center` Bracket`{`
+  5   display: flex;
+    Tag`display` Attribute`:` Tag`flex` Punctuation`;`
+  6 }
+    Bracket`}`
+  7 
+  8 .card {
+    Type`.card` Bracket`{`
+  9   color: $primary;
+    Property`color` Punctuation`:` Variable`$primary` Punctuation`;`
+ 10   &:hover {
+    Operator`&` Attribute`:hover` Bracket`{`
+ 11     color: darken($primary, 10%);
+    Property`color` Punctuation`:` Function`darken` Bracket`(` Variable`$primary` Punctuation`,` Number`10%` Bracket`)` Punctuation`;`
+ 12   }
+    Bracket`}`
+ 13   .title { font-weight: bold; }
+    Type`.title` Bracket`{` Property`font-weight` Punctuation`:` Constant`bold` Punctuation`;` Bracket`}`
+ 14 }
+    Bracket`}`
+ 15 

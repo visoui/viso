@@ -1,0 +1,50 @@
+  1 # A manifest.
+    Comment`# A manifest.`
+  2 [package]
+    Punctuation`[` Namespace`package` Punctuation`]`
+  3 name = "viso"
+    Property`name` Operator`=` String`"viso"`
+  4 version = "1.0.0"
+    Property`version` Operator`=` String`"1.0.0"`
+  5 edition = 2024
+    Property`edition` Operator`=` Number`2024`
+  6 authors = ["A <a@b.c>", 'literal']
+    Property`authors` Operator`=` Bracket`[` String`"A <a@b.c>"` Punctuation`,` String`'literal'` Bracket`]`
+  7 
+  8 [dependencies]
+    Punctuation`[` Namespace`dependencies` Punctuation`]`
+  9 serde = { version = "1", features = ["derive"] }
+    Property`serde` Operator`=` Bracket`{` Property`version` Operator`=` String`"1"` Punctuation`,` Property`features` Operator`=` Bracket`[` String`"derive"` Bracket`]` Bracket`}`
+ 10 tokio.workspace = true
+    Property`tokio` Punctuation`.` Property`workspace` Operator`=` Builtin`true`
+ 11 
+ 12 [[bin]]
+    Punctuation`[[` Namespace`bin` Punctuation`]]`
+ 13 name = "tool"
+    Property`name` Operator`=` String`"tool"`
+ 14 path = "src/main.rs"
+    Property`path` Operator`=` String`"src/main.rs"`
+ 15 
+ 16 [server]
+    Punctuation`[` Namespace`server` Punctuation`]`
+ 17 started = 1979-05-27T07:32:00Z
+    Property`started` Operator`=` Number`1979-05-27T07:32:00Z`
+ 18 ratio = 0.5
+    Property`ratio` Operator`=` Number`0.5`
+ 19 enabled = false
+    Property`enabled` Operator`=` Builtin`false`
+ 20 motd = """
+    Property`motd` Operator`=` String`"""`
+ 21 multi
+    String`multi`
+ 22 line"""
+    String`line"""`
+ 23 paths = [
+    Property`paths` Operator`=` Bracket`[`
+ 24   "a",
+    String`"a"` Punctuation`,`
+ 25   "b",
+    String`"b"` Punctuation`,`
+ 26 ]
+    Bracket`]`
+ 27 

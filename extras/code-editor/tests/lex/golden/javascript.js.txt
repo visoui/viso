@@ -1,0 +1,52 @@
+  1 // @ts-check
+    Comment`// @ts-check`
+  2 import { readFile } from 'fs/promises';
+    Keyword`import` Bracket`{` Variable`readFile` Bracket`}` Keyword`from` String`'fs/promises'` Punctuation`;`
+  3 
+  4 /**
+    DocComment`/**`
+  5  * Doc comment.
+    DocComment`* Doc comment.`
+  6  */
+    DocComment`*/`
+  7 export class Store extends Base {
+    Keyword`export` Keyword`class` Type`Store` Keyword`extends` Type`Base` Bracket`{`
+  8   static #count = 0;
+    Keyword`static` Text`#` Variable`count` Operator`=` Number`0` Punctuation`;`
+  9   constructor(items = []) {
+    Function`constructor` Bracket`(` Variable`items` Operator`=` Bracket`[])` Bracket`{`
+ 10     super();
+    Builtin`super` Bracket`()` Punctuation`;`
+ 11     this.items = items;
+    Builtin`this` Punctuation`.` Property`items` Operator`=` Variable`items` Punctuation`;`
+ 12   }
+    Bracket`}`
+ 13 
+ 14   async load(path) {
+    Keyword`async` Function`load` Bracket`(` Variable`path` Bracket`)` Bracket`{`
+ 15     const text = await readFile(path, 'utf8');
+    Keyword`const` Variable`text` Operator`=` Keyword`await` Function`readFile` Bracket`(` Variable`path` Punctuation`,` String`'utf8'` Bracket`)` Punctuation`;`
+ 16     const re = /^\s*(\w+)=(.*)$/gm;
+    Keyword`const` Variable`re` Operator`=` String`/^` Escape`\s` String`*(` Escape`\w` String`+)=(.*)$/gm` Punctuation`;`
+ 17     const total = this.items.length / 2 / 3;
+    Keyword`const` Variable`total` Operator`=` Builtin`this` Punctuation`.` Property`items` Punctuation`.` Property`length` Operator`/` Number`2` Operator`/` Number`3` Punctuation`;`
+ 18     const msg = `loaded ${this.items.length} from ${path.split('/').map((p) => `[${p}]`)}`;
+    Keyword`const` Variable`msg` Operator`=` String``loaded` Escape`${` Builtin`this` Punctuation`.` Property`items` Punctuation`.` Property`length` Escape`}` String`from` Escape`${` Variable`path` Punctuation`.` Function`split` Bracket`(` String`'/'` Bracket`)` Punctuation`.` Function`map` Bracket`((` Variable`p` Bracket`)` Operator`=>` String``[` Escape`${` Variable`p` Escape`}` String`]`` Bracket`)` Escape`}` String``` Punctuation`;`
+ 19     const multi = `first
+    Keyword`const` Variable`multi` Operator`=` String``first`
+ 20 second ${total}
+    String`second` Escape`${` Variable`total` Escape`}`
+ 21 third`;
+    String`third`` Punctuation`;`
+ 22     return { ok: true, "quoted": null, msg, re, n: 0x1fn };
+    Keyword`return` Bracket`{` Variable`ok` Punctuation`:` Builtin`true` Punctuation`,` Property`"quoted"` Punctuation`:` Builtin`null` Punctuation`,` Variable`msg` Punctuation`,` Variable`re` Punctuation`,` Variable`n` Punctuation`:` Number`0x1fn` Bracket`}` Punctuation`;`
+ 23   }
+    Bracket`}`
+ 24 }
+    Bracket`}`
+ 25 
+ 26 const MAX_SIZE = 1024;
+    Keyword`const` Constant`MAX_SIZE` Operator`=` Number`1024` Punctuation`;`
+ 27 function helper(a, b) { return a === b ? undefined : NaN; }
+    Keyword`function` Function`helper` Bracket`(` Variable`a` Punctuation`,` Variable`b` Bracket`)` Bracket`{` Keyword`return` Variable`a` Operator`===` Variable`b` Operator`?` Builtin`undefined` Punctuation`:` Builtin`NaN` Punctuation`;` Bracket`}`
+ 28 

@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package demo.v1;
+
+// A user.
+message User {
+  string name = 1;
+  repeated int64 ids = 2;
+  map<string, Address> addresses = 3;
+  oneof contact { string email = 4; }
+}
+
+service Users {
+  rpc Get(GetRequest) returns (stream User);
+}

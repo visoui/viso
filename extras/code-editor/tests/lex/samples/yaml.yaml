@@ -1,0 +1,30 @@
+%YAML 1.2
+---
+# A config.
+name: viso
+version: 1.0
+enabled: true
+nothing: ~
+anchors:
+  base: &base
+    timeout: 30
+  derived:
+    <<: *base
+    retries: 3
+list:
+  - first
+  - "second"
+  - 'third'
+  - key: value
+    other: 2
+flow: [a, b, {c: d}]
+tagged: !!str 123
+block: |
+  literal text
+  keeps: its colons
+folded: >-
+  folded text
+after: done # trailing comment
+quoted: "runs
+  on"
+...

@@ -1,0 +1,37 @@
+  1 package demo
+    Keyword`package` Variable`demo`
+  2 
+  3 import kotlin.math.sqrt
+    Keyword`import` Variable`kotlin` Punctuation`.` Property`math` Punctuation`.` Property`sqrt`
+  4 
+  5 /** A data class. */
+    DocComment`/** A data class. */`
+  6 data class User(val name: String, val age: Int = 0)
+    Keyword`data` Keyword`class` Type`User` Bracket`(` Keyword`val` Variable`name` Punctuation`:` Type`String` Punctuation`,` Keyword`val` Variable`age` Punctuation`:` Type`Int` Operator`=` Number`0` Bracket`)`
+  7 
+  8 @JvmStatic
+    Attribute`@JvmStatic`
+  9 fun greet(user: User): String {
+    Keyword`fun` Function`greet` Bracket`(` Variable`user` Punctuation`:` Type`User` Bracket`)` Punctuation`:` Type`String` Bracket`{`
+ 10     val raw = """
+    Keyword`val` Variable`raw` Operator`=` String`"""`
+ 11         multi ${user.name}
+    String`multi` Escape`${` Variable`user` Punctuation`.` Property`name` Escape`}`
+ 12     """
+    String`"""`
+ 13     val c = 'k'
+    Keyword`val` Variable`c` Operator`=` Char`'k'`
+ 14     return "Hello, $name! You are ${user.age + 1}."
+    Keyword`return` String`"Hello,` Escape`$` Variable`name` String`! You are` Escape`${` Variable`user` Punctuation`.` Property`age` Operator`+` Number`1` Escape`}` String`."`
+ 15 }
+    Bracket`}`
+ 16 
+ 17 object Registry {
+    Keyword`object` Type`Registry` Bracket`{`
+ 18     private val users = mutableListOf<User>()
+    Keyword`private` Keyword`val` Variable`users` Operator`=` Variable`mutableListOf` Operator`<` Type`User` Operator`>` Bracket`()`
+ 19     fun `odd name`() = users.size * 2L
+    Keyword`fun` Variable``odd name`` Bracket`()` Operator`=` Variable`users` Punctuation`.` Property`size` Operator`*` Number`2L`
+ 20 }
+    Bracket`}`
+ 21 

@@ -1,0 +1,39 @@
+  1 -- Users by age.
+    Comment`-- Users by age.`
+  2 CREATE TABLE users (
+    Keyword`CREATE` Keyword`TABLE` Function`users` Bracket`(`
+  3     id SERIAL PRIMARY KEY,
+    Variable`id` Type`SERIAL` Keyword`PRIMARY` Keyword`KEY` Punctuation`,`
+  4     name VARCHAR(100) NOT NULL,
+    Variable`name` Type`VARCHAR` Bracket`(` Number`100` Bracket`)` Keyword`NOT` Builtin`NULL` Punctuation`,`
+  5     "Quoted Col" text DEFAULT 'it''s',
+    Variable`"Quoted Col"` Type`text` Keyword`DEFAULT` String`'it` Escape`''` String`s'` Punctuation`,`
+  6     created_at TIMESTAMP DEFAULT now()
+    Variable`created_at` Type`TIMESTAMP` Keyword`DEFAULT` Function`now` Bracket`()`
+  7 );
+    Bracket`)` Punctuation`;`
+  8 
+  9 /* multi
+    Comment`/* multi`
+ 10    line */
+    Comment`line */`
+ 11 select u.name, count(*) AS n
+    Keyword`select` Variable`u` Punctuation`.` Property`name` Punctuation`,` Function`count` Bracket`(` Operator`*` Bracket`)` Keyword`AS` Variable`n`
+ 12 FROM users u
+    Keyword`FROM` Variable`users` Variable`u`
+ 13 LEFT JOIN orders o ON o.user_id = u.id
+    Keyword`LEFT` Keyword`JOIN` Variable`orders` Variable`o` Keyword`ON` Variable`o` Punctuation`.` Property`user_id` Operator`=` Variable`u` Punctuation`.` Property`id`
+ 14 WHERE u.age BETWEEN 18 AND 65 AND u.name LIKE 'A%'
+    Keyword`WHERE` Variable`u` Punctuation`.` Property`age` Keyword`BETWEEN` Number`18` Keyword`AND` Number`65` Keyword`AND` Variable`u` Punctuation`.` Property`name` Keyword`LIKE` String`'A%'`
+ 15 GROUP BY u.name
+    Keyword`GROUP` Keyword`BY` Variable`u` Punctuation`.` Property`name`
+ 16 ORDER BY n DESC
+    Keyword`ORDER` Keyword`BY` Variable`n` Keyword`DESC`
+ 17 LIMIT 10;
+    Keyword`LIMIT` Number`10` Punctuation`;`
+ 18 
+ 19 INSERT INTO notes (body) VALUES ('first line
+    Keyword`INSERT` Keyword`INTO` Function`notes` Bracket`(` Variable`body` Bracket`)` Keyword`VALUES` Bracket`(` String`'first line`
+ 20 second line');
+    String`second line'` Bracket`)` Punctuation`;`
+ 21 

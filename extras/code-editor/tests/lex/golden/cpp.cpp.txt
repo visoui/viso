@@ -1,0 +1,41 @@
+  1 #pragma once
+    Macro`#pragma` Variable`once`
+  2 #include <vector>
+    Macro`#include` String`<vector>`
+  3 
+  4 namespace geom {
+    Keyword`namespace` Variable`geom` Bracket`{`
+  5 
+  6 template <typename T>
+    Keyword`template` Operator`<` Keyword`typename` Type`T` Operator`>`
+  7 class Vec final {
+    Keyword`class` Type`Vec` Keyword`final` Bracket`{`
+  8 public:
+    Keyword`public` Punctuation`:`
+  9     [[nodiscard]] constexpr T dot(const Vec& o) const noexcept { return x * o.x; }
+    Attribute`[[nodiscard]]` Keyword`constexpr` Type`T` Function`dot` Bracket`(` Keyword`const` Type`Vec` Operator`&` Variable`o` Bracket`)` Keyword`const` Keyword`noexcept` Bracket`{` Keyword`return` Variable`x` Operator`*` Variable`o` Punctuation`.` Property`x` Punctuation`;` Bracket`}`
+ 10     T x{};
+    Type`T` Variable`x` Bracket`{}` Punctuation`;`
+ 11 };
+    Bracket`}` Punctuation`;`
+ 12 
+ 13 }  // namespace geom
+    Bracket`}` Comment`// namespace geom`
+ 14 
+ 15 auto main() -> int {
+    Keyword`auto` Function`main` Bracket`()` Operator`->` Type`int` Bracket`{`
+ 16     std::vector<int> v{1'000, 2, 3};
+    Namespace`std` Punctuation`::` Variable`vector` Operator`<` Type`int` Operator`>` Variable`v` Bracket`{` Number`1'000` Punctuation`,` Number`2` Punctuation`,` Number`3` Bracket`}` Punctuation`;`
+ 17     auto raw = R"delim(raw ")" text)delim";
+    Keyword`auto` Variable`raw` Operator`=` String`R"delim(raw ")" text)delim"` Punctuation`;`
+ 18     auto s = u8"utf8";
+    Keyword`auto` Variable`s` Operator`=` String`u8"utf8"` Punctuation`;`
+ 19     for (auto& i : v) { i *= 2; }
+    Keyword`for` Bracket`(` Keyword`auto` Operator`&` Variable`i` Punctuation`:` Variable`v` Bracket`)` Bracket`{` Variable`i` Operator`*=` Number`2` Punctuation`;` Bracket`}`
+ 20     geom::Vec<float> p;
+    Namespace`geom` Punctuation`::` Type`Vec` Operator`<` Type`float` Operator`>` Variable`p` Punctuation`;`
+ 21     return static_cast<int>(p.dot(p)) + nullptr == nullptr;
+    Keyword`return` Keyword`static_cast` Operator`<` Type`int` Operator`>` Bracket`(` Variable`p` Punctuation`.` Function`dot` Bracket`(` Variable`p` Bracket`))` Operator`+` Builtin`nullptr` Operator`==` Builtin`nullptr` Punctuation`;`
+ 22 }
+    Bracket`}`
+ 23 

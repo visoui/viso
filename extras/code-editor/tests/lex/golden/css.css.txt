@@ -1,0 +1,45 @@
+  1 /* Styles. */
+    Comment`/* Styles. */`
+  2 @import url("base.css");
+    Keyword`@import` Function`url` Bracket`(` String`"base.css"` Bracket`)` Punctuation`;`
+  3 
+  4 :root {
+    Attribute`:root` Bracket`{`
+  5   --accent: #ff6600;
+    Variable`--accent` Punctuation`:` Constant`#ff6600` Punctuation`;`
+  6 }
+    Bracket`}`
+  7 
+  8 body, html > .container #main:hover::before {
+    Tag`body` Punctuation`,` Tag`html` Operator`>` Type`.container` Constant`#main` Attribute`:hover::before` Bracket`{`
+  9   margin: 0 auto;
+    Property`margin` Punctuation`:` Number`0` Constant`auto` Punctuation`;`
+ 10   font: 12px/1.5 "Helvetica Neue", sans-serif;
+    Property`font` Punctuation`:` Number`12px` Operator`/` Number`1.5` String`"Helvetica Neue"` Punctuation`,` Constant`sans-serif` Punctuation`;`
+ 11   color: var(--accent) !important;
+    Property`color` Punctuation`:` Function`var` Bracket`(` Variable`--accent` Bracket`)` Keyword`!important` Punctuation`;`
+ 12   width: calc(100% - 2rem);
+    Property`width` Punctuation`:` Function`calc` Bracket`(` Number`100%` Operator`-` Number`2rem` Bracket`)` Punctuation`;`
+ 13 }
+    Bracket`}`
+ 14 
+ 15 @media screen and (max-width: 600px) {
+    Keyword`@media` Constant`screen` Keyword`and` Bracket`(` Property`max-width` Punctuation`:` Number`600px` Bracket`)` Bracket`{`
+ 16   .nav a[href^="http"] {
+    Type`.nav` Tag`a` Bracket`[` Property`href` Operator`^=` String`"http"` Bracket`]` Bracket`{`
+ 17     display: none;
+    Property`display` Punctuation`:` Constant`none` Punctuation`;`
+ 18   }
+    Bracket`}`
+ 19 }
+    Bracket`}`
+ 20 
+ 21 @keyframes spin {
+    Keyword`@keyframes` Constant`spin` Bracket`{`
+ 22   from { transform: rotate(0deg); }
+    Tag`from` Bracket`{` Property`transform` Punctuation`:` Function`rotate` Bracket`(` Number`0deg` Bracket`)` Punctuation`;` Bracket`}`
+ 23   to { transform: rotate(360deg); }
+    Tag`to` Bracket`{` Property`transform` Punctuation`:` Function`rotate` Bracket`(` Number`360deg` Bracket`)` Punctuation`;` Bracket`}`
+ 24 }
+    Bracket`}`
+ 25 

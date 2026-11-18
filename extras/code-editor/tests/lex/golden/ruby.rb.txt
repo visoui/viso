@@ -1,0 +1,33 @@
+  1 # A class.
+    Comment`# A class.`
+  2 require 'json'
+    Keyword`require` String`'json'`
+  3 
+  4 module Shapes
+    Keyword`module` Type`Shapes`
+  5   class Circle < Base
+    Keyword`class` Type`Circle` Operator`<` Type`Base`
+  6     attr_reader :radius
+    Keyword`attr_reader` Punctuation`:` Variable`radius`
+  7 
+  8     def initialize(radius)
+    Keyword`def` Function`initialize` Bracket`(` Variable`radius` Bracket`)`
+  9       @radius = radius
+    Text`@` Variable`radius` Operator`=` Variable`radius`
+ 10     end
+    Keyword`end`
+ 11 
+ 12     def area
+    Keyword`def` Function`area`
+ 13       Math::PI * radius ** 2 # area
+    Type`Math` Punctuation`::` Constant`PI` Operator`*` Variable`radius` Operator`**` Number`2` Comment`# area`
+ 14     end
+    Keyword`end`
+ 15   end
+    Keyword`end`
+ 16 end
+    Keyword`end`
+ 17 
+ 18 puts "done #{Shapes::Circle.new(2).area}" if __FILE__ == $0
+    Variable`puts` String`"done #{Shapes::Circle.new(2).area}"` Keyword`if` Builtin`__FILE__` Operator`==` Text`$` Number`0`
+ 19 

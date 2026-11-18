@@ -1,0 +1,61 @@
+  1 %YAML 1.2
+    Macro`%YAML 1.2`
+  2 ---
+    Keyword`---`
+  3 # A config.
+    Comment`# A config.`
+  4 name: viso
+    Property`name` Punctuation`:` String`viso`
+  5 version: 1.0
+    Property`version` Punctuation`:` Number`1.0`
+  6 enabled: true
+    Property`enabled` Punctuation`:` Builtin`true`
+  7 nothing: ~
+    Property`nothing` Punctuation`:` Builtin`~`
+  8 anchors:
+    Property`anchors` Punctuation`:`
+  9   base: &base
+    Property`base` Punctuation`:` Label`&base`
+ 10     timeout: 30
+    Property`timeout` Punctuation`:` Number`30`
+ 11   derived:
+    Property`derived` Punctuation`:`
+ 12     <<: *base
+    Property`<<` Punctuation`:` Label`*base`
+ 13     retries: 3
+    Property`retries` Punctuation`:` Number`3`
+ 14 list:
+    Property`list` Punctuation`:`
+ 15   - first
+    Punctuation`-` String`first`
+ 16   - "second"
+    Punctuation`-` String`"second"`
+ 17   - 'third'
+    Punctuation`-` String`'third'`
+ 18   - key: value
+    Punctuation`-` Property`key` Punctuation`:` String`value`
+ 19     other: 2
+    Property`other` Punctuation`:` Number`2`
+ 20 flow: [a, b, {c: d}]
+    Property`flow` Punctuation`:` Bracket`[` String`a` Punctuation`,` String`b` Punctuation`,` Bracket`{` Property`c` Punctuation`:` String`d` Bracket`}]`
+ 21 tagged: !!str 123
+    Property`tagged` Punctuation`:` Type`!!str` Number`123`
+ 22 block: |
+    Property`block` Punctuation`:` Operator`|`
+ 23   literal text
+    String`literal text`
+ 24   keeps: its colons
+    String`keeps: its colons`
+ 25 folded: >-
+    Property`folded` Punctuation`:` Operator`>-`
+ 26   folded text
+    String`folded text`
+ 27 after: done # trailing comment
+    Property`after` Punctuation`:` String`done` Comment`# trailing comment`
+ 28 quoted: "runs
+    Property`quoted` Punctuation`:` String`"runs`
+ 29   on"
+    String`on"`
+ 30 ...
+    Keyword`...`
+ 31 

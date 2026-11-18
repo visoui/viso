@@ -1,0 +1,44 @@
+  1 #include <stdio.h>
+    Macro`#include` String`<stdio.h>`
+  2 #include "local.h"
+    Macro`#include` String`"local.h"`
+  3 #define MAX(a, b) ((a) > (b) ? (a) : (b))
+    Macro`#define` Function`MAX` Bracket`(` Variable`a` Punctuation`,` Variable`b` Bracket`)` Bracket`((` Variable`a` Bracket`)` Operator`>` Bracket`(` Variable`b` Bracket`)` Operator`?` Bracket`(` Variable`a` Bracket`)` Punctuation`:` Bracket`(` Variable`b` Bracket`))`
+  4 
+  5 /** Documented. */
+    DocComment`/** Documented. */`
+  6 typedef struct Node {
+    Keyword`typedef` Keyword`struct` Type`Node` Bracket`{`
+  7     int value;
+    Type`int` Variable`value` Punctuation`;`
+  8     struct Node *next;
+    Keyword`struct` Type`Node` Operator`*` Variable`next` Punctuation`;`
+  9 } Node;
+    Bracket`}` Type`Node` Punctuation`;`
+ 10 
+ 11 static const char *name = "c\tstring";
+    Keyword`static` Keyword`const` Type`char` Operator`*` Variable`name` Operator`=` String`"c` Escape`\t` String`string"` Punctuation`;`
+ 12 
+ 13 int main(int argc, char **argv) {
+    Type`int` Function`main` Bracket`(` Type`int` Variable`argc` Punctuation`,` Type`char` Operator`**` Variable`argv` Bracket`)` Bracket`{`
+ 14     unsigned long n = 42UL;
+    Type`unsigned` Type`long` Variable`n` Operator`=` Number`42UL` Punctuation`;`
+ 15     double d = 3.14e-2;
+    Type`double` Variable`d` Operator`=` Number`3.14e-2` Punctuation`;`
+ 16     char c = 'a';
+    Type`char` Variable`c` Operator`=` Char`'a'` Punctuation`;`
+ 17     /* a block
+    Comment`/* a block`
+ 18        comment */
+    Comment`comment */`
+ 19     if (argc > 1 && argv[1] != NULL) {
+    Keyword`if` Bracket`(` Variable`argc` Operator`>` Number`1` Operator`&&` Variable`argv` Bracket`[` Number`1` Bracket`]` Operator`!=` Builtin`NULL` Bracket`)` Bracket`{`
+ 20         printf("%s %d\n", name, MAX(1, 2));
+    Function`printf` Bracket`(` String`"%s %d` Escape`\n` String`"` Punctuation`,` Variable`name` Punctuation`,` Function`MAX` Bracket`(` Number`1` Punctuation`,` Number`2` Bracket`))` Punctuation`;`
+ 21     }
+    Bracket`}`
+ 22     return 0; // done
+    Keyword`return` Number`0` Punctuation`;` Comment`// done`
+ 23 }
+    Bracket`}`
+ 24 

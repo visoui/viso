@@ -1,0 +1,38 @@
+  1 #include <metal_stdlib>
+    Macro`#include` String`<metal_stdlib>`
+  2 using namespace metal;
+    Keyword`using` Keyword`namespace` Variable`metal` Punctuation`;`
+  3 
+  4 struct VertexOut {
+    Keyword`struct` Type`VertexOut` Bracket`{`
+  5     float4 position [[position]];
+    Type`float4` Variable`position` Attribute`[[position]]` Punctuation`;`
+  6     float2 uv;
+    Type`float2` Variable`uv` Punctuation`;`
+  7 };
+    Bracket`}` Punctuation`;`
+  8 
+  9 vertex VertexOut vertex_main(uint vid [[vertex_id]],
+    Keyword`vertex` Type`VertexOut` Function`vertex_main` Bracket`(` Type`uint` Variable`vid` Attribute`[[vertex_id]]` Punctuation`,`
+ 10                              constant float2 *verts [[buffer(0)]]) {
+    Keyword`constant` Type`float2` Operator`*` Variable`verts` Attribute`[[buffer(0)]]` Bracket`)` Bracket`{`
+ 11     VertexOut out;
+    Type`VertexOut` Variable`out` Punctuation`;`
+ 12     out.position = float4(verts[vid], 0.0, 1.0);
+    Variable`out` Punctuation`.` Property`position` Operator`=` Type`float4` Bracket`(` Variable`verts` Bracket`[` Variable`vid` Bracket`]` Punctuation`,` Number`0.0` Punctuation`,` Number`1.0` Bracket`)` Punctuation`;`
+ 13     return out;
+    Keyword`return` Variable`out` Punctuation`;`
+ 14 }
+    Bracket`}`
+ 15 
+ 16 fragment half4 fragment_main(VertexOut in [[stage_in]],
+    Keyword`fragment` Type`half4` Function`fragment_main` Bracket`(` Type`VertexOut` Variable`in` Attribute`[[stage_in]]` Punctuation`,`
+ 17                              texture2d<half> tex [[texture(0)]]) {
+    Type`texture2d` Operator`<` Type`half` Operator`>` Variable`tex` Attribute`[[texture(0)]]` Bracket`)` Bracket`{`
+ 18     constexpr sampler s(filter::linear);
+    Keyword`constexpr` Type`sampler` Function`s` Bracket`(` Namespace`filter` Punctuation`::` Variable`linear` Bracket`)` Punctuation`;`
+ 19     return tex.sample(s, in.uv);
+    Keyword`return` Variable`tex` Punctuation`.` Function`sample` Bracket`(` Variable`s` Punctuation`,` Variable`in` Punctuation`.` Property`uv` Bracket`)` Punctuation`;`
+ 20 }
+    Bracket`}`
+ 21 

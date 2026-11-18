@@ -1,0 +1,24 @@
+/* Styles. */
+@import url("base.css");
+
+:root {
+  --accent: #ff6600;
+}
+
+body, html > .container #main:hover::before {
+  margin: 0 auto;
+  font: 12px/1.5 "Helvetica Neue", sans-serif;
+  color: var(--accent) !important;
+  width: calc(100% - 2rem);
+}
+
+@media screen and (max-width: 600px) {
+  .nav a[href^="http"] {
+    display: none;
+  }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

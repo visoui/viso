@@ -1,0 +1,33 @@
+  1 -- A module.
+    Comment`-- A module.`
+  2 local M = {}
+    Keyword`local` Variable`M` Operator`=` Bracket`{}`
+  3 
+  4 --[[ A block
+    Comment`--[[ A block`
+  5 comment ]]
+    Comment`comment ]]`
+  6 function M.greet(name)
+    Keyword`function` Function`M` Punctuation`.` Function`greet` Bracket`(` Variable`name` Bracket`)`
+  7   local msg = "hello " .. name
+    Keyword`local` Variable`msg` Operator`=` String`"hello "` Punctuation`..` Variable`name`
+  8   if name == nil then
+    Keyword`if` Variable`name` Operator`==` Builtin`nil` Keyword`then`
+  9     return 'nobody'
+    Keyword`return` String`'nobody'`
+ 10   end
+    Keyword`end`
+ 11   for i = 1, 10 do
+    Keyword`for` Variable`i` Operator`=` Number`1` Punctuation`,` Number`10` Keyword`do`
+ 12     print(i, msg, true)
+    Function`print` Bracket`(` Variable`i` Punctuation`,` Variable`msg` Punctuation`,` Builtin`true` Bracket`)`
+ 13   end
+    Keyword`end`
+ 14   return msg
+    Keyword`return` Variable`msg`
+ 15 end
+    Keyword`end`
+ 16 
+ 17 return M
+    Keyword`return` Variable`M`
+ 18 

@@ -1,0 +1,32 @@
+  1 const std = @import("std");
+    Keyword`const` Variable`std` Operator`=` Attribute`@import` Bracket`(` String`"std"` Bracket`)` Punctuation`;`
+  2 
+  3 /// Adds.
+    DocComment`/// Adds.`
+  4 pub fn add(a: i32, b: i32) i32 {
+    Keyword`pub` Keyword`fn` Function`add` Bracket`(` Variable`a` Punctuation`:` Type`i32` Punctuation`,` Variable`b` Punctuation`:` Type`i32` Bracket`)` Type`i32` Bracket`{`
+  5     return a + b;
+    Keyword`return` Variable`a` Operator`+` Variable`b` Punctuation`;`
+  6 }
+    Bracket`}`
+  7 
+  8 pub fn main() !void {
+    Keyword`pub` Keyword`fn` Function`main` Bracket`()` Operator`!` Type`void` Bracket`{`
+  9     const stdout = std.io.getStdOut().writer();
+    Keyword`const` Variable`stdout` Operator`=` Variable`std` Punctuation`.` Property`io` Punctuation`.` Function`getStdOut` Bracket`()` Punctuation`.` Function`writer` Bracket`()` Punctuation`;`
+ 10     var x: u8 = 'z';
+    Keyword`var` Variable`x` Punctuation`:` Type`u8` Operator`=` Char`'z'` Punctuation`;`
+ 11     try stdout.print("{d}\n", .{add(1, 2)});
+    Keyword`try` Variable`stdout` Punctuation`.` Function`print` Bracket`(` String`"{d}` Escape`\n` String`"` Punctuation`,` Punctuation`.` Bracket`{` Function`add` Bracket`(` Number`1` Punctuation`,` Number`2` Bracket`)})` Punctuation`;`
+ 12     x += 1;
+    Variable`x` Operator`+=` Number`1` Punctuation`;`
+ 13 }
+    Bracket`}`
+ 14 
+ 15 test "add" {
+    Keyword`test` String`"add"` Bracket`{`
+ 16     try std.testing.expect(add(1, 2) == 3);
+    Keyword`try` Variable`std` Punctuation`.` Property`testing` Punctuation`.` Function`expect` Bracket`(` Function`add` Bracket`(` Number`1` Punctuation`,` Number`2` Bracket`)` Operator`==` Number`3` Bracket`)` Punctuation`;`
+ 17 }
+    Bracket`}`
+ 18 

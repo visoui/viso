@@ -1,0 +1,47 @@
+  1 package main
+    Keyword`package` Variable`main`
+  2 
+  3 import (
+    Keyword`import` Bracket`(`
+  4 	"fmt"
+    String`"fmt"`
+  5 	"strings"
+    String`"strings"`
+  6 )
+    Bracket`)`
+  7 
+  8 // Point is a point.
+    Comment`// Point is a point.`
+  9 type Point struct {
+    Keyword`type` Type`Point` Keyword`struct` Bracket`{`
+ 10 	X, Y int
+    Variable`X` Punctuation`,` Variable`Y` Type`int`
+ 11 }
+    Bracket`}`
+ 12 
+ 13 func (p *Point) String() string {
+    Keyword`func` Bracket`(` Variable`p` Operator`*` Variable`Point` Bracket`)` Function`String` Bracket`()` Type`string` Bracket`{`
+ 14 	return fmt.Sprintf("(%d, %d)", p.X, p.Y)
+    Keyword`return` Variable`fmt` Punctuation`.` Function`Sprintf` Bracket`(` String`"(%d, %d)"` Punctuation`,` Variable`p` Punctuation`.` Property`X` Punctuation`,` Variable`p` Punctuation`.` Property`Y` Bracket`)`
+ 15 }
+    Bracket`}`
+ 16 
+ 17 func main() {
+    Keyword`func` Function`main` Bracket`()` Bracket`{`
+ 18 	raw := `raw
+    Variable`raw` Punctuation`:` Operator`=` String``raw`
+ 19 multi-line`
+    String`multi-line``
+ 20 	r := 'x'
+    Variable`r` Punctuation`:` Operator`=` Char`'x'`
+ 21 	var n uint64 = 0xff
+    Keyword`var` Variable`n` Type`uint64` Operator`=` Number`0xff`
+ 22 	ch := make(chan int, 10)
+    Variable`ch` Punctuation`:` Operator`=` Function`make` Bracket`(` Keyword`chan` Type`int` Punctuation`,` Number`10` Bracket`)`
+ 23 	go func() { ch <- 1 }()
+    Keyword`go` Keyword`func` Bracket`()` Bracket`{` Variable`ch` Operator`<-` Number`1` Bracket`}()`
+ 24 	fmt.Println(strings.ToUpper(raw), r, n, nil, true)
+    Variable`fmt` Punctuation`.` Function`Println` Bracket`(` Variable`strings` Punctuation`.` Function`ToUpper` Bracket`(` Variable`raw` Bracket`)` Punctuation`,` Variable`r` Punctuation`,` Variable`n` Punctuation`,` Builtin`nil` Punctuation`,` Builtin`true` Bracket`)`
+ 25 }
+    Bracket`}`
+ 26 

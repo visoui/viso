@@ -1,0 +1,31 @@
+  1 struct VertexOut {
+    Keyword`struct` Type`VertexOut` Bracket`{`
+  2     @builtin(position) pos: vec4<f32>,
+    Attribute`@builtin` Bracket`(` Variable`position` Bracket`)` Variable`pos` Punctuation`:` Type`vec4` Operator`<` Type`f32` Operator`>` Punctuation`,`
+  3     @location(0) uv: vec2f,
+    Attribute`@location` Bracket`(` Number`0` Bracket`)` Variable`uv` Punctuation`:` Type`vec2f` Punctuation`,`
+  4 };
+    Bracket`}` Punctuation`;`
+  5 
+  6 @group(0) @binding(0) var<uniform> scale: f32;
+    Attribute`@group` Bracket`(` Number`0` Bracket`)` Attribute`@binding` Bracket`(` Number`0` Bracket`)` Keyword`var` Operator`<` Keyword`uniform` Operator`>` Variable`scale` Punctuation`:` Type`f32` Punctuation`;`
+  7 @group(0) @binding(1) var tex: texture_2d<f32>;
+    Attribute`@group` Bracket`(` Number`0` Bracket`)` Attribute`@binding` Bracket`(` Number`1` Bracket`)` Keyword`var` Variable`tex` Punctuation`:` Type`texture_2d` Operator`<` Type`f32` Operator`>` Punctuation`;`
+  8 
+  9 /* outer /* nested */ */
+    Comment`/* outer /* nested */ */`
+ 10 @vertex
+    Attribute`@vertex`
+ 11 fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
+    Keyword`fn` Function`vs_main` Bracket`(` Attribute`@builtin` Bracket`(` Variable`vertex_index` Bracket`)` Variable`i` Punctuation`:` Type`u32` Bracket`)` Operator`->` Type`VertexOut` Bracket`{`
+ 12     var out: VertexOut;
+    Keyword`var` Variable`out` Punctuation`:` Type`VertexOut` Punctuation`;`
+ 13     let x = f32(i32(i) - 1) * scale;
+    Keyword`let` Variable`x` Operator`=` Type`f32` Bracket`(` Type`i32` Bracket`(` Variable`i` Bracket`)` Operator`-` Number`1` Bracket`)` Operator`*` Variable`scale` Punctuation`;`
+ 14     out.pos = vec4<f32>(x, 0.0, 0.0, 1.0);
+    Variable`out` Punctuation`.` Property`pos` Operator`=` Type`vec4` Operator`<` Type`f32` Operator`>` Bracket`(` Variable`x` Punctuation`,` Number`0.0` Punctuation`,` Number`0.0` Punctuation`,` Number`1.0` Bracket`)` Punctuation`;`
+ 15     return out;
+    Keyword`return` Variable`out` Punctuation`;`
+ 16 }
+    Bracket`}`
+ 17 

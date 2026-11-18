@@ -1,0 +1,45 @@
+  1 import Foundation
+    Keyword`import` Type`Foundation`
+  2 
+  3 /// A shape.
+    DocComment`/// A shape.`
+  4 protocol Shape {
+    Keyword`protocol` Type`Shape` Bracket`{`
+  5     var area: Double { get }
+    Keyword`var` Variable`area` Punctuation`:` Type`Double` Bracket`{` Keyword`get` Bracket`}`
+  6 }
+    Bracket`}`
+  7 
+  8 @MainActor
+    Attribute`@MainActor`
+  9 struct Circle: Shape {
+    Keyword`struct` Type`Circle` Punctuation`:` Type`Shape` Bracket`{`
+ 10     let radius: Double
+    Keyword`let` Variable`radius` Punctuation`:` Type`Double`
+ 11     var area: Double { .pi * radius * radius }
+    Keyword`var` Variable`area` Punctuation`:` Type`Double` Bracket`{` Punctuation`.` Property`pi` Operator`*` Variable`radius` Operator`*` Variable`radius` Bracket`}`
+ 12 
+ 13     func describe() -> String {
+    Keyword`func` Function`describe` Bracket`()` Operator`->` Type`String` Bracket`{`
+ 14         #if DEBUG
+    Macro`#if` Constant`DEBUG`
+ 15         let multi = """
+    Keyword`let` Variable`multi` Operator`=` String`"""`
+ 16         radius \(radius)
+    String`radius` Escape`\(` Variable`radius` Escape`)`
+ 17         """
+    String`"""`
+ 18         #endif
+    Macro`#endif`
+ 19         return "circle of \(radius) and \("nested")"
+    Keyword`return` String`"circle of` Escape`\(` Variable`radius` Escape`)` String`and` Escape`\(` String`"nested"` Escape`)` String`"`
+ 20     }
+    Bracket`}`
+ 21 }
+    Bracket`}`
+ 22 
+ 23 /* outer /* inner */ outer */
+    Comment`/* outer /* inner */ outer */`
+ 24 let shapes: [any Shape] = [Circle(radius: 2.0)]
+    Keyword`let` Variable`shapes` Punctuation`:` Bracket`[` Keyword`any` Type`Shape` Bracket`]` Operator`=` Bracket`[` Type`Circle` Bracket`(` Variable`radius` Punctuation`:` Number`2.0` Bracket`)]`
+ 25 

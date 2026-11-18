@@ -1,0 +1,71 @@
+  1 //! Module docs.
+    DocComment`//! Module docs.`
+  2 use std::collections::HashMap;
+    Keyword`use` Namespace`std` Punctuation`::` Namespace`collections` Punctuation`::` Type`HashMap` Punctuation`;`
+  3 
+  4 /// A point.
+    DocComment`/// A point.`
+  5 #[derive(Debug, Clone)]
+    Attribute`#[derive(Debug, Clone)]`
+  6 pub struct Point<'a, T: Copy> {
+    Keyword`pub` Keyword`struct` Type`Point` Operator`<` Label`'a` Punctuation`,` Type`T` Punctuation`:` Type`Copy` Operator`>` Bracket`{`
+  7     pub x: f32,
+    Keyword`pub` Variable`x` Punctuation`:` Type`f32` Punctuation`,`
+  8     name: &'a str,
+    Variable`name` Punctuation`:` Operator`&` Label`'a` Type`str` Punctuation`,`
+  9     data: Vec<T>,
+    Variable`data` Punctuation`:` Type`Vec` Operator`<` Type`T` Operator`>` Punctuation`,`
+ 10 }
+    Bracket`}`
+ 11 
+ 12 impl<'a, T: Copy> Point<'a, T> {
+    Keyword`impl` Operator`<` Label`'a` Punctuation`,` Type`T` Punctuation`:` Type`Copy` Operator`>` Type`Point` Operator`<` Label`'a` Punctuation`,` Type`T` Operator`>` Bracket`{`
+ 13     pub const ORIGIN: u32 = 0x1F_u32;
+    Keyword`pub` Keyword`const` Constant`ORIGIN` Punctuation`:` Type`u32` Operator`=` Number`0x1F_u32` Punctuation`;`
+ 14 
+ 15     fn len(&self) -> usize {
+    Keyword`fn` Function`len` Bracket`(` Operator`&` Builtin`self` Bracket`)` Operator`->` Type`usize` Bracket`{`
+ 16         let s = "tab\t and \u{1F600} quote \" done";
+    Keyword`let` Variable`s` Operator`=` String`"tab` Escape`\t` String`and` Escape`\u{1F600}` String`quote` Escape`\"` String`done"` Punctuation`;`
+ 17         let r = r#"raw "string""#;
+    Keyword`let` Variable`r` Operator`=` String`r#"raw "string""#` Punctuation`;`
+ 18         let b = b'x';
+    Keyword`let` Variable`b` Operator`=` Char`b'x'` Punctuation`;`
+ 19         let c = '\n';
+    Keyword`let` Variable`c` Operator`=` Char`'` Escape`\n` Char`'` Punctuation`;`
+ 20         /* block /* nested */ still */
+    Comment`/* block /* nested */ still */`
+ 21         println!("{} {}", s, self.x);
+    Macro`println!` Bracket`(` String`"{} {}"` Punctuation`,` Variable`s` Punctuation`,` Builtin`self` Punctuation`.` Property`x` Bracket`)` Punctuation`;`
+ 22         'outer: loop {
+    Label`'outer` Punctuation`:` Keyword`loop` Bracket`{`
+ 23             break 'outer;
+    Keyword`break` Label`'outer` Punctuation`;`
+ 24         }
+    Bracket`}`
+ 25         self.data.len() + 1.5e3 as usize + 1_000
+    Builtin`self` Punctuation`.` Property`data` Punctuation`.` Function`len` Bracket`()` Operator`+` Number`1.5e3` Keyword`as` Type`usize` Operator`+` Number`1_000`
+ 26     }
+    Bracket`}`
+ 27 }
+    Bracket`}`
+ 28 
+ 29 fn main() {
+    Keyword`fn` Function`main` Bracket`()` Bracket`{`
+ 30     let m: HashMap<String, i32> = HashMap::new();
+    Keyword`let` Variable`m` Punctuation`:` Type`HashMap` Operator`<` Type`String` Punctuation`,` Type`i32` Operator`>` Operator`=` Type`HashMap` Punctuation`::` Function`new` Bracket`()` Punctuation`;`
+ 31     let multi = "first line
+    Keyword`let` Variable`multi` Operator`=` String`"first line`
+ 32 second line";
+    String`second line"` Punctuation`;`
+ 33     let raw = r##"
+    Keyword`let` Variable`raw` Operator`=` String`r##"`
+ 34 spans "#" lines
+    String`spans "#" lines`
+ 35 "##;
+    String`"##` Punctuation`;`
+ 36     std::process::exit(match m.get("k") { Some(v) => *v, None => 0 });
+    Namespace`std` Punctuation`::` Namespace`process` Punctuation`::` Function`exit` Bracket`(` Keyword`match` Variable`m` Punctuation`.` Function`get` Bracket`(` String`"k"` Bracket`)` Bracket`{` Type`Some` Bracket`(` Variable`v` Bracket`)` Operator`=>` Operator`*` Variable`v` Punctuation`,` Type`None` Operator`=>` Number`0` Bracket`})` Punctuation`;`
+ 37 }
+    Bracket`}`
+ 38 

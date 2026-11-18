@@ -1,0 +1,23 @@
+  1 diff --git a/src/lib.rs b/src/lib.rs
+    Keyword`diff --git a/src/lib.rs b/src/lib.rs`
+  2 index 1234567..89abcde 100644
+    Keyword`index 1234567..89abcde 100644`
+  3 --- a/src/lib.rs
+    Heading`--- a/src/lib.rs`
+  4 +++ b/src/lib.rs
+    Heading`+++ b/src/lib.rs`
+  5 @@ -1,4 +1,5 @@ fn main
+    Attribute`@@ -1,4 +1,5 @@` Text`fn main`
+  6  unchanged line
+    Text`unchanged line`
+  7 -removed line
+    Deleted`-removed line`
+  8 +added line
+    Inserted`+added line`
+  9 +another added
+    Inserted`+another added`
+ 10  context
+    Text`context`
+ 11 \ No newline at end of file
+    Comment`\ No newline at end of file`
+ 12 

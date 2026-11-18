@@ -123,6 +123,13 @@ impl Theme {
         set(TokenKind::Attribute, TokenLook::color(hex(0x4ec9b0)));
         set(TokenKind::Label, TokenLook::color(hex(0xc8c8c8)).italic());
         set(TokenKind::Invalid, TokenLook::color(hex(0xf44747)));
+        set(TokenKind::Tag, TokenLook::color(hex(0x569cd6)));
+        set(TokenKind::Heading, TokenLook::color(hex(0x569cd6)).bold());
+        set(TokenKind::Emphasis, TokenLook::color(text).italic());
+        set(TokenKind::Strong, TokenLook::color(text).bold());
+        set(TokenKind::Link, TokenLook::color(hex(0x3794ff)));
+        set(TokenKind::Inserted, TokenLook::color(hex(0x81b88b)));
+        set(TokenKind::Deleted, TokenLook::color(hex(0xc74e39)));
         Theme {
             background: hex(0x1e1e1e),
             text,
@@ -187,6 +194,13 @@ impl Theme {
         set(TokenKind::Attribute, TokenLook::color(hex(0x267f99)));
         set(TokenKind::Label, TokenLook::color(hex(0x505050)).italic());
         set(TokenKind::Invalid, TokenLook::color(hex(0xcd3131)));
+        set(TokenKind::Tag, TokenLook::color(hex(0x800000)));
+        set(TokenKind::Heading, TokenLook::color(hex(0x0451a5)).bold());
+        set(TokenKind::Emphasis, TokenLook::color(text).italic());
+        set(TokenKind::Strong, TokenLook::color(text).bold());
+        set(TokenKind::Link, TokenLook::color(hex(0x0070c1)));
+        set(TokenKind::Inserted, TokenLook::color(hex(0x098658)));
+        set(TokenKind::Deleted, TokenLook::color(hex(0xa31515)));
         Theme {
             background: hex(0xffffff),
             text,

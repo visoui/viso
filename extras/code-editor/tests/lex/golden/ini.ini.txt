@@ -1,0 +1,18 @@
+  1 ; A comment
+    Comment`; A comment`
+  2 # another
+    Comment`# another`
+  3 [core]
+    Punctuation`[` Namespace`core` Punctuation`]`
+  4 editor = vim
+    Property`editor` Operator`=` String`vim`
+  5 autocrlf = false
+    Property`autocrlf` Operator`=` Builtin`false`
+  6 count=3
+    Property`count` Operator`=` Number`3`
+  7 
+  8 [remote "origin"]
+    Punctuation`[` Namespace`remote "origin"` Punctuation`]`
+  9 url = "https://example.com/repo.git"
+    Property`url` Operator`=` String`"https://example.com/repo.git"`
+ 10 

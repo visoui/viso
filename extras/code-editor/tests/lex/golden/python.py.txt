@@ -1,0 +1,42 @@
+  1 #!/usr/bin/env python3
+    Comment`#!/usr/bin/env python3`
+  2 """Module docstring
+    String`"""Module docstring`
+  3 over lines."""
+    String`over lines."""`
+  4 import os
+    Keyword`import` Variable`os`
+  5 from typing import List, Optional
+    Keyword`from` Variable`typing` Keyword`import` Type`List` Punctuation`,` Type`Optional`
+  6 
+  7 
+  8 @dataclass(frozen=True)
+    Attribute`@dataclass` Bracket`(` Variable`frozen` Operator`=` Builtin`True` Bracket`)`
+  9 class Point:
+    Keyword`class` Type`Point` Punctuation`:`
+ 10     x: float = 0.0
+    Variable`x` Punctuation`:` Type`float` Operator`=` Number`0.0`
+ 11     y: float = 0.0
+    Variable`y` Punctuation`:` Type`float` Operator`=` Number`0.0`
+ 12 
+ 13     def dist(self, other: "Point") -> float:
+    Keyword`def` Function`dist` Bracket`(` Builtin`self` Punctuation`,` Variable`other` Punctuation`:` String`"Point"` Bracket`)` Operator`->` Type`float` Punctuation`:`
+ 14         return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
+    Keyword`return` Bracket`((` Builtin`self` Punctuation`.` Property`x` Operator`-` Variable`other` Punctuation`.` Property`x` Bracket`)` Operator`**` Number`2` Operator`+` Bracket`(` Builtin`self` Punctuation`.` Property`y` Operator`-` Variable`other` Punctuation`.` Property`y` Bracket`)` Operator`**` Number`2` Bracket`)` Operator`**` Number`0.5`
+ 15 
+ 16 
+ 17 def main(args: List[str]) -> Optional[int]:
+    Keyword`def` Function`main` Bracket`(` Variable`args` Punctuation`:` Type`List` Bracket`[` Type`str` Bracket`])` Operator`->` Type`Optional` Bracket`[` Type`int` Bracket`]` Punctuation`:`
+ 18     name = f"hello {args[0]!r} and {{literal}}"
+    Variable`name` Operator`=` String`f"hello` Escape`{` Variable`args` Bracket`[` Number`0` Bracket`]` Operator`!` Variable`r` Escape`}` String`and` Escape`{{` String`literal` Escape`}}` String`"`
+ 19     raw = rb'\d+'
+    Variable`raw` Operator`=` String`rb'\d+'`
+ 20     MAX_COUNT = 10
+    Constant`MAX_COUNT` Operator`=` Number`10`
+ 21     if name is not None and len(args) > 1:
+    Keyword`if` Variable`name` Keyword`is` Keyword`not` Builtin`None` Keyword`and` Function`len` Bracket`(` Variable`args` Bracket`)` Operator`>` Number`1` Punctuation`:`
+ 22         print(name, raw, 1_000, 0x1F, 3.5j)
+    Function`print` Bracket`(` Variable`name` Punctuation`,` Variable`raw` Punctuation`,` Number`1_000` Punctuation`,` Number`0x1F` Punctuation`,` Number`3.5j` Bracket`)`
+ 23     return None  # comment
+    Keyword`return` Builtin`None` Comment`# comment`
+ 24 

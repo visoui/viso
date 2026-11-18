@@ -1,0 +1,36 @@
+  1 import 'dart:math';
+    Keyword`import` String`'dart:math'` Punctuation`;`
+  2 
+  3 /// A greeter.
+    DocComment`/// A greeter.`
+  4 class Greeter {
+    Keyword`class` Type`Greeter` Bracket`{`
+  5   final String name;
+    Keyword`final` Type`String` Variable`name` Punctuation`;`
+  6   const Greeter(this.name);
+    Keyword`const` Type`Greeter` Bracket`(` Builtin`this` Punctuation`.` Property`name` Bracket`)` Punctuation`;`
+  7 
+  8   @override
+    Attribute`@override`
+  9   String toString() => 'Greeter($name, ${name.length})';
+    Type`String` Function`toString` Bracket`()` Operator`=>` String`'Greeter(` Escape`$` Variable`name` String`,` Escape`${` Variable`name` Punctuation`.` Property`length` Escape`}` String`)'` Punctuation`;`
+ 10 }
+    Bracket`}`
+ 11 
+ 12 void main() async {
+    Type`void` Function`main` Bracket`()` Keyword`async` Bracket`{`
+ 13   final g = Greeter("world");
+    Keyword`final` Variable`g` Operator`=` Type`Greeter` Bracket`(` String`"world"` Bracket`)` Punctuation`;`
+ 14   var raw = r'no $interp';
+    Keyword`var` Variable`raw` Operator`=` String`r'no $interp'` Punctuation`;`
+ 15   var multi = '''
+    Keyword`var` Variable`multi` Operator`=` String`'''`
+ 16     lines
+    String`lines`
+ 17   ''';
+    String`'''` Punctuation`;`
+ 18   print(g);
+    Function`print` Bracket`(` Variable`g` Bracket`)` Punctuation`;`
+ 19 }
+    Bracket`}`
+ 20 

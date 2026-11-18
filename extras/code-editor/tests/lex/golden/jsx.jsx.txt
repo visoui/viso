@@ -1,0 +1,28 @@
+  1 import React from 'react';
+    Keyword`import` Type`React` Keyword`from` String`'react'` Punctuation`;`
+  2 
+  3 export function App({ items }) {
+    Keyword`export` Keyword`function` Function`App` Bracket`({` Variable`items` Bracket`})` Bracket`{`
+  4   const title = "List";
+    Keyword`const` Variable`title` Operator`=` String`"List"` Punctuation`;`
+  5   return (
+    Keyword`return` Bracket`(`
+  6     <div className="app" id='main'>
+    Punctuation`<` Tag`div` Property`className` Operator`=` String`"app"` Property`id` Operator`=` String`'main'` Punctuation`>`
+  7       <Header title={title} onClick={() => alert(1)} />
+    Punctuation`<` Type`Header` Property`title` Operator`=` Escape`{` Variable`title` Escape`}` Property`onClick` Operator`=` Escape`{` Bracket`()` Operator`=>` Function`alert` Bracket`(` Number`1` Bracket`)` Escape`}` Punctuation`/>`
+  8       {items.map((item) => <Item key={item.id} {...item} />)}
+    Bracket`{` Variable`items` Punctuation`.` Function`map` Bracket`((` Variable`item` Bracket`)` Operator`=>` Punctuation`<` Type`Item` Property`key` Operator`=` Escape`{` Variable`item` Punctuation`.` Property`id` Escape`}` Escape`{` Punctuation`...` Variable`item` Escape`}` Punctuation`/>` Bracket`)}`
+  9       <p>
+    Punctuation`<` Tag`p` Punctuation`>`
+ 10         text
+    Variable`text`
+ 11       </p>
+    Punctuation`</` Tag`p` Punctuation`>`
+ 12     </div>
+    Punctuation`</` Tag`div` Punctuation`>`
+ 13   );
+    Bracket`)` Punctuation`;`
+ 14 }
+    Bracket`}`
+ 15 

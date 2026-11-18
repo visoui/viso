@@ -1,0 +1,47 @@
+  1 package com.example;
+    Keyword`package` Variable`com` Punctuation`.` Property`example` Punctuation`;`
+  2 
+  3 import java.util.List;
+    Keyword`import` Variable`java` Punctuation`.` Property`util` Punctuation`.` Property`List` Punctuation`;`
+  4 
+  5 /**
+    DocComment`/**`
+  6  * Javadoc.
+    DocComment`* Javadoc.`
+  7  */
+    DocComment`*/`
+  8 @FunctionalInterface
+    Attribute`@FunctionalInterface`
+  9 public interface Shape {
+    Keyword`public` Keyword`interface` Type`Shape` Bracket`{`
+ 10     double area();
+    Type`double` Function`area` Bracket`()` Punctuation`;`
+ 11 }
+    Bracket`}`
+ 12 
+ 13 public final class Circle implements Shape {
+    Keyword`public` Keyword`final` Keyword`class` Type`Circle` Keyword`implements` Type`Shape` Bracket`{`
+ 14     private static final double PI = 3.14159d;
+    Keyword`private` Keyword`static` Keyword`final` Type`double` Constant`PI` Operator`=` Number`3.14159d` Punctuation`;`
+ 15     private final double r;
+    Keyword`private` Keyword`final` Type`double` Variable`r` Punctuation`;`
+ 16 
+ 17     @Override
+    Attribute`@Override`
+ 18     public double area() {
+    Keyword`public` Type`double` Function`area` Bracket`()` Bracket`{`
+ 19         String text = """
+    Type`String` Variable`text` Operator`=` String`"""`
+ 20             text block
+    String`text block`
+ 21             """;
+    String`"""` Punctuation`;`
+ 22         char c = '\'';
+    Type`char` Variable`c` Operator`=` Char`'` Escape`\'` Char`'` Punctuation`;`
+ 23         return PI * r * r + 0x10L;
+    Keyword`return` Constant`PI` Operator`*` Variable`r` Operator`*` Variable`r` Operator`+` Number`0x10L` Punctuation`;`
+ 24     }
+    Bracket`}`
+ 25 }
+    Bracket`}`
+ 26 
