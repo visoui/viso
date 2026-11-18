@@ -1090,6 +1090,8 @@ pub struct NodeStore {
     pub(crate) snaps: crate::snap::Snaps,
     /// Cold: the nodes that show a descendant as active.
     actives: crate::semantics::Few<NodeId>,
+    /// Cold: the nodes another node names.
+    labellers: crate::semantics::Few<NodeId>,
     /// Cold: the form controls a value is checked of.
     validities: crate::semantics::Few<crate::semantics::Validity>,
     /// Cold: the tables, rows and cells that say where they stand.
@@ -1309,6 +1311,7 @@ impl NodeStore {
         self.stickies.clear();
         self.snaps.clear();
         self.actives.clear();
+        self.labellers.clear();
         self.validities.clear();
         self.tables.clear();
         self.control_parts.clear();
@@ -3603,6 +3606,23 @@ impl NodeStore {
     /// mark `id` SEMANTICS-dirty. A stale handle is a no-op.
     pub fn set_active_descendant(&mut self, id: NodeId, active: Option<NodeId>) {
         if self.arena.is_live(id) && self.actives.set(id.index(), active) {
+            self.mark_dirty(id, DirtyClass::SEMANTICS);
+        }
+    }
+
+    /// The node whose content names node `id`, if it is still in the tree.
+    pub fn labelled_by(&self, id: NodeId) -> Option<NodeId> {
+        self.labellers
+            .get(id.index())
+            .filter(|&l| self.arena.is_live(l))
+    }
+
+    /// Name node `id` by the content of node `label` — a caption beside a
+    /// field, a heading over a region — or by none, and mark `id`
+    /// SEMANTICS-dirty. Assistive technology reads `label`'s text as `id`'s
+    /// name where `id` has no label of its own. A stale handle is a no-op.
+    pub fn set_labelled_by(&mut self, id: NodeId, label: Option<NodeId>) {
+        if self.arena.is_live(id) && self.labellers.set(id.index(), label) {
             self.mark_dirty(id, DirtyClass::SEMANTICS);
         }
     }
@@ -6660,6 +6680,7 @@ impl NodeStore {
         self.stickies.forget(i as u32);
         self.snaps.forget(i as u32);
         self.actives.forget(i as u32);
+        self.labellers.forget(i as u32);
         self.validities.forget(i as u32);
         self.tables.forget(i as u32);
         if std::mem::replace(&mut self.flags[i], NodeFlags::FRESH).has(NodeFlags::DISABLED) {
@@ -7341,6 +7362,7 @@ impl NodeStore {
             // wrote it in the flush phase.
             state: self.semantic_state(id),
             active: self.active_descendant(id),
+            labelled_by: self.labelled_by(id),
             validity: self.validity(id),
             table: self.table_facts(id),
             bounds: self.bounds(id),
@@ -7368,6 +7390,7 @@ impl NodeStore {
             disabled,
             state: None,
             active: None,
+            labelled_by: None,
             validity: crate::semantics::Validity::default(),
             table: crate::semantics::TableFacts::default(),
             bounds,
@@ -9012,6 +9035,13 @@ impl<'a> BuildCx<'a> {
     /// [`NodeStore::set_table_facts`]).
     pub fn table_facts(&mut self, handle: Handle, facts: crate::semantics::TableFacts) -> Handle {
         self.store.set_table_facts(handle.id, facts);
+        handle
+    }
+
+    /// Name the node `handle` names by the content of the node `label`
+    /// names (see [`NodeStore::set_labelled_by`]): a caption beside a field.
+    pub fn labelled_by(&mut self, handle: Handle, label: Handle) -> Handle {
+        self.store.set_labelled_by(handle.id, Some(label.id));
         handle
     }
 

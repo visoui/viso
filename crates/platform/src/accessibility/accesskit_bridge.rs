@@ -156,6 +156,9 @@ fn node_of(node: AccessNode) -> Node {
     if let Some(active) = node.active_descendant {
         out.set_active_descendant(node_id(active));
     }
+    if let Some(label) = node.labelled_by {
+        out.push_labelled_by(node_id(label));
+    }
     for action in node.actions.iter() {
         out.add_action(accesskit_action(action));
         if let Some((id, name)) = custom(action) {
@@ -304,6 +307,7 @@ mod tests {
                 .with(AccessAction::Decrement),
             active_descendant: None,
             error_message: None,
+            labelled_by: None,
             children: Vec::new(),
         }
     }
@@ -544,6 +548,18 @@ mod tests {
         });
         assert_eq!(node.role(), Role::EditableComboBox);
         assert_eq!(node.active_descendant(), Some(NodeId(9)));
+    }
+
+    #[test]
+    fn a_field_names_the_caption_that_labels_it() {
+        let node = node_of(AccessNode {
+            id: SemanticsId(4),
+            role: SemanticsRole::TextField,
+            labelled_by: Some(SemanticsId(2)),
+            ..AccessNode::default()
+        });
+        assert_eq!(node.labelled_by(), &[NodeId(2)]);
+        assert!(node_of(AccessNode::default()).labelled_by().is_empty());
     }
 
     #[test]

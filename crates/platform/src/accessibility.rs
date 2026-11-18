@@ -340,6 +340,8 @@ pub struct AccessNode {
     pub active_descendant: Option<SemanticsId>,
     /// The node whose text says why its value is refused.
     pub error_message: Option<SemanticsId>,
+    /// The node whose content names it.
+    pub labelled_by: Option<SemanticsId>,
     /// Its children in document order.
     pub children: Vec<SemanticsId>,
 }

@@ -517,6 +517,8 @@ pub enum StoreRequest {
     Text(NodeId, Box<crate::content::TextRequest>),
     /// Show a descendant of a node as its active one.
     Active(NodeId, Option<NodeId>),
+    /// Name a node by another's content, or by none.
+    LabelledBy(NodeId, Option<NodeId>),
     /// Give a node other semantics.
     Semantics(NodeId, Box<crate::semantics::Semantics>),
     /// Edit another node's text.
@@ -585,6 +587,7 @@ impl StoreRequest {
             }
             StoreRequest::Text(id, request) => store.set_text(id, *request),
             StoreRequest::Active(id, active) => store.set_active_descendant(id, active),
+            StoreRequest::LabelledBy(id, label) => store.set_labelled_by(id, label),
             StoreRequest::Semantics(id, semantics) => store.set_semantics(id, *semantics),
             StoreRequest::Edit(id, intent) => store.queue_edit(id, intent),
             StoreRequest::Bar(track, input) => store.bar_input(track, input),
@@ -1910,6 +1913,13 @@ impl<'a> EventCx<'a> {
     /// keeps the focus ([`NodeStore::set_active_descendant`]).
     pub fn set_active_descendant(&mut self, id: NodeId, active: Option<NodeId>) {
         self.store_requests.push(StoreRequest::Active(id, active));
+    }
+
+    /// Name `id` by the content of `label`, or by none
+    /// ([`NodeStore::set_labelled_by`]).
+    pub fn set_labelled_by(&mut self, id: NodeId, label: Option<NodeId>) {
+        self.store_requests
+            .push(StoreRequest::LabelledBy(id, label));
     }
 
     /// Take what the handler asked of the tree for the router to apply.

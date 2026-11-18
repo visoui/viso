@@ -707,6 +707,7 @@ impl Sync<'_> {
             actions,
             active_descendant: row.active.map(semantics_id),
             error_message: error.map(semantics_id),
+            labelled_by: row.labelled_by.map(semantics_id),
             children,
         }
     }

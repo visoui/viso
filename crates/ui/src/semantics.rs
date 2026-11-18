@@ -127,6 +127,9 @@ pub struct SemanticsNode {
     /// The descendant it shows as active while it keeps the focus itself: a
     /// combo box's highlighted option (WAI-ARIA `aria-activedescendant`).
     pub active: Option<NodeId>,
+    /// The node whose content names it, where it has no label of its own: a
+    /// caption beside a field (WAI-ARIA `aria-labelledby`).
+    pub labelled_by: Option<NodeId>,
     /// Whether it must be given a value, and whether the one it holds is
     /// refused and which node says why.
     pub validity: Validity,
@@ -339,6 +342,7 @@ mod tests {
                     disabled: false,
                     state: None,
                     active: None,
+                    labelled_by: None,
                     validity: Validity::default(),
                     table: TableFacts::default(),
                     bounds: ZERO_RECT,
@@ -357,6 +361,7 @@ mod tests {
                     disabled: false,
                     state: None,
                     active: None,
+                    labelled_by: None,
                     validity: Validity::default(),
                     table: TableFacts::default(),
                     bounds: ZERO_RECT,

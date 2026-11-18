@@ -95,6 +95,7 @@ impl<F: Component> Component for Labelled<F> {
             return;
         };
         cx.accessible_name(target, &caption.text);
+        cx.labelled_by(target, text);
         let Some(key) = caption.char() else { return };
         cx.access_key(text, key);
         let target = target.id();
@@ -104,5 +105,51 @@ impl<F: Component> Component for Labelled<F> {
                 ev.request_focus(target);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::text_input;
+    use viso_ui::{
+        BindingTable, NodeStore, SemanticProjector, StateStore, TextEdits, VirtualLists,
+    };
+
+    #[test]
+    fn a_caption_labels_the_field_it_names() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut lists = VirtualLists::new();
+        let mut text_edits = TextEdits::new();
+        let mut projectors = SemanticProjector::new();
+        let row = {
+            let mut cx = BuildCx::with_reactive(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            labelled("&Name:", text_input("Field")).build(&mut cx);
+            cx.root().expect("a row")
+        };
+        let caption = store.arena().children(row).next().expect("a caption");
+        let mut stack = vec![row];
+        let mut field = None;
+        while let Some(id) = stack.pop() {
+            if store.focusable(id) {
+                field = Some(id);
+            }
+            stack.extend(store.arena().children(id));
+        }
+        let field = field.expect("a focusable field");
+        assert_eq!(store.labelled_by(field), Some(caption));
+        let shown = store.semantics_row(field, false);
+        assert_eq!(shown.labelled_by, Some(caption));
+        assert_eq!(shown.label.as_deref(), Some("Name:"));
+        assert_eq!(store.labelled_by(caption), None);
     }
 }

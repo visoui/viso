@@ -469,6 +469,8 @@ pub(crate) fn aria_attributes(node: &AccessNode, mut set: impl FnMut(&'static st
     set("aria-errormessage", error.as_deref());
     let active = node.active_descendant.map(element_id);
     set("aria-activedescendant", active.as_deref());
+    let label = node.labelled_by.map(element_id);
+    set("aria-labelledby", label.as_deref());
     set("aria-description", node.description.as_deref());
     let secure = role == SemanticsRole::SecureField;
     set("aria-valuetext", node.value.as_deref().filter(|_| !secure));
@@ -852,9 +854,14 @@ mod tests {
                 ..SemanticsState::default()
             },
             error_message: Some(SemanticsId(7)),
+            labelled_by: Some(SemanticsId(5)),
             ..AccessNode::default()
         };
         let set = attributes(&field);
+        assert_eq!(
+            value(&set, "aria-labelledby").map(str::to_owned),
+            Some(element_id(SemanticsId(5)))
+        );
         assert_eq!(value(&set, "aria-required"), Some("true"));
         assert_eq!(value(&set, "aria-invalid"), Some("true"));
         assert_eq!(
