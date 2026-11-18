@@ -567,6 +567,24 @@ pub enum StoreRequest {
     PointerLock(NodeId, bool),
     /// Run an animation on a node.
     Animate(NodeId, LookValue, Timing),
+    /// Play a timeline under the name given out for it.
+    Timeline(crate::timeline::TimelineId, TimelineRequest),
+    /// Play, pause, turn, seek or forget a timeline.
+    TimelineControl(
+        crate::timeline::TimelineId,
+        crate::timeline::TimelineControl,
+    ),
+}
+
+/// A timeline a handler asks to play, taken once by the store.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct TimelineRequest(std::rc::Rc<std::cell::RefCell<Option<crate::timeline::Timeline>>>);
+
+impl PartialEq for TimelineRequest {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl StoreRequest {
@@ -614,6 +632,12 @@ impl StoreRequest {
             StoreRequest::Animate(id, to, timing) => {
                 store.animate(id, to, timing, None);
             }
+            StoreRequest::Timeline(id, timeline) => {
+                if let Some(timeline) = timeline.0.borrow_mut().take() {
+                    store.play_timeline_as(id, timeline);
+                }
+            }
+            StoreRequest::TimelineControl(id, control) => store.control_timeline(id, control),
         }
     }
 }
@@ -1820,6 +1844,30 @@ impl<'a> EventCx<'a> {
     pub fn animate(&mut self, id: NodeId, to: LookValue, timing: Timing) {
         self.store_requests
             .push(StoreRequest::Animate(id, to, timing));
+    }
+
+    /// Play `timeline` once the handler returns ([`NodeStore::play_timeline`]),
+    /// naming it now so the handler can keep the name.
+    pub fn play_timeline(
+        &mut self,
+        timeline: crate::timeline::Timeline,
+    ) -> crate::timeline::TimelineId {
+        let id = crate::timeline::TimelineId::fresh();
+        let request = TimelineRequest(std::rc::Rc::new(std::cell::RefCell::new(Some(timeline))));
+        self.store_requests
+            .push(StoreRequest::Timeline(id, request));
+        id
+    }
+
+    /// Play, pause, turn, seek or forget timeline `id` once the handler
+    /// returns ([`NodeStore::control_timeline`]).
+    pub fn control_timeline(
+        &mut self,
+        id: crate::timeline::TimelineId,
+        control: crate::timeline::TimelineControl,
+    ) {
+        self.store_requests
+            .push(StoreRequest::TimelineControl(id, control));
     }
 
     /// Arm a one-shot timer on `node` that fires `on_fire` once, `delay` after

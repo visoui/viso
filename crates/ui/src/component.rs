@@ -910,6 +910,8 @@ pub struct NodeStore {
     /// property, and the ones ended since the last delivery.
     pub(crate) animations: Vec<NodeAnimation>,
     animation_ends: Vec<EndedAnimation>,
+    /// Cold: the timelines it plays.
+    pub(crate) timelines: crate::timeline::Timelines,
     /// The last [`AnimationId`] given out.
     last_animation: u64,
     /// Whether motion is reduced: what moves on a reducible timing lands at
@@ -1253,6 +1255,7 @@ impl NodeStore {
         self.transitions.clear();
         self.animations.clear();
         self.animation_ends.clear();
+        self.timelines.clear();
         self.timer_requests.clear();
         self.window_opens.clear();
         self.window_closes.clear();
@@ -4544,6 +4547,9 @@ impl NodeStore {
     /// replaces is retired for the facade to release
     /// ([`AssetTable::take_retired_models`]); `model` comes back when the
     /// table has moved past `revision`.
+    // The model comes back whole, once, on a cold path: boxing it would
+    // cost every attach an allocation.
+    #[allow(clippy::result_large_err)]
     pub fn attach_model(
         &mut self,
         resource: ResourceId,
@@ -5414,7 +5420,7 @@ impl NodeStore {
         }
     }
 
-    fn write_look(&mut self, id: NodeId, value: LookValue) {
+    pub(crate) fn write_look(&mut self, id: NodeId, value: LookValue) {
         match value {
             LookValue::Fill(fill) => self.write_fill(id, fill),
             LookValue::Opacity(opacity) => self.write_opacity(id, opacity),
@@ -5618,6 +5624,7 @@ impl NodeStore {
                 self.end_animation(ended, true);
             }
         }
+        self.reduce_timelines();
         let glides: Vec<(NodeId, Vec2)> = self
             .motions
             .glides
@@ -5655,6 +5662,7 @@ impl NodeStore {
             || !self.animations.is_empty()
             || self.ring.appearing()
             || !self.animation_ends.is_empty()
+            || self.timelines_busy()
     }
 
     /// Advances every moving look property by `delta`, writing the value each
@@ -5693,6 +5701,7 @@ impl NodeStore {
                 self.show_look(node, value);
             }
         }
+        self.tick_timelines(delta);
     }
 
     /// Runs an animation on node `id`: the value it presents of the property
@@ -9638,7 +9647,7 @@ impl NodeStore {
     }
 
     /// [`theme_color`](Self::theme_color) on the color a look value moves.
-    fn theme_look(&mut self, id: NodeId, value: &mut LookValue) {
+    pub(crate) fn theme_look(&mut self, id: NodeId, value: &mut LookValue) {
         let i = self.arena.slot(id);
         match value {
             LookValue::Fill(fill) => self.theme_color(i, ColorSlot::Fill, fill),

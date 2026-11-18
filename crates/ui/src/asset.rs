@@ -754,6 +754,9 @@ impl AssetTable {
     /// of the geometry and images it was uploaded from; the model it
     /// replaces is retired. `Err` gives `model` back when the table has moved
     /// past `revision`.
+    // The model comes back whole, once, on a cold path: boxing it would
+    // cost every attach an allocation.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn attach_model(
         &mut self,
         id: ResourceId,

@@ -107,6 +107,7 @@ pub mod text_shadow;
 pub mod text_style;
 pub mod text_warp;
 pub mod theme;
+pub mod timeline;
 pub mod timer;
 pub mod transform;
 pub mod typed_state;
@@ -139,6 +140,9 @@ pub use animation::{
 pub use theme::{
     ColorToken, EasingToken, ElevationScale, ElevationToken, LengthToken, MotionScale, MotionToken,
     Palette, RadiusScale, SpacingScale, Theme, TypographyScale, fade,
+};
+pub use timeline::{
+    StaggerFrom, Timeline, TimelineControl, TimelineEnd, TimelineEndHandler, TimelineId,
 };
 // The frame clock's time point (wasm-safe), named by timers and deadlines.
 pub use anchored::{AnchorAlign, AnchorPlacement, Anchoring, Side};

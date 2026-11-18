@@ -200,6 +200,7 @@ pub fn deliver_notices(
 ) -> u32 {
     let mut delivered = 0;
     if store.is_transitioning() {
+        store.deliver_timeline_ends(states);
         for (node, end, on_end) in store.take_animation_ends() {
             if let Some(on_end) = on_end {
                 on_end(&end, states);

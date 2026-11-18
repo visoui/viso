@@ -455,6 +455,21 @@ impl TrackRun {
         (self.sample(p), false)
     }
 
+    /// The value it shows `time` into a timeline: before its delay its first
+    /// stop when that stop is at the start of a cycle (else the value it
+    /// started from), past its end its last stop.
+    pub(crate) fn at_filled(&self, time: Duration) -> LookValue {
+        if time < self.delay {
+            let first = self.stops[0];
+            return if first.at == 0.0 {
+                first.value
+            } else {
+                self.start
+            };
+        }
+        self.at_time(time).0
+    }
+
     /// Its last stop's value.
     fn target(&self) -> LookValue {
         self.stops[self.stops.len() - 1].value
