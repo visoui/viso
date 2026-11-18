@@ -142,6 +142,7 @@ impl Renderer {
             return self.splice_rewrites(backend, primitives, changed);
         }
         self.scene.ingest_stats.dirty_primitives = 0;
+        self.begin_leaf_lowering(backend, false);
         let mut slots = std::mem::take(&mut self.edit_slots);
         slots.clear();
         // The segment the last cover grown was in.
@@ -250,6 +251,7 @@ impl Renderer {
             bytes += b;
             at = end;
         }
+        self.finish_leaf_lowering();
         self.uploaded_ranges = writes;
         self.gpu_upload_bytes = bytes;
         self.edits = edits;
@@ -720,7 +722,7 @@ impl Renderer {
     ) -> (usize, usize) {
         macro_rules! write {
             ($pool:ident, $scratch:ident) => {{
-                let writes = self.$pool.write_slots(backend, &self.$scratch, ranges);
+                let writes = self.$pool.write_slots(backend, &mut self.$scratch, ranges);
                 (writes, self.$pool.last_upload_bytes())
             }};
         }
@@ -765,16 +767,22 @@ mod tests {
     /// Uploads `before`, then brings one renderer to `after` by patching
     /// `changed` and another by uploading `after` whole; both must agree.
     #[track_caller]
+    /// The patched renderer lowers its instances in place, and then uploads
+    /// them; the one returned uploads.
     fn agree(before: &[Primitive], after: &[Primitive], changed: &[u32]) -> (Gpu, Gpu) {
-        let mut patched = Gpu::new();
-        let mut whole = Gpu::new();
-        patched.upload(before);
-        whole.upload(before);
-        assert!(patched.patch(after, changed), "a patch");
-        patched.r.refresh_keys();
-        whole.upload(after);
-        same_state(&patched.r, &whole.r);
-        (patched, whole)
+        let mut pair = None;
+        for mapped in [true, false] {
+            let mut patched = if mapped { Gpu::mapped() } else { Gpu::new() };
+            let mut whole = Gpu::new();
+            patched.upload(before);
+            whole.upload(before);
+            assert!(patched.patch(after, changed), "a patch");
+            patched.r.refresh_keys();
+            whole.upload(after);
+            same_state(&patched.r, &whole.r);
+            pair = Some((patched, whole));
+        }
+        pair.unwrap()
     }
 
     #[test]

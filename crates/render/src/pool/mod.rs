@@ -14,10 +14,19 @@
 //! back only the changed runs — so an unchanged frame performs zero uploads and
 //! a one-slot change performs one minimal upload.
 //!
+//! Where the backend maps its buffers ([`mapped_buffer`]), a leaf family's
+//! [`FamilyPool`] skips the shadow and the upload: the renderer lowers into a
+//! [`LoweredArray`] that lies in a buffer of a small ring no frame in flight
+//! reads, and the slots a frame did not rewrite are brought over from the
+//! buffer shown before it.
+//!
 //! [`write_buffer`]: viso_gpu::GpuBackend::write_buffer
+//! [`mapped_buffer`]: viso_gpu::GpuBackend::mapped_buffer
 
 mod coalescer;
 mod instance_pool;
+mod lowered;
 
 pub use coalescer::{GAP_THRESHOLD, Range, Runs, coalesce};
 pub use instance_pool::{InstancePool, SHRINK_AFTER, SHRINK_FLOOR};
+pub use lowered::{FamilyPool, LoweredArray};

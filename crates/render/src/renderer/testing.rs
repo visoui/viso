@@ -26,7 +26,18 @@ pub(super) struct Gpu {
 
 impl Gpu {
     pub(super) fn new() -> Gpu {
+        Gpu::with(false)
+    }
+
+    /// A renderer whose leaf families lower straight into the buffers the
+    /// device reads, as on a backend that maps them.
+    pub(super) fn mapped() -> Gpu {
+        Gpu::with(true)
+    }
+
+    fn with(mapped: bool) -> Gpu {
         let mut gpu = CpuRaster::new();
+        gpu.map_buffers(mapped);
         let surface = gpu.create_surface(RawWindowHandle::Headless, SIZE as u32, SIZE as u32);
         let format = gpu.surface_format(surface);
         let mut r = Renderer::new(&mut gpu, format);
@@ -275,6 +286,11 @@ fn lowered(r: &Renderer, i: usize) -> Option<Vec<u8>> {
         _ => return Some(pod_bytes(&r.image_scratch[at..at + 1]).to_vec()),
     };
     Some(instances(r, kind, at..at + 1))
+}
+
+/// Whether `r`'s leaf families lower in place, the quads telling.
+pub(super) fn maps(r: &Renderer) -> bool {
+    r.quad_pool.maps()
 }
 
 /// Requires each leaf family's device buffer to hold what its scratch does.

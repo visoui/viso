@@ -208,7 +208,7 @@ impl Renderer {
                 {
                     return None;
                 }
-                let q = self.image_pool.shadow().get(seg.start as usize)?;
+                let q = self.image_scratch.get(seg.start as usize)?;
                 let whole = q.rect_pos == [0.0; 2]
                     && q.rect_size == viewport
                     && q.color == [1.0; 4]

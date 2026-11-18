@@ -491,11 +491,25 @@ pub trait GpuBackend {
     }
 
     /// Whether work the GPU has not finished, or not yet been handed, reads
-    /// buffer `id`: what an imported buffer's memory must wait for before it
-    /// changes. A backend that imports no host memory may answer `false`.
+    /// buffer `id`: what an imported buffer's memory, or a mapped buffer's
+    /// bytes, must wait for before they change. A backend that imports no
+    /// host memory and maps no buffer may answer `false`.
     fn buffer_busy(&self, id: BufferId) -> bool {
         let _ = id;
         false
+    }
+
+    /// Where buffer `id`'s bytes lie for the CPU to write in place, the
+    /// device reading them as they are; `None` where the backend copies
+    /// writes in ([`write_buffer`](Self::write_buffer)) instead. The pointer
+    /// holds for the buffer's whole length until the buffer is destroyed.
+    ///
+    /// Keeping the writes apart from the device is the caller's: it writes
+    /// only while [`buffer_busy`](Self::buffer_busy) is `false`, and never
+    /// through `write_buffer` as well.
+    fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>> {
+        let _ = id;
+        None
     }
 
     /// Overwrite a region of a texture (atlas dirty-rect upload). `bytes` hold

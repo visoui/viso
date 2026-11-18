@@ -44,6 +44,7 @@ mod sample;
 mod scene;
 mod span;
 
+use core::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
 use viso_handle::{RawWindowHandle, Scanout, ScanoutFormat};
@@ -269,6 +270,8 @@ pub struct CpuRaster {
     defer_layers: bool,
     /// Set by [`lose_device`](Self::lose_device).
     lost: bool,
+    /// Set by [`map_buffers`](Self::map_buffers).
+    maps_buffers: bool,
 }
 
 impl Default for CpuRaster {
@@ -314,6 +317,7 @@ impl CpuRaster {
             blitter: None,
             defer_layers: true,
             lost: false,
+            maps_buffers: false,
         }
     }
 
@@ -481,6 +485,13 @@ impl CpuRaster {
     /// reuse): a steady frame that reuses its buffers leaves it unchanged.
     pub fn buffer_count(&self) -> usize {
         self.res.buffers.created()
+    }
+
+    /// Hand out buffers' bytes to write in place
+    /// ([`GpuBackend::mapped_buffer`]), as a backend over shared memory
+    /// does; off unless asked.
+    pub fn map_buffers(&mut self, on: bool) {
+        self.maps_buffers = on;
     }
 
     /// What buffer `id` holds, `None` for a buffer it does not hold.
@@ -884,6 +895,15 @@ impl GpuBackend for CpuRaster {
             .get_mut(id.into())
             .expect("buffer handle does not resolve");
         buf[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>> {
+        if !self.maps_buffers {
+            return None;
+        }
+        // A buffer's bytes never move: it is made at its size and never
+        // resized. The raster reads them only while it encodes.
+        NonNull::new(self.res.buffers.get_mut(id.into())?.as_mut_ptr())
     }
 
     fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {

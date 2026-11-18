@@ -149,6 +149,7 @@ impl Renderer {
             && splices.len() <= RUNS_IN_PLACE
             && splices.len() * 8 <= self.scene.paint_order.len();
         let tails = self.tails();
+        self.begin_leaf_lowering(backend, false);
         let mut new = std::mem::take(&mut self.spliced);
         let mut glyphs = std::mem::take(&mut self.spliced_glyphs);
         self.scene.ingest_stats.dirty_primitives = 0;
@@ -209,6 +210,7 @@ impl Renderer {
         if in_place {
             self.plan_stale_chunks();
             self.append_pools(backend, tails);
+            self.finish_leaf_lowering();
         } else {
             self.culled_this_frame = 0;
             self.program_draws_dropped = 0;
@@ -249,7 +251,7 @@ impl Renderer {
         macro_rules! append {
             ($k:expr, $pool:ident, $scratch:ident) => {
                 if self.$scratch.len() > tails[$k] {
-                    writes += self.$pool.append(backend, &self.$scratch);
+                    writes += self.$pool.append(backend, &mut self.$scratch);
                     bytes += self.$pool.last_upload_bytes();
                 }
             };
@@ -554,15 +556,21 @@ mod tests {
     /// Uploads `before`, then brings one renderer to `after` by splicing
     /// `splices` and another by uploading `after` whole; both must agree.
     #[track_caller]
+    /// The spliced renderer lowers its instances in place, and then uploads
+    /// them; the one returned uploads.
     fn agree(before: &[Primitive], after: &[Primitive], splices: &[Splice]) -> (Gpu, Gpu) {
-        let mut spliced = Gpu::new();
-        let mut whole = Gpu::new();
-        spliced.upload(before);
-        whole.upload(before);
-        assert!(spliced.splice(after, splices), "a splice");
-        whole.upload(after);
-        same_scene(&spliced.r, &whole.r);
-        (spliced, whole)
+        let mut pair = None;
+        for mapped in [true, false] {
+            let mut spliced = if mapped { Gpu::mapped() } else { Gpu::new() };
+            let mut whole = Gpu::new();
+            spliced.upload(before);
+            whole.upload(before);
+            assert!(spliced.splice(after, splices), "a splice");
+            whole.upload(after);
+            same_scene(&spliced.r, &whole.r);
+            pair = Some((spliced, whole));
+        }
+        pair.unwrap()
     }
 
     fn at(at: u32, removed: u32, inserted: u32) -> Splice {
@@ -885,11 +893,81 @@ mod tests {
         let before = list(t, 0..4, 99);
         let mut after = before.clone();
         after.drain(1..3);
-        let mut refused = Gpu::new();
-        let mut whole = Gpu::new();
-        refused.upload(&before);
-        whole.upload(&before);
-        assert!(!refused.splice(&after, &[at(1, 2, 0)]));
-        same_scene(&refused.r, &whole.r);
+        for mapped in [false, true] {
+            let mut refused = if mapped { Gpu::mapped() } else { Gpu::new() };
+            let mut whole = Gpu::new();
+            refused.upload(&before);
+            whole.upload(&before);
+            assert!(!refused.splice(&after, &[at(1, 2, 0)]));
+            same_scene(&refused.r, &whole.r);
+        }
+    }
+
+    /// Frame after frame lowered in place, each presented, through the
+    /// buffers of the ring in turn: each must draw what a renderer that
+    /// uploads the frame whole draws, whatever the frames before it changed.
+    #[test]
+    fn frames_lowered_in_place_present_what_fresh_frames_draw() {
+        let mut gpu = Gpu::new();
+        let t = gpu.texture();
+        let mut kept = Gpu::mapped();
+        let mut shown = list(t, 0..8, 99);
+        kept.upload(&shown);
+        assert!(maps(&kept.r), "the quads lower in place");
+        let fresh = |scene: &[Primitive]| {
+            let mut fresh = Gpu::new();
+            fresh.upload(scene);
+            (fresh.present(), fresh)
+        };
+        let check = |kept: &mut Gpu, scene: &[Primitive]| {
+            let pixels = kept.present();
+            let (expected, whole) = fresh(scene);
+            same_scene(&kept.r, &whole.r);
+            assert!(pixels == expected, "pixel-identical to a fresh frame");
+        };
+        check(&mut kept, &shown);
+        for step in 0..12 {
+            // The scroll and the label start from a list of eight short rows.
+            let rows = list(t, step..step + 8, 99);
+            if step % 4 != 1 && shown != rows {
+                kept.upload(&rows);
+                check(&mut kept, &rows);
+                shown = rows;
+            }
+            let next = match step % 4 {
+                // A scroll: the top row out, a new one in.
+                0 => {
+                    let next = list(t, step + 1..step + 9, 99);
+                    assert!(kept.splice(&next, &[at(3, 2, 0), at(17, 0, 2)]));
+                    next
+                }
+                // One row's quad recolored in place.
+                1 => {
+                    let mut next = shown.clone();
+                    let Primitive::Quad(q) = &mut next[9] else {
+                        panic!("row 3's quad");
+                    };
+                    q.color = rgba(0.07 * step as f32, 1.0);
+                    assert!(kept.patch(&next, &[9]));
+                    kept.r.refresh_keys();
+                    next
+                }
+                // Row 2's label growing.
+                2 => {
+                    let next = list(t, step..step + 8, step + 2);
+                    assert!(kept.splice(&next, &[at(8, 1, 1)]));
+                    next
+                }
+                // Everything again, whole.
+                _ => {
+                    let next = list(t, step..step + 6, 99);
+                    kept.upload(&next);
+                    next
+                }
+            };
+            check(&mut kept, &next);
+            shown = next;
+        }
+        assert!(maps(&kept.r), "still in place");
     }
 }

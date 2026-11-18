@@ -1685,6 +1685,11 @@ impl GpuBackend for MetalBackend {
         self.buffers.get(id.into()).is_some() && self.in_use(id)
     }
 
+    fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>> {
+        // Every buffer is shared storage, its contents put for its life.
+        Some(self.buffers.get(id.into())?.buffer.contents().cast())
+    }
+
     fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
         let tex = self.texture(id);
         let format = tex.format;

@@ -39,7 +39,7 @@ use crate::graph::{PassLoad, PassWork, RenderGraph};
 use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest};
 use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
-use crate::pool::InstancePool;
+use crate::pool::{FamilyPool, InstancePool, LoweredArray};
 use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
@@ -182,7 +182,7 @@ fn batch_instance(
 
 /// Push batch `e`'s quads onto `scratch`, lowered.
 fn push_batch(
-    scratch: &mut Vec<QuadInstance>,
+    scratch: &mut LoweredArray<QuadInstance>,
     e: &crate::scene::store::QuadBatchEntry,
     fold: f32,
     origin: [f32; 2],
@@ -1282,28 +1282,28 @@ pub struct Renderer {
     /// Persistent quad instance pool: a long-lived device buffer uploaded per
     /// changed slot against a CPU shadow, so a local paint change costs a
     /// local upload rather than a full-buffer re-upload.
-    quad_pool: InstancePool<QuadInstance>,
+    quad_pool: FamilyPool<QuadInstance>,
     /// Persistent analytic rounded-rectangle instance pool (same slot-diff
     /// upload as `quad_pool`).
-    analytic_rrect_pool: InstancePool<AnalyticRRectInstance>,
+    analytic_rrect_pool: FamilyPool<AnalyticRRectInstance>,
     /// Persistent analytic ellipse instance pool (same slot-diff upload as
     /// `quad_pool`).
-    analytic_ellipse_pool: InstancePool<AnalyticEllipseInstance>,
+    analytic_ellipse_pool: FamilyPool<AnalyticEllipseInstance>,
     /// Persistent analytic capsule instance pool (same slot-diff upload as
     /// `quad_pool`).
-    analytic_capsule_pool: InstancePool<AnalyticCapsuleInstance>,
+    analytic_capsule_pool: FamilyPool<AnalyticCapsuleInstance>,
     /// Persistent analytic line instance pool (same slot-diff upload as
     /// `quad_pool`).
-    analytic_line_pool: InstancePool<AnalyticLineInstance>,
+    analytic_line_pool: FamilyPool<AnalyticLineInstance>,
     /// Persistent image instance pool (same slot-diff upload as `quad_pool`).
-    image_pool: InstancePool<ImageInstance>,
+    image_pool: FamilyPool<ImageInstance>,
     /// Persistent glyph instance pool (same slot-diff upload as `quad_pool`).
-    glyph_pool: InstancePool<GlyphInstance>,
+    glyph_pool: FamilyPool<GlyphInstance>,
     /// Persistent gradient instance pool (same slot-diff upload as `quad_pool`).
     gradient_pool: InstancePool<GradientInstance>,
     /// Persistent analytic soft-shadow instance pool (same slot-diff upload as
     /// `quad_pool`).
-    analytic_shadow_pool: InstancePool<ShadowInstance>,
+    analytic_shadow_pool: FamilyPool<ShadowInstance>,
     /// Persistent blur instance pool (same slot-diff upload as `quad_pool`): one
     /// [`BlurInstance`] per separable pass this frame, indexed by `BlurPass`.
     blur_pool: InstancePool<BlurInstance>,
@@ -1399,19 +1399,19 @@ pub struct Renderer {
     /// already holds it.
     capture_reuse: Vec<(u64, bool)>,
     /// Scratch quad instance data, reused each frame.
-    quad_scratch: Vec<QuadInstance>,
+    quad_scratch: LoweredArray<QuadInstance>,
     /// Scratch analytic rounded-rectangle instance data, reused each frame.
-    analytic_rrect_scratch: Vec<AnalyticRRectInstance>,
+    analytic_rrect_scratch: LoweredArray<AnalyticRRectInstance>,
     /// Scratch analytic ellipse instance data, reused each frame.
-    analytic_ellipse_scratch: Vec<AnalyticEllipseInstance>,
+    analytic_ellipse_scratch: LoweredArray<AnalyticEllipseInstance>,
     /// Scratch analytic capsule instance data, reused each frame.
-    analytic_capsule_scratch: Vec<AnalyticCapsuleInstance>,
+    analytic_capsule_scratch: LoweredArray<AnalyticCapsuleInstance>,
     /// Scratch analytic line instance data, reused each frame.
-    analytic_line_scratch: Vec<AnalyticLineInstance>,
+    analytic_line_scratch: LoweredArray<AnalyticLineInstance>,
     /// Scratch image instance data, reused each frame.
-    image_scratch: Vec<ImageInstance>,
+    image_scratch: LoweredArray<ImageInstance>,
     /// Scratch glyph instance data, reused each frame.
-    glyph_scratch: Vec<GlyphInstance>,
+    glyph_scratch: LoweredArray<GlyphInstance>,
     /// Scratch gradient instance data, reused each frame.
     gradient_scratch: Vec<GradientInstance>,
     /// The user programs installed, by slot, each with its own instance
@@ -1425,7 +1425,7 @@ pub struct Renderer {
     /// The programs this renderer compiled.
     program_compiles: u64,
     /// Scratch analytic soft-shadow instance data, reused each frame.
-    analytic_shadow_scratch: Vec<ShadowInstance>,
+    analytic_shadow_scratch: LoweredArray<ShadowInstance>,
     /// Scratch blur instance data, reused each frame: one [`BlurInstance`] per
     /// separable pass, filled in `finalize_offscreen` and synced by `upload`.
     blur_scratch: Vec<BlurInstance>,
@@ -2275,24 +2275,21 @@ impl Renderer {
             material_pipeline,
             sampler,
             sampler_cache,
-            quad_pool: InstancePool::new(BufferUsage::INSTANCE, "quad-instances"),
-            analytic_rrect_pool: InstancePool::new(
-                BufferUsage::INSTANCE,
-                "analytic-rrect-instances",
-            ),
-            analytic_ellipse_pool: InstancePool::new(
+            quad_pool: FamilyPool::new(BufferUsage::INSTANCE, "quad-instances"),
+            analytic_rrect_pool: FamilyPool::new(BufferUsage::INSTANCE, "analytic-rrect-instances"),
+            analytic_ellipse_pool: FamilyPool::new(
                 BufferUsage::INSTANCE,
                 "analytic-ellipse-instances",
             ),
-            analytic_capsule_pool: InstancePool::new(
+            analytic_capsule_pool: FamilyPool::new(
                 BufferUsage::INSTANCE,
                 "analytic-capsule-instances",
             ),
-            analytic_line_pool: InstancePool::new(BufferUsage::INSTANCE, "analytic-line-instances"),
-            image_pool: InstancePool::new(BufferUsage::INSTANCE, "image-instances"),
-            glyph_pool: InstancePool::new(BufferUsage::INSTANCE, "glyph-instances"),
+            analytic_line_pool: FamilyPool::new(BufferUsage::INSTANCE, "analytic-line-instances"),
+            image_pool: FamilyPool::new(BufferUsage::INSTANCE, "image-instances"),
+            glyph_pool: FamilyPool::new(BufferUsage::INSTANCE, "glyph-instances"),
             gradient_pool: InstancePool::new(BufferUsage::INSTANCE, "gradient-instances"),
-            analytic_shadow_pool: InstancePool::new(
+            analytic_shadow_pool: FamilyPool::new(
                 BufferUsage::INSTANCE,
                 "analytic-shadow-instances",
             ),
@@ -2343,20 +2340,20 @@ impl Renderer {
             pass_revisions: Vec::new(),
             captures_drawn: Vec::new(),
             capture_reuse: Vec::new(),
-            quad_scratch: Vec::with_capacity(256),
-            analytic_rrect_scratch: Vec::with_capacity(256),
-            analytic_ellipse_scratch: Vec::with_capacity(256),
-            analytic_capsule_scratch: Vec::with_capacity(256),
-            analytic_line_scratch: Vec::with_capacity(256),
-            image_scratch: Vec::with_capacity(64),
-            glyph_scratch: Vec::with_capacity(256),
+            quad_scratch: LoweredArray::with_capacity(256),
+            analytic_rrect_scratch: LoweredArray::with_capacity(256),
+            analytic_ellipse_scratch: LoweredArray::with_capacity(256),
+            analytic_capsule_scratch: LoweredArray::with_capacity(256),
+            analytic_line_scratch: LoweredArray::with_capacity(256),
+            image_scratch: LoweredArray::with_capacity(64),
+            glyph_scratch: LoweredArray::with_capacity(256),
             gradient_scratch: Vec::with_capacity(64),
             programs: ProgramTable::new(backend.caps().program_instance_align),
             coverage_paths: backend.caps().coverage_paths,
             path_jobs: 0,
             program_compiles: 0,
             lang,
-            analytic_shadow_scratch: Vec::with_capacity(256),
+            analytic_shadow_scratch: LoweredArray::with_capacity(256),
             blur_scratch: Vec::with_capacity(8),
             color_transform_scratch: Vec::with_capacity(8),
             advanced_blend_scratch: Vec::with_capacity(4),
@@ -3720,6 +3717,44 @@ impl Renderer {
         self.collect_surface_draws();
     }
 
+    /// Ready each leaf family's array to be lowered into this frame
+    /// ([`FamilyPool::begin`]); `whole` when the frame lowers them whole.
+    pub(super) fn begin_leaf_lowering<B: GpuBackend>(&mut self, backend: &mut B, whole: bool) {
+        self.quad_pool.begin(backend, &mut self.quad_scratch, whole);
+        self.analytic_rrect_pool
+            .begin(backend, &mut self.analytic_rrect_scratch, whole);
+        self.analytic_ellipse_pool
+            .begin(backend, &mut self.analytic_ellipse_scratch, whole);
+        self.analytic_capsule_pool
+            .begin(backend, &mut self.analytic_capsule_scratch, whole);
+        self.analytic_line_pool
+            .begin(backend, &mut self.analytic_line_scratch, whole);
+        self.analytic_shadow_pool
+            .begin(backend, &mut self.analytic_shadow_scratch, whole);
+        self.image_pool
+            .begin(backend, &mut self.image_scratch, whole);
+        self.glyph_pool
+            .begin(backend, &mut self.glyph_scratch, whole);
+    }
+
+    /// Finish each leaf family begun this frame that lowered nothing
+    /// ([`FamilyPool::finish_unchanged`]).
+    pub(super) fn finish_leaf_lowering(&mut self) {
+        self.quad_pool.finish_unchanged(&mut self.quad_scratch);
+        self.analytic_rrect_pool
+            .finish_unchanged(&mut self.analytic_rrect_scratch);
+        self.analytic_ellipse_pool
+            .finish_unchanged(&mut self.analytic_ellipse_scratch);
+        self.analytic_capsule_pool
+            .finish_unchanged(&mut self.analytic_capsule_scratch);
+        self.analytic_line_pool
+            .finish_unchanged(&mut self.analytic_line_scratch);
+        self.analytic_shadow_pool
+            .finish_unchanged(&mut self.analytic_shadow_scratch);
+        self.image_pool.finish_unchanged(&mut self.image_scratch);
+        self.glyph_pool.finish_unchanged(&mut self.glyph_scratch);
+    }
+
     /// Reconcile each family's persistent device buffer with the freshly
     /// lowered draw-order scratch, uploading only the slots that changed since
     /// last frame — a local paint change is a local upload, an
@@ -3728,25 +3763,20 @@ impl Renderer {
         // Each `sync` returns the number of `write_buffer` calls it issued (the
         // coalesced dirty-range count); summed, that is this frame's
         // `uploaded_ranges` counter. A steady frame syncs zero ranges.
-        self.uploaded_ranges = self.quad_pool.sync(backend, &self.quad_scratch)
+        self.uploaded_ranges = self.quad_pool.sync(backend, &mut self.quad_scratch)
             + self
-                .analytic_rrect_pool
-                .sync(backend, &self.analytic_rrect_scratch)
+                .analytic_rrect_pool.sync(backend, &mut self.analytic_rrect_scratch)
             + self
-                .analytic_ellipse_pool
-                .sync(backend, &self.analytic_ellipse_scratch)
+                .analytic_ellipse_pool.sync(backend, &mut self.analytic_ellipse_scratch)
             + self
-                .analytic_capsule_pool
-                .sync(backend, &self.analytic_capsule_scratch)
+                .analytic_capsule_pool.sync(backend, &mut self.analytic_capsule_scratch)
             + self
-                .analytic_line_pool
-                .sync(backend, &self.analytic_line_scratch)
-            + self.image_pool.sync(backend, &self.image_scratch)
-            + self.glyph_pool.sync(backend, &self.glyph_scratch)
+                .analytic_line_pool.sync(backend, &mut self.analytic_line_scratch)
+            + self.image_pool.sync(backend, &mut self.image_scratch)
+            + self.glyph_pool.sync(backend, &mut self.glyph_scratch)
             + self.gradient_pool.sync(backend, &self.gradient_scratch)
             + self
-                .analytic_shadow_pool
-                .sync(backend, &self.analytic_shadow_scratch)
+                .analytic_shadow_pool.sync(backend, &mut self.analytic_shadow_scratch)
             + self.blur_pool.sync(backend, &self.blur_scratch)
             + self
                 .color_transform_pool
@@ -3821,6 +3851,7 @@ impl Renderer {
     /// paint-order entry, so the derived scratch is identical to what a direct
     /// walk of the stream would produce.
     fn lower_from_scene<B: GpuBackend>(&mut self, backend: &mut B) {
+        self.begin_leaf_lowering(backend, true);
         self.quad_scratch.clear();
         self.analytic_rrect_scratch.clear();
         self.analytic_ellipse_scratch.clear();
@@ -6299,7 +6330,7 @@ impl Renderer {
         {
             return None;
         }
-        let q = self.quad_pool.shadow().get(seg.start as usize)?;
+        let q = self.quad_scratch.get(seg.start as usize)?;
         let covers = q.rect_pos[0] <= 0.0
             && q.rect_pos[1] <= 0.0
             && q.rect_pos[0] + q.rect_size[0] >= viewport[0]
