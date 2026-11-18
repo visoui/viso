@@ -3194,7 +3194,7 @@ impl TextShaper {
         }
         let lead = ParagraphSlot::from_key(done.slot);
         let mut waiting = self.followers.remove(&done.seq).unwrap_or_default();
-        let lines: Arc<[LineLayout]> = done.lines.into();
+        let lines = done.lines;
         // A face the lines draw with was dropped since they were laid out.
         let dropped = lines
             .iter()

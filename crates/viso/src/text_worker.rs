@@ -288,7 +288,7 @@ pub(crate) struct LayoutDone {
     pub(crate) slot: u64,
     pub(crate) seq: u64,
     /// The paragraph's lines as its limit shows them, top to bottom.
-    pub(crate) lines: Vec<LineLayout>,
+    pub(crate) lines: Arc<[LineLayout]>,
     /// The narrowest and widest the paragraph lays out, in em.
     pub(crate) content_em: ContentWidths,
     /// Whether a layout ran; `false` when the retained lines already matched.
@@ -898,13 +898,11 @@ impl WorkerState {
         paragraph.swap_scratch(&mut self.scratch);
         // A short paragraph lays out anew as cheaply as it reflows, so its
         // lines go to the owner rather than a copy of them.
-        let lines = limited.unwrap_or_else(|| {
-            if short || paragraph.lines().len() <= 1 {
-                paragraph.take_lines()
-            } else {
-                paragraph.lines().to_vec()
-            }
-        });
+        let lines: Arc<[LineLayout]> = match limited {
+            Some(limited) => limited.into(),
+            None if short || paragraph.lines().len() <= 1 => paragraph.drain_lines().collect(),
+            None => paragraph.lines().into(),
+        };
         let mut glyphs = Vec::new();
         // A layout that still needs a face is laid out again once it has one;
         // its placeholder glyphs never draw.

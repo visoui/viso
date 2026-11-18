@@ -948,6 +948,14 @@ impl Paragraph {
         std::mem::take(&mut self.lines)
     }
 
+    /// [`Self::take_lines`], keeping the room they took for the next
+    /// layout's.
+    pub fn drain_lines(&mut self) -> std::vec::Drain<'_, LineLayout> {
+        self.key = None;
+        self.one_word = false;
+        self.lines.drain(..)
+    }
+
     /// The laid-out lines from the last [`Self::layout`], top to bottom.
     pub fn lines(&self) -> &[LineLayout] {
         &self.lines
